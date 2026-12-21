@@ -496,16 +496,20 @@ class Rig:
     def cat(self) -> tuple:
         return self.cat_full()[:2]
 
-    def cat_full(self) -> tuple:
+    def cat_full(self, timeout: int = 60) -> tuple:
+        """(exit status, stdout, stderr); the status is None when chezmoi did not finish in `timeout` s."""
         env = {k: v for k, v in os.environ.items() if not k.startswith("CHEZMOI")}
         env.update(HOME=str(self.root / "home"), XDG_CONFIG_HOME=str(self.root / "xc"),
                    XDG_DATA_HOME=str(self.root / "xd"), XDG_CACHE_HOME=str(self.root / "xk"),
                    XDG_STATE_HOME=str(self.root / "xs"))
-        r = subprocess.run(
-            [CHEZMOI, "--config", str(self.root / "c.toml"), "--source", str(self.src), "--destination",
-             str(self.root / "home"), "--persistent-state", str(self.root / "s.db"), "--cache",
-             str(self.root / "cache"), "--no-tty", "cat", str(self.root / "home" / ".probe")],
-            env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        try:
+            r = subprocess.run(
+                [CHEZMOI, "--config", str(self.root / "c.toml"), "--source", str(self.src), "--destination",
+                 str(self.root / "home"), "--persistent-state", str(self.root / "s.db"), "--cache",
+                 str(self.root / "cache"), "--no-tty", "cat", str(self.root / "home" / ".probe")],
+                env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None, "", "timeout"
         return r.returncode, r.stdout, r.stderr
 
     def data(self, rel: str, text: str = "extra: x\n") -> Path:
@@ -887,6 +891,10 @@ KIND_NAMES = [
     "sub/.chezmoidata/README.md", "sub/.chezmoidata/a.txt",
     "sub/.chezmoidata/.chezmoifoo.yaml", "sub/.chezmoidata/.chezmoidata.yaml",
     "sub/.chezmoidata/deep/.chezmoifoo.yaml", "sub/.chezmoidata/.chezmoifoo/a.yaml",
+    "sub/.chezmoidata/a/.chezmoifoo.yaml", "sub/.chezmoidata/.chezmoidata/a.yaml",
+    # the first dot-led part below `.chezmoidata` decides: a plain dot folder ahead of a `.chezmoi*` name hides it
+    "sub/.chezmoidata/.hid/.chezmoifoo.yaml", "sub/.chezmoidata/.hid/x/.chezmoidata.yaml",
+    "sub/.chezmoidata/.hid/.chezmoifoo/a.yaml", "sub/.chezmoidata/a/.hid/.chezmoifoo.yaml",
 ]
 
 
@@ -992,23 +1000,24 @@ def fifo(path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("rel", ["sub/.chezmoidata/p.yaml", "sub/.chezmoidata.yaml", "node_modules/.chezmoidata.toml",
-                                 "sub/.chezmoidata/deep/p.yaml"])
+PIPE_KINDS = ["sub/.chezmoidata/p.yaml", "sub/.chezmoidata.yaml", "node_modules/.chezmoidata.toml",
+              "sub/.chezmoidata/deep/p.yaml", "sub/.chezmoidata.txt", "sub/.chezmoidata/.hidden",
+              "sub/.chezmoidata/p.txt"]
+
+
+@pytest.mark.parametrize("rel", PIPE_KINDS)
 def test_a_named_pipe_is_listed_without_being_opened(src: Path, rel: str) -> None:
     fifo(src / rel)
     r = nested(src)
     assert r.returncode == 1, (r.stdout, r.stderr)
-    assert r.stdout.splitlines() == [
-        f"{rel} (not a regular file, so the guard did not open it; chezmoi fails on one, \"unsupported file type\")"]
+    assert r.stdout.splitlines() == [f"{rel} (not a regular file, so the guard did not open it)"]
 
 
 def test_a_named_pipe_with_a_twin_at_the_root_is_listed_without_being_opened(src: Path) -> None:
     fifo(src / "sub" / ".chezmoidata" / "grants.yaml")
     r = nested(src)
     assert r.returncode == 1, (r.stdout, r.stderr)
-    assert r.stdout.splitlines() == [
-        "sub/.chezmoidata/grants.yaml (not a regular file, so the guard did not open it; chezmoi fails on one,"
-        " \"unsupported file type\")"]
+    assert r.stdout.splitlines() == ["sub/.chezmoidata/grants.yaml (not a regular file, so the guard did not open it)"]
 
 
 def test_a_named_pipe_anywhere_under_a_link_to_the_root_is_listed_without_being_opened(src: Path) -> None:
@@ -1029,12 +1038,36 @@ def test_a_link_to_a_named_pipe_is_listed_without_being_opened(src: Path) -> Non
     assert "not a regular file, so the guard did not open it" in r.stdout, r.stdout
 
 
+# What chezmoi does with a pipe, measured on v2.74.2 (`chezmoi cat`, 5 s limit): in a `.chezmoidata/` folder, at
+# any depth, whatever its name (a dot name aside) it exits 1 "unsupported file type named pipe"; as a plain
+# `.chezmoidata.<format>` file or below `node_modules` it blocks on the pipe (a hang); as a name chezmoi does not
+# read (`.chezmoidata.txt`, a dot file in `.chezmoidata/`) it exits 0 with the root's data. The guard's line says
+# none of this, since it differs by kind; it lists every one and opens none.
+PIPE_TRUTH = {
+    "sub/.chezmoidata/p.yaml": "fails", "sub/.chezmoidata/p.txt": "fails", "sub/.chezmoidata/deep/p.yaml": "fails",
+    "sub/.chezmoidata.yaml": "hangs", "node_modules/.chezmoidata.toml": "hangs",
+    "sub/.chezmoidata.txt": "exit 0", "sub/.chezmoidata/.hidden": "exit 0",
+}
+
+
+def test_every_pipe_kind_the_guard_lists_has_a_measurement() -> None:
+    assert sorted(PIPE_TRUTH) == sorted(PIPE_KINDS)
+
+
 @needs_chezmoi
-def test_chezmoi_fails_on_a_named_pipe_and_so_does_the_guard(crig: Rig) -> None:
-    fifo(crig.src / "sub" / ".chezmoidata" / "p.yaml")
-    code, _, err = crig.cat_full()
-    assert code != 0 and "unsupported file type" in err, err
-    assert nested(crig.src).returncode == 1
+@pytest.mark.parametrize("rel", sorted(PIPE_TRUTH))
+def test_what_chezmoi_does_with_a_named_pipe_is_measured_per_kind_and_the_guard_lists_each(crig: Rig, rel: str) -> None:
+    fifo(crig.src / rel)
+    code, out_, err = crig.cat_full(timeout=5)
+    want = PIPE_TRUTH[rel]
+    if want == "fails":
+        assert code == 1 and "unsupported file type" in err, (code, err)
+    elif want == "hangs":
+        assert code is None, (code, out_, err)
+    else:
+        assert (code, out_) == (0, "root"), (code, out_, err)
+    r = nested(crig.src)
+    assert r.returncode == 1 and r.stdout.startswith(f"{rel} (not a regular file"), (r.stdout, r.stderr)
 
 
 # --- a link to an in-tree folder whose own findings are held back always has its line --------------
@@ -1114,6 +1147,184 @@ def test_a_finding_in_a_clone_says_to_move_the_folder_and_names_no_git_command(o
     assert "git worktree move" not in clone, clone
     assert "move the clone's folder out of the source tree" in clone and "no git command" in clone, clone
     assert "`git worktree move`" in wt and "clone's folder" not in wt, wt
+
+
+# --- a link to a data-named folder in the tree: the link's line wins, the target's line waits ------
+# A link line says "never its target"; the target's own line (a folder named like a data file) would say to
+# remove it, and the target holds files. Printed together, the two lines delete them. The link's line is
+# printed alone; the run after its unlink lists the folder.
+
+def follow_every_step(text: str, cwd: Path) -> None:
+    """Do what each line of one run says, as a reader would: a line with an `unlink` runs it, any other line
+    is "remove the file it names" (its first word)."""
+    for line in text.splitlines():
+        if "`unlink " in line:
+            subprocess.run(printed_command(line, "unlink"), cwd=cwd, check=True)
+        else:
+            victim = cwd / line.split(" (")[0]
+            if victim.is_dir():
+                shutil.rmtree(victim)
+            else:
+                victim.unlink()
+
+
+@pytest.mark.parametrize("link_rel", ["sub/.chezmoidata", "sub/.chezmoidata.yaml"])
+def test_a_link_to_a_data_named_folder_in_the_tree_prints_only_the_links_line_and_following_it_keeps_the_files(
+        out: Path, link_rel: str) -> None:
+    target = out / "real" / ".chezmoidata.yaml"
+    target.mkdir(parents=True)
+    (target / "notes.txt").write_text("keep\n")
+    (out / "sub").mkdir()
+    (out / link_rel).symlink_to(target, target_is_directory=True)
+    r = nested(out)
+    assert r.returncode == 1, r.stderr
+    [line] = r.stdout.splitlines()
+    assert line.startswith(f"{link_rel} -> ") and "Re-run after the unlink" in line, line
+    follow_every_step(r.stdout, out)
+    assert (target / "notes.txt").read_text() == "keep\n"
+    again = nested(out)
+    assert again.returncode == 1, again.stderr
+    assert again.stdout.startswith("real/.chezmoidata.yaml (a folder named like a data file"), again.stdout
+    assert (target / "notes.txt").exists()
+
+
+# --- an empty folder named `.chezmoi...` inside a `.chezmoidata/` folder -----------------------------
+# Measured on v2.74.2: chezmoi exits 1 ("not allowed in .chezmoidata directory") on such a folder, empty or not,
+# at any depth, real or through a link; a plain dot folder ahead of it hides it (exit 0).
+
+def data_folder(crig: Rig, where: str) -> Path:
+    if where == "real":
+        d = crig.src / "sub" / ".chezmoidata"
+        d.mkdir(parents=True)
+        return d
+    (crig.src / "sub").mkdir()
+    (crig.src / "sub" / ".chezmoidata").symlink_to(crig.store, target_is_directory=True)
+    return crig.store
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("where", ["real", "linked"])
+@pytest.mark.parametrize("folder", [".chezmoidata.yaml", ".chezmoifoo", "a/.chezmoifoo"])
+def test_chezmoi_fails_on_an_empty_chezmoi_named_folder_in_a_data_folder_and_so_does_the_guard(
+        crig: Rig, where: str, folder: str) -> None:
+    (data_folder(crig, where) / folder).mkdir(parents=True)
+    code, _, err = crig.cat_full(timeout=10)
+    assert code == 1 and "not allowed in .chezmoidata directory" in err, (code, err)
+    r = nested(crig.src)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    [line] = r.stdout.splitlines()
+    name = folder.split("/")[-1] if "/" not in folder else folder
+    if where == "real":
+        assert line.startswith(f"sub/.chezmoidata/{folder} ("), line
+    else:
+        assert line.startswith("sub/.chezmoidata -> ") and f"holds: {folder} (" in line, line
+    assert 'chezmoi fails on it, "not allowed in .chezmoidata directory"' in line, line
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("where", ["real", "linked"])
+def test_chezmoi_passes_an_empty_chezmoi_named_folder_below_a_plain_dot_folder_and_so_does_the_guard(
+        crig: Rig, where: str) -> None:
+    (data_folder(crig, where) / ".hid" / ".chezmoifoo").mkdir(parents=True)
+    code, out_, err = crig.cat_full(timeout=10)
+    assert (code, out_) == (0, "root"), err
+    r = nested(crig.src)
+    assert (r.returncode, r.stdout) == (0, ""), (r.stdout, r.stderr)
+
+
+@pytest.mark.parametrize("where", ["real", "linked"])
+def test_a_chezmoi_named_folder_that_holds_a_file_is_one_line_not_two(src: Path, where: str) -> None:
+    d = src / "sub" / ".chezmoidata"
+    if where == "linked":
+        (src / "store").mkdir()
+        d.parent.mkdir()
+        d.symlink_to(src / "store", target_is_directory=True)
+        d = src / "store"
+    (d / ".chezmoifoo").mkdir(parents=True, exist_ok=True)
+    (d / ".chezmoifoo" / "a.yaml").write_text("y: 2\n")
+    r = nested(src)
+    assert r.returncode == 1, r.stderr
+    assert len(r.stdout.splitlines()) == 1 and ".chezmoifoo/a.yaml (" in r.stdout, r.stdout
+
+
+@needs_chezmoi
+def test_chezmoi_fails_on_a_link_named_chezmoi_something_in_a_data_folder_and_the_guard_lists_it_with_its_unlink(
+        crig: Rig) -> None:
+    d = data_folder(crig, "real")
+    (d / ".chezmoifoo").symlink_to(crig.store, target_is_directory=True)
+    (crig.store / "keep.yaml").write_text("x: 1\n")
+    code, _, err = crig.cat_full(timeout=10)
+    assert code == 1 and "not allowed in .chezmoidata directory" in err, (code, err)
+    r = nested(crig.src)
+    assert r.returncode == 1, r.stderr
+    [line] = r.stdout.splitlines()
+    assert line.startswith("sub/.chezmoidata/.chezmoifoo -> ") and "`unlink sub/.chezmoidata/.chezmoifoo`" in line, line
+    subprocess.run(printed_command(line, "unlink"), cwd=crig.src, check=True)
+    assert (crig.store / "keep.yaml").exists()
+
+
+# --- a link line inside another checkout gives the checkout's step, not an unlink --------------------
+# An unlink inside a worktree edits another branch's files, which the checkout's note forbids.
+
+@pytest.mark.parametrize("git_entry", ["file", "folder"])
+def test_a_link_line_inside_a_checkout_gives_the_checkouts_step_and_no_unlink(out: Path, git_entry: str) -> None:
+    store = out.parent / "store"
+    (store / "a.yaml").write_text("who: x\n")
+    (out.parent / "store2" / "d.yaml").parent.mkdir()
+    wt = out / "wt"
+    wt.mkdir()
+    if git_entry == "file":
+        (wt / ".git").write_text("gitdir: /elsewhere\n")
+    else:
+        (wt / ".git").mkdir()
+    (wt / ".chezmoidata.yaml").symlink_to(store / "a.yaml")
+    (wt / "sub").mkdir()
+    (wt / "sub" / ".chezmoidata").symlink_to(store, target_is_directory=True)
+    (wt / "sub2").mkdir()
+    (wt / "sub2" / ".chezmoidata.yaml").symlink_to(out.parent / "store2", target_is_directory=True)
+    r = nested(out)
+    assert r.returncode == 1, r.stderr
+    lines = r.stdout.splitlines()
+    assert len(lines) == 3, lines
+    for ln in lines:
+        assert "unlink" not in ln, ln
+        assert "do not delete files from it" in ln and "git worktree or clone at wt" in ln, ln
+        assert ("git worktree move" in ln) == (git_entry == "file"), ln
+    (wt / ".git").unlink() if git_entry == "file" else (wt / ".git").rmdir()
+    for ln in nested(out).stdout.splitlines():
+        assert "`unlink " in ln, ln
+
+
+# --- the texts ---------------------------------------------------------------------------------------
+
+def flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_the_shadowing_docstring_says_which_dot_files_in_a_data_folder_chezmoi_ignores() -> None:
+    text = flat(TOOL.read_text())
+    assert "a dot file in `.chezmoidata/`)" not in text
+    assert "a dot file in `.chezmoidata/` whose first dot-led part does not start with `.chezmoi`" in text
+
+
+def changelog_entry(marker: str) -> str:
+    text = (HERE.parent / "CHANGELOG.md").read_text()
+    for part in text.split("\n## ")[1:]:
+        head, _, body = part.partition("\n")
+        if marker in head:
+            return body.split("\n---")[0]
+    raise AssertionError("no CHANGELOG entry whose heading names " + marker)
+
+
+def test_no_sentence_in_the_nested_data_guard_entry_runs_over_25_words() -> None:
+    import re
+    body = changelog_entry("the nested-data guard closes three gaps")
+    long = []
+    for para in re.split(r"\n\s*\n|\n\s*- ", body):
+        for sentence in re.split(r"(?<=[.?!])[\"`)]*\s+(?=[A-Z*`\"(])", flat(para)):
+            if len(sentence.split()) > 25:
+                long.append((len(sentence.split()), sentence[:80]))
+    assert long == []
 
 
 if __name__ == "__main__":

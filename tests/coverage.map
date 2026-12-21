@@ -216,7 +216,7 @@ test-install-test-gate.sh           private_dot_local/bin/executable_install-tes
 test-pre-commit-trigger.sh          private_dot_local/bin/executable_install-test-gate run_onchange_install-git-hooks.sh.tmpl
 test-land.py                        private_dot_local/bin/executable_land private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
 test-worktree-removable.py          private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_land
-test-nested-data-cli.py             tests/apply-suites.py
+test-nested-data-cli.py             tests/apply-suites.py CHANGELOG.md
 # The chezmoi on the machine, pinned: it skips a worktree under a dot folder (the guard above relies on it). `chezmoi --version` is an Nx runtime input of every suite, so an upgrade re-runs it.
 test-chezmoi-skips-worktrees.py     tests/test-chezmoi-skips-worktrees.py
 test-verify-task-io.py              private_dot_local/bin/executable_verify-task-io

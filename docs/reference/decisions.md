@@ -512,7 +512,12 @@ What it costs:
      name is exactly `.chezmoidata.<format>`: `.chezmoidata.foo.yaml` reads as nothing (measured).
      When a link's target is inside the source tree, only the link's line is printed. It says to run
      the check again after the unlink. Otherwise the target's own lines would ask for its files to
-     go beside the link's `unlink`. A
+     go beside the link's `unlink`. This holds for a target that is a file or folder of the tree. It
+     holds too for a target that is itself a folder named like a data file. The link wins, because its
+     `unlink` is the one step that leaves the target alone. The folder's line waits for the run after
+     the unlink. A link inside a git worktree or clone gets that checkout's move step in place of an
+     `unlink`. Inside a `.chezmoidata/` folder, a folder whose first dot-led name starts with `.chezmoi`
+     is listed, empty or not, because chezmoi fails on it (measured). A
      symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked folder that holds
      data, are not read, so it leaves them.
    - It refuses by name, not by effect. Some of what it lists chezmoi ignores, fails on, or reads with

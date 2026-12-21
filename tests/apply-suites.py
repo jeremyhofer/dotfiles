@@ -1112,8 +1112,11 @@ def is_data_format_name(name: str) -> bool:
 NOT_ALLOWED_IN = (".chezmoiexternals", ".chezmoiscripts", ".chezmoitemplates")
 RERUN_AFTER_UNLINK = "Re-run after the unlink: the folder it points to may hold findings of its own."
 RERUN_AFTER_UNLINK_FILE = "Re-run after the unlink: the file it points to is a finding of its own."
-NOT_REGULAR = ("not a regular file, so the guard did not open it; chezmoi fails on one,"
-               " \"unsupported file type\"")
+RERUN_AFTER_UNLINK_DIR = "Re-run after the unlink: the folder it points to is a finding of its own."
+# No word on what chezmoi does with one: measured on v2.74.2, it differs by kind (exit 1 for a pipe in a
+# `.chezmoidata/` folder, a hang for a pipe named `.chezmoidata.<format>` or below `node_modules`, exit 0 for
+# one chezmoi does not read), and tests/test-nested-data-cli.py repeats each measurement.
+NOT_REGULAR = "not a regular file, so the guard did not open it"
 UNLINK_HOW = ("remove the link itself with `unlink %s`, never its target and never with a trailing slash"
               " (`rm -r` on a path with one follows the link and empties the folder it points to)")
 
@@ -1123,9 +1126,10 @@ def chezmoi_reading(rel: Path) -> str:
     or `fails: <chezmoi's words>`. Measured on chezmoi 2.74.2 with `chezmoi cat` (tests/test-nested-data-cli.py
     repeats each measurement against the chezmoi on the machine): a data name below `.chezmoiexternals/`,
     `.chezmoiscripts/` or `.chezmoitemplates/` fails ("not allowed in <folder> directory"); below a
-    `.chezmoidata/` folder a path with a part that starts with `.chezmoi` fails ("not allowed in
-    .chezmoidata directory"), any other file with a dot name anywhere under the folder is ignored, and
-    one of an unlisted extension fails ("unknown format"); a file named exactly `.chezmoidata.<ext>` is read for
+    `.chezmoidata/` folder the first part that starts with a dot decides: one that starts with `.chezmoi`
+    fails ("not allowed in .chezmoidata directory"), any other dot-led part (`.hid/`) makes chezmoi skip
+    the whole path, `.chezmoi*` names below it included, and a path with no dot-led part and an unlisted
+    extension fails ("unknown format"); a file named exactly `.chezmoidata.<ext>` is read for
     a listed extension and ignored for any other name (`.chezmoidata.txt`, `.chezmoidata.yaml.bak`,
     `.chezmoidata.foo.yaml`: is_data_format_name)."""
     parts = rel.parts
@@ -1134,10 +1138,9 @@ def chezmoi_reading(rel: Path) -> str:
             return f"fails: not allowed in {p} directory"
     if ".chezmoidata" in parts:
         below = parts[parts.index(".chezmoidata") + 1:]
-        if any(p.startswith(".chezmoi") for p in below):
-            return "fails: not allowed in .chezmoidata directory"
-        if any(p.startswith(".") for p in below):
-            return "ignored"
+        dotted = next((p for p in below if p.startswith(".")), None)
+        if dotted is not None:
+            return "fails: not allowed in .chezmoidata directory" if dotted.startswith(".chezmoi") else "ignored"
         return "read" if Path(below[-1]).suffix in DATA_FORMATS else "fails: unknown format"
     return "read" if is_data_format_name(parts[-1]) else "ignored"
 
@@ -1161,6 +1164,17 @@ def checkout_note(src: Path, rel: Path) -> str:
     return ""
 
 
+def link_step(src: Path, rel: Path) -> str:
+    """The unlink step of a link's line, or "" for a link inside another checkout: there the checkout's own
+    note (checkout_note) is the whole step, since an unlink would edit a branch's files the note forbids."""
+    return "" if checkout_note(src, rel) else UNLINK_HOW % shlex.quote(str(rel))
+
+
+def rerun_text(src: Path, rel: Path, text: str) -> str:
+    """A re-run note names the step it follows: the unlink, or, inside another checkout, the move."""
+    return text.replace("the unlink", "the move") if checkout_note(src, rel) else text
+
+
 def shadowing_data(src: Path) -> list:
     """Each file below the source root that is chezmoi data by its name (`.chezmoidata.<anything>`, or a
     file in a `.chezmoidata/` folder), as "<path> (<why>)", relative to the source root (`src`, or the folder a `.chezmoiroot` in it
@@ -1169,7 +1183,7 @@ def shadowing_data(src: Path) -> list:
     chezmoi reads a `.chezmoidata.<format>` file and every file at any depth in a `.chezmoidata/`
     directory not only at the source root but in every directory it walks below it, .chezmoiignore
     notwithstanding, and a file read later replaces an earlier one's lists. A finding is by name: some are
-    ignored by chezmoi (`.chezmoidata.txt`, a dot file in `.chezmoidata/`), some make it fail first (a
+    ignored by chezmoi (`.chezmoidata.txt`, a dot file in `.chezmoidata/` whose first dot-led part does not start with `.chezmoi`; one that does makes chezmoi fail), some make it fail first (a
     `README.md` in `.chezmoidata/`, a data file in `.chezmoitemplates/`), some leave the render as it
     was (an empty file); the guard refuses all, and claims no effect in the part of a line that
     every kind shares. An apply walks no dot
@@ -1204,6 +1218,9 @@ def shadowing_data(src: Path) -> list:
     worktree is moved with `git worktree move`, in a terminal of the user's own; git refuses that for a
     clone, so a clone's line says to move the clone's folder as a plain folder, with no git command.
 
+    A link inside a git worktree or clone gets the checkout's step (checkout_note) and no unlink: removing
+    the link would edit a branch's files that step says not to touch (link_step).
+
     A link is removed with `unlink <path>`, and its line prints that command (UNLINK_HOW): `rm -r
     <link>/` with a trailing slash follows the link and empties the folder it points to (measured with
     GNU rm 9.12: "Not a directory", the target emptied, the link left; the test pins it on Linux). A
@@ -1220,10 +1237,14 @@ def shadowing_data(src: Path) -> list:
     unlink lists them. Every followed link with a target inside the tree has its line, even when the walk
     below it finds no file (a folder named `.chezmoidata.yaml` in the target still makes chezmoi fail). A
     link to a file that is itself a finding is treated alike: the link's line stands alone
-    (RERUN_AFTER_UNLINK_FILE) and the target's own line waits for the run after the unlink. A file is
+    (RERUN_AFTER_UNLINK_FILE) and the target's own line waits for the run after the unlink. So does a
+    link to a folder named like a data file, whether it is a `.chezmoidata` link or a link of that data
+    name: its line stands alone (RERUN_AFTER_UNLINK_DIR) and the target folder's own line waits. The link
+    wins because its `unlink` is the one step that cannot touch the target, while the folder's line asks
+    for the folder, and what is in it, to go. A file is
     looked at with `os.stat` before a byte of it is read: one that is not a regular file (a named pipe,
     which blocks a reader, a socket, a device, or a link to one) is listed as NOT_REGULAR and never opened;
-    chezmoi fails on a named pipe. Measured on
+    the line says nothing of chezmoi, whose answer to a pipe differs by kind (NOT_REGULAR). Measured on
     v2.74.2 with `chezmoi cat`: the data under a linked folder is read and replaces the root's. A
     symlink to a file inside a `.chezmoidata/` folder is read too, and so is a
     `.chezmoidata.<format>` name that links to a file. A symlinked subfolder inside a real
@@ -1253,16 +1274,29 @@ def shadowing_data(src: Path) -> list:
                       f" cannot be read ({e.strerror}). Remove no path below the link: `unlink {rel}`"
                       " removes the link itself and leaves the folder it points to") from None
 
+    def chezmoi_named_dirs(here: Path, dirnames: list) -> list:
+        """The folders in `here`, a folder inside a `.chezmoidata/` folder, that chezmoi refuses by name:
+        the first dot-led part below `.chezmoidata` starts with `.chezmoi` (measured on v2.74.2: it fails,
+        "not allowed in .chezmoidata directory", empty or not, at any depth, real or linked; a plain dot
+        folder ahead of it hides it). One that holds a file is left to that file's line; one that holds
+        none, and a link to a folder, has only its own."""
+        parts = here.relative_to(src).parts
+        if any(p.startswith(".") for p in parts[parts.index(".chezmoidata") + 1:]):
+            return []
+        return [d for d in sorted(dirnames) if d.startswith(".chezmoi")
+                and ((here / d).is_symlink() or not any(f for _, _, f in os.walk(here / d)))]
+
     def walk():
         for dirpath, dirnames, filenames in os.walk(src, onerror=raise_it):
             here = Path(dirpath)
             inside = ".chezmoidata" in here.relative_to(src).parts
+            chezmoi_dirs = chezmoi_named_dirs(here, dirnames) if inside else []
             folders = [] if inside or here == src else [
                 d for d in dirnames if is_data_format_name(d)]
             # Below a `.chezmoidata/` folder every folder is walked, a dot folder too, as in a linked one.
             dirnames[:] = sorted(d for d in dirnames
                                  if inside or not d.startswith(".") or d in APPLY_DOT_FOLDERS)
-            yield dirpath, filenames, None, folders
+            yield dirpath, filenames, None, folders, chezmoi_dirs
             if inside or here == src:
                 continue
             link = here / ".chezmoidata"
@@ -1276,8 +1310,8 @@ def shadowing_data(src: Path) -> list:
                     raise OSError(f"{link.relative_to(src)} is a symlink chezmoi cannot follow: {e}")
                 if not target.is_dir():
                     continue
-                for sub, _, names in os.walk(link, onerror=lambda e, l=link, t=target: raise_for(l, t, e)):
-                    yield sub, names, (link, target), []
+                for sub, subdirs, names in os.walk(link, onerror=lambda e, l=link, t=target: raise_for(l, t, e)):
+                    yield sub, names, (link, target), [], chezmoi_named_dirs(Path(sub), subdirs)
 
     items = list(walk())
     # A link whose target is inside the source tree: the target's own lines are held back. Printed with
@@ -1288,9 +1322,9 @@ def shadowing_data(src: Path) -> list:
     def in_tree(t: Path) -> bool:
         return t == real_src or t.is_relative_to(real_src)
 
-    in_tree_dirs = {via[1] for _, _, via, _ in items if via is not None and in_tree(via[1])}
-    plan = []  # (folder, via, base, files, data-named folders) of each item the walk produced
-    for dirpath, filenames, via, folders in items:
+    in_tree_dirs = {via[1] for _, _, via, _, _ in items if via is not None and in_tree(via[1])}
+    plan = []  # (folder, via, base, files, data-named folders, `.chezmoi*` folders) of each item the walk produced
+    for dirpath, filenames, via, folders, chezmoi_dirs in items:
         here = Path(dirpath)
         parts = here.relative_to(src).parts
         if ".chezmoidata" in parts:
@@ -1300,12 +1334,26 @@ def shadowing_data(src: Path) -> list:
         else:
             base = here
             files = [here / f for f in sorted(filenames) if f.startswith(".chezmoidata.")]
-        plan.append((here, via, base, files, folders))
+        plan.append((here, via, base, files, folders, chezmoi_dirs))
     # A file link whose target is a finding of its own: the link's line stands alone, as a folder link's does.
-    own = {f.resolve() for _, via, base, files, _ in plan if via is None and base != src
+    own = {f.resolve() for _, via, base, files, _, _ in plan if via is None and base != src
            for f in files if not f.is_symlink()}
     held_files = set()
-    for _, via, base, files, _ in plan:
+    # A folder named like a data file is a finding of its own, and so is the target of a link to one. As
+    # with a file, the link's line stands alone and the folder's waits: its step would remove what the
+    # link's `unlink` leaves. A `.chezmoidata` link to such a folder holds it back the same way.
+    own_dirs = set()
+    held_dirs = set(in_tree_dirs)
+    for here, via, base, _, folders, _ in plan:
+        if via is None and base != src:
+            for d in folders:
+                if (here / d).is_symlink():
+                    t = (here / d).resolve()
+                    if in_tree(t):
+                        held_dirs.add(t)
+                else:
+                    own_dirs.add((here / d).resolve())
+    for _, via, base, files, _, _ in plan:
         if via is None and base != src:
             for f in files:
                 if f.is_symlink():
@@ -1316,24 +1364,46 @@ def shadowing_data(src: Path) -> list:
                     if t in own:
                         held_files.add(t)
     linked = {}
-    for here, via, base, files, folders in plan:
+
+    def link_entry(via) -> list:
+        if via[0] not in linked:
+            linked[via[0]] = [via[0].relative_to(src), via[1], [], via[1] in in_tree_dirs]
+            found.append(linked[via[0]])
+        return linked[via[0]]
+
+    for here, via, base, files, folders, chezmoi_dirs in plan:
         if via is None and in_tree_dirs and any(here.resolve().is_relative_to(t) for t in in_tree_dirs):
             continue
-        if via is not None and via[0] not in linked and via[1] in in_tree_dirs:
+        if via is not None and via[1] in in_tree_dirs:
             # Every in-tree target is held back, so its link has a line even when the walk below it finds no file.
-            linked[via[0]] = [via[0].relative_to(src), via[1], [], True]
-            found.append(linked[via[0]])
+            link_entry(via)
         if base == src:
             continue
         for d in sorted(folders):
             rel = (here / d).relative_to(src)
             note = checkout_note(src, rel)
             if (here / d).is_symlink():
-                found.append(f"{rel} -> {(here / d).resolve()} (a link to a folder named like a data file; chezmoi"
-                             f" fails on it, \"is a directory\": {UNLINK_HOW % shlex.quote(str(rel))}{note})")
-            else:
+                t = (here / d).resolve()
+                step = f": {link_step(src, rel)}" if not note else ""
+                rerun = f". {rerun_text(src, rel, RERUN_AFTER_UNLINK_DIR)}" if t in own_dirs else ""
+                found.append(f"{rel} -> {t} (a link to a folder named like a data file; chezmoi"
+                             f" fails on it, \"is a directory\"{step}{note}{rerun})")
+            elif (here / d).resolve() not in held_dirs:
                 found.append(f"{rel} (a folder named like a data file; chezmoi fails on it, \"is a directory\""
                              f"{note})")
+        for d in chezmoi_dirs:
+            p = here / d
+            rel = p.relative_to(src)
+            why = ('a folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder; chezmoi fails on it,'
+                   ' "not allowed in .chezmoidata directory"')
+            if via is not None:
+                link_entry(via)[2].append(f"{p.relative_to(via[0])} ({why})")
+            elif p.is_symlink():
+                note = checkout_note(src, rel)
+                step = f": {link_step(src, rel)}" if not note else ""
+                found.append(f"{rel} -> {p.resolve()} (a link to {why}{step}{note})")
+            else:
+                found.append(f"{rel} ({why}{checkout_note(src, rel)})")
         for f in files:
             twin = src / f.relative_to(base)
             rel = f.relative_to(src)
@@ -1364,20 +1434,17 @@ def shadowing_data(src: Path) -> list:
                 why = f"same bytes as the checkout's {twin.relative_to(src)}, {tail}"
             if via is None and f.is_symlink():
                 target = f.resolve()
-                rerun = f". {RERUN_AFTER_UNLINK_FILE}" if target in held_files else ""
-                found.append(f"{rel} -> {target} (a link to a file: {UNLINK_HOW % shlex.quote(str(rel))};"
-                             f" {why}{checkout_note(src, rel)}{rerun})")
+                rerun = f". {rerun_text(src, rel, RERUN_AFTER_UNLINK_FILE)}" if target in held_files else ""
+                step = link_step(src, rel)
+                found.append(f"{rel} -> {target} (a link to a file: {step + '; ' if step else ''}"
+                             f"{why}{checkout_note(src, rel)}{rerun})")
             elif via is None:
                 found.append(f"{rel} ({why}{checkout_note(src, rel)})")
             else:
-                entry = linked.get(via[0])
-                if entry is None:
-                    entry = linked[via[0]] = [via[0].relative_to(src), via[1], [], via[1] in in_tree_dirs]
-                    found.append(entry)
-                entry[2].append(f"{f.relative_to(via[0])} ({why})")
+                link_entry(via)[2].append(f"{f.relative_to(via[0])} ({why})")
     return [x if isinstance(x, str) else
-            f"{x[0]} -> {x[1]} (a link to a folder: {UNLINK_HOW % shlex.quote(str(x[0]))}"
-            f"{checkout_note(src, x[0])}{'. ' + RERUN_AFTER_UNLINK if x[3] else ''}) holds: "
+            f"{x[0]} -> {x[1]} (a link to a folder{': ' + link_step(src, x[0]) if link_step(src, x[0]) else ''}"
+            f"{checkout_note(src, x[0])}{'. ' + rerun_text(src, x[0], RERUN_AFTER_UNLINK) if x[3] else ''}) holds: "
             + ("; ".join(x[2]) or "nothing of its own")
             for x in found]
 
