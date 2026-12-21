@@ -32,6 +32,58 @@ Entries are newest first.
 
 ---
 
+## 2026-12-20 (`sandbox-grants check` reads a `/x` rule as `~/.claude/x` and reports the sandbox off as EXPOSED; ACTION if the user settings lack `sandbox.enabled: true`)
+
+This entry amends the earlier `EXPOSED` entry of the same date. A file-tool rule written with one leading
+slash, `/x`, is now read as `~/.claude/x`. Claude Code anchors such a rule there in the user settings. It is
+matched against kept-out paths like any other path, and a deny written the same way clears it.
+
+The sandbox off is now its own `EXPOSED` line, read from more than the user settings' `false`:
+
+- The managed settings decide first. The check reads `managed-settings.json`, then each
+  `managed-settings.d/*.json` by name, and the last file that sets `sandbox.enabled` wins.
+- A quoted `"true"` or `"false"` there counts as that boolean, as Claude Code reads it. Only the
+  lower-case spellings count. Any other managed value is ignored.
+- A managed `false` is a line naming that file.
+- A managed `true` gives no line only when the user settings say `true` too. Otherwise the line names
+  the managed file. It says the check cannot see server-managed settings or a macOS profile. Under Claude
+  Code's default `managedSourcesBehavior`, either can outrank the managed files and set them aside.
+- With no managed boolean, the user settings decide. `false`, a missing key or a value that is not a
+  boolean is a line, since Claude Code's default is off. For a non-boolean value, the line says it is set.
+- Repository settings files are not read for this key.
+
+The check now reads managed settings for `sandbox.enabled` and INERT's keys only. A clean result speaks
+for what the check reads.
+
+**ACTION if `sandbox-grants check` prints a sandbox-off line.** Set `"sandbox": {"enabled": true}` in the
+domain's settings fragment. Removing a `false` is not enough, because an unset key is off too. Set it there
+even where a managed file already sets it to `true`. A machine whose check prints no such line has nothing
+to change. See `docs/reference/sandbox-grants.md`.
+
+---
+
+## 2026-12-20 (on macOS, `fleet-canonicals`' live-data check ignores case; ACTION if a Mac's record has a case-differing pair)
+
+On macOS a launch can now refuse a write folder that differs only in case from a live-data path. An example is a
+`canonicalData` folder `~/Data` beside a `liveDataPaths` entry `~/data`. The default macOS file system
+ignores case, so the two name one folder there. The matcher `fleet-canonicals` uses for the live-data
+check now folds case on macOS, and only there: Linux compares case exactly, as before. A write folder that
+contains a case-differing live-data path gets the same note from `access` as any other. `sandbox-grants
+check` loads the same matcher, so on macOS its kept-out check (EXPOSED) also reports an entry that differs
+from a kept-out path only in case. `fleet-decl --check` takes the same decision from `fleet-canonicals`. On
+macOS its `[liveDataPaths-overlap]` finding also reports a `canonicalData` or `canonicalWrites` path that
+differs from a live-data path only in case. Where `fleet-canonicals` cannot be loaded, it folds case on
+every platform. A deny still covers a path only by exact case, so on macOS a deny that
+differs in case clears nothing. Every caller of the matcher refuses or reports on a match, so the fold can
+add refusals and reports but never grants a path.
+
+**ACTION if a macOS machine's fleet record has such a pair.** The seat's launch is refused, naming the
+folder and the live-data path. Take the folder out of the seat's `canonicalData`, `canonicalWrites` or
+launch-file `allowWrite`. Or correct the case of a path that was meant to name a different folder. A record
+with no such pair starts every seat as before. See `docs/reference/fleet-sessions.md`.
+
+---
+
 ## 2026-12-20 (overlay-doctor: an `exact_` or `remove_` entry fails only over a target the other layer manages; nothing to do)
 
 No private-layer change. The cross-layer check flagged every `exact_` or `remove_` entry in either
@@ -122,25 +174,6 @@ record key that is absolute was already refused; the check is now written once. 
 
 ---
 
-## 2026-12-20 (on macOS, `fleet-canonicals`' live-data check ignores case; ACTION if a Mac's record has a case-differing pair)
-
-On macOS a launch can now refuse a write folder that differs only in case from a live-data path. An example is a
-`canonicalData` folder `~/Data` beside a `liveDataPaths` entry `~/data`. The default macOS file system
-ignores case, so the two name one folder there. The matcher `fleet-canonicals` uses for the live-data
-check now folds case on macOS, and only there: Linux compares case exactly, as before. A write folder that
-contains a case-differing live-data path gets the same note from `access` as any other. `sandbox-grants
-check` loads the same matcher, so on macOS its kept-out check (EXPOSED) also reports an entry that differs
-from a kept-out path only in case. A deny still covers a path only by exact case, so on macOS a deny that
-differs in case clears nothing. Every caller of the matcher refuses or reports on a match, so the fold can
-add refusals and reports but never grants a path.
-
-**ACTION if a macOS machine's fleet record has such a pair.** The seat's launch is refused, naming the
-folder and the live-data path. Take the folder out of the seat's `canonicalData`, `canonicalWrites` or
-launch-file `allowWrite`. Or correct the case of a path that was meant to name a different folder. A record
-with no such pair starts every seat as before. See `docs/reference/fleet-sessions.md`.
-
----
-
 ## 2026-12-20 (`sandbox-grants check` reports a write entry over a path kept out of sessions: EXPOSED; the data file gains `keptOut`; ACTION if the user settings reach a kept-out path)
 
 `sandbox-grants check` gains the finding `EXPOSED`. A write row in `.chezmoidata/sandbox-grants.toml` may
@@ -163,28 +196,23 @@ to it or broader, both as written and resolved. An entry strictly inside the den
 clears only when no match of it that reaches the kept-out path lies strictly inside the deny. Each
 `{a,b}` alternative is judged alone. So `~/.local/state/**` and `~/.local/state/*` clear under a deny of
 `~/.local/state/d`, and `~/.local/state/**/*` does not. That is the worst-case reading, provisional, and
-it can only over-report. A file-tool rule written with one leading slash, `/x`, is read as `~/.claude/x`,
-where Claude Code anchors it in the user settings. Some forms cannot be resolved: a file-tool rule written
-bare or with `./`, `Edit(~user/x)`, a relative added directory, an entry that is not a string. Each is its own EXPOSED line, naming the rule, the settings
+it can only over-report. Some forms cannot be resolved: a file-tool rule written bare, with `./` or
+with one leading slash `/x` (in the user settings `~/.claude/x`), `Edit(~user/x)`, a relative added
+directory, an entry that is not a string. Each is its own EXPOSED line, naming the rule, the settings
 file and a remedy that fits its case. The check does not resolve these forms yet, so no deny clears one.
 A bare rule is the exception: an `Edit(...)` deny over every kept-out path drops it. Each key that
-opens every path is its own EXPOSED line too: `sandbox.filesystem.default` "allow", `sandbox.filesystem.disabled`
-true, `permissions.defaultMode` "bypassPermissions". So is the sandbox off. A managed `sandbox.enabled`
-wins: `true` gives no line, `false` a line naming the managed file. Otherwise the user settings decide:
-`false`, a missing key or a non-boolean is a line, since Claude Code's default is off. Set it to `true`;
-removing it is not enough. Repository settings files are not read for this key. Globs are matched
-with `fleet-canonicals`' matcher, which the tool loads from that file. When that file is missing or does
-not load, the other lines still print and the check exits 2. It does not read
-`sandbox.excludedCommands`, `sandbox.allowUnsandboxedCommands`, the session's working directory (a write root), managed settings (apart from `sandbox.enabled` and
-INERT's keys), a repository's settings files (apart from INERT), a seat's launch file or `--add-dir`,
-so a clean result speaks for what it reads only.
+opens every path is its own EXPOSED line too: `sandbox.enabled` false, `sandbox.filesystem.default` "allow", `sandbox.filesystem.disabled`
+true, `permissions.defaultMode` "bypassPermissions". Globs are matched with `fleet-canonicals`' matcher,
+which the tool loads from that file; when that file is missing or does not load, the other lines still
+print and the check exits 2. It does not read `sandbox.excludedCommands`, `sandbox.allowUnsandboxedCommands`,
+the session's working directory (a write root), managed settings, a repository's settings files (apart
+from INERT), a seat's launch file or `--add-dir`, so a clean result speaks for the user settings only.
 `overlay-doctor` Tier G now counts `EXPOSED` lines, and `list --all` marks a kept-out row.
 
-**ACTION if the user settings reach a kept-out path** (an entry such as `~/.local/state`, or no
-`sandbox.enabled: true`, which makes `sandbox-grants check` print `EXPOSED` and exit 1): narrow the
-entry in the domain's settings fragment, because the apply rewrites the arrays it declares in
-`~/.claude/settings.json`. Delete a file-tool `permissions.allow` rule from the live file too, because the apply only appends to that array. For a
-sandbox-off line, set `"sandbox": {"enabled": true}` in the domain's settings fragment. A machine
+**ACTION if the user settings reach a kept-out path** (an entry such as `~/.local/state`, which makes
+`sandbox-grants check` print `EXPOSED` and exit 1): narrow the entry in the domain's settings fragment,
+because the apply rewrites the arrays it declares in `~/.claude/settings.json`. Delete a file-tool
+`permissions.allow` rule from the live file too, because the apply only appends to that array. A machine
 whose check prints no `EXPOSED` line has nothing to change. See `docs/reference/sandbox-grants.md`.
 
 ---
