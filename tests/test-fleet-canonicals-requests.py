@@ -1869,7 +1869,7 @@ def test_a_held_mark_lock_delays_marking_a_park_two_seconds_at_most(fleet):
     finally:
         with contextlib.suppress(OSError):
             os.close(fd)
-    assert took < 4 and r.out.count("was locked by another process for 2s") == 1, (took, r)
+    assert 2 <= took < 4 and r.out.count("was locked by another process for 2s") == 1, (took, r)
     assert _mark_ids(fleet) == ["r-1"], _mark(fleet)
 
 
@@ -1882,7 +1882,7 @@ def test_a_held_withdraw_lock_delays_a_cancel_two_seconds_at_most(fleet):
     finally:
         with contextlib.suppress(OSError):
             os.close(fd)
-    assert r.status == 0 and fleet.qp(rid, "cancelled").is_file() and took < 5, (took, r)
+    assert r.status == 0 and fleet.qp(rid, "cancelled").is_file() and 2 <= took < 5, (took, r)
     assert r.out.count("was held by another process for 2s; going on without it") == 1, r.out
 
 
@@ -1897,7 +1897,10 @@ def test_a_seat_holding_its_own_withdraw_lock_never_hangs_the_runner(fleet):
     finally:
         with contextlib.suppress(OSError):
             os.close(fd)
-    assert r.status == 0 and took < 8, (took, r)
+    assert r.status == 0 and 2 <= took < 8, (took, r)
+    # The pass ended because the wait for the lock ran out, and says so: the tool waited the whole 2 s
+    # and went on without the lock. A pass that never took the lock, or took it silently, shows neither.
+    assert r.out.count("was held by another process for 2s; going on without it") == 1, r.out
     assert [a.get("outcome") for a in audit_for(fleet, "r-held")] == ["cancelled"], fleet.audit_lines()
 
 
@@ -1939,6 +1942,66 @@ def test_a_fifo_at_the_snapshot_never_hangs_follow(fleet, monkeypatch):
     r, _ = _bounded(lambda: fleet.call(fleet.q.cmd_follow, ["alpha-canonical", "--as", HUB, "--wait", "0"],
                                        timer=False), 60, lambda: _release(fifos))
     assert _queued_doc(fleet)["verb"] == "refresh", r
+
+
+SNAPSHOT_CAP = 16 * 1024 * 1024     # the cap every reader of the snapshot has: 16 MiB, read as a regular file
+
+
+def _snapshot_of_size(fleet, size):
+    """The fleet's snapshot rewritten to exactly SIZE bytes: the same document and one padding field."""
+    doc = json.loads(fleet.snap.read_text())
+    doc["pad"] = ""
+    doc["pad"] = "x" * (size - len(json.dumps(doc).encode()))
+    text = json.dumps(doc)
+    assert len(text.encode()) == size
+    fleet.snap.write_text(text)
+
+
+def test_the_snapshot_read_takes_a_file_of_16_mib_and_refuses_one_byte_more(fleet):
+    _snapshot_of_size(fleet, SNAPSHOT_CAP)
+    assert isinstance(fleet.q.read_snapshot(), dict), "a snapshot of exactly the cap is read"
+    _snapshot_of_size(fleet, SNAPSHOT_CAP + 1)
+    assert fleet.q.read_snapshot() is None, "a snapshot one byte over the cap is refused"
+
+
+def test_the_snapshot_read_stops_at_the_cap_and_never_reads_a_large_file_whole(fleet, monkeypatch):
+    # A sparse file of 64 MiB costs no disk. A reader with no cap would read all of it.
+    with open(fleet.snap, "wb") as fh:
+        fh.truncate(4 * SNAPSHOT_CAP)
+    got = []
+    real_read = os.read
+    monkeypatch.setattr(os, "read", lambda fd, n: (lambda b: (got.append(len(b)), b)[1])(real_read(fd, n)))
+    snap = fleet.q.read_snapshot()
+    monkeypatch.undo()
+    assert snap is None, snap
+    assert sum(got) == SNAPSHOT_CAP + 1, "it read the cap and one byte more, and stopped: %d bytes" % sum(got)
+
+
+def test_a_snapshot_over_the_cap_refuses_a_request_and_says_why(fleet):
+    fleet.plant("r-big-snap", "up", "gamma-canonical", "gamma-canonical")
+    _snapshot_of_size(fleet, SNAPSHOT_CAP + 1)
+    r = fleet.call(fleet.q.cmd_serve, [], timer=False)
+    assert r.status == 0, r
+    fleet.expect("r-big-snap", "refused", "snapshot", "a snapshot over the cap is refused")
+    assert "is not a regular file of at most 16 MiB" in fleet.result("r-big-snap", "detail"), fleet.result_doc("r-big-snap")
+
+
+def _run_status(fleet):
+    p = subprocess.run([str(TOOL), "status"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True, env=dict(os.environ), timeout=60)
+    return p.returncode, p.stdout
+
+
+def test_fleet_canonicals_reads_the_snapshot_to_16_mib_and_refuses_one_byte_more(fleet):
+    # The tool's own reader (read_regular) has its own cap, so it has its own test. A file at the cap
+    # is read and refused for its age, not for its size; one byte over is refused for its size.
+    size_msg = "is not a regular file of at most 16 MiB"
+    _snapshot_of_size(fleet, SNAPSHOT_CAP)
+    rc, out = _run_status(fleet)
+    assert size_msg not in out, "a snapshot of exactly the cap is read (rc=%s): %s" % (rc, out)
+    _snapshot_of_size(fleet, SNAPSHOT_CAP + 1)
+    rc, out = _run_status(fleet)
+    assert rc != 0 and size_msg in out, "a snapshot one byte over the cap is refused (rc=%s): %s" % (rc, out)
 
 
 def test_park_a_session_id_that_is_no_safe_id_reaches_no_glob(fleet, monkeypatch):
@@ -4821,6 +4884,36 @@ def test_refresh_a_post_stop_snapshot_that_still_shows_the_seat_running_refuses(
         "refresh: a snapshot taken AFTER the stop that still shows the seat running refuses (control) (rc=%s): %s" % (r.status, r.out)
 
 
+def test_refresh_a_snapshot_over_the_cap_after_the_stop_is_never_retaken_and_refuses(fleet):
+    # After the stop the snapshot is replaced by one over 16 MiB. The wait reads it as not retaken: it
+    # waits the whole limit, then stops saying so, names the size, and launches nothing.
+    _refresh_fixture(fleet)
+
+    def write_over_the_cap():
+        deadline = time.time() + LOADED_WAIT
+        while time.time() < deadline:
+            try:
+                rows = json.loads(fleet.agents.read_text())
+            except (OSError, ValueError):
+                rows = None
+            if rows is not None and not any(r.get("name") == "gamma-canonical" for r in rows):
+                break
+            time.sleep(0.1)
+        # takenAt is after the stop, so a reader that took the file would call it retaken.
+        doc = {"version": 1, "takenAt": int(time.time()) + 5, "seats": {"gamma-canonical": {"state": "live", "pids": []}}}
+        doc["pad"] = "x" * (SNAPSHOT_CAP + 1 - len(json.dumps({**doc, "pad": ""}).encode()))
+        tmp = Path(str(fleet.snap) + ".n")
+        tmp.write_text(json.dumps(doc))
+        tmp.replace(fleet.snap)
+    t = threading.Thread(target=write_over_the_cap)
+    t.start()
+    r = fleet.fc("refresh", "gamma-canonical", env={"FLEET_REFRESH_SNAPSHOT_WAIT": "2"})
+    t.join()
+    assert r.status != 0 and "not retaken within 2s" in r.out and "or is not a\n  regular file of at most 16 MiB" in r.out \
+        and "started 1" not in r.out and "waited" not in r.out, \
+        "refresh: an over-cap snapshot after the stop is not retaken, and says so (rc=%s): %s" % (r.status, r.out)
+
+
 def test_refresh_a_post_stop_snapshot_still_running_refuses_under_a_slow_stop(fleet):
     """The same control with the stop taking 4 s, as on a loaded work Mac (2026-11-13), where a
     snapshot written on a fixed 3 s delay predated the stop and the refusal never came."""
@@ -6141,6 +6234,29 @@ MUTANTS = [
      "            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n            return True",
      "            fcntl.flock(fd, fcntl.LOCK_EX)\n            return True",
      "test_a_held_mark_lock_delays_marking_a_park_two_seconds_at_most"),
+    ("mark-lock-site-blocking", "only the park mark's lock blocks: the shared helper still bounds the other locks",
+     "            if not lock_bounded(lock_fd):\n",
+     "            fcntl.flock(lock_fd, fcntl.LOCK_EX)\n            if False:\n",
+     "test_a_held_mark_lock_delays_marking_a_park_two_seconds_at_most"),
+    ("mark-lock-site-silent", "only the park mark's lock is skipped, unwaited and unsaid",
+     "            if not lock_bounded(lock_fd):\n",
+     "            if False:\n",
+     "test_a_held_mark_lock_delays_marking_a_park_two_seconds_at_most"),
+    ("withdraw-lock-site-blocking-cancel", "only the withdraw lock blocks, and a cancel waits for ever",
+     "        if not lock_bounded(fd):\n",
+     "        fcntl.flock(fd, fcntl.LOCK_EX)\n        if False:\n",
+     "test_a_held_withdraw_lock_delays_a_cancel_two_seconds_at_most"),
+    ("withdraw-lock-site-silent", "only the withdraw lock is skipped, unwaited and unsaid, and the runner goes on",
+     "        if not lock_bounded(fd):\n",
+     "        if False:\n",
+     "test_a_seat_holding_its_own_withdraw_lock_never_hangs_the_runner"),
+    ("snapshot-cap-off", "the snapshot read has no size cap",
+     "SNAPSHOT_READ_MAX = 16 * 1024 * 1024\n", "SNAPSHOT_READ_MAX = 1 << 30\n",
+     "test_the_snapshot_read_stops_at_the_cap_and_never_reads_a_large_file_whole"),
+    ("read-bounded-truncates", "a file over the cap is returned cut at the cap, not refused",
+     "        return data if len(data) <= cap else None\n    except OSError:\n        return None\n    finally:\n        os.close(fd)\n\n\ndef read_json_bounded",
+     "        return data\n    except OSError:\n        return None\n    finally:\n        os.close(fd)\n\n\ndef read_json_bounded",
+     "test_the_snapshot_read_takes_a_file_of_16_mib_and_refuses_one_byte_more"),
     ("withdraw-lock-unbounded", "a seat holding its own withdraw lock stops the runner's pass",
      "        if not lock_bounded(fd):\n",
      "        fcntl.flock(fd, fcntl.LOCK_EX)\n        if False:\n",

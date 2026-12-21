@@ -341,7 +341,9 @@ def test_a_held_mark_lock_delays_the_wait_two_seconds_at_most(fl):
             os.close(fd)
     lines = out.decode().splitlines()
     assert p.returncode == 0 and lines[0].startswith("fleet-wait: watching") and lines[-1] == "heartbeat 1s", lines
-    assert err.decode().count("was locked by another process for 2s") == 1 and took < 4, (err.decode(), took)
+    # The wait went the full 2 s on the held lock before it went on without it: a tool that skipped the
+    # lock, or took it blocking, shows in the time or in the line.
+    assert err.decode().count("was locked by another process for 2s") == 1 and 2 <= took < 4, (err.decode(), took)
 
 
 def test_the_header_prints_before_the_mark_lock_is_waited_for(fl):
@@ -750,6 +752,33 @@ def test_a_snapshot_with_no_seats_is_watched_and_said(fl):
 
 def test_an_unreadable_snapshot_is_said(fl):
     (fl.state / "sessions.json").write_text("{not json")
+    p, header = start("--heartbeat", "0.3s", "--interval", "0.1s")
+    assert "seats NOT watched (no readable snapshot at" in header, header
+    assert finish(p) == (0, "heartbeat 0.3s")
+
+
+SNAPSHOT_CAP = 16 * 1024 * 1024     # the most the wait reads of the snapshot, as of any JSON file it watches
+
+
+def pad_snapshot_to(fl, size):
+    """The snapshot as `fl.snapshot` writes it, padded to exactly SIZE bytes with one extra field."""
+    fl.snapshot({"alpha-canonical": "live"})
+    path = fl.state / "sessions.json"
+    doc = json.loads(path.read_text())
+    doc["pad"] = ""
+    doc["pad"] = "x" * (size - len(json.dumps(doc).encode()))
+    path.write_text(json.dumps(doc))
+    assert path.stat().st_size == size
+
+
+def test_a_snapshot_of_16_mib_is_read_and_one_byte_more_is_not(fl):
+    """The cap on a JSON file the wait reads is 16 MiB: at it the snapshot is watched, one byte over it
+    reads as absent and the header says so."""
+    pad_snapshot_to(fl, SNAPSHOT_CAP)
+    p, header = start("--heartbeat", "0.3s", "--interval", "0.1s")
+    assert "seats watched (1 live" in header, header
+    finish(p)
+    pad_snapshot_to(fl, SNAPSHOT_CAP + 1)
     p, header = start("--heartbeat", "0.3s", "--interval", "0.1s")
     assert "seats NOT watched (no readable snapshot at" in header, header
     assert finish(p) == (0, "heartbeat 0.3s")
