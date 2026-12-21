@@ -767,7 +767,8 @@ the step above, after the apply has finished. No private layer has to change.
 
 Nothing to do after the apply, unless `pre` now refuses one: see below. **ACTION if a private layer's apply
 wrapper rewrites the guard's lines:** see the paragraph after the next one. A machine that keeps a git
-worktree outside `.claude/worktrees/` and `.worktrees/` has to move it (`git worktree move`). This amends the entry under it,
+worktree outside `.claude/worktrees/` and `.worktrees/` has to have it moved out of the source tree, by the user
+in a terminal of their own (`git worktree move`). This amends the entry under it,
 which named two forms the guard missed and said a follow-up would close them. This is that follow-up.
 
 `apply-suites.py pre` and `nested-data` now refuse three more forms. They also stop passing a nested data
@@ -792,9 +793,10 @@ words>" (a data name in `.chezmoitemplates/`, `.chezmoiscripts/` or `.chezmoiext
 extension in `.chezmoidata/`). The advice is to remove the file each line names, not the folder around
 it. A line for a link prints `unlink <path>`, with no trailing slash: on GNU `rm`, `rm -r <link>/` fails
 with "Not a directory" after it has emptied the folder the link points to. A finding below a folder that
-holds a `.git` entry (a linked worktree or a clone) says so and says to move that folder
-(`git worktree move`), not to delete files from it. A machine whose `pre` now refuses an up-to-date
-worktree kept outside a dot folder has to move that worktree, not delete files from it.
+holds a `.git` entry (a linked worktree or a clone) says so, says that folder has to leave the source
+tree, and says that moving it (`git worktree move`) is the user's to do, in a terminal of their own, so a session neither moves it nor
+deletes files from it. `pre`'s closing advice says the same. A machine whose `pre` now refuses an
+up-to-date worktree kept outside a dot folder needs it moved by the user, not its files deleted.
 
 **ACTION if a private layer's apply wrapper rewrites each guard line** (for example into a sentence that says
 the finding would replace the checkout's data and tells the reader to delete it or to make it match the
@@ -804,7 +806,8 @@ the guard refuses by name, and a finding may be ignored by chezmoi, make it fail
 render. Give no "make it match" for any finding: a copy with the same bytes is refused too, so matching the
 checkout clears nothing, and for a link it would mean editing the target outside the source tree. For a
 link, the line's own `unlink` command is the whole instruction. Do not turn a link line into "delete" of
-the path below the link.
+the path below the link. A wrapper that prints its own worktree command beside a line that already says
+the worktree move is the user's adds nothing more.
 
 The forms:
 
@@ -827,6 +830,18 @@ The forms:
 
 What else changed:
 
+- A link to a folder whose target is inside the source tree: the guard prints only the link's line, with
+  its `unlink`, and adds "Re-run after the unlink: the folder it points to may hold findings of its own."
+  Before, a target that was itself a nested data folder got a second set of lines. They said to remove its
+  files, so the two lines together emptied the folder. The run after the unlink lists the target's own
+  findings, and both runs block the apply. A link to a folder outside the tree is unchanged. So is a file link.
+- Correction of this entry's earlier text: a file or folder named `.chezmoidata.foo.yaml` (an extra
+  extension) is neither read nor a failure. Measured on chezmoi 2.74.2 with `chezmoi cat`: as a file, a
+  folder or a link to a folder it reads as nothing (exit 0, the root's data alone). `.chezmoidata.yaml`
+  as a folder fails ("is a directory"), and as a file it is read. The guard took the last extension. So it
+  refused a folder of that name and called a file of that name "read". It now tests the whole name. A
+  folder passes, and a file is still listed by its name, as "an apply ignores it".
+  `tests/test-nested-data-cli.py` pins each against `chezmoi cat`.
 - The guard no longer walks a `.chezmoi<name>/` folder an apply does not enter. Measured with `chezmoi
   cat`: data in `.chezmoifoo/`, `sub/.chezmoibar/`, `.chezmoidata.d/` and `.chezmoiignore.d/` is not read.
   The guard walks only `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`

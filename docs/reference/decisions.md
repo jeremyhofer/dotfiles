@@ -508,7 +508,11 @@ What it costs:
      below a `.chezmoidata/` folder or a plain folder, naming the link when the path passes through
      one. A `.chezmoidata.<format>` name that links to a file is read, and so is a link to a file
      inside a `.chezmoidata/` folder; each is listed with its target and an `unlink` command. A
-     `.chezmoidata.<format>` that is a folder, or links to one, fails in chezmoi and is listed. A
+     `.chezmoidata.<format>` that is a folder, or links to one, fails in chezmoi and is listed. The
+     name is exactly `.chezmoidata.<format>`: `.chezmoidata.foo.yaml` reads as nothing (measured).
+     When a link's target is inside the source tree, only the link's line is printed. It says to run
+     the check again after the unlink. Otherwise the target's own lines would ask for its files to
+     go beside the link's `unlink`. A
      symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked folder that holds
      data, are not read, so it leaves them.
    - It refuses by name, not by effect. Some of what it lists chezmoi ignores, fails on, or reads with

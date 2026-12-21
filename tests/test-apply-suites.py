@@ -1383,6 +1383,24 @@ def test_pre_names_a_link_and_the_advice_for_it_keeps_the_links_target(rig):
     assert rig.run("pre").returncode == 0
 
 
+def test_pre_blocks_on_a_link_to_a_nested_data_folder_in_the_tree_and_again_on_the_target_after_its_unlink(rig):
+    root_data(rig)
+    nested(rig, "real/.chezmoidata/x.yaml", "who: real\n")
+    target = rig.src / "real" / ".chezmoidata"
+    (rig.src / "sub").mkdir()
+    (rig.src / "sub" / ".chezmoidata").symlink_to(target, target_is_directory=True)
+    want = (target / "x.yaml").read_bytes()
+    first = rig.run("pre")
+    assert first.returncode == 1 and rig.nx_calls() == []
+    assert "Re-run after the unlink: the folder it points to may hold findings of its own." in first.stderr
+    assert "real/.chezmoidata/x.yaml (" not in first.stderr.replace("holds: x.yaml", "")
+    subprocess.run(["unlink", "sub/.chezmoidata"], cwd=rig.src, check=True)
+    second = rig.run("pre")
+    assert second.returncode == 1 and rig.nx_calls() == []
+    assert "real/.chezmoidata/x.yaml (the checkout has no .chezmoidata/x.yaml" in second.stderr
+    assert (target / "x.yaml").read_bytes() == want
+
+
 def test_pre_marks_a_finding_in_a_git_worktree_and_the_advice_says_to_move_that_folder_first(rig):
     root_data(rig)
     nested(rig, "wt/.chezmoidata/grants.toml", "x = [1]\n")
@@ -1391,11 +1409,14 @@ def test_pre_marks_a_finding_in_a_git_worktree_and_the_advice_says_to_move_that_
     out = rig.run("pre")
     assert out.returncode == 1
     lines = {ln.strip().split(" (")[0]: ln.strip() for ln in out.stderr.splitlines() if " (" in ln}
-    assert "it sits in a git worktree or clone at wt: move that folder" in lines["wt/.chezmoidata/grants.toml"]
+    assert "it sits in a git worktree or clone at wt: that folder has to leave the source tree" in lines[
+        "wt/.chezmoidata/grants.toml"]
     assert "worktree" not in lines["plain/.chezmoidata.yaml"]
     advice = out.stderr[out.stderr.index("Paths are relative"):]
-    assert advice.index("A line that says it sits in a git worktree or clone: move that folder") < advice.index(
+    assert advice.index("A line that says it sits in a git worktree or clone: that folder has to leave the source"
+                        " tree, and moving it (`git worktree move`) is the user's to do, in a terminal of their own") < advice.index(
         "Every other line: remove the file it names")
+    assert ".claude/worktrees/" not in advice, advice
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")

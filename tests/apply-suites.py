@@ -1099,7 +1099,17 @@ def chezmoi_source_root(src: Path) -> Path:
 
 
 DATA_FORMATS = (".json", ".jsonc", ".toml", ".yaml", ".yml")
+
+
+def is_data_format_name(name: str) -> bool:
+    """True for exactly `.chezmoidata.<format>` (`.chezmoidata.yaml`). Measured on chezmoi 2.74.2 with
+    `chezmoi cat`: `.chezmoidata.foo.yaml`, `.chezmoidata.foo.bar.yaml` and `.chezmoidata.yaml.bak` are
+    read as nothing, whether a file or a folder, so only the whole name before the one extension
+    decides (a `Path.suffix` test alone takes the last extension and misses that)."""
+    p = Path(name)
+    return p.stem == ".chezmoidata" and p.suffix in DATA_FORMATS
 NOT_ALLOWED_IN = (".chezmoiexternals", ".chezmoiscripts", ".chezmoitemplates")
+RERUN_AFTER_UNLINK = "Re-run after the unlink: the folder it points to may hold findings of its own."
 UNLINK_HOW = ("remove the link itself with `unlink %s`, never its target and never with a trailing slash"
               " (`rm -r` on a path with one follows the link and empties the folder it points to)")
 
@@ -1110,8 +1120,9 @@ def chezmoi_reading(rel: Path) -> str:
     repeats each measurement against the chezmoi on the machine): a data name below `.chezmoiexternals/`,
     `.chezmoiscripts/` or `.chezmoitemplates/` fails ("not allowed in <folder> directory"); below a
     `.chezmoidata/` folder a file with a dot name anywhere under the folder is ignored, and one of an
-    unlisted extension fails ("unknown format"); a `.chezmoidata.<ext>` file is read for a listed
-    extension and ignored for any other (`.txt`, `.yaml.bak`)."""
+    unlisted extension fails ("unknown format"); a file named exactly `.chezmoidata.<ext>` is read for
+    a listed extension and ignored for any other name (`.chezmoidata.txt`, `.chezmoidata.yaml.bak`,
+    `.chezmoidata.foo.yaml`: is_data_format_name)."""
     parts = rel.parts
     for p in parts:
         if p in NOT_ALLOWED_IN:
@@ -1121,7 +1132,7 @@ def chezmoi_reading(rel: Path) -> str:
         if any(p.startswith(".") for p in below):
             return "ignored"
         return "read" if Path(below[-1]).suffix in DATA_FORMATS else "fails: unknown format"
-    return "read" if Path(parts[-1]).suffix in DATA_FORMATS else "ignored"
+    return "read" if is_data_format_name(parts[-1]) else "ignored"
 
 
 def checkout_note(src: Path, rel: Path) -> str:
@@ -1130,8 +1141,9 @@ def checkout_note(src: Path, rel: Path) -> str:
     entry, not git, so a machine without git gets the note too."""
     for parent in rel.parents:
         if parent != Path(".") and os.path.lexists(src / parent / ".git"):
-            return (f"; it sits in a git worktree or clone at {parent}: move that folder out of the source"
-                    " tree (`git worktree move`), do not delete files from it")
+            return (f"; it sits in a git worktree or clone at {parent}: that folder has to leave the source"
+                    " tree, and moving it is the user's to do, in a terminal of their own"
+                    " (`git worktree move`); do not move it yourself and do not delete files from it")
     return ""
 
 
@@ -1174,7 +1186,8 @@ def shadowing_data(src: Path) -> list:
     data is that folder's), so a root named for a dot folder is still checked.
 
     A finding below a folder that holds a `.git` entry (a linked worktree, or a clone) says so and says
-    to move that folder out of the source tree, not to delete files from it (checkout_note).
+    that folder has to leave the source tree, that moving it (`git worktree move`) is the user's to do, in a terminal of their own,
+    and that no file in it is to be deleted (checkout_note).
 
     A link is removed with `unlink <path>`, and its line prints that command (UNLINK_HOW): `rm -r
     <link>/` with a trailing slash follows the link and empties the folder it points to (measured with
@@ -1185,7 +1198,11 @@ def shadowing_data(src: Path) -> list:
     error below one (OSError, exit 2) names the link too, never the file below it, because removing a
     path through the link deletes the target's file. A file that is a symlink is listed as `<path> ->
     <target> (a link to a file ...)` when it is found in the source tree, and as an unmarked entry of
-    the link's line when it is below a linked folder (the link's `unlink` covers it). Measured on
+    the link's line when it is below a linked folder (the link's `unlink` covers it). When the link's
+    target is inside the source tree, the findings of the target's own folder are left out of that run
+    (RERUN_AFTER_UNLINK, said on the link's line): printed beside the link's line they would tell the
+    reader to remove the target's files, and the two lines together empty the target. The run after the
+    unlink lists them. Measured on
     v2.74.2 with `chezmoi cat`: the data under a linked folder is read and replaces the root's. A
     symlink to a file inside a `.chezmoidata/` folder is read too, and so is a
     `.chezmoidata.<format>` name that links to a file. A symlinked subfolder inside a real
@@ -1220,7 +1237,7 @@ def shadowing_data(src: Path) -> list:
             here = Path(dirpath)
             inside = ".chezmoidata" in here.relative_to(src).parts
             folders = [] if inside or here == src else [
-                d for d in dirnames if d.startswith(".chezmoidata.") and Path(d).suffix in DATA_FORMATS]
+                d for d in dirnames if is_data_format_name(d)]
             # Below a `.chezmoidata/` folder every folder is walked, a dot folder too, as in a linked one.
             dirnames[:] = sorted(d for d in dirnames
                                  if inside or not d.startswith(".") or d in APPLY_DOT_FOLDERS)
@@ -1241,9 +1258,18 @@ def shadowing_data(src: Path) -> list:
                 for sub, _, names in os.walk(link, onerror=lambda e, l=link, t=target: raise_for(l, t, e)):
                     yield sub, names, (link, target), []
 
+    items = list(walk())
+    # A link whose target is inside the source tree: the target's own lines are held back. Printed with
+    # the link's line, they would tell the reader to remove the target's files, and the two lines
+    # together empty the folder. The link's line says to run the check again after its unlink.
+    real_src = src.resolve()
+    in_tree = {via[1] for _, _, via, _ in items
+               if via is not None and (via[1] == real_src or via[1].is_relative_to(real_src))}
     linked = {}
-    for dirpath, filenames, via, folders in walk():
+    for dirpath, filenames, via, folders in items:
         here = Path(dirpath)
+        if via is None and in_tree and any(here.resolve().is_relative_to(t) for t in in_tree):
+            continue
         parts = here.relative_to(src).parts
         if ".chezmoidata" in parts:
             # Every file at any depth in the outermost `.chezmoidata/` folder counts.
@@ -1290,12 +1316,12 @@ def shadowing_data(src: Path) -> list:
             else:
                 entry = linked.get(via[0])
                 if entry is None:
-                    entry = linked[via[0]] = [via[0].relative_to(src), via[1], []]
+                    entry = linked[via[0]] = [via[0].relative_to(src), via[1], [], via[1] in in_tree]
                     found.append(entry)
                 entry[2].append(f"{f.relative_to(via[0])} ({why})")
     return [x if isinstance(x, str) else
             f"{x[0]} -> {x[1]} (a link to a folder: {UNLINK_HOW % shlex.quote(str(x[0]))}"
-            f"{checkout_note(src, x[0])}) holds: " + "; ".join(x[2])
+            f"{checkout_note(src, x[0])}{'. ' + RERUN_AFTER_UNLINK if x[3] else ''}) holds: " + "; ".join(x[2])
             for x in found]
 
 
@@ -1363,10 +1389,12 @@ def pre() -> int:
             " in a `.chezmoidata/` folder; this check does not judge whether it changes an apply's render):\n  "
             + "\n  ".join(shadows)
             + "\n  Paths are relative to the source root. A line that says it sits in a git worktree or clone:"
-            " move that folder under `.claude/worktrees/` or `.worktrees/` (`git worktree move`), do not delete"
-            " files from it. Every other line: remove the file it names, nothing more. A line `path ->"
-            " target` names a link: run the `unlink` command it prints, never `rm -r` on the path with a"
-            " trailing slash and never anything on the target. A copy of the checkout's own data counts too."
+            " that folder has to leave the source tree, and moving it (`git worktree move`) is the user's to do, in a terminal of their own,"
+            " so do not move it and do not delete files from it. Every other line: remove the file it names,"
+            " nothing more. A line `path -> target` names a link: run the `unlink` command it prints, never"
+            " `rm -r` on the path with a trailing slash and never anything on the target. A link whose"
+            " target is inside the source tree says to run the check again after the unlink. A copy of the"
+            " checkout's own data counts too."
             " Apply ABORTED, nothing was deployed.")
         refuse("nested chezmoi data below the source root: " + "; ".join(shadows), None)
         return 1
