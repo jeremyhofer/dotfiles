@@ -103,9 +103,9 @@ def test_a_byte_identical_nested_file_is_refused(src: Path) -> None:
     r = nested(src)
     assert r.returncode == 1, r.stderr
     assert r.stdout.splitlines() == [
-        "nested/same/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, still read by an apply)",
+        "nested/same/.chezmoidata.toml (.chezmoidata.toml holds a copy of this data; same bytes as the checkout's .chezmoidata.toml, still read by an apply)",
         "nested/same/.chezmoidata/grants.yaml"
-        " (same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
+        " (.chezmoidata/grants.yaml holds a copy of this data; same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
 
 
 def test_no_nested_data_passes(src: Path) -> None:
@@ -179,9 +179,9 @@ def test_a_byte_identical_data_file_under_node_modules_is_refused(src: Path) -> 
     r = nested(src)
     assert r.returncode == 1, r.stderr
     assert r.stdout.splitlines() == [
-        "node_modules/n/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, still read by an apply)",
+        "node_modules/n/.chezmoidata.toml (.chezmoidata.toml holds a copy of this data; same bytes as the checkout's .chezmoidata.toml, still read by an apply)",
         "node_modules/n/.chezmoidata/grants.yaml"
-        " (same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
+        " (.chezmoidata/grants.yaml holds a copy of this data; same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
 
 
 def test_node_modules_is_read_for_data_names_only(src: Path) -> None:
@@ -225,7 +225,7 @@ def test_a_deep_data_file_is_named_with_its_roots_file_at_the_same_relative_path
     (same / "a.yaml").write_text("y: 1\n")
     r = nested(src)
     assert r.returncode == 1 and r.stdout.splitlines() == [
-        "sub/.chezmoidata/deep/a.yaml (same bytes as the checkout's .chezmoidata/deep/a.yaml, still read by an apply)"]
+        "sub/.chezmoidata/deep/a.yaml (.chezmoidata/deep/a.yaml holds a copy of this data; same bytes as the checkout's .chezmoidata/deep/a.yaml, still read by an apply)"]
     (same / "a.yaml").write_text("y: 2\n")
     r = nested(src)
     assert r.returncode == 1 and r.stdout.splitlines() == [
@@ -313,7 +313,7 @@ def test_with_a_chezmoiroot_the_roots_own_data_is_the_comparison(tmp_path: Path)
     r = nested(tmp_path)
     assert r.returncode == 1, r.stderr
     assert r.stdout.splitlines() == [
-        "sub/.chezmoidata/grants.yaml (same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
+        "sub/.chezmoidata/grants.yaml (.chezmoidata/grants.yaml holds a copy of this data; same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
 
 
 @pytest.mark.parametrize("text", [".missing", "../outside", "/etc"])
@@ -373,7 +373,10 @@ def test_a_symlink_to_a_folder_that_leads_back_up_terminates(src: Path) -> None:
     target = linked(src)
     (target / "back").symlink_to(src, target_is_directory=True)
     r = nested(src)
-    assert r.returncode == 1, r.stderr
+    # The link back up reaches every data file, so its `unlink` comes first; it removes no file.
+    assert r.returncode == 1 and r.stdout.count("\n") == 1 and "so remove the link itself" in r.stdout, r.stdout
+    subprocess.run(printed_command(r.stdout, "unlink"), cwd=src, check=True)
+    r = nested(src)
     assert r.stdout.count("\n") == 1 and "holds: x.yaml (" in r.stdout
 
 
@@ -415,8 +418,11 @@ def test_a_plain_symlinked_folder_holding_data_is_not_read(src: Path) -> None:
     (src / "holder" / ".chezmoidata.yaml").write_text("who: plainlink\n")
     (src / "sub2").symlink_to(src / "holder", target_is_directory=True)
     r = nested(src)
-    # The folder itself is a plain folder with data, so it is refused by its own name only.
-    assert r.stdout.splitlines() == ["holder/.chezmoidata.yaml (the checkout has no .chezmoidata.yaml)"]
+    # The link reaches the folder's data, so the data is held and the link's line is the one printed.
+    [line] = r.stdout.splitlines()
+    assert line.startswith("sub2 -> ") and "keep its target" in line, line
+    follow_to_exit_0(src)
+    assert (src / "sub2" / ".kept-chezmoidata.yaml").read_text() == "who: plainlink\n"
 
 
 # --- a file that is a link, a file chezmoi cannot read, and a dot folder inside a data folder ---
@@ -1411,7 +1417,10 @@ def follow_one_run(text: str, s: Path) -> None:
         if "`unlink " in line:
             subprocess.run(printed_command(line, "unlink"), cwd=s, check=True)
             continue
-        assert " -> " not in line.split(" (")[0], "a link line with no unlink: " + line
+        if one_step(line):
+            subprocess.run(["sh", "-ec", one_step(line)], cwd=s, check=True)
+            continue
+        assert " -> " not in line.split(" (")[0], "a link line with no step: " + line
         victim = s / line.split(" (")[0]
         if victim.is_dir():
             shutil.rmtree(victim)
@@ -1654,13 +1663,14 @@ def test_a_target_inside_a_checkout_is_copied_and_the_checkout_is_left_as_it_was
     assert hashes(s / "wt") == before and (s / ".chezmoidata.yaml").read_text() == "k: 1\n"
 
 
-def test_a_chain_through_a_link_the_guard_does_not_know_is_copied_so_that_link_keeps_its_target(
+def test_a_chain_through_a_link_that_is_not_data_is_copied_so_that_link_keeps_its_target(
         tmp_path: Path) -> None:
     s = build(tmp_path, [("source/real/.chezmoidata.yaml", "k: 1\n"), ("source/mid", "-> real/.chezmoidata.yaml"),
                          ("source/.chezmoidata.yaml", "-> mid")])
-    line = one_root_line(s, ".chezmoidata.yaml", s / "real" / ".chezmoidata.yaml")
+    [line] = [x for x in nested(s).stdout.splitlines() if x.startswith(".chezmoidata.yaml -> ")]
     do_step(line, s)
     assert commands(line).startswith("cp -RL "), line
+    follow_to_exit_0(s)
     assert (s / "mid").read_text() == "k: 1\n"
 
 
@@ -1775,6 +1785,263 @@ def test_chezmoi_renders_the_same_before_and_after_a_root_links_step(crig: Rig, 
     do_step(r.stdout.splitlines()[0], crig.src)
     passes(crig.src)
     assert crig.cat() == (0, "x")
+
+
+# --- a link anywhere else in the checkout that reaches nested data ----------------------------------
+# A template, the ignore list or any other file can be a link to nested data. The guard listed the target
+# for removal, and removing it loses what the link reads.
+
+def one_step(line: str) -> str | None:
+    found = [c for c in line.split("`")[1::2] if c.startswith(("unlink ", "cp ", "mv "))]
+    return found[0] if found else None
+
+
+def follow_to_exit_0(s: Path, source: Path | None = None) -> list:
+    """Run one step at a time, as a reader would, and remove the listed files once no step is left. Returns
+    every run's output."""
+    source = source or s
+    runs = []
+    for _ in range(20):
+        r = nested(s)
+        runs.append(r.stdout)
+        if r.returncode == 0:
+            return runs
+        assert r.returncode == 1 and r.stdout, (r.returncode, r.stdout, r.stderr)
+        steps = [c for c in map(one_step, r.stdout.splitlines()) if c]
+        if steps:
+            subprocess.run(["sh", "-ec", steps[0]], cwd=source, check=True)
+            continue
+        for line in r.stdout.splitlines():
+            assert " -> " not in line.split(" (")[0], "a link line with no step: " + line
+            victim = source / line.split(" (")[0]
+            shutil.rmtree(victim) if victim.is_dir() else victim.unlink()
+    raise AssertionError("no exit 0 after 20 runs:\n" + "\n".join(runs))
+
+
+LINKERS = [".chezmoitemplates/t", ".chezmoiignore", ".chezmoiscripts/run_a.sh", ".chezmoiexternal.toml",
+           ".chezmoiexternals/a.toml", ".chezmoiremove", ".chezmoi.toml.tmpl", ".chezmoiversion", "dot_file",
+           "sub2/dot_file", ".claude/notes"]
+
+
+@pytest.mark.parametrize("style", ["relative", "absolute"])
+@pytest.mark.parametrize("linker", LINKERS)
+def test_a_link_to_nested_data_holds_it_and_the_steps_keep_what_the_link_reads(
+        out: Path, linker: str, style: str) -> None:
+    target = out / "sub" / ".chezmoidata.yaml"
+    target.parent.mkdir()
+    target.write_text("kept: 1\n")
+    link = out / linker
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(os.path.relpath(target, link.parent) if style == "relative" else target)
+    r = nested(out)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    [line] = r.stdout.splitlines()
+    assert line.startswith(f"{linker} -> {os.path.realpath(target)} (") and "keep its target" in line, line
+    follow_to_exit_0(out)
+    assert link.read_text() == "kept: 1\n"
+
+
+def test_a_link_in_the_checkout_above_a_chezmoiroot_holds_its_target(tmp_path: Path) -> None:
+    s = tmp_path / "source"
+    (s / "home" / "sub").mkdir(parents=True)
+    (s / "home" / "sub" / ".chezmoidata.yaml").write_text("home\n")
+    (s / ".chezmoiroot").symlink_to("home/sub/.chezmoidata.yaml")
+    r = nested(s)
+    [line] = r.stdout.splitlines()
+    assert line.startswith("../.chezmoiroot -> ") and "keep its target" in line, line
+    runs = follow_to_exit_0(s, s / "home")
+    assert (s / ".chezmoiroot").read_text() == "home\n"
+    assert any("../.chezmoiroot holds a copy" in text for text in runs), runs
+
+
+@pytest.mark.parametrize("chain", [
+    [(".chezmoitemplates/t", "../one"), ("one", "two"), ("two", "sub/.chezmoidata.yaml")],
+    [(".chezmoiignore", "dirlink/.chezmoidata.yaml"), ("dirlink", "sub")],
+    [(".chezmoitemplates/a", "../sub/.chezmoidata.yaml"), (".chezmoiignore", "sub/.chezmoidata.yaml")],
+])
+def test_links_through_a_chain_keep_what_they_read(out: Path, chain: list) -> None:
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata.yaml").write_text("kept: 1\n")
+    for rel, target in chain:
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        (out / rel).symlink_to(target)
+    r = nested(out)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert all(" -> " in line.split(" (")[0] for line in r.stdout.splitlines()), r.stdout
+    follow_to_exit_0(out)
+    for rel, _ in chain:
+        if rel.startswith(".chezmoi"):
+            assert (out / rel).read_text() == "kept: 1\n", rel
+
+
+@pytest.mark.parametrize("data", [".chezmoidata.yaml", ".chezmoidata/a.yaml", "deep/.chezmoidata.toml"])
+@pytest.mark.parametrize("linker", [".chezmoitemplates/d", "shortcut"])
+def test_a_link_to_a_folder_that_holds_data_keeps_the_data_and_says_what_to_repair(
+        out: Path, linker: str, data: str) -> None:
+    target = out / "sub" / data
+    target.parent.mkdir(parents=True)
+    target.write_text("kept: 1\n")
+    (out / "sub" / "other").write_text("o\n")
+    link = out / linker
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(os.path.relpath(out / "sub", link.parent))
+    r = nested(out)
+    [line] = r.stdout.splitlines()
+    assert line.startswith(f"{linker} -> ") and "keep its target" in line and "repair" in line, line
+    follow_to_exit_0(out)
+    kept = [p for p in (out / "sub").rglob("*") if p.is_file() and p.read_text() == "kept: 1\n"]
+    assert len(kept) == 1 and (link / kept[0].relative_to(out / "sub")).read_text() == "kept: 1\n"
+    rel = kept[0].relative_to(out / "sub")
+    assert f"{linker}/{rel.parent if rel.parent.name.startswith('.kept-') else rel}" in line, line
+
+
+def test_a_link_to_a_data_folder_keeps_what_it_reads(out: Path) -> None:
+    (out / "sub" / ".chezmoidata").mkdir(parents=True)
+    (out / "sub" / ".chezmoidata" / "a.yaml").write_text("kept: 1\n")
+    (out / ".chezmoitemplates").mkdir()
+    (out / ".chezmoitemplates" / "d").symlink_to("../sub/.chezmoidata")
+    follow_to_exit_0(out)
+    assert (out / ".chezmoitemplates" / "d" / "a.yaml").read_text() == "kept: 1\n"
+
+
+def test_a_folder_link_waits_until_no_file_link_reaches_the_data(out: Path) -> None:
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata.yaml").write_text("kept: 1\n")
+    (out / ".chezmoiignore").symlink_to("sub/.chezmoidata.yaml")
+    (out / "shortcut").symlink_to("sub")
+    (out / ".chezmoidata.toml").symlink_to("sub/.chezmoidata.yaml")
+    follow_to_exit_0(out)
+    assert (out / ".chezmoiignore").read_text() == "kept: 1\n"
+    assert (out / ".chezmoidata.toml").read_text() == "kept: 1\n"
+
+
+def test_a_link_inside_a_checkout_that_reaches_data_outside_it_holds_it_and_prints_no_step(out: Path) -> None:
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata.yaml").write_text("kept: 1\n")
+    (out / "wt").mkdir()
+    (out / "wt" / ".git").write_text("gitdir: /elsewhere\n")
+    (out / "wt" / "lnk").symlink_to("../sub/.chezmoidata.yaml")
+    r = nested(out)
+    [line] = r.stdout.splitlines()
+    assert line.startswith("wt/lnk -> ") and "git worktree move" in line and one_step(line) is None, line
+
+
+def test_a_loop_of_links_holds_nothing_and_stops_nothing(out: Path) -> None:
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata.yaml").write_text("k: 1\n")
+    (out / "a").symlink_to("b")
+    (out / "b").symlink_to("a")
+    (out / "dangling").symlink_to("sub/none")
+    r = nested(out)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert r.stdout.splitlines() == ["sub/.chezmoidata.yaml (the checkout has no .chezmoidata.yaml)"]
+
+
+def test_the_root_lines_step_leaves_a_template_link_to_the_same_data_whole(out: Path) -> None:
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata.yaml").write_text("kept: 1\n")
+    (out / ".chezmoidata.yaml").symlink_to("sub/.chezmoidata.yaml")
+    (out / ".chezmoitemplates").mkdir()
+    (out / ".chezmoitemplates" / "t").symlink_to("../sub/.chezmoidata.yaml")
+    r = nested(out)
+    [root] = [x for x in r.stdout.splitlines() if x.startswith(".chezmoidata.yaml -> ")]
+    do_step(root, out)
+    assert (out / ".chezmoitemplates" / "t").read_text() == "kept: 1\n"
+
+
+def test_the_run_after_a_copy_says_which_file_holds_the_data(out: Path) -> None:
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata.yaml").write_text("kept: 1\n")
+    (out / "sub2").mkdir()
+    (out / "sub2" / ".chezmoidata.yaml").symlink_to("../sub/.chezmoidata.yaml")
+    (out / ".chezmoidata.yaml").symlink_to("sub/.chezmoidata.yaml")
+    [root] = [x for x in nested(out).stdout.splitlines() if x.startswith(".chezmoidata.yaml -> ")]
+    do_step(root, out)
+    [line] = nested(out).stdout.splitlines()
+    subprocess.run(printed_command(line, "unlink"), cwd=out, check=True)
+    [line] = nested(out).stdout.splitlines()
+    assert line.startswith("sub/.chezmoidata.yaml (") and "(.chezmoidata.yaml holds a copy of this data; " in line, line
+
+
+def test_a_folder_link_through_a_data_folder_link_is_copied_and_both_are_ended(out: Path) -> None:
+    (out / "store").mkdir()
+    (out / "store" / "a.yaml").write_text("kept: 1\n")
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata").symlink_to("../store")
+    (out / "shortcut").symlink_to("sub/.chezmoidata")
+    follow_to_exit_0(out)
+    assert (out / "shortcut" / "a.yaml").read_text() == "kept: 1\n"
+
+
+def test_a_folder_link_into_data_that_holds_data_names_gets_no_step(out: Path) -> None:
+    (out / "sub" / ".chezmoidata" / "x").mkdir(parents=True)
+    (out / "sub" / ".chezmoidata" / "x" / ".chezmoidata.yaml").write_text("kept: 1\n")
+    (out / "shortcut").symlink_to("sub/.chezmoidata")
+    r = nested(out)
+    [line] = r.stdout.splitlines()
+    assert line.startswith("shortcut -> ") and "by hand" in line and one_step(line) is None, line
+
+
+def test_a_link_inside_nested_data_is_unlinked_not_copied(out: Path) -> None:
+    (out / "sub" / ".chezmoidata").mkdir(parents=True)
+    (out / "other" / ".chezmoidata").mkdir(parents=True)
+    (out / "other" / ".chezmoidata" / "a.yaml").write_text("kept: 1\n")
+    (out / "sub" / ".chezmoidata" / "lnk").symlink_to("../../other/.chezmoidata")
+    r = nested(out)
+    [line] = r.stdout.splitlines()
+    assert line.startswith("sub/.chezmoidata/lnk -> ") and one_step(line) == "unlink sub/.chezmoidata/lnk", line
+
+
+def test_a_rename_names_each_other_link_it_leaves_to_repoint(out: Path) -> None:
+    (out / "sub" / "x").mkdir(parents=True)
+    (out / "sub" / ".chezmoidata.yaml").write_text("kept: 1\n")
+    (out / "one").symlink_to("sub")
+    (out / "two").symlink_to("sub")
+    r = nested(out)
+    lines = r.stdout.splitlines()
+    assert [x.split(" -> ")[0] for x in lines] == ["one", "two"], r.stdout
+    assert "Repoint two too" in lines[0] and "Repoint one too" in lines[1], r.stdout
+    follow_to_exit_0(out)
+    assert (out / "two" / ".kept-chezmoidata.yaml").read_text() == "kept: 1\n"
+
+
+@pytest.mark.parametrize("hop", [".chezmoidata/hop", ".chezmoitemplates/.chezmoidata"])
+def test_a_link_that_another_goes_through_is_not_unlinked_first(out: Path, hop: str) -> None:
+    (out / "sub").mkdir()
+    (out / "sub" / ".chezmoidata.toml").write_text("kept = 1\n")
+    (out / hop).parent.mkdir(exist_ok=True)
+    (out / hop).symlink_to("../sub/.chezmoidata.toml")
+    (out / ".chezmoiignore").symlink_to(hop)
+    [line] = [x for x in nested(out).stdout.splitlines() if x.startswith(f"{hop} -> ")]
+    assert one_step(line) is None and ".chezmoiignore" in line, line
+    follow_to_exit_0(out)
+    assert (out / ".chezmoiignore").read_text() == "kept = 1\n"
+
+
+def test_a_data_link_through_an_outside_link_is_unlinked_before_it(out: Path) -> None:
+    (out / "sub").mkdir()
+    (out / "sub" / "f").symlink_to(".")
+    (out / "sub" / ".chezmoidata.yaml").symlink_to("f")
+    (out / "sub" / "a.yaml").write_text("kept: 1\n")
+    follow_to_exit_0(out)
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("kind", ["template", "ignore"])
+def test_chezmoi_renders_the_same_before_and_after_the_steps_for_a_link(crig: Rig, kind: str) -> None:
+    (crig.src / "sub").mkdir()
+    (crig.src / "sub" / ".chezmoidata.yaml").write_text("who: nested\n")
+    if kind == "template":
+        (crig.src / ".chezmoitemplates").mkdir()
+        (crig.src / ".chezmoitemplates" / "t").symlink_to("../sub/.chezmoidata.yaml")
+        (crig.src / "dot_probe.tmpl").write_text('{{ template "t" . }}')
+    else:
+        (crig.src / ".chezmoiignore").symlink_to("sub/.chezmoidata.yaml")
+        (crig.src / "dot_probe.tmpl").write_text('{{ include ".chezmoiignore" }}')
+    before = crig.cat()
+    assert before == (0, "who: nested\n")
+    follow_to_exit_0(crig.src)
+    assert crig.cat() == before
 
 
 # --- the texts ---------------------------------------------------------------------------------------

@@ -517,6 +517,17 @@ What it costs:
      folder. It covers each link a `holds:` list stands for. It covers the source root's own link:
      a `.chezmoidata.<format>` file, the `.chezmoidata/` folder, or a link inside that folder.
 
+     Any other link of the checkout that reaches nested data holds it too. The rule asks what each
+     link reaches, and keeps no list of names. A template, the ignore list, a deployed file and a
+     shortcut to a folder count the same. Its line has a step that keeps what the link reads.
+
+     A link to a file or to a `.chezmoidata/` folder is moved or copied into place. A link to a
+     folder that holds more than data gets no copy. Its step renames the data to a dot name, and
+     the line says what to repair.
+
+     An `unlink` is not offered while another link goes through that one. A link from outside the
+     checkout is not seen, and neither is a path written in a file.
+
      The root's link is a finding only while it holds something back. Alone it is a valid setup.
      Its line says to keep the target. Its step moves the target to where the link is. Where a move
      would leave a known link dangling, or take more than data, the step copies instead. A link that
@@ -532,8 +543,8 @@ What it costs:
      on the exit-2 path too. Inside a `.chezmoidata/` folder, a folder whose first dot-led name
      starts with `.chezmoi` makes chezmoi fail (measured). The check lists an empty one, or a link
      of that name, and a folder that holds files is listed through them. A symlinked subfolder
-     inside a real `.chezmoidata/`, and a plain symlinked folder that holds data, are not read, so
-     it leaves them.
+     inside a real `.chezmoidata/`, and a plain symlinked folder that holds data, are not read by
+     chezmoi's data walk. Data they reach is held like any other link's.
    - It refuses by name, not by effect. Some of what it lists chezmoi ignores, fails on, or reads with
      no change to the render. Its message says only that the file is chezmoi data below the source
      root, and names the file or folder to remove.

@@ -889,6 +889,16 @@ What else changed:
   A root link is a valid setup when nothing at or below its target is a finding. It then gets no line.
   Measured on chezmoi 2.74.2: it reads a root link in all five formats, a root folder link, and a file
   link inside the folder. It reads no folder link and no dot-named link inside the folder.
+- Any other link of the checkout that reaches nested data holds it back too. That covers a link in
+  `.chezmoitemplates/`, one at `.chezmoiignore`, and a shortcut to a folder. The rule keeps no list of
+  names. The guard had listed the data to remove, which loses what the link reads.
+
+  The line keeps what the link reads. A link to a file or a `.chezmoidata/` folder is moved or copied
+  into place. A link to a folder that holds more than data gets a rename to a dot name, and the line
+  says what to repair. Some lines have no step and say why, such as a link inside a git worktree.
+- Some data files have the same bytes as a file outside the nested data. Their line now names that
+  file: "X holds a copy of this data".
+- The guard does not see a link from outside the checkout, or a path written in a file.
 - An empty folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder, is a finding.
   That holds for a real folder and one reached through a link, at any depth. A folder that holds a file
   keeps the one line of that file.
