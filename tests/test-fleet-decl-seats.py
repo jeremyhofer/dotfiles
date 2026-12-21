@@ -296,6 +296,22 @@ def test_without_fleet_canonicals_the_check_folds_case(tmp_path):
     assert p.returncode == 1 and len(found) == 1, p.stdout + p.stderr
 
 
+def test_loading_fleet_canonicals_writes_no_bytecode_beside_the_tools(tmp_path):
+    # --check loads fleet-canonicals from its file; compiling it must leave no __pycache__ in the bin folder.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "fleet-decl").write_text(TOOL.read_text())
+    (bin_dir / "fleet-canonicals").write_text((TOOL.parent / "executable_fleet-canonicals").read_text())
+    env = dict(os.environ, FLEET_RECORD=str(overlap_record(tmp_path, ["/srv/db"], data=["/srv/DB/x"])),
+               FLEET_DEVEL_ROOT=str(tmp_path))
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    env.pop("PYTHONPYCACHEPREFIX", None)
+    p = subprocess.run([sys.executable, str(bin_dir / "fleet-decl"), "--check"], env=env, capture_output=True,
+                       text=True)
+    assert p.returncode in (0, 1), p.stdout + p.stderr
+    assert not (bin_dir / "__pycache__").exists(), sorted(x.name for x in bin_dir.iterdir())
+
+
 def test_the_live_data_paths_form_is_unchanged_by_an_overlap(tmp_path):
     p = overlap_record(tmp_path, ["/srv/db"], data=["/srv/db"])
     assert fleet_decl(p, tmp_path, "--live-data-paths") == (0, "/srv/db\n")

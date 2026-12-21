@@ -912,10 +912,14 @@ def canonicals():
             if cand and os.path.isfile(cand):
                 loader = importlib.machinery.SourceFileLoader("fleet_canonicals_for_decl", cand)
                 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_canonicals_for_decl", loader))
+                # Compiling the file would leave a __pycache__ beside it, in the bin folder; turn that off for the load.
+                kept, sys.dont_write_bytecode = sys.dont_write_bytecode, True
                 try:
                     loader.exec_module(m)
                 except (Exception, SystemExit):
                     continue
+                finally:
+                    sys.dont_write_bytecode = kept
                 if callable(getattr(m, "path_case_folds", None)):
                     mod = m
                     break
