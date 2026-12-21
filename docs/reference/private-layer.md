@@ -901,8 +901,8 @@ rule that grants a whole tool (`Bash`, `Bash(*)`) or names a protected directory
 root's file may hold none, because Claude Code saves approvals into the same arrays there. Each rule
 declared is still a change to that session's permissions, approved by a person rule by rule.
 Resolve the second by moving its sandbox grants into
-the directory's declared file and deleting it. Skill `claude-config-layers` (§5a) has the file
-table.
+the directory's declared file and deleting it. Skill `claude-config-layers` (§5a) has the rule, and
+its `references/subdirectory-sessions.md` has the file table.
 
 ## The writing check: `.writing-standard` and the PostToolUse hook
 
