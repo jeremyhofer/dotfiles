@@ -88,7 +88,8 @@ line warns of it, none calls it edited, and the tool never rewrites or removes i
 tracking it and ignores it again, the tool refuses it with a line that calls it the repository's own
 file, and never overwrites it. While the text for that clone stays, the run fails with one line that
 says to remove the text; once the text left, the run passes. On the run that releases the entry, a
-line (stdout once the text left) says HEAD may hold some or all of the tool's private text. A later run
+line (stdout once the text left) says HEAD may hold some or all of the tool's private text, and what
+stays: the file in the folder, loading, and the text in the history. A later run
 says the entry stays released only while the text stays (on stderr, with the failure); once the text
 left, a later run prints nothing, and stdout is empty.
 
@@ -174,9 +175,9 @@ the run takes no lock and makes no folder. The probe proves both record files ca
 
 RECORD. Two files in ${LOCAL_CONTEXT_SYNC_STATE:-${XDG_STATE_HOME:-~/.local/state}/local-context-sync}.
 record.v2.json maps each file's path below home to every hash the tool wrote there, oldest first, and
-whether the entry is released (WHERE HEAD HOLDS THE PATH, above), and "older_wrote": true where an
-older tool wrote to the path since (the flag is kept once set; an entry migrated from record.json
-alone has it). The tool writes only when the text changes, so an entry gains one hash for each change
+whether the entry is released (WHERE HEAD HOLDS THE PATH, above), and "older_wrote": true where
+record.json differed from the mirror (below): a changed value, or an entry the older tool dropped (the
+flag is kept once set; an entry migrated from record.json alone has it). The tool writes only when the text changes, so an entry gains one hash for each change
 of its text. No entry is ever removed, released
 or not. record.json holds the older form, each
 entry's last hash, for a tool from before release, which reads only that file; the tool rewrites it on
@@ -191,9 +192,14 @@ it is left, and the run fails. The line says the file is not the tool's file or 
 and says to move it out of the clone. Where HEAD holds it, the file counts as the repository's own.
 The tool then releases the entry, leaves the file, and says HEAD may hold some or all of the tool's
 private text. For an entry flagged "older_wrote" it says instead that HEAD may hold a text of the
-tool's that the record lost, and to run git rm --cached and commit only if HEAD's file is not the
-user's own. It can say only "may": the older tool keeps one hash per path, so no record says whether
-HEAD's file is a lost text or the repository's own. For a lost hash the tool writes, removes and overwrites
+tool's that the record lost, and to compare HEAD's file with the private layer's text for this clone.
+It can say only "may": the older tool keeps one hash per path, so no record says whether HEAD's file
+is a lost text or the repository's own. No such line gives a step on the file. Each says what stays:
+the file in the folder, loading (where the file is gone from the folder, that HEAD's file stays
+tracked), and the text in the history.
+The flag is a hint, not proof. It is not set where an older tool wrote and a later write restored the
+same hash (A, B, A). A save by a tool of fix 8 drops it. It can be set where no older tool wrote: a run
+of this tool that stopped between its two saves leaves record.json differing from the mirror. For a lost hash the tool writes, removes and overwrites
 nothing; the loss makes it more careful.
 To remove an entry by hand, remove it from the "files" of record.v2.json and leave "mirror". No grant of
 the base's or of the
@@ -232,18 +238,26 @@ INDEX_NOTE = " (the file is the tool's own, so the index holds the tool's privat
 HEAD_NOTE = (" (the file is the tool's own, and HEAD holds the tool's private text: remove it from the index "
              "(git rm --cached) and commit that removal, then run again; the history still holds the text)")
 # Where the tool releases the entry of a path it wrote before, HEAD's blob is no text the tool wrote
-# there, but it may hold part of one.
+# there, but it may hold part of one. No release line gives a step on the file: the file may be the
+# repository's own (a colleague's), and `git rm --cached` would stage its deletion. Each line says what
+# stays instead.
 WROTE_NOTE = "; the tool wrote this path before, so HEAD may hold some or all of its private text"
-# The same where an older tool wrote to the path since (the entry is flagged): that tool keeps one hash
-# per path, so a text it wrote and replaced is lost to the record, and HEAD's file may be that text or the
-# repository's own. The tool cannot tell which, so the step is conditional.
-LOST_NOTE = ("; the tool wrote this path before, and an older tool wrote there since, keeping one hash per path, "
-             "so HEAD may hold a text of the tool's that the record lost; only if HEAD's file is not your own, "
-             "remove it from the index (git rm --cached) and commit that removal")
+# The same where the entry is flagged (an older tool may have written to the path since): that tool
+# keeps one hash per path, so a text it wrote and replaced is lost to the record, and HEAD's file may be
+# that text or the repository's own. The tool cannot tell which; the line asks for a comparison.
+LOST_NOTE = ("; the record flags this path (an older tool, which keeps one hash per path, may have written "
+             "there), so HEAD may hold a text of the tool's that the record lost; compare HEAD's file with the "
+             "private layer's text for this clone")
+# What stays where the release leaves the file in the folder, and where it is gone from the folder.
+STAYS_FILE = "; the file stays where it is and keeps loading, and the history keeps any text HEAD holds"
+STAYS_GONE = "; HEAD's file stays tracked, and the history keeps any text it holds"
 
 
-def wrote_note(rec, rel):
-    return LOST_NOTE if rec.files.get(rel, {}).get("older_wrote") else WROTE_NOTE
+def wrote_note(rec, rel, gone=False):
+    note = LOST_NOTE if rec.files.get(rel, {}).get("older_wrote") else WROTE_NOTE
+    return note + (STAYS_GONE if gone else STAYS_FILE)
+
+
 # The same where Git could not say whether HEAD holds it.
 UNKNOWN_NOTE = (" (the file is the tool's own, so the index holds the tool's private text; remove it from the index "
                 "(git rm --cached), and commit that removal if HEAD holds it (Git could not say), then run again)")
@@ -360,13 +374,17 @@ class Record(object):
     """Two files. record.v2.json holds each entry: every hash the tool wrote to the path, oldest
     first, and whether the entry is released. record.json holds the old form, each entry's last
     hash, for a tool from before release, which reads only that file; v2's "mirror" is what this
-    tool last wrote there, so a value an older tool wrote since shows as a difference."""
+    tool last wrote there, so a value an older tool wrote since shows as a difference. An entry
+    also holds "older_wrote": true, in record.v2.json only, where record.json differed from the mirror
+    (a changed value, or an entry dropped) or the entry was migrated from record.json alone."""
 
     def __init__(self, folder):
         self.path = os.path.join(folder, "record.v2.json")
         self.old_path = os.path.join(folder, "record.json")
-        self.files = {}          # path below home: {"hashes": [oldest, ..., last], "released": bool}
+        # path below home: {"hashes": [oldest, ..., last], "released": bool, "older_wrote": True (when set)}
+        self.files = {}
         self.dirty = False
+        self.reading = self.path
         self.broken = False      # a save failed: no further clone is written
 
     def last(self, rel):
@@ -443,6 +461,7 @@ class Record(object):
             return None
 
     def load(self):
+        self.reading = self.path     # the file a failure names
         doc = self.read(self.path)
         files, mirror = {}, {}
         if doc is not None:
@@ -458,6 +477,7 @@ class Record(object):
                 check_key(self.path, k)
             files = dict((k, dict({"hashes": list(v["hashes"]), "released": v["released"]},
                                   **({"older_wrote": True} if v.get("older_wrote") else {}))) for k, v in raw.items())
+        self.reading = self.old_path
         old = self.read(self.old_path)
         if old is not None:
             ofiles = old.get("files") if isinstance(old, dict) else None
@@ -474,6 +494,12 @@ class Record(object):
         for rel, h in sorted(ofiles.items()):
             if mirror.get(rel) != h:
                 self.wrote(rel, h, older=True)
+        # An entry record.json lacks, though the mirror holds it, was dropped by an older tool: record.json
+        # differs from the mirror there too, so the entry is flagged. Its hashes are kept as they are.
+        for rel in sorted(files):
+            if rel not in ofiles and rel in mirror and not files[rel].get("older_wrote"):
+                files[rel]["older_wrote"] = True
+                self.dirty = True
         self.dirty = ofiles != self.mirror() or mirror != self.mirror() or (doc is None and bool(ofiles))
 
     def save(self):
@@ -946,7 +972,7 @@ def tighten(path, own):
 NOT_REGULAR = "%s is not a regular file (a link, or another kind of file), so it is not the tool's" % NAME
 # A file whose record entry is released: the repository's own, and never called edited.
 RELEASED_OWN = ("%s is the repository's own file: the tool released its record entry when HEAD held another "
-                "text there, and the file holds no text the tool wrote" % NAME)
+                "text there, and the file holds no text the record lists as the tool's" % NAME)
 
 
 def is_regular(path):
@@ -1282,7 +1308,7 @@ def gone_file(home, clone, rel, rec):
     if committed:
         rec.release(rel)
         say("%s: released the record entry of %s (the repository commits it; the file is gone from the "
-            "folder)%s" % (clone, NAME, wrote_note(rec, rel)))
+            "folder)%s" % (clone, NAME, wrote_note(rec, rel, gone=True)))
     # A path in the index only, holding no text of the tool's: the entry stays, with no line.
     return True
 
@@ -1443,7 +1469,7 @@ def run_locked(home, texts, refusals, rec, ok):
     try:
         rec.load()
     except (OSError, ValueError) as e:
-        fail_line(rec.path, "cannot read the record: %s; nothing done; fix or remove the record entry named, then run again" % e)
+        fail_line(rec.reading, "cannot read the record: %s; nothing done; fix or restore that file, then run again" % e)
         return 1
     reported = set()        # entries a failure line already names, so look_at_paths says nothing more
     for rel in sorted(texts):

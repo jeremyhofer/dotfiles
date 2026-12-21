@@ -3447,7 +3447,8 @@ def test_an_entry_mains_tool_drops_from_record_json_stays_in_the_new_form_and_is
     assert REL in record_v2(e)["files"]          # and leaves the new form as it was
     r = e.run()
     assert (r.returncode, r.stderr) == (0, ""), r.stderr
-    assert v2_entry(e) == {"hashes": [sha(TOOL_TEXT)], "released": False}, record_v2(e)
+    assert v2_entry(e) == {"hashes": [sha(TOOL_TEXT)], "released": False,
+                           "older_wrote": True}, record_v2(e)    # a dropped key differs from the mirror: flagged
     assert REL in record_keys(e)                 # the new tool writes the entry back
     e.git(c, "checkout", "-q", "other")
     out = failed(e.run(), str(c), "its text left", HEAD_WARNING)
@@ -3481,9 +3482,9 @@ def test_a_text_mains_tool_wrote_since_counts_as_the_newest_write(e):
 # names the condition for untracking.
 
 WROTE_PLAIN = "the tool wrote this path before, so HEAD may hold some or all of its private text"
-FLAGGED_LINE = ("the tool wrote this path before, and an older tool wrote there since, keeping one hash per path, "
-                "so HEAD may hold a text of the tool's that the record lost; only if HEAD's file is not your own, "
-                "remove it from the index (git rm --cached) and commit that removal")
+FLAGGED_LINE = ("the record flags this path (an older tool, which keeps one hash per path, may have written there), "
+                "so HEAD may hold a text of the tool's that the record lost; compare HEAD's file with the "
+                "private layer's text for this clone")
 
 
 def test_a_text_lost_to_an_older_tool_and_held_by_head_gets_the_flagged_line(e):
@@ -3660,6 +3661,194 @@ def test_a_released_entry_with_no_git_entry_and_one_above_gets_the_above_line_an
     assert len(out.splitlines()) == 1, out
     assert (c / NAME).read_text() == EDIT
     assert v2_entry(e, rel)["released"] is True, record_v2(e)
+
+# --- fix 10: no printed line tells the user to untrack, move or delete the file -----------------------------
+#
+# A flagged entry's release line (at all three release sites) says HEAD may hold a lost text and to compare
+# it with the private layer's own text. It gives no step on the file: a colleague's committed file at the
+# path passes any condition the tool could name, so a step that untracks it would delete the colleague's file.
+
+COLLEAGUE = "TEAM RULES\n"
+STAYS = "the file stays where it is and keeps loading, and the history keeps any text HEAD holds"
+STAYS_GONE = "HEAD's file stays tracked, and the history keeps any text it holds"
+# Words of a step on the file. No line of a release site may hold one.
+FILE_STEP_WORDS = ("git rm", "--cached", "index", "untrack", r"\bmove\b", "delete", "remove it")
+SITES = ["text-present", "text-withdrawn", "file-gone"]
+
+
+def colleague_sequence(e, site):
+    """S8: the older tool writes C, a colleague commits TEAM RULES at the path, and the text is withdrawn
+    (site 2), stays (site 1), or the file is also gone from the folder (site 3). Returns (clone, text)."""
+    old = main_tool(e.tmp)
+    c = e.clone()
+    t = e.text(body="text C\n")
+    assert run_with(e, old).returncode == 0
+    (c / NAME).write_text(COLLEAGUE)
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "team rules")
+    if site != "text-present":
+        t.unlink()
+    if site == "file-gone":
+        (c / NAME).unlink()
+    return c, t
+
+
+def follow_the_printed_steps(e, c, t, first):
+    """Do each step the printed lines give, as a user would, and run again; up to four rounds. Returns
+    every run."""
+    runs = [first]
+    for _ in range(4):
+        out = runs[-1].stdout + runs[-1].stderr
+        acted = False
+        if "git rm --cached" in out or "from the index" in out:
+            e.git(c, "rm", "--cached", "-q", "--ignore-unmatch", NAME)
+            e.git(c, "commit", "-q", "-m", "step", "--allow-empty")
+            acted = True
+        if "remove the text for this clone" in out and t.exists():
+            t.unlink()
+            acted = True
+        if not acted:
+            break
+        runs.append(e.run())
+    return runs
+
+
+@pytest.mark.parametrize("site", SITES)
+def test_following_every_printed_step_never_untracks_a_colleagues_committed_file(e, site):
+    c, t = colleague_sequence(e, site)
+    runs = follow_the_printed_steps(e, c, t, e.run())
+    for r in runs:
+        text = r.stdout + r.stderr
+        for w in FILE_STEP_WORDS:
+            assert not re.search(w, text), (w, text)
+    assert git_out(e, c, "ls-files", "--", NAME).strip() == NAME, "the colleague's file was untracked"
+    assert git_out(e, c, "show", "HEAD:" + NAME) == COLLEAGUE
+    assert git_out(e, c, "log", "--oneline").count("\n") == 1, "a removal was committed"
+    if site != "file-gone":
+        assert (c / NAME).read_text() == COLLEAGUE
+
+
+@pytest.mark.parametrize("site", SITES)
+def test_every_release_line_of_a_flagged_entry_says_what_stays(e, site):
+    c, t = colleague_sequence(e, site)
+    r = e.run()
+    out = r.stdout + r.stderr
+    assert "compare HEAD's file with the private layer's text for this clone" in out, out
+    assert "may hold a text of the tool's that the record lost" in out, out
+    assert (STAYS_GONE if site == "file-gone" else STAYS) in out, out
+    assert "an older tool wrote there since" not in out, out    # an order that need not have happened
+    assert (r.returncode, bool(r.stdout)) == ((1, False) if site == "text-present" else (0, True)), (r, out)
+
+
+@pytest.mark.parametrize("site", SITES)
+def test_every_release_line_of_an_unflagged_entry_says_what_stays_too(e, site):
+    c = e.clone()
+    t = e.text(body="text A\n")
+    assert e.run().returncode == 0
+    e.text(body="text C\n")
+    assert e.run().returncode == 0
+    (c / NAME).write_text(COLLEAGUE)
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "team rules")
+    if site != "text-present":
+        t.unlink()
+    if site == "file-gone":
+        (c / NAME).unlink()
+    r = e.run()
+    out = r.stdout + r.stderr
+    assert WROTE_PLAIN in out and "record lost" not in out, out
+    assert (STAYS_GONE if site == "file-gone" else STAYS) in out, out
+    for w in FILE_STEP_WORDS:
+        assert not re.search(w, out), (w, out)
+
+
+def test_a_released_entrys_file_the_user_untracked_is_not_said_to_hold_no_text_the_tool_wrote(e):
+    # The user untracks the colleague's file by hand (not a step any line gives). The file then holds the
+    # text B that the tool lost: "holds no text the tool wrote" would be false of it.
+    old = main_tool(e.tmp)
+    c = e.clone()
+    e.text(body="text A\n")
+    assert e.run().returncode == 0
+    e.text(body="text B\n")
+    assert run_with(e, old).returncode == 0
+    e.text(body="text C\n")
+    assert run_with(e, old).returncode == 0
+    (c / NAME).write_text(COLLEAGUE)
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "team rules")
+    failed(e.run(), str(c), RELEASED_LINE)
+    (c / NAME).write_text("text B\n")
+    e.git(c, "rm", "--cached", "-q", NAME)
+    e.git(c, "commit", "-q", "-m", "untracked by hand")
+    out = failed(e.run(), str(c), "holds no text the record lists as the tool's")
+    assert "holds no text the tool wrote" not in out, out
+
+
+# A dropped key counts as a difference between record.json and the mirror.
+def test_an_entry_an_older_tool_dropped_from_record_json_is_flagged(e):
+    import json
+    e.clone()
+    e.text(body="text A\n")
+    assert e.run().returncode == 0
+    assert "older_wrote" not in v2_entry(e), record_v2(e)
+    (e.state / "record.json").write_text(json.dumps({"version": 1, "files": {}}))
+    assert e.run().returncode == 0
+    assert v2_entry(e) == {"hashes": [sha("text A\n")], "released": False, "older_wrote": True}, record_v2(e)
+    assert json.loads((e.state / "record.json").read_text())["files"] == {REL: sha("text A\n")}
+
+
+def test_a_record_json_that_matches_the_mirror_sets_no_flag(e):
+    e.clone()
+    e.text(body="text A\n")
+    assert e.run().returncode == 0
+    assert e.run().returncode == 0
+    assert "older_wrote" not in v2_entry(e), record_v2(e)
+
+
+@pytest.mark.parametrize("bad", ["null", '"yes"', "1", "0", "[true]", "{}"])
+def test_a_bad_flag_value_fails_the_run_and_changes_no_file(e, bad):
+    c = e.clone()
+    e.text(body="text A\n")
+    assert e.run().returncode == 0
+    p = e.state / "record.v2.json"
+    p.write_text(p.read_text().replace('"released": false', '"released": false, "older_wrote": %s' % bad))
+    files = (p, e.state / "record.json", c / NAME)
+    before = [f.read_bytes() for f in files]
+    r = e.run()
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert [f.read_bytes() for f in files] == before
+
+
+def test_a_save_that_drops_the_flag_between_two_runs_leaves_the_plain_line(e):
+    # A tool that predates the flag saves the record without it: the entry reads as only this tool's.
+    # The flag is a hint (see the limit in --help).
+    import json
+    old = main_tool(e.tmp)
+    c = e.clone()
+    e.text(body="text C\n")
+    assert run_with(e, old).returncode == 0
+    assert e.run().returncode == 0
+    assert v2_entry(e)["older_wrote"] is True
+    p = e.state / "record.v2.json"
+    doc = json.loads(p.read_text())
+    del doc["files"][REL]["older_wrote"]
+    p.write_text(json.dumps(doc))
+    (c / NAME).write_text(COLLEAGUE)
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "team rules")
+    out = failed(e.run(), str(c), COMMITS, RELEASED_LINE, WROTE_PLAIN)
+    assert "record lost" not in out, out
+
+
+def test_the_record_refusal_names_the_file_that_is_corrupt(e):
+    e.clone()
+    e.text(body="text A\n")
+    assert e.run().returncode == 0
+    (e.state / "record.json").write_text("{not json")
+    out = failed(e.run(), "record.json")
+    assert "record entry named" not in out, out
+    assert "record.v2.json" not in out.split("cannot read the record", 1)[0], out
+
 
 
 if __name__ == "__main__":
