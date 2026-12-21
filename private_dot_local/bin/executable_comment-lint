@@ -110,11 +110,11 @@ HOW A COMMENT IS FOUND
     silent no-op rather than a stream of garbage. Python is handled by the language's own
     tokenizer, plus its syntax tree for docstrings, because a docstring is documentation
     by position and guessing at that is exactly what this avoids. A file is Python by its
-    `.py` or `.pyi` name, or by a shebang that runs `python` or `uv run --script`, so a
-    script named without an extension has its docstrings checked too.
+    `.py` or `.pyi` name, or by a shebang whose program is `python` or `uv run --script`, so
+    a script named without an extension has its docstrings checked too.
 
-    Machine-written files are skipped wholesale. A generator's banner is a generator's
-    words; flagging it teaches nobody anything and trains the reader to ignore the tool.
+    Machine-written files are skipped wholesale. A generator's banner, in a comment near the
+    top, is a generator's words; flagging it teaches nobody anything and trains the reader to ignore the tool.
 
 USAGE
     comment-lint.py [--blocking-only] [--added-only] [--stats] [--markers FILE] [PATH ...]
@@ -206,7 +206,7 @@ BY_NAME = {
 }
 
 SHEBANG = re.compile(r"^#!.*\b(sh|bash|zsh|python[0-9.]*|ruby|perl)\b")
-PYTHON_SHEBANG = re.compile(r"^#!.*(\bpython[0-9.]*\b|\buv\s+run\s+(\S+\s+)*--script\b)")
+PYTHON_NAME = re.compile(r"python[0-9.]*")
 HEREDOC_OPEN = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 
 # Skipped wholesale: machine-written files, where a "comment" is a generator's banner and
@@ -227,6 +227,25 @@ GENERATED_BANNER = re.compile(
 )
 
 
+def is_python_shebang(first_line: str) -> bool:
+    """Whether the program a shebang runs is Python. Only that program's name counts, so a
+    folder or an argument that contains the word says nothing."""
+    if not first_line.startswith("#!"):
+        return False
+    words = first_line[2:].split()
+    if words and words[0].rsplit("/", 1)[-1] == "env":
+        # Skip env's own options and assignments; `-S` may be joined to the program's name.
+        words = [w[2:] if w.startswith("-S") else w for w in words[1:]]
+        while words and (not words[0] or words[0].startswith("-") or "=" in words[0]):
+            del words[0]
+    if not words:
+        return False
+    program = words[0].rsplit("/", 1)[-1]
+    if program == "uv" and "run" in words:
+        return bool({"--script", "-s"} & set(words[words.index("run") + 1:]))
+    return bool(PYTHON_NAME.fullmatch(program))
+
+
 def flavor_for(path: str, first_line: str = "") -> dict | None:
     """The scanner rules for this file, or None when the language is unknown."""
     if GENERATED.search(path):
@@ -238,7 +257,7 @@ def flavor_for(path: str, first_line: str = "") -> dict | None:
         ext = name.rsplit(".", 1)[-1]
         if ext in FLAVORS:
             return FLAVORS[ext]
-    if SHEBANG.match(first_line) or PYTHON_SHEBANG.match(first_line):
+    if SHEBANG.match(first_line) or is_python_shebang(first_line):
         return HASH
     return None
 
@@ -340,7 +359,7 @@ def _scan(text: str, fl: dict) -> list[tuple[int, str]]:
     return [(n, t) for n, t in out if t]
 
 
-def _python(text: str) -> list[tuple[int, str]]:
+def _python(text: str, docstrings: bool = True) -> list[tuple[int, str]]:
     """Python: comments from the tokenizer, docstrings from the syntax tree.
 
     The tokenizer is used rather than the scanner above because it is the language's own
@@ -355,6 +374,9 @@ def _python(text: str) -> list[tuple[int, str]]:
                 out.append((tok.start[0], tok.string.lstrip("#").strip()))
     except (tokenize.TokenError, IndentationError, SyntaxError):
         return _scan(text, HASH)
+
+    if not docstrings:
+        return sorted(set(out))
 
     try:
         tree = ast.parse(text)
@@ -391,11 +413,15 @@ def extract(text: str, path: str) -> list[tuple[int, str]]:
     if fl is None:
         return []
     name = path.rsplit("/", 1)[-1]
-    if name.endswith((".py", ".pyi")) or PYTHON_SHEBANG.match(first):
+    if name.endswith((".py", ".pyi")) or is_python_shebang(first):
         found = _python(text)
+        comments = set(_python(text, docstrings=False))
     else:
         found = _scan(text, fl)
-    if any(GENERATED_BANNER.search(t) for _, t in found[:5]):
+        comments = set(found)
+    # A generator says so in a comment. A docstring with the same words describes what a
+    # script does, often one that writes such a header into other files.
+    if any(GENERATED_BANNER.search(line[1]) for line in found[:5] if line in comments):
         return []
     return found
 
@@ -442,6 +468,11 @@ CENSUS_NOT = re.compile(
     r"\b(last|first|up to|beyond|at most|at least|fewer than|more than|per)\s+$"
     r"|[<>≥≤]=?\s*$"
 )
+# `1 findings` inside a list of exit statuses (`0 clean, 1 findings, 2 error`) is a status
+# and its meaning, not a count: a separator leads to it and another leads on to status 2.
+EXIT_STATUS = re.compile(r"1\s+(findings|violations)$", re.IGNORECASE)
+EXIT_BEFORE = re.compile(r"[,;]\s*$")
+EXIT_AFTER = re.compile(r"[,;]\s*2\b")
 ASOF_DATE = re.compile(
     r"\bas of\s+(20\d\d|[A-Z][a-z]+ 20\d\d|\d\d?/\d\d?/\d\d)", re.IGNORECASE
 )
@@ -605,6 +636,12 @@ def check_comments(
             if is_mention(m.span(), spans):
                 continue
             if CENSUS_NOT.search(text[: m.start()]):
+                continue
+            if (
+                EXIT_STATUS.match(m.group(0))
+                and EXIT_BEFORE.search(text[: m.start()])
+                and EXIT_AFTER.match(text, m.end())
+            ):
                 continue
             findings.append(
                 (

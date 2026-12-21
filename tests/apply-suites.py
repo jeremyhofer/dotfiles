@@ -9,9 +9,10 @@
     python3 tests/apply-suites.py check        the fast-tier suites the staged files map to, cached:
                                                the commit gate (the whole fast tier when nothing is staged)
     python3 tests/apply-suites.py check --all  both tiers, cached: publish-check
-    python3 tests/apply-suites.py land         the macOS job DOTFILES_LAND_MACOS_JOB names, if any,
-                                               then both tiers, cached, without the mutant tests: the
-                                               landing gate (`land.gate`)
+    python3 tests/apply-suites.py land         the changelog check, then the macOS job
+                                               DOTFILES_LAND_MACOS_JOB names, if any, then both tiers,
+                                               cached, without the mutant tests: the landing gate
+                                               (`land.gate`)
     python3 tests/apply-suites.py nightly      every suite uncached with the mutant tests, then the
                                                input audit of every suite (Linux only), in a fresh
                                                clone of main (the user timer dotfiles-nightly-audit,
@@ -31,9 +32,11 @@ tests/post-apply.sh (`hooks.apply.post`), both wired in .chezmoi.toml.tmpl. chez
 when a pre hook exits non-zero (measured with chezmoi 2.74: exit 1, no target written). The commit
 hook install-test-gate writes runs `check` under git-staged-run, so it judges what is staged;
 setup/publish-check runs `check --all`. Set the landing gate once per clone, from a terminal:
-`git config land.gate 'python3 tests/apply-suites.py land'`; `land check` then runs `land`. A machine
-whose private layer supplies a macOS job names it in the same line, `git config land.gate
-'DOTFILES_LAND_MACOS_JOB=<command> python3 tests/apply-suites.py land'` (LAND'S FIRST STEP, below).
+`git config land.gate 'python3 tests/apply-suites.py land'`; `land check` then runs `land`. Name the
+publish remote too (`git config dotfiles.publishRemote <name>`) and fetch it once, or the gate's
+changelog check refuses. A machine whose private layer supplies a macOS job names it in the same
+line, `git config land.gate 'DOTFILES_LAND_MACOS_JOB=<command> python3 tests/apply-suites.py land'`
+(LAND'S JOB ON ANOTHER SYSTEM, below).
 
 TWO TIERS. A suite that took over SLOW_SECONDS (60 s) on the workstation is declared in a `slow`
 line of tests/coverage.map, a reviewed list and not a runtime guess; tools/nx/suites.js gives its
@@ -197,11 +200,14 @@ LAND'S CHANGELOG CHECK. Before the macOS job and any suite, `land` runs `sh setu
 not yet on the publish remote add, delete or rename must be named in CHANGELOG.md, the rule
 publishing would refuse on after the change is already on main. It fails too when the publish
 remote is not configured or its main was never fetched here: the range is then unknown. The rule
-lives in this repository's gate and not in the `land` tool, which other repositories use.
+lives in this repository's gate and not in the `land` tool, which other repositories use. With
+DOTFILES_SUITE_SESSION set and not empty, `land` skips this check and says so in one line: such a
+run is a job that tests a commit for a landing made elsewhere, and the machine that lands runs the
+check itself.
 
-LAND'S FIRST STEP: A JOB ON ANOTHER SYSTEM, WHEN THE MACHINE NAMES ONE. A machine sets
+LAND'S JOB ON ANOTHER SYSTEM, WHEN THE MACHINE NAMES ONE. A machine sets
 DOTFILES_LAND_MACOS_JOB to a command (split as a shell would, no shell run) that runs these suites
-on macOS for a commit. After its install checks and before any suite, `land` runs it with the head
+on macOS for a commit. After its changelog check and before any suite, `land` runs it with the head
 commit as its last argument, in this tree, without that variable, its output shown as it goes. The
 command must print a line `run-id: <id>`; `land` repeats the id in its verdict, so the landing's
 record can name the run. `land` fails, running no suite, when the command cannot start, exits
@@ -1381,11 +1387,12 @@ def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
 
 MACOS_JOB_VAR = "DOTFILES_LAND_MACOS_JOB"
 RUN_ID = re.compile(r"^run-id:\s*(\S+)\s*$")
+SUITE_SESSION_VAR = "DOTFILES_SUITE_SESSION"
 
 
 def macos_job(env: dict) -> int:
-    """`land`'s first step: the command the machine names in DOTFILES_LAND_MACOS_JOB, run with the
-    head commit as its last argument, its output shown as it goes. It must print a `run-id: <id>`
+    """`land`'s step before the suites: the command the machine names in DOTFILES_LAND_MACOS_JOB,
+    run with the head commit as its last argument, its output shown as it goes. It must print a `run-id: <id>`
     line; the id is repeated in the verdict so the landing's record can name the run. Returns 0 when
     no job is named or the job passed and named its run, else 1."""
     value = env.get(MACOS_JOB_VAR, "").strip()
@@ -1397,7 +1404,7 @@ def macos_job(env: dict) -> int:
         say("land", "cannot read the head commit, so the macOS job cannot be started.")
         return 1
     cmd = shlex.split(value) + [head]
-    say("land", f"the macOS job first: {value} {head[:12]}")
+    say("land", f"the macOS job before the suites: {value} {head[:12]}")
     job_env = {k: v for k, v in env.items() if k != MACOS_JOB_VAR}
     try:
         proc = subprocess.Popen(cmd, env=job_env, cwd=str(SRC), stdin=subprocess.DEVNULL,
@@ -1450,7 +1457,10 @@ def land() -> int:
     except Refused as e:
         say("land", f"{e}.")
         return 1
-    if changelog_check(env) != 0:
+    if env.get(SUITE_SESSION_VAR):
+        say("land", f"changelog check skipped ({SUITE_SESSION_VAR} set): the machine that lands"
+            " runs it.")
+    elif changelog_check(env) != 0:
         return 1
     if macos_job(env) != 0:
         return 1

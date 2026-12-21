@@ -641,11 +641,18 @@ def test_check_a_clean_new_image_passes(check_world, cmds):
 @pytest.mark.parametrize("ending", ["\n", "", "\r\n"], ids=["newline", "no-final-newline", "crlf"])
 def test_check_rewrites_only_the_pin_line_of_the_pin_file(check_world, ending):
     w = check_world()
-    head = "# The widget image.\n#\n# Both readers skip comment lines.\n\n"
-    tail = "\n\n# Kept below the pin." + ending
+    head = "# The widget image.\n#\n# Both readers skip comment lines.\n  # Now: " + OLDPIN + "\n\n"
+    tail = "\n\n# Kept below the pin: " + OLDPIN + ending
     (w.d / "IMAGE").write_bytes((head + OLDPIN + tail).encode())
     assert w.go("1.3.0").status == 0
     assert (w.d / "IMAGE").read_bytes() == (head + NEWPIN + tail).encode()
+
+
+def test_check_keeps_the_blanks_around_the_pin(check_world):
+    w = check_world()
+    (w.d / "IMAGE").write_bytes(("  " + OLDPIN + " \t\n").encode())
+    assert w.go("1.3.0").status == 0
+    assert (w.d / "IMAGE").read_bytes() == ("  " + NEWPIN + " \t\n").encode()
 
 
 @pytest.mark.parametrize("ending", ["\n", ""], ids=["newline", "no-final-newline"])

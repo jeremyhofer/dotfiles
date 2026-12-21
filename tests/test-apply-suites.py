@@ -1826,6 +1826,43 @@ def test_land_does_not_pass_without_the_publish_remote_s_tip(rig, unknown, says)
     assert rig.nx_calls() == []
 
 
+def test_land_leaves_the_changelog_check_to_the_machine_that_lands(rig):
+    publish_rig(rig)
+    rig.git("config", "--unset", "dotfiles.publishRemote")
+    commit_change(rig, "dot_new", "x\n")
+    out = rig.run("land", DOTFILES_SUITE_SESSION="job",
+                  PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert len(run_many_calls(rig)) == 1
+    lines = [ln for ln in out.stderr.splitlines() if "DOTFILES_SUITE_SESSION" in ln]
+    assert len(lines) == 1 and "changelog" in lines[0], out.stderr
+
+
+def test_land_checks_the_changelog_when_the_suite_session_is_empty(rig):
+    publish_rig(rig)
+    rig.git("config", "--unset", "dotfiles.publishRemote")
+    out = rig.run("land", DOTFILES_SUITE_SESSION="",
+                  PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert rig.nx_calls() == []
+
+
+def test_land_checks_the_changelog_before_the_macos_job(rig):
+    publish_rig(rig)
+    commit_change(rig, "dot_new", "x\n")
+    out = rig.run("land", DOTFILES_LAND_MACOS_JOB=macos_job(rig),
+                  PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "run-id:" not in out.stdout, "the job did not start"
+
+
+def test_land_keeps_a_hook_s_git_variables_from_the_changelog_check(rig):
+    publish_rig(rig)
+    out = rig.run("land", GIT_DIR=str(rig.root / "nowhere"),
+                  PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
 def test_land_needs_no_inotifywait(rig):
     land_rig(rig)
     (rig.bin / "inotifywait").unlink()
@@ -1843,7 +1880,7 @@ def test_land_refuses_a_stale_install(rig):
     assert rig.nx_calls() == [] and rig.npm_calls() == []
 
 
-# --- land's first step: the macOS job a machine names in DOTFILES_LAND_MACOS_JOB --------------------
+# --- land's job on another system: the macOS job a machine names in DOTFILES_LAND_MACOS_JOB --------------------
 
 def macos_job(rig: Rig, rc: int = 0, run_id: str | None = "20261205T200000Z-1-2") -> str:
     """A stand-in job command that records its argv, whether Nx had run before it, and its
@@ -1883,7 +1920,7 @@ def test_land_runs_the_macos_job_first_with_the_head_commit_and_names_its_run(ri
     assert out.returncode == 0, out.stdout + out.stderr
     [call] = job_calls(rig)
     assert call["argv"] == [head], "the head commit, and nothing else"
-    assert call["nx_ran"] is False, "the job is the first step, before any suite"
+    assert call["nx_ran"] is False, "the job runs before any suite"
     assert "DOTFILES_LAND_MACOS_JOB" not in call["env"], "a job that runs `land` itself cannot recurse"
     assert len(run_many_calls(rig)) == 1, "the suites still run after the job passes"
     assert "job: waiting on the run" in out.stdout, "the job's output is shown as it goes"

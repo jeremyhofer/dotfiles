@@ -36,7 +36,8 @@ No task runner beyond Nx; the commands are plain.
     a failure of either), so a fault only they show surfaces in the next nightly alert. Set the gate once per clone, from a terminal:
     `git config land.gate 'python3 tests/apply-suites.py land'`; then `land check` runs it and
     `land` merges only a tree that passed. It first runs publish-check's changelog check, so an
-    unnamed file is refused before `main` moves; set `dotfiles.publishRemote` and fetch it once.
+    unnamed file is refused before `main` moves; set `dotfiles.publishRemote` and fetch it once. With
+    `DOTFILES_SUITE_SESSION` set, a job testing for a landing elsewhere, `land` skips it.
   - Every run of the suites is uv-offline: `apply-suites.py` gives Nx `UV_OFFLINE=1` unless the
     caller set it, so a `uv run --script` suite takes its pinned packages from uv's cache and a
     sandbox without network passes. `python3 tests/seed-uv-cache.py` fills that cache (the one step

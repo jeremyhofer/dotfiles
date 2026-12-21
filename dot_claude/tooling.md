@@ -14,8 +14,8 @@ what it is for. **Before using one, read its `--help`**, or its entry in
 **Installed by this repo.**
 
 - Docs and repos: `adr-lint` (decision records against their declared shape) · `doc-lint` (markdown
-  references a cold reader cannot resolve) · `comment-lint` (source comments needing outside
-  context) · `prose-lint` (a repo's mechanical voice rules) · `us-spelling-lint` (commit gate on new
+  references a cold reader cannot resolve) · `comment-lint` (source comments and Python docstrings
+  needing outside context) · `prose-lint` (a repo's mechanical voice rules) · `us-spelling-lint` (commit gate on new
   British spellings) · `writing-lint` (Vale with the writing standard's rules, report only; `--staged` for a commit gate) · `context-lint` (`AGENTS.md`/`CLAUDE.md` against the standard) ·
   `portability-lint` (GNU-only shell spellings) · `lint-tasknames` (task names against skill
   `naming-build-tasks`) · `register` (read a work register; skill `register-standard`) ·

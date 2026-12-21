@@ -238,6 +238,14 @@ SUITES_RC=1 CL_RC=1 expect "a named file passes, no other check runs" 0 "named i
 mk onlyunfetched
 git -C "$w" update-ref -d refs/remotes/pub/main
 expect "no known tip of the publish remote is not a pass" 2 "git fetch pub" --changelog-only
+case "$out" in *"has no main branch"*) bad "never fetched" "says the remote has no main branch" ;; esac
+mk onlybehind
+git -C "$w" commit -q --allow-empty -m ahead; git -C "$w" push -q pub main; git -C "$w" reset -q --hard HEAD~1
+put "$w" dot_new 'x'; cl '- new thing'; cm "$w" $D "add deployed file"
+expect "behind the publish remote is no business of the landing" 0 "named in the entries" --changelog-only
+mk wrongname
+expect "a configured remote that does not exist says what to do" 2 "git remote add nosuch" --remote nosuch
+expect "help reaches the end of the deployed rule" 0 "so they do not exempt it" --help
 mk onlyunset
 git -C "$w" config --unset dotfiles.publishRemote
 expect "no publish remote is not a pass" 2 "git config dotfiles.publishRemote" --changelog-only

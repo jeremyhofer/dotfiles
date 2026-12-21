@@ -120,8 +120,10 @@ const EXTRA_RUNTIME = {
 // never replays for a run that asked for them. DOTFILES_SUITE_SESSION names the kind of session a
 // runner records passes from, where that differs from a terminal's: a CI job in a machine's desktop
 // session sets it, and an apply leaves it unset, so a job's passes, recorded in the shared cache,
-// never replay in an apply's run and the reverse. Every suite's target carries all three, since
-// which suites they change cannot be known in advance.
+// never replay in an apply's run and the reverse. Such a job tests a commit for a landing made
+// elsewhere, so `apply-suites.py land` also skips its changelog check when the variable is set and
+// not empty. Every suite's target carries all three, since which suites they change cannot be known
+// in advance.
 const ENV_INPUTS = ['SANDBOX_RUNTIME', 'RUN_MUTANTS', 'DOTFILES_SUITE_SESSION'];
 
 // HOW ONE SUITE RUNS. The interpreter comes from the suite's shebang: a zsh suite run through `sh`
