@@ -1909,7 +1909,8 @@ def test_a_launch_folder_is_relative_to_devel_in_home_when_fleet_root_is_unset(t
 # known reading; only the root's settings.local.json is named as read by Claude Code for a subfolder session; the
 # launch root is FLEET_ROOT, else ~/Devel; the skill names the grants copy's real path.
 def round_six_texts():
-    head = next(x for x in (REPO / "CHANGELOG.md").read_text().split("\n## ") if x[:2] == "20").split("\n---")[0]
+    # The round's own entry, found by its heading: a later entry above it must not move the check onto that one.
+    head = "\n".join(changelog_entry("`sandbox-grants check` follows symlinks a glob matches"))
     return {"--help": flat(subprocess.run([sys.executable, str(TOOL), "--help"], capture_output=True, text=True).stdout),
             "doc": flat((REPO / "docs" / "reference" / "sandbox-grants.md").read_text()),
             "skill": flat((REPO / "dot_claude" / "skills" / "sandbox-grants" / "SKILL.md").read_text()),
