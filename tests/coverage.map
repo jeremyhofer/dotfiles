@@ -96,13 +96,16 @@ slow test-image-bump.py
 # result is a prediction, which must not stop one. It runs after the apply, in `land` and nightly, and
 # `nightly` there may print that this declaration measured fast. Not critical for the same reason.
 slow test-cache-deny-rename.py
+# register clean-start: 220 to 250 s alone on the workstation (2026-12-21); it runs serially.
+# Not critical: `clean-start` is a one-time move of a register, so a failure
+# stops no commit, launch or apply, and it runs in post-apply.
+slow test-register-clean-start.py
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are
 # verified after the apply. apply-suites is the apply itself;
 # fleet-canonicals launches and refreshes every seat; its request queue is how seats park and are
-# recycled before their context cap. seam-probe, fleet-repo, overlay-doctor,
-# claude-context-probe-fleet and loop-time run in post.
+# recycled before their context cap. Every other slow suite runs in post.
 critical test-apply-suites.py test-fleet-canonicals.py test-fleet-canonicals-requests.py
 # hook-doctor's suite (2026-12-07) builds a home from dot_gitconfig's shipped hook entries and commits
 # through them: a fault it alone would catch refuses every commit on every machine.
