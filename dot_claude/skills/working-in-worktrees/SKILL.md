@@ -98,6 +98,7 @@ sitting that made it.
 2. **The base must be freshly fetched.** `wt switch --create` alone branches from the LOCAL base and
    never fetches. Where `wt-fetch-base` is enabled (`git config fetch-base.enabled true`) creation
    fetches it. Elsewhere run `git fetch --all` first (the fallback remotes: `references/creating.md`).
+   Where `wt-fetch-base` is enabled, `wt switch --create` refuses when no remote is reachable (`references/creating.md`).
 3. **Create it from a named base.** *A subagent*: `isolation: "worktree"`. *A sandboxed session*: the
    EnterWorktree tool, by name (for an existing branch, enter by name, then `git switch <branch>`).
    *A person or an unsandboxed script*:
