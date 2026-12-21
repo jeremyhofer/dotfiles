@@ -512,7 +512,9 @@ What it costs:
 
      Where any link of the checkout reaches nested data, the check refuses and prints no command. It
      names the data and each link, and says that a session works out the step and that nothing was
-     changed. It prints a step only where no link is involved.
+     changed. It prints a step only where no link is involved. A folder with a data name that is a
+     repository or worktree, or holds one at any depth, gets no step either: removing it would lose
+     the repository.
 
      The reason is that a wrong command can lose data, and a refusal with no command cannot. The check
      once worked out an `unlink`, a move or a copy for each link. Every round of tests found new shapes

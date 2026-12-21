@@ -1180,6 +1180,20 @@ def checkout_place(src: Path, rel: Path) -> str:
     return "" if parent is None else f"; it sits in a git worktree or clone at {parent}"
 
 
+def repository_note(src: Path, finding: "Finding") -> str:
+    """For a finding that is a folder and is a repository or worktree, or holds one at any depth (a `.git` folder
+    or file): a note that says so and gives no step, since removing the folder would lose the repository. Else ""."""
+    if not finding.tree:
+        return ""
+    for d, dirs, files in os.walk(finding.at):
+        dirs.sort()
+        if ".git" in dirs or ".git" in files:
+            what = "is a git repository or worktree" if Path(d) == finding.at else (
+                f"holds a git repository or worktree at {Path(d).relative_to(src)}")
+            return f"; it {what}: leave it as it is, a session works out the step"
+    return ""
+
+
 def lstat_or_none(path: Path) -> os.stat_result | None:
     """What is at `path` itself, or None when nothing is. Any other error (no permission) is raised: it says
     nothing about what is there."""
@@ -1362,7 +1376,9 @@ def shadowing_data(root: Path) -> list:
     A finding below a folder that holds a `.git` entry (a linked worktree, or a clone) says so and says
     that folder has to leave the source tree and that no file in it is to be deleted (checkout_note). A
     worktree is moved with `git worktree move`, in a terminal of the user's own; git refuses that for a
-    clone, so a clone's line says to move the clone's folder as a plain folder, with no git command.
+    clone, so a clone's line says to move the clone's folder as a plain folder, with no git command. A folder
+    with a data name that is itself a repository, or holds one at any depth, gets a line that says so and gives
+    no step (repository_note).
 
     A step is printed only where no link is involved. When a finding is a link, or any link of the checkout
     reaches one (link_lines), the lines name the data and each such link, print no command for any finding of
@@ -1538,12 +1554,13 @@ def shadowing_data(root: Path) -> list:
 
     if not found:
         return []
+    repository = {f: repository_note(src, f) for f in found}
     links = link_lines(root, src, found)  # walks the whole checkout, so only when there is a finding
     if not links and not any(f.ends for f in found):
-        return [f"{f.text}{checkout_note(src, f.at.relative_to(src))})" for f in found]
+        return [f"{f.text}{repository[f] or checkout_note(src, f.at.relative_to(src))})" for f in found]
     lines = []
     for f in found:
-        line = f"{f.text}{checkout_place(src, f.at.relative_to(src))})"
+        line = f"{f.text}{repository[f] or checkout_place(src, f.at.relative_to(src))})"
         lines.append(line if f.entries is None else f"{line} holds: {'; '.join(f.entries) or 'nothing of its own'}")
     return lines + links + [LINK_REFUSAL]
 
@@ -1618,7 +1635,8 @@ def pre() -> int:
             advice = (" Paths are relative to the source root. A line that says it sits in a git worktree or clone:"
                       " that folder has to leave the source tree, and moving it is the user's to do, in a terminal of"
                       " their own (a worktree: `git worktree move`; a clone: move the clone's folder as a plain"
-                      " folder, with no git command), so do not move it and do not delete files from it. Every other"
+                      " folder, with no git command), so do not move it and do not delete files from it. A line"
+                      " that says that a session works out the step: leave what it names as it is. Every other"
                       " line: remove the file it names, or the folder if it calls it a folder, nothing more. A folder"
                       " may hold files of its own, so look in it first. A copy of the checkout's own data counts too.")
         say("pre-apply", "each line below " + NESTED_DATA_IS + what + ":\n  " + "\n  ".join(shadows)

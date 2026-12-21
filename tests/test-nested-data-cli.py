@@ -1049,6 +1049,24 @@ def test_chezmoi_fails_on_a_link_named_chezmoi_something_in_a_data_folder_and_th
     refused(crig.src, "sub/.chezmoidata/.chezmoifoo -> ")
 
 
+# --- a data-named folder that is a repository, or holds one ------------------------------------------
+
+@pytest.mark.parametrize("git_entry", ["file", "folder"])
+@pytest.mark.parametrize("at", ["", "deep/er"])
+@pytest.mark.parametrize("outer", [False, True], ids=["in a plain folder", "in a worktree"])
+def test_a_data_named_folder_with_a_repository_is_named_as_one_and_gets_no_step(
+        out: Path, git_entry: str, at: str, outer: bool) -> None:
+    checkout(out / "sub" / ".chezmoidata.yaml" / at, git_entry)
+    if outer:
+        checkout(out / "sub")
+    r = nested(out)
+    [line] = r.stdout.splitlines()
+    assert r.returncode == 1 and line.startswith("sub/.chezmoidata.yaml (a folder named like a data file"), r.stdout
+    what = "holds a git repository or worktree at sub/.chezmoidata.yaml/deep/er" if at else "is a git repository or worktree"
+    assert f"; it {what}: leave it as it is, a session works out the step)" in line, line
+    no_command(line)
+
+
 # --- a link inside another checkout ------------------------------------------------------------------
 
 @pytest.mark.parametrize("git_entry", ["file", "folder"])

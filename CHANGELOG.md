@@ -821,6 +821,9 @@ terminal of their own, and a session neither moves the folder nor deletes files 
 advice says the same. A machine whose `pre` now refuses a worktree or clone kept outside a
 dot folder needs it moved, not its files deleted.
 
+A folder with a data name can itself be a repository or worktree, or hold one at any depth. Its line says so,
+prints no command, and says that a session works out the step.
+
 **ACTION if a private layer's apply wrapper rewrites each guard line.** One example is a sentence that says
 the finding would replace the checkout's data. Another tells the reader to delete it or to make it match the
 checkout's. Pass each

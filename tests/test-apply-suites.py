@@ -1397,6 +1397,18 @@ def test_pre_names_the_data_and_the_link_that_reaches_it_and_prints_no_command(r
     refused_for_a_link(rig, "sub/.chezmoidata.yaml (", "other/.chezmoidata.toml (", f"{link} -> ")
 
 
+@pytest.mark.parametrize("git_entry", ["file", "folder"])
+def test_pre_advises_no_removal_of_a_data_named_folder_that_is_a_repository(rig, git_entry):
+    root_data(rig)
+    nested(rig, "sub/.chezmoidata.yaml/" + (".git" if git_entry == "file" else ".git/HEAD"), "x\n")
+    out = rig.run("pre")
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert "it is a git repository or worktree: leave it as it is, a session works out the step" in out.stderr
+    advice = out.stderr[out.stderr.index("Paths are relative"):]
+    assert advice.index("A line that says that a session works out the step: leave what it names as it is") < advice.index(
+        "Every other line: remove the file it names")
+
+
 def test_pre_marks_a_finding_in_a_git_worktree_and_the_advice_says_to_move_that_folder_first(rig):
     root_data(rig)
     nested(rig, "wt/.chezmoidata/grants.toml", "x = [1]\n")
