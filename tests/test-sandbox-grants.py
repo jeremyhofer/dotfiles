@@ -167,7 +167,8 @@ GRANTS = [row("a", "write", "~/.local/state/a"), row("b", "command", "tool-b *")
 
 
 def settings_for(grants):
-    s = {"sandbox": {}}
+    # A fixture that means "sandbox on" says so: a missing sandbox.enabled reads as off, Claude Code's default.
+    s = {"sandbox": {"enabled": True}}
     for r in grants:
         if r["inSession"]:
             node = s["sandbox"]
@@ -1036,6 +1037,96 @@ def test_the_keys_that_open_every_path_are_not_reported_where_no_row_is_kept_out
     s["permissions"] = {"defaultMode": "bypassPermissions"}
     p = Machine(tmp_path, grants=grants, settings=s).check()
     assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+def without_enabled(grants=GRANTS):
+    s = settings_for(grants)
+    del s["sandbox"]["enabled"]
+    return s
+
+
+def managed(m, rel, data):
+    f = m.managed / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(data))
+    return f
+
+
+def exposed_lines(p):
+    return [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
+
+
+@pytest.mark.parametrize("value", ["missing", "false", 0, None], ids=["missing", "a-string", "a-number", "null"])
+def test_sandbox_enabled_not_set_in_the_user_settings_is_exposed(tmp_path, value):
+    s = without_enabled()
+    if value != "missing":
+        s["sandbox"]["enabled"] = value
+    p = Machine(tmp_path, settings=s).check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert "sandbox.enabled is not set" in lines[0] and "Claude Code's default is off" in lines[0], lines[0]
+    assert "~/.local/state/d" in lines[0] and lines[0].endswith("set sandbox.enabled to true"), lines[0]
+
+
+def test_sandbox_enabled_not_set_is_not_reported_where_no_row_is_kept_out(tmp_path):
+    grants = [r for r in GRANTS if not r.get("keptOut")]
+    p = Machine(tmp_path, grants=grants, settings=without_enabled(grants)).check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("user", ["missing", False, True], ids=["user-missing", "user-false", "user-true"])
+def test_a_managed_sandbox_enabled_true_wins_over_the_user_settings(tmp_path, user):
+    s = without_enabled()
+    if user != "missing":
+        s["sandbox"]["enabled"] = user
+    m = Machine(tmp_path, settings=s)
+    managed(m, "managed-settings.json", {"sandbox": {"enabled": True}})
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("rel", ["managed-settings.json", "managed-settings.d/50-off.json"])
+def test_a_managed_sandbox_enabled_false_is_exposed_naming_the_managed_file(tmp_path, rel):
+    m = Machine(tmp_path)
+    f = managed(m, rel, {"sandbox": {"enabled": False}})
+    p = m.check()
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert "sandbox.enabled is false in the managed settings %s" % f in lines[0], lines[0]
+    assert "~/.local/state/d" in lines[0] and "user settings" not in lines[0], lines[0]
+
+
+def test_a_managed_drop_in_wins_over_managed_settings_json(tmp_path):
+    m = Machine(tmp_path, settings=without_enabled())
+    managed(m, "managed-settings.json", {"sandbox": {"enabled": False}})
+    managed(m, "managed-settings.d/50-on.json", {"sandbox": {"enabled": True}})
+    p = m.check()
+    assert p.returncode == 0 and "EXPOSED" not in p.stdout, p.stdout + p.stderr
+
+
+def test_a_managed_sandbox_enabled_that_is_not_a_boolean_leaves_the_user_settings_to_decide(tmp_path):
+    m = Machine(tmp_path, settings=without_enabled())
+    managed(m, "managed-settings.json", {"sandbox": {"enabled": "true"}})
+    lines = exposed_lines(m.check())
+    assert len(lines) == 1 and "sandbox.enabled is not set" in lines[0], lines
+
+
+def test_sandbox_enabled_false_in_the_user_settings_is_todays_line(tmp_path):
+    s = settings_for(GRANTS)
+    s["sandbox"]["enabled"] = False
+    m = Machine(tmp_path, settings=s)
+    lines = exposed_lines(m.check())
+    # Today's line, but its remedy: removing the key would leave it unset, which is off too.
+    assert lines == ["EXPOSED  sandbox.enabled is false in the user settings %s, which opens every path to sessions, "
+                     "the kept-out path(s) included (~/.local/state/d); set sandbox.enabled to true" % m.settings], lines
+
+
+def test_a_repository_settings_file_is_not_read_for_sandbox_enabled(tmp_path):
+    m = Machine(tmp_path, settings=without_enabled())
+    m.project_with_grant()
+    (m.record.parent / "proj" / ".claude" / "settings.local.json").write_text(json.dumps({"sandbox": {"enabled": True}}))
+    lines = exposed_lines(m.check())
+    assert len(lines) == 1 and "sandbox.enabled is not set" in lines[0], lines
 
 
 def test_two_rows_naming_the_same_path_are_reported_once_naming_every_tool(tmp_path):

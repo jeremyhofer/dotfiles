@@ -168,18 +168,23 @@ where Claude Code anchors it in the user settings. Some forms cannot be resolved
 bare or with `./`, `Edit(~user/x)`, a relative added directory, an entry that is not a string. Each is its own EXPOSED line, naming the rule, the settings
 file and a remedy that fits its case. The check does not resolve these forms yet, so no deny clears one.
 A bare rule is the exception: an `Edit(...)` deny over every kept-out path drops it. Each key that
-opens every path is its own EXPOSED line too: `sandbox.enabled` false, `sandbox.filesystem.default` "allow", `sandbox.filesystem.disabled`
-true, `permissions.defaultMode` "bypassPermissions". Globs are matched with `fleet-canonicals`' matcher,
-which the tool loads from that file; when that file is missing or does not load, the other lines still
-print and the check exits 2. It does not read `sandbox.excludedCommands`, `sandbox.allowUnsandboxedCommands`,
-the session's working directory (a write root), managed settings, a repository's settings files (apart
-from INERT), a seat's launch file or `--add-dir`, so a clean result speaks for the user settings only.
+opens every path is its own EXPOSED line too: `sandbox.filesystem.default` "allow", `sandbox.filesystem.disabled`
+true, `permissions.defaultMode` "bypassPermissions". So is the sandbox off. A managed `sandbox.enabled`
+wins: `true` gives no line, `false` a line naming the managed file. Otherwise the user settings decide:
+`false`, a missing key or a non-boolean is a line, since Claude Code's default is off. Set it to `true`;
+removing it is not enough. Repository settings files are not read for this key. Globs are matched
+with `fleet-canonicals`' matcher, which the tool loads from that file. When that file is missing or does
+not load, the other lines still print and the check exits 2. It does not read
+`sandbox.excludedCommands`, `sandbox.allowUnsandboxedCommands`, the session's working directory (a write root), managed settings (apart from `sandbox.enabled` and
+INERT's keys), a repository's settings files (apart from INERT), a seat's launch file or `--add-dir`,
+so a clean result speaks for what it reads only.
 `overlay-doctor` Tier G now counts `EXPOSED` lines, and `list --all` marks a kept-out row.
 
-**ACTION if the user settings reach a kept-out path** (an entry such as `~/.local/state`, which makes
-`sandbox-grants check` print `EXPOSED` and exit 1): narrow the entry in the domain's settings fragment,
-because the apply rewrites the arrays it declares in `~/.claude/settings.json`. Delete a file-tool
-`permissions.allow` rule from the live file too, because the apply only appends to that array. A machine
+**ACTION if the user settings reach a kept-out path** (an entry such as `~/.local/state`, or no
+`sandbox.enabled: true`, which makes `sandbox-grants check` print `EXPOSED` and exit 1): narrow the
+entry in the domain's settings fragment, because the apply rewrites the arrays it declares in
+`~/.claude/settings.json`. Delete a file-tool `permissions.allow` rule from the live file too, because the apply only appends to that array. For a
+sandbox-off line, set `"sandbox": {"enabled": true}` in the domain's settings fragment. A machine
 whose check prints no `EXPOSED` line has nothing to change. See `docs/reference/sandbox-grants.md`.
 
 ---

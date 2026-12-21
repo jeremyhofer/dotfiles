@@ -59,7 +59,11 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      under ~/.claude.
      KEYS THAT OPEN EVERY PATH, each its own EXPOSED line when present in the user settings and a keptOut row
      exists, whatever else clears: sandbox.filesystem.default "allow", sandbox.filesystem.disabled true,
-     sandbox.enabled false, permissions.defaultMode "bypassPermissions".
+     permissions.defaultMode "bypassPermissions". SANDBOX OFF is one too. A managed sandbox.enabled wins:
+     true gives no line, false a line naming the managed file. The last managed source that sets a boolean
+     counts. Otherwise the user settings decide: false is a line, and so is a missing or non-boolean value,
+     since Claude Code's default is off. The fix is to set it to true; removing a false leaves it unset.
+     Repository settings files are not read for this key.
      FIXING. A hit from allowWrite or an added directory: change it where the settings are made (the domain's
      fragment, or the base data), because the apply overwrites the arrays it declares. A permissions.allow
      rule: also delete it from the live file, because the apply only appends to permissions.allow and never
@@ -69,9 +73,9 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      ~/notes/x there; Linux compares case exactly. Whether a deny covers a path is still compared by exact
      case, so on macOS a deny that differs from the path in case clears nothing (it can only over-report). NOT READ: sandbox.excludedCommands and
      sandbox.allowUnsandboxedCommands in the user settings (a command run outside the sandbox can write any
-     path), the session's working directory (a write root), managed settings (apart from the admin-required
-     keys below), any repository settings file under a sandbox that is not admin-required, a seat's launch
-     file, --add-dir, and every other source of a write root;
+     path), the session's working directory (a write root), managed settings (apart from sandbox.enabled
+     and the admin-required keys below), any repository settings file under a sandbox that is not
+     admin-required, a seat's launch file, --add-dir, and every other source of a write root;
   4. where managed settings make the sandbox ADMIN-REQUIRED, each grant in a repository settings file
      the fleet record declares, which Claude Code then ignores (below).
 
@@ -205,20 +209,29 @@ def managed_dir_default():
     return "/etc/claude-code"
 
 
-def admin_required(managed_dir):
-    """The managed sources that make the sandbox admin-required, as readable reasons; [] when none."""
-    # claude-project-settings reads the same rule for its warning; test-claude-project-settings-inert.py
-    # holds the two to one answer over the same managed files, so change both together.
+def managed_sources(managed_dir):
+    """Each managed settings file, in the order Claude Code merges them, with its data: managed-settings.json,
+    then each managed-settings.d/*.json by name, a later one overriding an earlier."""
     sources = []
     main = os.path.join(managed_dir, "managed-settings.json")
     if os.path.exists(main):
         sources.append(main)
     sources += sorted(glob.glob(os.path.join(managed_dir, "managed-settings.d", "*.json")))
-    reasons = []
+    out = []
     for src in sources:
         data = load_json(src, "the managed settings file")
         if not isinstance(data, dict):
             raise Unreadable("the managed settings file %s is not a JSON object" % src)
+        out.append((src, data))
+    return out
+
+
+def admin_required(managed_dir):
+    """The managed sources that make the sandbox admin-required, as readable reasons; [] when none."""
+    # claude-project-settings reads the same rule for its warning; test-claude-project-settings-inert.py
+    # holds the two to one answer over the same managed files, so change both together.
+    reasons = []
+    for src, data in managed_sources(managed_dir):
         if dig(data, ("sandbox", "allowUnsandboxedCommands")) is False:
             reasons.append("%s sets sandbox.allowUnsandboxedCommands to false" % src)
         if dig(data, ("sandbox", "network", "allowManagedDomainsOnly")) is True:
@@ -531,12 +544,29 @@ def denies_all(fc, deny, path):
     return any(real[:len(d)] == d for d in real_forms(deny, False))
 
 
-OPENS_EVERY_PATH = (  # (keys, value that opens every path, what it says)
+OPENS_EVERY_PATH = (  # (keys, value that opens every path, what it says); sandbox.enabled is sandbox_off's
     (("sandbox", "filesystem", "default"), "allow", 'sandbox.filesystem.default is "allow"'),
     (("sandbox", "filesystem", "disabled"), True, "sandbox.filesystem.disabled is true"),
-    (("sandbox", "enabled"), False, "sandbox.enabled is false"),
     (("permissions", "defaultMode"), "bypassPermissions", 'permissions.defaultMode is "bypassPermissions"'),
 )
+
+
+def sandbox_off(managed_dir, settings, at):
+    """Why the sandbox is off, as the start of an EXPOSED line, or None when it is on. A managed boolean wins (the
+    last managed file that sets one); else the user settings decide, where a missing or non-boolean value is off,
+    Claude Code's default. Repository settings files are not read for this key."""
+    managed = [(src, v) for src, v in ((s, dig(d, ("sandbox", "enabled"))) for s, d in managed_sources(managed_dir))
+               if isinstance(v, bool)]
+    if managed:
+        src, v = managed[-1]
+        return None if v else "sandbox.enabled is false in the managed settings %s" % home_path(src)
+    v = dig(settings, ("sandbox", "enabled"))
+    if v is True:
+        return None
+    if v is False:
+        return "sandbox.enabled is false in the user settings %s" % at
+    return ("sandbox.enabled is not set in the user settings %s%s, and Claude Code's default is off"
+            % (at, "" if v is None else " (%s is not true or false)" % json.dumps(v)))
 
 
 def exposed(a, rows, settings):
@@ -614,17 +644,22 @@ def exposed(a, rows, settings):
                 paths.append(r["value"])
         lines.append("EXPOSED  %s %s in the user settings %s %s and cannot be resolved here, so it may reach a path kept "
                      "out of sessions (%s); %s" % (src, raw, at, why, ", ".join(paths), UNRESOLVED_REMEDY.get(why, PLACE_UNKNOWN)))
-    for keys, bad, what in OPENS_EVERY_PATH:
-        if dig(settings, keys) == bad and type(dig(settings, keys)) is type(bad):
-            lines.append("EXPOSED  %s in the user settings %s, which opens every path to sessions, the kept-out path(s) "
-                         "included (%s); remove it" % (what, at, ", ".join(r["value"] for r in kept)))
+    opened = [("%s in the user settings %s" % (what, at), "remove it") for keys, bad, what in OPENS_EVERY_PATH
+              if dig(settings, keys) == bad and type(dig(settings, keys)) is type(bad)]
+    off = sandbox_off(a.managed_dir, settings, at)
+    if off:
+        # Removing a user false leaves the key unset, which is off too, so the remedy is true, not removal.
+        opened.append((off, "set it to true there" if "managed" in off else "set sandbox.enabled to true"))
+    for why, fix in opened:
+        lines.append("EXPOSED  %s, which opens every path to sessions, the kept-out path(s) included (%s); %s"
+                     % (why, ", ".join(r["value"] for r in kept), fix))
     note = ("kept-out path(s) (%d) checked in the user settings %s and the base's in-session rows; read "
             "sandbox.filesystem.allowWrite and denyWrite, permissions.allow file-tool rules (%s), permissions.deny Edit "
             "rules, permissions.additionalDirectories, and the keys that open every path (sandbox.enabled, "
             "sandbox.filesystem.default and disabled, permissions.defaultMode); not read: sandbox.excludedCommands and "
             "sandbox.allowUnsandboxedCommands (a command run outside the sandbox can write any path), the session's "
-            "working directory, which is a write root, managed settings, repository settings files, a seat's launch "
-            "file, --add-dir, any other source" % (len(kept), at, ", ".join(fc.FILE_TOOLS)))
+            "working directory, which is a write root, managed settings (read for sandbox.enabled only), repository "
+            "settings files, a seat's launch file, --add-dir, any other source" % (len(kept), at, ", ".join(fc.FILE_TOOLS)))
     return lines, note
 
 

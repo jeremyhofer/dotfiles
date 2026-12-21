@@ -227,8 +227,13 @@ sandbox-grants list --all
 
   **Keys that open every path.** When a `keptOut` row exists, each of these in the user settings is its own
   `EXPOSED` line, whatever else clears: `sandbox.filesystem.default` set to `"allow"`,
-  `sandbox.filesystem.disabled` true, `sandbox.enabled` false, `permissions.defaultMode` set to
-  `"bypassPermissions"`.
+  `sandbox.filesystem.disabled` true, `permissions.defaultMode` set to `"bypassPermissions"`.
+
+  **Sandbox off.** `sandbox.enabled` is read from the managed settings first, the same files that decide
+  admin-required. The last of them that sets a boolean wins. Managed `true` gives no line; managed `false`
+  gives an `EXPOSED` line naming that file. With no managed boolean, the user settings decide. `false` is a
+  line. A missing or non-boolean value is a line too, because Claude Code's default is off. The remedy is
+  to set the key to `true`, not to remove it. Repository settings files are not read for this key.
 
   **Fixing a line.** A hit from `allowWrite` or an added directory: change it where the settings are made,
   the domain's settings fragment or the base's data file, because the apply overwrites the arrays it
@@ -237,11 +242,11 @@ sandbox-grants list --all
   `permissions.allow` and never removes a rule. An in-session row of the base's data: change the row in
   `.chezmoidata/sandbox-grants.toml`.
 
-  What the check reads, exactly: the one user settings file, with the managed admin-required keys, and the
-  base's own rows. What it does not read: `sandbox.excludedCommands` and `sandbox.allowUnsandboxedCommands`
-  in the user settings (a command run outside the sandbox can write any path the user can), the session's
-  working directory (a write root of every session), managed settings (beyond those keys), a repository's
-  settings files (except for `INERT`), a seat's launch file, `--add-dir`, and any other source of a write
+  What the check reads, exactly: the one user settings file, the managed admin-required keys and
+  `sandbox.enabled`, and the base's own rows. What it does not read: `sandbox.excludedCommands` and
+  `sandbox.allowUnsandboxedCommands` in the user settings (a command run outside the sandbox can write any
+  path the user can), the session's working directory (a write root of every session), managed settings
+  (beyond those keys and `sandbox.enabled`), a repository's settings files (except for `INERT`), a seat's launch file, `--add-dir`, and any other source of a write
   root. A clean result speaks for what is read only; a note under `check` repeats this. `overlay-doctor`
   counts an `EXPOSED` line with the others. `list --all` marks a `keptOut` row. When `fleet-canonicals`
   is missing or does not load, the other lines still print, then a line on stderr says the kept-out check
