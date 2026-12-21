@@ -760,6 +760,22 @@ decided. To undo it, revert this entry's commit, then apply, and change your hoo
 
 ---
 
+## 2026-12-21 (sandbox-grants check: grants that reach another repository's git hooks, and each seat's launch settings; nothing to do)
+
+No private-layer change. `check` can now report lines on a machine that was clean before, and exit 1 or 2.
+
+- **A write entry that reaches another repository's `.git/hooks`, `.git/config` or `core.hooksPath`
+  folder is an `EXPOSED` line**, unless a deny covers it. The line names the deny that would close it.
+  The tool changes no setting. Search limits are in `docs/reference/sandbox-grants.md`.
+- **Each seat's composed launch settings are checked**, for a seat with `canonicalLaunchSettings`,
+  under the same rules as the settings files. A seat that cannot be composed is a line, exit 2.
+- A seat whose launch settings set `sandbox.allowUnsandboxedCommands` to `false` now gets `INERT` lines
+  for the repository files it reads.
+- A launch folder's repository file is now read even when no grant row is kept out of sessions.
+
+Deployed files: `private_dot_local/bin/executable_sandbox-grants`,
+`dot_claude/skills/sandbox-grants/SKILL.md`, `dot_claude/tooling-reference.md`.
+
 ## 2026-12-21 (every first prompt of a launch shows the standing stops file; ACTION on a machine whose fleet record names a director: write the file)
 
 - `fleet-canonicals` opens the first prompt of every start, refresh, resume and ad hoc launch with
