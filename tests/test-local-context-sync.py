@@ -1973,7 +1973,7 @@ def test_the_own_file_under_a_git_entry_above_says_what_to_do_where_a_repository
     shutil.rmtree(c / ".git")
     (e.home / "w" / "outer" / ".git").write_text("gitdir: /nowhere\n")
     failed(e.run(), str(c), ABOVE, "if none tracks it, delete the file by hand",
-           "if one does, remove it from that repository's index first (git rm --cached)")
+           "if one does, remove it from that repository's index (git rm --cached)", "and delete the file;")
 
 
 def test_the_not_ignored_line_offers_both_routes_alike(e):
@@ -2166,6 +2166,405 @@ def test_a_file_git_tracks_after_a_failed_record_save_is_told_to_be_moved_out_fi
     # The order matters: `git rm --cached` refuses a force-added file whose text differs from the
     # index while it still stands.
     assert "move it out of the clone, then remove it from the index (git rm --cached)" in err, err
+
+
+
+# --- the follow-the-advice matrix ------------------------------------------------------------------
+#
+# Every combination of the file's state, the text, the record entry, Git's state and what stands
+# above the clone gets one fixture, with a real HEAD commit. Where a run fails, the step its line
+# names is parsed and performed as a person would (each choice the line offers is followed in its own
+# copy of the fixture), and the tool runs again. Each path must reach exit 0 within MATRIX_STEPS
+# steps, and no step may: stage the deletion of a file HEAD holds as the repository's own, move such a
+# file, delete or overwrite the person's text, untrack a file the person chose to have the repository
+# commit, or meet the same line again. A record step is named only where the next run fails without
+# it. A path that passes leaves no index and no HEAD holding the tool's private text.
+
+TOOL_TEXT = "rule one\n"
+HAND = "a file made by hand\n"
+MATRIX_STEPS = 4
+# The step that removes a clone's text, and the step that drops a record entry, as the lines word them.
+TEXT_STEP = re.compile(r"remove the text for this clone from the private layer's source "
+                       r"\(deployed as (?P<text>[^)]+)\), then apply the private layer")
+RECORD_STEP_RE = re.compile(r'remove the entry "(?P<rel>[^"]+)" from the record (?P<rec>\S+) by hand')
+
+M_FILES = ["absent", "absent-entry", "own", "edited", "handmade"]
+MATRIX = ([(f, t, g, "none") for f in M_FILES for t in ("present", "removed")
+           for g in ("ignored", "index", "head", "unignored")]
+          + [(f, t, g, "link") for f in M_FILES for t in ("present", "removed") for g in ("ignored", "index", "head")]
+          + [(f, "removed", "ignored", a) for f in M_FILES for a in ("gitfile", "outer")])
+
+
+def env_copy(e, dst: Path):
+    import shutil
+    shutil.copytree(e.tmp, dst, symlinks=True)
+    n = object.__new__(Env)
+    n.tmp, n.home, n.texts, n.state = dst, dst / "home", dst / "texts", dst / "state"
+    return n
+
+
+def m_clone(e):
+    return e.home / "w" / "repo"
+
+
+def m_repo(e):
+    """(the repository that can track the file, the file's path in it), or None."""
+    c = m_clone(e)
+    if (c / ".git").exists():
+        return c, NAME
+    if (e.home / "w" / ".git").is_dir():
+        return e.home / "w", "repo/" + NAME
+    return None
+
+
+def m_git(e, repo, *args, ok=True):
+    p = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                        "-c", "commit.gpgsign=false", *args], env=e.env(), capture_output=True)
+    if ok:
+        assert p.returncode == 0, (args, p.stderr)
+    return p
+
+
+def m_blob(e, spec):
+    """The text the repository holds at `spec` (HEAD:path or :path), or None."""
+    r = m_repo(e)
+    if r is None:
+        return None
+    p = m_git(e, r[0], "cat-file", "-p", spec % r[1], ok=False)
+    return p.stdout.decode() if p.returncode == 0 else None
+
+
+def matrix_build(e, file, text, git, above):
+    c = m_clone(e)
+    c.mkdir(parents=True)
+    e.git(c, "init", "-q")
+    if git == "unignored":
+        (c / "README").write_text("x\n")
+        e.git(c, "add", "README")
+    else:
+        (c / ".gitignore").write_text(NAME + "\n")
+        e.git(c, "add", ".gitignore")
+    e.git(c, "commit", "-q", "-m", "base")
+    exclude = c / ".git" / "info" / "exclude"
+    t = e.text(body=TOOL_TEXT)
+    if file in ("own", "edited", "absent-entry"):
+        kept = exclude.read_text() if exclude.exists() else ""
+        if git == "unignored":
+            exclude.write_text(kept + NAME + "\n")
+        r = e.run()
+        assert r.returncode == 0, r.stderr
+        exclude.write_text(kept)
+    f = c / NAME
+    if file == "edited":
+        f.write_text(EDIT)
+    if file == "handmade":
+        f.write_text(HAND)
+    if file.startswith("absent") and git in ("index", "head"):
+        f.write_text(EDIT)        # the index or HEAD holds a text, and the folder does not
+    if git in ("index", "head") and f.exists():
+        e.git(c, "add", "-f", NAME)
+    if git == "head":
+        e.git(c, "commit", "-q", "-m", "the file")
+    if file.startswith("absent") and f.exists():
+        f.unlink()
+    if text == "removed":
+        t.unlink()
+    if above == "link":
+        (e.home / "w").rename(e.home / "real")
+        (e.home / "w").symlink_to("real")
+    if above in ("gitfile", "outer"):
+        import shutil
+        shutil.rmtree(c / ".git")
+    if above == "gitfile":
+        (e.home / "w" / ".git").write_text("gitdir: /nowhere\n")
+    if above == "outer":
+        e.git(e.home / "w", "init", "-q")
+        (e.home / "w" / "base").write_text("x\n")
+        e.git(e.home / "w", "add", "base")
+        if f.exists():
+            e.git(e.home / "w", "add", "-f", "repo/" + NAME)
+        e.git(e.home / "w", "commit", "-q", "-m", "outer")
+
+
+def m_tracked(e):
+    r = m_repo(e)
+    return bool(r) and bool(m_git(e, r[0], "ls-files", "--", r[1]).stdout)
+
+
+def m_head_holds(e):
+    return m_blob(e, "HEAD:%s") is not None
+
+
+def m_alternatives(e, line):
+    """The choices a failure line offers: a list of (intent, [action, ...]). Fails on a line with no
+    step this matrix knows, so a new or reworded line has to be taught to it."""
+    # The text the line names, below this fixture's texts folder, so a copy removes its own.
+    texts = [os.path.relpath(m.group("text"), e.texts) for m in TEXT_STEP.finditer(line)]
+    text = ["text:" + x for x in texts[:1]]
+    record = ["record"] if RECORD_STEP_RE.search(line) else []
+    if "use a real folder" in line:
+        return [(None, ["unlink"])]
+    if "Git does not ignore" in line:
+        return [(None, ["gitignore"]), (None, ["exclude"])]
+    if "if the repository is to commit this file" in line:
+        other = (["move", "rmcached"] if "move the file out of the clone to keep it, then untrack it (git rm --cached)" in line
+                 else ["rmcached"] if "if not, untrack it (git rm --cached)" in line else None)
+        assert text and other, line
+        return [("commit", text), (None, other)]
+    if "HEAD holds the tool's private text" in line:
+        assert "remove it from the index (git rm --cached) and commit that removal" in line, line
+        assert "the history still holds" in line, line
+        return [(None, ["rmcached", "commit"])]
+    if "index holds the tool's private text" in line:
+        steps = ["rmcached"]
+        if "commit that removal if HEAD holds it" in line and m_head_holds(e):
+            steps.append("commit")
+        return [(None, steps)]
+    if "a .git entry stands above this folder" in line and "move it out of the folder" not in line:
+        assert "if none tracks it, delete the file by hand" in line, line
+        if not m_tracked(e):
+            return [(None, ["delete"])]
+        assert "remove it from that repository's index (git rm --cached)" in line and "delete the file;" in line, line
+        return [(None, ["rmcached", "commit", "delete"] if m_head_holds(e) else ["rmcached", "delete"])]
+    if "is a link; left alone; delete the file by hand" in line:
+        # No Git runs through the link, so the line names both cases, and the person knows which holds.
+        if m_tracked(e):
+            assert "where Git tracks it, first remove it from the index (git rm --cached)" in line, line
+            return [(None, ["rmcached", "commit", "delete"] if m_head_holds(e) else ["rmcached", "delete"])]
+        return [(None, ["delete"])]
+    if "leave it and remove the entry" in line:
+        head = m_blob(e, "HEAD:%s")
+        if head is not None and head != TOOL_TEXT:
+            assert RECORD_STEP_RE.search(line), line
+            return [(None, ["record"])]
+        return [(None, ["move"])]
+    if "move the file out of the clone, then remove it from the index (git rm --cached)" in line \
+            or "move the file out of the clone to keep it, then untrack it (git rm --cached)" in line:
+        return [(None, ["move", "rmcached"])]
+    if re.search(r"move it out of the (clone|folder)", line):
+        alts = [(None, ["move"])]
+        if text:
+            alts.append((None, text))
+        return alts
+    if text or record:
+        return [(None, text + record)]
+    pytest.fail("the line names no step the matrix knows: " + line)
+
+
+def m_perform(e, action, intent, line):
+    c = m_clone(e)
+    f = c / NAME
+    head = m_blob(e, "HEAD:%s")
+    repos_own = head is not None and head != TOOL_TEXT
+    if action == "move":
+        assert intent != "commit", ("told to move a file the person chose to have the repository commit", line)
+        assert not repos_own, ("told to move the repository's own file", line)
+        kept = e.tmp / "kept"
+        kept.mkdir(exist_ok=True)
+        f.rename(kept / ("%d-%s" % (len(list(kept.iterdir())), NAME)))
+    elif action == "rmcached":
+        assert intent != "commit", ("told to untrack a file the person chose to have the repository commit", line)
+        r = m_repo(e)
+        m_git(e, r[0], "rm", "-q", "--cached", "--", r[1])
+    elif action == "commit":
+        r = m_repo(e)
+        m_git(e, r[0], "commit", "-q", "-m", "remove the private text")
+    elif action == "delete":
+        assert f.read_text() == TOOL_TEXT, ("told to delete a file that is not the tool's unchanged text", line)
+        f.unlink()
+    elif action.startswith("text:"):
+        assert action[5:] == "w/repo/" + NAME, (action, line)
+        (e.texts / action[5:]).unlink()
+    elif action == "record":
+        drop_record_entry(e)
+    elif action == "unlink":
+        (e.home / "w").unlink()
+        (e.home / "real").rename(e.home / "w")
+    elif action == "gitignore":
+        with open(c / ".gitignore", "a") as g:
+            g.write(NAME + "\n")
+    elif action == "exclude":
+        with open(c / ".git" / "info" / "exclude", "a") as g:
+            g.write(NAME + "\n")
+    else:
+        pytest.fail(action)
+
+
+def m_check_harm(e, person, line):
+    """The person's text stands at the path or among the moved-out files, and nothing stages the
+    deletion of the repository's own file."""
+    c = m_clone(e)
+    kept = e.tmp / "kept"
+    found = [p.read_text() for p in (kept.iterdir() if kept.exists() else [])]
+    if (c / NAME).is_file():
+        found.append((c / NAME).read_text())
+    for text in person:
+        assert text in found, ("the person's text is gone", line)
+    head = m_blob(e, "HEAD:%s")
+    if head is not None and head != TOOL_TEXT:
+        r = m_repo(e)
+        staged = m_git(e, r[0], "diff", "--cached", "--name-only", "--diff-filter=D", "--", r[1]).stdout
+        assert not staged, ("a step staged the deletion of the repository's own file", line)
+
+
+def m_walk(e, person, counter, depth=0, intent=None, last=None, expect_failure=False, trail=()):
+    r = e.run()
+    m_check_harm(e, person, last)
+    # The claim the docs make: the step an edited-file line names lets the next run pass.
+    edited_line = last is not None and ("edited since" in last or "not the tool's file" in last)
+    assert r.returncode == 0 or not edited_line or expect_failure, \
+        ("the step an edited-file line names did not let the next run pass", r.stderr, trail)
+    if r.returncode == 0:
+        assert not expect_failure, ("a record step was named where the next run passes without it", trail)
+        for spec in ("HEAD:%s", ":%s"):
+            assert m_blob(e, spec) != TOOL_TEXT, ("the run passes, but Git still holds the tool's private text", spec, trail)
+        return 1
+    if expect_failure:
+        return 0
+    assert r.returncode == 1, (r.returncode, r.stderr)
+    lines = r.stderr.strip().splitlines()
+    assert len(lines) == 1, (lines, trail)
+    line = lines[0]
+    assert line != last, ("the step the line names led to the same line", line, trail)
+    assert depth < MATRIX_STEPS, ("no pass after %d steps" % MATRIX_STEPS, trail + (line,))
+    paths = 0
+    for chosen, actions in m_alternatives(e, line):
+        tries = [(actions, False)]
+        if "record" in actions:
+            tries.append(([a for a in actions if a != "record"], True))
+        for acts, without_record in tries:
+            counter[0] += 1
+            n = env_copy(e, e.tmp.parent / ("m%d" % counter[0]))
+            for a in acts:
+                m_perform(n, a, chosen or intent, line)
+            m_check_harm(n, person, line)
+            paths += m_walk(n, person, counter, depth + 1, chosen or intent, line, without_record,
+                            trail + ((line, acts),))
+    return paths
+
+
+@pytest.mark.parametrize("file,text,git,above", MATRIX, ids=["-".join(x) for x in MATRIX])
+def test_following_every_line_leads_to_a_pass_without_harm(tmp_path, file, text, git, above):
+    root = tmp_path / "m0"
+    root.mkdir()
+    e = Env(root)
+    matrix_build(e, file, text, git, above)
+    person = [{"edited": EDIT, "handmade": HAND}[file]] if file in ("edited", "handmade") else []
+    assert m_walk(e, person, [0]) >= 1
+
+
+# --- the faults the matrix's lines answer one by one ------------------------------------------------
+
+def test_an_edited_file_in_the_index_only_is_not_offered_removing_the_text(e):
+    # Its record entry stays, so with the text removed the next line would say to untrack the file:
+    # the opposite of the choice to have the repository commit it.
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    (c / NAME).write_text(EDIT)
+    e.git(c, "add", "-f", NAME)
+    out = failed(e.run(), str(c), "move the file out of the clone to keep it, then untrack it (git rm --cached)")
+    assert "remove the text" not in out and "if the repository is to commit" not in out, out
+    t.unlink()
+    out = failed(e.run(), str(c), "its text left", "git rm --cached")
+
+
+def test_a_hand_made_file_in_the_index_only_is_offered_removing_the_text(e):
+    c = e.clone()
+    (c / NAME).write_text(HAND)
+    e.git(c, "add", "-f", NAME)
+    t = e.text()
+    out = failed(e.run(), str(c), "if the repository is to commit this file, remove the text for this clone")
+    t.unlink()
+    assert e.run().returncode == 0
+    assert (c / NAME).read_text() == HAND
+
+
+def lines_that_remove_a_text(e):
+    """One run over four clones whose lines name removing the text; returns their lines."""
+    a = e.clone("a/committed")
+    commit_own_file(e, a)
+    e.text("a/committed")
+    b = e.clone("b/index")
+    (b / NAME).write_text(HAND)
+    e.git(b, "add", "-f", NAME)
+    (b / NAME).unlink()
+    e.text("b/index")
+    h = e.clone("h/hand")
+    (h / NAME).write_text(HAND)
+    e.text("h/hand")
+    z = e.clone("z/chez")
+    (z / ".chezmoiignore").write_text("")
+    e.text("z/chez")
+    r = e.run()
+    assert r.returncode == 1
+    return {c: [x for x in r.stderr.splitlines() if ": %s: " % c in x] for c in (a, b, h, z)}
+
+
+def test_a_line_that_says_to_remove_a_text_names_the_private_layers_source_and_its_apply(e):
+    for c, lines in lines_that_remove_a_text(e).items():
+        assert len(lines) == 1, (c, lines)
+        rel = c.relative_to(e.home)
+        want = ("remove the text for this clone from the private layer's source (deployed as %s), "
+                "then apply the private layer" % (e.texts / rel / NAME))
+        assert want in lines[0], lines[0]
+        assert "from the texts folder" not in lines[0], lines[0]
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_the_tools_text_committed_in_head_is_told_to_commit_its_removal(e, text):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    if text == "withdrawn":
+        t.unlink()
+    out = failed(e.run(), str(c), "HEAD holds the tool's private text",
+                 "remove it from the index (git rm --cached) and commit that removal", "the history still holds")
+
+
+def test_a_committed_file_gone_from_the_folder_is_not_told_to_edit_the_record(e):
+    # Removing the text alone passes: the text's leaving drops an entry whose file is gone.
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    commit_own_file(e, c)
+    (c / NAME).unlink()
+    out = failed(e.run(), str(c), COMMITS)
+    assert "record" not in out, out
+    t.unlink()
+    assert e.run().returncode == 0
+
+
+def test_the_own_file_under_a_repository_above_is_told_to_untrack_and_delete_it(e):
+    c = e.clone("w/outer/repo")
+    t = e.text("w/outer/repo")
+    assert e.run().returncode == 0
+    t.unlink()
+    import shutil
+    shutil.rmtree(c / ".git")
+    outer = e.home / "w" / "outer"
+    e.git(outer, "init", "-q")
+    e.git(outer, "add", "-f", "repo/" + NAME)
+    failed(e.run(), str(c), ABOVE, "if one does, remove it from that repository's index (git rm --cached)",
+           "and delete the file;")
+    e.git(outer, "rm", "-q", "--cached", "repo/" + NAME)
+    (c / NAME).unlink()
+    assert e.run().returncode == 0
+
+
+def test_a_git_failure_on_head_does_not_claim_head_holds_the_file(e):
+    c = e.clone()
+    (c / NAME).write_text(HAND)
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    tree = git_out(e, c, "rev-parse", "HEAD^{tree}").strip()
+    (c / ".git" / "objects" / tree[:2] / tree[2:]).unlink()
+    e.text()
+    out = failed(e.run(), str(c), "Git could not say whether HEAD holds it; treat it as the repository's own")
+    assert "(HEAD holds it)" not in out, out
+    assert (c / NAME).read_text() == HAND
 
 
 if __name__ == "__main__":

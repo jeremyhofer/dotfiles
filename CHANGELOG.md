@@ -43,14 +43,35 @@ says to move it out first and then untrack it (`git rm --cached`). The order mat
 --cached` refuses a force-added, edited file that still stands. The line after a failed record save
 gives the same order. A file edited after that failure is no longer told to be removed by hand.
 
-Where the index holds the file but the folder does not, the line says only to untrack it. A file made
-by hand where a text stands is offered a second choice: remove the text for that clone.
+Where the index holds the file but the folder does not, the line no longer says to move the file
+out. It offers two choices: remove the text, or untrack the file. A file made by hand where a text
+stands is offered a second choice too: remove the text for that clone. Where Git tracks the file in
+its index only, that choice is offered only for a file with no record entry. For an edited file of the
+tool's, removing the text led to a line that said to untrack the file.
 
 Where the repository commits a `CLAUDE.local.md` of its own (HEAD holds it), no line says to untrack
 it or move it out. `git rm --cached` would stage the deletion of the repository's file. The line says
-to remove the text for the clone. Where the record names the file, it also says to remove that entry
-from the record by hand. Before, a text removed on that advice left the record entry, and every run
-after it failed.
+to remove the text for the clone. Where the record names a file that stands, it also says to remove
+that entry from the record by hand. Before, a text removed on that advice left the record entry, and
+every run after it failed. Where the folder holds no file, the line names no record step, because the
+run after the text left drops that entry. Where Git could not say whether HEAD holds the file, the
+line says so, instead of saying that HEAD holds it.
+
+Where HEAD holds the tool's own unchanged text, the line says that HEAD holds the private text. It
+says to remove the file from the index and commit that removal, and that the history still holds it.
+
+Every line that says to remove a text now says to remove it from the private layer's source, then
+apply the private layer. The layer deploys the texts folder from an `exact_` source, so its next
+apply put back a text deleted only from the deployed folder.
+
+Below a link, and under a `.git` entry above the folder, the tool runs no Git. There the line also
+names the step for a file a repository tracks or commits. Under a `.git` entry above, the tool's own
+file is to be removed from that repository's index and deleted. Before, the line said only to remove
+it from the index, and the next run failed the same way.
+
+A test now follows the step each failure line names across the file's states, the text, the record
+entry, Git's states with real commits, and a link or a `.git` entry above. Each path passes within
+four steps, and none stages the deletion of the repository's file or loses an edit.
 
 The "Git does not ignore the file" line and `docs/reference/private-layer.md` name both ignore
 routes. One is a line in the clone's `.gitignore`, which is tracked and travels with the clone. The

@@ -58,7 +58,7 @@ only the `.chezmoi*` names at the clone's root.
 
 A TEXT THAT LEFT the folder has the tool's own unchanged file removed. A foreign or tracked file is
 left, with one line, and the run fails. Where Git tracks the tool's own unchanged file, the line says
-the index holds the tool's private text, and the record entry is kept. The removal is made also where
+the index (or HEAD, where it holds it) holds the tool's private text, and the record entry is kept. The removal is made also where
 the folder's Git entry is gone, because the file loads by folder, Git or not. There a `.git` entry (a
 folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the path
 it really leads to, keeps the file, with one line, and the run fails, because a repository there may
@@ -69,10 +69,21 @@ and where Git tracks the edited file (there the line says to move it out first a
 `git rm --cached`, which refuses a force-added, edited file that still stands). Where the repository
 commits a CLAUDE.local.md of its own (HEAD holds it), whether its text stays or left, the line never
 says to untrack the file or move it out: `git rm --cached` would stage the deletion of the
-repository's file. It says to remove the text for this clone and, where the record names the file, to
-remove that entry from the record by hand; no run drops the entry while the file stands. The tool
-looks for the entry itself: Git skips a corrupt `.git` and walks on, so asking Git
-would read a corrupt repository that tracks the file as none. The cost: a stale file inside a clone
+repository's file. It says to remove the text for this clone and, where the record names a file that
+stands, to remove that entry from the record by hand; no run drops the entry while the file stands.
+Where Git could not say whether HEAD holds the file, the line says so and gives the same advice.
+Where HEAD holds the tool's own unchanged text, the line says so: remove it from the index and commit
+that removal; the history still holds the text. A line that says to remove a text says to remove it
+from the private layer's source and then apply the private layer: that layer deploys the texts folder
+from an `exact_` source, so its next apply puts back a text deleted only from the folder. Where the
+tool runs no Git (below a link, or under a `.git` entry above), the line also names the step for a
+file a repository tracks or commits. A test follows the step of every failure line across the file's
+states (absent, the tool's text, edited, made by hand), the text present or removed, the record entry,
+Git's states (ignored, in the index only, committed in HEAD, deleted from the folder but tracked, not
+ignored) and a link or a `.git` entry above: each path passes within four steps, and none stages the
+deletion of the repository's own file or loses an edit. The tool looks for a `.git` entry above
+itself: Git skips a corrupt `.git` and walks on, so asking Git would read a corrupt repository that
+tracks the file as none. The cost: a stale file inside a clone
 stays until a hand removes it. A record entry whose file is gone (lstat says ENOENT or ENOTDIR) is
 dropped; where lstat fails otherwise (a folder on the way lacks its search (x) permission, which the
 read bit does not give, or is a link that loops or ends too long a chain of links), the entry is kept,
@@ -131,6 +142,13 @@ MAX_LINES = 10
 PROG = "local-context-sync"
 LOCK_WAIT = 30.0
 INDEX_NOTE = " (the file is the tool's own, so the index holds the tool's private text; remove it from the index, then run again)"
+# The same where HEAD holds the tool's own text: the removal has to be committed, and the history
+# keeps the text whatever the index does.
+HEAD_NOTE = (" (the file is the tool's own, and HEAD holds the tool's private text: remove it from the index "
+             "(git rm --cached) and commit that removal, then run again; the history still holds the text)")
+# The same where Git could not say whether HEAD holds it.
+UNKNOWN_NOTE = (" (the file is the tool's own, so the index holds the tool's private text; remove it from the index "
+                "(git rm --cached), and commit that removal if HEAD holds it (Git could not say), then run again)")
 
 
 def home_dir():
@@ -348,18 +366,39 @@ def is_tracked(clone):
 
 
 def is_committed(clone):
-    """True when HEAD's tree holds the file: the repository commits it, so it is not only in the index.
+    """True when HEAD's tree holds the file, False when it does not or HEAD is unborn, None when Git
+    could not say.
 
-    It shapes advice only: a committed file is never told to be untracked or moved out, because
-    `git rm --cached` would stage the deletion of the repository's own file. A Git failure other
-    than an unborn HEAD answers True, the side whose advice stages nothing."""
+    It shapes advice only: a file the repository commits (not the tool's own unchanged text) is never
+    told to be untracked or moved out, because `git rm --cached` would stage the deletion of the
+    repository's own file. None gets the same advice, the side that stages nothing, and the line says
+    Git could not tell rather than that HEAD holds the file."""
     try:
         p = git(clone, "ls-tree", "-z", "--name-only", "HEAD", "--", NAME)
         if p.returncode == 0:
             return bool(p.stdout)
-        return git(clone, "rev-parse", "-q", "--verify", "HEAD").returncode == 0
+        return None if git(clone, "rev-parse", "-q", "--verify", "HEAD").returncode == 0 else False
     except GitFailed:
-        return True
+        return None
+
+
+def own_note(committed):
+    """The advice for the tool's own unchanged file that Git tracks, by whether HEAD holds it."""
+    return HEAD_NOTE if committed else INDEX_NOTE if committed is False else UNKNOWN_NOTE
+
+
+def commits_why(committed):
+    """Why a tracked file that is not the tool's own unchanged text counts as the repository's."""
+    if committed:
+        return "the repository commits %s (HEAD holds it), so the file is its own" % NAME
+    return "Git could not say whether HEAD holds it; treat it as the repository's own"
+
+
+def text_step(rel):
+    """The step that removes a clone's text. The private layer deploys the texts folder from an
+    `exact_` source, so a text deleted from the deployed folder alone comes back at its next apply."""
+    return ("remove the text for this clone from the private layer's source (deployed as %s), then apply "
+            "the private layer" % os.path.join(texts_dir(), rel))
 
 
 def record_step(rec, rel):
@@ -607,24 +646,29 @@ def sync_text(home, rel, data, rec):
     state = classify(path, recorded)
     # Where Git tracks the path, nothing is removed on any refusal path below.
     if tracked:
-        if state != "own" and is_committed(clone):
-            # The repository's own file: no step may untrack it or move it out.
-            fail_line(clone, "Git tracks %s: the repository commits %s (HEAD holds it), so the file is its own; "
-                      "left alone; remove the text for this clone from the texts folder%s, then run again"
-                      % (NAME, NAME, (", and " + record_step(rec, rel)) if recorded is not None else ""))
+        committed = is_committed(clone)
+        if state != "own" and committed is not False:
+            # The repository's own file: no step may untrack it or move it out. The record step is
+            # named only for a file that stands: once the text left, an entry whose file is gone drops.
+            fail_line(clone, "Git tracks %s: %s; left alone; %s%s, then run again"
+                      % (NAME, commits_why(committed), text_step(rel),
+                         (", and " + record_step(rec, rel)) if recorded is not None and state == "foreign" else ""))
             return False
+        # Removing the text is offered only where it lets the next run pass: an edited file of the
+        # tool's keeps its record entry, so once its text left the line would say to untrack it.
+        commit_choice = "; if the repository is to commit this file, %s; if not, " % text_step(rel)
         fail_line(clone, "Git tracks %s in its index; left alone%s" % (
-            NAME, INDEX_NOTE if state == "own" else
-            "; if the repository is to commit this file, remove the text for this clone; "
-            "if not, untrack it (git rm --cached), then run again" if state == "none" else
-            "; if the repository is to commit this file, remove the text for this clone; "
-            "if not, move the file out of the clone to keep it, then untrack it (git rm --cached), then run again"))
+            NAME, own_note(committed) if state == "own" else
+            commit_choice + "untrack it (git rm --cached), then run again" if state == "none" else
+            commit_choice + "move the file out of the clone to keep it, then untrack it (git rm --cached), then run again"
+            if recorded is None else
+            "; move the file out of the clone to keep it, then untrack it (git rm --cached), then run again"))
         return False
     if entry:
         return refuse_clone(clone, path, rel, recorded, state, rec,
                             "the clone holds %s, so it is a chezmoi source checkout and a file here "
                             "would be deployed to the home folder",
-                            "remove the text for this clone from the texts folder")
+                            text_step(rel))
     try:
         ignored = is_ignored(clone)
     except GitFailed as e:
@@ -647,7 +691,7 @@ def sync_text(home, rel, data, rec):
         # pass; an edited own file would meet the same line again once its text left.
         fail_line(clone, "%s is not the tool's file or was edited since the last write; left alone; "
                   "to keep it, move it out of the clone%s, then run again"
-                  % (NAME, ", or remove the text for this clone" if recorded is None else ""))
+                  % (NAME, (", or " + text_step(rel)) if recorded is None else ""))
         return False
     want = sha(data)
     if state == "own" and want == recorded:
@@ -713,11 +757,16 @@ def sync_gone(home, rel, rec):
     recorded = rec.files[rel]
     link = link_below_home(home, clone)
     if link:
+        # No Git runs through a link, so each line names the step for a file Git tracks as well.
         if classify(path, recorded) != "own":
             fail_line(clone, "its text left, but %s is a link, and %s was edited since the tool's last write, or is not "
-                      "the tool's file; left alone; to keep it, move it out of the clone, then run again" % (link, NAME))
+                      "the tool's file; left alone; to keep it, move it out of the clone, then run again; where the "
+                      "repository commits it (HEAD holds it), leave it and %s instead, then run again"
+                      % (link, NAME, record_step(rec, rel)))
             return False
-        fail_line(clone, "its text left, but %s is a link; left alone; delete the file by hand, then run again" % link)
+        fail_line(clone, "its text left, but %s is a link; left alone; delete the file by hand, then run again; where "
+                  "Git tracks it, first remove it from the index (git rm --cached), and commit that removal where "
+                  "HEAD holds it" % link)
         return False
     if has_git_entry(clone):
         try:
@@ -736,21 +785,25 @@ def sync_gone(home, rel, rec):
                 # Not the tool's last write: the usual advice (delete it by hand) would destroy edits.
                 fail_line(clone, "its text left, but %s was edited since the tool's last write, or is not the tool's file, "
                           "and a .git entry stands above this folder (%s); left alone; to keep it, move it out of "
-                          "the folder, then run again" % (NAME, above))
+                          "the folder, then run again; where a repository above commits it (its HEAD holds it), "
+                          "leave it and %s instead, then run again" % (NAME, above, record_step(rec, rel)))
                 return False
+            # `git rm --cached` alone leaves the file standing under the entry, which fails the same way.
             fail_line(clone, "its text left, but a .git entry stands above this folder (%s), so a repository "
                       "may track %s; left alone; if none tracks it, delete the file by hand; if one does, remove it "
-                      "from that repository's index first (git rm --cached); then run again" % (above, NAME))
+                      "from that repository's index (git rm --cached), commit that removal where its HEAD holds "
+                      "the file, and delete the file; then run again" % (above, NAME))
             return False
         tracked = False
     state = classify(path, recorded)
     if tracked:
-        if state != "own" and is_committed(clone):
+        committed = is_committed(clone)
+        if state != "own" and committed is not False:
             # The repository's own file: no step may untrack it or move it out.
-            fail_line(clone, "its text left, but Git tracks %s: the repository commits %s (HEAD holds it), so the "
-                      "file is its own; left alone; %s, then run again" % (NAME, NAME, record_step(rec, rel)))
+            fail_line(clone, "its text left, but Git tracks %s: %s; left alone; %s, then run again"
+                      % (NAME, commits_why(committed), record_step(rec, rel)))
             return False
-        fail_line(clone, "its text left, but Git tracks %s; left alone%s" % (NAME, INDEX_NOTE if state == "own" else
+        fail_line(clone, "its text left, but Git tracks %s; left alone%s" % (NAME, own_note(committed) if state == "own" else
                   "; to keep the edits, move the file out of the clone, then remove it from the index "
                   "(git rm --cached), then run again"))
         return False

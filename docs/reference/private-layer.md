@@ -1031,9 +1031,9 @@ client's or an employer's repository uses `info/exclude` only, because a tracked
 would show that owner a file it never asked for. The failure line names both routes. Where the clone's own
 `.gitignore` files un-ignore the name (`*.md` then `!CLAUDE.local.md`), an `info/exclude` line changes
 nothing, because a `.gitignore` line outranks it; the failure line then names the file and line that
-un-ignores it, and the fix is to remove or change that line. `info/exclude` keeps the
-file out of Git only. A packaging tool that reads `.gitignore` alone, such as npm, or a container build
-context, can still pick it up.
+un-ignores it, and the fix is to remove or change that line. Either route keeps the file out of Git
+only. A packaging tool that reads `.gitignore` alone, such as npm, can still pick up a file kept out by
+`info/exclude`. A container build context reads neither, so it can pick the file up by either route.
 
 A `.chezmoi*` entry marks a chezmoi source checkout, where a `CLAUDE.local.md` would be deployed to the
 home folder and read by every session, so the tool refuses it. A link above the clone could lead a text
@@ -1052,16 +1052,36 @@ entry (a folder or a file, valid or not) in any folder above it, up to `/`, on t
 path it really leads to, keeps the file, with one line,
 and the run fails, because a repository there may track it. Where the file is not the tool's own unchanged
 write, the line says it was edited since the last write, and to move it out of the clone to keep it.
-No line for an edited file says to delete it, and the step each line names lets the next run pass. This
-holds below a link and where Git tracks the edited file. There the line says to move the file out
-first and then untrack it (`git rm --cached`). The order matters: `git rm --cached` refuses a
+No line for an edited file says to delete it, and the step each such line names lets the next run
+pass. This holds below a link and where Git tracks the edited file. There the line says to move the
+file out first and then untrack it (`git rm --cached`). The order matters: `git rm --cached` refuses a
 force-added, edited file that still stands. Where the repository commits a `CLAUDE.local.md` of its
 own (HEAD holds it), the line never says to untrack the file or move it out. `git rm --cached` would
 stage the deletion of the repository's file. The line says to remove the text for this clone. Where the
-record names the file, it also says to remove that entry from the record by hand. No run drops that
-entry while the file stands. A file made by hand where a text stands is offered two choices: move it out, or
-remove the text. The tool looks for the entry itself: Git
-skips a corrupt `.git` and walks on, so asking Git would read a corrupt repository that tracks the file
+record names a file that stands, it also says to remove that entry from the record by hand. No run
+drops that entry while the file stands. Where the folder holds no file, removing the text is enough:
+the run after it drops the entry of a file that is gone. Where Git could not say whether HEAD holds the
+file, the line says so and gives the same advice. Where HEAD holds the tool's own unchanged text, the
+line says that HEAD holds the private text: remove it from the index, commit that removal, and know
+that the history still holds it. A file made by hand where a text stands is offered two choices: move
+it out, or remove the text. Where Git tracks such a file in its index only, the second choice is
+offered only for a file with no record entry. An edited file of the tool's keeps its entry, so once its
+text left, the line would say to untrack it.
+
+A line that says to remove a text says to remove it from the private layer's source, then apply the
+private layer. The layer deploys the texts folder from an `exact_` source (below), so its next apply
+puts back a text deleted only from the deployed folder. Where the tool runs no Git (below a link, or
+under a `.git` entry above the folder), the line also names the step for a file a repository tracks
+or commits. Under a `.git` entry above, the tool's own file is to be removed from that repository's
+index and deleted, since `git rm --cached` alone leaves it standing there.
+
+A test follows the step each failure line names across these cases: the file absent, the tool's text,
+edited or made by hand; the text present or removed; a record entry or none; Git ignoring the file,
+holding it in the index only, committing it in HEAD, tracking it while the folder lacks it, or not
+ignoring it; and a link or a `.git` entry above. Each path passes within four steps. None stages the
+deletion of the repository's own file, moves it, or loses an edit.
+
+The tool looks for a `.git` entry above the folder itself: Git skips a corrupt `.git` and walks on, so asking Git would read a corrupt repository that tracks the file
 as none. The cost: a stale file inside a clone stays until a hand removes it. A record entry whose
 file is gone (lstat says not found, or not a folder on the way) is dropped. Lstat can fail otherwise:
 a folder on the way lacks its search (x) permission (the read bit does not give it), or is a link that
