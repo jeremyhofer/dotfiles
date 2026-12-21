@@ -4,7 +4,7 @@
 # dependencies = ["pytest==8.4.2"]
 # ///
 """Tests for claude-message-stamp-hook, the PreToolUse hook that refuses a SendMessage call whose
-first-line time stamp is ahead of the local clock.
+first line holds a time ahead of the local clock.
 
 Run: python3 tests/apply-suites.py run suite-claude-message-stamp-hook
  or: uv run --script tests/test-claude-message-stamp-hook.py [-k <pattern>]
@@ -12,11 +12,12 @@ Run: python3 tests/apply-suites.py run suite-claude-message-stamp-hook
 The clock is fixed through CLAUDE_MESSAGE_STAMP_NOW except in the two cases that hold the hook to
 the real clock. What is held:
 
-* A stamp one minute or more ahead is refused, with a reason that says to run `date +%H:%M`.
-* The current minute, a past time, a later time after the first stamp or below the first line, and a
+* A time one minute or more ahead is refused, with a reason that says to take it out and to put an
+  event's time below the first line. A message changed either way passes.
+* The current minute, a past time, a later time after the first time or below the first line, and a
   first line with no time pass.
 * What only looks like a time is skipped, and the next real time on the line is the one judged.
-* Across midnight: a stamp over 12 hours ahead is yesterday's; a stamp just after midnight sent just
+* Across midnight: a time over 12 hours ahead is yesterday's; a time just after midnight sent just
   before it is ahead, up to an hour.
 * Another tool and any input the hook cannot read pass. It exits 0 and writes no file.
 * The base's settings source wires it on SendMessage.
@@ -61,10 +62,19 @@ def reason(r):
 
 
 def test_one_minute_ahead_is_refused():
-    why = reason(run(call("12:31 the build passed")))
-    assert why is not None
-    assert "12:31" in why and "12:30" in why
-    assert "`date +%H:%M`" in why and "just before" in why
+    assert reason(run(call("12:31 the build passed"))) == (
+        "Refused: this message's first line holds 12:31, later than the clock's 12:30. Take the "
+        "time out: the receiver's hook prints the arrival time. A time that belongs to an event "
+        "goes below the first line.")
+
+
+@pytest.mark.parametrize("refused,advised", [
+    ("12:31 the build passed", "the build passed"),                          # the time taken out
+    ("the job runs at 17:00", "the job runs later\nIt starts at 17:00."),    # the event's time, below
+])
+def test_the_refusals_advice_passes(refused, advised):
+    assert reason(run(call(refused))) is not None
+    assert reason(run(call(advised))) is None
 
 
 @pytest.mark.parametrize("message", [
@@ -113,7 +123,7 @@ def test_stamp_forms_are_judged(message):
 ])
 def test_not_a_time(not_a_time):
     assert reason(run(call(f"see {not_a_time} now"))) is None
-    # It is skipped, not taken as the line's stamp: the next real time is judged.
+    # It is skipped, not taken as the line's first time: the next real time is judged.
     assert reason(run(call(f"see {not_a_time} at 12:31"))) is not None
 
 

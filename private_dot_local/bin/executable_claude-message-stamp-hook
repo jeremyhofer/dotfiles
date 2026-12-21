@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """claude-message-stamp-hook -- a Claude Code PreToolUse hook on SendMessage that refuses a message
-whose time stamp is ahead of the local clock.
+whose first line holds a time ahead of the local clock.
 
 USAGE (wired by the base's dot_claude/modify_settings.json.tmpl, matcher "SendMessage"):
 
@@ -8,21 +8,22 @@ USAGE (wired by the base's dot_claude/modify_settings.json.tmpl, matcher "SendMe
 
 The hook's JSON input arrives on stdin.
 
-WHY. A session stamps its messages with a time typed from memory, which tends to run a few minutes
-ahead of the clock, and a record copied from such a stamp dates a fact before it happened. A written
-rule does not stop it, so the send itself is refused.
+WHY. A session types a time into its messages from memory, which tends to run a few minutes ahead of
+the clock, and a record copied from such a time dates a fact before it happened. A written rule does
+not stop it, so the send itself is refused. The refusal says to take the time out, since the
+receiver's hook prints the arrival time, and to put a time that belongs to an event below the first
+line.
 
-WHICH TIME IS JUDGED. The first HH:MM on the message's first line: the sender's own stamp. A later
-one on that line, and any below it, is quoted and not judged. A first line with none passes. So a
-time on the first line that is no stamp ("the job runs at 17:00") is judged as one, and belongs on a
-later line.
+WHICH TIME IS JUDGED. The first HH:MM on the message's first line. A later one on that line, and any
+below it, is not judged. A first line with none passes. So an event's time on the first line ("the
+job runs at 17:00") is judged too, and belongs on a later line.
 
 HH:MM is two digits each, 00:00 to 23:59. These are not times and are skipped, so that the next
 real one on the line is judged: an hour or minute out of range (25:99); HH:MM:SS; a decimal
 (13:45.5); and anything a letter, digit or underscore touches, or a colon or period leads (a
 file:line reference, a ratio such as 16:9, 13:45Z, which is another zone's clock, or 1:45pm).
 
-THE CLOCK. A stamp at the current minute or before passes; a later one is refused. A stamp carries
+THE CLOCK. A time at the current minute or before passes; a later one is refused. The time carries
 no date, so around midnight:
 
   * over 12 hours ahead is read as the day before: 23:59 sent at 00:01 passes;
@@ -82,9 +83,9 @@ def refusal(data):
     now = now_minutes()
     if not is_ahead(int(found[1]) * 60 + int(found[2]), now):
         return None
-    return (f"Refused: this message's first line is stamped {found[0]}, and the clock says "
-            f"{now // 60:02d}:{now % 60:02d}. Run `date +%H:%M` just before the send and stamp "
-            "from it. A time that is not this message's stamp goes below the first line.")
+    return (f"Refused: this message's first line holds {found[0]}, later than the clock's "
+            f"{now // 60:02d}:{now % 60:02d}. Take the time out: the receiver's hook prints the "
+            "arrival time. A time that belongs to an event goes below the first line.")
 
 
 def main():
