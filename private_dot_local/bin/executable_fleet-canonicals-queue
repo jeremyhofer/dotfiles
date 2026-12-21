@@ -2752,7 +2752,8 @@ def check_snapshot(req: dict, ctx: Pass, path: Path) -> str | None:
         d = read_snapshot()     # bounded: a FIFO at the snapshot's name never hangs the pass
         taken = int(d["takenAt"])
     except (ValueError, KeyError, TypeError):
-        return f"the session snapshot {SNAPSHOT} is unreadable; is fleet-canonicals-snapshot running?"
+        return (f"the session snapshot {SNAPSHOT} is not a regular file of at most 16 MiB holding JSON with a "
+                "takenAt that is a whole number; is fleet-canonicals-snapshot running?")
     limit = int(os.environ.get("FLEET_SNAPSHOT_MAX_AGE") or as_int(ctx.cfg, "snapshot-max-age"))
     if ctx.t - taken > limit:
         return (f"the session snapshot is {ctx.t - taken}s old (snapshot-max-age {limit}s); "

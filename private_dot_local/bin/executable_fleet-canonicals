@@ -1005,7 +1005,8 @@ def snapshot_gate(verb: str) -> None:
             "LaunchAgent)" % (verb, SNAPSHOT_FILE))
     taken = snapshot_taken()
     if not re.fullmatch(r"[0-9]+", taken):
-        die("%s: the session snapshot %s is unreadable; refusing rather than guessing. Check the "
+        die("%s: the session snapshot %s is not a regular file of at most 16 MiB holding JSON with a takenAt "
+            "that is a whole number; refusing rather than guessing. Check the "
             "snapshot timer (fleet-canonicals-snapshot)" % (verb, SNAPSHOT_FILE))
     age = int(time.time()) - int(taken)
     try:
@@ -7386,7 +7387,8 @@ def cmd_refresh(args: list) -> int:
                     limit_hit = False
                 if limit_hit:
                     die("refresh: '%s' is stopped, but the session snapshot was not retaken within %ss of the stop,\n"
-                        "  and the one there predates the stop, so it still lists the stopped session; NOT launching on it.\n"
+                        "  and the one there either predates the stop, so it still lists the stopped session, or is not a\n"
+                        "  regular file of at most 16 MiB; NOT launching on it.\n"
                         "  Is the snapshot timer running? systemctl --user status fleet-canonicals-snapshot.timer\n"
                         "  (macOS: launchctl print gui/$(id -u)/local.dotfiles.fleet-canonicals-snapshot)\n"
                         "  Once it has run: fleet-canonicals up %s" % (name, snap_wait, name))

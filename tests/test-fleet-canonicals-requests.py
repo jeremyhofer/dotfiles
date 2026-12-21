@@ -1914,7 +1914,8 @@ def test_a_fifo_at_the_snapshot_never_hangs_the_runner(fleet):
     fifos = _fifo_snapshot(fleet)
     r, _ = _bounded(lambda: fleet.call(fleet.q.cmd_serve, [], timer=False), 20, lambda: _release(fifos))
     assert r.status == 0, r
-    fleet.expect("r-fifo-snap", "refused", "snapshot", "a snapshot that is not a regular file reads as unreadable")
+    fleet.expect("r-fifo-snap", "refused", "snapshot", "a snapshot that is not a regular file is refused")
+    assert "is not a regular file of at most 16 MiB" in fleet.result("r-fifo-snap", "detail"), fleet.result("r-fifo-snap", "detail")
 
 
 def test_a_fifo_at_the_snapshot_never_hangs_the_presence_guards_read(fleet):
@@ -2232,7 +2233,7 @@ def test_a_fifo_at_the_snapshot_never_hangs_fleet_canonicals_status(fleet):
         p.communicate(timeout=10)
         _release(fifos)
         pytest.fail("status did not end within 30 s: the snapshot read blocked on a FIFO")
-    assert p.returncode != 0 and "unreadable" in out, (p.returncode, out)
+    assert p.returncode != 0 and "is not a regular file of at most 16 MiB" in out, (p.returncode, out)
 
 
 # ================================================================= request cancel
