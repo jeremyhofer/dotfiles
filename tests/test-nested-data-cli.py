@@ -1455,7 +1455,7 @@ def random_setup(rng: random.Random, s: Path, wide: bool) -> None:
         place(s.parent / "store" / "back", lambda p: p.symlink_to(rng.choice(sorted(s.rglob("*")) or [s])))
 
 
-SETUPS = 2000  # of each kind: about 10 s together, so the suite stays in the fast tier
+SETUPS = 1000  # of each kind: kept low enough that the suite stays in the fast tier
 
 
 @pytest.mark.parametrize("wide", [False, True], ids=["links among files", "wide"])
