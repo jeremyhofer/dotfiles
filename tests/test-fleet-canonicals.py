@@ -2547,7 +2547,7 @@ def test_a_seat_start_updates_its_checkout_first_and_is_never_stopped_by_it(fx, 
     r = leak.up(env={"FLEET_REPO_CMD": stub, "REPOLOG": "args.log"})
     lines = leak.args_log().split("\n")
     for n in ("one", "two", "three"):
-        want = "fleet-repo update --batch --project %s (in %s)" % (n, leak.dir / n)
+        want = "fleet-repo update --batch --project %s --skip-no-url (in %s)" % (n, leak.dir / n)
         i = next((k for k, l in enumerate(lines) if l == want), None)
         j = next((k for k, l in enumerate(lines) if not l.startswith("fleet-repo ") and ("-n %s-canonical " % n) in l), None)
         chk(i is not None and j is not None and i < j,

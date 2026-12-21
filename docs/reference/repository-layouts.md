@@ -111,7 +111,9 @@ projects:
   0.32.1). Without `branch:` both check out the remote's default branch.
 - **`worktrees:` paths are relative to `path`,** so a nested one is `.worktrees/<name>`
   (`.claude/worktrees/<name>` where the flag is on). Each `name`
-  is a branch. `fleet-repo clone <name>` checks that branch out with an upstream; `mani sync` does
+  is a branch. `fleet-repo clone <name>` checks that branch out with an upstream, and cuts one the
+  remote does not have from the remote's default branch
+  ([manifest reference](fleet-manifest.md#a-worktree-branch-that-is-not-on-the-remote)); `mani sync` does
   not (mani 0.32.1 makes a new branch named after the directory, from the checkout's commit), so
   after a first `mani sync` of an entry with worktrees, check them, or make them with `fleet-repo`.
 - **`.worktrees/` goes in the repository's own `.gitignore`**, committed, so it holds on every

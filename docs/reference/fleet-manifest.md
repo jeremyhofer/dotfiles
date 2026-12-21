@@ -46,7 +46,7 @@ Each entry is `projects.<name>`. The name is the key other tools use (`fleet-dec
 | `clone` | a command | replaces `mani`'s own clone. A standard clone needs none: `mani`'s own clone and `fleet-repo clone <name>` run the same `git clone`. `fleet-repo clone <name>` here declares a bare container (`git-clone-worktree --mani-project <name>` still works, as a forwarding shim); leaving it out of an entry meant to be bare makes it a standard clone, silently. `mani` runs it only where `path` does not exist yet, so a later change to the declaration reaches an existing container through `fleet-repo clone <name>` run by hand (it reconciles), never through `mani sync` |
 | `branch` | a branch name | the branch a standard clone's checkout is on: `mani sync` and `fleet-repo clone` both clone with `git clone --branch <branch>`. Absent: the remote's default branch. Also what `fleet-repo check` compares the checkout against (`checkout-branch`), and what makes a standard entry part of a no-argument `fleet-repo check` |
 | `single_branch` | `true` | a standard clone fetches only its `branch` (`git clone --single-branch`), for a very large repository; `fleet-repo` adds a fetch refspec for each `worktrees:` branch on top. `fleet-decl` reads `false` as absent |
-| `worktrees` | list of `{name, path}` | durable worktrees; `path` is relative to the project's `path`: `.worktrees/<name>` in a standard clone, `../<name>` beside a bare container's default branch. A standard clone's worktree with no `path` goes under the directory `~/.config/worktrunk/worktree-dir` names (`.worktrees`, or `.claude/worktrees` where the chezmoi flag `claudeWorktrees` is on; see the repository-layouts reference). Each `name` is a branch, and `fleet-repo clone` fetches it and creates the worktree with an upstream. `mani sync` creates them too where no `clone:` replaces its own, but (mani 0.32.1, measured) on a NEW branch named after the directory, from the checkout's commit, so let `fleet-repo clone <name>` make them |
+| `worktrees` | list of `{name, path}` | durable worktrees; `path` is relative to the project's `path`: `.worktrees/<name>` in a standard clone, `../<name>` beside a bare container's default branch. A standard clone's worktree with no `path` goes under the directory `~/.config/worktrunk/worktree-dir` names (`.worktrees`, or `.claude/worktrees` where the chezmoi flag `claudeWorktrees` is on; see the repository-layouts reference). Each `name` is a branch, and `fleet-repo clone` fetches it and creates the worktree with an upstream. A `name` the remote does not have is cut from the remote's default branch ([below](#a-worktree-branch-that-is-not-on-the-remote)). `mani sync` creates them too where no `clone:` replaces its own, but (mani 0.32.1, measured) on a NEW branch named after the directory, from the checkout's commit, so let `fleet-repo clone <name>` make them |
 | `sync` | `false` | `mani sync` never clones it, not even when named (`mani sync <name>`); clone it by hand if a machine wants it. Once it exists on disk it is an ordinary project: `mani exec --all`, `mani run` and `mani list` include it, and `fleet-decl` reads its declarations either way |
 
 Top-level `tasks:` are `mani` tasks (`mani run <task>`). `lint-tasknames` checks their names against
@@ -143,6 +143,24 @@ unusable) and `fleet-repo update` fast-forwards a repository's worktrees, holdin
 change under someone (`--all`: every repository cloned here); `fleet-repo --help` has
 the details. With no project named, `check` examines every bare entry and every standard entry that
 declares `branch:`, so a machine whose manifest declares no standard entries sees no change.
+
+`fleet-repo update` on an entry with no `url` is an error (exit 2). With `--skip-no-url`, which a
+session launch passes, it is one line and exit 0: there is nothing to update from.
+
+#### A worktree branch that is not on the remote
+
+In either layout, `fleet-repo clone` cuts such a branch from the remote's default branch, at the
+commit the remote has now, and says so in one line naming both. It pushes nothing. The branch's
+upstream is its own name, which the remote does not have yet. A plain `git pull` in it therefore
+stops instead of merging the default branch, and a plain push goes to its own name or is refused.
+
+Run `fleet-repo clone <name>` again after the first push, so that a clone that fetches a set of
+branches fetches this one too. Until the push, `fleet-repo update` reports the branch as having no
+upstream, and `fleet-repo check` on a bare container that fetches a set reports its refspec as
+missing.
+
+`clone` creates nothing, and says why, when it cannot ask the remote, when the remote's HEAD names
+no branch, or when a fetch fails.
 
 ### Adding a repository, and proving it
 

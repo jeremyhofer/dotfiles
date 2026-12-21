@@ -387,13 +387,15 @@ run is placed by whoever can write a clone of the handoffs repository there, usu
 
 ### The checkout a seat starts on
 
-Every launch, wake and fork first runs `fleet-repo update --batch --project <the seat's project>`
+Every launch, wake and fork first runs
+`fleet-repo update --batch --project <the seat's project> --skip-no-url`
 from the seat's launch directory, so the seat starts on the current tree. A seat's start is the one
 moment no session is working in that checkout. The update holds a tree that is dirty,
 mid-operation, locked, detached, on another branch or diverged, and its lines (prefixed
 `checkout <name>`) say why. `--batch` means nothing can prompt: the request queue's service has no
 one to answer one, so a key that is not loaded fails the fetch at once. The update never stops a
 start: a failure, a timeout (180 s) or a missing `fleet-repo` is said, and the seat starts anyway.
+A project whose entry has no `url` is skipped in one line, which is not a failure.
 `FLEET_REPO_CMD` names another program.
 
 ### What the successor reads

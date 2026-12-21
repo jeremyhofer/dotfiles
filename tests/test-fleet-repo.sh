@@ -276,22 +276,8 @@ FR clone fbadname > "$TMP/out" 2>&1; rc=$?
 check "an invalid branch name in the declared list is skipped as invalid, one that is merely absent as absent; exit 1, the rest fetched" \
   '[ "$rc" = 1 ] && grep -q "^fleet-repo: WARNING: .a\.\.b. is not a valid branch name; skipped" "$TMP/out" && grep -q "^fleet-repo: WARNING: .x\.lock. is not a valid branch name; skipped" "$TMP/out" && grep -q "^fleet-repo: WARNING: branch gone/branch is declared but does not exist on the remote; skipped" "$TMP/out" && [ "$(rrefs fbadname)" = "develop main" ]'
 
-# A declared worktree whose branch is not on the remote cannot exist: said, and not silent.
-cat > mani.yaml <<EOF
-projects:
-  fghost:
-    path: fghost/main
-    url: $(url ob)
-    clone: fleet-repo clone fghost
-    container:
-      branches: default
-    worktrees:
-      - name: nosuchbranch
-        path: ../nosuch
-EOF
-FR clone fghost > "$TMP/out" 2>&1; rc=$?
-check "a worktree for a branch missing on the remote: reported, exit 1, the rest still done" \
-  '[ "$rc" = 1 ] && grep -q "nosuchbranch" "$TMP/out" && [ -d fghost/main ] && [ ! -e fghost/nosuch ] && [ "$(fetchspecs fghost)" = "+refs/heads/main:refs/remotes/origin/main" ]'
+# A declared worktree whose branch is not on the remote is cut from the remote's default branch; its
+# cases, in both layouts, are in the "a branch that is not on the remote" section below.
 
 # --- fleet default -------------------------------------------------------------------------------
 mkdir -p "$TMP/ws2"; cd "$TMP/ws2" || exit 1
@@ -1202,6 +1188,188 @@ EOF
   check "mani sync and fleet-repo clone of one standard entry: the same branch, upstream and fetch refspecs" \
     '[ -d "$TMP/mstd/a/same/.git" ] && [ "$(git -C "$TMP/mstd/a/same" branch --show-current)" = develop ] && [ "$(git -C "$TMP/mstd/b/same" branch --show-current)" = develop ] && [ "$(upstream "$TMP/mstd/a/same")" = "$(upstream "$TMP/mstd/b/same")" ] && [ "$(fetchspecs "$TMP/mstd/a/same")" = "$(fetchspecs "$TMP/mstd/b/same")" ]'
 fi
+
+# --- update --skip-no-url: what a session launch passes -------------------------------------------
+NU="$TMP/nourl"; mkdir -p "$NU/dom/bare-of-url"; cd "$NU" || exit 1
+cat > mani.yaml <<EOF
+projects:
+  nourl:
+    path: dom/bare-of-url
+  emptyurl:
+    path: dom/bare-of-url
+    url: ""
+EOF
+for p in nourl emptyurl; do
+  FR update --batch --project "$p" --skip-no-url > "$TMP/out" 2>&1; rc=$?
+  check "update --skip-no-url, $p: one line says it is skipped, and exit 0" \
+    '[ "$rc" = 0 ] && [ "$(wc -l < "$TMP/out")" = 1 ] && grep -q "^$p: no url .*skipped" "$TMP/out"'
+  FR update --project "$p" > "$TMP/out" 2>&1; rc=$?
+  check "update by hand, $p: still the error and exit 2" '[ "$rc" = 2 ] && grep -q "no url" "$TMP/out"'
+  FR update --batch --project "$p" > "$TMP/out" 2>&1; rc=$?
+  check "update --batch without the option, $p: still the error and exit 2" '[ "$rc" = 2 ] && grep -q "no url" "$TMP/out"'
+done
+FR update --skip-no-url --project ghost > "$TMP/out" 2>&1; rc=$?
+check "update --skip-no-url: a project the record does not have is still an error, exit 2" \
+  '[ "$rc" = 2 ] && grep -q "no such project" "$TMP/out"'
+mkorigin nu main
+cat >> mani.yaml <<EOF
+  hasurl:
+    path: dom/hasurl
+    url: $(url nu)
+    branch: main
+EOF
+FR clone hasurl >/dev/null 2>&1
+FR update --batch --project hasurl > "$TMP/out.without" 2>&1; rc=$?
+FR update --batch --project hasurl --skip-no-url > "$TMP/out" 2>&1; rc2=$?
+check "update --skip-no-url: an entry with a url is updated exactly as without the option" \
+  '[ "$rc" = 0 ] && [ "$rc2" = 0 ] && cmp -s "$TMP/out" "$TMP/out.without" && grep -q "already up to date" "$TMP/out"'
+
+# --- a branch that is not on the remote -----------------------------------------------------------
+# The declared worktree is cut from the remote's default branch, as the remote names it now, with no
+# upstream and nothing pushed. Each arm gets an origin of its own, so no arm sees another's pushes.
+NB="$TMP/nb"; mkdir -p "$NB"; cd "$NB" || exit 1
+rsha() { git --git-dir="$TMP/$1.git" rev-parse -q --verify "refs/heads/$2" 2>/dev/null; }
+advance() {  # $1 origin, $2 branch: one new commit on the origin
+  rm -rf "$TMP/adv"; git clone -q "$(url "$1")" "$TMP/adv"
+  git -C "$TMP/adv" checkout -q "$2" && git -C "$TMP/adv" commit -q --allow-empty -m more && git -C "$TMP/adv" push -q origin "$2"
+}
+# The branch's upstream is its own name, which the remote does not have yet. With none at all, git's
+# plain pull in a clone that fetches one branch merges that branch, the default one.
+own_upstream() { [ "$(git -C "$1" config --get "branch.$2.remote")" = origin ] && [ "$(git -C "$1" config --get "branch.$2.merge")" = "refs/heads/$2" ]; }
+pull_stops() {  # $1 origin, $2 worktree, $3 default: the default moves on, then a plain pull must not take it
+  local h; advance "$1" "$3"; h=$(git -C "$2" rev-parse HEAD)
+  ! git -C "$2" pull -q --no-rebase --no-edit >/dev/null 2>&1 && [ "$(git -C "$2" rev-parse HEAD)" = "$h" ]
+}
+nb_std() {  # $1 project/origin name, $2 extra entry line (may be empty), then worktree branches
+  local n=$1 extra=$2 b; shift 2
+  printf 'projects:\n  %s:\n    path: %s\n    url: %s\n    branch: main\n%s\n    worktrees:\n' "$n" "$n" "$(url "$n")" "$extra" > mani.yaml
+  for b in "$@"; do printf '      - name: %s\n        path: .worktrees/%s\n' "$b" "$b" >> mani.yaml; done
+}
+nb_bare() {  # $1 project/origin name, $2 branches: value, then worktree branches
+  local n=$1 set=$2 b; shift 2
+  printf 'projects:\n  %s:\n    path: %s/main\n    url: %s\n    clone: fleet-repo clone %s\n    container:\n      branches: %s\n    worktrees:\n' "$n" "$n" "$(url "$n")" "$n" "$set" > mani.yaml
+  for b in "$@"; do printf '      - name: %s\n        path: ../%s\n' "$b" "$b" >> mani.yaml; done
+}
+
+# standard
+mkorigin ns main; nb_std ns "" fresh
+FR clone ns > "$TMP/out" 2>&1; rc=$?
+check "standard: a branch not on the remote gets its worktree, exit 0" \
+  '[ "$rc" = 0 ] && [ "$(git -C ns/.worktrees/fresh branch --show-current)" = fresh ]'
+check "standard: ...one line names the branch and the base" \
+  '[ "$(grep -c "not on the remote" "$TMP/out")" = 1 ] && grep -q "branch fresh is not on the remote; cut from the remote.s default branch main" "$TMP/out"'
+check "standard: ...cut at the default branch's commit" '[ "$(git -C ns/.worktrees/fresh rev-parse HEAD)" = "$(rsha ns main)" ]'
+check "standard: ...nothing is pushed" '[ -z "$(rsha ns fresh)" ]'
+check "standard: ...and its upstream is its own name, never the default branch" 'own_upstream ns/.worktrees/fresh fresh'
+check "standard: ...so a plain pull takes nothing from the default branch" 'pull_stops ns ns/.worktrees/fresh main'
+before=$(rsha ns main)
+git -C ns/.worktrees/fresh commit -q --allow-empty -m work
+git -C ns/.worktrees/fresh -c push.default=upstream push -q >/dev/null 2>&1
+check "standard: a plain push under push.default=upstream leaves the default branch alone" \
+  '[ "$(rsha ns main)" = "$before" ]'
+git -C ns/.worktrees/fresh push -q >/dev/null 2>&1
+check "standard: a plain push makes the branch's own remote branch" \
+  '[ "$(rsha ns main)" = "$before" ] && [ -n "$(rsha ns fresh)" ]'
+FR clone ns > "$TMP/out" 2>&1; rc=$?
+check "standard: a re-run cuts nothing again, exit 0" '[ "$rc" = 0 ] && ! grep -q "cut from" "$TMP/out"'
+
+# the base is the default branch the remote has now, not the declared one and not an older copy
+mkorigin nbase develop; addbranches nbase main; nb_std nbase "" fresh
+FR clone nbase >/dev/null 2>&1
+advance nbase develop
+nb_std nbase "" fresh later
+FR clone nbase > "$TMP/out" 2>&1; rc=$?
+check "standard: the base is the remote's default branch (not the declared one), at its commit now" \
+  '[ "$rc" = 0 ] && grep -q "default branch develop" "$TMP/out" && [ "$(git -C nbase/.worktrees/later rev-parse HEAD)" = "$(rsha nbase develop)" ] && [ "$(rsha nbase develop)" != "$(rsha nbase main)" ]'
+
+# standard, single_branch: no refspec for the missing branch, so later fetches still work
+mkorigin n1 develop; addbranches n1 main; nb_std n1 "    single_branch: true" fresh
+FR clone n1 > "$TMP/out" 2>&1; rc=$?
+check "standard single_branch: the worktree is cut from the default branch, which the clone did not have" \
+  '[ "$rc" = 0 ] && [ "$(git -C n1/.worktrees/fresh rev-parse HEAD)" = "$(rsha n1 develop)" ] && own_upstream n1/.worktrees/fresh fresh'
+check "standard single_branch: ...and a plain pull takes nothing from the default branch" 'pull_stops n1 n1/.worktrees/fresh develop'
+check "standard single_branch: ...and a later fetch still works" \
+  'git -C n1 fetch -q origin 2>/dev/null && ! git -C n1 config --get-all remote.origin.fetch | grep -q fresh'
+git -C n1/.worktrees/fresh push -q origin fresh >/dev/null 2>&1
+FR clone n1 > "$TMP/out" 2>&1; rc=$?
+check "standard single_branch: after the branch is pushed, a re-run fetches it and sets its upstream" \
+  '[ "$rc" = 0 ] && [ "$(upstream n1/.worktrees/fresh)" = origin/fresh ]'
+# a refspec for a missing branch, as an earlier run left it, stops every fetch
+mkorigin n2 main; nb_std n2 "    single_branch: true" fresh
+git clone -q --single-branch --branch main "$(url n2)" n2
+git -C n2 remote set-branches --add origin fresh
+FR clone n2 > "$TMP/out" 2>&1; rc=$?
+check "standard single_branch: a refspec left for the missing branch is removed, and fetch works again" \
+  '[ "$rc" = 0 ] && [ -d n2/.worktrees/fresh ] && git -C n2 fetch -q origin 2>/dev/null'
+
+# standard: the refusals
+mkorigin nh main; nb_std nh ""
+FR clone nh >/dev/null 2>&1
+git --git-dir="$TMP/nh.git" symbolic-ref HEAD refs/heads/gone
+nb_std nh "" fresh
+FR clone nh > "$TMP/out" 2>&1; rc=$?
+check "standard: the remote's default branch cannot be read: refused with the reason, exit 1, no branch" \
+  '[ "$rc" = 1 ] && grep -q "default branch cannot be read" "$TMP/out" && [ ! -e nh/.worktrees/fresh ] && ! git -C nh rev-parse -q --verify refs/heads/fresh >/dev/null'
+mkorigin nx main; nb_std nx ""
+FR clone nx >/dev/null 2>&1
+git -C nx remote set-url origin "file://$TMP/nowhere.git"
+nb_std nx "" fresh
+FR clone nx > "$TMP/out" 2>&1; rc=$?
+check "standard: an unreachable remote is not read as a missing branch: refused, exit 1, no branch" \
+  '[ "$rc" = 1 ] && grep -q "cannot ask the remote" "$TMP/out" && ! grep -q "cut from" "$TMP/out" && ! git -C nx rev-parse -q --verify refs/heads/fresh >/dev/null'
+# a git whose fetch fails while ls-remote still answers
+mkdir -p "$TMP/nofetch"
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = fetch ] && exit 128; done\nPATH="%s" exec git "$@"\n' "$PATH" > "$TMP/nofetch/git"
+chmod +x "$TMP/nofetch/git"
+mkorigin nf main; addbranches nf there; nb_std nf "    single_branch: true"
+FR clone nf >/dev/null 2>&1
+nb_std nf "    single_branch: true" there fresh
+PATH="$TMP/nofetch:$PATH" FR clone nf > "$TMP/out" 2>&1; rc=$?
+check "standard: a failed fetch of a branch the remote has does not cut it anew" \
+  '[ "$rc" = 1 ] && grep -q "branch there is on the remote but was not fetched" "$TMP/out" && ! git -C nf rev-parse -q --verify refs/heads/there >/dev/null'
+check "standard: ...and a failed fetch of the default branch cuts nothing" \
+  '! git -C nf rev-parse -q --verify refs/heads/fresh >/dev/null && ! grep -q "cut from" "$TMP/out"'
+
+# bare
+for form in default all '[main]'; do
+  case $form in default) o=bd ;; all) o=ba ;; *) o=bl ;; esac
+  mkorigin "$o" main; nb_bare "$o" "$form" fresh
+  FR clone "$o" > "$TMP/out" 2>&1; rc=$?
+  check "bare, branches $form: a branch not on the remote gets its worktree, one line, exit 0" \
+    '[ "$rc" = 0 ] && [ "$(git -C $o/fresh branch --show-current)" = fresh ] && [ "$(grep -c "not on the remote" "$TMP/out")" = 1 ] && grep -q "branch fresh is not on the remote; cut from the remote.s default branch main" "$TMP/out" && ! grep -q WARNING "$TMP/out"'
+  check "bare, branches $form: ...at the default's commit, its own upstream, nothing pushed, fetch works" \
+    '[ "$(git -C $o/fresh rev-parse HEAD)" = "$(rsha $o main)" ] && own_upstream $o/fresh fresh && [ -z "$(rsha $o fresh)" ] && git -C $o/fresh fetch -q origin 2>/dev/null'
+  FR clone "$o" > "$TMP/out" 2>&1; rc=$?
+  check "bare, branches $form: ...a re-run before any push is clean, exit 0" '[ "$rc" = 0 ] && ! grep -q WARNING "$TMP/out" && ! grep -q "cut from" "$TMP/out"'
+done
+for o in bd ba bl; do
+  check "bare $o: a plain pull takes nothing from the default branch" 'pull_stops $o $o/fresh main'
+  before=$(rsha $o main)
+  git -C $o/fresh commit -q --allow-empty -m work
+  git -C $o/fresh -c push.default=upstream push -q >/dev/null 2>&1
+  check "bare $o: a plain push under push.default=upstream makes its own remote branch, not the default" \
+    '[ "$(rsha $o main)" = "$before" ] && [ -n "$(rsha $o fresh)" ]'
+done
+mkorigin bh main; nb_bare bh default
+FR clone bh >/dev/null 2>&1
+git --git-dir="$TMP/bh.git" symbolic-ref HEAD refs/heads/gone
+nb_bare bh default fresh
+FR clone bh > "$TMP/out" 2>&1; rc=$?
+check "bare: the remote's default branch cannot be read: refused with the reason, exit 1, no branch" \
+  '[ "$rc" = 1 ] && grep -q "default branch cannot be read" "$TMP/out" && [ ! -e bh/fresh ] && ! git --git-dir=bh/.git rev-parse -q --verify refs/heads/fresh >/dev/null'
+mkorigin bf main; nb_bare bf all
+FR clone bf >/dev/null 2>&1
+nb_bare bf all fresh
+PATH="$TMP/nofetch:$PATH" FR clone bf > "$TMP/out" 2>&1; rc=$?
+check "bare: a failed fetch of an existing container cuts nothing" \
+  '[ "$rc" != 0 ] && ! git --git-dir=bf/.git rev-parse -q --verify refs/heads/fresh >/dev/null && ! grep -q "cut from" "$TMP/out"'
+
+# a record without the case: branches the remote has are tracked as before, and nothing new is said
+mkorigin nk main; addbranches nk there; nb_std nk "" there
+FR clone nk > "$TMP/out" 2>&1; rc=$?
+check "a declared branch the remote has: tracked as before, exit 0, nothing about a missing branch" \
+  '[ "$rc" = 0 ] && [ "$(upstream nk/.worktrees/there)" = origin/there ] && ! grep -q -e "not on the remote" -e "cut from" -e WARNING "$TMP/out"'
+cd "$TMP" || exit 1
 
 # --- link: retired ------------------------------------------------------------------------------
 # The verb that linked a CLAUDE.local.md into a notes checkout is gone: it is an unknown verb, the usage

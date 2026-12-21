@@ -43,7 +43,7 @@ USAGE = r"""fleet-repo — make each repository on disk match its entry in the f
 
   fleet-repo clone <project> [--filter=<spec>] [--branches=<all|default|a,b,..>]
   fleet-repo clone --url <url> [target] [--filter=<spec>] [--branches=<all|default|a,b,..>]
-  fleet-repo update [--project <name> | --all] [--batch]
+  fleet-repo update [--project <name> | --all] [--batch] [--skip-no-url]
   fleet-repo check [<project>]
   fleet-repo -h | --help
 
@@ -121,6 +121,17 @@ WHAT EACH VERB DOES, for a STANDARD entry
                     worktrees beside the repository). With no project, every entry that declares
                     `branch:` and reads as standard is examined, besides the bare ones.
 
+A DECLARED WORKTREE WHOSE BRANCH IS NOT ON THE REMOTE, in either layout: `clone` cuts the branch
+from the remote's default branch, at the commit the remote has now, says so in one line naming both,
+and pushes nothing. The branch's upstream is its own name on the remote, which does not exist yet, so
+a plain `git pull` in it stops instead of merging the default branch, and a plain push goes to its own
+name or is refused. It gets no fetch refspec (a refspec for a missing branch fails every fetch;
+one left by an earlier run is removed). Run `clone` again after the first push to fetch it; until
+then `update` reports the branch as having no upstream, and `check` on a bare container that fetches
+a set reports its refspec as missing. Nothing is guessed: `clone` asks the remote, and creates
+nothing, with the reason, when the remote cannot be asked, when its HEAD names no branch, or when a
+fetch fails. A branch the remote has is never cut anew.
+
 WHAT EACH VERB DOES, for a BARE entry
   clone <project>   Read the entry, make the container match it. A fresh path: clone the default
                     branch only, add the rest of the fetched set, fetch once, set each worktree
@@ -144,6 +155,9 @@ WHAT EACH VERB DOES, for a BARE entry
                     is said and skipped, and one that fails does not stop the rest. `--batch`:
                     nothing may prompt (ssh BatchMode, no terminal prompt or askpass), for a
                     timer or a seat's start; a key not loaded fails the fetch at once.
+                    `--skip-no-url`: an entry that has no url has nothing to update from, so it
+                    is one line and exit 0 instead of the exit 2 it is otherwise. A session
+                    launch passes it; a name the manifest does not have is still exit 2.
   check [<project>] Drift between declaration and disk, reported and never fixed: no container, a
                     plain clone where a container is declared, fetch refspecs that differ from the
                     declared set, a missing worktree, a missing upstream, a worktrunk default
@@ -1240,6 +1254,68 @@ def pin_worktrunk_default():
                 "state default-branch set %s" % (S.BRANCH, S.PROJECT, remote_def, S.TARGET, S.BRANCH))
 
 
+# ---- a declared branch the remote may not have ----------------------------------------------------
+
+def ask_remote(repo, branches):
+    """One `ls-remote` for the remote's HEAD and these branches, as (default branch, its commit, the
+    branches of the names asked that the remote has); None when the remote cannot be asked. `repo` is
+    git's arguments selecting the repository. The default is "" when HEAD names no branch."""
+    rc, o = git(repo + ["ls-remote", "--symref", "origin", "HEAD"] + ["refs/heads/" + b for b in branches],
+                check=False, capture=True)
+    if rc != 0:
+        return None
+    default, sha, heads = "", "", set()
+    for line in o.split("\n"):
+        value, _, ref = line.partition("\t")
+        if ref == "HEAD" and value.startswith("ref: refs/heads/"):
+            default = value[len("ref: refs/heads/"):]
+        elif ref == "HEAD":
+            sha = value
+        elif ref.startswith("refs/heads/"):
+            heads.add(ref[len("refs/heads/"):])
+    return default, sha, heads
+
+
+def cut_branch(repo, b, d):
+    """Make local branch `b`, which the clone has neither as a branch nor as a remote-tracking ref,
+    from the remote's default branch, with its own name as its upstream; nothing is pushed. Only when
+    the remote itself says it lacks `b`: a fetch that failed leaves the same local state and must not
+    read that way.
+    True when the branch was made; else the reason is a reported problem."""
+    why = "worktree %s: branch %s is not created: " % (d, b)
+    if b.startswith("-") or not check_ref_format("refs/heads/" + b):
+        problem(why + "it is not a valid branch name")
+        return False
+    seen = ask_remote(repo, [b])
+    if seen is None:
+        problem(why + "cannot ask the remote whether it has it (git ls-remote failed)")
+        return False
+    default, sha, heads = seen
+    if b in heads:
+        problem("worktree %s: branch %s is on the remote but was not fetched, so it is not created" % (d, b))
+        return False
+    if not default or not sha:
+        problem(why + "it is not on the remote, and the remote's default branch cannot be read (its HEAD names "
+                "no branch), so there is nothing to cut it from")
+        return False
+    rc, _ = git(repo + ["fetch", "--quiet", "origin", "refs/heads/" + default], check=False)
+    if rc != 0:
+        problem(why + "it is not on the remote, and the fetch of the default branch %s failed" % default)
+        return False
+    rc, _ = git(repo + ["branch", "--quiet", "--no-track", b, sha], check=False)
+    if rc != 0:
+        problem(why + "git could not make it from the default branch %s" % default)
+        return False
+    # The upstream is the branch's own name, which the remote does not have yet. With none, a plain `git
+    # pull` in a clone that fetches one branch (single_branch:, a narrow container) merges THAT branch,
+    # the default one; with this it stops.
+    git(repo + ["config", "branch.%s.remote" % b, "origin"])
+    git(repo + ["config", "branch.%s.merge" % b, "refs/heads/" + b])
+    say("worktree %s: branch %s is not on the remote; cut from the remote's default branch %s (nothing pushed)"
+        % (d, b, default))
+    return True
+
+
 # ---- clone, bare container -----------------------------------------------------------------------
 
 def do_clone():
@@ -1298,6 +1374,9 @@ def do_clone():
                 problem("'%s' is not a valid branch name; skipped" % b)
             elif b == default or b in remote_heads:
                 want.append(b)
+            elif b in S.WT_NAMES and (has_ref(bare, "refs/heads/" + b)
+                                      or not os.path.exists(S.WT_DIRS[S.WT_NAMES.index(b)])):
+                continue    # a worktree's own branch: cut below, or already cut and not pushed yet
             else:
                 problem("branch %s is declared but does not exist on the remote; skipped" % b)
     have = managed_refspecs(bare)
@@ -1375,8 +1454,7 @@ def do_clone():
         if not has_ref(bare, "refs/heads/" + b):
             if has_ref(bare, "refs/remotes/origin/" + b):
                 git(["--git-dir=" + bare, "branch", "--quiet", "--track", b, "origin/" + b])
-            else:
-                problem("worktree %s: branch %s is not on the remote, so it cannot be created" % (d, b))
+            elif not cut_branch(["--git-dir=" + bare], b, d):
                 continue
         rc, _ = git(["-C", S.TARGET, "worktree", "add", d, b], check=False)
         if rc == 0:
@@ -1454,20 +1532,35 @@ def do_clone_standard():
 
     # A worktree's branch must be fetched before it can be checked out. A single-branch clone fetches
     # only its own branch, so each worktree branch it lacks gets a refspec of its own; then one fetch
-    # serves them all.
+    # serves them all. A branch the remote does not have gets none, and loses one it has: a refspec
+    # for a missing branch fails every fetch. A local branch with no tracking ref is looked at only in
+    # a narrow clone, where one pushed since it was cut still needs its refspec.
+    missing = []
+    fetch_vals = []
     for b in S.WT_NAMES:
-        if has_ref_c(S.TARGET, "refs/heads/" + b):
-            continue
         if has_ref_c(S.TARGET, "refs/remotes/origin/" + b):
             continue
+        local = has_ref_c(S.TARGET, "refs/heads/" + b)
         gd = worktree_gitdirs(S.TARGET)
         fetch_vals = config_all(gd[1], "remote", "origin", "fetch") if gd is not None else None
         if fetch_vals is None:
             fetch_vals = git(["-C", S.TARGET, "config", "--get-all", "remote.origin.fetch"], check=False,
                              capture=True)[1].split("\n")
-        if wild not in fetch_vals:
-            git(["-C", S.TARGET, "remote", "set-branches", "--add", "origin", b])
-        need_fetch = True
+        if local and wild in fetch_vals:
+            continue
+        missing.append(b)
+    seen = ask_remote(["-C", S.TARGET], missing) if missing else None
+    for b in missing:
+        local = has_ref_c(S.TARGET, "refs/heads/" + b)
+        spec = "+refs/heads/%s:refs/remotes/origin/%s" % (b, b)
+        if seen is None:
+            need_fetch = need_fetch or not local    # the fetch says why the remote cannot be reached
+        elif b in seen[2]:
+            if wild not in fetch_vals and spec not in fetch_vals:
+                git(["-C", S.TARGET, "remote", "set-branches", "--add", "origin", b])
+            need_fetch = True
+        elif spec in fetch_vals:
+            git(["-C", S.TARGET, "config", "--fixed-value", "--unset-all", "remote.origin.fetch", spec])
     if need_fetch:
         rc, _ = git(["-C", S.TARGET, "fetch", "--quiet", "origin"], check=False)
         if rc != 0:
@@ -1485,8 +1578,7 @@ def do_clone_standard():
         if not has_ref_c(S.TARGET, "refs/heads/" + b):
             if has_ref_c(S.TARGET, "refs/remotes/origin/" + b):
                 git(["-C", S.TARGET, "branch", "--quiet", "--track", b, "origin/" + b])
-            else:
-                problem("worktree %s: branch %s is not on the remote, so it cannot be created" % (d, b))
+            elif not cut_branch(["-C", S.TARGET], b, d):
                 continue
         rc, _ = git(["-C", S.TARGET, "worktree", "add", "--quiet", d, b], check=False)
         if rc == 0:
@@ -1690,10 +1782,18 @@ def update_tree(d, declared):
     return 0
 
 
-def update_project(project, every):
+def lacks_url(project):
+    """The manifest has this entry, and it names no url."""
+    return not decl("--entry", project, "url") and decl("--layout", project) is not None
+
+
+def update_project(project, every, skip_no_url=False):
     """One repository: ONE fetch serves the checkout and every worktree (they share a git directory),
     then each is moved or held. `every` is the --all pass, where a repository not cloned on this
     machine is said and skipped rather than refused. Returns the problems found."""
+    if skip_no_url and lacks_url(project):
+        out("%s: no url in the record, checkout not updated (skipped)\n" % project)
+        return 0
     load_entry(project)
     S.PROJECT = project
     d0 = S.MDIR + "/" + S.P_PATH
@@ -1765,6 +1865,7 @@ def declared_repositories():
 def cmd_update(args):
     project = ""
     every = False
+    skip_no_url = False
     args = list(args)
     while args:
         a = args.pop(0)
@@ -1780,8 +1881,10 @@ def cmd_update(args):
             every = True
         elif a == "--batch":
             enter_batch()
+        elif a == "--skip-no-url":
+            skip_no_url = True
         else:
-            die("usage: fleet-repo update [--project <name> | --all] [--batch]", 2)
+            die("usage: fleet-repo update [--project <name> | --all] [--batch] [--skip-no-url]", 2)
     if every and project:
         die("--all and --project name different sets; give one", 2)
     load_manifest()
@@ -1790,7 +1893,7 @@ def cmd_update(args):
         problems = 0
         for n in declared_repositories():
             try:
-                problems += update_project(n, True)
+                problems += update_project(n, True, skip_no_url)
             except Exit:
                 problems += 1
         return 0 if problems == 0 else 1
@@ -1800,7 +1903,7 @@ def cmd_update(args):
             die("%s is not inside a repository the manifest declares (no entry's scope contains it); name one "
                 "with --project" % logical_pwd(), 2)
         project = v
-    return 0 if update_project(project, False) == 0 else 1
+    return 0 if update_project(project, False, skip_no_url) == 0 else 1
 
 
 # ---- check ---------------------------------------------------------------------------------------

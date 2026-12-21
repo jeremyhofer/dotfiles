@@ -6781,7 +6781,7 @@ def update_checkout(name: str) -> None:
     if not exe or not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
         out("checkout %-24s %s not found; not updated, launching anyway\n" % (name, cmd))
         return
-    rc, data = run_bounded(UPDATE_SECS, [exe, "update", "--batch", "--project", project],
+    rc, data = run_bounded(UPDATE_SECS, [exe, "update", "--batch", "--project", project, "--skip-no-url"],
                            cwd=cwd if os.path.isdir(cwd) else None, with_stderr=True)
     for line in data.decode("utf-8", "replace").splitlines():
         out("checkout %-24s %s\n" % (name, line))
