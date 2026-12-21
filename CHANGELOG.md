@@ -42,9 +42,10 @@ No private-layer change.
 
   A `uv run --script` script was not scanned at all before. A full run can report findings that were
   hidden. A gate that uses `--added-only` reports them only on lines a commit adds.
-- **`comment-lint` reports less in two places.** A docstring no longer marks a file as generated, so
-  only a comment does. A `.py` file that was skipped for its docstring's words is now checked.
-  `1 findings` in a list of exit statuses is no longer a `stale-count`.
+- **`comment-lint` reports more in one place and less in another.** A docstring no longer marks a
+  file as generated, so only a comment does. A `.py` file that was skipped for its docstring's words
+  is now checked, and can report findings. `1 findings` in a list of exit statuses is no longer a
+  `stale-count`.
 - **`image-bump check` rewrites only the pin line.** The pin file keeps its comment lines, blank
   lines, line endings and final newline. `tooling-reference.md` says both.
 - **`apply-suites.py land` runs publish-check's changelog check first.** It refuses a deployed file
