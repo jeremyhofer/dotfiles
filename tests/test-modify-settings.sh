@@ -263,6 +263,7 @@ removed_step_phrases() { # <line>: the removed line must carry every part of the
                 'a session launched before the restart keeps it until it is launched again' \
                 'the stop ends every background session on this machine' \
                 'so first park each long-running session that can park' \
+                'so run the rest only after the apply has finished' \
                 'at this machine itself, in a plain terminal outside any Claude session and not over SSH' \
                 "run \`$stop_step\`" 'then launch each background session fresh' \
                 'a fleet seat that parked with `fleet-canonicals refresh <name>`' \
@@ -281,8 +282,13 @@ printf '%s' "$line" | grep -q 'OLD_A removed' && ! printf '%s' "$line" | grep -q
 added_or_changed_only() { # <case>: one line, the added-or-changed line, with no stop step
   [ "$(envline | grep -c .)" = 1 ] && [ -n "$(chline)" ] && [ -z "$(rmline)" ] \
     || { echo "FAIL: $1 must print exactly one line, the added-or-changed line: $(cat "$TMP/err")"; fail=1; }
-  chline | grep -qF 'a background session started after this apply has the new value' \
-    || { echo "FAIL: $1: the line must say a background session started after the apply has the new value: $(cat "$TMP/err")"; fail=1; }
+  chline | grep -qF 'not measured for a background session' \
+    || { echo "FAIL: $1: the line must say it is not measured for a background session: $(cat "$TMP/err")"; fail=1; }
+  chline | grep -qF 'has the new value' \
+    && { echo "FAIL: $1: the line must not claim a background session has the new value: $(cat "$TMP/err")"; fail=1; }
+  # The key list in the parentheses is names and kinds only, so no value (added or changed) can be in it.
+  chline | sed 's/^[^(]*(\([^)]*\)).*$/\1/' | grep -Eq '^[A-Za-z0-9_?]+ (added|changed)(, [A-Za-z0-9_?]+ (added|changed))*$' \
+    || { echo "FAIL: $1: the key list must hold only 'NAME added|changed' entries, no value: $(cat "$TMP/err")"; fail=1; }
   grep -qF -e "$stop_step" -e 'fleet-canonicals' -e 'park' "$TMP/err" \
     && { echo "FAIL: $1 must print no stop step: $(cat "$TMP/err")"; fail=1; }
 }
@@ -302,6 +308,7 @@ out=$(run '' "$TMP/absent")
 chline | grep -q 'CLAUDE_CODE_AUTO_COMPACT_WINDOW added' \
   || { echo "FAIL: on an empty live file every key must read as added: $(cat "$TMP/err")"; fail=1; }
 added_or_changed_only 'an empty live file'
+grep -qF '=400000' "$TMP/err" && { echo "FAIL: an added key's value must not print: $(cat "$TMP/err")"; fail=1; }
 # A mix: two lines, every key named, the stop step on the removed line only.
 out=$(run "$(with_env '{"NX_DAEMON":"true","GONE_KEY":"x","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"50","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400000"}')" "$TMP/absent")
 line=$(rmline); other=$(chline)
@@ -316,8 +323,16 @@ grep 'NX_DAEMON changed' "$TMP/err" | grep -qF -e "$stop_step" -e 'fleet-canonic
 [ "$(grep -cF "$stop_step" "$TMP/err")" = 1 ] || { echo "FAIL: in a mix, the stop step must print once: $(cat "$TMP/err")"; fail=1; }
 # A failed merge (a live file that parses but is not an object) still fails, and prints no env line.
 out=$(run '[1,2]' "$TMP/absent"); rc=$?
-[ "$rc" != 0 ] || { echo "FAIL: a merge over a live [1,2] must exit nonzero"; fail=1; }
+[ "$rc" = 5 ] || { echo "FAIL: a merge over a live [1,2] must exit with jq's own 5, got $rc"; fail=1; }
 [ -z "$(envline)" ] || { echo "FAIL: a failed merge must print no env line: $(cat "$TMP/err")"; fail=1; }
+# The merge fails after printing the first document: the guard on the merge's status is the only
+# thing that keeps the env lines off (without it the first document's env reads as changed).
+out=$(run '{"env":{"A":"1"}}[1]' "$TMP/absent"); rc=$?
+[ "$rc" = 5 ] || { echo "FAIL: a merge over a live {env}[1] must exit with jq's own 5, got $rc"; fail=1; }
+[ -z "$(envline)" ] || { echo "FAIL: a merge that fails after its first document must print no env line: $(cat "$TMP/err")"; fail=1; }
+# Two documents: only the first is read, so the second one's lack of env is no false removal.
+out=$(run '{"env":{"A":"1"}}{"b":2}' "$TMP/absent"); rc=$?
+rmline | grep -q 'A removed' && { echo "FAIL: a live file of two documents must give no false 'A removed': $(cat "$TMP/err")"; fail=1; }
 # A live file over one argument's cap (128 KiB on Linux) still gets its line, whether the bulk is
 # outside env or in it, and a key name with a newline in it still gives one line.
 big=$(with_env "$(printf '%s' "$steady_env" | jq -c '. + {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}')" \

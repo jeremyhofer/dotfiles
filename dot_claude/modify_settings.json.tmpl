@@ -121,8 +121,9 @@
 # process started with. So a key this merge removes keeps its old value in every background
 # session, even one launched after the apply, while a daemon started before the apply runs. This
 # was seen on 2026-12-21. Restarting a session alone does not clear it: its next start inherits the
-# same daemon's environment. Whether an added or changed key reaches a session of a daemon started
-# before the apply is not measured.
+# same daemon's environment. An added or changed key is not measured. On 2026-12-21, seats launched
+# after the apply compacted at half the new window with no restart. So one added key seems to have
+# reached them.
 # When the merged env differs from the live one, the script prints up to two lines on stderr, each
 # naming keys and never a value, which can be private:
 #   - Removed keys (a retired key included): the line names them and gives the stop step. The stop
@@ -132,11 +133,13 @@
 #     seat that parked with `fleet-canonicals refresh <name>`, one that could not park with
 #     `fleet-canonicals resume <name>`. A session launched before the restart keeps the removed
 #     key until it is launched again.
-#   - Added or changed keys: the line names each and its kind, says a background session started
-#     after the apply has the new value, and gives no stop step. On a new machine every key reads
-#     as added, so no stop step prints.
-# Only this file's env is compared. An env change in managed settings or in a session's own launch
-# settings file (--settings) prints no line and needs the same step by hand. The lines never stop
+#   - Added or changed keys: the line names each and its kind, says that is not measured for a
+#     background session, and gives no stop step. On a new machine every key reads as added, so no
+#     stop step prints.
+# The lines also print on `chezmoi diff` and `chezmoi status`, which run this script too. A restart
+# before the apply achieves nothing, so run the step after the apply has finished, not after a diff.
+# Only this file's env is compared. A key REMOVED in managed settings or in a session's own launch
+# settings file (--settings) needs the step by hand and prints no line. The lines never stop
 # the apply and leave the merged output byte for byte as it was; an unchanged env and a failed merge
 # print nothing.
 #
@@ -340,7 +343,7 @@ merged=${merged%x}
 # character in a key name is shown as ?, so each list stays on one line. jq prints two lines: the
 # added and changed keys, then the removed ones; either may be empty.
 if [ "$rc" -eq 0 ]; then
-  changes=$(live_env=$(printf '%s' "$live" | jq -c 'try .env catch null | if type == "object" then . else {} end') \
+  changes=$(live_env=$(printf '%s' "$live" | jq -cn '[inputs][0] | try .env catch null | if type == "object" then . else {} end') \
     && { printf '%s\n' "$live_env"; printf '%s' "$merged"; } | jq -rn '
     input as $o | (input | .env | if type == "object" then . else {} end) as $n
     | [(($o | keys) + ($n | keys) | unique[]) as $k
@@ -355,10 +358,10 @@ if [ "$rc" -eq 0 ]; then
   env_removed=''
   case $changes in *$'\n'*) env_removed=${changes#*$'\n'} ;; esac
   if [ -n "$env_other" ]; then
-    printf 'modify_settings.json: Claude env keys added or changed (%s); a background session started after this apply has the new value\n' "$env_other" >&2
+    printf 'modify_settings.json: Claude env keys added or changed (%s); not measured for a background session: seats launched after the 2026-12-21 apply seem to have got one added key with no restart\n' "$env_other" >&2
   fi
   if [ -n "$env_removed" ]; then
-    printf 'modify_settings.json: Claude env keys removed (%s); a background session keeps a removed key from the Claude daemon'"'"'s environment until the daemon restarts, and a session launched before the restart keeps it until it is launched again; the stop ends every background session on this machine, so first park each long-running session that can park; then, at this machine itself, in a plain terminal outside any Claude session and not over SSH, run `claude daemon stop --any`; then launch each background session fresh: a fleet seat that parked with `fleet-canonicals refresh <name>`, one that could not park with `fleet-canonicals resume <name>`\n' "$env_removed" >&2
+    printf 'modify_settings.json: Claude env keys removed (%s); a background session keeps a removed key from the Claude daemon'"'"'s environment until the daemon restarts, and a session launched before the restart keeps it until it is launched again; the stop ends every background session on this machine, so first park each long-running session that can park; this line also prints on `chezmoi diff` and `chezmoi status`, so run the rest only after the apply has finished; then, at this machine itself, in a plain terminal outside any Claude session and not over SSH, run `claude daemon stop --any`; then launch each background session fresh: a fleet seat that parked with `fleet-canonicals refresh <name>`, one that could not park with `fleet-canonicals resume <name>`\n' "$env_removed" >&2
   fi
 fi
 printf '%s' "$merged"

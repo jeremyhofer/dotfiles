@@ -172,8 +172,9 @@ Work down this list before concluding anything is broken:
    sessions live (permissions, hooks, the sandbox's filesystem lists). The exceptions are `model`, `effortLevel`,
    `modelSettings` and keys decided at launch such as `worktree.bgIsolation`; for those only, the
    session that wrote the file does not benefit, so restart before concluding the file is wrong.
-   Before build 2.1.329, an ordinary session (not a background one) keeps a removed `env` key
-   until its next start. A background session keeps it until the Claude daemon restarts (§6a).
+   In an ordinary running session, added or changed `env` keys apply live. Before build 2.1.329, such
+   a session keeps a removed key until its next start. A background session keeps a removed key until
+   the Claude daemon restarts (§6a).
    `CLAUDE.md`, its imports and the memory index load only at session start.
 2. **Is a higher layer overriding it?** Check managed first, then a CLI flag, then project-local.
    A `deny` at any layer cannot be loosened lower down.
@@ -197,11 +198,12 @@ daemon. A session launched before the daemon restart keeps the old value until i
 This was seen on 2026-12-21. An apply removed `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, but a daemon started
 earlier kept it at 50. Every background session then compacted near 190k tokens instead of near 367k.
 
-An added or changed key is different: a settings source sets it. Whether it reaches a session of a
-daemon started before the change is not measured.
+An added or changed key is different: a settings source sets it. An added or changed key is not measured. On 2026-12-21, seats launched after the apply compacted at half the new window with no restart. So one added key seems to have reached them.
 
 A session must not run the step itself. The step runs outside every Claude session, and the stop
-ends every background session. Hand the step to the person at the machine. The step:
+ends every background session. Hand the step to the person at the machine, to run after the apply
+has finished: the lines below also print on `chezmoi diff` and `chezmoi status`, and a restart
+before the apply achieves nothing. The step:
 
 1. Park each long-running session that can park. The stop ends every background session on the
    machine, parked or not.
@@ -215,7 +217,7 @@ The settings apply prints this step. It compares only the user settings file it 
 `~/.claude/settings.json`. When a key leaves that file's `env`, the merge prints one
 `modify_settings.json: Claude env keys removed` line on stderr, naming the keys and giving the step.
 When a key is added or changed, it prints one `modify_settings.json: Claude env keys added or
-changed` line with no step. On a new machine every key reads as added, so no step prints. No line
+changed` line with no step, saying that is not measured for a background session. On a new machine every key reads as added, so no step prints. No line
 names a value, and no line stops the apply.
 
 An `env` change in managed settings, or in a session's own launch settings file (`--settings`, a

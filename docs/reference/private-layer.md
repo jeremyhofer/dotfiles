@@ -263,8 +263,7 @@ The old context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read
 A background session inherits the process environment of the Claude daemon that started it. Claude
 Code puts a variable that no settings source sets back to the value its process started with. So a
 key an apply removes stays set in a background session until the daemon restarts and the session
-is launched fresh. This was seen on 2026-12-21. Whether an added or changed key reaches a session of
-a daemon started before the apply is not measured.
+is launched fresh. This was seen on 2026-12-21. An added or changed key is not measured. On 2026-12-21, seats launched after the apply compacted at half the new window with no restart. So one added key seems to have reached them.
 
 When the merged `env` differs from the live file's, the merge prints up to two lines on stderr. No
 line names a value, and no line stops the apply or changes what it writes.
@@ -272,11 +271,13 @@ line names a value, and no line stops the apply or changes what it writes.
 - `modify_settings.json: Claude env keys removed (...)` names each removed key, a retired key
   included, and gives the step below.
 - `modify_settings.json: Claude env keys added or changed (...)` names each added or changed key
-  and its kind. It says a background session started after the apply has the new value, and gives
+  and its kind. It says that is not measured for a background session, and gives
   no step. On a new machine every key reads as added, so no step prints.
 
-The step is for the person at the machine. A session cannot run it: the step runs outside every
-Claude session, and the stop ends every background session.
+The step is for the person at the machine, to run after the apply has finished. The lines also print
+on `chezmoi diff` and `chezmoi status`, which run this script too, and a restart before the apply
+achieves nothing. A session cannot run it: the step runs outside every Claude session, and the stop
+ends every background session.
 
 1. Park each long-running session that can park. The stop ends every background session on the
    machine, parked or not.

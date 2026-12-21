@@ -41,15 +41,16 @@ An unchanged `env` prints nothing.
 - A removed key, a retired key included, gets a `Claude env keys removed` line naming it, with the
   daemon-restart step below.
 - An added or changed key gets a `Claude env keys added or changed` line naming it and its kind,
-  with no step. On a new machine every key reads as added, so no step prints.
+  saying that is not measured for a background session, with no step. On a new machine every key reads as added, so no step prints.
 
 The reason: the Claude daemon starts every background session, and each one inherits the daemon's
 process environment. Claude Code puts a variable that no settings source sets back to the value its
 process started with. So a key an apply removes stays set in a background session until the daemon
-restarts, as was seen on 2026-12-21. Restarting the session alone does not clear it. Whether an added or
-changed key reaches a session of a daemon started before the apply is not measured.
+restarts, as was seen on 2026-12-21. Restarting the session alone does not clear it. An added or changed key is not measured. On 2026-12-21, seats launched after the apply compacted at half the new window with no restart. So one added key seems to have reached them.
 
-The step is for the person at the machine. A session cannot run it: the step runs outside every
+The step is for the person at the machine, to run after the apply has finished. The lines also print
+on `chezmoi diff` and `chezmoi status`, which run this script too, and a restart before the apply
+achieves nothing. A session cannot run it: the step runs outside every
 Claude session, and the stop ends every background session.
 
 1. Park each long-running session that can park. The stop ends every background session on the
@@ -65,12 +66,11 @@ The step is harmless where no Claude daemon runs: there is nothing to stop. The 
 `canonicalLaunchSettings` file prints no line, and needs the same step by hand. Skill
 `claude-config-layers` has the rule.
 
-This corrects the last line of the 400k-window entry below. A background session started before that
-apply keeps the removed `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` until the daemon restarts, not until the
-session restarts.
+This corrects the last line of the 400k-window entry below. A background session keeps the removed
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` until the daemon restarts, not until the session restarts.
 
-**ACTION once on a machine whose background sessions were launched before the 400k-window apply:** run
-the step above. No private layer has to change.
+**ACTION once on a machine whose Claude daemon was started before the 400k-window apply:** run
+the step above, after the apply has finished. No private layer has to change.
 
 ---
 
