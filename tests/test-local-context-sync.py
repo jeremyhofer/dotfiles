@@ -1084,11 +1084,12 @@ def test_a_tracked_own_file_is_left_and_the_line_names_the_index(e, held):
     out = failed(e.run(), str(c), "index", "private text")
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "rule one\n"
-    assert ("w/repo/" + NAME in (e.state / "record.json").read_text()) == (held == "index")
+    # The tool's own unchanged text keeps its entry, HEAD or not.
+    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
 
 
 @pytest.mark.parametrize("held", ["index", "head"])
-def test_a_text_that_left_with_a_tracked_own_file_names_the_index_and_keeps_the_entry_unless_head_holds_it(e, held):
+def test_a_text_that_left_with_a_tracked_own_file_names_the_index_and_keeps_the_entry(e, held):
     c = e.clone()
     t = e.text()
     assert e.run().returncode == 0
@@ -1098,7 +1099,7 @@ def test_a_text_that_left_with_a_tracked_own_file_names_the_index_and_keeps_the_
     t.unlink()
     out = failed(e.run(), str(c), "index", "private text")
     assert (c / NAME).read_text() == "rule one\n"
-    assert ("w/repo/" + NAME in (e.state / "record.json").read_text()) == (held == "index")
+    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
 
 
 def test_a_tracked_foreign_file_does_not_claim_the_index_holds_the_tools_text(e):
@@ -1126,8 +1127,8 @@ def test_a_chezmoi_entry_never_removes_a_tracked_own_file(e, held):
     out = failed(e.run(), str(c), "index")
     assert len(out.splitlines()) == 1
     assert (c / NAME).read_text() == "rule one\n"
-    # An entry stays for a file in the index only; one HEAD holds is forgotten.
-    assert ("w/repo/" + NAME in (e.state / "record.json").read_text()) == (held == "index")
+    # The tool's own unchanged text keeps its entry, HEAD or not.
+    assert "w/repo/" + NAME in (e.state / "record.json").read_text()
 
 
 
@@ -1862,6 +1863,8 @@ def test_the_own_unchanged_file_of_a_withdrawn_text_below_a_link_is_left_with_th
     (e.home / "w").symlink_to(e.home / "real")
     out = failed(e.run(), str(e.home / "w" / "repo"), "link", "delete the file by hand")
     assert "edited" not in out and len(out.splitlines()) == 1
+    # The steps in the order they are taken: untrack first, delete last, then run again.
+    assert out.index("git rm --cached") < out.index("delete the file by hand") < out.index("run again"), out
     assert (c / NAME).read_text() == "rule one\n"
 
 
@@ -2130,6 +2133,7 @@ def test_a_committed_file_with_no_record_entry_is_told_only_to_remove_the_text(e
     t = e.text()
     out = failed(e.run(), str(c), COMMITS, "remove the text for this clone")
     assert "record" not in out and "git rm" not in out and not MOVE.search(out), out
+    assert "the tool wrote this path" not in out, out
     t.unlink()
     assert e.run().returncode == 0
 
@@ -2331,11 +2335,9 @@ def m_alternatives(e, line):
     if "HEAD holds the tool's private text" in line:
         assert "remove it from the index (git rm --cached) and commit that removal" in line, line
         assert "the history still holds" in line, line
-        alts = [(None, ["rmcached", "commit"])]
-        if "if the repository is to commit it" in line:
-            assert text, line
-            alts.append(("commit", text))
-        return alts
+        # Removing the text would meet the same line again: the entry of the tool's text stays.
+        assert "if the repository is to commit" not in line, line
+        return [(None, ["rmcached", "commit"])]
     if "index holds the tool's private text" in line:
         steps = ["rmcached"]
         if "commit that removal if HEAD holds it" in line and m_head_holds(e):
@@ -2347,10 +2349,10 @@ def m_alternatives(e, line):
             return [(None, ["delete"])]
         assert "remove it from that repository's index (git rm --cached)" in line and "delete the file;" in line, line
         return [(None, ["rmcached", "commit", "delete"] if m_head_holds(e) else ["rmcached", "delete"])]
-    if "is a link; left alone; delete the file by hand" in line:
+    if "is a link; left alone; where Git tracks it, first remove it from the index (git rm --cached)" in line:
         # No Git runs through the link, so the line names both cases, and the person knows which holds.
+        assert "then delete the file by hand, then run again" in line, line
         if m_tracked(e):
-            assert "where Git tracks it, first remove it from the index (git rm --cached)" in line, line
             return [(None, ["rmcached", "commit", "delete"] if m_head_holds(e) else ["rmcached", "delete"])]
         return [(None, ["delete"])]
     if "leave it and remove the entry" in line:
@@ -2590,7 +2592,7 @@ def test_a_git_failure_on_head_does_not_claim_head_holds_the_file(e):
 
 
 
-# --- a file HEAD holds: the tool forgets it ----------------------------------------------------------
+# --- a file HEAD holds that is not the tool's unchanged text: the tool forgets it --------------------
 
 def record_keys(e):
     import json
@@ -2605,6 +2607,8 @@ def test_a_file_head_holds_has_its_entry_dropped_and_the_run_fails_until_the_tex
     out = failed(e.run(), str(c), COMMITS, "the tool forgets it",
                  "remove the text for this clone from the private layer's source")
     assert len(out.splitlines()) == 1 and "record" not in out, out
+    # The tool wrote this path, so the line warns that HEAD may hold some of its text.
+    assert "the tool wrote this path before, so HEAD may hold some of its private text" in out, out
     assert "w/repo/" + NAME not in record_keys(e)
     assert (c / NAME).read_text() == EDIT
     t.unlink()
@@ -2614,23 +2618,26 @@ def test_a_file_head_holds_has_its_entry_dropped_and_the_run_fails_until_the_tex
     assert git_out(e, c, "status", "--porcelain", "--", NAME) == ""
 
 
-def test_a_file_in_the_index_only_keeps_its_entry(e):
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_a_file_in_the_index_only_keeps_its_entry(e, text):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    (c / NAME).write_text(EDIT)
+    e.git(c, "add", "-f", NAME)
+    if text == "withdrawn":
+        t.unlink()
+    failed(e.run(), str(c), "Git tracks")
+    assert "w/repo/" + NAME in record_keys(e)
+
+
+def test_an_edited_file_head_held_then_untracked_and_ignored_again_is_never_overwritten(e):
+    # The tool's own unchanged text, untracked again, is still the tool's: the test below that the
+    # advised steps reach a pass rewrites it.
     c = e.clone()
     e.text()
     assert e.run().returncode == 0
     (c / NAME).write_text(EDIT)
-    e.git(c, "add", "-f", NAME)
-    failed(e.run(), str(c), "Git tracks %s in its index" % NAME)
-    assert "w/repo/" + NAME in record_keys(e)
-
-
-@pytest.mark.parametrize("held", ["the tool's text", "an edit"])
-def test_a_file_head_held_then_untracked_and_ignored_again_is_never_overwritten(e, held):
-    c = e.clone()
-    e.text()
-    assert e.run().returncode == 0
-    if held == "an edit":
-        (c / NAME).write_text(EDIT)
     before = (c / NAME).read_bytes()
     e.git(c, "add", "-f", NAME)
     e.git(c, "commit", "-q", "-m", "one")
@@ -2640,6 +2647,96 @@ def test_a_file_head_held_then_untracked_and_ignored_again_is_never_overwritten(
     e.text(body="a new rule\n")
     failed(e.run(), str(c), FOREIGN)
     assert (c / NAME).read_bytes() == before
+
+
+
+# --- the tool's own unchanged text that HEAD holds stays the tool's ---------------------------------
+#
+# A text the tool wrote, unchanged, is still its own when a force-add commits it, so its record entry
+# stays: the warning repeats on every run while HEAD holds it, and once the removal is committed the
+# tool removes or rewrites its file as before.
+
+HEAD_WARNING = "HEAD holds the tool's private text"
+HEAD_STEP = "remove it from the index (git rm --cached) and commit that removal"
+
+
+def commit_tools_text(e):
+    """The tool writes its text, and a force-add commits it. Returns (clone, text)."""
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    return c, t
+
+
+def test_a_withdrawn_text_whose_file_head_held_is_removed_once_the_advised_steps_are_taken(e):
+    c, t = commit_tools_text(e)
+    t.unlink()
+    out = failed(e.run(), str(c), "its text left", HEAD_WARNING, HEAD_STEP)
+    assert len(out.splitlines()) == 1, out
+    assert (c / NAME).read_text() == "rule one\n"
+    e.git(c, "rm", "-q", "--cached", NAME)
+    e.git(c, "commit", "-q", "-m", "remove the private text")
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    # The withdrawn private text no longer stands in the clone's folder, where it would still load.
+    assert not (c / NAME).exists(), "the withdrawn private text still stands in the clone"
+    assert "removed %s (its text left)" % NAME in r.stdout, r.stdout
+    assert git_out(e, c, "ls-tree", "--name-only", "HEAD", "--", NAME) == ""
+    assert "w/repo/" + NAME not in record_keys(e)
+
+
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_the_head_warning_repeats_on_every_run_while_head_holds_the_tools_text(e, text):
+    c, t = commit_tools_text(e)
+    if text == "withdrawn":
+        t.unlink()
+    for n in range(3):
+        out = failed(e.run(), str(c), HEAD_WARNING, HEAD_STEP)
+        assert len(out.splitlines()) == 1, (n, out)
+        assert (c / NAME).read_text() == "rule one\n"
+    assert "is its own" not in out and "forgets" not in out, out
+    assert "w/repo/" + NAME in record_keys(e)
+
+
+def test_the_steps_for_a_committed_tools_text_that_stays_reach_a_pass_with_no_false_line(e):
+    c, t = commit_tools_text(e)
+    out = failed(e.run(), str(c), HEAD_WARNING, HEAD_STEP)
+    e.git(c, "rm", "-q", "--cached", NAME)
+    e.git(c, "commit", "-q", "-m", "remove the private text")
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert r.stderr == "", r.stderr
+    assert (c / NAME).read_text() == "rule one\n"
+    assert git_out(e, c, "ls-tree", "--name-only", "HEAD", "--", NAME) == ""
+    # The file is still the tool's own: a changed text is written over it.
+    e.text(body="a new rule\n")
+    r = e.run()
+    assert r.returncode == 0, r.stderr
+    assert (c / NAME).read_text() == "a new rule\n"
+    # The only step offered: removing the text would meet the same warning again.
+    assert "if the repository is to commit" not in out and "remove the text" not in out, out
+
+
+@pytest.mark.parametrize("file", ["own", "edited"])
+@pytest.mark.parametrize("text", ["present", "withdrawn"])
+def test_where_git_cannot_say_whether_head_holds_the_file_the_entry_stays(e, file, text):
+    c = e.clone()
+    t = e.text()
+    assert e.run().returncode == 0
+    if file == "edited":
+        (c / NAME).write_text(EDIT)
+    e.git(c, "add", "-f", NAME)
+    e.git(c, "commit", "-q", "-m", "one")
+    tree = git_out(e, c, "rev-parse", "HEAD^{tree}").strip()
+    (c / ".git" / "objects" / tree[:2] / tree[2:]).unlink()
+    if text == "withdrawn":
+        t.unlink()
+    out = failed(e.run(), str(c), "Git could not say")
+    assert "forget" not in out, out
+    assert "w/repo/" + NAME in record_keys(e)
+    assert (c / NAME).read_text() == (EDIT if file == "edited" else "rule one\n")
 
 
 if __name__ == "__main__":

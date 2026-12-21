@@ -32,18 +32,26 @@ Entries are newest first.
 
 ---
 
-## 2026-12-20 (local-context-sync: it forgets a file the repository commits; advice that no longer loses edits or untracks a committed file, and both ignore routes named)
+## 2026-12-20 (local-context-sync: it forgets a committed file unless it is its own text; advice that keeps edits and committed files; both ignore routes named)
 
 No private-layer change. `local-context-sync`: one change to what the tool keeps, and the rest advice
-and text. What it writes in a clone, removes from a clone and refuses is unchanged.
+and text. What it writes in a clone and removes from a clone is unchanged. What it refuses changes in
+one case: a file it forgot (below) is refused where it was once the tool's.
 
-The tool now forgets a file the repository commits. Where HEAD holds the path (committed, not in the
-index only), it drops the file's record entry, writes nothing in the clone and leaves the file as it
-is. From then on any file at that path is foreign to the tool, so a file untracked and ignored again
-is refused and never overwritten. While the text for that clone stays, the run fails with one line
-saying to remove the text. Once the text left, the run passes, with a line on stdout saying the file
-was forgotten. A path in the index only keeps its entry. Before, the line also said to remove the
-record entry by hand.
+The tool now forgets a file the repository commits, unless the file is its own unchanged text. Here
+HEAD holds the path (committed, not in the index only), and the file is not that text. The tool drops
+the file's record entry, writes nothing in the clone and leaves the file as it is. From then on any
+file at that path is foreign to the tool, so a file untracked and ignored again is refused and never
+overwritten.
+
+While the text for that clone stays, the run fails with one line saying to remove the text. Once the
+text left, the run passes, with a line on stdout saying the file was forgotten. Where the tool wrote
+the path before, either line also warns that HEAD may hold some of its private text. A path in the
+index only keeps its entry. Before, the line also said to remove the record entry by hand.
+
+The tool's own unchanged text that HEAD holds keeps its record entry, as before. Every run fails with
+the same warning until the removal is committed. The next run then rewrites the file, or removes it
+once its text left.
 
 No failure line for an edited or hand-made file says to delete it now. Each says to move the file out
 of the clone, which keeps the edits and lets the next run pass. Where Git tracks such a file, the line
@@ -61,12 +69,13 @@ Where the repository commits a `CLAUDE.local.md` of its own (HEAD holds it), no 
 it or move it out. `git rm --cached` would stage the deletion of the repository's file. The line says
 to remove the text for the clone, and no record step: the tool drops that entry itself (above). Where
 Git could not say whether HEAD holds the file, the line says so, instead of saying that HEAD holds
-it. There the entry stays, and where the file stands the line also says to remove the entry from the
-record by hand.
+it. There the entry stays. Where the file stands and is not the tool's unchanged text, the line also
+says to remove the entry from the record by hand.
 
 Where HEAD holds the tool's own unchanged text, the line says that HEAD holds the private text. It
 says to remove the file from the index and commit that removal, and that the history still holds it.
-If the repository is to commit the file, the other choice is to remove the text.
+That is the only choice it offers. Below a link, the line for the tool's own file now gives its steps
+in order: untrack, commit where HEAD holds it, then delete.
 
 Every line that says to remove a text now says to remove it from the private layer's source, then
 apply the private layer. The layer deploys the texts folder from an `exact_` source, so its next

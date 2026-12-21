@@ -1045,7 +1045,7 @@ or the clone holds a `.chezmoi*` entry, the tool's own unchanged file is removed
 one with a `.git` entry in the clone or above it. A bare repository whose `core.worktree` names the clone
 or a folder above it has no such entry. The walk does not see it, and a file only it tracks can be
 removed. Where a repository it sees tracks the
-tool's own unchanged file, the file stays, its record entry stays unless HEAD holds the path, and the line says the index holds the
+tool's own unchanged file, the file stays, its record entry stays, and the line says the index holds the
 tool's private text. A text that leaves the folder has the tool's unchanged file removed, also where the
 folder's Git entry is gone, because Claude Code loads the file by folder, Git or not. There a `.git`
 entry (a folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the
@@ -1059,19 +1059,29 @@ force-added, edited file that still stands. Where the repository commits a `CLAU
 own (HEAD holds it), the line never says to untrack the file or move it out. `git rm --cached` would
 stage the deletion of the repository's file.
 
-The tool forgets a file the repository commits. Where HEAD holds the path (committed, not in the
-index only), the tool drops the file's record entry, writes nothing in the clone and leaves the file as
-it is. From then on any file at that path is foreign to the tool. If Git later stops tracking it and
-ignores it again, the tool refuses the file and never overwrites it. While the text for that clone
-stays, the run fails with one line: remove the text. Once the text left, the run passes, with one line
-on stdout saying the file was forgotten. Where HEAD holds the tool's own unchanged text, the line says
-that HEAD holds the private text. It says to remove the file from the index and commit that removal,
-since the history still holds it, or to remove the text if the repository is to commit the file. A
-path in the index only keeps its entry. Where Git could not say whether HEAD holds the file, the line
-says so and the entry stays. Where the record names a file that stands, that line also says to remove
-the entry from the record by hand. A file made by hand where a text stands is offered two choices: move
-it out, or remove the text. Where Git tracks such a file in its index only, the second choice is
-offered only for a file with no record entry. An edited file of the tool's keeps its entry, so once its
+The tool forgets a file the repository commits, unless the file is the tool's own unchanged text.
+Here HEAD holds the path (committed, not in the index only), and the file is not that text. The tool
+drops the file's record entry, writes nothing in the clone and leaves the file as it is. From then on
+any file at that path is foreign to the tool. If Git later stops tracking it and ignores it again, the
+tool refuses the file and never overwrites it.
+
+While the text for that clone stays, the run fails with one line: remove the text. Once the text left, the run passes, with one line on stdout saying the file
+was forgotten. Where the tool wrote the path before, either line also warns that HEAD may hold some of
+the tool's private text.
+
+The tool's own unchanged text stays the tool's when HEAD holds it, so its record entry stays. Every run
+then fails with one line, whether the text stays or left: HEAD holds the tool's private text. The line
+says to remove the file from the index and commit that removal, since the history still holds it.
+After that commit the next run treats the file as the tool's own again. It rewrites the file while the
+text stays, and removes it once the text left.
+
+A path in the index only keeps its entry. Where Git could not say whether HEAD holds the file, the line
+says so and the entry stays. Where the record names a standing file other than the tool's unchanged
+text, that line also says to remove the entry by hand.
+
+A file made by hand where a text stands is offered two choices: move it out, or remove the text.
+Where Git tracks such a file in its index only, the second choice is offered only for a file with no
+record entry. An edited file of the tool's keeps its entry, so once its
 text left, the line would say to untrack it.
 
 A line that says to remove a text says to remove it from the private layer's source, then apply the
