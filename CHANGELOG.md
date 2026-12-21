@@ -75,6 +75,21 @@ file is there. The case's script changed, so its recorded reds no longer count: 
 
 ---
 
+## 2026-12-21 - a session's mise is guarded in test fixtures; list the names not to publish (ACTION)
+
+- **New: `mise-fixture-guard`.** Where `miseActive` is set, `claude-mise-path-hook` now also defines
+  a shell function `mise` for a session's Bash commands.
+- The guard refuses a mise run in a temporary directory until `HOME` and `MISE_STATE_DIR` both point
+  into one. A run in a real checkout is unchanged.
+- It does not see a `mise` in a script, behind `env` or `timeout`, by absolute path or through a shim.
+- A running session gets the function at its next start, resume, clear or compact.
+- **ACTION, private layer:** add each person's name that must not be published to
+  `git-leak-sensitive`, as an alternative on its one pattern line.
+- `leak-guard` itself is unchanged. It refuses a listed name in added lines and commit messages, not
+  in a commit's author line.
+
+---
+
 ## 2026-12-21 (five skill pages are shorter, and their detail is in pages beside them; nothing to do)
 
 No private-layer change. Each of these `SKILL.md` files was over 14,000 bytes. Each now keeps the
