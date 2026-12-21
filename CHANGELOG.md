@@ -58,7 +58,7 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
 A new tool, `fleet-stop`, deploys to `~/.local/bin`. It keeps one record of the stops and holds that are on (`start`,
 `end`, `hold`, `list`, `check`), in each seat's own `stops.jsonl` under the request queue's folder, and reads the queue's
 `PAUSED` file as a stop on everything without touching it. Nothing reads it yet: the launcher and the CI trigger are wired
-to it later.
+to it later. It reads and appends only a regular file with one link, of at most 16 MiB, and follows no link.
 
 Skills `fleet-messaging` and `parking-and-handoff` carry the accepted text on handing work over:
 

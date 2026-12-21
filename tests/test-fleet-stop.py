@@ -377,6 +377,64 @@ def test_help_carries_the_rule_lines_29_to_33(fleet):
     assert fleet.run("--help").returncode == 0
 
 
+# ---- a file another seat can plant -----------------------------------------------------------
+
+def _plant_at(path, kind, victim):
+    if kind == "symlink":
+        os.symlink(victim, path)
+    elif kind == "hardlink":
+        os.link(victim, path)
+    elif kind == "fifo":
+        os.mkfifo(path)
+    else:
+        with open(path, "wb") as fh:
+            fh.truncate(16 * 1024 * 1024 + 1)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo", "oversize"])
+def test_a_planted_record_file_is_neither_read_nor_waited_on(fleet, tmp_path, kind):
+    victim = tmp_path / "victim.jsonl"
+    victim.write_text("")
+    (fleet.req / "x-canonical").mkdir()
+    _plant_at(fleet.file("x-canonical"), kind, victim)
+    r = fleet.run("check", "--repo", "alpha")
+    assert r.returncode == 2 and "cannot read" in r.stderr, (r.returncode, r.stderr)
+
+
+def test_a_linked_seat_folder_is_not_entered(fleet, tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    os.symlink(tmp_path / "elsewhere", fleet.req / "x-canonical")
+    r = fleet.run("check", "--repo", "alpha")
+    assert r.returncode == 2 and "cannot read" in r.stderr, (r.returncode, r.stderr)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo", "oversize"])
+def test_a_record_is_never_appended_through_a_planted_file(fleet, tmp_path, kind):
+    victim = tmp_path / "victim.jsonl"
+    victim.write_text("keep\n")
+    (fleet.req / "x-canonical").mkdir()
+    _plant_at(fleet.file("x-canonical"), kind, victim)
+    r = fleet.as_seat("x-canonical", "start", "--covers", "repo:alpha", "--why", "w")
+    assert r.returncode == 2 and victim.read_text() == "keep\n", (r.returncode, r.stderr)
+
+
+def test_a_line_nested_past_the_parser_is_skipped_not_a_crash(fleet):
+    (fleet.req / "x-canonical").mkdir()
+    fleet.file("x-canonical").write_text("[" * 200000 + "\n")
+    r = fleet.run("check", "--repo", "alpha")
+    assert r.returncode == 0, (r.returncode, r.stderr[-300:])
+
+
+@pytest.mark.parametrize("kind", ["fifo", "dangling"])
+def test_a_paused_name_that_is_not_a_file_still_stops_without_hanging(fleet, tmp_path, kind):
+    if kind == "fifo":
+        os.mkfifo(fleet.req / "PAUSED")
+    else:
+        os.symlink(tmp_path / "nowhere", fleet.req / "PAUSED")
+    r = fleet.run("check", "--repo", "alpha")
+    assert r.returncode == 1 and "PAUSED" in r.stdout, (r.returncode, r.stdout, r.stderr)
+
+
 if __name__ == "__main__":
     workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
     base = tempfile.mkdtemp(prefix="fstop-basetemp-")

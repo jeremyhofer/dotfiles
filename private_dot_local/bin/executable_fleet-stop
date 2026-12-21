@@ -34,6 +34,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import time
 from pathlib import Path
@@ -46,6 +47,7 @@ FILE = "stops.jsonl"
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 FOLDER = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 WHY_MAX = 1000
+READ_MAX = 16 * 1024 * 1024
 
 RULES = """\
 Stopping work (the rule for using this tool)
@@ -131,6 +133,29 @@ def writer(claimed, verb):
 
 # ---- reading the record ----------------------------------------------------------------------
 
+def open_record(path, flags, mode=0o644):
+    """PATH opened without following a link and without blocking, as (descriptor, size): a regular file with
+    one link, of at most READ_MAX bytes, or OSError. Another seat can plant what is under a name here."""
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode)
+    st = os.fstat(fd)
+    why = ("it is not a regular file" if not stat.S_ISREG(st.st_mode)
+           else "it has %d links" % st.st_nlink if st.st_nlink != 1
+           else "it is over %d bytes" % READ_MAX if st.st_size > READ_MAX else "")
+    if why:
+        os.close(fd)
+        raise OSError(0, why)
+    return fd, st.st_size
+
+
+def read_record(path):
+    fd, _size = open_record(path, os.O_RDONLY)
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(READ_MAX + 1)
+    if len(data) > READ_MAX:
+        raise OSError(0, "it is over %d bytes" % READ_MAX)
+    return data.decode("utf-8")
+
+
 def read_all():
     """Every valid record, as (folder, record) in folder then file order. A line that is not a JSON
     object is skipped; a folder that cannot be read is an error, never read as clear."""
@@ -142,8 +167,10 @@ def read_all():
     except OSError as e:
         die(f"cannot read {REQUESTS}: {e.strerror or e}")
     for d in folders:
+        if d.is_symlink():
+            die(f"cannot read {d}: it is a link")
         try:
-            text = (d / FILE).read_text(encoding="utf-8")
+            text = read_record(d / FILE)
         except FileNotFoundError:
             continue
         except (OSError, UnicodeDecodeError) as e:
@@ -151,7 +178,7 @@ def read_all():
         for line in text.splitlines():
             try:
                 rec = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(rec, dict) and rec.get("by") == d.name and isinstance(rec.get("id"), str):
                 out.append((d.name, rec))
@@ -195,10 +222,10 @@ def entries():
                 ends.setdefault(rec["stop"], rec)
     result = []
     paused = REQUESTS / "PAUSED"
-    if paused.exists():
+    if os.path.lexists(paused):     # whatever is under the name pauses: only its text may go unread
         try:
-            first = (paused.read_text(encoding="utf-8").strip().splitlines() or [""])[0]
-            mt = int(paused.stat().st_mtime)
+            first = (read_record(paused).strip().splitlines() or [""])[0]
+            mt = int(paused.lstat().st_mtime)
         except (OSError, UnicodeDecodeError):
             first, mt = "", t
         result.append({"id": "PAUSED", "kind": "stop", "covers": "all", "by": JEREMY, "time": mt,
@@ -238,9 +265,14 @@ def append(seat, rec):
     folder = REQUESTS / seat
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        fd = os.open(folder / FILE, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        if folder.is_symlink():
+            raise OSError(0, "its folder is a link")
+        data = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
+        fd, size = open_record(folder / FILE, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
         try:
-            os.write(fd, (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8"))
+            if size + len(data) > READ_MAX:
+                raise OSError(0, "it is full: no reader takes more than %d bytes" % READ_MAX)
+            os.write(fd, data)
         finally:
             os.close(fd)
     except OSError as e:
