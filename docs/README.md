@@ -40,6 +40,6 @@
   it was checked on, for running the same trim on another machine.
   [`replacing-your-own-tooling.md`](reference/replacing-your-own-tooling.md): mapping a machine's own
   clone, worktree, skill and context scripts onto this setup, and an order to migrate in.
-  [`reporting-feedback.md`](reference/reporting-feedback.md): a read-only status list for anyone who
-  runs this base, with or without an overlay of their own: which configuration points are filled,
-  which behaviors work, and where the base falls short, with what to leave out of the answer.
+  [`reporting-feedback.md`](reference/reporting-feedback.md): how to draft a feedback document
+  about using this base, with or without an overlay: its parts, the fields that make an item useful
+  to build from, where each seam is documented, and what to leave out.
