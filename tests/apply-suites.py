@@ -216,8 +216,11 @@ this machine's suites only. This base names no CI system: the command is the pri
 whether a machine sets it is that machine's configuration, never a test of which machine it is.
 
 NIGHTLY: THE FULL PROOF, OFF THE LANDING PATH. `nightly` deletes and re-clones
-${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/nightly-audit from this checkout's integration branch (no
-hooks run), then runs that clone's own copy of this script as `audit`: install what package-lock.json
+${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nightly-audit from this checkout's integration branch
+(no hooks run). It runs that clone's code outside every sandbox, so the clone is not under ~/.cache,
+which sessions write; the base grants no session the state folder, and `sandbox-grants check` reports
+a grant over the clone. A clone still at its old place, ~/.cache/dotfiles/nightly-audit, is removed
+first. It then runs that clone's own copy of this script as `audit`: install what package-lock.json
 names (`npm ci`), seed uv's cache, then two steps, both run even when the first fails:
   1. every suite uncached (`nx run-many -t test --skip-nx-cache`) with RUN_MUTANTS=1, so the suites
      that ship mutant tests run them;
@@ -1499,8 +1502,16 @@ def run_audit(prefix: list, env: dict, targets) -> int:
 # --- nightly: the full proof, off the landing path ---------------------------------------------------
 
 def nightly_dir() -> Path:
+    return state_dir() / "nightly-audit"
+
+
+def remove_cache_clone() -> None:
+    """Removes the clone `nightly` used to keep under the cache. A session can write the cache, so a
+    link at either of the last two names is left alone rather than followed."""
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    return Path(base) / "dotfiles" / "nightly-audit"
+    old = Path(base) / "dotfiles" / "nightly-audit"
+    if not old.parent.is_symlink() and not old.is_symlink():
+        shutil.rmtree(str(old), ignore_errors=True)
 
 
 def nightly_status(result: str, detail: str) -> None:
@@ -1698,6 +1709,7 @@ def nightly() -> int:
         contention.wait(env_seconds("DOTFILES_NIGHTLY_BUSY_WAIT", NIGHTLY_BUSY_WAIT))
     env = hook_env()
     branch = git_out(env, "config", "land.branch", root=source) or "main"
+    remove_cache_clone()
     scratch = nightly_dir()
     shutil.rmtree(str(scratch), ignore_errors=True)
     try:

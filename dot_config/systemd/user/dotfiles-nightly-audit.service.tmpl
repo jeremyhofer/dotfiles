@@ -1,6 +1,6 @@
 # The dotfiles base's full proof, once a night: `apply-suites.py nightly` clones the
 # base's integration branch (main) from this machine's chezmoi source into
-# ~/.cache/dotfiles/nightly-audit, runs every suite there uncached with the mutant tests, then
+# ~/.local/state/dotfiles/nightly-audit, runs every suite there uncached with the mutant tests, then
 # verify-task-io over every cached suite. `land` replays from Nx's cache and audits nothing, so this
 # run is what finds an undeclared read or a weakened test, within a day. A failure of either step, or
 # a run that could not happen, calls ~/.config/dotfiles/alert;

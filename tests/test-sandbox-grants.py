@@ -250,6 +250,22 @@ class Machine:
                               env=env, capture_output=True, text=True, timeout=timeout)
 
 
+@pytest.mark.parametrize("entry", ["~/.local/state", "~/.local/state/dotfiles",
+                                   "~/.local/state/dotfiles/nightly-audit"])
+def test_a_session_grant_over_the_nightly_clone_is_reported(tmp_path, entry):
+    # The nightly runs that clone's code outside the sandbox, so no session may write it.
+    settings = settings_for(rows())
+    settings["sandbox"]["filesystem"]["allowWrite"].append(entry)
+    p = Machine(tmp_path, grants=rows(), settings=settings).check("--no-repos")
+    lines = [x for x in p.stdout.splitlines() if x.startswith("EXPOSED")]
+    assert any("~/.local/state/dotfiles/nightly-audit" in x and entry in x for x in lines), p.stdout + p.stderr
+
+
+def test_the_base_rows_grant_no_session_the_nightly_clone(tmp_path):
+    p = Machine(tmp_path, grants=rows(), settings=settings_for(rows())).check("--no-repos")
+    assert "nightly-audit" not in p.stdout, p.stdout
+
+
 def test_clean_when_every_in_session_grant_is_live(tmp_path):
     p = Machine(tmp_path).check()
     assert p.returncode == 0, p.stdout + p.stderr
@@ -1251,10 +1267,11 @@ def test_a_malformed_kept_out_field_is_exit_2(tmp_path, bad):
     assert p.returncode == 2 and "keptOut" in p.stderr, (p.returncode, p.stdout, p.stderr)
 
 
-def test_the_shipped_data_marks_exactly_the_local_context_sync_and_machine_log_rows_and_exposes_none_of_its_own(tmp_path):
+def test_the_shipped_data_marks_exactly_these_rows_kept_out_and_exposes_none_of_its_own(tmp_path):
     shipped = rows()
     kept = [r for r in shipped if r.get("keptOut")]
     assert [(r["tool"], r["value"]) for r in kept] == [("local-context-sync", "~/.local/state/local-context-sync"),
+                                                       ("apply-suites", "~/.local/state/dotfiles/nightly-audit"),
                                                        ("machine-log", "~/.local/state/machine-log")]
     assert all(r["inSession"] is False and r["kind"] == "write" for r in kept)
     m = Machine(tmp_path, grants=shipped, settings=settings_for(shipped)).as_user_settings()

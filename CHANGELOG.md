@@ -32,6 +32,18 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (the nightly run's clone moves out of `~/.cache`; nothing to do)
+
+- `apply-suites.py nightly` now clones into `~/.local/state/dotfiles/nightly-audit`. It runs that
+  clone's code outside every sandbox, and every session may write `~/.cache`, where the clone was.
+  No session is granted the new place, and `sandbox-grants check` reports a grant over it.
+- The first nightly run after the apply removes the old clone at `~/.cache/dotfiles/nightly-audit`.
+  It leaves the path alone where it or `~/.cache/dotfiles` is a symlink. A machine that never runs
+  the nightly again keeps the old folder; nothing runs it, and it can be deleted.
+  `~/.cache/dotfiles/gate-passed` stays.
+
+---
+
 ## 2026-12-21 (`comment-lint` reads more Python docstrings; `image-bump check` keeps pin comments; this repository's land gate checks changelog names)
 
 No private-layer change.

@@ -1973,7 +1973,7 @@ def test_land_refuses_a_stale_install_before_starting_the_macos_job(rig):
 def test_nightly_audits_every_suite_in_a_fresh_clone_of_main(rig):
     land_rig(rig)
     alert = rig.alert_stub()
-    clone = rig.root / "cache" / "dotfiles" / "nightly-audit"
+    clone = rig.root / "state" / "dotfiles" / "nightly-audit"
     clone.mkdir(parents=True)
     (clone / "stale").write_text("from last night")
     out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
@@ -1995,6 +1995,25 @@ def test_nightly_audits_every_suite_in_a_fresh_clone_of_main(rig):
     assert any(c.startswith("ci") for c in rig.npm_calls()), "the clone gets its own install"
     assert " pass " in (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
     assert not alert.exists()
+
+
+@pytest.mark.parametrize("link", [False, True])
+def test_nightly_removes_the_clone_it_used_to_keep_in_the_cache(rig, link):
+    # A session can write the cache, so a link planted there is not followed.
+    land_rig(rig)
+    rig.alert_stub()
+    cache = rig.root / "cache" / "dotfiles"
+    real = rig.root / "elsewhere" if link else cache
+    (real / "nightly-audit").mkdir(parents=True)
+    (real / "nightly-audit" / "old").write_text("from the old path")
+    (real / "gate-passed").write_text("kept")
+    if link:
+        cache.parent.mkdir(parents=True)
+        cache.symlink_to(real)
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert (real / "nightly-audit" / "old").exists() is link
+    assert (real / "gate-passed").read_text() == "kept"
 
 
 def render(rig: Rig, template: str) -> str:
@@ -2045,7 +2064,7 @@ def test_nightly_starts_from_an_installed_path_and_ignores_what_a_session_writes
                          env=rig.env(DOTFILES_NIGHTLY_SOURCE=str(rig.src), **cache),
                          stdin=subprocess.DEVNULL, timeout=60)
     assert out.returncode == 0, out.stdout + out.stderr
-    clone = rig.root / "cache" / "dotfiles" / "nightly-audit"
+    clone = rig.root / "state" / "dotfiles" / "nightly-audit"
     [uncached] = run_many_calls(rig)
     assert uncached["argv"] == ["run-many", "-t", "test", "--skip-nx-cache", "--outputStyle=static"]
     [audit] = audit_calls(rig)

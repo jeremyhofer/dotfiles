@@ -3,7 +3,7 @@
 <!--
   The dotfiles base's full proof on macOS, once a night: `apply-suites.py nightly` clones the
   base's integration branch (main) from this machine's chezmoi source into
-  ~/.cache/dotfiles/nightly-audit and runs every suite there uncached with the mutant tests. The
+  ~/.local/state/dotfiles/nightly-audit and runs every suite there uncached with the mutant tests. The
   launchd counterpart of the Linux user timer dotfiles-nightly-audit, without its second step: the
   input audit (verify-task-io) traces with inotify, so it runs on Linux only, and the run says so.
   A failure calls ~/.config/dotfiles/alert; the result is in ~/.local/state/dotfiles/nightly-audit.last.

@@ -192,6 +192,14 @@ reason = "The apply hooks append to the ledger; a session only reads it (`apply-
 inSession = false
 
 [[sandboxGrants]]
+tool = "apply-suites"
+kind = "write"
+value = "~/.local/state/dotfiles/nightly-audit"
+reason = "The clone the nightly run of the base's suites makes (tests/apply-suites.py nightly). Its code then runs outside every sandbox, so a session that could write it could run code there. No session is granted it."
+inSession = false
+keptOut = true
+
+[[sandboxGrants]]
 tool = "claude-usage-override"
 kind = "write"
 value = "~/.local/state/claude-usage"

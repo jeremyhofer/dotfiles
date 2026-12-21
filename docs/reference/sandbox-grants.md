@@ -64,8 +64,9 @@ that names a directory under `~/.local/state` or `~/.cache` with no row, so a ne
 classified in the commit that adds it.
 
 A write row with `inSession = false` may also carry `keptOut = true`: a path that no session may hold a
-write entry over, such as the record a tool keeps for itself. Two rows carry it: the record of
-`local-context-sync` and the call log of `machine-log`. `sandbox-grants check` reports only rows with `keptOut` (`EXPOSED`, below); a row without the field
+write entry over, such as the record a tool keeps for itself. Three rows carry it: the record of
+`local-context-sync`, the call log of `machine-log`, and the clone of the nightly run
+(`~/.local/state/dotfiles/nightly-audit`, whose code runs outside every sandbox). `sandbox-grants check` reports only rows with `keptOut` (`EXPOSED`, below); a row without the field
 is never reported, whatever its `inSession`. The field is optional and is carried into the JSON copy.
 
 The apply turns the rows into three things:
