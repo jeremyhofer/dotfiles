@@ -127,10 +127,10 @@ and pushes nothing. The branch's upstream is its own name on the remote, which d
 a plain `git pull` in it stops instead of merging the default branch, and a plain push goes to its own
 name or is refused. It gets no fetch refspec (a refspec for a missing branch fails every fetch;
 one left by an earlier run is removed). Run `clone` again after the first push to fetch it; until
-then `update` reports the branch as having no upstream, and `check` on a bare container that fetches
-a set reports its refspec as missing. Nothing is guessed: `clone` asks the remote, and creates
-nothing, with the reason, when the remote cannot be asked, when its HEAD names no branch, or when a
-fetch fails. A branch the remote has is never cut anew.
+then `update` reports the branch as having no upstream, and so does `check` on a bare container,
+which also reports the refspec as missing where the container fetches a set. Nothing is guessed:
+`clone` asks the remote, and creates nothing, with the reason, when the remote cannot be asked, when
+its HEAD names no branch, or when a fetch fails. A branch the remote has is never cut anew.
 
 WHAT EACH VERB DOES, for a BARE entry
   clone <project>   Read the entry, make the container match it. A fresh path: clone the default

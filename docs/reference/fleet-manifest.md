@@ -156,8 +156,8 @@ stops instead of merging the default branch, and a plain push goes to its own na
 
 Run `fleet-repo clone <name>` again after the first push. A clone that fetches a set of branches
 then fetches this one too. Until the push, `fleet-repo update` reports the branch as having no
-upstream, and `fleet-repo check` on a bare container that fetches a set reports its refspec as
-missing.
+upstream. So does `fleet-repo check` on a bare container. Where that container fetches a set,
+`check` also reports the refspec as missing.
 
 `clone` creates nothing and says why in three cases: it cannot ask the remote, the remote's HEAD
 names no branch, or a fetch fails.
