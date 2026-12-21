@@ -47,7 +47,8 @@ what it is for. **Before using one, read its `--help`**, or its entry in
 - The fleet. `fleet-canonicals`: the long-running named sessions (status, up/down, refresh,
   handoffs, the request queue, the presence mark: `presence set|clear|show`, `--human-ok`); skills
   `canonical-takeover` and `running-the-fleet`. `fleet-canonicals-queue`: behind
-  `fleet-canonicals request`. `asks`: the questions seats put to the person they work for, and the
+  `fleet-canonicals request`. `fleet-stop`: the record of stops and holds on repositories, tools or
+  everything (`start`, `end`, `hold`, `list`, `check`). `asks`: the questions seats put to the person they work for, and the
   answers (`add`, `list`, `answer`, `show`). `fleet-slot`: the timing slot, held only for timing
   measurements. `fleet-wait`: a coordinating session's heartbeat, at most 55m. `machine-snapshot`:
   what is loading the machine.

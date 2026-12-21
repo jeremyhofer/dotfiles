@@ -32,6 +32,40 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (one handoff file for each seat, `fleet-stop`, and the handing-over skills; ACTION where a handoff gate or private skill text names Supersedes)
+
+`place` now writes a seat's handoff to `<handoffs>/<seat>.md`, replacing the one before, and commits it. Git history is the
+chain, so no handoff names the one it replaces. The pointer file keeps its `set-at` stamp and names that path.
+
+- `stage` no longer asks for a `Supersedes` line, and `place` no longer reports `BROKEN-CHAIN`; `place --accept-broken-chain` is
+  removed. A later handoff of a seat whose earlier one was refused stays in staging (`NOT-PLACED`), so an older park never
+  replaces a newer one. `status` marks an unplaced handoff `SUPERSEDED` when a later one of the same seat is staged too.
+  Every other check of `stage` stays, and `place --seat` still places one seat's.
+- Handoffs placed earlier keep their dated names, and a pointer that names one still resolves. Nothing is renamed or deleted.
+- The freshness gate (`up`, `down`, `refresh`, `follow`) dates `<seat>.md` by the staged name in its placement commit, else
+  by its latest commit, never by the commit that first added the file.
+- `stage` records a park's "What follows this park" line in `$FLEET_STATE/<seat>.follows`. `fleet-canonicals status` adds
+  `[follows: back at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]` to a stopped seat. A refresh shows nothing.
+- **ACTION, where the handoffs repository gates its commits:** the gate now sees a changed file where it saw a new one. A check that
+  refuses a handoff for a `Supersedes` line, or only reads files that were added, needs the new shape. `place --dry-run` in a copy
+  of the repository shows it before the first real run. Private skill text that tells a seat to write a `Supersedes` line or a
+  dated handoff name is out of date.
+
+A new tool, `fleet-stop`, deploys to `~/.local/bin`. It keeps one record of the stops and holds that are on (`start`,
+`end`, `hold`, `list`, `check`), in each seat's own `stops.jsonl` under the request queue's folder, and reads the queue's
+`PAUSED` file as a stop on everything without touching it. Nothing reads it yet: the launcher and the CI trigger are wired
+to it later.
+
+Skills `fleet-messaging` and `parking-and-handoff` carry the accepted text on handing work over:
+
+- `fleet-messaging` gains "Giving a seat an order" and "Messages between seats", with four new pages in its `references/`.
+  "If the seat isn't running, send your message to the director" is gone.
+- `parking-and-handoff`: a park stops what it leaves running and doesn't ask first; the handoff is written in `$TMPDIR` and
+  staged; a start reads the order, then the messages left, then the handoff.
+- `fleet-canonicals leave`, which these texts name, is not built yet, and the launcher shows no messages left.
+
+---
+
 ## 2026-12-21 (sessions are denied writes into `~/.cache/pre-commit`; ACTION where `pre-commit` is used)
 
 - **ACTION, after the apply: a session's commit fails in a project that uses `pre-commit`, until

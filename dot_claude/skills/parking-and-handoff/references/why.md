@@ -66,7 +66,7 @@ The `HHMM` in the file name sorts chronologically, unlike adjective suffixes.
 
 A reference makes the successor read a chain of files, each written against an older state, and a
 copied list grows at every park until nobody reads it. Measured over one domain's 858 placed handoffs:
-118 named another handoff's file outside the `Supersedes` line, and 403 pointed at "the HH:MM handoff"
+118 named another handoff's file, and 403 pointed at "the HH:MM handoff"
 or "the predecessor". The 60 newest, which copied instead, ran to 31 KB in the middle.
 
 Work with several phases needs its state most, and it is the most often omitted.

@@ -21,7 +21,7 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   `user-active Nm ago`, the age of the last prompt a human typed to it. The seat the human is in ends its line with `present Nm`, the
   presence mark's age in whole minutes (section 2). It exits 0 only when every seat is `OK` or off.
 - `status` prints `handoff UNPLACED` for each staged handoff not yet placed. It prints `handoff SUPERSEDED` for one
-  that a newer staged handoff names as its predecessor. That one is no second handoff to act on: `place` places
+  that a later staged handoff of the same seat will replace. That one is no second handoff to act on: `place` places
   both, oldest first.
 - `fleet-canonicals list` prints every seat the fleet record declares, with what it owns and where it runs.
 - From inside a sandbox the line is only as good as the session list Claude Code returns. Where it disagrees with a

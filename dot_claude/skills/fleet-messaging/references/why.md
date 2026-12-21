@@ -11,3 +11,7 @@ Routing matters because every message costs the receiver a turn, and if their pe
 ## 2. To whom
 
 Research inside a peer's project is asked of its canonical because an outside sweep lacks the project's context and reads whichever worktree it lands in, which may not hold the current work.
+
+## 3. How to send (the address)
+
+On the first message of a new exchange the name is qualified with the reference `ListAgents` shows, because a name can have recently changed hands.
