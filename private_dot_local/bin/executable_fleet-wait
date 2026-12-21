@@ -216,20 +216,17 @@ def context_levels() -> list[int]:
 READ_MAX = 16 * 1024 * 1024
 
 
-def read_bounded(path: Path, cap: int, tail: bool = False) -> bytes | None:
-    """PATH's bytes when it is a regular file, else None: opened without blocking and checked before it
-    is read, so a FIFO under a watched name never hangs the wait. Over CAP bytes it is None, or with
-    TAIL its last CAP bytes."""
+def read_bounded(path: Path, cap: int) -> bytes | None:
+    """PATH's bytes when it is a regular file of at most CAP bytes, else None: opened without blocking
+    and checked before it is read, so a FIFO under a watched name never hangs the wait."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or (st.st_size > cap and not tail):
+        if not stat.S_ISREG(st.st_mode) or st.st_size > cap:
             return None
-        if st.st_size > cap:
-            os.lseek(fd, st.st_size - cap, os.SEEK_SET)
         data = b""
         while len(data) < cap:
             chunk = os.read(fd, cap - len(data))
@@ -241,6 +238,8 @@ def read_bounded(path: Path, cap: int, tail: bool = False) -> bytes | None:
         return None
     finally:
         os.close(fd)
+
+
 
 
 def read_json(path: Path, cap: int = READ_MAX):

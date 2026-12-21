@@ -346,6 +346,58 @@ def test_a_held_mark_lock_delays_the_wait_two_seconds_at_most(fl):
     assert err.decode().count("was locked by another process for 2s") == 1 and 2 <= took < 4, (err.decode(), took)
 
 
+def run_with_deadline(args, deadline):
+    """The tool in its own process group, ended at DEADLINE seconds by killing the group (it runs under
+    uv, whose child holds the pipes); returns (returncode, stdout, stderr, whether the deadline was hit)."""
+    p = subprocess.Popen([str(TOOL), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ),
+                         start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=deadline)
+        return p.returncode, out.decode(), err.decode(), False
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out, err = p.communicate(timeout=10)
+        return p.returncode, out.decode(), err.decode(), True
+
+
+LOCKED_LINE = "was locked by another process for 2s"
+
+
+def test_a_park_is_marked_without_the_lock_after_two_seconds_when_a_seat_holds_it(fl):
+    """The commit that marks a printed park takes the mark's lock for 2 s at most (the start's own
+    save waits too: two lines), then writes the mark without it. A commit that blocked would hang the
+    wait after it printed the event; one that did not wait, or skipped the write, shows in the line
+    count or the mark."""
+    earlier_wait(fl)
+    park_result(fl, "r-held")
+    fd = hold_lock(fl.tmp / "requests" / "alpha-canonical" / ".park-marks.lock")
+    try:
+        rc, out, err, hung = run_with_deadline(["--heartbeat", "20s", "--interval", "0.2s"], 12)
+    finally:
+        os.close(fd)
+    assert not hung, ("the wait hung while a seat held the mark's lock", out, err)
+    assert (rc, out.splitlines()[1:]) == (0, ["event " + PARK_LINE]), (rc, out, err)
+    assert err.count(LOCKED_LINE) == 2, err
+    mark = json.loads((fl.tmp / "requests" / "alpha-canonical" / "park-marks.json").read_text())
+    assert "r-held" in mark["ids"], mark
+
+
+def test_an_offset_only_save_skips_a_held_lock_at_once_and_says_nothing(fl):
+    """With no park to mark the offset alone is saved, and only where the lock is free now: a held
+    lock costs no wait and no line (the start's own save is the one line)."""
+    earlier_wait(fl)
+    with open(fl.tmp / "requests" / "audit.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"id": "r-other", "verb": "cancel", "outcome": "done"}) + "\n")
+    fd = hold_lock(fl.tmp / "requests" / "alpha-canonical" / ".park-marks.lock")
+    try:
+        rc, out, err, hung = run_with_deadline(["--heartbeat", "1s", "--interval", "0.2s"], 12)
+    finally:
+        os.close(fd)
+    assert not hung, ("the wait hung while a seat held the mark's lock", out, err)
+    assert (rc, out.splitlines()[-1]) == (0, "heartbeat 1s"), (rc, out, err)
+    assert err.count(LOCKED_LINE) == 1, err
+
+
 def test_the_header_prints_before_the_mark_lock_is_waited_for(fl):
     """With the lock held the tool says nothing about it for 2 s. When the header has been read, no
     stderr line has been written yet: a tool that took the lock first would print its line, then
@@ -782,6 +834,22 @@ def test_a_snapshot_of_16_mib_is_read_and_one_byte_more_is_not(fl):
     p, header = start("--heartbeat", "0.3s", "--interval", "0.1s")
     assert "seats NOT watched (no readable snapshot at" in header, header
     assert finish(p) == (0, "heartbeat 0.3s")
+
+
+def test_the_context_read_refuses_a_snapshot_over_the_cap(fl):
+    """snapshot_context reads the snapshot as every other JSON file the wait watches: at 16 MiB a live
+    seat's context is read, one byte over it nothing is. The padded file is valid JSON, so only the cap
+    refuses it."""
+    mod = load_wait()
+    fl.snapshot({"alpha-canonical": "live"}, ctx={"alpha-canonical": 30})
+    path = fl.state / "sessions.json"
+    doc = json.loads(path.read_text())
+    for size, want in ((SNAPSHOT_CAP, {"alpha-canonical": 30.0}), (SNAPSHOT_CAP + 1, {})):
+        doc["pad"] = ""
+        doc["pad"] = "x" * (size - len(json.dumps(doc).encode()))
+        path.write_text(json.dumps(doc))
+        assert path.stat().st_size == size
+        assert mod.snapshot_context() == want, size
 
 
 def test_snapshot_max_age_comes_from_the_config(fl):

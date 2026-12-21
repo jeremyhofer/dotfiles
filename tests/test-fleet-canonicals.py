@@ -1907,11 +1907,23 @@ def test_the_refresh_snapshot_reads_never_hang_on_a_fifo_and_read_it_as_not_fres
 
 @pytest.mark.parametrize("func,args", [("snapshot_taken_fresh", []), ("snapshot_state_fresh", ["alpha-canonical"])])
 def test_the_refresh_snapshot_reads_refuse_a_file_over_the_cap(fx, func, args):
-    # The runner reads the snapshot as a regular file of at most 16 MiB; so do these. A sparse file one
-    # byte over the cap holds no data and is cheap.
+    # The runner reads the snapshot as a regular file of at most 16 MiB; so do these. The file is the
+    # real snapshot padded with one field, so it is valid JSON that parse_docs accepts: only the cap
+    # refuses it (a NUL-padded file is refused by the parser, and shows nothing about the cap).
     snap = Path(fx.env["FLEET_SNAPSHOT_FILE"])
-    with open(snap, "r+b") as fh:
-        fh.truncate(16 * 1024 * 1024 + 1)
+    doc = json.loads(snap.read_text())
+
+    def padded(size):
+        doc["pad"] = ""
+        doc["pad"] = "x" * (size - len(json.dumps(doc).encode()))
+        snap.write_text(json.dumps(doc))
+        assert snap.stat().st_size == size
+
+    cap = 16 * 1024 * 1024
+    padded(cap)
+    at_cap = run_helper_bounded(fx, func, *args)
+    chk(at_cap not in (None, ""), "(control) %s reads a snapshot of exactly 16 MiB" % func, "read %r" % at_cap)
+    padded(cap + 1)
     out = run_helper_bounded(fx, func, *args)
     chk(out == "", "%s reads a snapshot over 16 MiB as not fresh" % func, "read %r" % out)
 
