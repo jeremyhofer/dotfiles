@@ -32,6 +32,25 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (`comment-lint` reads more Python docstrings; `image-bump check` keeps pin comments; this repository's land gate checks changelog names)
+
+No private-layer change.
+
+- **`comment-lint` reads Python scripts that have no `.py` name.** A shebang that runs `python` or
+  `uv run --script` now selects the Python rules. Their docstrings are checked, and a `#` inside a
+  string is no longer read as a comment. A `uv run --script` script was not scanned at all before. A
+  full run can report findings that were hidden. A gate that uses `--added-only` reports them only
+  on lines a commit adds.
+- **`image-bump check` rewrites only the pin line.** The pin file keeps its comment lines, blank
+  lines, line endings and final newline. `tooling-reference.md` says both.
+- **`apply-suites.py land` runs publish-check's changelog check first.** It refuses a deployed file
+  that the unpublished commits add, delete or rename and the changelog does not name. In a clone
+  whose `land.gate` runs it, set `dotfiles.publishRemote` and fetch that remote once. Without both,
+  the gate fails. The `land` tool is unchanged, and so is a repository without
+  `setup/publish-check`.
+
+---
+
 ## 2026-12-21 (a compaction no longer marks a seat as in use; nothing to do)
 
 No private-layer change. When a session compacts, Claude Code writes a `user` entry that resumes the
