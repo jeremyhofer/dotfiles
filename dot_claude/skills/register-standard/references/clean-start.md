@@ -56,11 +56,11 @@ the old work in them. The human reads the draft in one sitting.
      `--dry-run --write` also renders the tree, unstaged, and is run in a scratch clone only.
    - It stages each path it moves, writes or corrects, by name. It sets no tag and makes no commit.
    - A `.doc-lint` `frozen:` entry is a plain path prefix. A frozen file that stays is left as
-     it is. A frozen file that the move moves has only the markdown links the move breaks
-     corrected.
+     it is. A frozen file that the move moves has the markdown links the move breaks corrected.
+     The run also rewrites some text that is no link, listed below.
    - A link whose text wraps a line is read as any other, within its paragraph.
    - Text in a code span or an HTML comment is no link. A fenced or indented code block is left as
-     written.
+     written. The run breaks both rules in the cases listed below.
    - The run doesn't read these shapes as links. It doesn't correct them, and a broken one may go
      unprinted:
      - a label that holds brackets or an escaped `\]`;
@@ -68,8 +68,20 @@ the old work in them. The human reads the draft in one sitting.
      - a definition whose target is on the next line;
      - a link between two code spans that each wrap a line;
      - an `<a href="...">`;
-     - a `<...>` target that holds a space.
+     - a `<...>` target that holds a space;
+     - a definition in a quote, or one in a list item that is indented four spaces;
+     - a target with a space before the closing bracket;
+     - a link on a line with an escaped or stray backtick before it and another after it;
+     - a link that leads out of the repository.
    - A bare path in a link's label is not corrected.
+   - The run rewrites these, though they are no link:
+     - a definition-shaped line inside a code span that wraps;
+     - an indented code block right after a definition or a table;
+     - `\[e](x.md)`, and a link inside `<pre>` or `<div>`.
+   - It prints a link to `sub/f(1).md` or `x.md?x=1` as already broken when it works. It doesn't
+     correct it, so the move breaks it.
+   - A line that is a long run of `[` takes time that grows with the square of its length.
+   - These lists of limits aren't complete. The seat reads the move's diff before it commits.
    - The old register becomes an archive, `docs/register/old/`, with open and closed entries
      together. Nothing in them is rewritten but the links that the move breaks.
    - `docs/initiatives/` stays where it is, and nothing new goes into it. A new entry links to the

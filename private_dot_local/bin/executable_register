@@ -124,9 +124,10 @@ CLEAN-START. `clean-start --draft FILE [--dry-run [--write]] [--tag NAME]` makes
     entry with a `### Friction` list whole to a new one: its open lines, each with its number. It
     corrects each markdown link, code-span path and bare path to a moved file, in every tracked
     markdown file outside the `.doc-lint` `frozen:` list. A frozen file that the move itself
-    moves has only the markdown links the move breaks corrected. A link whose text wraps onto
+    moves has the markdown links the move breaks corrected. A link whose text wraps onto
     another line of its paragraph is corrected or listed as any other. Text in a code span or an
-    HTML comment is no link. `register --help` lists the link shapes it does not read. A path in a
+    HTML comment is no link. `register --help` lists the known limits: shapes it does not read, and
+    text it rewrites though it is no link. A path in a
     fenced or indented code block, a
     path left as written in a frozen file, or one in a file that is not markdown is left alone and
     printed with its file and line. A code-span path in the draft that names no file from the
@@ -1512,8 +1513,20 @@ broken one may go unprinted:
   - a definition whose target is on the next line;
   - a link between two code spans that each wrap a line;
   - an `<a href="...">`;
-  - a `<...>` target that holds a space.
-It doesn't correct a bare path in a link's label."""
+  - a `<...>` target that holds a space;
+  - a definition in a quote, or one in a list item that is indented four spaces;
+  - a target with a space before the closing bracket;
+  - a link on a line with an escaped or stray backtick before it and another after it;
+  - a link that leads out of the repository.
+It doesn't correct a bare path in a link's label.
+It rewrites these, though they are no link:
+  - a definition-shaped line inside a code span that wraps;
+  - an indented code block right after a definition or a table;
+  - `\\[e](x.md)`, and a link inside `<pre>` or `<div>`.
+It prints a link to `sub/f(1).md` or `x.md?x=1` as already broken when it works. It
+doesn't correct it, so the move breaks it.
+A line that is a long run of `[` takes time that grows with the square of its length.
+These lists of limits aren't complete. Read the move's diff before you commit it."""
 MD_LINK = re.compile(r"(\[[^\]]*\]\(\s*<?)([^)\s>]+)(>?(?:\s+[\"'(][^)]*)?\))")
 CODE_SPAN = re.compile(r"(`+)(.+?)\1")
 # A code span that may be a path: relative, one token of path characters, holding a `/`.
@@ -2374,7 +2387,8 @@ class CleanStart:
         """(text, hits): the text with each reference to a moved file corrected, and each
         reference found as (kind, line, path as written). A path in a fenced or indented code
         block is found as `fence` and left as written: such a block holds a command or captured
-        output. Text in a code span or an HTML comment is no link. In a `frozen` text only link
+        output. Text in a code span or an HTML comment is no link. `register --help` lists where this
+        and the block rule fail. In a `frozen` text only link
         targets are corrected; a path in a code span or in bare text is still found, and left as
         written."""
         out, hits, block = [], [], []

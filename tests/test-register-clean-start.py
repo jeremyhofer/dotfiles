@@ -1757,18 +1757,25 @@ def test_the_pages_say_what_the_script_does():
 
 
 UNREAD = ["brackets", "escaped `\\]`", "linked image", "next line",
-          "between two code spans", "`<a href", "`<...>` target"]
+          "between two code spans", "`<a href", "`<...>` target",
+          "definition in a quote", "indented four spaces", "a space before the closing bracket",
+          "stray backtick", "leads out of the repository"]
+# What is rewritten though it is no link, printed wrongly, or slow.
+LIMITS = ["code span that wraps", "after a definition or a table", "`\\[e](",
+          "`<pre>` or `<div>`", "`sub/f(1).md`", "`x.md?x=1`", "long run of `[`",
+          "aren't complete"]
 
 
 def test_the_page_and_the_help_list_the_shapes_the_run_does_not_read():
     page = (REFS / "clean-start.md").read_text()
-    res = subprocess.run([sys.executable, REG, "--help"], capture_output=True, text=True,
-                         check=True, env=dict(os.environ, COLUMNS="100"))
+    res = subprocess.run([sys.executable, REG, "clean-start", "--help"], capture_output=True,
+                         text=True, check=True, env=dict(os.environ, COLUMNS="100"))
     for text in (page, res.stdout):
         flat = " ".join(text.split())
-        for shape in UNREAD:
+        for shape in UNREAD + LIMITS:
             assert shape in flat, shape
         assert "What is left as written is printed" not in flat
+    assert "reads the move's diff before it commits" in " ".join(page.split())
 
 
 if __name__ == "__main__":

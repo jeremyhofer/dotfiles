@@ -79,16 +79,17 @@ file is there. The case's script changed, so its recorded reds no longer count: 
 
 `.doc-lint` may list a moved folder, such as the closed entries, under `frozen:`. The move left
 those files' text as it was, so their relative links broke. A frozen file that the move moves now has
-the markdown links the move breaks corrected, and nothing else in it changes. A frozen file that
+the markdown links the move breaks corrected. A frozen file that
 stays in place is left alone, as before.
 
 A link whose text wraps onto a second line was neither corrected nor listed. It is now read as any
 other link, within its paragraph.
 
-Text that only looks like a link is now left alone, in every file. This covers a code span that
+More text that only looks like a link is now left alone, in every file. This covers a code span that
 wraps and a fenced block that opens on a list item's or a quote's line. It also covers an indented
 code block and an HTML comment. A dry run over a large file that has no blank line no longer takes minutes.
-`register --help` and `clean-start.md` list the link shapes that the run does not read.
+`register --help` and `clean-start.md` list the known limits: shapes the run does not read, and
+text it still rewrites. Read the move's diff before you commit it.
 
 ---
 
