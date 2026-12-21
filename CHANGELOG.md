@@ -51,6 +51,25 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (a session launch skips a project with no url, and `fleet-repo clone` makes a worktree whose branch is not on the remote; nothing to do)
+
+No private-layer change.
+
+- `fleet-repo update` takes `--skip-no-url`. An entry with no `url` is then one line and exit 0. The
+  launch's checkout step passes it, so a launch no longer warns for such a project. Without the
+  option the entry is still an error (exit 2).
+- `fleet-repo clone`, in both layouts, cuts a declared worktree's branch from the remote's default
+  branch when the remote does not have it. It says so in one line and pushes nothing. Before, it
+  refused, and a `single_branch` clone was left with a fetch refspec that failed every fetch. A
+  re-run removes such a refspec.
+- The new branch's upstream is its own name, so a plain `git pull` in it stops. Run `clone` again
+  after the first push. Until then `update` reports no upstream for the branch and exits 1. `check` on a
+  bare container reports the same, and refspec drift where it fetches a set.
+- A branch is cut only when `ls-remote` answers without it. An unreachable remote, a failed fetch or
+  a remote HEAD that names no branch creates nothing and says why.
+- Deployed files changed: `private_dot_local/bin/executable_fleet-repo`,
+  `private_dot_local/bin/executable_fleet-canonicals`, `dot_claude/tooling-reference.md`.
+
 ## 2026-12-22 (the suite runs claim their cores with `fleet-slot share`; nothing to do)
 
 Nothing to do. `check`, the commit hook, `run` and `land` hold a `fleet-slot share` claim where the
