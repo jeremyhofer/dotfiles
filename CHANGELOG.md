@@ -86,8 +86,9 @@ No private-layer change.
 - **A wikilink in a frozen file is no longer reported.** `session-path`, `scratch-path`,
   `dangling-path` and the spec checks still read frozen files, as before.
 - **New: `[line-ref]`, advisory.** It reports a file and line number (`x.py:12`) on a line that
-  names no commit. It refuses no commit, and `--blocking-only` hides it. A plain `doc-lint` run now
-  prints one line for each, which can be thousands.
+  names no commit. It refuses no commit, and `--blocking-only` hides it. A plain `doc-lint` run
+  prints one line for each file that has any, with that file's count. `--list-line-refs` prints each
+  finding, which can be thousands of lines. The run's closing count counts each finding either way.
 - **`image-bump` names `--root` in its missing-descriptor message only when `--root` was not
   passed.**
 

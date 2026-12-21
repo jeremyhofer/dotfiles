@@ -426,6 +426,47 @@ if (cd "$r" && python3 "$lint" >/dev/null 2>&1); then ok "line-ref alone exits 0
 printf 'frozen: docs/\n' > "$r/.doc-lint"
 assert_lacks "a frozen file's file:line is not reported" "[line-ref]" "$(run "$r")"
 
+# A plain run prints one line for each file, with its count; --list-line-refs prints each finding.
+r=$(repo lineref-count)
+printf '%s\n' 'See `a.py:1`.' > "$r/docs/one.md"
+printf '%s\n' 'See `b.py:2`.' 'See `c.py:3`.' 'Both `d.py:4` and `e.py:5`.' > "$r/docs/many.md"
+git -C "$r" add -A
+out=$( (cd "$r" && python3 "$lint" 2>"$tmp/err") ) && rc=0 || rc=$?
+err=$(cat "$tmp/err")
+assert_has "a plain run exits 0 on line-ref alone" "rc=0" "rc=$rc"
+assert_has "a plain run prints one line for each file, with its count" \
+  "$(printf '%s\n' '[line-ref] docs/many.md: 4 line references with no commit' \
+                   '[line-ref] docs/one.md: 1 line reference with no commit')" "$out"
+assert_has "a plain run prints no other line-ref line" "lines=2" \
+  "lines=$(printf '%s\n' "$out" | grep -c .)"
+assert_has "the total counts each finding" "0 blocking, 5 advisory" "$err"
+assert_has "a plain run names the flag once" "mentions=1" \
+  "mentions=$(printf '%s\n%s\n' "$out" "$err" | grep -c -e '--list-line-refs')"
+
+out=$( (cd "$r" && python3 "$lint" --list-line-refs 2>"$tmp/err") ) && rc=0 || rc=$?
+err=$(cat "$tmp/err")
+assert_has "--list-line-refs exits 0 on line-ref alone" "rc=0" "rc=$rc"
+assert_has "--list-line-refs prints each finding with its line and message" \
+  '[line-ref] docs/many.md:2: `c.py:3` cites a line with no commit, and lines move' "$out"
+assert_has "--list-line-refs prints the one-finding file's finding" \
+  '[line-ref] docs/one.md:1: `a.py:1` cites a line with no commit' "$out"
+assert_has "--list-line-refs prints a line for each finding" "lines=5" \
+  "lines=$(printf '%s\n' "$out" | grep -c '^\[line-ref\] docs/[a-z]*\.md:[0-9]')"
+assert_lacks "--list-line-refs prints no count line" "with no commit" "$(printf '%s\n' "$out" | grep -v ':[0-9]')"
+assert_has "the total is the same under the flag" "0 blocking, 5 advisory" "$err"
+assert_lacks "the flag is not named when it was given" "--list-line-refs" "$out$err"
+
+printf '%s\n' 'See [gone](gone.md) and `a.py:1`.' > "$r/docs/one.md"; git -C "$r" add -A
+for flags in '--blocking-only' '--blocking-only --list-line-refs'; do
+  # shellcheck disable=SC2086
+  out=$( (cd "$r" && python3 "$lint" $flags 2>&1) ) && rc=0 || rc=$?
+  assert_has "$flags keeps the blocking finding" "[broken-link] docs/one.md:1" "$out"
+  assert_has "$flags exits 1 on a blocking finding" "rc=1" "rc=$rc"
+  assert_lacks "$flags hides every line-ref" "[line-ref]" "$out"
+  assert_lacks "$flags does not name the flag" "--list-line-refs" "$out"
+done
+assert_has "--help names the flag" "--list-line-refs" "$(python3 "$lint" --help)"
+
 echo ""
 echo "passed: $pass   failed: $fail"
 [ "$fail" -eq 0 ]
