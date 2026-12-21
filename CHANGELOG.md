@@ -32,7 +32,7 @@ Entries are newest first.
 
 ---
 
-## 2026-12-21 (the settings apply names a changed Claude `env` and prints the daemon-restart step for a removed key; ACTION once where background sessions run)
+## 2026-12-21 (the settings apply names a changed Claude `env` and prints the daemon-restart step for a removed key; ACTION once where the Claude daemon started before the 400k-window apply)
 
 When the merged `env` in `~/.claude/settings.json` differs from the live file's, `modify_settings.json`
 now prints up to two lines on stderr. No line names a value, stops the apply or changes what it writes.
@@ -66,8 +66,9 @@ The step is harmless where no Claude daemon runs: there is nothing to stop. The 
 `canonicalLaunchSettings` file prints no line, and needs the same step by hand. Skill
 `claude-config-layers` has the rule.
 
-This corrects the last line of the 400k-window entry below. A background session keeps the removed
-`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` until the daemon restarts, not until the session restarts.
+The last line of the 400k-window entry below holds for an ordinary session only. A background
+session keeps the removed `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` until the daemon restarts, not until the
+session restarts.
 
 **ACTION once on a machine whose Claude daemon was started before the 400k-window apply:** run
 the step above, after the apply has finished. No private layer has to change.

@@ -358,7 +358,7 @@ if [ "$rc" -eq 0 ]; then
   env_removed=''
   case $changes in *$'\n'*) env_removed=${changes#*$'\n'} ;; esac
   if [ -n "$env_other" ]; then
-    printf 'modify_settings.json: Claude env keys added or changed (%s); not measured for a background session: seats launched after the 2026-12-21 apply seem to have got one added key with no restart\n' "$env_other" >&2
+    printf 'modify_settings.json: Claude env keys added or changed (%s); not measured for a background session: whether one gets it without a Claude daemon restart is not known (skill claude-config-layers, 6a)\n' "$env_other" >&2
   fi
   if [ -n "$env_removed" ]; then
     printf 'modify_settings.json: Claude env keys removed (%s); a background session keeps a removed key from the Claude daemon'"'"'s environment until the daemon restarts, and a session launched before the restart keeps it until it is launched again; the stop ends every background session on this machine, so first park each long-running session that can park; this line also prints on `chezmoi diff` and `chezmoi status`, so run the rest only after the apply has finished; then, at this machine itself, in a plain terminal outside any Claude session and not over SSH, run `claude daemon stop --any`; then launch each background session fresh: a fleet seat that parked with `fleet-canonicals refresh <name>`, one that could not park with `fleet-canonicals resume <name>`\n' "$env_removed" >&2
