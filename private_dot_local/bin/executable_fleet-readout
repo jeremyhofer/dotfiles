@@ -2608,11 +2608,15 @@ TREND_DAY_KEYS = ("messages", "input", "output", "cache_creation", "cache_creati
                   "cache_creation_1h", "cache_read")
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
-# List prices in USD per million tokens, read 2026-12-12 from
+# List prices in USD per million tokens, from
 # https://platform.claude.com/docs/en/about-claude/pricing (Haiku at its prompt-of-100k-or-less row).
+# The 5.5 rows were read 2026-12-12 and the 5.6 rows 2026-12-21. Older models' rows stay: past weeks
+# are priced by them.
 # `write_5m` and `write_1h` are the cache-write prices by cache lifetime. A model not in this table
 # is never priced as another model: its tokens are counted as unpriced.
 TREND_PRICES = {
+    "claude-opus-5-6": {"input": 4, "output": 20, "write_5m": 5, "write_1h": 8, "read": 0.20},
+    "claude-sonnet-5-6": {"input": 2, "output": 10, "write_5m": 2.5, "write_1h": 4, "read": 0.10},
     "claude-opus-5-5": {"input": 4, "output": 20, "write_5m": 5, "write_1h": 8, "read": 0.20},
     "claude-sonnet-5-5": {"input": 2, "output": 10, "write_5m": 2.5, "write_1h": 4, "read": 0.10},
     "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "write_5m": 0.125, "write_1h": 0.20,

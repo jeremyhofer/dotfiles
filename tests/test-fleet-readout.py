@@ -3388,6 +3388,21 @@ def test_trend_prices_subagent_tokens_by_their_own_model():
     assert c["read"] == pytest.approx(0.25 * 0.20 + 0.75 * 0.10)
 
 
+@pytest.mark.parametrize("model, inp, out, read, w5, w1", [
+    ("claude-opus-5-6", 4.0, 20.0, 0.20, 5.0, 8.0),
+    ("claude-sonnet-5-6", 2.0, 10.0, 0.10, 2.5, 4.0),
+])
+def test_trend_prices_each_5_6_model_at_its_own_row(model, inp, out, read, w5, w1):
+    """1M tokens of each type, so a bucket's cost is the row itself."""
+    d = day_rec(msgs=10, inp=1_000_000, out=1_000_000, read=1_000_000, w1=1_000_000, model=model)
+    b = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01"), "day")[0]
+    assert b["unpriced"] == 0
+    assert b["cost"] == pytest.approx({"input": inp, "output": out, "read": read, "write": w1})
+    d = day_rec(msgs=10, sub_msgs=1, w5=1_000_000, model=model)
+    b = tb(mini({"2026-12-01": d}, "2026-12-01", "2026-12-01"), "day")[0]
+    assert b["cost"]["write"] == pytest.approx(w5)
+
+
 def week_days(mix_elsewhere):
     """The week of 2026-12-05 (a Saturday, week_starts_on 5), and the days before it: the same week
     in both, a different model mix in the earlier days when `mix_elsewhere`."""
