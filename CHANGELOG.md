@@ -32,7 +32,7 @@ Entries are newest first.
 
 ---
 
-## 2026-12-20 (local-context-sync: no record entry is removed, and a committed file's is released; a second record file; advice that keeps edits; ignore routes)
+## 2026-12-21 (local-context-sync: no record entry is removed, and a committed file's is released; a second record file; advice that keeps edits; ignore routes)
 
 No private-layer change. `local-context-sync`: changes to the record, to what the tool keeps and when
 a run fails, and the rest advice and text. What it writes and removes changes in four cases:
