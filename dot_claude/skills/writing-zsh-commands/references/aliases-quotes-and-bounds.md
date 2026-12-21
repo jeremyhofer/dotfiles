@@ -59,3 +59,12 @@ more than once, extract once to a text file and search that.
 `> /tmp/out.txt` fails with `read-only file system: /tmp/out.txt`. The sandbox gives each session a
 writable scratch directory in `$TMPDIR`; write there (`"$TMPDIR/out.txt"`), and pass it to tools that
 take a temp-directory flag. The most frequent trap in this list, and entirely avoidable.
+
+## 14, continued: a background job's folder, and a redirect that runs nothing
+
+`> /tmp/out.txt` fails with `read-only file system: /tmp/out.txt`. The sandbox gives each session a
+writable scratch directory in `$TMPDIR`; write there (`"$TMPDIR/out.txt"`), and pass it to tools that
+take a temp-directory flag. The most frequent trap here, and avoidable. A background job's launch
+text may name `$CLAUDE_JOB_DIR/tmp`; the sandbox refuses that folder too, so use `$TMPDIR` there.
+A redirect into a refused folder fails before its command starts, so `cmd > "$CLAUDE_JOB_DIR/tmp/log"`
+runs nothing at all. A step after it on the same line can still exit 0, so the run reads as a pass.

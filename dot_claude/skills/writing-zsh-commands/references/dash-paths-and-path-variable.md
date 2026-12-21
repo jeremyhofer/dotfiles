@@ -21,3 +21,12 @@ failure branch is what records results, they turn into ordinary-looking test fai
 anything that points at `PATH`. Real instance: a test helper took `path` as a parameter name, and
 every case using that helper failed while an adjacent helper taking `fp` passed, which reads as "the
 code under test is broken" rather than "the harness broke itself."
+
+## The code that breaks `PATH`
+
+```zsh
+f() {
+  local expect=$1 path=$2       # <-- just destroyed PATH for this function
+  jq -n '{}' > /dev/null        # zsh: command not found: jq
+}
+```
