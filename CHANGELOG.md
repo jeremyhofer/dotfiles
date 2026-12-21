@@ -32,6 +32,26 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (a compaction no longer marks a seat as in use; nothing to do)
+
+No private-layer change. When a session compacts, Claude Code writes a `user` entry that resumes the
+work, marked `isCompactSummary`. `fleet-canonicals` read it as a prompt the human typed. So the
+presence mark named a seat he was not in, and `follow`, `request refresh` and `request down` were
+refused for 15 minutes.
+
+The 5-minute hold read the same entry. Neither counts it now, and `status` shows no `user-active` or
+`present` age from it. The first prompt he types after a compaction starts the clock. A `/compact`
+typed by hand moves no clock, as no slash command does.
+
+Deployed files that change:
+
+- `~/.local/bin/fleet-canonicals-queue`: the reading of a typed prompt.
+- `~/.local/bin/fleet-canonicals`: the help text of `status` and `presence`.
+- `~/.claude/skills/running-the-fleet/SKILL.md`: the list of what is not a typed prompt.
+- `~/.claude/tooling-reference.md`: the same list.
+
+---
+
 ## 2026-12-21 (three skills gain rules; nothing to do)
 
 Skill text only. No tool, config key or deployed file changes.
