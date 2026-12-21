@@ -38,6 +38,8 @@ Entries are newest first.
 `denyWrite` entry for a path that does not exist, `<repo>/.git/commondir`. It asks three things. Can a session
 create the path? What does a process outside the sandbox see there while a sandboxed command runs?
 Does that process's `git` still work?
+The case ships as `deny-missing.sh`, which runs it, and `denymissing.py`, which holds its paths,
+settings, outside readings and judgment.
 
 Two arms are judged and two are reported, not judged.
 It starts sessions, so it runs from a plain terminal (`seam-probe verify shared-repo-seats deny-missing`).
