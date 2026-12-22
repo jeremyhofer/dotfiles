@@ -540,6 +540,82 @@ def test_another_seats_launch_settings_refuse_a_write_to_the_stops_file(roles):
     assert not [g for g in granted if (folder + "/").startswith(g.rstrip("/") + "/")], settings
 
 
+# ================================================================= the presence mark leaves a launch text out
+# The mark counts what a human typed. A first prompt composed by the launcher was typed by nobody, though it
+# now opens with the standing stops. Each case reads the text a real launch composed.
+
+def _as_prompted(q, text):
+    """What the presence mark reads of a transcript entry that holds TEXT: "" when it counts as not typed."""
+    return q.typed_prompt_text({"type": "user", "isSidechain": False, "message": {"role": "user", "content": text}})
+
+
+def _with_answers(fleet):
+    """An `asks` tool that has one answer for every seat, so the launch text carries the answers block."""
+    stub = fleet.T / "asks-stub.py"
+    stub.write_text(
+        "REQUESTS = str\n"
+        "def unshown_for(seat):\n"
+        "    return [({'id': 'a1', 'by': 'jeremy', 'said_at': 'x', 'at': 'y'},\n"
+        "             {'id': 'q1', 'entry': 'e', 'by': seat, 'text': 'may I?'})]\n"
+        "def clip(v, n, q=None):\n    return str(v)[:n]\n"
+        "def paste_line(a, n):\n    return 'yes'\n"
+        "def mark_shown(seat, ids):\n    pass\n")
+    fleet.mp.setenv("FLEET_ASKS_TOOL", str(stub))
+
+
+@pytest.mark.parametrize("answers", [False, True], ids=["no-answers", "answers"])
+@pytest.mark.parametrize("launch", ["up", "start", "init", "served-refresh", "adhoc"])
+def test_a_launch_text_under_the_stops_is_not_a_typed_prompt(roles, launch, answers):
+    if answers:
+        _with_answers(roles)
+    prompt = LAUNCHES[launch](roles)
+    assert _shown(prompt) == STOPS_TEXT, prompt
+    if answers and launch != "adhoc":
+        assert "Answers to your questions:" in prompt, "control: the block is there: %s" % prompt
+    assert _as_prompted(roles.q, prompt) == "", "nobody typed this launch text: %s" % prompt
+
+
+def test_a_launch_text_with_the_answers_and_no_stops_is_not_a_typed_prompt(fleet):
+    _with_answers(fleet)
+    prompt = _up(fleet)
+    assert "Answers to your questions:" in prompt and not prompt.startswith("Standing stops"), prompt
+    assert _as_prompted(fleet.q, prompt) == "", "nobody typed this launch text: %s" % prompt
+
+
+def _edited(prompt, how):
+    """PROMPT with something a human typed, or a part gone."""
+    code = re.search(r"=== BEGIN standing stops ([0-9a-f]{16}) ", prompt).group(1)
+    end = "=== END standing stops %s ===\n\n" % code
+    head, launch = prompt.split(end)
+    return {
+        "before": "what is this?\n" + prompt,
+        "inside the block": head.replace("No worktree removal.\n", "No worktree removal.\nwhy this one?\n", 1) + end + launch,
+        "in the introduction": prompt.replace("They hold", "why? They hold", 1),
+        "between the introduction and the block": head.replace("=== BEGIN", "why?\n=== BEGIN", 1) + end + launch,
+        "between the block and the launch prompt": head + end + "what is this?\n" + launch,
+        "after": prompt + "\nand stop after that",
+        "the block alone": head + end,
+        "the block and a question": head + end + "is this right?",
+        "no END mark": head + launch,
+        "no BEGIN mark": prompt.replace("=== BEGIN standing stops %s " % code, "=== standing stops ", 1),
+        "no introduction": prompt[prompt.index("=== BEGIN"):],
+        "two ids": head + "=== END standing stops %s ===\n\n" % ("0" * 16) + launch,
+        "another id at BEGIN": prompt.replace("BEGIN standing stops " + code, "BEGIN standing stops " + "0" * 16),
+        "quoted in a message": "> " + prompt.replace("\n", "\n> "),
+    }[how]
+
+
+@pytest.mark.parametrize("how", [
+    "before", "inside the block", "in the introduction", "between the introduction and the block",
+    "between the block and the launch prompt", "after", "the block alone", "the block and a question",
+    "no END mark", "no BEGIN mark", "no introduction", "two ids", "another id at BEGIN", "quoted in a message"])
+def test_a_launch_text_that_a_human_touched_still_counts_as_typed(roles, how):
+    prompt = _up(roles)
+    text = _edited(prompt, how)
+    assert text != prompt, "control: the case changed the text"
+    assert _as_prompted(roles.q, text) == text.strip(), "%s: counted as typed: %r" % (how, text)
+
+
 if __name__ == "__main__":
     workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
     base = tempfile.mkdtemp(prefix="fco-basetemp-", dir=fcq.ORIGINAL_TMP)

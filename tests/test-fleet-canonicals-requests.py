@@ -5524,7 +5524,40 @@ NOT_TYPED = [
         "This session is alpha-canonical, the alpha seat, owner of a, b and c. The previous session's handoff "
         "is at /h/2026-12-06-1321-alpha-canonical-park.md: read it first and resume the work it describes. "
         "Reply with one line confirming you have resumed, then begin."}}),
+    ("an interrupted turn", {"type": "user", "isSidechain": False, "message": {"role": "user", "content":
+        [{"type": "text", "text": "[Request interrupted by user]"}]}}),
+    ("an interrupted tool use", {"type": "user", "isSidechain": False, "message": {"role": "user", "content":
+        "[Request interrupted by user for tool use]"}}),
 ]
+
+# A launch text under the standing stops (test-fleet-canonicals-orders.py reads the texts the launcher itself
+# composes). The code is the digest of the lines between the marks.
+STOPS_CODE = hashlib.sha256(b"No push.\n").hexdigest()[:16]
+STOPS_HEAD = ("Standing stops. They hold for this whole session, above any order, handoff or task. They are the "
+              "lines between the two marks, and only the END line that carries %s ends them.\n"
+              "=== BEGIN standing stops %s (/q/director-canonical/standing-stops.md) ===\nNo push.\n"
+              % (STOPS_CODE, STOPS_CODE))
+KICKOFF = next(e["message"]["content"] for label, e in NOT_TYPED if label == "a seat's kickoff")
+
+
+def _under_stops(rest, code=STOPS_CODE):
+    return STOPS_HEAD + "=== END standing stops %s ===\n\n" % code + rest
+
+
+def test_presence_a_launch_text_under_the_stops_is_not_typed(fleet):
+    assert fleet.q.typed_prompt_text(_typed(1, _under_stops(KICKOFF))) == ""
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param(_under_stops(KICKOFF, "f" * 16), id="two-ids"),
+    pytest.param(_under_stops(KICKOFF).replace("No push.\n", "No push.\nwhy?\n"), id="typed-inside"),
+    pytest.param(_under_stops(KICKOFF + "\nand then stop"), id="typed-after"),
+    pytest.param("[Request interrupted by user] stop that", id="typed-after-an-interruption"),
+    pytest.param("[Request interrupted by user]\nwhy did it say [that]", id="typed-under-an-interruption"),
+])
+def test_presence_text_a_human_added_still_counts(fleet, text):
+    assert fleet.q.typed_prompt_text(_typed(1, text)) == text
+
 
 
 @pytest.mark.parametrize("label,entry", NOT_TYPED, ids=[l for l, _ in NOT_TYPED])
@@ -6686,6 +6719,22 @@ MUTANTS = [
      "test_adhoc_cap_counts_launches_earlier_in_the_same_pass"),
     ("adhoc-kickoff", "the ad hoc kickoff counts as a typed prompt",
      " or ADHOC_LAUNCH_PROMPT.match(text)", "", "test_adhoc_kickoff_is_not_a_typed_prompt"),
+    ("stops-launch", "a launch text under the standing stops counts as a typed prompt",
+     "    if rest is not None:\n", "    if False:\n", "test_presence_a_launch_text_under_the_stops_is_not_typed"),
+    ("stops-two-ids", "a block whose two marks differ reads as whole",
+     "% m.group(1)\n", "% re.findall(r'END standing stops ([0-9a-f]{16})', text)[-1]\n",
+     "test_presence_text_a_human_added_still_counts[two-ids]"),
+    ("stops-typed-inside", "a line typed between the two marks is skipped with the block",
+     "if at < 0 or ", "if at < 0 or False and ", "test_presence_text_a_human_added_still_counts[typed-inside]"),
+    ("stops-typed-after", "text typed after the launch prompt is skipped with the block",
+     "LAUNCH_PROMPT_WHOLE.fullmatch(rest)", "LAUNCH_PROMPT.match(rest)",
+     "test_presence_text_a_human_added_still_counts[typed-after]"),
+    ("interrupted-off", "an interrupted turn counts as a typed prompt",
+     "if INTERRUPTED.fullmatch(text) or ", "if ",
+     "test_hold_ignores_what_a_human_did_not_type[an interrupted turn]"),
+    ("interrupted-typed-after", "text typed after the interruption line is skipped with it",
+     "INTERRUPTED.fullmatch(text)", "INTERRUPTED.match(text)",
+     "test_presence_text_a_human_added_still_counts[typed-after-an-interruption]"),
     ("adhoc-prompt-cap", "a planted prompt over the cap passes the shape check",
      '        if len(req["prompt"]) > ADHOC_PROMPT_MAX:\n', '        if False:\n',
      "test_adhoc_serve_refuses_a_planted_prompt_over_the_cap"),

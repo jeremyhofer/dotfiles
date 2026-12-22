@@ -114,8 +114,8 @@ is the seat whose `canonicalRole` is `director`.
 
 `fleet-canonicals` reads the file at every start, refresh, resume and ad hoc launch, so a change needs
 no apply. Its text opens the first prompt, above any order, handoff or task. It stands as written,
-between a BEGIN and an END line. Both carry a code drawn for that launch, so no line of the file can
-end the block early. A running session does not reread it: send it a new stop by message.
+between a BEGIN and an END line. Both carry a digest of the lines between them, so no line of the file
+can end the block early. A running session does not reread it: send it a new stop by message.
 
 With no stop on, the file says so. The prompt says that the stops could not be read when the file is:
 
@@ -750,6 +750,15 @@ The mark has two sources. One is the human's last typed prompt in each seat's tr
 `status` shows as `user-active`. The other is the `set` and `clear` records that each writer appends to
 its own `<request root>/<writer>/presence.jsonl`. The writer is the folder, never a field, as for a
 request. So a seat's own-folder grant is all it needs, and no session gains access.
+
+A launch text is not a prompt. It is the first prompt that `up`, `refresh` or `adhoc` composes, and
+neither the mark nor the hold above counts it. Under the standing stops, the tool skips only a whole
+block. Both marks carry the code that the introduction names, and the code matches the lines between
+them. The launch prompt must follow. A message that
+quotes a block or holds part of one counts as typed. So does one with text before the block, between
+it and the prompt, or after the prompt. The text of a `resume` still counts. So does a launch text whose stops
+could not be read. The line Claude Code writes for an interrupted turn
+(`[Request interrupted by user]`) is not a prompt either, unless typed text stands beside it.
 
 A compaction's resume turn is not a prompt. Claude Code writes it as a `user` entry marked
 `isCompactSummary`, and neither the mark nor the hold above counts it. So a compaction moves no clock,

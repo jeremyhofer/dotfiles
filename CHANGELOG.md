@@ -51,6 +51,21 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (a launch text no longer sets the presence mark; nothing to do)
+
+Nothing to do. `fleet-canonicals` no longer counts two texts as typed by a person, in the presence
+mark, in the 5-minute hold or in `status`:
+
+- the first prompt that `up`, `refresh` or `adhoc` composes, under a whole block of standing stops or
+  with the answers block;
+- the line Claude Code writes for an interrupted turn, `[Request interrupted by user]`.
+
+So a seat newly launched or interrupted no longer refuses `follow` for 15 minutes on that
+account. The text of a `resume` still counts.
+
+The two marks of the standing stops now carry a digest of the lines between them, not a random code.
+So a line added by hand inside a pasted block counts as typed.
+
 ## 2026-12-22 (the suite runs claim their cores with `fleet-slot share`; nothing to do)
 
 Nothing to do. `check`, the commit hook, `run` and `land` hold a `fleet-slot share` claim where the

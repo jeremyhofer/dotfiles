@@ -66,6 +66,7 @@ from __future__ import annotations
 import calendar
 import datetime
 import fnmatch
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -232,7 +233,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     not the build `claude --version` reports (advisory: refresh the seat), and
                     `user-active Nm ago`: the age of the last prompt a human typed to it (`none`
                     when its transcript holds none, `?` when there is no transcript to read;
-                    a seat's own kickoff and a compaction's resume turn are not counted). The seat
+                    a launch text, the line an interrupted turn writes and a compaction's resume
+                    turn are not counted). The seat
                     that holds the presence mark (`presence`, below) ends its line with `present Nm`,
                     N the mark's age in whole minutes. A live ad hoc session (`request adhoc`
                     below) gets an ADHOC line, which does not change the exit status. A
@@ -597,7 +599,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     the presence mark: which seat the human is in now. It is read, not stored: from the
                     human's last typed prompt to each seat (its transcript), and from `set` and `clear`
                     records each writer appends to $FLEET_REQUESTS/<writer>/presence.jsonl (the writer
-                    is the folder). A compaction's resume turn is not a prompt. A seat's clock starts
+                    is the folder). Three entries are not prompts. A launch text is one: the first
+                    prompt `up`, `refresh` or `adhoc` composes, also under the standing stops. The
+                    others are the line an interrupted turn writes (`[Request interrupted by ...`)
+                    and a compaction's resume turn. A seat's clock starts
                     at a typed prompt or an accepted `set`; the mark is the seat whose clock started
                     last, and ends 15 minutes after that start (or at a `clear` after it). A prompt to the
                     director moves it there: the director is a seat for the mark. A seat sets or clears
@@ -6735,13 +6740,16 @@ def standing_stops(name: str) -> str:
         text, why = read_stops(path)
     if why:
         return ("Standing stops: COULD NOT BE READ%s: %s. %s\n\n" % (" from %s" % path if path else "", why, ask))
-    # The marks carry a code drawn for this launch, so no line of the file can end the block early and pass
-    # for what follows it.
-    code = os.urandom(8).hex()
+    # The marks carry a digest of the lines between them. A file cannot hold its own digest, so no line of it
+    # can end the block early and pass for what follows. The presence mark reads the digest too (after_stops
+    # in the queue): a line added by hand inside a pasted block shows.
+    if not text.endswith("\n"):
+        text += "\n"
+    code = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     return ("Standing stops. They hold for this whole session, above any order, handoff or task. They are the "
             "lines between the two marks, and only the END line that carries %s ends them.\n"
-            "=== BEGIN standing stops %s (%s) ===\n%s%s=== END standing stops %s ===\n\n"
-            % (code, code, path, text, "" if text.endswith("\n") else "\n", code))
+            "=== BEGIN standing stops %s (%s) ===\n%s=== END standing stops %s ===\n\n"
+            % (code, code, path, text, code))
 
 
 def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: str, resume_uuid=None) -> list:
