@@ -503,33 +503,39 @@ What it costs:
      any depth below a `.chezmoidata/` folder. It also follows a `.chezmoidata` that is a symlink to
      a folder, because an apply reads the data under such a link. It lists the link on one line, with
      its target. A link whose target is missing
-     makes chezmoi fail, and the check exits 2 for it, and for an unreadable file or folder in or
-     below a `.chezmoidata/` folder or a plain folder, naming the link when the path passes through
-     one. A `.chezmoidata.<format>` name that links to a file is read, and so is a link to a file
-     inside a `.chezmoidata/` folder; each is listed with its target. A
+     makes chezmoi fail, and the check reports it as not read. It does the same for an unreadable file or
+     folder in or below a `.chezmoidata/` folder or a plain folder. It names the link when the path passes
+     through one. A `.chezmoidata.<format>` name that links to a file is read, and so is a link to a file
+     inside a `.chezmoidata/` folder. Each is listed with its target. A
      `.chezmoidata.<format>` that is a folder, or links to one, fails in chezmoi and is listed. The
      name is exactly `.chezmoidata.<format>`: `.chezmoidata.foo.yaml` reads as nothing (measured).
 
-     Where any link of the checkout reaches nested data, the check refuses and prints no command. It
-     names the data and each link, and says that a session works out the step and that nothing was
-     changed. It prints a step only where no link is involved. A folder with a data name that is a
-     repository or worktree, or holds one at any depth, gets no step either: removing it would lose
-     the repository.
+     The check prints no step and no command for any finding. It names the data, why chezmoi reads it, and
+     each link that reaches it. It says once that nothing was changed, that a session works out the step, and
+     what that session checks first. Those are a Git repository in the folder, a worktree or clone, a link
+     into or out of it, and files that exist nowhere else. Until each is answered, the data is moved aside and
+     not deleted. Names are printed quoted and escaped.
 
-     The reason is that a wrong command can lose data, and a refusal with no command cannot. The check
-     once worked out an `unlink`, a move or a copy for each link. Every round of tests found new shapes
-     of links in which a printed step lost content. The last was a run of 4,000 random setups, and 15 lost
-     content. The case is rare, and a session can work out the step when it comes up. Fixing the shapes
-     one by one was not chosen, since that has no known end.
+     The reason is that a wrong step can lose data, and a refusal with no step cannot. The check once printed
+     steps. Every round of tests found new shapes of trees in which a printed step lost content. One run of
+     4,000 random setups found 15. A read of the branch then found a worse case. Removing a data-named folder lost a
+     repository that has no `.git` entry.
 
-     The rule asks what each link reaches, and keeps no list of names. A template, the ignore list, a
-     deployed file, a shortcut to a folder and the source root's own data link count the same. Where the
-     printed step would take a whole folder, a link into or through that folder counts too.
+     The case is rare, and a session can work out the step when it comes up. Teaching the
+     check each shape was not chosen, since that has no known end.
 
-     When the check cannot tell whether a link reaches the data, it refuses the same way. That is a loop,
-     a path it has no permission for, a path through `/proc`, a link to a folder outside the checkout,
-     and a folder it cannot list. A link from outside the checkout is not seen, and neither is a path
-     written in a file. A root data link that reaches no nested data is a valid setup.
+     The rule for links asks what each link reaches, and keeps no list of names. A template, the ignore list, a
+     deployed file, a shortcut to a folder and the source root's own data link count the same. A link into or
+     through a data-named folder counts. So does a link from outside into a worktree or clone that holds a
+     finding.
+
+     When the check cannot tell whether a link reaches the data, it lists that link too. That is a loop, a path
+     it has no permission for and a path through `/proc`. It is also a link to a folder outside the checkout,
+     and a folder it cannot list. A link from outside the checkout is not seen, and neither is a path written in a file. A root
+     data link that reaches no nested data is a valid setup.
+
+     Something the check cannot read does not hide a finding. It exits 1 with any finding and says what it did
+     not read. It exits 2 only with no finding and an incomplete check.
 
      Inside a `.chezmoidata/` folder, a folder whose first dot-led name
      starts with `.chezmoi` makes chezmoi fail (measured). The check lists an empty one, or a link

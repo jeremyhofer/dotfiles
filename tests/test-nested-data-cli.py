@@ -15,11 +15,12 @@ dot folder (`.claude/worktrees/`, `.worktrees/`, `.github/`, an unknown `.chezmo
 since an apply never enters one (measured on chezmoi 2.74.2). A `.chezmoiroot` moves the root the walk
 starts from, even to a dot folder. A `.chezmoidata` that is a symlink to a folder is followed and listed on one
 line, which names the link and no path through it. A dangling link, a mode-000 file or a mode-000 folder in or
-below a data folder or any plain folder exits 2 (chezmoi fails there). Where any link of the checkout reaches the
-data, or the guard cannot tell whether it does, the lines name the data and each link and print no command: 15
-setups that once lost content, and random ones, are run. A same-bytes line says
-what an apply does with that kind of file (read, ignored, or fails), checked against `chezmoi cat`; a finding below
-a folder with a `.git` entry says to move the folder; a `.chezmoidata.<format>` that is a folder is a finding. A tree with no nested data prints nothing and exits 0; ROOT that is not a directory exits 2. APPLY_SUITES_UNDER_TEST=<file>
+below a data folder or any plain folder exits 2 (chezmoi fails there). No output holds a step or a command, whatever the finding:
+stdout holds one line for each finding and each link that reaches one, names quoted and escaped, and stderr holds
+one fixed text for the session that works out the step. Shapes that once got a step that lost content, and random
+setups, are run. A same-bytes line says what an apply does with that kind of file (read, ignored, or fails),
+checked against `chezmoi cat`; a `.chezmoidata.<format>` that is a folder is a finding. Exit 1 with any finding,
+also beside something unread; 2 with none and an incomplete check; 0 only for a complete check with none. APPLY_SUITES_UNDER_TEST=<file>
 tests a copy instead of this source tree's (how the old tool is shown to fail)."""
 import collections
 import importlib.util
@@ -37,26 +38,36 @@ HERE = Path(__file__).resolve().parent
 TOOL = Path(os.environ.get("APPLY_SUITES_UNDER_TEST") or HERE / "apply-suites.py")
 
 
-REFUSAL = ("A link is involved, so no command is printed: a wrong step could lose what a link reads. A session"
-           " works out the step. Nothing was changed; leave the data and the links as they are until then.")
+NOTE = ("Paths are relative to the source root. Chezmoi reads data by name in folders below the root. A finding is"
+        " such a file or folder, or a link that may lead to one. Nothing was changed. This check prints no command: a"
+        " session works out the step. First it checks four things. Is there a Git repository around or inside the data,"
+        " with or without a .git entry? Is the data in a worktree or a clone? Does a link lead into its folder or out"
+        " of it? Does that folder hold files that exist nowhere else? Until each of these is answered, it moves the"
+        " data aside and does not delete it.")
 
 
-WORDS = ("unlink", "rm ", "mv ", "cp ", "git worktree move", "remove the", "move the")
+STEP = re.compile(r"\b(?:unlink|rm|rmdir|mv|cp|remove|move|delete|leave)\b|git worktree |`git ", re.IGNORECASE)
 
 
 def no_command(text: str) -> None:
-    """No line of a refusal with a link in it holds a step: neither a shell command nor words for one."""
-    assert not [w for w in WORDS if w in text], text
+    """No part of `text` outside the one fixed text holds a step: neither a shell command nor words for one."""
+    rest = text.replace(NOTE, "")
+    assert not STEP.findall(rest), rest
+
+
+def bare(text: str) -> str:
+    """`text` with the quotes around each plain name taken off, for an assertion about something else."""
+    return re.sub(r"(?<![^\s(])'([^'\n]*)'", r"\1", text)
 
 
 def refused(root: Path, *starts: str) -> list:
-    """The lines of a refusal with a link in it: exit 1, a line that begins with each of `starts` and no other,
-    then the one line that says why no command is printed."""
+    """The finding lines of a run with a link in it: exit 1, a line that begins with each of `starts` and no other
+    on stdout, and the fixed text on stderr."""
     r = nested(root)
     assert r.returncode == 1, (r.stdout, r.stderr)
-    no_command(r.stdout)
-    *lines, last = r.stdout.splitlines()
-    assert last == REFUSAL, r.stdout
+    no_command(r.stdout + r.stderr)
+    assert NOTE in r.stderr.splitlines(), r.stderr
+    lines = r.stdout.splitlines()
     assert len(lines) == len(starts) and all(any(ln.startswith(s) for ln in lines) for s in starts), r.stdout
     return lines
 
@@ -64,12 +75,18 @@ def refused(root: Path, *starts: str) -> list:
 DEADLINE = 20  # seconds: a run that needs longer is a hang, and fails the test instead of stalling it
 
 
-def nested(root: Path) -> subprocess.CompletedProcess:
+def nested_raw(root: Path, **env: str) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run([sys.executable, str(TOOL), "nested-data", str(root)],
+        return subprocess.run([sys.executable, str(TOOL), "nested-data", str(root)], env={**os.environ, **env},
                               capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=DEADLINE)
     except subprocess.TimeoutExpired:
         pytest.fail(f"nested-data did not finish in {DEADLINE} s (it opened a file that blocks?)")
+
+
+def nested(root: Path) -> subprocess.CompletedProcess:
+    r = nested_raw(root)
+    r.stdout, r.stderr = bare(r.stdout), bare(r.stderr)
+    return r
 
 
 @pytest.fixture
@@ -438,7 +455,7 @@ def test_a_file_link_inside_a_data_folder_is_listed_as_a_link(src: Path) -> None
 
 
 @pytest.mark.parametrize("where", ["real", "linked"])
-def test_a_dangling_link_inside_a_data_folder_exits_2_with_no_root_copy(src: Path, where: str) -> None:
+def test_a_dangling_link_inside_a_data_folder_is_unread_with_no_root_copy(src: Path, where: str) -> None:
     d = src / "sub" / ".chezmoidata"
     if where == "linked":
         t = src / "store"
@@ -450,7 +467,12 @@ def test_a_dangling_link_inside_a_data_folder_exits_2_with_no_root_copy(src: Pat
         d.mkdir(parents=True)
     (d / "gone.yaml").symlink_to(src / "nowhere.yaml")
     r = nested(src)
-    assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout)
+    assert "cannot read the source tree" in r.stderr, r.stderr
+    if where == "linked":  # the link into the tree is a finding of its own
+        assert r.returncode == 1, (r.returncode, r.stdout)
+        assert r.stdout.startswith("sub/.chezmoidata -> ") and "holds: no file that was read" in r.stdout, r.stdout
+    else:
+        assert (r.returncode, r.stdout) == (2, ""), r.stdout
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
@@ -661,7 +683,6 @@ def test_an_unreadable_file_below_a_linked_folder_names_the_link_and_prints_no_c
     assert "real.yaml" not in r.stderr, "the error names the target's file"
     assert f"{folder}/.chezmoidata/" not in r.stderr, "the error names a path through the link"
     assert f"{folder}/.chezmoidata -> " in r.stderr and "Permission denied" in r.stderr
-    assert REFUSAL in r.stderr
     no_command(r.stderr)
 
 
@@ -673,7 +694,7 @@ def test_a_dangling_link_below_a_linked_folder_names_the_link_and_prints_no_comm
     r = nested(out)
     assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout)
     assert "a.yaml" not in r.stderr and "sub/.chezmoidata/" not in r.stderr, r.stderr
-    assert "sub/.chezmoidata -> " in r.stderr and REFUSAL in r.stderr
+    assert "sub/.chezmoidata -> " in r.stderr
     no_command(r.stderr)
 
 
@@ -725,27 +746,6 @@ def test_a_link_to_a_folder_named_like_a_data_file_is_a_finding(out: Path) -> No
 def test_a_folder_with_a_name_chezmoi_does_not_read_as_data_is_not_a_finding(out: Path, name: str) -> None:
     (out / "sub" / name).mkdir(parents=True)
     assert (nested(out).returncode, nested(out).stdout) == (0, "")
-
-
-# --- a finding below a git checkout says to move it ------------------------------------------------
-
-def test_a_finding_below_a_git_worktree_says_to_move_it_and_one_below_a_plain_folder_does_not(out: Path) -> None:
-    (out / "wt" / ".chezmoidata").mkdir(parents=True)
-    (out / "wt" / ".git").write_text("gitdir: /elsewhere\n")
-    (out / "wt" / ".chezmoidata" / "g.yaml").write_text("x: 1\n")
-    (out / "clone" / "deep").mkdir(parents=True)
-    (out / "clone" / ".git").mkdir()
-    (out / "clone" / "deep" / ".chezmoidata.yaml").write_text("x: 1\n")
-    (out / "plain").mkdir()
-    (out / "plain" / ".chezmoidata.yaml").write_text("x: 1\n")
-    lines = {ln.split(" (")[0]: ln for ln in nested(out).stdout.splitlines()}
-    assert set(lines) == {"wt/.chezmoidata/g.yaml", "clone/deep/.chezmoidata.yaml", "plain/.chezmoidata.yaml"}
-    assert ("it sits in a git worktree or clone at wt: that folder has to leave the source tree, and moving it is"
-            " the user's to do, in a terminal of their own (`git worktree move`); do not move it yourself and"
-            " do not delete files from it)") in lines["wt/.chezmoidata/g.yaml"]
-    assert "it sits in a git worktree or clone at clone: move the clone's folder out of the source tree" in lines[
-        "clone/deep/.chezmoidata.yaml"]
-    assert "worktree" not in lines["plain/.chezmoidata.yaml"] and "move" not in lines["plain/.chezmoidata.yaml"]
 
 
 # --- the reason of a same-bytes line is true of the kind, against the real chezmoi ------------------
@@ -966,22 +966,6 @@ def test_chezmoi_fails_through_a_link_to_a_folder_holding_a_data_named_folder_an
     assert nested(crig.src).returncode != 0
 
 
-# --- a clone is moved as a folder, a worktree with git ----------------------------------------------
-
-def test_a_finding_in_a_clone_says_to_move_the_folder_and_names_no_git_command(out: Path) -> None:
-    (out / "clone" / "deep").mkdir(parents=True)
-    (out / "clone" / ".git").mkdir()
-    (out / "clone" / "deep" / ".chezmoidata.yaml").write_text("x: 1\n")
-    (out / "wt").mkdir()
-    (out / "wt" / ".git").write_text("gitdir: /elsewhere\n")
-    (out / "wt" / ".chezmoidata.yaml").write_text("x: 1\n")
-    lines = {ln.split(" (")[0]: ln for ln in nested(out).stdout.splitlines()}
-    clone, wt = lines["clone/deep/.chezmoidata.yaml"], lines["wt/.chezmoidata.yaml"]
-    assert "git worktree move" not in clone, clone
-    assert "move the clone's folder out of the source tree" in clone and "no git command" in clone, clone
-    assert "`git worktree move`" in wt and "clone's folder" not in wt, wt
-
-
 # --- an empty folder named `.chezmoi...` inside a `.chezmoidata/` folder -----------------------------
 # Measured on v2.74.2: chezmoi exits 1 ("not allowed in .chezmoidata directory") on such a folder, empty or not,
 # at any depth, real or through a link; a plain dot folder ahead of it hides it (exit 0).
@@ -1049,36 +1033,31 @@ def test_chezmoi_fails_on_a_link_named_chezmoi_something_in_a_data_folder_and_th
     refused(crig.src, "sub/.chezmoidata/.chezmoifoo -> ")
 
 
-# --- a data-named folder that is a repository, or holds one ------------------------------------------
+# --- a finding says nothing of what surrounds it, and gets no step -----------------------------------
 
 @pytest.mark.parametrize("git_entry", ["file", "folder"])
-@pytest.mark.parametrize("at", ["", "deep/er"])
-@pytest.mark.parametrize("outer", [False, True], ids=["in a plain folder", "in a worktree"])
-def test_a_data_named_folder_with_a_repository_is_named_as_one_and_gets_no_step(
-        out: Path, git_entry: str, at: str, outer: bool) -> None:
-    checkout(out / "sub" / ".chezmoidata.yaml" / at, git_entry)
-    if outer:
-        checkout(out / "sub")
+def test_a_finding_in_a_checkout_gets_the_same_line_as_any_other(out: Path, git_entry: str) -> None:
+    checkout(out / "wt", git_entry)
+    (out / "wt" / ".chezmoidata.yaml").write_text("x: 1\n")
+    checkout(out / "sub" / ".chezmoidata.yaml" / "deep", git_entry)
     r = nested(out)
-    [line] = r.stdout.splitlines()
-    assert r.returncode == 1 and line.startswith("sub/.chezmoidata.yaml (a folder named like a data file"), r.stdout
-    what = "holds a git repository or worktree at sub/.chezmoidata.yaml/deep/er" if at else "is a git repository or worktree"
-    assert f"; it {what}: leave it as it is, a session works out the step)" in line, line
-    no_command(line)
+    assert (r.returncode, r.stdout.splitlines()) == (1, [
+        'sub/.chezmoidata.yaml (a folder named like a data file; chezmoi fails on it, "is a directory")',
+        "wt/.chezmoidata.yaml (the checkout has no .chezmoidata.yaml)"]), r.stderr
+    assert r.stderr.splitlines() == [NOTE]
 
 
 # --- a link inside another checkout ------------------------------------------------------------------
 
 @pytest.mark.parametrize("git_entry", ["file", "folder"])
-def test_a_link_that_is_data_inside_a_checkout_gets_no_move_step(out: Path, git_entry: str) -> None:
+def test_a_link_that_is_data_inside_a_checkout_is_named(out: Path, git_entry: str) -> None:
     store = out.parent / "store"
     (store / "a.yaml").write_text("who: x\n")
     checkout(out / "wt", git_entry)
     (out / "wt" / ".chezmoidata.yaml").symlink_to(store / "a.yaml")
     (out / "wt" / "sub").mkdir()
     (out / "wt" / "sub" / ".chezmoidata").symlink_to(store, target_is_directory=True)
-    lines = refused(out, "wt/.chezmoidata.yaml -> ", "wt/sub/.chezmoidata -> ")
-    assert all("; it sits in a git worktree or clone at wt)" in ln for ln in lines), lines
+    refused(out, "wt/.chezmoidata.yaml -> ", "wt/sub/.chezmoidata -> ")
 
 
 # --- where any link of the checkout reaches nested data: a refusal that prints no command --------------
@@ -1191,7 +1170,7 @@ REACHES = {
 
 
 @pytest.mark.parametrize("case", sorted(REACHES))
-def test_a_link_that_reaches_nested_data_or_may_reach_it_gets_a_refusal_with_no_command(
+def test_a_link_that_reaches_nested_data_or_may_reach_it_is_named(
         tmp_path: Path, case: str) -> None:
     entries, starts = REACHES[case]
     refused(build(tmp_path, entries), *starts)
@@ -1209,12 +1188,12 @@ CLEAR = {
 
 
 @pytest.mark.parametrize("case", sorted(CLEAR))
-def test_a_link_that_has_nothing_to_do_with_the_data_leaves_the_plain_line(tmp_path: Path, case: str) -> None:
+def test_a_link_that_has_nothing_to_do_with_the_data_is_not_named(tmp_path: Path, case: str) -> None:
     s = build(tmp_path, CLEAR[case])
     r = nested(s)
     [line] = r.stdout.splitlines()
     assert r.returncode == 1 and " -> " not in line, r.stdout
-    assert ("`git worktree move`" in line) == ("worktree" in case), line
+    no_command(r.stdout + r.stderr)
 
 
 def test_a_link_is_no_finding_where_there_is_no_nested_data(tmp_path: Path) -> None:
@@ -1245,7 +1224,7 @@ def test_a_link_through_proc_is_named_since_its_target_differs_for_each_process(
     refused(build(tmp_path, [DATA, ("source/t", "-> /proc/self/cwd/x")]), DATA_LINE, "t (a link: the guard cannot tell")
 
 
-# --- random setups: no setup in which a link reaches the data gets a command, and no step loses content ----
+# --- random setups: no setup gets a command, and every link that reads the data is named --------------
 # The guard once worked out steps for links. Of 4000 random setups, 15 then lost content that a link had read
 # when the printed steps were followed. LOST holds those 15, `$S` being the source root.
 
@@ -1355,21 +1334,17 @@ def all_links(s: Path) -> list:
 
 
 def judge(guard, s: Path) -> str:
-    """Run the guard on one setup and check its answer: `error`, `none`, `linked` or `plain`. For `plain` the steps
-    are carried out, and every link must still read what it read."""
+    """Run the guard on one setup and check its answer: `error`, `none`, `linked` or `plain`. No line holds a
+    command, and each link that reads a finding's content is named."""
     links = all_links(s)
     before = {k: read_through(k) for k in links}
-    try:
-        lines = guard.shadowing_data(s)
-    except OSError as e:
-        no_command(str(e))
-        return "error"
+    lines, unread = guard.shadowing_data(s)
+    lines = [bare(ln) for ln in lines]
+    no_command("\n".join(lines + unread))
     if not lines:
-        return "none"
+        return "error" if unread else "none"
     named = [ln.split(" (")[0].split(" -> ")[0] for ln in lines]
-    if lines[-1] == REFUSAL:
-        no_command("\n".join(lines))
-    found = [(ln, s / n) for ln, n in zip(lines, named) if ln != REFUSAL and "(a link that reaches" not in ln
+    found = [(ln, s / n) for ln, n in zip(lines, named) if "(a link that reaches" not in ln
              and "the guard cannot" not in ln]
     files = [p for _, p in found] + [p / e for ln, p in found if ") holds: " in ln
                                      for e in re.findall(r"(?:holds: |; )(\S+) \(", ln)]
@@ -1377,32 +1352,16 @@ def judge(guard, s: Path) -> str:
     for link, read in before.items():
         if data & set(read):
             rel = str(link.relative_to(s))
-            assert lines[-1] == REFUSAL, f"{rel} reads the data, and the lines are plain: {lines}"
-            assert rel in named, f"{rel} is not named: {lines}"
-    if lines[-1] == REFUSAL:
-        return "linked"
-    away = s.parent / "away"
-    for line, name in zip(lines, named):
-        if "it sits in a git worktree or clone at " in line:
-            folder = line.split("it sits in a git worktree or clone at ")[1].split(":")[0]
-            if (s / folder).exists():
-                away.mkdir(exist_ok=True)
-                (s / folder).rename(away / folder.replace("/", "-"))
-        else:
-            assert "`" not in line and " -> " not in line, f"a step for a link: {line}"
-            shutil.rmtree(s / name) if (s / name).is_dir() else (s / name).unlink()
-    for link, read in before.items():
-        if os.path.lexists(link):  # else it moved with its checkout
-            assert read_through(link) == read, f"{link} lost what it read: {lines}"
-    assert guard.shadowing_data(s) == [], "the steps end the refusal"
-    return "plain"
+            assert rel in named, f"{rel} reads the data and is not named: {lines}"
+    return "linked" if any(" -> " in ln for ln in lines) else "plain"
 
 
 @pytest.mark.parametrize("case", sorted(LOST))
-def test_a_setup_that_once_lost_content_gets_a_refusal_with_no_command(tmp_path: Path, case: str) -> None:
+def test_a_setup_that_once_lost_content_gets_no_command(tmp_path: Path, case: str) -> None:
     s = build(tmp_path, [(f"source/{rel}", what) for rel, what in LOST[case].items()]).resolve()
     r = nested(s)
-    assert r.returncode == 1 and r.stdout.splitlines()[-1] == REFUSAL, r.stdout
+    assert r.returncode == 1 and r.stderr.splitlines()[-1] == NOTE, (r.stdout, r.stderr)
+    no_command(r.stdout + r.stderr)
     assert judge(tool_module(), s) == "linked"
 
 
@@ -1459,7 +1418,7 @@ SETUPS = 1000  # of each kind: kept low enough that the suite stays in the fast 
 
 
 @pytest.mark.parametrize("wide", [False, True], ids=["links among files", "wide"])
-def test_random_setups_get_no_command_where_a_link_reaches_the_data_and_no_step_loses_content(
+def test_random_setups_get_no_command_and_name_each_link_that_reads_the_data(
         tmp_path: Path, wide: bool) -> None:
     guard, tally = tool_module(), collections.Counter()
     for seed in range(SETUPS):
@@ -1473,6 +1432,134 @@ def test_random_setups_get_no_command_where_a_link_reaches_the_data_and_no_step_
             shutil.rmtree(d)
     print(tally)
     assert min(tally["linked"], tally["plain"]) > SETUPS // 20, f"the setups say too little: {tally}"
+
+
+# --- shapes that got a wrong step, and names that look like something else -------------------------
+
+BARE = {"HEAD": "ref: refs/heads/main\n", "config": "[core]\n", "objects/aa/bb": "o", "refs/heads/main": "x"}
+NOT_UTF8 = os.fsdecode(b"b\xff")
+WT = [("source/wt/.git", "gitdir: /elsewhere\n"), ("source/wt/.chezmoidata.yaml", "k: 1\n"),
+      ("source/wt/notes", "n\n"), ("source/keep", "k\n")]
+# {case: (entries, the names at the head of the lines, as printed)}
+SHAPES = {
+    "a separate Git folder in a data-named folder": (
+        [(f"source/sub/.chezmoidata.yaml/g/{k}", v) for k, v in BARE.items()]
+        + [("source/proj/.git", "gitdir: ../sub/.chezmoidata.yaml/g\n")], ["'sub/.chezmoidata.yaml'"]),
+    "a bare repository in a data folder": (
+        [(f"source/sub/.chezmoidata/{k}", v) for k, v in BARE.items()],
+        [f"'sub/.chezmoidata/{k}'" for k in BARE]),
+    "hg and jj in a data-named folder": (
+        [("source/sub/.chezmoidata.yaml/.hg/store", "m"), ("source/sub/.chezmoidata.yaml/.jj/x", "m")],
+        ["'sub/.chezmoidata.yaml'"]),
+    "a newline in a file name": (
+        [("source/sub/.chezmoidata/a\nREADME.md", "x"), ("source/README.md", "keep")],
+        ["'sub/.chezmoidata/a\\nREADME.md'"]),
+    "a newline in a clone's name": (
+        [("source/x\nkeep/.git", None), ("source/x\nkeep/.chezmoidata.yaml", "k")], ["'x\\nkeep/.chezmoidata.yaml'"]),
+    "a space, a leading dash and a quote": (
+        [("source/sub/.chezmoidata/a.yaml keep", "x"), ("source/-r/.chezmoidata.yaml", "k"),
+         ("source/it's/.chezmoidata.yaml", "k")],
+        ["'sub/.chezmoidata/a.yaml keep'", "'-r/.chezmoidata.yaml'", '"it\'s/.chezmoidata.yaml"']),
+    "a folder name that is not UTF-8": (
+        [(f"source/{NOT_UTF8}/.chezmoidata.yaml", "k"), ("source/sub/.chezmoidata.yaml", "k")],
+        ["'b\\udcff/.chezmoidata.yaml'", "'sub/.chezmoidata.yaml'"]),
+    "a link name that is not UTF-8": (
+        [DATA, (f"source/{os.fsdecode(b'l' + bytes([255]))}", "-> sub/.chezmoidata.yaml")],
+        ["'sub/.chezmoidata.yaml'", "'l\\udcff'"]),
+    "an absolute link inside a worktree": (WT + [("source/wt/t", "-> $S/wt/notes")],
+                                           ["'wt/.chezmoidata.yaml'"]),
+    "a relative link inside a worktree by its own name": (WT + [("source/wt/t", "-> ../wt/notes")],
+                                                          ["'wt/.chezmoidata.yaml'"]),
+    "a relative link out of a worktree": (WT + [("source/wt/t", "-> ../keep")], ["'wt/.chezmoidata.yaml'"]),
+}
+
+
+@pytest.mark.parametrize("locale", [{"LC_ALL": "C.UTF-8", "PYTHONUTF8": "0"}, {"LC_ALL": "C"},
+                                    {"LC_ALL": "en_US.UTF-8", "PYTHONUTF8": "0"}], ids=["c-utf8", "c", "en_US"])
+@pytest.mark.parametrize("case", sorted(SHAPES))
+def test_a_shape_that_got_a_wrong_step_gets_its_lines_and_no_command(tmp_path: Path, case: str, locale: dict) -> None:
+    entries, names = SHAPES[case]
+    r = nested_raw(build(tmp_path, entries), **locale)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert r.stderr.splitlines() == [NOTE]
+    no_command(r.stdout)
+    lines = r.stdout.split("\n")[:-1]
+    assert len(lines) == len(names) and r.stdout.isascii(), r.stdout
+    assert all(any(ln.startswith((n + " (", n + " -> ")) for ln in lines) for n in names), r.stdout
+
+
+def test_the_fixed_text_holds_nothing_a_shell_would_run() -> None:
+    assert tool_module().NESTED_DATA_NOTE == NOTE
+    assert not set("`$'\"\\\n") & set(NOTE)
+
+
+# --- the exit status: a finding is printed and exits 1, whatever else could not be read ------------
+
+# {case: (entries, {path: mode}, what stderr names as unread)}. Each has one finding, at sub/.chezmoidata.yaml.
+BESIDE = {
+    "a link in a folder that lists and cannot be entered": (
+        [("source/.d/l", "-> ../keep"), ("source/keep", "k")], {"source/.d": 0o444}, ".d/l"),
+    "a data-named folder in a folder that lists and cannot be entered": (
+        [("source/other/.chezmoidata.yaml", None)], {"source/other": 0o444}, "other/.chezmoidata.yaml"),
+    "a data file that cannot be read": ([("source/other/.chezmoidata.yaml", "k")],
+                                        {"source/other/.chezmoidata.yaml": 0}, "other/.chezmoidata.yaml"),
+    "a plain folder that cannot be listed": ([("source/other/x", "k")], {"source/other": 0}, "other"),
+    "a data folder link with no target": ([("source/other/.chezmoidata", "-> gone")], {}, "other/.chezmoidata"),
+    "a dangling link in a data folder": ([("source/other/.chezmoidata/a.yaml", "-> gone")], {},
+                                         "other/.chezmoidata/a.yaml"),
+}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads anything")
+@pytest.mark.parametrize("case", sorted(BESIDE))
+def test_a_finding_beside_something_unread_is_printed_and_exits_1(tmp_path: Path, case: str) -> None:
+    entries, modes, unread = BESIDE[case]
+    s = build(tmp_path, [DATA] + entries)
+    for p, mode in modes.items():
+        (tmp_path / p).chmod(mode)
+    try:
+        r = nested(s)
+    finally:
+        for p in modes:
+            (tmp_path / p).chmod(0o755)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert any(ln.startswith("sub/.chezmoidata.yaml (the checkout has no ") for ln in r.stdout.splitlines()), r.stdout
+    assert unread in r.stderr and NOTE in r.stderr.splitlines(), r.stderr
+    no_command(r.stdout + r.stderr)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_a_finding_whose_root_twin_cannot_be_read_is_printed(src: Path) -> None:
+    (src / "sub").mkdir()
+    (src / "sub" / ".chezmoidata.toml").write_text("x = 2\n")
+    (src / ".chezmoidata.toml").chmod(0)
+    try:
+        r = nested(src)
+    finally:
+        (src / ".chezmoidata.toml").chmod(0o644)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert r.stdout.splitlines() == ["sub/.chezmoidata.toml (the checkout's .chezmoidata.toml cannot be read)"]
+    assert ".chezmoidata.toml: Permission denied" in r.stderr
+
+
+# --- which links count: conditions with no other test ----------------------------------------------
+
+def test_a_link_into_a_folder_of_a_linked_data_folders_target_is_named(tmp_path: Path) -> None:
+    s = build(tmp_path, [("source/real/a.yaml", "k"), ("source/real/in", None), ("source/sub/.chezmoidata", "-> ../real"),
+                         ("source/t", "-> real/in")])
+    refused(s, "sub/.chezmoidata -> ", "t -> ")
+
+
+def test_a_data_folder_linked_to_the_root_does_not_make_every_link_count(tmp_path: Path) -> None:
+    s = build(tmp_path, [("source/empty", None), ("source/sub/.chezmoidata", "-> .."), ("source/t", "-> empty")])
+    [line] = refused(s, "sub/.chezmoidata -> ")
+    assert " t -> " not in line
+
+
+def test_a_link_to_a_link_that_reaches_the_data_is_named_from_inside_the_clone(tmp_path: Path) -> None:
+    s = build(tmp_path, [("source/clone/.git", None), ("source/clone/.chezmoidata.yaml", "k"),
+                         ("source/clone/notes", "n"), ("source/b", "-> clone/notes"), ("source/clone/c", "-> ../b")])
+    refused(s, "clone/.chezmoidata.yaml (", "b -> ", "clone/c -> ")
 
 
 # --- the texts ---------------------------------------------------------------------------------------

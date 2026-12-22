@@ -1310,7 +1310,7 @@ def test_pre_says_of_every_kind_only_that_it_is_chezmoi_data_below_the_root_and_
     for false in ("change the data an apply renders", "changes what an apply renders", "folder that holds",
                   "Remove each folder"):
         assert false not in out.stderr and false not in rig.ledger()[1][3], false
-    assert "Every other line: remove the file it names" in out.stderr
+    assert_no_step(out.stderr)
     assert "nested chezmoi data below the source root" in rig.ledger()[1][3] and rel in rig.ledger()[1][3]
 
 
@@ -1338,8 +1338,8 @@ def test_pre_says_of_a_same_bytes_copy_of_every_kind_only_what_an_apply_does_wit
     nested(rig, rel, text)
     out = rig.run("pre")
     assert out.returncode == 1 and rig.nx_calls() == []
-    line = next(ln.strip() for ln in out.stderr.splitlines() if ln.strip().startswith(rel + " ("))
-    assert line == f"{rel} (same bytes as the checkout's {twin_rel}, {KIND_TAIL[rel]})", line
+    line = next(ln.strip() for ln in out.stderr.splitlines() if ln.strip().startswith(f"'{rel}' ("))
+    assert line == f"'{rel}' (same bytes as the checkout's '{twin_rel}', {KIND_TAIL[rel]})", line
     if "still read" not in KIND_TAIL[rel]:
         assert "still read by an apply" not in line
 
@@ -1349,7 +1349,7 @@ def test_pre_says_of_a_same_bytes_copy_beside_a_single_root_file_only_that_it_is
     nested(rig, "sub/.chezmoidata.yaml", "a: 1\n")
     out = rig.run("pre")
     assert out.returncode == 1
-    assert "sub/.chezmoidata.yaml (same bytes" in out.stderr and NEUTRAL in out.stderr
+    assert "'sub/.chezmoidata.yaml' (same bytes" in out.stderr and NEUTRAL in out.stderr
     assert "renders" not in out.stderr and "renders" not in rig.ledger()[1][3]
 
 
@@ -1363,7 +1363,19 @@ def test_pre_does_not_claim_a_finding_it_could_not_read_changes_the_render(rig):
     assert "cannot read the source tree" in out.stderr and "renders" not in out.stderr
 
 
-LINK_REFUSAL = "A link is involved, so no command is printed"
+NOTE = ("Paths are relative to the source root. Chezmoi reads data by name in folders below the root. A finding is"
+        " such a file or folder, or a link that may lead to one. Nothing was changed. This check prints no command: a"
+        " session works out the step. First it checks four things. Is there a Git repository around or inside the data,"
+        " with or without a .git entry? Is the data in a worktree or a clone? Does a link lead into its folder or out"
+        " of it? Does that folder hold files that exist nowhere else? Until each of these is answered, it moves the"
+        " data aside and does not delete it.")
+
+
+def assert_no_step(stderr: str) -> None:
+    """The fixed text is there once, on its own line, and nothing outside it holds a step."""
+    assert [ln.strip() for ln in stderr.splitlines()].count(NOTE) == 1, stderr
+    rest = stderr.replace(NOTE, "")
+    assert not [w for w in ("unlink", "rm ", "git worktree", "remove", "move", "delete", "leave ") if w in rest], rest
 
 
 def refused_for_a_link(rig, *starts: str) -> None:
@@ -1372,10 +1384,8 @@ def refused_for_a_link(rig, *starts: str) -> None:
     assert out.returncode == 1 and rig.nx_calls() == []
     lines = [ln.strip() for ln in out.stderr.splitlines()]
     assert all(any(ln.startswith(s) for ln in lines) for s in starts), out.stderr
-    assert LINK_REFUSAL in out.stderr and "A session works out the step. Nothing was changed" in out.stderr
     assert "Apply ABORTED, nothing was deployed." in out.stderr
-    assert not [w for w in ("unlink", "git worktree move", "remove the", "move the") if w in out.stderr], out.stderr
-    assert LINK_REFUSAL in rig.ledger()[1][3]
+    assert_no_step(out.stderr)
 
 
 def test_pre_names_a_link_that_is_data_and_prints_no_command(rig):
@@ -1384,7 +1394,7 @@ def test_pre_names_a_link_that_is_data_and_prints_no_command(rig):
     (rig.src / "store" / "x.yaml").write_text("who: linked\n")
     (rig.src / "sub").mkdir()
     (rig.src / "sub" / ".chezmoidata").symlink_to(rig.src / "store", target_is_directory=True)
-    refused_for_a_link(rig, "sub/.chezmoidata -> ")
+    refused_for_a_link(rig, "'sub/.chezmoidata' -> ")
 
 
 @pytest.mark.parametrize("link", [".chezmoidata.yaml", ".chezmoitemplates/t", ".chezmoiignore"])
@@ -1394,38 +1404,35 @@ def test_pre_names_the_data_and_the_link_that_reaches_it_and_prints_no_command(r
     (rig.src / link).parent.mkdir(exist_ok=True)
     (rig.src / link).unlink(missing_ok=True)
     (rig.src / link).symlink_to(rig.src / "sub" / ".chezmoidata.yaml")
-    refused_for_a_link(rig, "sub/.chezmoidata.yaml (", "other/.chezmoidata.toml (", f"{link} -> ")
+    refused_for_a_link(rig, "'sub/.chezmoidata.yaml' (", "'other/.chezmoidata.toml' (", f"'{link}' -> ")
 
 
 @pytest.mark.parametrize("git_entry", ["file", "folder"])
-def test_pre_advises_no_removal_of_a_data_named_folder_that_is_a_repository(rig, git_entry):
+def test_pre_gives_no_step_for_a_repository_or_a_worktree(rig, git_entry):
     root_data(rig)
     nested(rig, "sub/.chezmoidata.yaml/" + (".git" if git_entry == "file" else ".git/HEAD"), "x\n")
-    out = rig.run("pre")
-    assert out.returncode == 1 and rig.nx_calls() == []
-    assert "it is a git repository or worktree: leave it as it is, a session works out the step" in out.stderr
-    advice = out.stderr[out.stderr.index("Paths are relative"):]
-    assert advice.index("A line that says that a session works out the step: leave what it names as it is") < advice.index(
-        "Every other line: remove the file it names")
-
-
-def test_pre_marks_a_finding_in_a_git_worktree_and_the_advice_says_to_move_that_folder_first(rig):
-    root_data(rig)
     nested(rig, "wt/.chezmoidata/grants.toml", "x = [1]\n")
     nested(rig, "wt/.git", "gitdir: /elsewhere\n")
-    nested(rig, "plain/.chezmoidata.yaml", "a: 2\n")
     out = rig.run("pre")
-    assert out.returncode == 1
-    lines = {ln.strip().split(" (")[0]: ln.strip() for ln in out.stderr.splitlines() if " (" in ln}
-    assert "it sits in a git worktree or clone at wt: that folder has to leave the source tree" in lines[
-        "wt/.chezmoidata/grants.toml"]
-    assert "worktree" not in lines["plain/.chezmoidata.yaml"]
-    advice = out.stderr[out.stderr.index("Paths are relative"):]
-    assert advice.index("A line that says it sits in a git worktree or clone: that folder has to leave the source"
-                        " tree, and moving it is the user's to do, in a terminal of their own (a worktree:"
-                        " `git worktree move`; a clone: move the clone's folder as a plain folder, with no git command)") < advice.index(
-        "Every other line: remove the file it names")
-    assert ".claude/worktrees/" not in advice, advice
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert "'sub/.chezmoidata.yaml' (" in out.stderr and "'wt/.chezmoidata/grants.toml' (" in out.stderr
+    assert_no_step(out.stderr)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_pre_prints_a_finding_beside_a_file_it_cannot_read(rig):
+    root_data(rig)
+    nested(rig, "sub/.chezmoidata.yaml", "a: 2\n")
+    f = nested(rig, "other/.chezmoidata.yaml", "a: 3\n")
+    f.chmod(0)
+    try:
+        out = rig.run("pre")
+    finally:
+        f.chmod(0o644)
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert "'sub/.chezmoidata.yaml' (" in out.stderr and "cannot read the source tree" in out.stderr
+    assert "'other/.chezmoidata.yaml': Permission denied" in out.stderr
+    assert_no_step(out.stderr)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
@@ -1443,8 +1450,8 @@ def test_pre_error_for_a_file_below_a_linked_folder_names_the_link_not_the_file(
     finally:
         f.chmod(0o644)
     assert out.returncode == 1 and rig.nx_calls() == []
-    assert "cannot read the source tree" in out.stderr and "sub/.chezmoidata -> " in out.stderr
-    assert LINK_REFUSAL in out.stderr and "unlink" not in out.stderr
+    assert "cannot read the source tree" in out.stderr and "'sub/.chezmoidata' -> " in out.stderr
+    assert "unlink" not in out.stderr
     assert "real.yaml" not in out.stderr and "sub/.chezmoidata/" not in out.stderr, out.stderr
 
 
