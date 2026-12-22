@@ -1370,6 +1370,7 @@ check "bare: a failed fetch of an existing container cuts nothing" \
 upd() { FR update --batch --project "$1" --skip-no-url > "$TMP/out" 2>&1; rc=$?; }
 unpushed_line() { grep -q "$1: $2 not pushed yet" "$TMP/out" && ! grep -q -e "repairs" -e "no upstream" "$TMP/out"; }
 lost_line() { grep -q "$1: $2 has no upstream, skipped (fleet-repo clone $3 repairs it)" "$TMP/out" && ! grep -q "not pushed" "$TMP/out"; }
+gone_line() { grep -q "$1: $2 is gone from the remote, skipped" "$TMP/out" && ! grep -q -e "not pushed" -e "repairs" "$TMP/out"; }
 # check on a bare container, which is offline, goes by the mark `clone` left
 chk_unpushed() { grep -q "^$1: branch $2 not pushed yet .*does not ask the remote" "$TMP/out" && ! grep -q "no-upstream" "$TMP/out"; }
 chk_lost() { grep -q "^\[no-upstream\] $1: branch $2 has no upstream (fleet-repo clone $1 repairs it)" "$TMP/out" && ! grep -q "not pushed" "$TMP/out"; }
@@ -1410,8 +1411,8 @@ for o in us u1 ubd uba; do
       git --git-dir="$TMP/$o.git" update-ref -d refs/heads/fresh
       git --git-dir=$gd/.git update-ref -d refs/remotes/origin/fresh
       upd $o
-      check "update $o: a pushed branch whose remote branch is gone has lost its upstream" \
-        '[ "$rc" = 1 ] && lost_line $w fresh $o'
+      check "update $o: a pushed branch whose remote branch is gone is said to be gone, exit 1" \
+        '[ "$rc" = 1 ] && gone_line $w fresh'
       if [ $o = uba ]; then
         FR check $o > "$TMP/out" 2>&1; rc=$?
         check "check $o: ...and check reports the missing upstream, exit 1" '[ "$rc" = 1 ] && chk_lost $o fresh'
@@ -1430,6 +1431,76 @@ for o in ul ulb; do
     check "check $o: a cut branch whose upstream was unset is still a missing upstream, exit 1" '[ "$rc" = 1 ] && chk_lost $o fresh'
   fi
 done
+
+# a remote that cannot be asked is not read as a branch nobody pushed
+mkdir -p "$TMP/nols"
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = ls-remote ] && exit 128; done\nPATH="%s" exec git "$@"\n' "$PATH" > "$TMP/nols/git"
+chmod +x "$TMP/nols/git"
+mkorigin uq main; nb_std uq "" fresh
+FR clone uq >/dev/null 2>&1
+PATH="$TMP/nols:$PATH" FR update --batch --project uq > "$TMP/out" 2>&1; rc=$?
+check "update: a failed ls-remote is not read as 'not pushed yet': the repair line, exit 1" \
+  '[ "$rc" = 1 ] && lost_line uq/.worktrees/fresh fresh uq'
+
+# push, clone, then the remote branch is deleted: clone saw it on the remote, so update never calls it
+# unpushed again. ss: a hand fetch --prune. sp: fetch.prune. su: pushed by url, which leaves no
+# tracking ref for clone to see. ap: a bare container that fetches all, with fetch.prune.
+marked() { git -C "$1" config --get branch.fresh.fleetrepounpushed >/dev/null; }
+for o in ss sp su ap; do
+  mkorigin $o main
+  if [ $o = ap ]; then nb_bare $o all fresh; w=$o/fresh; else nb_std $o "" fresh; w=$o/.worktrees/fresh; fi
+  FR clone $o >/dev/null 2>&1
+  case $o in sp|ap) git -C $w config fetch.prune true ;; esac
+  git -C $w commit -q --allow-empty -m work
+  if [ $o = su ]; then git -C $w push -q "$(url $o)" fresh >/dev/null 2>&1; else git -C $w push -q origin fresh >/dev/null 2>&1; fi
+  FR clone $o > "$TMP/out" 2>&1; rc=$?
+  check "clone $o: once the branch is on the remote the unpushed mark is cleared" '[ "$rc" = 0 ] && ! marked $w && [ "$(upstream $w)" = origin/fresh ]'
+  git --git-dir="$TMP/$o.git" update-ref -d refs/heads/fresh
+  [ $o = ss ] && git -C $w fetch -q --prune origin
+  [ $o = su ] && git -C $w fetch -q --prune origin
+  upd $o
+  check "update $o: push, clone, deletion on the remote: the branch is gone, not 'not pushed yet'" '[ "$rc" = 1 ] && gone_line $w fresh'
+done
+
+# a declared branch that is gone from the remote, in a bare container that fetches a set: clone warns
+# and exits 1, and says nothing that would have its local branch, maybe holding unpushed work, deleted.
+# gc: cut here, pushed, then clone. gh: cut here, pushed, fetched by hand. gn: on the remote already,
+# so never cut here.
+warns_gone() {
+  [ "$rc" = 1 ] && grep -q "^fleet-repo: WARNING: branch fresh is declared but does not exist on the remote" "$TMP/out" &&
+    ! grep -q -e "no longer declared" -e "branch -D" -e "remove with" "$TMP/out"
+}
+for form in default '[main]'; do
+  for k in gc gh gn; do
+    case $form in default) o=${k}d ;; *) o=${k}l ;; esac
+    mkorigin $o main; nb_bare $o "$form" fresh; w=$o/fresh
+    [ $k = gn ] && addbranches $o fresh
+    FR clone $o >/dev/null 2>&1
+    if [ $k != gn ]; then
+      git -C $w commit -q --allow-empty -m work; git -C $w push -q origin fresh >/dev/null 2>&1
+      if [ $k = gc ]; then FR clone $o >/dev/null 2>&1; else git -C $w fetch -q origin +refs/heads/fresh:refs/remotes/origin/fresh; fi
+    fi
+    git -C $w commit -q --allow-empty -m unpushed; kept=$(git -C $w rev-parse HEAD)
+    git --git-dir="$TMP/$o.git" update-ref -d refs/heads/fresh
+    FR clone $o > "$TMP/out" 2>&1; rc=$?
+    check "clone $o (branches $form): a declared branch gone from the remote warns, exit 1, no offer to delete it" warns_gone
+    FR clone $o > "$TMP/out" 2>&1; rc=$?
+    check "clone $o: ...and so does the next run" warns_gone
+    check "clone $o: ...the local branch and its commit are kept" '[ "$(git -C $w rev-parse HEAD)" = "$kept" ]'
+    upd $o
+    check "update $o: ...and update says the branch is gone" '[ "$rc" = 1 ] && gone_line $w fresh'
+  done
+done
+
+# update --all passes --skip-no-url on to each entry
+mkdir -p "$TMP/nourl-all/x"; cd "$TMP/nourl-all" || exit 1
+printf 'projects:\n  allnourl:\n    path: x\n    branch: main\n' > mani.yaml
+FR update --all --skip-no-url > "$TMP/out" 2>&1; rc=$?
+check "update --all --skip-no-url: an entry with no url is the skip line, exit 0" \
+  '[ "$rc" = 0 ] && grep -q "^allnourl: no url .*skipped" "$TMP/out"'
+FR update --all > "$TMP/out" 2>&1; rc=$?
+check "update --all without the option: the same entry is still a problem, exit 1" '[ "$rc" = 1 ]'
+cd "$NB" || exit 1
 
 # a record without the case: branches the remote has are tracked as before, and nothing new is said
 mkorigin nk main; addbranches nk there; nb_std nk "" there

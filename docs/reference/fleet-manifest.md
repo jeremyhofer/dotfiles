@@ -159,8 +159,16 @@ then fetches this one too.
 
 Until the push, `fleet-repo update` says the branch is "not pushed yet", which is not a failure
 (exit 0). `clone` marks the branch it cuts with `branch.<name>.fleetrepounpushed`. `update` says this
-only for a marked branch that the remote says it lacks, and removes the mark once the branch has its
-upstream. Any other branch with no upstream is still reported, with exit 1.
+only for a marked branch that the remote says it lacks. `clone` removes the mark once it sees the
+branch on the remote, and `update` once the branch has its upstream. Any other branch with no
+upstream is still reported, with exit 1. Where its configured upstream is its own name and the remote
+lacks it, `update` says that the branch is gone from the remote.
+
+A push followed by a deletion on the remote, with neither `clone` nor `update` between them, can
+leave no trace of the push. `update` then still says "not pushed yet", and `clone` does not warn.
+
+On a bare container that fetches a set, `clone` warns and exits 1 for a declared branch that is gone
+from the remote, has a local branch and is not unpushed. It keeps that branch.
 
 `fleet-repo check` on a bare container says "not pushed yet" for a marked branch, and counts no drift
 for its upstream. `check` is offline, so it goes by the mark and does not ask the remote. Where that

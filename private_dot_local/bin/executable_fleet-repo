@@ -1261,7 +1261,7 @@ def pin_worktrunk_default():
 
 # ---- a declared branch the remote may not have ----------------------------------------------------
 
-UNPUSHED = "fleetrepounpushed"      # branch.<b>.<this>: cut_branch made <b>, and no update has seen it pushed
+UNPUSHED = "fleetrepounpushed"      # branch.<b>.<this>: cut_branch made <b>, and it has not been seen pushed
 
 
 def branch_config(d, branch, key):
@@ -1274,20 +1274,41 @@ def branch_config(d, branch, key):
 
 
 def marked_unpushed(d, branch):
-    """Whether the repository's own configuration still says cut_branch made this branch and no update
-    has seen it pushed: the mark, with the upstream cut_branch wrote. Offline."""
-    return (branch_config(d, branch, UNPUSHED) == "true" and branch_config(d, branch, "remote") == "origin"
+    """Whether the repository's own configuration still says cut_branch made this branch and it has not
+    been seen pushed: the mark, with the upstream cut_branch wrote. Offline."""
+    return branch_config(d, branch, UNPUSHED) == "true" and own_name_upstream(d, branch)
+
+
+def own_name_upstream(d, branch):
+    """The branch's configured upstream is its own name on origin, whether or not that exists."""
+    return (branch_config(d, branch, "remote") == "origin"
             and branch_config(d, branch, "merge") == "refs/heads/" + branch)
 
 
-def not_pushed_yet(d, branch):
-    """Whether a branch with no usable upstream is one that cut_branch made and nobody has pushed. It
-    must be marked, and the remote itself must say it lacks the branch: a clone that fetches a set has
-    no tracking ref for a pushed one until `clone` runs again."""
-    if not marked_unpushed(d, branch):
-        return False
+def unmark(d, branch):
+    if branch_config(d, branch, UNPUSHED):
+        git(["-C", d, "config", "--unset-all", "branch.%s.%s" % (branch, UNPUSHED)], check=False)
+
+
+def unmark_fetched():
+    """A remote-tracking ref shows a declared worktree's branch is, or was, on the remote, so it is no
+    longer unpushed. `clone` asks before its fetch, which may prune the ref, and again after it."""
+    for b in S.WT_NAMES:
+        if has_ref_c(S.TARGET, "refs/remotes/origin/" + b):
+            unmark(S.TARGET, b)
+
+
+def absent_upstream(d, branch):
+    """For a branch with no usable upstream whose configured one is its own name: "unpushed" when
+    cut_branch made it and it has not been seen pushed, else "gone". "" when the branch is configured
+    otherwise, or the remote has it or cannot be asked: a clone that fetches a set has no tracking ref
+    for a pushed branch until `clone` runs again."""
+    if not own_name_upstream(d, branch):
+        return ""
     seen = ask_remote(["-C", d], [branch])
-    return seen is not None and branch not in seen[2]
+    if seen is None or branch in seen[2]:
+        return ""
+    return "unpushed" if marked_unpushed(d, branch) else "gone"
 
 def ask_remote(repo, branches):
     """One `ls-remote` for the remote's HEAD and these branches, as (default branch, its commit, the
@@ -1390,7 +1411,10 @@ def do_clone():
     if not default:
         die("could not determine the default branch of %s" % S.URL)
 
+    unmark_fetched()
+
     # --- the fetched set: refspecs
+    desired = []
     if S.MODE == "all":
         want = ["*"]
     else:
@@ -1409,8 +1433,8 @@ def do_clone():
                 problem("'%s' is not a valid branch name; skipped" % b)
             elif b == default or b in remote_heads:
                 want.append(b)
-            elif b in S.WT_NAMES and (has_ref(bare, "refs/heads/" + b)
-                                      or not os.path.exists(S.WT_DIRS[S.WT_NAMES.index(b)])):
+            elif b in S.WT_NAMES and (marked_unpushed(S.TARGET, b) if has_ref(bare, "refs/heads/" + b)
+                                      else not os.path.exists(S.WT_DIRS[S.WT_NAMES.index(b)])):
                 continue    # a worktree's own branch: cut below, or already cut and not pushed yet
             else:
                 problem("branch %s is declared but does not exist on the remote; skipped" % b)
@@ -1429,6 +1453,7 @@ def do_clone():
     # A fresh `all` clone already fetched everything; every other case fetches once.
     if not fresh or S.MODE != "all":
         git(["--git-dir=" + bare, "fetch", "--quiet", "origin"])
+    unmark_fetched()
 
     # --- branches no longer declared
     if S.MODE != "all":
@@ -1441,7 +1466,11 @@ def do_clone():
         if gone:
             git(["--git-dir=" + bare, "update-ref", "--stdin"],
                 stdin_text="".join("delete %s\n" % g for g in gone))
-            say("dropped %d remote-tracking ref(s) no longer declared" % len(gone))
+            # A declared branch gets here when the remote no longer has it: warned above, and never
+            # called undeclared, or its local branch offered for deletion.
+            gone = [g for g in gone if g[len("refs/remotes/origin/"):] not in desired]
+            if gone:
+                say("dropped %d remote-tracking ref(s) no longer declared" % len(gone))
             # Never delete what may hold work: say what survives, and how to remove it.
             _, o = git(["--git-dir=" + bare, "worktree", "list", "--porcelain"], capture=True)
             wts = []
@@ -1570,6 +1599,7 @@ def do_clone_standard():
     # serves them all. A branch the remote does not have gets none, and loses one it has: a refspec
     # for a missing branch fails every fetch. A local branch with no tracking ref is looked at only in
     # a narrow clone, where one pushed since it was cut still needs its refspec.
+    unmark_fetched()
     missing = []
     fetch_vals = []
     for b in S.WT_NAMES:
@@ -1581,7 +1611,7 @@ def do_clone_standard():
         if fetch_vals is None:
             fetch_vals = git(["-C", S.TARGET, "config", "--get-all", "remote.origin.fetch"], check=False,
                              capture=True)[1].split("\n")
-        if local and wild in fetch_vals:
+        if local and wild in fetch_vals and not marked_unpushed(S.TARGET, b):
             continue
         missing.append(b)
     seen = ask_remote(["-C", S.TARGET], missing) if missing else None
@@ -1600,6 +1630,7 @@ def do_clone_standard():
         rc, _ = git(["-C", S.TARGET, "fetch", "--quiet", "origin"], check=False)
         if rc != 0:
             problem("fetch failed for %s; worktrees whose branch is not yet here cannot be made" % S.PROJECT)
+        unmark_fetched()
 
     for i, b in enumerate(S.WT_NAMES):
         d = S.WT_DIRS[i]
@@ -1787,14 +1818,17 @@ def update_tree(d, declared):
         out("%s: held: detached HEAD\n" % d)
         return 0
     if not upstream_ok_c(d, branch):
-        if not_pushed_yet(d, branch):
+        absent = absent_upstream(d, branch)
+        if absent == "unpushed":
             out("%s: %s not pushed yet, nothing to update from (skipped)\n" % (d, branch))
             return 0
+        if absent == "gone":
+            out("%s: %s is gone from the remote, skipped\n" % (d, branch))
+            return 1
         out("%s: %s has no upstream, skipped (fleet-repo clone %s repairs it)\n" % (d, branch, S.PROJECT))
         return 1
     # It has an upstream now, so losing it later is a fault and not the unpushed state.
-    if branch_config(d, branch, UNPUSHED):
-        git(["-C", d, "config", "--unset-all", "branch.%s.%s" % (branch, UNPUSHED)], check=False)
+    unmark(d, branch)
     ab = ahead_behind(d)
     if ab is None:
         out("%s: %s: git cannot count it against its upstream\n" % (d, branch))
