@@ -215,6 +215,17 @@ def test_line_30_says_he_sometimes_listens_before_the_tables_rule(tmp_path):
     assert LISTENS in rule and rule.index(LISTENS) < rule.index("Don't use tables"), rule
 
 
+DECISION = "Put it to him in the decision form of skill `handing-over-work`."
+ONE_TOPIC = ("Put one topic in a message, and give a plan's specifics in full. "
+             "A choice, a goals page and a register review take the decision form.")
+
+
+@pytest.mark.parametrize("number, words", [(5, DECISION), (30, ONE_TOPIC)])
+def test_a_line_sends_a_decision_to_its_form(tmp_path, number, words):
+    rule = flat(rules(render(tmp_path, FULL))[number])
+    assert words in rule, rule
+
+
 def over(text, limit=LIMIT):
     """How many characters `text` is over `limit`: zero or less when it fits."""
     return len(text) - limit

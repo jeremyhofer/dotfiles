@@ -129,11 +129,12 @@
    - a seat to add, split or remove, and more access for any seat. If seats often wait on you or on a program manager,
      bring him the evidence and a proposal.
 4. When you write to Jeremy:
-   - put everything you need from him on one topic into one message. Write it for someone who has read nothing
+   - put what you need from him on one topic in one message. Put decisions in the decision form of skill
+     `handing-over-work`, which says how to send more than three. Write it for someone who has read nothing
      since he last answered you;
    - finish one topic before you start another, and tell him when you change topic;
-   - ask once. Don't bring an open question up again in later updates. When he comes back to its topic, put all that
-     is still open on it into one message again;
+   - ask once. Don't bring an open question up again in later updates. When he comes back to its topic, put what is
+     still open to him in the same way;
    - pass on his yes to a seat with his words and the time. For a change to access, don't pass it on. Ask him to
      give it in the session that makes the change.
 5. You may write `<its own files>` in the `<repository>` repository, and nothing else. Give even a small fix to

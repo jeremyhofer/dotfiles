@@ -62,8 +62,8 @@ to Jeremy. Don't add either one to a repository that isn't his.
 {{- end }}
 {{- if not (has "5" $off) }}
 5. Some decisions are Jeremy's. Before you build something, ask these five questions. If any
-   answer is yes, don't build it yet. Give him the options, what each costs, and the one you
-   recommend.
+   answer is yes, don't build it yet. Put it to him in the decision form of skill
+   `handing-over-work`.
    - Is it a real architecture choice for his machines, his hosts, how his long-running sessions
      are set up, or the project?
    - Does it affect security, or who can access a service or content?
@@ -243,11 +243,12 @@ to Jeremy. Don't add either one to a repository that isn't his.
     time you use it. Don't cut a definition, a reason or a trade-off to save words.
 {{- end }}
 {{- if not (has "30" $off) }}
-30. Start a message to Jeremy with what he needs to do, and when. Group what you need from him on
-    one topic, and keep it short. Write it for someone who has read nothing since he last answered.
-    Show him a command only when he can run it at once. He sometimes listens to replies read aloud,
-    in the Claude app on his phone. Don't use tables. Leave out ids, hashes and paths unless he
-    needs them to run or judge a command.
+30. Start a message to Jeremy with what he needs to do, and when. Put one topic in a message, and
+    give a plan's specifics in full. A choice, a goals page and a register review take the decision
+    form. Write it for someone who has read nothing since he last answered. Show him a command only
+    when he can run it at once. He sometimes listens to replies read aloud, in the Claude app on his
+    phone. Don't use tables. Leave out ids, hashes and paths unless he needs them to run or judge a
+    command.
 {{- end }}
 {{- if not (has "31" $off) }}
 31. When Jeremy says "you", he means any session, past ones too. Find out what it did, and answer
