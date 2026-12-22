@@ -219,5 +219,9 @@ def test_no_changelog_says_that_no_unreadable_source_leaves_the_run_clean():
         assert "No unreadable source leaves the run clean." not in path.read_text(), path.name
 
 
+def test_the_entry_for_the_folders_not_checked_names_the_file_that_lists_them():
+    assert "~/.dotlocal/sandbox-grants/skip" in entry("skips the folders a domain lists")
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

@@ -942,8 +942,9 @@ earlier one.
    handoff with one defect planted that the handoffs repository's commit gates refuse: it must exit
    non-zero naming the defect, and exit 0 on the unaltered handoff.
 4. **The sandbox entries.** The base's apply grants the fleet's state directories ("Where the entries
-   go", above; `sandbox-grants check` exits 0 once it has); the domain adds the rest of the table,
-   such as the hub's handoffs repository. Check, in a session started after the change:
+   go", above; `sandbox-grants check` prints no `MISSING` and no `NO DIR` line once it has); the domain adds
+   the rest of the table, such as the hub's handoffs repository. Don't take exit 0 as the proof: a git hooks
+   finding makes the check exit 1 on a correct machine. Check, in a session started after the change:
    `touch ~/.local/state/fleet-canonicals/.probe && rm ~/.local/state/fleet-canonicals/.probe`
    succeeds. Run it once before the change too, after `mkdir -p ~/.local/state/fleet-canonicals`
    from a terminal: it should fail there with `Read-only file system` or `Operation not permitted`,

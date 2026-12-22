@@ -109,6 +109,65 @@ Skills `fleet-messaging` and `parking-and-handoff` carry the accepted text on ha
   the fleet record doesn't declare for this machine, and warns about one that runs. Records are in each sender's
   `left.jsonl` under the request queue's folder.
 
+## 2026-12-22 (sandbox-grants check skips the folders a domain lists; ACTION where a domain has a private one)
+
+- **ACTION, before the apply, where a machine holds a folder that sessions may not look into.** The private
+  layer adds it to `dot_dotlocal/sandbox-grants/skip`. That deploys to `~/.dotlocal/sandbox-grants/skip`.
+  It takes one absolute or `~/` path a line, with no pattern. The format is in
+  [`docs/reference/private-layer.md`](docs/reference/private-layer.md#folders-sandbox-grants-check-does-not-open-dotlocalsandbox-grantsskip).
+  - A line is refused when it holds a `#`, ends in a `}` or has a `.` or `..` part. A comment goes on its own
+    line: a trailing comment stops the check with exit 2.
+  - Deploy that file with the private layer's apply first.
+  - Do not run `sandbox-grants check` or `overlay-doctor` on that machine until both are applied.
+  - A domain with no such folder does nothing.
+- `check` walks the folders that write grants cover. It now opens, lists and stats nothing in a listed
+  folder, also when a link or another grant leads there, and prints a `NOT CHECKED` line for it on every run.
+- A line that is not one path, or a list that cannot be read, is exit 2 before anything is walked. A link
+  that leads nowhere, at any part of the list's path, counts as unreadable.
+- A listed folder that does not exist says so on its line. A managed settings file that lies in or links into a
+  listed folder is exit 2.
+- `overlay-doctor`'s Tier G line counts the folders not checked.
+
+Deployed files: `private_dot_local/bin/executable_sandbox-grants`,
+`dot_claude/skills/sandbox-grants/SKILL.md`, `dot_claude/tooling-reference.md`.
+
+## 2026-12-22 (sandbox-grants check: grants that reach another repository's git hooks, and each seat's launch settings; read each new line before you act)
+
+No private-layer change. `check` can now report lines on a machine that was clean before, and exit 1 or 2.
+Adding a deny, or removing or narrowing a grant, needs the person's yes.
+
+- **A write entry that reaches another repository's `.git/hooks`, `.git/config`,
+  `.git/config.worktree` (with `extensions.worktreeConfig` on) or `core.hooksPath` folder is `EXPOSED`**,
+  unless a deny covers it. A plain `check` prints one line for each such grant, with
+  the count of repositories it exposes and, if short, one of them. `check --all` prints one line for each
+  grant and repository, with the deny that would close it. The exit status is the same both ways.
+  The tool changes no setting. Search limits are in `docs/reference/sandbox-grants.md`.
+- **A missing `.git/commondir` that a session may create is one `OPEN` line in all**, with the count of
+  repositories. Such a write can point Git at another folder's hooks and config, and that route is not closed
+  yet. `check --all` lists the repositories. The `OPEN` line changes no exit status, and no summary beside it
+  calls the result clean, in `check` or in `overlay-doctor`. Don't deny a `.git/commondir` that does not
+  exist: the sandbox's placeholder there breaks Git.
+- **A `commondir` that exists is `EXPOSED`.** One that names its own Git directory clears with a deny. Any
+  other one stays whatever is denied: run no Git command in that checkout, and have a person look at the file.
+  The files Git writes for linked worktrees are not judged.
+- **A grant that names only a `commondir` file is `EXPOSED`** unless a deny covers it. Remove the grant.
+- **A session's own repositories are not counted** where the file is missing, and one note line says so. An
+  existing file there is judged as above.
+- **A shared `core.hooksPath` folder stays a target** where `config.worktree` names another for the main
+  checkout, since linked worktrees still use the shared one.
+- Not covered: a session that renames a whole `.git` folder and puts another in its place. That route is not
+  measured.
+- **Each seat's composed launch settings are checked**, for a seat with `canonicalLaunchSettings`,
+  under the same rules as the settings files. A seat that cannot be composed is a line, exit 2. A seat
+  with no `canonicalLaunchSettings` is not checked there: one note line names each, with no change of
+  exit status.
+- A seat whose launch settings set `sandbox.allowUnsandboxedCommands` to `false` now gets `INERT` lines
+  for the repository files it reads.
+- A launch folder's repository file is now read even when no grant row is kept out of sessions.
+
+Deployed files: `private_dot_local/bin/executable_sandbox-grants`,
+`dot_claude/skills/sandbox-grants/SKILL.md`, `dot_claude/tooling-reference.md`.
+
 ## 2026-12-22 (a session launch skips a project with no url, and `fleet-repo clone` makes a worktree whose branch is not on the remote; nothing to do)
 
 No private-layer change.
@@ -817,47 +876,6 @@ On trial. The human decides on 2026-12-28. Until then this holds, and it holds a
 decided. To undo it, revert this entry's commit, then apply, and change your hook's text back in the same apply.
 
 ---
-
-## 2026-12-21 (sandbox-grants check skips the folders a domain lists; ACTION where a domain has a private one)
-
-- **ACTION, before the apply, where a machine holds a folder that sessions may not look into.** The private
-  layer adds it to `dot_dotlocal/sandbox-grants/skip`. That deploys to `~/.dotlocal/sandbox-grants/skip`.
-  It takes one absolute or `~/` path a line, with no pattern.
-  - Deploy that file with the private layer's apply first.
-  - Do not run `sandbox-grants check` or `overlay-doctor` on that machine until both are applied.
-  - A domain with no such folder does nothing.
-- `check` walks the folders that write grants cover. It now opens, lists and stats nothing in a listed
-  folder, also when a link or another grant leads there, and prints a `NOT CHECKED` line for it on every run.
-- A line that is not one path, or a list that cannot be read, is exit 2 before anything is walked. A link
-  that leads nowhere, at any part of the list's path, counts as unreadable.
-- A listed folder that does not exist says so on its line. A managed settings file that lies in or links into a
-  listed folder is exit 2.
-- `overlay-doctor`'s Tier G line counts the folders not checked.
-
-Deployed files: `private_dot_local/bin/executable_sandbox-grants`,
-`dot_claude/skills/sandbox-grants/SKILL.md`, `dot_claude/tooling-reference.md`.
-
-## 2026-12-21 (sandbox-grants check: grants that reach another repository's git hooks, and each seat's launch settings; nothing to do)
-
-No private-layer change. `check` can now report lines on a machine that was clean before, and exit 1 or 2.
-
-- **A write entry that reaches another repository's `.git/hooks`, `.git/config`, `.git/commondir`,
-  `.git/config.worktree` (with `extensions.worktreeConfig` on) or `core.hooksPath` folder is `EXPOSED`**,
-  unless a deny covers it. Don't deny a `.git/commondir` that does not exist: the sandbox's placeholder
-  there breaks Git. A repository that a seat writes is a line for that file. A plain `check` prints one line for each such grant, with
-  the count of repositories it exposes and, if short, one of them. `check --all` prints one line for each
-  grant and repository, with the deny that would close it. The exit status is the same both ways.
-  The tool changes no setting. Search limits are in `docs/reference/sandbox-grants.md`.
-- **Each seat's composed launch settings are checked**, for a seat with `canonicalLaunchSettings`,
-  under the same rules as the settings files. A seat that cannot be composed is a line, exit 2. A seat
-  with no `canonicalLaunchSettings` is not checked there: one note line names each, with no change of
-  exit status.
-- A seat whose launch settings set `sandbox.allowUnsandboxedCommands` to `false` now gets `INERT` lines
-  for the repository files it reads.
-- A launch folder's repository file is now read even when no grant row is kept out of sessions.
-
-Deployed files: `private_dot_local/bin/executable_sandbox-grants`,
-`dot_claude/skills/sandbox-grants/SKILL.md`, `dot_claude/tooling-reference.md`.
 
 ## 2026-12-21 (every first prompt of a launch shows the standing stops file; ACTION on a machine whose fleet record names a director: write the file)
 

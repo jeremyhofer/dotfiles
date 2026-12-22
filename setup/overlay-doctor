@@ -1409,7 +1409,12 @@ def tier_g():
         rc, o = spawn(["sandbox-grants", "check"], merge_err=True)
         skipped = sum(1 for ln in lines_of(o) if ln.startswith("NOT CHECKED"))
         unseen = "; %d declared folder(s) not checked" % skipped if skipped else ""
-        if rc == 0:
+        # The tool's OPEN line changes no exit status and is no finding, and the tier calls nothing clean beside it.
+        if any(ln.startswith("OPEN ") for ln in lines_of(o)):
+            unseen += "; .git/commondir can be written in some repositories, so this is not a clean result"
+        if rc == 0 and "not a clean result" in unseen:
+            note("advisory    Tier G: no sandbox-grant finding%s; run `sandbox-grants check`" % unseen)
+        elif rc == 0:
             note("OK          Tier G: every in-session sandbox grant the base declares is in "
                  "~/.claude/settings.json, and no write entry in it reaches a kept-out path" + unseen)
         elif rc == 1:
@@ -1418,10 +1423,10 @@ def tier_g():
         elif "kept-out check could not run" in o:
             # Exit 2 also when the matcher it loads from fleet-canonicals is missing or broken.
             note("advisory    Tier G: the sandbox-grants kept-out check could not run, because fleet-canonicals "
-                 "is missing or does not load (exit %d); run `sandbox-grants check` by hand" % rc)
+                 "is missing or does not load (exit %d); run `sandbox-grants check` by hand%s" % (rc, unseen))
         else:
             note("advisory    Tier G: sandbox-grants check could not read its inputs (exit %d); "
-                 "run it by hand" % rc)
+                 "run it by hand%s" % (rc, unseen))
 
 
 # --- the run ---------------------------------------------------------------------------------------
