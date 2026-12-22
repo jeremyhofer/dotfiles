@@ -43,6 +43,7 @@ def run(stdin, now="12:30", cwd=None, tz=None):
     env = {"PATH": os.environ["PATH"], "HOME": str(cwd or "/nonexistent"), "PYTHONDONTWRITEBYTECODE": "1"}
     if now is not None:
         env["CLAUDE_MESSAGE_STAMP_NOW"] = now
+    tz = os.environ.get("TZ") if tz is None else tz  # else the hook and the suite could read two clocks
     if tz is not None:
         env["TZ"] = tz
     return subprocess.run([str(HOOK)], input=stdin, capture_output=True, text=True, env=env,
