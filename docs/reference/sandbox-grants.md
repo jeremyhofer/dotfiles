@@ -235,7 +235,7 @@ next start of the seat.
 ## Checking a machine
 
 ```sh
-sandbox-grants check    # exit 0 nothing found in what it reads, 1 findings, 2 an input unreadable
+sandbox-grants check    # exit 0 nothing found in what it reads (an OPEN line may still print), 1 findings, 2 an input unreadable
 sandbox-grants list --all
 ```
 
@@ -463,8 +463,7 @@ sandbox-grants list --all
 
   - `.git/hooks`;
   - `.git/config`;
-  - a `.git/commondir` that exists, on a line of its own: Git takes its config and hooks from the folder that
-    the file names;
+  - a `.git/commondir` (below): Git takes its config and hooks from the folder that the file names;
   - `.git/config.worktree`, where `extensions.worktreeConfig` is on;
   - the folder that `core.hooksPath` names.
 
@@ -478,10 +477,27 @@ sandbox-grants list --all
   An entry inside the hooks folder has no such deny, so the line says to narrow it.
 
   **The `commondir` file.** A write of `.git/commondir` can point Git at another folder's hooks and config.
-  A file that exists is unusual and a sign of trouble, so it is `EXPOSED`, on a line of its own. Where the file
-  is missing, the route is not closed yet. Don't deny a `.git/commondir` that does not exist: the sandbox holds
-  a deny of a missing path with an empty file, and Git fails on an empty `commondir`. So a missing `commondir`
-  that a write entry reaches, and no deny clears, is in no `EXPOSED` line:
+  A file that exists is unusual and a sign of trouble. The check reads it: a plain file only, no link followed,
+  4096 bytes at most.
+
+  - One that names its own Git directory (a dot, or a path to it with no `..` after a name) is `EXPOSED`, on a
+    line of its own, until a deny covers it.
+  - Any other one is `EXPOSED` whatever is denied, one line for its repository. So is one that is not a plain
+    file or cannot be read. The line says where the file points. Run no Git command in that checkout, and have a
+    person look at the file.
+  - Both hold in a session's own repository too. The files Git writes for linked worktrees, under
+    `.git/worktrees/`, are not judged.
+
+  A grant that names only a `commondir` file reaches that file and no other target of the repository. It is
+  `EXPOSED` unless a deny covers it, whether the file is there or not: remove the grant.
+
+  A session's own repositories are not counted where the file is missing, although a session may be able to
+  create it there. One note line says so.
+
+  Where the file is missing and a wider grant reaches it, the route is not closed yet. Don't deny a
+  `.git/commondir` that does not exist: the sandbox holds a deny of a missing path with an empty file, and Git
+  fails on an empty `commondir`. So a missing `commondir` that such an entry reaches, and no deny clears, is in
+  no `EXPOSED` line:
 
   - each run prints one `OPEN` line in all, with the count of repositories and the reason;
   - `check --all` lists the repositories under it;
@@ -510,6 +526,9 @@ sandbox-grants list --all
   - a `core.hooksPath` set outside the repository's own config (the user's Git configuration, or an include);
   - a `.git` file that a grant lets a session rewrite to point at a Git directory of its own;
   - the `commondir` and `config.worktree` of a linked worktree, under `.git/worktrees/`.
+
+  **Not covered.** A session that renames a whole `.git` folder and puts another in its place. That route is
+  not measured.
 
 - **Composed launch settings.** For each seat with a `canonicalLaunchSettings`, the check calls
   `fleet-canonicals`' `compose_settings` and reads the result: the launch file, the record's reach and the

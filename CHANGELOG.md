@@ -55,7 +55,10 @@ entry that names another entry "below" can mean one in an archive.
 
 - **ACTION, before the apply, where a machine holds a folder that sessions may not look into.** The private
   layer adds it to `dot_dotlocal/sandbox-grants/skip`. That deploys to `~/.dotlocal/sandbox-grants/skip`.
-  It takes one absolute or `~/` path a line, with no pattern.
+  It takes one absolute or `~/` path a line, with no pattern. The format is in
+  [`docs/reference/private-layer.md`](docs/reference/private-layer.md#folders-sandbox-grants-check-does-not-open-dotlocalsandbox-grantsskip).
+  - A line is refused when it holds a `#`, ends in a `}` or has a `.` or `..` part. A comment goes on its own
+    line: a trailing comment stops the check with exit 2.
   - Deploy that file with the private layer's apply first.
   - Do not run `sandbox-grants check` or `overlay-doctor` on that machine until both are applied.
   - A domain with no such folder does nothing.
@@ -70,9 +73,10 @@ entry that names another entry "below" can mean one in an archive.
 Deployed files: `private_dot_local/bin/executable_sandbox-grants`,
 `dot_claude/skills/sandbox-grants/SKILL.md`, `dot_claude/tooling-reference.md`.
 
-## 2026-12-22 (sandbox-grants check: grants that reach another repository's git hooks, and each seat's launch settings; nothing to do)
+## 2026-12-22 (sandbox-grants check: grants that reach another repository's git hooks, and each seat's launch settings; read each new line before you act)
 
 No private-layer change. `check` can now report lines on a machine that was clean before, and exit 1 or 2.
+Adding a deny, or removing or narrowing a grant, needs the person's yes.
 
 - **A write entry that reaches another repository's `.git/hooks`, `.git/config`,
   `.git/config.worktree` (with `extensions.worktreeConfig` on) or `core.hooksPath` folder is `EXPOSED`**,
@@ -82,10 +86,19 @@ No private-layer change. `check` can now report lines on a machine that was clea
   The tool changes no setting. Search limits are in `docs/reference/sandbox-grants.md`.
 - **A missing `.git/commondir` that a session may create is one `OPEN` line in all**, with the count of
   repositories. Such a write can point Git at another folder's hooks and config, and that route is not closed
-  yet. A `commondir` that exists is `EXPOSED`, on a line of its own.
-  `check --all` lists the repositories. The line changes no exit status, and no summary beside it calls the
-  result clean, in `check` or in `overlay-doctor`. Don't deny a `.git/commondir` that does not exist: the
-  sandbox's placeholder there breaks Git.
+  yet. `check --all` lists the repositories. The `OPEN` line changes no exit status, and no summary beside it
+  calls the result clean, in `check` or in `overlay-doctor`. Don't deny a `.git/commondir` that does not
+  exist: the sandbox's placeholder there breaks Git.
+- **A `commondir` that exists is `EXPOSED`.** One that names its own Git directory clears with a deny. Any
+  other one stays whatever is denied: run no Git command in that checkout, and have a person look at the file.
+  The files Git writes for linked worktrees are not judged.
+- **A grant that names only a `commondir` file is `EXPOSED`** unless a deny covers it. Remove the grant.
+- **A session's own repositories are not counted** where the file is missing, and one note line says so. An
+  existing file there is judged as above.
+- **A shared `core.hooksPath` folder stays a target** where `config.worktree` names another for the main
+  checkout, since linked worktrees still use the shared one.
+- Not covered: a session that renames a whole `.git` folder and puts another in its place. That route is not
+  measured.
 - **Each seat's composed launch settings are checked**, for a seat with `canonicalLaunchSettings`,
   under the same rules as the settings files. A seat that cannot be composed is a line, exit 2. A seat
   with no `canonicalLaunchSettings` is not checked there: one note line names each, with no change of

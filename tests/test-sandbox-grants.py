@@ -2248,14 +2248,18 @@ def test_no_deny_of_a_commondir_that_is_not_there_is_suggested(tmp_path, flags):
         assert "Don't deny ~/w/r/.git/commondir" in line and "Git fails" in line, line
 
 
-def test_a_commondir_that_is_there_is_told_its_deny(tmp_path):
+@pytest.mark.parametrize("names", [".", "../.git", "{gitdir}"], ids=["dot", "relative", "absolute"])
+def test_a_commondir_that_names_its_own_folder_is_told_its_deny(tmp_path, names):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
-    (m.home / "w" / "r" / ".git" / "commondir").write_text(".\n")
+    gitdir = m.home / "w" / "r" / ".git"
+    (gitdir / "commondir").write_text(names.format(gitdir=gitdir) + "\n")
     p = granting(m, "~/w/r", deny=DENY_ALL[1:]).check("--all")
     line = git_lines(p)[0]
     assert p.returncode == 1 and not open_lines(p), p.stdout + p.stderr
     assert '"Edit(~/w/r/.git/commondir)"' in line and "Don't deny" not in line, line
+    p = granting(m, "~/w/r", deny=DENY_ALL).check("--all")
+    assert p.returncode == 0 and not exposed_lines(p), p.stdout + p.stderr
 
 
 def test_the_deny_list_for_a_repository_holds_no_commondir_that_is_not_there(tmp_path):
@@ -2372,7 +2376,8 @@ def test_a_hooks_path_set_in_config_worktree_is_read_where_git_reads_it(tmp_path
     (m.home / "w" / "r" / ".git" / "config.worktree").write_text("[core]\n\thooksPath = .own-hooks\n")
     deny = DENY_ALL + ["Edit(~/w/r/.git/config.worktree)"]
     p = granting(m, "~/w/r", deny=deny).check("--all")
-    assert named_targets(p) == ["~/w/r/.own-hooks" if read else "~/w/r/.husky"], p.stdout + p.stderr
+    # The main checkout takes its own; a linked worktree still takes the shared one.
+    assert named_targets(p) == (["~/w/r/.husky", "~/w/r/.own-hooks"] if read else ["~/w/r/.husky"]), p.stdout + p.stderr
 
 
 def test_the_check_changes_no_grant(tmp_path):
@@ -3052,3 +3057,207 @@ def test_the_texts_name_the_file_of_folders_not_checked():
                 "dot_claude/tooling-reference.md", "dot_claude/skills/sandbox-grants/SKILL.md",
                 "private_dot_local/bin/executable_sandbox-grants"):
         assert "~/.dotlocal/sandbox-grants/skip" in (REPO / doc).read_text(), doc
+
+
+# --- a planted commondir --------------------------------------------------------------------------------------
+# A commondir that names another folder makes Git take that folder's config and hooks. No deny undoes it.
+def evil_folder(m):
+    """A Git directory outside every grant, whose config is the planter's."""
+    evil = m.home / "elsewhere" / "evil" / ".git"
+    git_dir(evil)
+    (evil / "config").write_text("[evil]\n\tran = yes\n")
+    return evil
+
+
+def planted_lines(p, gitdir="~/w/r/.git"):
+    return [x for x in exposed_lines(p) if x.startswith("EXPOSED  %s/commondir " % gitdir)]
+
+
+def assert_planted(p, gitdir="~/w/r/.git"):
+    assert p.returncode == 1 and len(planted_lines(p, gitdir)) == 1, p.stdout + p.stderr
+    line = planted_lines(p, gitdir)[0]
+    assert "Run no Git command" in line and "have a person look at the file" in line, line
+    assert "Edit(" not in line and "deny in" not in line, line
+    return line
+
+
+def git_reads(m, repo, key):
+    env = {**os.environ, "HOME": str(m.home), "GIT_CONFIG_NOSYSTEM": "1"}
+    for k in [k for k in env if k.startswith("GIT_") and k != "GIT_CONFIG_NOSYSTEM"]:
+        env.pop(k)
+    return subprocess.run(["git", "-C", str(repo), "config", key], env=env, capture_output=True,
+                          text=True, timeout=20).stdout.strip()
+
+
+@pytest.mark.parametrize("flags", [(), ("--all",)], ids=["plain", "all"])
+def test_a_planted_commondir_in_a_git_folder_with_no_refs_does_not_hide_the_repository(tmp_path, flags):
+    m = Machine(tmp_path)
+    repo = git_repo(m.home / "w" / "r")
+    (repo / ".git" / "commondir").write_text("%s\n" % evil_folder(m))
+    (repo / ".git" / "refs").rmdir()
+    assert git_reads(m, repo, "evil.ran") == "yes"  # Git takes the planted folder's config
+    assert_planted(granting(m, "~/w/r").check(*flags))
+
+
+def test_a_planted_commondir_behind_a_git_file_is_reported_in_the_real_git_directory(tmp_path):
+    m = Machine(tmp_path)
+    real = m.home / "w" / "store" / "1" / "2" / "3" / "4" / "5" / "r.git"
+    git_dir(real)
+    (real / "commondir").write_text("%s\n" % evil_folder(m))
+    (m.home / "w" / "r").mkdir()
+    (m.home / "w" / "r" / ".git").write_text("gitdir: %s\n" % real)
+    line = assert_planted(granting(m, "~/w").check(), "~/w/store/1/2/3/4/5/r.git")
+    assert "~/w/r" in line, line
+
+
+@pytest.mark.parametrize("how", ["other", "evil-after-a-name", "empty", "too-long", "fifo", "link", "unreadable",
+                                 "record-under-worktrees"])
+def test_a_planted_commondir_stays_a_finding_whatever_is_denied(tmp_path, how):
+    m = Machine(tmp_path)
+    repo = git_repo(m.home / "w" / "r")
+    f, evil = repo / ".git" / "commondir", evil_folder(m)
+    if how in ("other", "record-under-worktrees"):
+        f.write_text("%s\n" % evil)
+    elif how == "evil-after-a-name":  # a name before a .. can be made a link afterwards
+        f.write_text("hooks/..\n")
+    elif how == "empty":
+        f.write_text("")
+    elif how == "too-long":
+        f.write_text("./" * 5000 + "\n")
+    elif how == "fifo":
+        os.mkfifo(f)
+    elif how == "link":
+        (repo / ".git" / "dot").write_text(".\n")
+        f.symlink_to("dot")
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("root reads every file")
+        f.write_text(".\n")
+        f.chmod(0)
+    p = run_to_a_verdict(granting(m, "~/w/r", deny=DENY_ALL), "--all")
+    line = assert_planted(p)
+    assert "in ~/w/r" in line, line
+    if how == "other":
+        assert "~/elsewhere/evil/.git" in line, line
+    assert not open_lines(p), p.stdout
+
+
+def test_a_planted_commondir_in_a_linked_worktrees_record_is_reported(tmp_path):
+    m = Machine(tmp_path)
+    repo = git_repo(m.home / "w" / "r")
+    record = repo / ".git" / "worktrees" / "t"
+    record.mkdir(parents=True)
+    (record / "HEAD").write_text("ref: refs/heads/t\n")
+    (record / "commondir").write_text("%s\n" % evil_folder(m))
+    (m.home / "w" / "t").mkdir()
+    (m.home / "w" / "t" / ".git").write_text("gitdir: %s\n" % record)
+    assert_planted(granting(m, "~/w/t").check(), "~/w/r/.git/worktrees/t")
+
+
+def test_the_commondir_git_writes_for_a_linked_worktree_is_no_finding(tmp_path):
+    m = Machine(tmp_path)
+    repo = git_repo(m.home / "w" / "r")
+    record = repo / ".git" / "worktrees" / "t"
+    record.mkdir(parents=True)
+    (record / "HEAD").write_text("ref: refs/heads/t\n")
+    (record / "commondir").write_text("../..\n")
+    (m.home / "w" / "t").mkdir()
+    (m.home / "w" / "t" / ".git").write_text("gitdir: %s\n" % record)
+    for entry in ("~/w", "~/w/r/.git/worktrees/t"):
+        p = granting(m, entry).check("--all")
+        assert not [x for x in exposed_lines(p) if "worktrees/t" in x], p.stdout + p.stderr
+
+
+# --- a session's own repository -------------------------------------------------------------------------------
+OWN_NOTE = "a session's own repositories are not counted"
+
+
+def own_repo(tmp_path, commondir=None, deny=()):
+    launch = {"sandbox": {"filesystem": {"allowWrite": ["~/devel/proj"]}}, "permissions": {"deny": list(deny)}}
+    m = seated(tmp_path, launch)
+    if commondir is not None:
+        (m.record.parent / "proj" / ".git" / "commondir").write_text(commondir + "\n")
+    return m
+
+
+def test_a_planted_commondir_in_a_sessions_own_repository_is_reported(tmp_path):
+    m = own_repo(tmp_path, deny=["Edit(~/devel/proj/.git/commondir)"])
+    (m.record.parent / "proj" / ".git" / "commondir").write_text("%s\n" % evil_folder(m))
+    assert_planted(seat_check(m), "~/devel/proj/.git")
+
+
+def test_a_commondir_naming_its_own_folder_in_a_sessions_own_repository_is_a_finding_until_denied(tmp_path):
+    (tmp_path / "a").mkdir()
+    p = seat_check(own_repo(tmp_path / "a", "."), "--all")
+    lines = exposed_lines(p)
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert "the session's own repository (~/devel/proj/.git/commondir)" in lines[0], p.stdout
+    assert '"Edit(~/devel/proj/.git/commondir)"' in lines[0], p.stdout
+    (tmp_path / "b").mkdir()
+    p = seat_check(own_repo(tmp_path / "b", ".", deny=["Edit(~/devel/proj/.git/commondir)"]))
+    assert p.returncode == 0 and not exposed_lines(p), p.stdout + p.stderr
+
+
+def test_a_missing_commondir_in_a_sessions_own_repository_is_said_and_not_counted(tmp_path):
+    p = seat_check(own_repo(tmp_path), "--all")
+    assert p.returncode == 0 and not exposed_lines(p) and not open_lines(p), p.stdout + p.stderr
+    said = [x for x in p.stdout.splitlines() if OWN_NOTE in x]
+    assert len(said) == 1 and "may be able to create .git/commondir" in said[0], p.stdout
+
+
+def test_no_own_repository_line_where_no_session_has_one(tmp_path):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    assert OWN_NOTE not in granting(m, "~/w").check().stdout
+
+
+# --- a grant that names only a commondir file ----------------------------------------------------------------
+def exact_lines(p):
+    return [x for x in exposed_lines(p) if "names only" in x]
+
+
+@pytest.mark.parametrize("flags", [(), ("--all",)], ids=["plain", "all"])
+@pytest.mark.parametrize("kw", [dict(allow_write="~/w/r/.git/commondir"), dict(allow="Edit(~/w/r/.git/commondir)"),
+                                dict(allow_write="~/w/*/.git/commondir")], ids=["allow-write", "edit-rule", "glob"])
+def test_a_grant_that_names_only_a_commondir_is_exposed(tmp_path, kw, flags):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    (key, entry), = kw.items()
+    p = (granting(m, entry) if key == "allow_write" else granting(m, allow=[entry])).check(*flags)
+    assert p.returncode == 1 and len(exact_lines(p)) == 1 and len(exposed_lines(p)) == 1, p.stdout + p.stderr
+    line = exact_lines(p)[0]
+    assert json.dumps(entry) in line and "~/w/r/.git/commondir" in line and "remove the grant" in line, line
+    assert not open_lines(p), p.stdout
+
+
+@pytest.mark.parametrize("flags", [(), ("--all",)], ids=["plain", "all"])
+def test_a_grant_of_the_commondir_alone_is_reported_beside_a_wider_one(tmp_path, flags):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    p = granting(m, "~/w", "~/w/r/.git/commondir", deny=DENY_ALL[1:]).check(*flags)
+    assert p.returncode == 1 and len(exact_lines(p)) == 1 and len(exposed_lines(p)) == 1, p.stdout + p.stderr
+    assert len(open_lines(p)) == 1, p.stdout
+
+
+def test_a_grant_of_its_own_commondir_alone_is_exposed(tmp_path):
+    m = seated(tmp_path, {"sandbox": {"filesystem": {"allowWrite": ["~/devel/proj/.git/commondir"]}}})
+    p = seat_check(m)
+    assert p.returncode == 1 and len(exact_lines(p)) == 1, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("out", [("sandbox-grants: the user settings are not JSON\n"),
+                                 ("sandbox-grants: the kept-out check could not run\n")],
+                         ids=["input-unreadable", "matcher-missing"])
+def test_overlay_doctor_keeps_the_open_note_on_exit_2(out):
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("overlay_doctor_open_2", str(REPO / "setup" / "overlay-doctor"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("overlay_doctor_open_2", loader))
+    loader.exec_module(mod)
+    seen = []
+    mod.which = lambda name: "/bin/sandbox-grants"
+    mod.isf = lambda p: True
+    mod.spawn = lambda argv, env=None, capture=True, merge_err=False: (2, "OPEN     x\n" + out)
+    mod.note = seen.append
+    mod.tier_g()
+    assert any("exit 2" in n and "not a clean result" in n for n in seen), seen

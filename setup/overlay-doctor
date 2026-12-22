@@ -1423,10 +1423,10 @@ def tier_g():
         elif "kept-out check could not run" in o:
             # Exit 2 also when the matcher it loads from fleet-canonicals is missing or broken.
             note("advisory    Tier G: the sandbox-grants kept-out check could not run, because fleet-canonicals "
-                 "is missing or does not load (exit %d); run `sandbox-grants check` by hand" % rc)
+                 "is missing or does not load (exit %d); run `sandbox-grants check` by hand%s" % (rc, unseen))
         else:
             note("advisory    Tier G: sandbox-grants check could not read its inputs (exit %d); "
-                 "run it by hand" % rc)
+                 "run it by hand%s" % (rc, unseen))
 
 
 # --- the run ---------------------------------------------------------------------------------------
