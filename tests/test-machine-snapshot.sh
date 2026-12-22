@@ -594,5 +594,51 @@ proc 100 50 S "$(t 5)" 0 10 claude "$HOME/Devel/proj"
 rec 5015
 eq "sandbox: with no systemd ancestor, pid 1 is charged" "$(last_row 1 reaped)" "2.0"
 
+# 22) An orphan inside a sandbox that is still running: a test runner's worker ends and leaves its
+#     browser, which the sandbox's living init reaps when it ends, not the runner above the worker.
+# orphan_tree: a session, its sandbox's monitor and init, the runner, the worker (1 s), the browser (10 s)
+orphan_tree() {
+  reset
+  proc 50 1 S 0 0 5 systemd / 0 '/usr/lib/systemd/systemd --user'
+  proc 100 50 S "$(t 5)" 0 10 claude "$HOME/Devel/proj"
+  proc 300 100 S 0 0 30 bwrap "$HOME/Devel/proj"
+  proc 301 300 S 0 0 30 bwrap "$HOME/Devel/proj"
+  proc 400 301 S "$(t 3)" 0 40 node "$HOME/Devel/proj"
+  proc 410 400 S "$(t 1)" 0 41 node "$HOME/Devel/proj"
+  proc 420 410 R "$(t 10)" 0 42 browser "$HOME/Devel/proj"
+}
+# orphan_end INIT_REAPED RUNNER_REAPED: the worker and the browser have ended; the runner used 2 s more
+orphan_end() {
+  orphan_tree; rm -rf "$w/proc/410" "$w/proc/420"
+  proc 301 300 S 0 "$1" 30 bwrap "$HOME/Devel/proj"
+  proc 400 301 S "$(t 5)" "$2" 40 node "$HOME/Devel/proj"
+}
+rm -rf "$w/state"; orphan_tree; rec 5000
+orphan_end "$(t 12)" "$(t 1)"; rec 5015
+eq "orphan: the living init's reaped CPU excludes what was counted alive" "$(last_row 301 reaped)" "2.0"
+eq "orphan: the runner's own CPU is untouched" "$(last_row 400 own)" "2.0"
+eq "orphan: peak counts the runner's 2 s and the init's 2 new ones, (2 + 2) / 15 s" \
+  "$(pj "$(peak --session-pid 100 --from 5001 --to 5015 --cap 16)")" "0.267 1"
+# No orphan: the worker waited for its browser, so the runner's counter took it all, and the init's
+# 4 s of other work stay whole.
+rm -rf "$w/state"; orphan_tree; rec 5000
+orphan_end "$(t 4)" "$(t 11)"; rec 5015
+eq "orphan: with none, the init keeps what it reaped" "$(last_row 301 reaped)" "4.0"
+# More credit than the init's counter grew by (it was read before it reaped): nothing goes below zero,
+# and the living runner keeps its own CPU.
+rm -rf "$w/state"; orphan_tree; rec 5000
+orphan_end "$(t 3)" 0; rec 5015
+eq "orphan: an init read too early shows no reaped CPU, never a negative figure" "$(last_row 301 reaped)" "absent"
+eq "orphan: the session never falls below its living processes' own CPU" \
+  "$(pj "$(peak --session-pid 100 --from 5001 --to 5015 --cap 16)")" "0.133 1"
+# Outside a sandbox, systemd --user reaps the orphan.
+rm -rf "$w/state"
+orphan_tree; proc 300 100 S 0 0 30 zsh "$HOME/Devel/proj"; proc 301 300 S 0 0 30 zsh "$HOME/Devel/proj"
+rec 5000
+orphan_end 0 "$(t 1)"; proc 300 100 S 0 0 30 zsh "$HOME/Devel/proj"; proc 301 300 S 0 0 30 zsh "$HOME/Devel/proj"
+proc 50 1 S 0 "$(t 12)" 5 systemd / 0 '/usr/lib/systemd/systemd --user'
+rec 5015
+eq "orphan: outside a sandbox, systemd --user's figure excludes it" "$(last_row 50 reaped)" "2.0"
+
 echo "passed $pass, failed $fail"
 [ "$fail" -eq 0 ]
