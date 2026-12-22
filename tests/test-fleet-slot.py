@@ -61,6 +61,8 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("FLEET_AGENTS_JSON_CMD", "echo []")
     monkeypatch.delenv("FLEET_AGENTS_JSON_ALL_CMD", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    for name in ("PROJECT", "TARGET", "CONFIGURATION"):   # the suite's own, when Nx runs it
+        monkeypatch.delenv(f"NX_TASK_TARGET_{name}", raising=False)
     monkeypatch.setenv("FLEET_SLOT_PRESSURE_DIR", str(tmp_path / "pressure"))
     pressure(tmp_path)
     return tmp_path
@@ -1870,6 +1872,48 @@ def test_a_shares_task_lines_hold_their_processor_time_too(isolated):
     assert abs(ledger(isolated)["app:burn"]["cpu_seconds"] - float(r.stdout)) < 0.3
 
 
+# argv[1] processes, each the child of the one before, the last of which burns 1.5 s. Every parent ends
+# as soon as its child has, so they all end within one sampling interval. The first prints what the
+# whole chain used.
+CHAIN = BURN + """
+levels, top = int(sys.argv[1]), len(sys.argv) > 2
+if levels:
+    subprocess.run([sys.executable, sys.argv[0], str(levels - 1)], check=True)
+else:
+    burn(1.5)
+if top:
+    t = os.times()
+    print(t.user + t.system + t.children_user + t.children_system)
+"""
+
+
+def run_chain(tmp_path, script):
+    """(the chain's task figure, what it used) after `share` ran `script`, a shell line that starts
+    the chain: `$TASK` marks a command as the task's, `$CHAIN` runs the chain."""
+    (tmp_path / "chain.py").write_text(CHAIN)
+    task = "env NX_TASK_TARGET_PROJECT=app NX_TASK_TARGET_TARGET=chain"
+    line = 'echo \'{"id":"app:chain"}\' >> "$FLEET_SLOT_SHARE_TASKS"'
+    r = slot("share", "--as", "alpha", "--", "sh", "-c", f"{script}; {line}",
+             env={**budget(tmp_path), "TASK": task, "CHAIN": f"{sys.executable} {tmp_path}/chain.py"})
+    assert r.returncode == 0, r.stderr
+    return ledger(tmp_path)["app:chain"]["cpu_seconds"], float(r.stdout)
+
+
+@linux_only
+@pytest.mark.parametrize("levels", [2, 3])
+def test_processes_that_end_together_below_a_living_one_are_counted_once(isolated, levels):
+    # The task's shell outlives the chain, so its reaped time holds every process of it.
+    figure, used = run_chain(isolated, f"$TASK sh -c '$CHAIN {levels} top; sleep 1.5; :'")
+    assert abs(figure - used) < 0.3, (figure, used)
+
+
+@linux_only
+def test_a_chain_that_ends_within_one_interval_top_included_counts_each_second_once(isolated):
+    # Nothing of the task outlives it: each process counts with its last sample, up to half a second old.
+    figure, used = run_chain(isolated, "$TASK $CHAIN 2 top; sleep 1.5")
+    assert used - 0.8 < figure < used + 0.3, (figure, used)
+
+
 # The tool with one thing changed before it runs: argv is the change, the tool, then the tool's own.
 PATCHED = """
 import importlib.machinery, importlib.util, sys, time
@@ -1914,7 +1958,7 @@ def test_a_figure_that_cannot_be_measured_is_empty_and_the_run_ends_as_before(is
 
 def test_the_help_says_what_each_figure_is_and_what_it_misses():
     flat = " ".join(slot("--help").stdout.split())
-    for said in ("mean_cores", "cpu_seconds", "half a second", "not measured", "one run later",
+    for said in ("mean_cores", "cpu_seconds", "half a second", "in whole seconds", "not measured", "one run later",
                  "the whole session's", "waited_seconds", "`rc` cannot be known"):
         assert said in flat, said
 

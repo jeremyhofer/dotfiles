@@ -182,7 +182,8 @@ usage: fleet-slot <command> [arguments]
 
 figures: what a claim's records hold. None of them delays a run, and a fault in measuring never
 fails one or changes its exit.
-  waited_seconds  (share-start) the wait for admission and for the slot's lock, nothing else
+  waited_seconds  (share-start) the wait for admission and for the slot's lock, nothing else, in
+                  whole seconds, so a run with no wait can show 1
   peak_cores      (share-peak) machine-snapshot's `peak` for a finished run, read once the run is
                   30 seconds old: each claim reads the missing ones of every job, newest first, at
                   most 10, in a process of its own. It is the whole session's peak in the run's
@@ -1469,8 +1470,9 @@ class NxTime:
 class TaskSampler:
     """Each task's processor time, sampled in a thread from the processes that carry this claim's
     FLEET_SLOT_SHARE, grouped by Nx's task variables. A process's time is its own plus its reaped
-    children's. A child that ended is therefore already in its parent's figure once the parent has
-    been read after it left the process table, and is then not counted again."""
+    children's. A process that ended is therefore already in an ancestor's figure once that ancestor
+    has been read after it, or the ended ancestor between them, left the process table, and is then
+    not counted again."""
 
     def __init__(self, ticket: str) -> None:
         self.ticket = ticket
@@ -1547,6 +1549,21 @@ class TaskSampler:
                 config = env.get(b"NX_TASK_TARGET_CONFIGURATION")
                 p.task = f"{project}:{target}" + (f":{config}" if config else "")
 
+    def in_an_ancestors_figure(self, p: types.SimpleNamespace) -> bool:
+        """Is this process's time in a task's figure already? Walk up while the process below has
+        ended: a parent read after it had gone holds it, and so does anything above that reaped that
+        parent. An ancestor that ended in the same interval was last read too early to hold it."""
+        walked: set[int] = set()
+        while p.gone is not None and p.ppid not in walked:
+            walked.add(p.ppid)
+            parent = self.seen.get(p.ppid)
+            if parent is None:
+                return False
+            if parent.task is not None and parent.last >= p.gone:
+                return True
+            p = parent
+        return False
+
     def finish(self) -> tuple[dict[str, float], str]:
         """(processor seconds by task id, "") or ({}, why none)."""
         self.stop.set()
@@ -1558,11 +1575,8 @@ class TaskSampler:
             return {}, self.reason
         total: dict[str, float] = {}
         for p in [*self.old, *self.seen.values()]:
-            if p.task is None:
+            if p.task is None or self.in_an_ancestors_figure(p):
                 continue
-            parent = self.seen.get(p.ppid)
-            if p.gone is not None and parent is not None and parent.task is not None and parent.last >= p.gone:
-                continue   # in its parent's reaped time
             total[p.task] = total.get(p.task, 0.0) + p.own + p.reaped
         return total, ""
 
