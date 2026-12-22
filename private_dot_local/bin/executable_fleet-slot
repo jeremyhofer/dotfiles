@@ -50,8 +50,9 @@ $FLEET_STATE/slot, else $XDG_STATE_HOME/fleet-canonicals/slot, else ~/.local/sta
                  beside it `<ticket>.quiet` (the claim was marked quiet by a nested quiet run) and
                  `<ticket>.tasks` (task lines a process under the claim appended; read and removed
                  at release)
-  tasks.jsonl    one line per task a claim ran ({ticket, job, id, status, cache, start, end}),
-                 appended at release, never rewritten
+  tasks.jsonl    one line per task a claim ran ({ticket, job, id, status, cache, start, end,
+                 cpu_seconds}), appended at release, never rewritten
+  peaks/         one lock file per peak being read, so no two claims read the same one
 
 `share --hold` is the same claim for a writer that is not a child: it lasts until its standard input
 closes (D6), and `share --record-unclaimed` appends a `share-unclaimed` history event.
@@ -82,6 +83,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import types
 from contextlib import contextmanager
@@ -133,9 +135,10 @@ usage: fleet-slot <command> [arguments]
               while another session holds the timing slot, except that the slot's holder
               passes the claims queued behind its slot. --timeout (default 3600 seconds when
               enforcing) gives up with exit 3, naming the running claims. The claim is the
-              largest of the job's last five measured peaks (machine-snapshot's `peak`, read
-              once a finished run is 30 seconds old), rounded up to whole cores; a job never
-              measured claims a quarter of the CPUs, rounded up. --cores may claim more than
+              largest of the job's last five peaks already recorded, rounded up to whole cores;
+              a job never measured claims a quarter of the CPUs, rounded up. After its admission
+              each claim reads missing peaks in a process of its own, which delays nothing
+              (see `figures`), so the newest peak may arrive one run later. --cores may claim more than
               that, never less (it is raised, with a note); a claim over the budget is cut to
               it. --job names the work (default: the repository's root, `~` for the home
               directory, and the command; an Nx run is normalized to its verb, targets and
@@ -159,7 +162,7 @@ usage: fleet-slot <command> [arguments]
               standard input reaches end-of-file, so a writer that dies by any means (kill -9
               included) releases it. Each line on standard input that is a JSON object with an
               `id` is a task result and reaches tasks.jsonl as share's do; then `share-end` is
-              recorded (`hold` true, `rc` and `mean_cores` null) and it exits 0. An enforcing
+              recorded (`hold` true, `rc` null) and it exits 0. An enforcing
               hold that has to wait says what for, once, on stderr; a wait that gives up prints
               `refused <reason>` and exits 3. A writer that closes the pipe during the wait
               ends it quietly. SIGINT is ignored (the pipe ends the claim); SIGTERM and SIGHUP
@@ -176,6 +179,27 @@ usage: fleet-slot <command> [arguments]
               but the queue's head). Without <holder>, the calling session's name (the status
               line's usage file, else $FLEET_SLOT_AS, else the agents listing, asked only when
               the slot is held or queued); when that cannot be read, it is nobody's
+
+figures: what a claim's records hold. None of them delays a run, and a fault in measuring never
+fails one or changes its exit.
+  waited_seconds  (share-start) the wait for admission and for the slot's lock, nothing else
+  peak_cores      (share-peak) machine-snapshot's `peak` for a finished run, read once the run is
+                  30 seconds old: each claim reads the missing ones of every job, newest first, at
+                  most 10, in a process of its own. It is the whole session's peak in the run's
+                  window, so it includes the session's other work. A peak that cannot be had is
+                  recorded with its `reason` and not tried again
+  mean_cores      (share-end) processor time over wall time. share: its command's. --hold: the Nx
+                  process's own and reaped time (the holder's parent, or that parent's parent
+                  under plugin isolation), from the admission to the end of input
+  cpu_seconds     (tasks.jsonl) a task's processor time, sampled twice a second from the
+                  processes that carry this claim's FLEET_SLOT_SHARE and Nx's NX_TASK_TARGET_*
+                  variables (no other variable is kept), each second counted once. A task
+                  shorter than half a second can be missed, and so can the last half second of
+                  a task's processes. A cached task ran no process, so its figure is empty
+  rc              (share-end) the command's exit status. For a held run `rc` cannot be known:
+                  the holder never sees the run end, only its input close
+An unmeasured mean_cores (--hold) or cpu_seconds is null, with `mean_cores_reason` or
+`cpu_seconds_reason` saying why; on macOS the reason is "not measured".
 
 configuration: `share-budget` and `share-quiet-budget` (cores; defaults twice the CPU count and
 the CPU count) bound share's claims; `share-mode` (`record`, the default, or `enforce`),
@@ -1000,6 +1024,7 @@ def command_env() -> dict[str, str]:
 # runs the same decisions and enforces none of them, so a week of figures shows what enforcement would do.
 
 SHARE_HISTORY_RUNS = 5          # a claim is the largest of the job's last five measured peaks
+SHARE_PEAK_BATCH = 10           # missing peaks one claim reads at most
 SHARE_PEAK_AFTER = 30           # seconds after a run ends before its peak is read: the sampler must have
                                 # recorded the run's last samples (it runs every 15 seconds)
 SHARE_DEFAULT_WAIT = 3600.0     # seconds an enforcing share waits before it gives up (D1)
@@ -1264,25 +1289,75 @@ def read_peak(e: dict) -> dict:
     return {"peak_cores": peak, "samples": n}
 
 
-def measure_finished_runs(job: str) -> None:
-    """Lazily give each of the job's finished runs its `share-peak` event: a run that recorded its
-    session, has no peak yet and ended at least SHARE_PEAK_AFTER seconds ago. The tool runs outside
-    the slot lock (it can take seconds), and a peak another share wrote meanwhile is not written twice."""
+def has_peak(d: Path, ticket: str) -> bool:
+    return any(e.get("event") == "share-peak" and e.get("ticket") == ticket for e in read_history(d))
+
+
+def measure_finished_runs() -> None:
+    """Give finished runs of every job their `share-peak` event, newest first, at most
+    SHARE_PEAK_BATCH: a run that recorded its session, has no peak yet and ended at least
+    SHARE_PEAK_AFTER seconds ago. machine-snapshot runs outside the slot lock (it can take seconds).
+    Each run is read under its own flock, so two measurers never read one run twice; one that is
+    killed records nothing, and a later claim reads that run."""
     with locked(write=False) as d:
         events = read_history(d)
     done = {e.get("ticket") for e in events if e.get("event") == "share-peak"}
     t = now()
     todo = [e for e in events
-            if e.get("event") == "share-end" and e.get("job") == job and e.get("ticket") not in done
+            if e.get("event") == "share-end" and e.get("ticket") not in done
             and e.get("session_pid") is not None and isinstance(e.get("since"), (int, float))
             and isinstance(e.get("end"), (int, float)) and t - e["end"] >= SHARE_PEAK_AFTER]
-    for e in todo[-2 * SHARE_HISTORY_RUNS:]:
-        found = read_peak(e)
+    todo.sort(key=lambda e: e["end"], reverse=True)
+    read = 0
+    for e in todo:
+        if read >= SHARE_PEAK_BATCH:
+            break
+        ticket = str(e.get("ticket"))
         with locked(write=True) as d:
-            if any(x.get("event") == "share-peak" and x.get("ticket") == e["ticket"] for x in read_history(d)):
-                continue
-            append_history(d, {"at": iso(t), "t": t, "event": "share-peak", "ticket": e["ticket"],
-                               "job": job, **found})
+            (d / "peaks").mkdir(exist_ok=True)
+        lock = d / "peaks" / os.path.basename(ticket)
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue   # another measurer is reading this run
+            with locked(write=False) as d:
+                measured = has_peak(d, e.get("ticket"))
+            if not measured:
+                read += 1
+                found = read_peak(e)
+                with locked(write=True) as d:
+                    t = now()
+                    append_history(d, {"at": iso(t), "t": t, "event": "share-peak", "ticket": e.get("ticket"),
+                                       "job": e.get("job"), **found})
+                lock.unlink(missing_ok=True)   # after the event is written, which the next to lock it reads
+        finally:
+            os.close(fd)
+
+
+# Never waited for, and kept referenced so that no later Popen reaps one: a reaped child's time would
+# be counted in the command's `mean_cores`.
+MEASURERS: list[subprocess.Popen] = []
+
+
+def start_measuring() -> None:
+    """`measure_finished_runs` in a process of its own, holding none of this one's pipes, so neither
+    the admission, the command nor the exit ever waits for it."""
+    env = command_env()
+    env.pop("FLEET_SLOT_SHARE", None)
+    try:
+        MEASURERS.append(subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "measure-peaks"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env))
+    except (OSError, subprocess.SubprocessError):
+        pass   # a later claim reads them
+
+
+def cmd_measure_peaks(argv: list[str]) -> int:
+    """Not in the help: what `start_measuring` runs."""
+    measure_finished_runs()
+    return 0
 
 
 def default_cores(d: Path, job: str) -> tuple[float, bool]:
@@ -1295,6 +1370,201 @@ def default_cores(d: Path, job: str) -> tuple[float, bool]:
     if not seen:
         return float(-(-cpus() // 4)), False
     return float(max(1, math.ceil(max(seen[-SHARE_HISTORY_RUNS:])))), True
+
+
+# ---- processor time, read from /proc (Linux) --------------------------------------------------
+
+SAMPLE_SECONDS = 0.5
+SAMPLER_END_WAIT = 1.0          # seconds a release waits for the last sample before it gives the figures up
+NOT_MEASURED = "not measured"
+CACHED = "cached: no process ran"
+UNSEEN = "no process seen"
+WORKER_RE = re.compile(rb"^plugin-worker\.[cm]?[jt]s$")   # Nx's isolated plugin worker
+TASK_ENV = (b"FLEET_SLOT_SHARE=", b"NX_TASK_TARGET_")
+
+
+def measurable() -> bool:
+    return sys.platform == "linux"
+
+
+def failed(e: Exception) -> str:
+    """The reason for a figure a fault cost: the exception's type only, since its message could
+    carry what was read."""
+    return f"{NOT_MEASURED}: the reader failed ({type(e).__name__})"
+
+
+def proc_stat(pid: int) -> tuple[int, float, float, int]:
+    """(parent, own processor seconds, reaped children's, start time) of a process."""
+    f = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+    hz = os.sysconf("SC_CLK_TCK")
+    return int(f[1]), (int(f[11]) + int(f[12])) / hz, (int(f[13]) + int(f[14])) / hz, int(f[19])
+
+
+def task_env(pid: int) -> dict[bytes, str]:
+    """A process's FLEET_SLOT_SHARE and NX_TASK_TARGET_* variables. Every other variable is dropped
+    here and goes no further."""
+    entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    return {k: v.decode(errors="replace")
+            for k, _, v in (e.partition(b"=") for e in entries if e.startswith(TASK_ENV))}
+
+
+class NxTime:
+    """The Nx process's own and reaped processor time between a hold's admission and the end of its
+    input. Nx is the holder's parent; under plugin isolation the parent is the plugin worker and Nx
+    is the worker's parent. Both reads run in threads, so one that hangs holds up neither the
+    admission nor, past SAMPLER_END_WAIT, the release."""
+
+    def __init__(self) -> None:
+        self.pid = self.start = self.before = None
+        self.reason = "" if measurable() else NOT_MEASURED
+        self.first = None if self.reason else self.reading(self.find)
+
+    def reading(self, fn) -> threading.Thread | None:
+        def run() -> None:
+            try:
+                fn()
+            except (FileNotFoundError, ProcessLookupError):
+                self.reason = f"{NOT_MEASURED}: the Nx process had ended"
+            except Exception as e:   # noqa: BLE001 -- measuring never fails a run
+                self.reason = failed(e)
+
+        try:
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+        except Exception as e:   # noqa: BLE001
+            self.reason = failed(e)
+            return None
+        return t
+
+    def find(self) -> None:
+        pid = os.getppid()
+        args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        if any(WORKER_RE.match(os.path.basename(a)) for a in args):
+            pid = proc_stat(pid)[0]
+        _, own, reaped, start = proc_stat(pid)
+        self.pid, self.start, self.before = pid, start, own + reaped
+
+    def mean(self, wall: float) -> tuple[float | None, str]:
+        """(mean cores over `wall` seconds, "") or (None, why not)."""
+        value: list[float] = []
+
+        def last() -> None:
+            _, own, reaped, start = proc_stat(self.pid)
+            if start != self.start:
+                raise ProcessLookupError
+            value.append(round((own + reaped - self.before) / wall, 2))
+
+        for step in (self.first, None):
+            if step is None:
+                if self.reason:
+                    break
+                step = self.reading(last)
+            if step is not None:
+                step.join(SAMPLER_END_WAIT)
+                if step.is_alive():
+                    return None, f"{NOT_MEASURED}: the reader did not finish"
+        return (value[0], "") if value else (None, self.reason)
+
+
+class TaskSampler:
+    """Each task's processor time, sampled in a thread from the processes that carry this claim's
+    FLEET_SLOT_SHARE, grouped by Nx's task variables. A process's time is its own plus its reaped
+    children's. A child that ended is therefore already in its parent's figure once the parent has
+    been read after it left the process table, and is then not counted again."""
+
+    def __init__(self, ticket: str) -> None:
+        self.ticket = ticket
+        self.seen: dict[int, types.SimpleNamespace] = {}   # this claim's processes, by pid
+        self.old: list[types.SimpleNamespace] = []         # those whose pid was taken again
+        self.others: dict[int, int] = {}                   # pid -> times read and not this claim's
+        self.round = 0
+        self.stop = threading.Event()
+        self.reason = "" if measurable() else NOT_MEASURED
+        self.thread: threading.Thread | None = None
+        if not self.reason:
+            try:
+                self.thread = threading.Thread(target=self.run, daemon=True)
+                self.thread.start()
+            except Exception as e:   # noqa: BLE001
+                self.thread, self.reason = None, failed(e)
+
+    def run(self) -> None:
+        try:
+            # Signals stay the main thread's, which waits for them.
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP,
+                                                      signal.SIGCHLD})
+            last = False
+            while not last:
+                self.sample()
+                last = self.stop.wait(SAMPLE_SECONDS)
+            self.sample()
+        except Exception as e:   # noqa: BLE001
+            self.reason = failed(e)
+
+    def sample(self) -> None:
+        self.round += 1
+        present = {int(n) for n in os.listdir("/proc") if n.isdigit()}
+        for pid, p in self.seen.items():
+            if pid not in present and p.gone is None:
+                p.gone = self.round
+        self.others = {pid: n for pid, n in self.others.items() if pid in present}
+        for pid in present:
+            # Read twice before it is set aside: a fork not yet exec'd shows its parent's variables.
+            if pid in self.seen or self.others.get(pid, 0) >= 2:
+                continue
+            try:
+                ours = task_env(pid).get(b"FLEET_SLOT_SHARE") == self.ticket
+            except OSError:
+                ours = False
+            if ours:
+                self.seen[pid] = types.SimpleNamespace(ppid=0, start=math.inf, own=0.0, reaped=0.0,
+                                                       task=None, reads=0, last=0, gone=None)
+            else:
+                self.others[pid] = self.others.get(pid, 0) + 1
+        # Parents (started earlier) before their children: a child that is still there when it is read
+        # was not yet in the figure its parent gave just before.
+        for pid, p in sorted(self.seen.items(), key=lambda kv: (kv[1].start, kv[0])):
+            if pid not in present:
+                continue
+            try:
+                ppid, own, reaped, start = proc_stat(pid)
+            except (OSError, ValueError, IndexError):
+                continue
+            if p.start not in (math.inf, start):   # the pid is another process now
+                p.gone = p.gone or self.round
+                self.old.append(self.seen.pop(pid))
+                continue
+            p.ppid, p.own, p.reaped, p.start, p.last, p.gone = ppid, own, reaped, start, self.round, None
+            if p.task is not None and p.reads >= 2:
+                continue   # its task is known, and was read again once an exec could have changed it
+            p.reads += 1
+            try:
+                env = task_env(pid)
+            except OSError:
+                continue
+            project, target = env.get(b"NX_TASK_TARGET_PROJECT"), env.get(b"NX_TASK_TARGET_TARGET")
+            if project and target:
+                config = env.get(b"NX_TASK_TARGET_CONFIGURATION")
+                p.task = f"{project}:{target}" + (f":{config}" if config else "")
+
+    def finish(self) -> tuple[dict[str, float], str]:
+        """(processor seconds by task id, "") or ({}, why none)."""
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join(SAMPLER_END_WAIT)
+            if self.thread.is_alive():
+                return {}, f"{NOT_MEASURED}: the reader did not finish"
+        if self.reason:
+            return {}, self.reason
+        total: dict[str, float] = {}
+        for p in [*self.old, *self.seen.values()]:
+            if p.task is None:
+                continue
+            parent = self.seen.get(p.ppid)
+            if p.gone is not None and parent is not None and parent.task is not None and parent.last >= p.gone:
+                continue   # in its parent's reaped time
+            total[p.task] = total.get(p.task, 0.0) + p.own + p.reaped
+        return total, ""
 
 
 # ---- admission --------------------------------------------------------------------------------
@@ -1359,10 +1629,21 @@ def mark_parent_quiet(parent: str, quiet: float, timeout: float | None, interval
 
 # ---- task results (D3) ------------------------------------------------------------------------
 
-def record_tasks(d: Path, ticket: str, job: str, tasks_file: Path) -> None:
+def task_cpu(task: dict, cpu: tuple[dict[str, float], str]) -> dict:
+    """A task line's `cpu_seconds`, or null and why."""
+    total, reason = cpu
+    if reason != NOT_MEASURED and task.get("cache") is True:
+        reason = CACHED
+    elif not reason and str(task["id"]) in total:
+        return {"cpu_seconds": round(total[str(task["id"])], 2)}
+    return {"cpu_seconds": None, "cpu_seconds_reason": reason or UNSEEN}
+
+
+def record_tasks(d: Path, ticket: str, job: str, tasks_file: Path, cpu: tuple[dict[str, float], str]) -> None:
     """Move the task lines a process under a claim appended to `tasks_file` into the ledger,
-    `tasks.jsonl`: one line per task with `ticket` and `job` and the five keys of TASK_KEYS, lines that
-    are not JSON objects or carry no `id` dropped, and the file removed. Whoever releases the claim
+    `tasks.jsonl`: one line per task with `ticket`, `job`, the five keys of TASK_KEYS and its
+    `cpu_seconds` (from `cpu`, a sampler's `finish`), lines that are not JSON objects or carry no
+    `id` dropped, and the file removed. Whoever releases the claim
     calls this (`share` here, the holder for an Nx run), under the slot lock."""
     try:
         lines = tasks_file.read_text(encoding="utf-8").splitlines()
@@ -1377,7 +1658,8 @@ def record_tasks(d: Path, ticket: str, job: str, tasks_file: Path) -> None:
         except ValueError:
             continue
         if isinstance(t, dict) and t.get("id") is not None:
-            out.append(json.dumps({"ticket": ticket, "job": job, **{k: t.get(k) for k in TASK_KEYS}}))
+            out.append(json.dumps({"ticket": ticket, "job": job, **{k: t.get(k) for k in TASK_KEYS},
+                                   **task_cpu(t, cpu)}))
     if out:
         with open(d / "tasks.jsonl", "a", encoding="utf-8") as fh:
             fh.write("\n".join(out) + "\n")
@@ -1412,13 +1694,14 @@ class Claim:
             (self.sd / f"{self.ticket}{side}").unlink(missing_ok=True)
         os.close(self.fd)
 
-    def record_end(self, rc: int | None, wall: float, mean_cores: float | None, **extra) -> None:
+    def record_end(self, rc: int | None, wall: float, mean_cores: float | None,
+                   cpu: tuple[dict[str, float], str], **extra) -> None:
         """The release bookkeeping, shared by `share` and `share --hold`: the task lines into the
-        ledger and one `share-end` event. mean_cores is the run's whole-life CPU over its wall time, a
-        secondary figure: the claim is sized from the peak machine-snapshot measures later."""
+        ledger and one `share-end` event. mean_cores is processor time over wall time, the command's
+        for `share` and the Nx process's for a hold, a secondary figure: the claim is sized from the peak machine-snapshot measures later."""
         with locked(write=True) as d:
             t = now()
-            record_tasks(d, self.ticket, self.job, self.tasks_file)
+            record_tasks(d, self.ticket, self.job, self.tasks_file, cpu)
             append_history(d, {"at": iso(t), "t": t, "event": "share-end", "who": self.who, "job": self.job,
                                "ticket": self.ticket, "session_pid": self.pid, "since": self.me["since"],
                                "end": t, "cores": self.cores, "quiet": self.me["quiet"], "rc": rc,
@@ -1445,10 +1728,9 @@ def acquire(who: str, job: str, cmd: list[str], opts: dict, mode: str, wants_qui
     passes first, Abandoned when `pause` (told how long to wait) returns True. `on_wait(why, claims)` is
     called once, at the first wait an enforcing run has to make."""
     cwd = Path.cwd()
-    t0 = now()
     ticket = f"{time.time_ns():020d}-{os.getpid()}"
     pid = session_pid()
-    measure_finished_runs(job)
+    t0 = now()   # `waited_seconds` runs from here: the wait for the slot's lock and for admission
 
     with locked(write=True) as d:
         requested = num_opt(opts, "--cores")
@@ -1595,11 +1877,13 @@ def cmd_share(argv: list[str]) -> int:
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, forward)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
+        start_measuring()   # after the handlers, so a signal meanwhile still reaches the command
+        sampler = TaskSampler(claim.ticket)
         rc = wait_for_command(child, wake)
         wall = max(time.monotonic() - w0, 1e-6)
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
-        claim.record_end(rc, wall, round(cpu / wall, 2))
+        claim.record_end(rc, wall, round(cpu / wall, 2), sampler.finish())
         return rc if rc >= 0 else 128 - rc
     finally:
         claim.close()
@@ -1725,12 +2009,15 @@ def hold_claim(who: str, job: str, cmd: list[str], opts: dict, mode: str, wants_
     except Abandoned:
         return 0   # the writer went before the claim was admitted: nothing was started, nothing to release
     w0 = time.monotonic()
+    nx, sampler = NxTime(), None
     try:
         try:
             print(f"admitted {PROTOCOL} {claim.ticket}", flush=True)
         except BrokenPipeError:
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)   # nothing reads this; keep exit quiet
             return 0
+        start_measuring()
+        sampler = TaskSampler(claim.ticket)
         with open(claim.tasks_file, "ab") as out:
             while True:
                 while b"\n" in lines.buf:
@@ -1746,14 +2033,17 @@ def hold_claim(who: str, job: str, cmd: list[str], opts: dict, mode: str, wants_
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, signal.SIG_IGN)
         try:
-            claim.record_end(None, max(time.monotonic() - w0, 1e-6), None, hold=True)
+            wall = max(time.monotonic() - w0, 1e-6)
+            mean, why = nx.mean(wall)
+            claim.record_end(None, wall, mean, sampler.finish() if sampler else ({}, UNSEEN), hold=True,
+                             **({"mean_cores_reason": why} if why else {}))
         finally:
             claim.close()
 
 
 COMMANDS = {"request": cmd_request, "grant": cmd_grant, "release": cmd_release,
             "status": cmd_status, "check": cmd_check, "wait": cmd_wait,
-            "share": cmd_share}
+            "share": cmd_share, "measure-peaks": cmd_measure_peaks}
 
 
 def main(argv: list[str]) -> int:

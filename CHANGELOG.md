@@ -32,6 +32,15 @@ Entries are newest first.
 
 ---
 
+## 2026-12-22 (`fleet-slot share` no longer waits for earlier peaks, and records each task's processor time)
+
+- No action. `share` and `share --hold` are admitted without first running `machine-snapshot peak`,
+  which could take minutes. Each claim now reads missing peaks of every job in a detached process. A
+  claim is sized from the peaks already recorded, so it can miss the job's newest peak.
+- New figures on Linux: a held run's `mean_cores`, and `cpu_seconds` on each line of `tasks.jsonl`.
+  Where one cannot be measured (always on macOS) it is null, with `mean_cores_reason` or
+  `cpu_seconds_reason`. `fleet-slot --help`, under `figures`, says what each holds and can miss.
+
 ## 2026-12-22 (`chezmoi update` is refused; ACTION for a private layer, which needs the same hook)
 
 - **What you see:** `chezmoi update` pulls, then stops with exit 1 before it writes anything, and prints

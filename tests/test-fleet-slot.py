@@ -55,6 +55,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("FLEET_DECL_CMD", str(stub))
     monkeypatch.setenv("STUB_DECL", "here")
     monkeypatch.setenv("FLEET_SLOT_STATE", str(tmp_path / "slot"))
+    monkeypatch.setenv("FLEET_SLOT_SNAPSHOT_CMD", str(tmp_path / "no-machine-snapshot"))   # never the real one
     monkeypatch.setenv("FLEET_CANONICALS_CONFIG", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
     monkeypatch.setenv("FLEET_AGENTS_JSON_CMD", "echo []")
@@ -929,6 +930,7 @@ def peak_event(job, ticket, peak):
 
 SNAPSHOT_STUB = """#!/bin/sh
 echo "$@" >> "$STUB_LOG"
+[ -n "$STUB_SLEEP" ] && sleep "$STUB_SLEEP"
 [ -n "$STUB_FAIL" ] && { echo 'boom' >&2; exit 1; }
 if [ -n "$STUB_PEAK" ]; then echo "$STUB_PEAK"; else echo '{"peak_cores": 5.2, "samples": 9}'; fi
 """
@@ -1066,36 +1068,73 @@ def test_a_claim_is_the_largest_of_the_last_five_peaks_rounded_up(isolated):
     assert ends(isolated)[-1]["cores"] == 1   # a job's peaks are its own: ceil(4/4)
 
 
+def peak_events(tmp_path):
+    return [e for e in history(tmp_path) if e.get("event") == "share-peak"]
+
+
 def test_a_finished_run_gets_its_peak_from_machine_snapshot_once_30_seconds_have_passed(isolated):
     env = {**budget(isolated, total=40, quiet=20), **snapshot_stub(isolated)}
     old, fresh = ended("j", "t-old", pid=77, ago=300), ended("j", "t-fresh", pid=78, ago=5)
     nopid = ended("j", "t-nopid", pid=None, ago=300)
     seed(isolated, old, fresh, nopid)
     assert slot("share", "--as", "alpha", "--job", "j", "--", "true", env=env).returncode == 0
+    assert wait_for(lambda: peak_events(isolated))
     (call,) = snapshot_calls(isolated)
     assert call.startswith("peak ") and "--session-pid 77" in call
     assert f"--from {old['since']}" in call and f"--to {old['end']}" in call
-    peaks = [e for e in history(isolated) if e.get("event") == "share-peak"]
-    assert [(e["ticket"], e["job"], e["peak_cores"], e["samples"]) for e in peaks] == [("t-old", "j", 5.2, 9)]
-    assert ends(isolated)[-1]["cores"] == 6   # sized from the peak just read
+    assert [(e["ticket"], e["job"], e["peak_cores"], e["samples"]) for e in peak_events(isolated)] \
+        == [("t-old", "j", 5.2, 9)]
+    assert ends(isolated)[-1]["cores"] == 1   # the peak arrives after the admission: one run later
     assert slot("share", "--as", "alpha", "--job", "j", "--", "true", env=env).returncode == 0
+    assert ends(isolated)[-1]["cores"] == 6
+    time.sleep(1.0)
     assert len(snapshot_calls(isolated)) == 1, "a ticket that has a peak was measured again"
 
 
 def test_a_run_whose_peak_cannot_be_read_records_why_and_does_not_count(isolated):
     cpus4 = budget(isolated, total=40, quiet=20)
-    seed(isolated, ended("missing", "t1"), ended("failing", "t2"), ended("empty", "t3"))
-    env = {**cpus4, "FLEET_SLOT_SNAPSHOT_CMD": str(isolated / "no-such-tool")}
-    assert slot("share", "--as", "alpha", "--job", "missing", "--", "true", env=env).returncode == 0
-    env = {**cpus4, **snapshot_stub(isolated, fail=True)}
-    assert slot("share", "--as", "alpha", "--job", "failing", "--", "true", env=env).returncode == 0
-    env = {**cpus4, **snapshot_stub(isolated, peak={"peak_cores": None, "samples": 0})}
-    assert slot("share", "--as", "alpha", "--job", "empty", "--", "true", env=env).returncode == 0
-    peaks = {e["job"]: e for e in history(isolated) if e.get("event") == "share-peak"}
+    cases = [("missing", {"FLEET_SLOT_SNAPSHOT_CMD": str(isolated / "no-such-tool")}),
+             ("failing", snapshot_stub(isolated, fail=True)),
+             ("empty", snapshot_stub(isolated, peak={"peak_cores": None, "samples": 0}))]
+    for n, (job, env) in enumerate(cases, 1):
+        seed(isolated, ended(job, f"t{n}"))
+        assert slot("share", "--as", "alpha", "--job", job, "--", "true", env={**cpus4, **env}).returncode == 0
+        assert wait_for(lambda: len(peak_events(isolated)) == n)
+    peaks = {e["job"]: e for e in peak_events(isolated)}
     assert set(peaks) == {"missing", "failing", "empty"}
     for e in peaks.values():
         assert e["peak_cores"] is None and e["reason"]
-    assert [e["cores"] for e in ends(isolated)][-3:] == [1, 1, 1]   # none measured: ceil(4/4)
+    calls = len(snapshot_calls(isolated))
+    env = {**cpus4, **snapshot_stub(isolated)}
+    assert slot("share", "--as", "alpha", "--job", "missing", "--", "true", env=env).returncode == 0
+    time.sleep(1.0)
+    assert len(snapshot_calls(isolated)) == calls, "a peak that was tried was tried again"
+    assert [e["cores"] for e in ends(isolated) if e.get("who") == "alpha"] == [1, 1, 1, 1]   # none measured: ceil(4/4)
+
+
+def test_each_claim_reads_at_most_ten_missing_peaks_of_every_job_newest_first(isolated):
+    env = {**budget(isolated, total=40, quiet=20), **snapshot_stub(isolated)}
+    seed(isolated, *[ended(f"job{n % 3}", f"t{n:02d}", ago=1000 - n) for n in range(12)])
+    assert slot("share", "--as", "alpha", "--job", "other", "--", "true", env=env).returncode == 0
+    assert wait_for(lambda: len(peak_events(isolated)) == 10)
+    time.sleep(1.0)
+    assert [e["ticket"] for e in peak_events(isolated)] == [f"t{n:02d}" for n in range(11, 1, -1)]
+    assert slot("share", "--as", "alpha", "--job", "other", "--", "true", env=env).returncode == 0
+    # the two left, and the first claim's own run is not 30 seconds old
+    assert wait_for(lambda: len(peak_events(isolated)) == 12)
+    assert [e["ticket"] for e in peak_events(isolated)][10:] == ["t01", "t00"]
+
+
+def test_two_claims_at_once_measure_each_run_once(isolated):
+    env = {**budget(isolated, total=40, quiet=20), **snapshot_stub(isolated), "STUB_SLEEP": "0.5"}
+    seed(isolated, *[ended("j", f"t{n}") for n in range(4)])
+    a = share_bg("--as", "alpha", "--job", "x", "--", "true", env=env)
+    b = share_bg("--as", "beta", "--job", "y", "--", "true", env=env)
+    assert a.wait(timeout=WAIT_BOUND) == 0 and b.wait(timeout=WAIT_BOUND) == 0
+    assert wait_for(lambda: len(peak_events(isolated)) == 4)
+    time.sleep(1.5)
+    assert sorted(e["ticket"] for e in peak_events(isolated)) == ["t0", "t1", "t2", "t3"]
+    assert len(snapshot_calls(isolated)) == 4, "a run was measured twice"
 
 
 def test_a_run_may_declare_more_than_its_peak_never_less(isolated):
@@ -1293,9 +1332,9 @@ def test_a_claims_task_lines_reach_the_ledger_with_its_ticket_and_job(isolated):
     ledger = [json.loads(l) for l in (isolated / "slot" / "tasks.jsonl").read_text().splitlines()]
     assert ledger == [
         {"ticket": e["ticket"], "job": "jobx", "id": "a:build", "status": "success", "cache": True,
-         "start": 1, "end": 2},
+         "start": 1, "end": 2, "cpu_seconds": None, "cpu_seconds_reason": CACHED},
         {"ticket": e["ticket"], "job": "jobx", "id": "b:test", "status": "failure", "cache": False,
-         "start": 3, "end": 5}]
+         "start": 3, "end": 5, "cpu_seconds": None, "cpu_seconds_reason": UNSEEN}]
     assert list((isolated / "slot" / "shares").iterdir()) == [], "the tasks file outlived the claim"
 
 
@@ -1439,11 +1478,12 @@ def test_task_results_written_to_a_holds_stdin_reach_the_ledger_with_its_ticket(
     ledger = [json.loads(l) for l in (isolated / "slot" / "tasks.jsonl").read_text().splitlines()]
     assert ledger == [
         {"ticket": ticket, "job": "jobx", "id": "a:build", "status": "success", "cache": True,
-         "start": 1, "end": 2},
+         "start": 1, "end": 2, "cpu_seconds": None, "cpu_seconds_reason": CACHED},
         {"ticket": ticket, "job": "jobx", "id": "b:test", "status": "failure", "cache": False,
-         "start": 3, "end": 5}]
+         "start": 3, "end": 5, "cpu_seconds": None, "cpu_seconds_reason": UNSEEN}]
     (e,) = ends(isolated)
-    assert e["ticket"] == ticket and e["hold"] is True and e["rc"] is None and e["mean_cores"] is None
+    assert e["ticket"] == ticket and e["hold"] is True and e["rc"] is None
+    assert isinstance(e["mean_cores"], float)   # measured from the writer, here this process
     assert list((isolated / "slot" / "shares").iterdir()) == []
 
 
@@ -1648,8 +1688,235 @@ def test_a_holds_job_key_is_the_one_share_print_job_gives(isolated):
     assert starts(isolated)[0]["job"] == want
 
 
-if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
+# ---- measuring never delays a run -------------------------------------------------------------
+
+SLOW = 20   # seconds the slow machine-snapshot sleeps
+AT_ONCE = 10   # a bound well under SLOW and well over a loaded machine's start of the tool
+
+
+@contextmanager
+def slow_snapshot(tmp_path):
+    """A machine-snapshot that takes SLOW seconds to answer. Whoever called it is stopped afterwards."""
+    stub = tmp_path / "machine-snapshot-slow"
+    stub.write_text(f'#!/bin/sh\necho "$PPID" >> "{tmp_path}/slow.pids"\nexec sleep {SLOW}\n')
+    stub.chmod(0o755)
+    try:
+        yield {"FLEET_SLOT_SNAPSHOT_CMD": str(stub)}
+    finally:
+        pids = tmp_path / "slow.pids"
+        for pid in pids.read_text().split() if pids.exists() else []:
+            try:
+                os.killpg(int(pid), signal.SIGKILL)   # the measurer leads its own process group
+            except ProcessLookupError:
+                pass
+
+
+def test_share_is_admitted_and_ends_at_once_while_earlier_peaks_are_slow_to_read(isolated):
+    seed(isolated, ended("j", "t-old"))
+    with slow_snapshot(isolated) as slow:
+        t0 = time.monotonic()
+        r = slot("share", "--as", "alpha", "--job", "j", "--", "echo", "ran", env={**budget(isolated), **slow})
+        took = time.monotonic() - t0
+        assert r.returncode == 0 and r.stdout.strip() == "ran", r.stderr
+        assert took < AT_ONCE, f"share took {took:.1f}s: it waited for the earlier peak"
+        assert starts(isolated)[0]["waited_seconds"] < AT_ONCE
+        assert wait_for(lambda: (isolated / "slow.pids").exists()), "the earlier peak was never asked for"
+
+
+def test_a_hold_is_admitted_and_ends_at_once_while_earlier_peaks_are_slow_to_read(isolated):
+    seed(isolated, ended("j", "t-old"))
+    with slow_snapshot(isolated) as slow:
+        t0 = time.monotonic()
+        a = hold_bg("--as", "alpha", "--job", "j", env={**budget(isolated), **slow})
+        line = first_line(a) or ""
+        took = time.monotonic() - t0
+        assert line.startswith("admitted "), line
+        assert took < AT_ONCE, f"the hold took {took:.1f}s to be admitted: it waited for the earlier peak"
+        t0 = time.monotonic()
+        out, err = a.communicate(timeout=WAIT_BOUND)   # closes its input; its pipes must close with it
+        assert a.returncode == 0, err
+        assert time.monotonic() - t0 < AT_ONCE
+        assert wait_for(lambda: (isolated / "slow.pids").exists()), "the earlier peak was never asked for"
+
+
+# ---- a held run's processor time --------------------------------------------------------------
+# A fake Nx: the writer of a hold, which burns processor time itself and in task processes that carry
+# the variables Nx gives a task. Each process reports what it used, from its own os.times().
+
+CACHED = "cached: no process ran"
+UNSEEN = "no process seen"
+linux_only = pytest.mark.skipif(sys.platform != "linux", reason="the figures are read from /proc")
+
+BURN = """
+import json, os, subprocess, sys, time
+
+def used():
+    t = os.times()
+    return t.user + t.system
+
+def burn(seconds):
+    while used() < seconds:
+        pass
+"""
+
+# One task process: burns argv[1] seconds, has a child burn argv[2] and reaps it, then stays alive long
+# enough for a sample to see the reaped time. Prints what it and its child used.
+TASK = BURN + """
+own, child = float(sys.argv[1]), float(sys.argv[2])
+if child:
+    subprocess.run([sys.executable, sys.argv[0], str(child), "0"], check=True, stdout=subprocess.DEVNULL)
+burn(own)
+time.sleep(1.5)
+t = os.times()
+print(t.user + t.system + t.children_user + t.children_system)
+"""
+
+# argv: the tool, the task script, where to write what was used, "direct" or "isolated"
+NX = BURN + """
+tool, task, out, mode = sys.argv[1:5]
+hold = [sys.executable, tool, "share", "--hold", "--as", "alpha", "--job", "nx"]
+if mode == "direct":
+    holder = subprocess.Popen(hold, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+else:
+    holder = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(task), "plugin-worker.js"), *hold],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+ticket = holder.stdout.readline().split()[-1]
+
+def total():
+    t = os.times()
+    return t.user + t.system + t.children_user + t.children_system
+
+before = total()
+os.environ["FLEET_SLOT_SHARE"] = ticket
+running = {}
+for name, own, child, config in (("burn", 1.0, 0.0, None), ("kids", 0.0, 1.0, None), ("conf", 0.5, 0.0, "prod")):
+    env = dict(os.environ, NX_TASK_TARGET_PROJECT="app", NX_TASK_TARGET_TARGET=name, UNRELATED_SECRET="sekrit-7")
+    if config:
+        env["NX_TASK_TARGET_CONFIGURATION"] = config
+    running["app:" + name + (":" + config if config else "")] = subprocess.Popen(
+        [sys.executable, task, str(own), str(child)], env=env, stdout=subprocess.PIPE, text=True)
+used_by = {k: float(p.communicate()[0]) for k, p in running.items()}
+burn(used() + 1.0)
+used_by["nx"] = total() - before
+for task_id, cached in [*((k, False) for k in used_by if k != "nx"), ("app:cached", True), ("app:gone", False)]:
+    holder.stdin.write(json.dumps({"id": task_id, "status": "local-cache" if cached else "success",
+                                   "cache": cached, "start": 1, "end": 2}) + "\\n")
+holder.stdin.close()
+holder.wait()
+open(out, "w").write(json.dumps(used_by))
+"""
+
+# Nx's isolated plugin worker: the holder's parent, which only relays the pipe and uses nothing.
+WORKER = """
+import subprocess, sys
+p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE)
+for line in sys.stdin:
+    p.stdin.write(line.encode())
+    p.stdin.flush()
+p.stdin.close()
+p.wait()
+"""
+
+
+def run_nx(tmp_path, mode="direct", command=None):
+    d = tmp_path / "nx"
+    d.mkdir()
+    for name, text in (("task.py", TASK), ("nx.py", NX), ("plugin-worker.js", WORKER)):
+        (d / name).write_text(text)
+    r = subprocess.run([*(command or [sys.executable]), str(d / "nx.py"), str(TOOL), str(d / "task.py"),
+                        str(d / "used"), mode], capture_output=True, text=True, timeout=WAIT_BOUND * 2,
+                       env=dict(os.environ, **budget(tmp_path)))
+    assert r.returncode == 0, r.stderr
+    return json.loads((d / "used").read_text()), r
+
+
+def ledger(tmp_path):
+    return {t["id"]: t for t in map(json.loads, (tmp_path / "slot" / "tasks.jsonl").read_text().splitlines())}
+
+
+@linux_only
+@pytest.mark.parametrize("mode", ["direct", "isolated"])
+def test_a_held_runs_mean_cores_is_the_nx_processs_own_and_reaped_time(isolated, mode):
+    used, _ = run_nx(isolated, mode)
+    (e,) = ends(isolated)
+    assert abs(e["mean_cores"] * e["wall_seconds"] - used["nx"]) < 0.5, (e, used)
+    assert "mean_cores_reason" not in e
+
+
+@linux_only
+def test_each_task_line_holds_its_processor_time_counted_once(isolated):
+    used, r = run_nx(isolated)
+    tasks = ledger(isolated)
+    for name in ("app:burn", "app:kids", "app:conf:prod"):
+        t = tasks[name]
+        assert abs(t["cpu_seconds"] - used[name]) < 0.3, (name, t, used)
+        assert "cpu_seconds_reason" not in t
+    assert tasks["app:kids"]["cpu_seconds"] < 1.6, "the reaped child was counted twice"
+    assert (tasks["app:cached"]["cpu_seconds"], tasks["app:cached"]["cpu_seconds_reason"]) == (None, CACHED)
+    assert (tasks["app:gone"]["cpu_seconds"], tasks["app:gone"]["cpu_seconds_reason"]) == (None, UNSEEN)
+    kept = "".join(p.read_text() for p in (isolated / "slot").glob("*.json*"))
+    assert "sekrit" not in kept + r.stdout + r.stderr
+
+
+@linux_only
+def test_a_shares_task_lines_hold_their_processor_time_too(isolated):
+    d = isolated / "nx"
+    d.mkdir()
+    (d / "task.py").write_text(TASK)
+    script = (f'NX_TASK_TARGET_PROJECT=app NX_TASK_TARGET_TARGET=burn "{sys.executable}" "{d}/task.py" 0.7 0; '
+              'echo \'{"id":"app:burn","cache":false}\' >> "$FLEET_SLOT_SHARE_TASKS"')
+    r = slot("share", "--as", "alpha", "--", "sh", "-c", script, env=budget(isolated))
+    assert r.returncode == 0, r.stderr
+    assert abs(ledger(isolated)["app:burn"]["cpu_seconds"] - float(r.stdout)) < 0.3
+
+
+# The tool with one thing changed before it runs: argv is the change, the tool, then the tool's own.
+PATCHED = """
+import importlib.machinery, importlib.util, sys, time
+change, tool, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+loader = importlib.machinery.SourceFileLoader("fleet_slot", tool)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_slot", loader))
+loader.exec_module(mod)
+
+def broken(*_args):
+    raise RuntimeError("the reader is broken")
+
+if change == "darwin":
+    sys.platform = "darwin"
+elif change == "broken":
+    mod.proc_stat = mod.task_env = broken
+elif change == "stuck":
+    mod.proc_stat = mod.task_env = lambda *_args: time.sleep(600)
+sys.exit(mod.main(argv))
+"""
+
+
+@pytest.mark.parametrize("change,reason", [("darwin", "not measured"),
+                                           ("broken", "not measured: the reader failed (RuntimeError)"),
+                                           ("stuck", "not measured: ")])
+def test_a_figure_that_cannot_be_measured_is_empty_and_the_run_ends_as_before(isolated, change, reason):
+    tool = [sys.executable, "-c", PATCHED, change, str(TOOL), "share"]
+    env = dict(os.environ, **budget(isolated))
+    line = 'echo \'{"id":"a:b"}\' >> "$FLEET_SLOT_SHARE_TASKS"; echo ran; exit 5'
+    r = subprocess.run([*tool, "--as", "alpha", "--", "sh", "-c", line], capture_output=True, text=True,
+                       env=env, timeout=AT_ONCE)
+    assert (r.returncode, r.stdout, r.stderr) == (5, "ran\n", "")
+    task = ledger(isolated)["a:b"]
+    assert task["cpu_seconds"] is None and task["cpu_seconds_reason"].startswith(reason), task
+    r = subprocess.run([*tool, "--hold", "--as", "alpha", "--job", "k"], input='{"id":"c:d"}\n',
+                       capture_output=True, text=True, env=env, timeout=AT_ONCE)
+    assert r.returncode == 0 and r.stdout.startswith("admitted v1 ") and r.stderr == "", r.stderr
+    held = ends(isolated)[-1]
+    assert held["mean_cores"] is None and held["mean_cores_reason"].startswith(reason), held
+    task = ledger(isolated)["c:d"]
+    assert task["cpu_seconds"] is None and task["cpu_seconds_reason"].startswith(reason), task
+
+
+def test_the_help_says_what_each_figure_is_and_what_it_misses():
+    flat = " ".join(slot("--help").stdout.split())
+    for said in ("mean_cores", "cpu_seconds", "half a second", "not measured", "one run later",
+                 "the whole session's", "waited_seconds", "`rc` cannot be known"):
+        assert said in flat, said
 
 
 # ---- a free slot with a grant pending is not a go --------------------------------------------
@@ -1797,3 +2064,7 @@ def test_wait_held_usage_errors(isolated):
     assert slot("wait", "--held", "--free", "--as", "alpha").returncode == 2
     r = slot("wait", "--held", "--timeout", "1")   # no name: no --as, no session
     assert r.returncode == 2 and "--held" in r.stderr, r.stderr
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
