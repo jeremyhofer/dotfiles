@@ -2242,7 +2242,9 @@ def test_park_gate_text_of_the_read_is_not_a_park_at_the_gate(fleet, text):
     "Parked at 18%, below my usual level, at the context gate.",
     "Parked at 18%, below the usual level, at the context gate.",
     "Parked, under the new rule, at the context gate.",
-    "Parked short of time, at the context gate."])
+    "Parked short of time, at the context gate.",
+    "Parked just short of 25% at the context gate.",
+    "Parked under pressure at the context gate."])
 def test_a_bare_before_or_below_elsewhere_in_the_sentence_does_not_silence_a_park_at_the_gate(fleet, text):
     f = fleet.T / "gate.md"
     f.write_text("# Park\n\n" + text + "\n")
@@ -6365,11 +6367,11 @@ MUTANTS = [
      "            if False:\n                print(f\"fleet-canonicals: the park mark",
      "test_an_over_cap_mark_is_said_and_rewritten_with_only_the_new_id_and_no_offset"),
     ("park-gate-below", "a park placed below the context gate counts as one at it",
-     "|\\b(?:before|below|under|short\\s+of)\\s+(?:[\\w%]+\\s+){0,3}$\", re.I)",
+     "|\\b(?:before|below|under|short\\s+of)\\s+(?:(?!at\\b)[\\w%]+\\s+){0,3}$\", re.I)",
      "\", re.I)",
      "test_park_gate_text_of_the_read_is_not_a_park_at_the_gate[Parked early, below the context gate.]"),
     ("park-gate-bare-before", "a bare before or below anywhere between 'parked' and the gate silences it",
-     "|\\b(?:before|below|under|short\\s+of)\\s+(?:[\\w%]+\\s+){0,3}$\", re.I)",
+     "|\\b(?:before|below|under|short\\s+of)\\s+(?:(?!at\\b)[\\w%]+\\s+){0,3}$\", re.I)",
      "|\\b(?:before|below|under|short\\s+of)\\b\", re.I)",
      "test_a_bare_before_or_below_elsewhere_in_the_sentence_does_not_silence_a_park_at_the_gate[Parked, as planned before, at the context gate.]"),
     ("ident-mark", "an id over the cap is cut in its refusal's line with no mark",

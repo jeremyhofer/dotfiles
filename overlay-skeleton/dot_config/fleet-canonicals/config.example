@@ -16,4 +16,4 @@
 #     reads a park under the high level as early. park-early-pct moves only its signal (a); signal (d),
 #     a park text that names the context gate, stays at the high level.
 #   - The critical level is the hard limit: it stops the step at once in a clean state, waits for no new
-#     result, and parks. A subagent whose result isn't needed is stopped.
+#     result, and parks. Stop every subagent; a builder stages its work first.

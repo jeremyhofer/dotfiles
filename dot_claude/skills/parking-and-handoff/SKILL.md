@@ -30,8 +30,8 @@ Never set, extend or clear one on your own initiative.
 
 The context gate is the hook that tells a session how full its context is. **A park at the context gate starts
 at the high context level** (`context-high-pct`), once the current step is finished. The watch level is no reason
-to park. At the critical level, stop the step at once in a clean state, wait for no new result, and park. Stop a
-subagent whose result isn't needed.
+to park. At the critical level, stop the step at once in a clean state, wait for no new result, and park. If the
+human is working in the seat now, ask first. Stop every subagent, as step 1 says.
 
 **A pause outranks everything else the session is doing**, including autonomous defaults, escalation
 and being exhaustive. The rule is "never
@@ -69,7 +69,8 @@ every turn of a background session. Update the tracker before the commit.
    no longer need. Park only when that is safe. When a refresh or a stop follows this park, wait
    for your subagents or stop them first, because it ends them. Below the critical level, wait for one
    whose result you need. Stop the others, because the fresh session can't reach them. At the
-   critical level wait for none: have each builder commit or stage its work, then stop it. **State the audit's limit:** the
+   critical level wait for no result. Tell each builder to stage its work now, wait only for that, then stop it.
+   Stop every other subagent. Name each one's order and worktree in the handoff. **State the audit's limit:** the
    Bash sandbox hides other processes from `ps`, so the list is what the session started, not proof
    the machine is quiet.
 

@@ -553,8 +553,8 @@ lists them. These calls are provisional, made by the coordinating session on my 
    the state folder. So a line or a mark in either could be forged.
 
 7. (a) and (d) are read against the high level, where a park starts. They were read against the watch
-   level before 2026-12-21. This holds while the levels' new meaning is on trial, until 2026-12-28
-   (`fleet-sessions.md`, "Context use").
+   level before 2026-12-21 (`fleet-sessions.md`, "Context use"). On trial. The
+   human decides on 2026-12-28. Until then this holds, and it holds after that day too until he has decided.
 
 What it costs: the first park after an apply has no (c), since no earlier park was recorded. A
 `fleet-wait` whose session has no resolvable name wakes only on a park served during that wait.

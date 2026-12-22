@@ -541,14 +541,14 @@ own bands in the config. The bands assume the status line still records the 1M m
 pin, not the 400k compaction window; read one pinned session's recorded window after an apply to
 confirm it.
 
-What each level asks of a seat is on trial. The human decides on 2026-12-28, and the levels stay as they
-are until then.
+What each level asks of a seat follows. On trial. The human decides on 2026-12-28. Until then this holds, and
+it holds after that day too until he has decided.
 
 - **Watch:** start no new subagent and no long step. Go on with the work in hand. It is no reason to
   park.
 - **High:** finish the current step, then park.
 - **Critical:** the hard limit. Stop the step at once in a clean state, wait for no new result, and park.
-  Stop a subagent whose result isn't needed.
+  Stop every subagent; a builder stages its work first.
 
 Before 2026-12-21 a seat parked from the watch level, at its next natural break. The director's sweep
 acts on the words of the three levels above. `fleet-wait` wakes at high and critical only, since watch

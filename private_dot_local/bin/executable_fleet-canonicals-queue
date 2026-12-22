@@ -1450,15 +1450,15 @@ PARK_WRONG = "PARK LOOKS WRONG"
 # gate ("parked for the usage window, not at the context gate"). One in another clause or sentence
 # ("No blockers.", "I didn't finish the port, so I parked ...") is not. "before", "below", "under" or
 # "short of" between them places the park short of the gate ("parked early, below the context gate")
-# only when it leads to the gate, with at most three words between ("before it reached the context
-# gate"); such a word in another phrase ("parked, as planned before, at the context gate") places
+# only when it leads to the gate, with at most three words between, none of them "at" ("before it
+# reached the context gate"); such a word in another phrase ("parked, as planned before, at the context gate") places
 # nothing. A sentence ends at its stop and whitespace, or at a stop right before a capital
 # ("parked.The context gate fired.").
 PARK_SENTENCE = re.compile(r"(?<=[.!?;])(?:\s+|(?=[A-Z]))")
 PARK_PARKED = re.compile(r"\bparked\b", re.I)
 PARK_GATE_WORDS = re.compile(r"\bcontext gate\b", re.I)
 PARK_NOT_BEFORE = re.compile(r"(?:\b(?:not|never)|n't)\s+(?:\w+\s+)?$", re.I)
-PARK_NOT_BETWEEN = re.compile(r"\b(?:not|never|no)\b|n't\b|\b(?:before|below|under|short\s+of)\s+(?:[\w%]+\s+){0,3}$", re.I)
+PARK_NOT_BETWEEN = re.compile(r"\b(?:not|never|no)\b|n't\b|\b(?:before|below|under|short\s+of)\s+(?:(?!at\b)[\w%]+\s+){0,3}$", re.I)
 
 
 def names_gate(line: str) -> bool:

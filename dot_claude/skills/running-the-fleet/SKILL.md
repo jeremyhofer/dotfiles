@@ -161,11 +161,11 @@ report. A seat or tool that the stop does not reach keeps working.
   - `context-watch-pct` (default 20), the watch level: the seat starts no new subagent and no long step, and goes on
     with the work in hand. It is no reason to park, so don't ask the seat to. Send it no work that needs a new
     subagent or a long step.
-  - `context-high-pct` (default 25), the high level: a park starts here. A waiting seat, one with no step running,
-    parks and refreshes now. A working seat finishes its current step, then parks, never mid-run.
+  - `context-high-pct` (default 25), the high level: a park starts here. A waiting seat, one with no step and no needed
+    subagent running, parks and refreshes now. A working seat finishes its current step, then parks, never mid-run.
   - `context-critical-pct` (default 35), the critical level, is the hard limit. Get a seat parked before it reaches
-    this level. A seat at this level stops its step at once in a clean state, waits for no new result, and parks. It
-    stops a subagent whose result isn't needed.
+    this level. A seat at this level stops its step at once in a clean state, waits for no new result, and parks. If the
+    human is working in the seat now, ask first. Stop every subagent; a builder stages its work first.
   - Never refresh a seat with live delegates, since a refresh ends them. Before the context maximum, name the
     human's `/compact` for that seat.
   - A private layer may set its own values for these keys. The defaults hold where it sets none.
