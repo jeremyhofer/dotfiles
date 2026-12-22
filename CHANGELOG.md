@@ -71,6 +71,9 @@ ninth. Weekly readout data saved before this change has no `sittings` section, s
   `git for-each-ref refs/git-staged-run`. The copy can hold text nobody reviewed. A plain push does
   not send it; `git push --mirror` does.
 - If the copy can't be written, the commit is refused and nothing is changed.
+- **A `wt` marker no longer refuses a commit.** A change to `worktrunk.state.*` keys in `.git/config` while the
+  checks run is left alone, as one to `branch.*` keys was. Any other key still refuses the commit, and so does a
+  multi-line value whose later line only looks like one of those keys.
 
 ## 2026-12-22 (the sandbox lock and its way back, `sandbox-lock`; ACTION)
 

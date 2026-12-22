@@ -10,7 +10,7 @@
 #     state come from ONE `git rev-parse`; the HEAD state after the gate from one more;
 #   - the shared .git/config is compared by its bytes, in process. Only when the bytes differ is
 #     `git config --file F --list` run (on the file, and on a copy of the earlier bytes), because the
-#     report names the lines that differ and the branch.* keys are left out of the comparison;
+#     report names the lines that differ and the keys of LEFT_OUT are not compared;
 #   - the set of index paths is `git ls-files`, once before and once after, as it always was;
 #   - the unstaged edits are `git diff`, put aside and back with `git apply`;
 #   - their copy under refs/git-staged-run/ is ONE `git fast-import` (blob, tree, commit and ref,
@@ -79,7 +79,8 @@ into the commit being made.
 THE TRIPWIRE. A gate reads the repository; it never changes it. Whatever route a gate (or a test
 suite it runs) takes to git, if it acts on the REAL repository, which a fixture's `git init` and
 `git commit` did when a hook's GIT_DIR leaked into them, the outcome shows. Before the command and
-after it, this takes a fingerprint of: the shared .git/config (by content); this worktree's HEAD
+after it, this takes a fingerprint of: the shared .git/config (by content, without the keys under
+`branch.` and `worktrunk.state.`, which other sessions write mid-commit); this worktree's HEAD
 (symbolic ref or detached) and the commit the current branch points at; the SET of paths the index
 lists (names only, in index order, so a gate that formats a staged file and `git add`s it again
 passes). Other branches' refs, the worktree list, index content and objects are not watched: other
@@ -179,8 +180,15 @@ def snap(cfgfile, pre=None):
     return cfg, hr[0], hr[1], text_of(out)
 
 
+# The config keys other sessions write mid-commit: branch.* (an upstream) and worktrunk.state.* (what
+# the `wt` tool remembers of a checkout, its marker included). Keep it this narrow: any other key can
+# name a command that git then runs.
+LEFT_OUT = ("branch.", "worktrunk.state.")
+
+
 def config_listing(data):
-    """`git config --list` of these bytes, without the branch.* lines; None if git cannot read it."""
+    """`git config --list` of these bytes, without the entries whose key is in LEFT_OUT; None if git
+    cannot read it. git ends each entry with a NUL (-z), so a value's second line is no key."""
     import tempfile
     try:
         fd, path = tempfile.mkstemp(prefix="git-staged-run-config.", dir=tmp_dir())
@@ -189,7 +197,7 @@ def config_listing(data):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        rc, out = run_git("config", "--file", path, "--list")
+        rc, out = run_git("config", "--file", path, "--list", "-z")
     finally:
         try:
             os.unlink(path)
@@ -197,8 +205,8 @@ def config_listing(data):
             pass
     if rc != 0:
         return None
-    lines = text_of(out).split("\n")
-    return "\n".join(x for x in lines if not x.startswith("branch.")).rstrip("\n")
+    entries = out.decode("utf-8", "surrogateescape").split("\0")[:-1]
+    return "\n".join(x.replace("\n", "=", 1) for x in entries if not x.startswith(LEFT_OUT))
 
 
 def differing(a, b, limit):
@@ -233,7 +241,7 @@ def tripwire(cmdname, cfgfile, base):
 
     if cfg_before is not None and cfg_before != cfg_now:
         note()
-        err("  config: %s changed (branch.* keys not compared). Lines that differ (< before, > now):\n" % cfgfile)
+        err("  config: %s changed (branch.* and worktrunk.state.* keys not compared). Lines that differ (< before, > now):\n" % cfgfile)
         err(differing(cfg_before, cfg_now, 20))
         err("  Repair: put the < lines back (and drop the > lines) in that file.\n")
     if now[1] != base[1]:

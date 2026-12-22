@@ -17,7 +17,7 @@ source copy of git-staged-run is the one under test, never a deployed one.
 Held: a gate that changes nothing passes (a lint-staged style rewrite and re-add included, a partial
 commit too); a gate that changes the shared config, HEAD, the current branch's commit or the set of
 paths the index lists is refused, by whatever route (a variable, `git -C .` from the root); other
-sessions' `branch.*` config keys are not a breach; a fingerprint that cannot be read, before or
+sessions' `branch.*` and `worktrunk.state.*` config keys are not a breach, and every other key is; a fingerprint that cannot be read, before or
 after, fails the gate saying so; a gate's own failing status is kept; unstaged edits come back.
 
 Held too: a copy of the unstaged edits is under refs/git-staged-run/ before anything changes; only a
@@ -450,6 +450,36 @@ def test_branch_write_beside_a_real_config_change_still_refuses(rig):
     rig.gate("git config core.bare true; git config branch.other.remote origin")
     assert rig.commit() != 0
     assert "bare=true" in rig.out and "branch.other" not in rig.out
+
+
+def test_worktrunk_state_from_another_session_does_not_trip_it_and_stays(rig):
+    rig.git("config", "worktrunk.state.main.marker", '{"marker":"old","set_at":1}')
+    rig.gate("git config worktrunk.state.main.marker '{\"marker\":\"new\",\"set_at\":2}'")
+    assert rig.commit() == 0 and rig.committed, rig.out
+    assert rig.git("config", "worktrunk.state.main.marker").stdout == '{"marker":"new","set_at":2}\n'
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-a-state-change"])
+@pytest.mark.parametrize("key", [
+    "core.bare", "core.fsmonitor", "core.hooksPath", "alias.st", "filter.x.clean",
+    # near misses of the key that is left out
+    "worktrunk.statex.marker", "worktrunk.state", "worktrunk.other.marker", "x.worktrunk.state.marker",
+])
+def test_any_other_config_key_still_refuses(rig, key, beside):
+    # "true" is a boolean where git wants one, and the name of a harmless command where a key names one.
+    state = "git config worktrunk.state.main.marker now; " if beside else ""
+    rig.gate(f"{state}git config {key} true")
+    assert rig.commit() != 0 and not rig.committed
+    assert f"> {key.lower() if key.count('.') == 1 else key}=true" in rig.out
+    assert "worktrunk.state.main.marker" not in rig.out
+
+
+@pytest.mark.parametrize("prefix", ["worktrunk.state.main.marker", "branch.other.remote"])
+def test_a_value_whose_second_line_looks_like_a_left_out_key_is_still_compared(rig, prefix):
+    rig.git("config", "alias.st", f"!true\n{prefix}=one")
+    rig.gate(f"git config alias.st '!true\n{prefix}=two'")
+    assert rig.commit() != 0 and not rig.committed
+    assert f"> {prefix}=two" in rig.out
 
 
 def test_route_with_no_variable_is_refused(rig):
