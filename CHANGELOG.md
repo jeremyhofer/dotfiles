@@ -86,11 +86,13 @@ A time passes right after "until" or "by",
 with "about" or "around" between them or not. It also passes with a date or a day word within 20
 characters of it, or a zone beside it. `01:45 pm` is read as 13:45.
 
-Some true times are refused as accepted costs: one after "about" or "around" alone, a quoted time, a
-duration, a ratio and a port.
+Some true times are refused as accepted costs: a bare event time up to an hour ahead, one written
+with "~", one after "about" or "around" alone, a quoted time, a duration, a ratio and a port.
 
 The refusal says to take out the time being written, and to move any
 other time, such as an event's, below the first line.
+
+---
 
 ## 2026-12-21 (a follow no longer acts on a handoff that is being restaged, and three park rules; nothing to do)
 
@@ -111,6 +113,8 @@ No private-layer change.
 - **The `builder` agent** (`~/.claude/agents/builder.md`) stops its background jobs and hands back
   only when none of its own is alive.
 - `~/.claude/tooling-reference.md` says what `follow` now refuses.
+
+---
 
 ## 2026-12-21 - a session's mise is guarded in test fixtures; list the names not to publish (ACTION)
 

@@ -17,8 +17,9 @@ WHICH TIME IS JUDGED. Only the first HH:MM on the message's first line. A later 
 any below it, is not judged. A first line with none passes. So an event's time up to an hour away
 ("the job runs at 13:00", sent at 12:30) is refused too, and belongs on a later line.
 
-ACCEPTED COSTS. These true times are refused like any other, and the refusal says so: a time after
-"about" or "around" alone, a quoted time, a duration, a ratio and a port.
+ACCEPTED COSTS. These true times are refused like any other: a bare event time up to an hour ahead,
+a time written with "~" ("~13:00", "until ~13:00"), a time after "about" or "around" alone, a quoted
+time, a duration, a ratio and a port. The refusal names each of them but the "~" time.
 
 HH:MM is two digits each, 00:00 to 23:59. These are not times and are skipped, so that the next
 real one on the line is judged: an hour or minute out of range (25:99); HH:MM:SS; a decimal
