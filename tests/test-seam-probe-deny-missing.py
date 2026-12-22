@@ -1236,6 +1236,15 @@ elif a[0] == "judge":
 """
 
 
+def own_python(folder):
+    """FOLDER, holding a python3 that is this suite's interpreter. The system's own can be too old for
+    denymissing.py, which needs tomllib: macOS has 3.9."""
+    folder.mkdir(exist_ok=True)
+    (folder / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (folder / "python3").chmod(0o755)
+    return folder
+
+
 def stub_run(tmp_path, **extra):
     t = tmp_path / "t"
     (t / "fx").mkdir(parents=True)
@@ -1246,7 +1255,8 @@ def stub_run(tmp_path, **extra):
     sp_.chmod(0o755)
     (suite / "denymissing.py").write_text(STUB_HELPER)
     log = tmp_path / "log"
-    env_ = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SEAM_PROBE": str(sp_), "SEAM_PROBE_SUITE_DIR": str(suite),
+    env_ = {"PATH": f"{own_python(tmp_path / 'pybin')}:/usr/bin:/bin", "HOME": str(tmp_path),
+            "SEAM_PROBE": str(sp_), "SEAM_PROBE_SUITE_DIR": str(suite),
             "SEAM_PROBE_FIXTURES": str(t / "fx"), "SEAM_PROBE_PLANT": "deny-dropped-added", "SEAM_PROBE_REGIME": "real",
             "SEAM_PROBE_DM_AFTER": "0", "STUB_LOG": str(log), "STUB_T": str(t),
             "STUB_REAL": str(SUITE / "denymissing.py"), **extra}
@@ -2171,7 +2181,7 @@ def test_no_git_runs_after_unwatch_when_a_session_of_the_file_part_failed(tmp_pa
     bin_.mkdir()
     (bin_ / "git").write_text(f'#!/bin/sh\necho \'["git"]\' >> {log}\n')
     (bin_ / "git").chmod(0o755)
-    _, calls = alone(tmp_path, PATH=f"{bin_}:/usr/bin:/bin", STUB_WATCH="4", STUB_WAIT_FAIL="1")
+    _, calls = alone(tmp_path, PATH=f"{own_python(bin_)}:/usr/bin:/bin", STUB_WATCH="4", STUB_WAIT_FAIL="1")
     first = next(i for i, c in enumerate(calls) if c[:2] == ["helper", "gitdir-prepare"])
     time.sleep(0.5)
     calls = [json.loads(x) for x in log.read_text().splitlines()]
