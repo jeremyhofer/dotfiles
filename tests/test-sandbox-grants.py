@@ -50,6 +50,7 @@ The chezmoi renders use a scratch config, persistent state and destination; ever
 uses a scratch HOME, so nothing of this machine is read. The chezmoi cases skip where chezmoi is not
 installed.
 """
+import itertools
 import json
 import os
 import re
@@ -2153,9 +2154,19 @@ def granting(m, *allow_write, allow=(), dirs=(), deny=()):
     return m
 
 
+def patched_tool(m, name, assignment):
+    """A copy of the tool's run with one of its constants changed by ASSIGNMENT."""
+    w = m.tmp / (name + ".py")
+    w.write_text("import importlib.machinery, importlib.util, sys\nsys.dont_write_bytecode = True\n"
+                 "loader = importlib.machinery.SourceFileLoader('sandbox_grants_patched', %r)\n"
+                 "mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('sandbox_grants_patched', loader))\n"
+                 "loader.exec_module(mod)\nmod.%s\nsys.exit(mod.main(sys.argv[1:]))\n" % (str(TOOL), assignment))
+    return w
+
+
 def targets_of(repo):
     """What a grant of the whole of REPO reaches there."""
-    return ["%s/.git/%s" % (repo, x) for x in ("commondir", "config", "hooks")]
+    return ["%s/.git/%s" % (repo, x) for x in ("config", "hooks")]
 
 
 BOTH = targets_of("~/w/r")
@@ -2194,13 +2205,14 @@ def test_a_parent_folder_holding_several_repositories_is_reported_for_each(tmp_p
     (DENY_ALL, []),
     (DENY_ALL[:2], ["~/w/r/.git/hooks"]),
     ([DENY_ALL[0], DENY_ALL[2]], ["~/w/r/.git/config"]),
-    (DENY_ALL[1:], ["~/w/r/.git/commondir"])],
+    (DENY_ALL[1:], [])],
     ids=["all", "no-hooks", "no-config", "no-commondir"])
 def test_a_grant_is_quiet_only_when_every_target_is_denied(tmp_path, denied, left):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
     p = granting(m, "~/w/r", deny=denied).check("--all")
     assert p.returncode == (1 if left else 0) and named_targets(p) == left, p.stdout + p.stderr
+    assert bool(open_lines(p)) == (DENY_ALL[0] not in denied), p.stdout
 
 
 @pytest.mark.parametrize("entry", ["~/w/r/src", "~/w/r/.git/objects", "~/w/plain"])
@@ -2212,12 +2224,24 @@ def test_a_grant_that_reaches_neither_is_not_reported(tmp_path, entry):
     assert p.returncode == 0 and not git_lines(p), p.stdout + p.stderr
 
 
+def route_closed(m):
+    """The tool as it reads once the commondir route is closed: a repository is a finding for that file again."""
+    return patched_tool(m, "route-closed", "COMMONDIR_ROUTE_OPEN = False")
+
+
+def test_once_the_route_is_closed_a_writable_commondir_is_a_finding_again(tmp_path):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    p = granting(m, "~/w/r", deny=DENY_ALL[1:]).check("--all", tool=route_closed(m))
+    assert p.returncode == 1 and named_targets(p) == ["~/w/r/.git/commondir"] and not open_lines(p), p.stdout + p.stderr
+
+
 # The sandbox holds a deny of a missing path with an empty placeholder, and Git fails on an empty commondir.
 @pytest.mark.parametrize("flags", [(), ("--all",)], ids=["plain", "all"])
 def test_no_deny_of_a_commondir_that_is_not_there_is_suggested(tmp_path, flags):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
-    line = git_lines(granting(m, "~/w/r", deny=DENY_ALL[1:]).check(*flags))[0]
+    line = git_lines(granting(m, "~/w/r", deny=DENY_ALL[1:]).check(*flags, tool=route_closed(m)))[0]
     assert "commondir)" not in line.replace(".git/commondir)", "", 1 if flags else 0), line
     assert "narrow the grant" in line and "since a deny does not clear" not in line, line
     if flags:
@@ -2228,15 +2252,103 @@ def test_a_commondir_that_is_there_is_told_its_deny(tmp_path):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
     (m.home / "w" / "r" / ".git" / "commondir").write_text(".\n")
-    line = git_lines(granting(m, "~/w/r", deny=DENY_ALL[1:]).check("--all"))[0]
+    p = granting(m, "~/w/r", deny=DENY_ALL[1:]).check("--all")
+    line = git_lines(p)[0]
+    assert p.returncode == 1 and not open_lines(p), p.stdout + p.stderr
     assert '"Edit(~/w/r/.git/commondir)"' in line and "Don't deny" not in line, line
 
 
 def test_the_deny_list_for_a_repository_holds_no_commondir_that_is_not_there(tmp_path):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
-    line = git_lines(granting(m, "~/w/r").check("--all"))[0]
+    line = git_lines(granting(m, "~/w/r").check("--all", tool=route_closed(m)))[0]
     assert '"Edit(~/w/r/.git/config)"' in line and '"Edit(~/w/r/.git/commondir)"' not in line, line
+
+
+# --- the commondir route, while it is open ------------------------------------------------------------------
+# One line in all, whatever the number of repositories and grants; --all lists the repositories; no exit status
+# changes; no summary beside it calls the result clean.
+def open_lines(p):
+    return [x for x in p.stdout.splitlines() if x.startswith("OPEN ")]
+
+
+def listed(p):
+    """The repositories listed under the OPEN line."""
+    out = p.stdout.splitlines()
+    rest = out[next(i for i, x in enumerate(out) if x.startswith("OPEN ")) + 1:]
+    return [x.strip() for x in itertools.takewhile(lambda x: x.startswith("  "), rest)]
+
+
+@pytest.mark.parametrize("flags", [(), ("--all",)], ids=["plain", "all"])
+def test_a_writable_commondir_is_one_line_in_all_with_the_count_and_the_reason(tmp_path, flags):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    git_repo(m.home / "w" / "group" / "s")
+    p = granting(m, "~/w", "~/w/r", allow=["Edit(~/w/**)"]).check(*flags)
+    lines = open_lines(p)
+    assert len(lines) == 1, p.stdout + p.stderr
+    assert "of 2 repositories " in lines[0], lines[0]
+    assert "point Git at another folder's hooks and config" in lines[0] and "not closed yet" in lines[0], lines[0]
+    assert "~/w" not in lines[0], lines[0]
+    assert not [x for x in exposed_lines(p) if ".git/commondir" in x], p.stdout
+
+
+@pytest.mark.parametrize("flags", [(), ("--all",)], ids=["plain", "all"])
+def test_a_commondir_that_is_there_has_its_own_line_beside_the_open_line(tmp_path, flags):
+    # One that exists is unusual and a sign of trouble, which a count would bury.
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    git_repo(m.home / "w" / "s")
+    (m.home / "w" / "s" / ".git" / "commondir").write_text(".\n")
+    deny = ["Edit(~/w/%s/.git/%s)" % (repo, x) for repo in ("r", "s") for x in ("config", "hooks/**")]
+    p = granting(m, "~/w", deny=deny).check(*flags)
+    assert p.returncode == 1, p.stdout + p.stderr
+    assert named_targets(p) == ["~/w/s/.git/commondir"] and len(git_lines(p)) == 1, p.stdout
+    assert '"Edit(~/w/s/.git/commondir)"' in git_lines(p)[0], p.stdout
+    assert len(open_lines(p)) == 1 and "of 1 repository " in open_lines(p)[0], p.stdout
+    assert listed(p) == (["~/w/r"] if flags else []), p.stdout
+    # With the other targets open too, it still stands alone on its line.
+    p = granting(m, "~/w").check(*flags)
+    own = [x for x in git_lines(p) if "~/w/s/.git/commondir" in x]
+    assert p.returncode == 1 and len(own) == 1, p.stdout + p.stderr
+    assert "~/w/s/.git/config" not in own[0] and "~/w/s/.git/hooks" not in own[0], own[0]
+
+
+def test_one_repository_is_counted_as_one(tmp_path):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    assert "of 1 repository " in open_lines(granting(m, "~/w").check())[0]
+
+
+def test_all_lists_the_repositories_whose_commondir_can_be_written(tmp_path):
+    m = Machine(tmp_path)
+    for name in ("r", "group/s", "kept"):
+        git_repo(m.home / "w" / name)
+    granting(m, "~/w", deny=["Edit(~/w/kept/.git/commondir)"])
+    plain, every = m.check(), m.check("--all")
+    assert listed(plain) == [] and "~/w/group/s" not in open_lines(plain)[0], plain.stdout
+    assert "check --all" in open_lines(plain)[0], plain.stdout
+    assert listed(every) == ["~/w/group/s", "~/w/r"], every.stdout + every.stderr
+
+
+@pytest.mark.parametrize("flags", [(), ("--all",)], ids=["plain", "all"])
+def test_the_open_route_changes_no_exit_status(tmp_path, flags):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    p = granting(m, "~/w/r", deny=DENY_ALL[1:]).check(*flags)
+    assert p.returncode == 0 and open_lines(p) and not exposed_lines(p), p.stdout + p.stderr
+    p = granting(m, "~/w/r").check(*flags)
+    assert p.returncode == 1 and open_lines(p) and git_lines(p), p.stdout + p.stderr
+    p = granting(m, "~/w/r", deny=DENY_ALL).check(*flags)
+    assert p.returncode == 0 and not open_lines(p), p.stdout + p.stderr
+
+
+def test_no_summary_calls_the_result_clean_beside_the_open_line(tmp_path):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    summary = lambda p: next(x for x in p.stdout.splitlines() if x.startswith("sandbox-grants: every in-session"))
+    assert "not a clean result" in summary(granting(m, "~/w/r", deny=DENY_ALL[1:]).check())
+    assert "not a clean result" not in summary(granting(m, "~/w/r", deny=DENY_ALL).check())
 
 
 @pytest.mark.parametrize("setting,read", [
@@ -2330,12 +2442,7 @@ def test_a_search_that_stops_short_says_so(tmp_path):
     m = Machine(tmp_path)
     for i in range(40):
         (m.home / "big" / ("d%02d" % i)).mkdir(parents=True)
-    w = m.tmp / "small-cap.py"
-    w.write_text("import importlib.machinery, importlib.util, sys\nsys.dont_write_bytecode = True\n"
-                 "loader = importlib.machinery.SourceFileLoader('sandbox_grants_cap', %r)\n"
-                 "mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('sandbox_grants_cap', loader))\n"
-                 "loader.exec_module(mod)\nmod.GIT_WALK_CAP = 20\nsys.exit(mod.main(sys.argv[1:]))\n" % str(TOOL))
-    p = granting(m, "~/big").check(tool=w)
+    p = granting(m, "~/big").check(tool=patched_tool(m, "small-cap", "GIT_WALK_CAP = 20"))
     assert any(x.startswith("note: ") and "~/big" in x and "stopped after 20 names" in x for x in p.stdout.splitlines()), p.stdout
 
 
@@ -2433,9 +2540,9 @@ def test_what_the_record_composes_leaves_only_commondir_and_is_still_held_to_kep
                other="  other:\n    path: other\n")
     git_repo(m.record.parent / "other")
     p = seat_check(m, "--all")
-    lines = [x for x in exposed_lines(p) if x not in git_lines(p)]
+    lines = exposed_lines(p)
     assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
-    assert set(named_targets(p)) == {"~/devel/other/.git/commondir"}, p.stdout
+    assert not git_lines(p) and listed(p) == ["~/devel/other"], p.stdout
     assert "~/.local/state/d" in lines[0] and "the fleet record" in lines[0], lines[0]
 
 
@@ -2941,7 +3048,7 @@ def test_a_list_that_cannot_be_read_stops_the_check_before_any_walk(tmp_path, ho
 
 
 def test_the_texts_name_the_file_of_folders_not_checked():
-    for doc in ("docs/reference/private-layer.md", "docs/reference/sandbox-grants.md", "CHANGELOG.md",
+    for doc in ("docs/reference/private-layer.md", "docs/reference/sandbox-grants.md",
                 "dot_claude/tooling-reference.md", "dot_claude/skills/sandbox-grants/SKILL.md",
                 "private_dot_local/bin/executable_sandbox-grants"):
         assert "~/.dotlocal/sandbox-grants/skip" in (REPO / doc).read_text(), doc

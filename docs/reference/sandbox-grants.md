@@ -463,7 +463,8 @@ sandbox-grants list --all
 
   - `.git/hooks`;
   - `.git/config`;
-  - `.git/commondir`, there or not: Git takes its config and hooks from the folder that the file names;
+  - a `.git/commondir` that exists, on a line of its own: Git takes its config and hooks from the folder that
+    the file names;
   - `.git/config.worktree`, where `extensions.worktreeConfig` is on;
   - the folder that `core.hooksPath` names.
 
@@ -476,10 +477,19 @@ sandbox-grants list --all
   one line for each entry and repository, with what it reaches and the `Edit(...)` deny that would close it.
   An entry inside the hooks folder has no such deny, so the line says to narrow it.
 
-  Don't deny a `.git/commondir` that does not exist. The sandbox holds a deny of a missing path with an
-  empty file, and Git fails on an empty `commondir`. For that file the line gives no deny and says to narrow
-  the grant. `fleet-canonicals` denies only the hooks and config of a repository that a seat writes, so
-  each such repository is a line.
+  **The `commondir` file.** A write of `.git/commondir` can point Git at another folder's hooks and config.
+  A file that exists is unusual and a sign of trouble, so it is `EXPOSED`, on a line of its own. Where the file
+  is missing, the route is not closed yet. Don't deny a `.git/commondir` that does not exist: the sandbox holds
+  a deny of a missing path with an empty file, and Git fails on an empty `commondir`. So a missing `commondir`
+  that a write entry reaches, and no deny clears, is in no `EXPOSED` line:
+
+  - each run prints one `OPEN` line in all, with the count of repositories and the reason;
+  - `check --all` lists the repositories under it;
+  - the line changes no exit status;
+  - no summary beside it calls the result clean, in `check` or in `overlay-doctor`.
+
+  Once the route is closed, each repository is a finding again. `fleet-canonicals` denies only the hooks and
+  config of a repository that a seat writes, so each such repository is in the count.
 
   The tool
   adds no deny and removes no grant. The label and exit status are those of the kept-out finding, so

@@ -180,14 +180,13 @@ one note line names each such seat of the record as not checked here, and it doe
 GIT HOOKS AND CONFIG. A hook, or a command named in a repository's config, runs for whoever next runs git there,
 outside any sandbox, and Claude Code protects both only in the repository a session started in. So every write entry
 of every source above (allowWrite, a file-tool allow rule, an added directory) that reaches another repository's
-hooks folder, its config, its commondir file, its config.worktree (with extensions.worktreeConfig on) or the folder
-its core.hooksPath names, and is not cleared as in 3, is EXPOSED: one line for
-each entry, naming it, its file, the count of repositories it exposes and, if its path is short, one of them.
-`check --all` prints one line for each entry and repository instead, with what it reaches and the Edit(...) deny that
-would close it, or says to narrow the grant where the entry lies inside what it reaches, since no deny clears that. For
-a commondir that does not exist it gives no deny and says to narrow the grant: the sandbox holds a deny of a missing
-path with an empty file, and Git fails on an empty commondir.
---all changes no other line and not the exit status. The tool changes nothing. A grant with each of them denied is quiet; any left out is reported. The label and exit status 1 are
+hooks folder, its config, a commondir file that is there, its config.worktree (with extensions.worktreeConfig on) or
+the folder its core.hooksPath names, and is not cleared as in 3, is EXPOSED: one line for each entry, naming it, its
+file, the count of repositories it exposes and, if its path is short, one of them. A commondir file that is there has a
+line of its own. `check --all` prints one line for each entry and repository instead, with what it reaches and the
+Edit(...) deny that would close it, or says to narrow the grant where the entry lies inside what it reaches, since no
+deny clears that.
+--all changes no other line but the OPEN one's list (THE COMMONDIR FILE) and not the exit status. The tool changes nothing. A grant with each of them denied is quiet; any left out is reported. The label and exit status 1 are
 those of the kept-out finding, which this is the same fault as: a write entry over a place no session should write.
 ANOTHER repository: for a seat's composed settings and for a repository settings file, the repository of the launch
 folder (in a linked worktree, the main repository's Git directory) is the session's own, and is not reported when it
@@ -200,6 +199,14 @@ repository more than four folders below an entry that neither the record names n
 symlink in a granted folder leads to, a core.hooksPath set outside the repository's own config (the user's Git
 configuration, an include), a .git file the grant lets a session rewrite to point at a Git directory of its own, and
 the commondir and config.worktree of a linked worktree (under worktrees/ in the Git directory).
+
+THE COMMONDIR FILE. A write of a repository's .git/commondir can point Git at another folder's hooks and config. One
+that is there is unusual and a sign of trouble: it is EXPOSED like the targets above, on a line of its own. Where the
+file is missing the route is not closed yet: the sandbox holds a deny of a missing path with an empty file, and Git
+fails on an empty commondir. So another repository's missing commondir that an entry reaches, and no deny clears, is
+in no EXPOSED line. Each run prints one OPEN line in all, with the count of repositories and the reason; `check --all`
+lists them under it. The line changes no exit status, and the summary beside it does not call the result clean. Once
+the route is closed, each repository is a finding again.
 
 ADMIN-REQUIRED. Claude Code's name for a sandbox whose escape hatch an administrator has closed: any
 managed source (managed-settings.json, then each managed-settings.d/*.json) setting
@@ -222,7 +229,7 @@ fleet-decl on PATH to read it is a line on stderr, and the run exits 2.
     sandbox-grants list      the in-session rows, one per line: tool, kind, value
     sandbox-grants list --all  every row, with in-session or not, and `kept out of sessions` on a keptOut row
 
-Exit status (a NOT CHECKED line changes none): 0 nothing to report in what is read (for the kept-out and git checks: none of the sources above
+Exit status (a NOT CHECKED line and an OPEN line change none): 0 nothing to report in what is read (for the kept-out and git checks: none of the sources above
 reaches a keptOut row or another repository's hooks or config; the sources not read, the working directory among them,
 can still); 1 findings; 2 bad usage, a seat whose launch settings cannot be composed, or a
 file it must read is unreadable or malformed (the grants copy, the settings file, a managed file, the fleet
@@ -862,6 +869,12 @@ def composed_sources(fc, errors, notes):
 # repository's opens a way out of the sandbox.
 GIT_WALK_DEPTH = 4     # folders below a grant that the search for repositories goes down
 GIT_WALK_CAP = 2000000 # names one search lists before it stops and says so; a large cache holds some 700000
+# A session that may write a repository's .git/commondir can point Git at another folder's hooks and config. Where
+# the file is not there, no safe way to close that is known: Git fails on the empty file the sandbox holds a deny of a
+# missing path with. While this is True, those repositories are one OPEN line in all, which changes no exit status.
+# Once the route is closed, set it to False: each repository then becomes a finding again, like every other target.
+# A commondir that is there is unusual and a sign of trouble: always a finding, on a line of its own.
+COMMONDIR_ROUTE_OPEN = True
 EXAMPLE_LENGTH = 60    # the longest repository path a grant's one line shows as its example
 GITDIR_LINE = re.compile(r"\s*gitdir:\s*(.+?)\s*$")
 
@@ -1051,12 +1064,14 @@ def repository_name(gitdir):
     return home_path(os.path.dirname(gitdir) if os.path.basename(gitdir) == ".git" else gitdir)
 
 
-def git_lines(a, sources, grants_read, errors, notes):
+def git_lines(a, sources, grants_read, errors, notes, writable):
     """The EXPOSED lines for write entries that reach another repository's hooks or config: one for each entry of a
     source, or, with --all, one for each entry and repository. GRANTS_READ holds, for
     each source, (grants, sandbox denies, edit denies) in each of its readings. A source's own repository is the one
     every session that reads it starts in: a seat's launch folder for its launch settings and its repository files.
-    The settings file reaches sessions started anywhere, so it has none."""
+    The settings file reaches sessions started anywhere, so it has none. A commondir file that is there has a line
+    of its own in either form. While COMMONDIR_ROUTE_OPEN, a missing one is in no line returned: WRITABLE
+    (OpenRoute) takes its repository instead."""
     fc = a.matcher
     named = {} if a.no_repos else record_repositories(errors)
     searched, targets, hits = {}, {}, {}
@@ -1076,50 +1091,63 @@ def git_lines(a, sources, grants_read, errors, notes):
                     for path, folder in targets[gitdir]:
                         if reaches(fc, place, is_glob, path) and not cleared_hit(fc, src, place, is_glob, path,
                                                                                  sb_denies, edit_denies):
+                            unseen = list(dict.fromkeys(shown for folder, shown in SKIPS.paths
+                                                        if reaches(fc, place, is_glob, folder)))
+                            # The open route (COMMONDIR_ROUTE_OPEN): counted here, and reported once by cmd_check.
+                            commondir = path == os.path.join(gitdir, "commondir")
+                            there = commondir and os.path.lexists(path)
+                            if COMMONDIR_ROUTE_OPEN and commondir and not there:
+                                writable.repositories[os.path.realpath(gitdir)] = repository_name(gitdir)
+                                writable.unseen.update(dict.fromkeys(unseen))
+                                continue
                             # Would a deny of the path close it? Not for an entry that lies inside it (no denies).
                             # None: a deny would, and must not be written. The sandbox holds a deny of a missing
                             # path with an empty placeholder, and Git fails on an empty commondir.
                             denies = []
                             closes = cleared_by(fc, place, is_glob, [path], path, src == ALLOW_WRITE)
-                            if closes and path == os.path.join(gitdir, "commondir") and not os.path.lexists(path):
+                            if closes and commondir and not there:
                                 denies = None
                             elif closes:
                                 for form in real_forms(path, False):
                                     rule = '"Edit(%s%s)"' % (rule_path("/" + "/".join(form)), "/**" if folder else "")
                                     if rule not in denies:
                                         denies.append(rule)
-                            hits.setdefault((i, src, json.dumps(raw), gitdir), {})[path] = denies
-                            unseen = list(dict.fromkeys(shown for folder, shown in SKIPS.paths
-                                                        if reaches(fc, place, is_glob, folder)))
+                            hits.setdefault((i, src, json.dumps(raw), gitdir, there), {})[path] = denies
                             if unseen:
                                 short[(i, src, json.dumps(raw))] = (
                                     ". This grant also reaches what was not checked: %s, so there may be more"
                                     % ", ".join(unseen))
-    lines = []
+
+    def one_line(key, reached):
+        """The line for one entry and one repository, naming what it reaches there."""
+        i, src, raw = key[:3]
+        s = sources[i]
+        paths = sorted(reached, key=home_path)
+        denies = [d for path in paths for d in reached[path] or ()]
+        missing = [home_path(path) for path in paths if reached[path] is None]
+        fixes = []
+        if denies:
+            fixes.append("deny in permissions.deny %s: %s" % (deny_where(s, src, raw), ", ".join(denies)))
+        if [] in reached.values():
+            fixes.append("remove or narrow the grant %s, since a deny does not clear a grant inside it"
+                         % deny_where(s, src, raw))
+        if missing:
+            fixes.append("narrow the grant %s. Don't deny %s, which does not exist: the sandbox holds that deny "
+                         "with an empty file, and Git fails on an empty commondir"
+                         % (deny_where(s, src, raw), " or ".join(missing)))
+        return ("EXPOSED  %s %s in %s reaches the git hooks or config of another repository (%s), where code "
+               "can be planted that runs outside the sandbox; %s%s"
+               % (src, raw, s["label"], ", ".join(home_path(x) for x in paths), "; ".join(fixes),
+                  short.get((i, src, raw), "")))
+
     if a.all:
-        for (i, src, raw, _), reached in hits.items():
-            s = sources[i]
-            paths = sorted(reached, key=home_path)
-            denies = [d for path in paths for d in reached[path] or ()]
-            missing = [home_path(path) for path in paths if reached[path] is None]
-            fixes = []
-            if denies:
-                fixes.append("deny in permissions.deny %s: %s" % (deny_where(s, src, raw), ", ".join(denies)))
-            if [] in reached.values():
-                fixes.append("remove or narrow the grant %s, since a deny does not clear a grant inside it"
-                             % deny_where(s, src, raw))
-            if missing:
-                fixes.append("narrow the grant %s. Don't deny %s, which does not exist: the sandbox holds that deny "
-                             "with an empty file, and Git fails on an empty commondir"
-                             % (deny_where(s, src, raw), " or ".join(missing)))
-            lines.append("EXPOSED  %s %s in %s reaches the git hooks or config of another repository (%s), where code "
-                         "can be planted that runs outside the sandbox; %s%s"
-                         % (src, raw, s["label"], ", ".join(home_path(x) for x in paths), "; ".join(fixes),
-                            short.get((i, src, raw), "")))
-        return lines
+        return [one_line(key, reached) for key, reached in hits.items()]
+    # A commondir that is there is not folded into a count (COMMONDIR_ROUTE_OPEN).
+    lines = [one_line(key, reached) for key, reached in hits.items() if key[4]]
     by_grant = {}  # (source index, key, entry) -> {Git directory: what it reaches there}
-    for (i, src, raw, gitdir), reached in hits.items():
-        by_grant.setdefault((i, src, raw), {})[gitdir] = reached
+    for (i, src, raw, gitdir, there), reached in hits.items():
+        if not there:
+            by_grant.setdefault((i, src, raw), {})[gitdir] = reached
     for (i, src, raw), repositories in by_grant.items():
         s = sources[i]
         count = len(repositories)
@@ -1140,6 +1168,30 @@ def git_lines(a, sources, grants_read, errors, notes):
                      "planted there that runs outside the sandbox; %s%s"
                      % (src, raw, s["label"], count, "repository" if count == 1 else "repositories", shown,
                         "; ".join(fixes), short.get((i, src, raw), "")))
+    return lines
+
+
+class OpenRoute:
+    """The repositories whose missing commondir file a session may create while COMMONDIR_ROUTE_OPEN, by real
+    Git directory, and the declared folders (in order) that a grant reaching one also reaches."""
+
+    def __init__(self):
+        self.repositories, self.unseen = {}, {}
+
+
+def open_route_lines(writable, listed):
+    """The one OPEN line for WRITABLE, followed, when LISTED, by a line for each repository; none when it is empty."""
+    count = len(writable.repositories)
+    if not count:
+        return []
+    short = (". A grant that reaches one also reaches what was not checked: %s, so there may be more"
+             % ", ".join(writable.unseen)) if writable.unseen else ""
+    lines = ["OPEN     .git/commondir of %d %s can be written by a session. Such a write can point Git at another "
+             "folder's hooks and config, and this route is not closed yet, so it changes no exit status; %s%s"
+             % (count, "repository" if count == 1 else "repositories",
+                "each repository is listed below" if listed else "check --all lists the repositories", short)]
+    if listed:
+        lines += ["         " + name for name in sorted(writable.repositories.values())]
     return lines
 
 
@@ -1701,7 +1753,7 @@ def settings_sources(a, settings, launch, composed):
     return out
 
 
-def exposed(a, rows, settings, errors):
+def exposed(a, rows, settings, errors, writable):
     """(lines, notes, composed): the EXPOSED lines for the rows marked keptOut and for each write entry that reaches
     another repository's git hooks or config, and the composed launch settings read (composed_sources). A file it
     cannot read is appended to ERRORS."""
@@ -1873,7 +1925,7 @@ def exposed(a, rows, settings, errors):
     for why, fix in opened if kept else []:
         lines.append("EXPOSED  %s, which opens every path to sessions, the kept-out path(s) included (%s); %s"
                      % (why, ", ".join(r["value"] for r in kept), fix))
-    lines += git_lines(a, sources, grants_read, errors, notes)
+    lines += git_lines(a, sources, grants_read, errors, notes, writable)
     if not kept:
         return lines, notes, composed
     notes.insert(0, "kept-out path(s) (%d) checked in %s and the base's in-session rows; read "
@@ -1919,8 +1971,9 @@ def cmd_check(a):
                             % (r["kind"], r["value"], r["tool"], home_path(a.settings), ".".join(ARRAYS[r["kind"]])))
     # A missing or broken matcher stops the kept-out check only: the other lines still print, then exit 2.
     matcher_error = None
+    writable = OpenRoute()
     try:
-        exposed_lines, exposed_notes, composed = exposed(a, rows, settings, errors)
+        exposed_lines, exposed_notes, composed = exposed(a, rows, settings, errors, writable)
     except MatcherUnavailable as e:
         exposed_lines, exposed_notes, composed, matcher_error = [], [], [], str(e)
     findings += exposed_lines
@@ -1991,6 +2044,8 @@ def cmd_check(a):
         print("note: " + n)
     for f in findings:
         print(f)
+    for line in open_route_lines(writable, a.all):  # not a finding: no exit status changes for it
+        print(line)
     for e in dict.fromkeys(errors):  # the kept-out reading and the admin-required one can raise the same line
         print("sandbox-grants: %s; it was skipped, and every other line is printed" % e, file=sys.stderr)
     if matcher_error:
@@ -2002,9 +2057,12 @@ def cmd_check(a):
     if findings:
         return 1
     n = len(SKIPS.shown)
-    print("sandbox-grants: every in-session grant (%d) is in %s%s" % (len(live_rows), home_path(a.settings), "" if not n
-          else "; %d declared folder%s not checked, so a grant that reaches %s is not shown clean"
-          % (n, " was" if n == 1 else "s were", "it" if n == 1 else "one")))
+    unseen = "" if not n else ("; %d declared folder%s not checked, so a grant that reaches %s is not shown clean"
+                               % (n, " was" if n == 1 else "s were", "it" if n == 1 else "one"))
+    print("sandbox-grants: every in-session grant (%d) is in %s%s%s" % (
+        len(live_rows), home_path(a.settings), unseen,
+        "; .git/commondir can be written (the OPEN line), so this is not a clean result"
+        if writable.repositories else ""))
     return 0
 
 

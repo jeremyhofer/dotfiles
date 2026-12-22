@@ -671,6 +671,10 @@ printf '%s\n' "$out" | grep -q 'OK .*Tier G' || { echo "FAIL(G1): clean grants n
 stub_sg 0 "NOT CHECKED  ~/planted (declared)"; sgrun "$tmp/sg.json"
 printf '%s\n' "$out" | grep -q 'OK .*Tier G.*1 declared folder(s) not checked' || { echo "FAIL(G1b): a folder not checked is not counted"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'planted' && { echo "FAIL(G1b): the tier names a path"; echo "$out"; exit 1; }
+# The tool exits 0 beside its OPEN line, and the tier must not call that clean.
+stub_sg 0 "OPEN     .git/commondir of 3 repositories can be written by a session"; sgrun "$tmp/sg.json"
+printf '%s\n' "$out" | grep -q 'OK .*Tier G' && { echo "FAIL(G1c): an open route is reported as OK"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q 'advisory .*Tier G:.*commondir.*not a clean result' || { echo "FAIL(G1c): the open route is not said"; echo "$out"; exit 1; }
 stub_sg 1 "MISSING  write grant ~/a (a) is not in x
 INERT    p: sandbox.excludedCommands in /r/.claude/settings.local.json"; sgrun "$tmp/sg.json"
 [ "$rc" -eq 0 ] || { echo "FAIL(G2): findings changed the exit status to $rc"; echo "$out"; exit 1; }
