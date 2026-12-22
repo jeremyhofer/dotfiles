@@ -18,8 +18,9 @@ Giving a subagent `isolation: worktree` creates a worktree on a fresh branch for
 - **The dispatching session owns the cleanup**: review, land, then remove, as above.
   - A subagent's finished worktree stays in the worktree directory.
   - Once its work is landed, the person removes it in their own terminal.
-  - First do the checks in Removing it. Then run `worktree-removable` and hand its commands to your
-    program manager. Where it could not check, hand over `worktree-removable <repo>`.
+  - First do the checks in Removing it.
+  - When a removal list is due, not after each land, hand your program manager
+    `worktree-removable <repo>`. In a sandbox the tool prints no removal.
   - A session that ends with unlanded work in a worktree it created names it in its handoff.
 
 No session runs a removal, its subagents included.

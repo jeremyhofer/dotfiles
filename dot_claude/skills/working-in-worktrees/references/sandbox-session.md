@@ -50,8 +50,8 @@ machine where Claude Code's hooks are not available, has none of them.
   included, and `claude-worktree-hook` refuses every form. The removal is the person's step, in their
   own terminal.
 - **From a sandbox, hand over the command that lists.** `worktree-removable` cannot see processes
-  there, so it lists no removal. Give your program manager `worktree-removable <repo>` for the
-  person to run.
+  there, so it prints no removal. When a removal list is due, not after each land, give your program
+  manager `worktree-removable <repo>` for the person to run.
 - **Write a document that names a removal command with the Write tool.** `claude-worktree-hook`
   reads a Bash command's text, so a heredoc or an `echo` that holds `wt remove` or
   `git worktree remove` is refused, as if it ran the removal. The Write and Edit tools pass no

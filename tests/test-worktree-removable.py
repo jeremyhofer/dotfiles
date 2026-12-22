@@ -123,7 +123,7 @@ def test_the_commands_are_marked_as_the_users_to_run_in_their_terminal(repo: Pat
     wt = add(repo, "landed2")
     commit(wt, "a2")
     git("merge", "-q", "--ff-only", "landed2", cwd=repo)
-    head = lines(lister(repo))[0]
+    head = lines(lister(repo))[1]
     assert "for the user's terminal" in head and "a session does not run them" in head, head
 
 
@@ -143,8 +143,16 @@ def test_a_cherry_picked_branch_counts_as_landed(repo: Path) -> None:
     assert "every commit already in main" in entry(lister(repo), "removable", "picked")
 
 
+def detached_landed(repo: Path, name: str) -> Path:
+    """A detached worktree with a commit of its own, fast-forwarded into main."""
+    wt = add(repo, name, "--detach")
+    commit(wt, "own-" + name)
+    git("merge", "-q", "--ff-only", git("rev-parse", "HEAD", cwd=wt), cwd=repo)
+    return wt
+
+
 def test_a_detached_landed_worktree_gets_the_git_removal(repo: Path) -> None:
-    path = add(repo, "detached", "--detach")
+    path = detached_landed(repo, "detached")
     r = lister(repo)
     out = lines(r)
     assert out[out.index(entry(r, "removable", "detached")) + 1] == f"git worktree remove {path}"
@@ -227,36 +235,91 @@ def test_a_commit_that_was_reset_away_does_not_count(repo: Path) -> None:
     assert "no commit of its own" in entry(lister(repo), "kept", "undone")
 
 
-def land(repo: Path, wt: Path, command: str) -> None:
+def land(repo: Path, wt: Path, command: str) -> subprocess.CompletedProcess:
     env = {**ENV, "LAND_LEAK_CMD": "true", "LAND_SLOT_CMD": "true", "LAND_SLOT_WAIT_MIN": "0"}
-    subprocess.run([sys.executable, str(LAND), command], cwd=wt, env=env, check=True,
-                   capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return subprocess.run([sys.executable, str(LAND), command], cwd=wt, env=env, check=True,
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
 
-def landed_by_land_with_no_reflog(repo: Path, name: str) -> Path:
+# A branch made at a commit that already existed: its reflog holds no commit, so only land's record
+# can speak for it. The date puts its creation well before the landing.
+def landed_by_land(repo: Path, name: str, **config: str) -> Path:
     git("config", "land.gate", "true", cwd=repo)
-    wt = add(repo, name)
-    commit(wt, "own-" + name)
-    land(repo, wt, "check")
-    land(repo, wt, "merge")
-    git("reflog", "expire", "--expire=all", "--all", cwd=repo)
-    return wt
+    for key, value in config.items():
+        git("config", "land." + key, value, cwd=repo)
+    side = add(repo, name + "-side", "--detach")
+    commit(side, "own-" + name)
+    path = repo / ".claude" / "worktrees" / name
+    subprocess.run(["git", "worktree", "add", "-q", str(path), "-b", name,
+                    git("rev-parse", "HEAD", cwd=side)], cwd=repo, check=True,
+                   env={**ENV, "GIT_COMMITTER_DATE": "@1000000 +0000"})
+    land(repo, path, "check")
+    land(repo, path, "merge")
+    return path
 
 
-def test_a_branch_that_land_recorded_is_listed_without_a_reflog(repo: Path) -> None:
-    landed_by_land_with_no_reflog(repo, "recorded")
+def record_of(repo: Path) -> Path:
+    return repo / ".git" / "land" / "landed"
+
+
+def test_a_branch_that_land_recorded_is_listed_though_its_reflog_holds_no_commit(repo: Path) -> None:
+    landed_by_land(repo, "recorded")
     assert "landed: in main" in entry(lister(repo), "removable", "recorded")
-    (repo / ".git" / "land" / "landed").unlink()
+    record_of(repo).unlink()
     assert "no commit of its own" in entry(lister(repo), "kept", "recorded")
 
 
+def test_a_record_with_no_reflog_beside_it_is_not_believed(repo: Path) -> None:
+    landed_by_land(repo, "expired")
+    git("reflog", "expire", "--expire=all", "--all", cwd=repo)
+    assert "no commit of its own" in entry(lister(repo), "kept", "expired")
+
+
+def test_lands_no_ff_merge_records_the_branch_it_landed(repo: Path) -> None:
+    wt = landed_by_land(repo, "merged-in", merge="no-ff")
+    sha, _, branch = record_of(repo).read_text().rstrip("\n").split(" ", 2)
+    assert (sha, branch) == (git("rev-parse", "HEAD", cwd=wt), "merged-in")
+    assert "landed: in main" in entry(lister(repo), "removable", "merged-in")
+
+
+def test_land_from_a_detached_head_records_nothing(repo: Path) -> None:
+    git("config", "land.gate", "true", cwd=repo)
+    wt = add(repo, "headless", "--detach")
+    commit(wt, "own-headless")
+    land(repo, wt, "check")
+    land(repo, wt, "merge")
+    assert git("rev-parse", "main", cwd=repo) == git("rev-parse", "HEAD", cwd=wt)
+    assert not record_of(repo).exists()
+
+
+def test_a_record_that_cannot_be_written_only_warns(repo: Path) -> None:
+    git("config", "land.gate", "true", cwd=repo)
+    wt = add(repo, "unwritable")
+    commit(wt, "own-unwritable")
+    land(repo, wt, "check")
+    record_of(repo).mkdir()
+    r = land(repo, wt, "merge")
+    assert "landed, but not recorded" in r.stderr, r.stderr
+    assert git("rev-parse", "main", cwd=repo) == git("rev-parse", "HEAD", cwd=wt)
+
+
+def test_land_records_the_branch_name_though_a_tag_shares_it(repo: Path) -> None:
+    git("config", "land.gate", "true", cwd=repo)
+    wt = add(repo, "tagged")
+    commit(wt, "own-tagged")
+    git("tag", "tagged", "main", cwd=repo)
+    land(repo, wt, "check")
+    land(repo, wt, "merge")
+    assert record_of(repo).read_text().rstrip("\n").endswith(" tagged"), record_of(repo).read_text()
+
+
 def test_an_old_record_does_not_speak_for_a_new_branch_of_the_same_name(repo: Path) -> None:
-    wt = landed_by_land_with_no_reflog(repo, "again")
-    record = repo / ".git" / "land" / "landed"
-    sha, _, branch = record.read_text().split(" ", 2)
-    record.write_text(f"{sha} 1000000 {branch}")  # landed long before the branch below was made
+    wt = landed_by_land(repo, "again")
     git("worktree", "remove", str(wt), cwd=repo)
     git("branch", "-q", "-D", "again", cwd=repo)
+    record = record_of(repo)
+    sha, _, branch = record.read_text().split(" ", 2)
+    record.write_text(f"{sha} 1000000 {branch}")  # landed long before the branch below is made
     add(repo, "again")
     assert "no commit of its own" in entry(lister(repo), "kept", "again")
 
@@ -302,7 +365,7 @@ def test_where_processes_are_hidden_nothing_is_listed(repo: Path) -> None:
     r = lister(repo, WORKTREE_REMOVABLE_VIEW="partial")
     assert "could not check whether it is in use" in entry(r, "kept", "unseen")
     assert not [l for l in lines(r) if l.startswith(("removable", "wt remove", "git worktree remove"))], r.stdout
-    assert "run `worktree-removable` in your own terminal" in r.stdout
+    assert "run this in your own terminal" in r.stdout
 
 
 def test_a_process_seen_from_a_partial_view_is_still_named(repo: Path) -> None:
@@ -467,8 +530,262 @@ def test_it_removes_nothing(repo: Path) -> None:
 def test_run_from_inside_a_worktree_it_reports_the_main_checkout(repo: Path) -> None:
     wt = landed(repo, "inside")
     r = lister(wt)
-    assert lines(r)[0].startswith(f"{repo}:"), r.stdout
+    assert lines(r)[1].startswith(f"{repo}:"), r.stdout
     entry(r, "removable", "inside")
+
+
+# -- detached worktrees ---------------------------------------------------------------------------
+
+def test_a_detached_worktree_with_no_commit_of_its_own_is_kept(repo: Path) -> None:
+    add(repo, "looking", "--detach")
+    assert "no commit of its own" in entry(lister(repo), "kept", "looking")
+
+
+def test_a_detached_worktree_that_left_a_commit_behind_is_kept(repo: Path) -> None:
+    wt = detached_landed(repo, "wandered")
+    commit(wt, "left-behind")
+    git("checkout", "-q", "HEAD~1", cwd=wt)
+    assert "its reflog holds a commit that is not on main" in entry(lister(repo), "kept", "wandered")
+
+
+def test_a_branch_worktree_that_left_a_detached_commit_behind_is_kept(repo: Path) -> None:
+    wt = landed(repo, "strayed")
+    git("checkout", "-q", "--detach", cwd=wt)
+    commit(wt, "only-detached")
+    git("checkout", "-q", "strayed", cwd=wt)
+    assert "a commit that no branch's reflog has" in entry(lister(repo), "kept", "strayed")
+
+
+def test_an_amended_branch_that_landed_is_listed(repo: Path) -> None:
+    wt = add(repo, "amended")
+    commit(wt, "draft")
+    git("commit", "-q", "--amend", "-m", "final", cwd=wt)
+    git("merge", "-q", "--ff-only", "amended", cwd=repo)
+    entry(lister(repo), "removable", "amended")
+
+
+def stop_rebase(wt: Path) -> None:
+    subprocess.run(["git", "rebase", "-q", "--exec", "false", "HEAD~1"], cwd=wt, env=ENV,
+                   capture_output=True)
+
+
+def start_bisect(wt: Path) -> None:
+    git("bisect", "start", cwd=wt)
+
+
+def marker(name: str):
+    def plant(wt: Path) -> None:
+        where = Path(git("rev-parse", "--absolute-git-dir", cwd=wt))
+        (where / name).write_text(git("rev-parse", "HEAD", cwd=wt) + "\n")
+    return plant
+
+
+@pytest.mark.parametrize("start,what", [
+    (stop_rebase, "a rebase"), (start_bisect, "a bisect"), (marker("MERGE_HEAD"), "a merge"),
+    (marker("CHERRY_PICK_HEAD"), "a cherry-pick"), (marker("REVERT_HEAD"), "a revert")],
+    ids=["rebase", "bisect", "merge", "cherry-pick", "revert"])
+def test_a_worktree_in_the_middle_of_an_operation_is_kept(repo: Path, start, what: str) -> None:
+    wt = detached_landed(repo, "midway")
+    start(wt)
+    assert f"in the middle of {what}" in entry(lister(repo), "kept", "midway")
+
+
+# -- a branch name that was used before ------------------------------------------------------------
+
+def other_branch_landed(repo: Path) -> None:
+    """Branch `other`, whose commit is cherry-picked into main."""
+    wt = add(repo, "other")
+    commit(wt, "theirs")
+    commit(repo, "main-on")
+    git("cherry-pick", "other", cwd=repo)
+
+
+def landed_long_ago(repo: Path, name: str) -> Path:
+    """As `landed`, with the worktree and its commit dated well in the past."""
+    path = repo / ".claude" / "worktrees" / name
+    old = {**ENV, "GIT_COMMITTER_DATE": "@1000000 +0000"}
+    subprocess.run(["git", "worktree", "add", "-q", str(path), "-b", name], cwd=repo, env=old, check=True)
+    (path / ("own-" + name)).write_text("x\n")
+    git("add", "own-" + name, cwd=path)
+    subprocess.run(["git", "commit", "-q", "-m", name], cwd=path, env=old, check=True)
+    git("merge", "-q", "--ff-only", name, cwd=repo)
+    return path
+
+
+@pytest.mark.parametrize("main_moves", [False, True], ids=["same-commit", "another-commit"])
+def test_a_reused_name_does_not_inherit_the_old_commits(repo: Path, main_moves: bool) -> None:
+    wt = landed_long_ago(repo, "reused")
+    entry(lister(repo), "removable", "reused")
+    git("worktree", "remove", str(wt), cwd=repo)
+    if main_moves:
+        commit(repo, "main-on")
+    git("worktree", "add", "-q", "-B", "reused", str(wt), "main", cwd=repo)
+    assert "no commit of its own" in entry(lister(repo), "kept", "reused")
+
+
+def test_a_branch_moved_by_branch_f_does_not_inherit_the_old_commits(repo: Path) -> None:
+    wt = landed(repo, "forced")
+    git("worktree", "remove", str(wt), cwd=repo)
+    commit(repo, "main-on")
+    git("branch", "-f", "forced", "main", cwd=repo)
+    git("worktree", "add", "-q", str(wt), "forced", cwd=repo)
+    assert "no commit of its own" in entry(lister(repo), "kept", "forced")
+
+
+def test_a_reset_to_another_commit_drops_the_older_commits(repo: Path) -> None:
+    wt = landed(repo, "moved")
+    commit(repo, "main-on")
+    git("reset", "-q", "--hard", "main", cwd=wt)
+    assert "no commit of its own" in entry(lister(repo), "kept", "moved")
+
+
+def test_a_reset_in_place_keeps_the_commits(repo: Path) -> None:
+    wt = landed(repo, "steady")
+    git("reset", "-q", "--hard", "HEAD", cwd=wt)
+    entry(lister(repo), "removable", "steady")
+
+
+def test_another_branchs_commits_are_not_this_ones(repo: Path) -> None:
+    mine = add(repo, "mine")
+    other_branch_landed(repo)
+    git("reset", "-q", "--hard", "other", cwd=mine)
+    r = lister(repo)
+    assert "no commit of its own" in entry(r, "kept", "mine")
+    entry(r, "removable", "other")
+
+
+# -- nested worktrees, odd names, errors, tags -----------------------------------------------------
+
+def test_a_worktree_that_contains_another_is_kept(repo: Path) -> None:
+    outer = landed(repo, "outer")
+    (repo / ".git" / "info" / "exclude").write_text("inner/\n")
+    git("worktree", "add", "-q", str(outer / "inner"), "-b", "inner", cwd=repo)
+    assert "contains another worktree" in entry(lister(repo), "kept", "outer")
+
+
+@pytest.mark.parametrize("subject", [b"a\xe2\x80\xa8b", b"a\x0cb", b"a\xff\xfeb"],
+                         ids=["line-separator", "form-feed", "not-utf-8"])
+def test_an_odd_commit_subject_is_read(repo: Path, subject: bytes) -> None:
+    wt = add(repo, "odd")
+    (wt / "odd").write_text("x\n")
+    git("add", "odd", cwd=wt)
+    subprocess.run(["git", "commit", "-q", "-F", "-"], cwd=wt, env=ENV, input=subject, check=True)
+    git("merge", "-q", "--ff-only", "odd", cwd=repo)
+    r = lister(repo)
+    assert r.returncode == 0, r.stderr
+    assert "landed: in main" in entry(r, "removable", "odd")
+
+
+@pytest.mark.parametrize("directory,branch", [
+    ("sep", "a\u2028b"), ("new\nline", "newline"), ("latin", os.fsdecode(b"n\xe9"))],
+    ids=["branch-with-line-separator", "path-with-newline", "branch-not-utf-8"])
+def test_a_name_no_command_can_hold_is_kept_and_the_rest_judged(repo: Path, directory: str,
+                                                                branch: str) -> None:
+    landed(repo, "plain")
+    path = repo / ".claude" / "worktrees" / directory
+    git("worktree", "add", "-q", str(path), "-b", branch, cwd=repo)
+    r = lister(repo)
+    assert r.returncode == 0, r.stderr
+    assert "cannot be written in a command" in r.stdout, r.stdout
+    entry(r, "removable", "plain")
+
+
+def test_a_command_is_quoted_for_the_shell(repo: Path) -> None:
+    path = repo / ".claude" / "worktrees" / "semi"
+    git("worktree", "add", "-q", str(path), "-b", "x;true", cwd=repo)
+    commit(path, "own-semi")
+    git("merge", "-q", "--ff-only", "x;true", cwd=repo)
+    assert "wt remove --no-hooks --foreground 'x;true'" in lines(lister(repo))
+
+
+def test_an_error_on_one_worktree_keeps_it_and_judges_the_others(repo: Path, monkeypatch) -> None:
+    mod = load(TOOL, "worktree_removable_errors")
+    monkeypatch.setenv("WORKTREE_REMOVABLE_VIEW", "whole")
+    landed(repo, "broken")
+    landed(repo, "fine")
+    real = mod.dirty
+
+    def dirty(path):
+        if path.endswith("broken"):
+            raise OSError("planted")
+        return real(path)
+
+    monkeypatch.setattr(mod, "dirty", dirty)
+    removable, kept = mod.assess(str(repo), str(repo / ".git"))[:2]
+    assert [wt["branch"] for wt, _ in removable] == ["fine"]
+    assert [(wt["branch"], why) for wt, why in kept] == [("broken", "could not be judged: OSError: planted")]
+
+
+def test_a_tag_named_like_the_branch_changes_nothing(repo: Path) -> None:
+    wt = add(repo, "twin")
+    commit(wt, "picked-one")
+    commit(repo, "main-on")
+    git("cherry-pick", "twin", cwd=repo)
+    git("tag", "twin", "twin", cwd=repo)
+    commit(wt, "not-on-main")
+    assert "its work is not on main" in entry(lister(repo), "kept", "twin")
+
+
+def test_a_tag_named_main_changes_nothing(repo: Path) -> None:
+    wt = add(repo, "shadowed")
+    commit(wt, "not-on-main")
+    git("tag", "main", "shadowed", cwd=repo)
+    assert "its work is not on main" in entry(lister(repo), "kept", "shadowed")
+
+
+# -- what it says, and what it leaves alone --------------------------------------------------------
+
+def test_a_push_is_mentioned_only_for_a_branch_on_a_remote(repo: Path) -> None:
+    here = add(repo, "here")
+    commit(here, "h")
+    there = add(repo, "there")
+    commit(there, "t")
+    git("push", "-q", "origin", "there", cwd=there)
+    r = lister(repo)
+    here_why = entry(r, "kept", "here").split("]  ")[1]
+    there_why = entry(r, "kept", "there").split("]  ")[1]
+    assert here_why.startswith("its work is not on main") and "push" not in here_why, here_why
+    assert "may have been squashed" in here_why, here_why
+    assert there_why.startswith("its work is not on main") and "pushed" in there_why, there_why
+
+
+def test_a_forced_view_says_so_first_and_is_not_in_the_help(repo: Path) -> None:
+    first = lines(lister(repo))[0]
+    assert "WORKTREE_REMOVABLE_VIEW" in first and "do not hand this list on" in first, first
+    assert "WORKTREE_REMOVABLE_VIEW" not in lister(Path("--help")).stdout
+
+
+def test_a_partial_view_says_why_there_are_no_commands(repo: Path) -> None:
+    landed(repo, "unseen")
+    r = lister(repo, WORKTREE_REMOVABLE_VIEW="partial")
+    assert lines(r)[0].startswith(f"{repo}: NO REMOVAL COMMANDS"), r.stdout
+    assert "does not say that there is nothing to remove" in lines(r)[0], r.stdout
+    assert "could not check 1: unseen" in r.stdout, r.stdout
+    assert lines(r)[-1] == f"worktree-removable {repo}", r.stdout
+    assert "0 removable" not in r.stdout
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_proc_that_hides_this_process_from_itself_is_partial(monkeypatch) -> None:
+    mod = load(TOOL, "worktree_removable_self")
+    real = mod.os.readlink
+
+    def readlink(path, *a, **k):
+        if str(path).startswith(f"/proc/{os.getpid()}/"):
+            raise PermissionError(path)
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(mod.os, "readlink", readlink)
+    assert mod.proc_processes()[1] == "/proc does not show this process its own files"
+
+
+def test_reading_a_worktree_does_not_rewrite_its_index(repo: Path) -> None:
+    wt = landed(repo, "stale")
+    index = Path(git("rev-parse", "--absolute-git-dir", cwd=wt)) / "index"
+    os.utime(wt / "own-stale", (1000000, 1000000))  # git status would refresh the index
+    before = index.read_bytes()
+    lister(repo)
+    assert index.read_bytes() == before
 
 
 def test_not_a_repository_exits_2(tmp_path: Path) -> None:

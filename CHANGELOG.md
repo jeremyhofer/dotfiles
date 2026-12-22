@@ -56,16 +56,23 @@ entry that names another entry "below" can mean one in an archive.
 Nothing to do. `worktree-removable` listed worktrees that still held work.
 
 - **In use.** It keeps a worktree where a live process has its working folder or an open file, and
-  one that is locked.
-- **Sandbox.** A sandbox hides processes. There the tool lists nothing as removable, and names the
-  worktrees it could not check. Run it in your own terminal for the removal commands. A session
-  hands you that command in place of the lines.
-- **Pushed only.** A branch that is on `origin` and not on the default branch is kept. So is a
-  branch whose two or more commits were squashed into one, and one with a merge commit that the default branch lacks.
-- **No commit yet.** A branch with no commit of its own is kept under "no commit yet", with the age
-  of its worktree. The evidence of a commit is the branch's reflog or `land`'s new record.
+  one that is locked. It keeps one that contains another worktree, and one with a rebase, bisect,
+  merge, cherry-pick or revert under way.
+- **Sandbox.** A sandbox hides processes. There the tool prints NO REMOVAL COMMANDS and why, names
+  the worktrees it could not check, and gives the command for your own terminal. An empty list there
+  does not mean that there is nothing to remove. A session hands you that one command, when a list is
+  due.
+- **Pushed only.** A branch that is on a remote and not on the default branch is kept. So is a
+  branch whose two or more commits were squashed into one, and one with a merge commit that the
+  default branch lacks.
+- **No commit yet.** A worktree with no commit of its own is kept under "no commit yet", with its
+  age. For a branch, the evidence is its reflog or `land`'s new record. A commit older than the
+  worktree, or older than the branch's last reset, does not count.
+- **Detached.** A detached worktree is kept when its HEAD reflog holds a commit that the default
+  branch lacks. So is a worktree on a branch, when that commit is in no branch's reflog either.
 - **`land`** adds each branch it lands to `landed`, beside its `passed` ledger in the repository's
-  Git folder. A branch landed earlier, or by another tool, is judged by its reflog alone.
+  Git folder.
+- **The removal refusal** of `claude-worktree-hook` now asks a session for that one command.
 
 ## 2026-12-22 (`stage`, `handoff --set` and `place` refuse planted links; nothing to do)
 

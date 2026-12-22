@@ -3,11 +3,13 @@
 
     worktree-removable [REPO...]    each REPO (default: the repository of the current directory)
 
-Read-only: it removes nothing, fetches nothing, contacts no remote and writes nothing.
+Read-only: it removes nothing, fetches nothing, contacts no remote and writes nothing (it runs git
+with GIT_OPTIONAL_LOCKS=0, so a status does not rewrite an index).
 
-A linked worktree may be removed when all of these hold:
+A linked worktree may be removed when all of these hold. In a doubtful case it is kept.
   - it is not in use: no live process has its working folder or an open file in it, and it carries no
     lock (`git worktree lock`, which Claude Code also uses on the worktrees it locks);
+  - it contains no other worktree, and no rebase, bisect, merge, cherry-pick or revert is under way;
   - its tree is clean: `git status` shows no staged, unstaged or untracked entry, an untracked
     sandbox placeholder aside (the rule `land` applies: a device file of any name, or an empty
     unwritable file under a name a Claude Code sandbox masks);
@@ -15,19 +17,28 @@ A linked worktree may be removed when all of these hold:
     of it, or `git cherry` finds every commit of its branch there (a cherry-picked or rebased
     landing). A branch that is only pushed is not removable. Neither is a branch squashed from
     several commits, or one with a merge commit that the default branch lacks;
-  - its branch has a commit of its own. The evidence is a commit in the branch's reflog that HEAD
-    still holds, or `land`'s record of the landing. A new branch looks landed, so it is kept under
-    "no commit yet", with the age of its worktree. A branch landed by another tool stays there when
-    its reflog holds no commit: it was made from commits that already existed, or the entries expired.
-A worktree whose directory is gone is kept, and so is one that holds the default branch.
+  - it has a commit of its own. For a branch, the evidence is a commit in its reflog that HEAD still
+    holds, or `land`'s record of the landing beside a reflog. Only what follows the last time the
+    branch was created or reset counts, and only what is no older than the worktree. A new branch looks landed, so it is kept under "no commit
+    yet", with the age of its worktree. A detached worktree needs a commit in its own HEAD reflog,
+    and every commit that reflog names must be on the default branch. A worktree on a branch is also
+    kept when its HEAD reflog names a commit that no branch's reflog has and the default branch
+    lacks, as a commit made while detached does; a rebase's entries are passed over.
+
+Never listed, though the work landed: a branch rebased through a conflict and then fast-forwarded
+by something other than `land`; a worktree added for a branch after its last commit, unless `land`
+then recorded it; a branch made from commits that already existed, or whose reflog
+expired, unless `land` recorded it and the reflog remains; a branch or path holding characters that
+a command cannot carry. A worktree whose directory is gone is kept, and so is one that holds the
+default branch, and one the tool cannot judge, with the error.
 
 Processes. On Linux it reads /proc/<pid>/cwd, exe, fd and maps. On macOS it runs `lsof`. It sees
 only what the user may read, so another user's process, root's included, is missed. So is a session
 or subagent that works in a worktree and has no process there at that moment, unless it holds a lock.
-A sandbox hides processes. Where the tool cannot see the machine's processes, it lists nothing as
-removable and says which worktrees it could not check: run it in your own terminal then. It can see
-them on Linux only from the first process namespace, so a container cannot; on macOS only outside a
-sandbox. WORKTREE_REMOVABLE_VIEW=whole|partial overrides that answer, for the tests.
+A sandbox hides processes. Where the tool cannot see the machine's processes, it prints NO REMOVAL
+COMMANDS and why, names the worktrees it could not check, and gives the command to run in your own
+terminal. That is not a sign that there is nothing to remove. It can see them on Linux only from the
+first process namespace, so a container cannot; on macOS only outside a sandbox.
 
 Output, for each REPO: one line naming it, then for each removable worktree its path, its branch
 and why its work is on the default branch, and on the next line the removal command for the user's
@@ -41,6 +52,7 @@ repository. The default branch is origin's HEAD where it is set, else `main`.
 """
 import ctypes
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -69,13 +81,23 @@ class NotARepo(Exception):
 
 
 def git(where, *args):
-    return subprocess.run([GIT, "-C", where, *args], capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL)
+    """Run git, reading its output as bytes that may not be UTF-8, with no newline translation:
+    a commit subject or a path can hold anything."""
+    r = subprocess.run([GIT, "-C", where, *args], capture_output=True, stdin=subprocess.DEVNULL,
+                       env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+    r.stdout = r.stdout.decode("utf-8", "surrogateescape")
+    r.stderr = r.stderr.decode("utf-8", "replace")
+    return r
 
 
 def out(where, *args):
     r = git(where, *args)
-    return r.stdout.strip() if r.returncode == 0 else ""
+    return r.stdout.rstrip("\n") if r.returncode == 0 else ""
+
+
+def shown(text):
+    """`text` on one line that any terminal can print."""
+    return text if text.isprintable() else text.encode("unicode_escape", "backslashreplace").decode()
 
 
 def placeholder(root, name):
@@ -108,12 +130,13 @@ def dirty(path):
 
 
 def worktrees(repo):
-    """The linked worktrees: dicts of path, head, branch (or None), locked, prunable."""
-    r = git(repo, "worktree", "list", "--porcelain")
+    """Every worktree, the main one first: dicts of path, head, branch (or None), locked (the
+    reason, or None), prunable and bare."""
+    r = git(repo, "worktree", "list", "--porcelain", "-z")
     if r.returncode != 0:
         raise NotARepo(r.stderr.strip())
     found, cur = [], None
-    for line in r.stdout.splitlines() + [""]:
+    for line in r.stdout.split("\0"):
         if line.startswith("worktree "):
             cur = {"path": line[len("worktree "):], "head": "", "branch": None,
                    "locked": None, "prunable": False, "bare": False}
@@ -132,7 +155,7 @@ def worktrees(repo):
         elif line == "":
             found.append(cur)
             cur = None
-    return found[1:]  # the first entry is the main worktree
+    return found
 
 
 def default_branch(repo):
@@ -202,6 +225,20 @@ def lsof_processes():
     return found, None
 
 
+def sees_itself():
+    """Can this process read its own working folder, open files and mappings in /proc?"""
+    base = f"/proc/{os.getpid()}"
+    try:
+        with open(os.path.realpath(__file__), "rb") as probe:
+            os.readlink(f"{base}/cwd")
+            if os.readlink(f"{base}/fd/{probe.fileno()}") != os.path.realpath(__file__):
+                return False
+        with open(f"{base}/maps", "rb") as f:
+            return bool(f.read(1))
+    except OSError:
+        return False
+
+
 def proc_processes():
     def read(path):
         try:
@@ -237,7 +274,7 @@ def proc_processes():
         except OSError:
             command = "?"
         found += [(pid, command, fd, path) for fd, path in links]
-    return found, None
+    return found, None if sees_itself() else "/proc does not show this process its own files"
 
 
 def processes():
@@ -261,58 +298,137 @@ def user_of(path, entries):
 
 
 def on_default(repo, wt, targets):
-    """(why its work is on the default branch or None, whether the patch ids said so)."""
-    head, branch = wt["head"], wt["branch"]
-    for target in targets:
-        if ancestor(repo, head, target):
-            return f"landed: in {target}", False
-    for target in targets:
-        if not branch:
+    """Why its work is on the default branch, or None."""
+    head = wt["head"]
+    for name, ref in targets:
+        if ancestor(repo, head, ref):
+            return f"landed: in {name}"
+    for name, ref in targets:
+        if not wt["branch"]:
             break
         # git cherry passes over merge commits, so one on the branch alone would go unread
-        if out(repo, "rev-list", "--merges", "--count", f"{target}..{head}") != "0":
+        if out(repo, "rev-list", "--merges", "--count", f"{ref}..{head}") != "0":
             continue
-        r = git(repo, "cherry", target, branch)
+        # the commit, not the branch's short name: a tag of that name would be read first
+        r = git(repo, "cherry", ref, head)
         lines = r.stdout.splitlines()
         if r.returncode == 0 and lines and all(l.startswith("-") for l in lines):
-            return f"landed: every commit already in {target}", True
-    return None, False
+            return f"landed: every commit already in {name}"
+    return None
 
 
-def recorded_by_land(common, branch, head, born):
-    """Did `land` land this branch at this HEAD? A record older than the branch is another's."""
+def not_on_default(repo, branch, target):
+    why = f"its work is not on {target}"
+    if not branch:
+        return why
+    why += " (it may have been squashed there from several commits)"
+    refs = out(repo, "for-each-ref", "--format=%(refname)", "refs/remotes").split("\n")
+    if any(ref.split("/", 3)[3:] == [branch] for ref in refs):
+        why += "; it is pushed to a remote, which does not count"
+    return why
+
+
+def reflog(where, ref):
+    """[(sha, subject, unix time)] of `ref`, newest first."""
+    fields = out(where, "log", "-g", "-z", "--date=unix", "--format=%H%x00%gs%x00%gd", ref,
+                 "--").split("\0")
+    return [(sha, subject, int(when.rsplit("@{", 1)[1].rstrip("}")))
+            for sha, subject, when in zip(fields[0::3], fields[1::3], fields[2::3])]
+
+
+def makes_a_commit(subject):
+    return subject.startswith(("commit", "cherry-pick", "revert", "am:", "rebase (pick)"))
+
+
+def on_history(repo, sha, ref):
+    """Does `ref` hold commit `sha`, by hash or by patch id? A merge commit only by hash."""
+    if ancestor(repo, sha, ref):
+        return True
+    if git(repo, "rev-parse", "--verify", "--quiet", f"{sha}^2").returncode == 0:
+        return False
+    return out(repo, "cherry", ref, sha, f"{sha}~1").startswith("-")
+
+
+def recorded_by_land(common, branch, head, since):
+    """Did `land` land this branch at this HEAD, after `since`?"""
     try:
-        with open(os.path.join(common, "land", "landed"), errors="replace") as f:
+        with open(os.path.join(common, "land", "landed"), encoding="utf-8",
+                  errors="surrogateescape") as f:
             for line in f:
                 part = line.rstrip("\n").split(" ", 2)
                 if len(part) == 3 and part[0] == head and part[2] == branch:
-                    if born is None or (part[1].isdigit() and int(part[1]) >= born):
+                    if part[1].isdigit() and int(part[1]) > since:
                         return True
     except OSError:
         pass
     return False
 
 
-def own_commit(repo, common, branch, head, by_patch):
-    """Has the branch a commit of its own? A new branch and one that was fast-forwarded into the
-    default branch look the same in the graph, so this asks the reflog and `land`'s record."""
-    log = [line.split("\0") for line in
-           out(repo, "log", "-g", "--date=unix", "--format=%H%x00%gs%x00%gd",
-               f"refs/heads/{branch}", "--").splitlines()]
-    created = bool(log) and log[-1][1].startswith("branch: Created")
-    born = int(log[-1][2].rsplit("@{", 1)[1].rstrip("}")) if created else None
-    if recorded_by_land(common, branch, head, born):
+def made(wt):
+    """When the worktree was made: the oldest entry of its HEAD reflog, else its `.git` file."""
+    log = reflog(wt["path"], "HEAD")
+    return log[-1][2] if log else int(os.path.getmtime(os.path.join(wt["path"], ".git")))
+
+
+def own_commit(repo, common, branch, head, since):
+    """Has the branch a commit of its own, made or landed since `since`, when its worktree was made?
+    A new branch and one that was fast-forwarded into the default branch look the same in the graph,
+    so this asks the reflog and `land`'s record. Creating or resetting the branch starts it over:
+    what is older may be another branch's of the same name. git writes no entry for a reset to the
+    commit the branch is on, so a commit older than the worktree does not count either."""
+    log = reflog(repo, f"refs/heads/{branch}")
+    if not log:
+        return False
+    start = len(log) - 1
+    for i, (sha, subject, _) in enumerate(log):
+        moved = i == len(log) - 1 or log[i + 1][0] != sha
+        if subject.startswith("branch: ") or (moved and (not subject or subject.startswith("reset:"))):
+            start = i
+            break
+    # a record must be later than the creation or reset, and no older than the worktree
+    if recorded_by_land(common, branch, head, max(log[start][2], since - 1)):
         return True
-    for sha, subject, _ in log:
-        if subject.startswith(("commit", "cherry-pick", "revert", "am:")):
-            if ancestor(repo, sha, head):
-                return True
-            # rebased since: the same change under another hash
-            if out(repo, "cherry", head, sha, f"{sha}~1").startswith("-"):
-                return True
-    # Landed by patch id, the branch holds commits the default branch does not. They are its own
-    # unless the branch has not moved since it was made (from another branch's commits).
-    return by_patch and not (created and len(log) == 1)
+    return any(makes_a_commit(subject) and when >= since and on_history(repo, sha, head)
+               for sha, subject, when in log[:start + 1])
+
+
+def left_detached(repo, wt, targets):
+    """A commit of a branch worktree's HEAD reflog that would go with it: in no branch's reflog, as
+    one made while detached is, and not on the default branch. A rebase's own entries are passed
+    over: what it writes on the way is rewritten. Returns the sha, or None."""
+    known = set(out(repo, "log", "-g", "--format=%H", "--branches", "--").split())
+    for sha, subject, _ in reflog(wt["path"], "HEAD"):
+        step = subject.split(":", 1)[0]
+        if step.startswith("rebase") or (step.startswith("pull") and step.endswith(")")):
+            continue
+        if sha not in known and not any(on_history(repo, sha, ref) for _, ref in targets):
+            return sha
+    return None
+
+
+def detached_doubt(repo, wt, targets):
+    """(why a detached worktree is kept or None, whether that is for want of a commit of its own).
+    Its HEAD reflog goes with it, so a commit named only there would be lost."""
+    log = reflog(wt["path"], "HEAD")
+    if not any(makes_a_commit(subject) for _, subject, _ in log):
+        return "no commit of its own seen in its HEAD reflog", True
+    for sha in dict.fromkeys(sha for sha, _, _ in log):
+        if not any(on_history(repo, sha, ref) for _, ref in targets):
+            return f"its reflog holds a commit that is not on {targets[0][0]}: {sha[:12]}", False
+    return None, False
+
+
+UNDER_WAY = (("rebase-merge", "a rebase"), ("rebase-apply", "a rebase or `git am`"),
+             ("BISECT_LOG", "a bisect"), ("MERGE_HEAD", "a merge"),
+             ("CHERRY_PICK_HEAD", "a cherry-pick"), ("REVERT_HEAD", "a revert"),
+             ("sequencer", "a cherry-pick or revert"))
+
+
+def under_way(gitdir):
+    for name, what in UNDER_WAY:
+        if os.path.lexists(os.path.join(gitdir, name)):
+            return what
+    return None
 
 
 def age(path):
@@ -323,62 +439,86 @@ def age(path):
     return f"made {days} day{'' if days == 1 else 's'} ago"
 
 
+def judge(repo, common, wt, target, targets, others, entries):
+    """(verdict, reason) for one worktree: "removable", "kept", or "new" (kept: no commit yet)."""
+    if wt["prunable"] or not os.path.isdir(wt["path"]):
+        return "kept", "its directory is gone (`git worktree prune` clears the entry)"
+    if wt["branch"] == target:
+        return "kept", "holds the default branch"
+    if not (wt["path"] + (wt["branch"] or "")).isprintable():
+        return "kept", "its path or branch has characters that cannot be written in a command"
+    if wt["locked"] is not None:
+        reason = " ".join(wt["locked"].split())
+        return "kept", f"locked: {reason}" if reason else "locked"
+    root = os.path.realpath(wt["path"])
+    for other in others:
+        if os.path.realpath(other).startswith(root + os.sep):
+            return "kept", f"contains another worktree, which its removal would delete: {other}"
+    used = user_of(wt["path"], entries)
+    if used:
+        return "kept", used
+    gitdir = out(wt["path"], "rev-parse", "--absolute-git-dir")
+    if not gitdir:
+        return "kept", "git cannot read its status"
+    what = under_way(gitdir)
+    if what:
+        return "kept", f"in the middle of {what}"
+    d = dirty(wt["path"])
+    if d is None:
+        return "kept", "git cannot read its status"
+    if d:
+        more = f" and {len(d) - 3} more" if len(d) > 3 else ""
+        return "kept", "not clean: " + ", ".join(d[:3]) + more
+    why = on_default(repo, wt, targets)
+    if why is None:
+        return "kept", not_on_default(repo, wt["branch"], target)
+    if wt["branch"]:
+        if not own_commit(repo, common, wt["branch"], wt["head"], made(wt)):
+            return "new", ("no commit of its own seen in its reflog or in land's record since the "
+                           f"worktree was made; {age(wt['path'])}")
+        stray = left_detached(repo, wt, targets)
+        if stray:
+            return "kept", (f"its HEAD reflog holds a commit that no branch's reflog has and "
+                            f"{target} lacks: {stray[:12]}")
+    else:
+        doubt, unused = detached_doubt(repo, wt, targets)
+        if doubt:
+            return ("new", f"{doubt}; {age(wt['path'])}") if unused else ("kept", doubt)
+    return "removable", why
+
+
 def assess(repo, common):
-    """(removable, kept, new, partial): the first three are lists of (worktree, reason), `new` the
-    kept ones with no commit yet; `partial` says why processes could not all be seen, when that
-    alone kept a worktree."""
+    """(removable, kept, new, partial, unchecked): removable, kept and new are lists of (worktree,
+    reason), `new` the kept ones with no commit yet; `partial` says why processes could not all be
+    seen, or None; `unchecked` lists the worktrees that this alone kept."""
     target = default_branch(repo)
-    targets = [name for name, ref in ((target, f"refs/heads/{target}"),
-                                      (f"origin/{target}", f"refs/remotes/origin/{target}"))
-               if out(repo, "rev-parse", "--verify", "--quiet", ref)]
+    # full ref names: a tag called like a branch would be read before it
+    targets = [(name, ref) for name, ref in ((target, f"refs/heads/{target}"),
+                                             (f"origin/{target}", f"refs/remotes/origin/{target}"))
+               if git(repo, "rev-parse", "--verify", "--quiet", ref).returncode == 0]
     found = worktrees(repo)
     entries, partial = processes()
-    removable, kept, new, unchecked = [], [], [], False
-    for wt in found:
+    lists = {"removable": [], "kept": [], "new": []}
+    unchecked = []
+    for wt in found[1:]:  # the first entry is the main worktree
         if wt["bare"]:
             continue  # a bare container's root
-        if wt["prunable"] or not os.path.isdir(wt["path"]):
-            kept.append((wt, "its directory is gone (`git worktree prune` clears the entry)"))
-            continue
-        if wt["branch"] == target:
-            kept.append((wt, "holds the default branch"))
-            continue
-        if wt["locked"] is not None:
-            reason = " ".join(wt["locked"].split())
-            kept.append((wt, f"locked: {reason}" if reason else "locked"))
-            continue
-        used = user_of(wt["path"], entries)
-        if used:
-            kept.append((wt, used))
-            continue
-        d = dirty(wt["path"])
-        if d is None:
-            kept.append((wt, "git cannot read its status"))
-            continue
-        if d:
-            more = f" and {len(d) - 3} more" if len(d) > 3 else ""
-            kept.append((wt, "not clean: " + ", ".join(d[:3]) + more))
-            continue
-        why, by_patch = on_default(repo, wt, targets)
-        if why is None:
-            kept.append((wt, f"its work is not on {target} (pushed only, or squashed from several commits)"))
-            continue
-        if wt["branch"] and not own_commit(repo, common, wt["branch"], wt["head"], by_patch):
-            new.append((wt, "no commit of its own seen in its reflog or in land's record; "
-                            f"{age(wt['path'])}"))
-            continue
-        if partial:
-            unchecked = True
-            kept.append((wt, f"could not check whether it is in use ({why})"))
-            continue
-        removable.append((wt, why))
-    return removable, kept, new, partial if unchecked else None
+        others = [w["path"] for w in found if w["path"] != wt["path"]]
+        try:
+            verdict, why = judge(repo, common, wt, target, targets, others, entries)
+        except Exception as e:  # one worktree's surprise keeps that one, not the answer
+            verdict, why = "kept", f"could not be judged: {type(e).__name__}: {e}"
+        if verdict == "removable" and partial:
+            unchecked.append(wt)
+            verdict, why = "kept", f"could not check whether it is in use ({partial})"
+        lists[verdict].append((wt, why))
+    return lists["removable"], lists["kept"], lists["new"], partial, unchecked
 
 
 def removal(wt):
     if wt["branch"]:
-        return f"wt remove --no-hooks --foreground {wt['branch']}"
-    return f"git worktree remove {wt['path']}"
+        return f"wt remove --no-hooks --foreground {shlex.quote(wt['branch'])}"
+    return f"git worktree remove {shlex.quote(wt['path'])}"
 
 
 def main(argv):
@@ -390,6 +530,10 @@ def main(argv):
         return 2
     repos = argv or ["."]
     status = 0
+    sys.stdout.reconfigure(errors="backslashreplace")
+    if os.environ.get("WORKTREE_REMOVABLE_VIEW") == "whole":  # the tests' override
+        print("WORKTREE_REMOVABLE_VIEW=whole overrides the check for hidden processes, a test "
+              "setting: do not hand this list on")
     for given in repos:
         root = out(given, "rev-parse", "--show-toplevel") if os.path.isdir(given) else ""
         if not root:
@@ -399,27 +543,43 @@ def main(argv):
         common = out(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
         main_root = os.path.dirname(common) if common.endswith("/.git") else root
         try:
-            removable, kept, new, partial = assess(main_root, common)
+            removable, kept, new, partial, unchecked = assess(main_root, common)
         except NotARepo as e:
             print(f"worktree-removable: {given}: {e}", file=sys.stderr)
             status = 2
             continue
-        print(f"{main_root}: commands for the user's terminal, each run from here as a command of its own; "
-              "a session does not run them, it hands them to its program manager")
-        for wt, why in removable:
-            print(f"  removable  {wt['path']}  [{wt['branch'] or 'no branch'}]  {why}")
-            print(f"             {removal(wt)}")
-        for wt, why in kept:
-            print(f"  kept       {wt['path']}  [{wt['branch'] or 'no branch'}]  {why}")
-        if new:
-            print("  no commit yet (kept):")
-        for wt, why in new:
-            print(f"  kept       {wt['path']}  [{wt['branch']}]  {why}")
-        if partial:
-            print(f"  processes not all visible: {partial}. For the commands, run `worktree-removable` "
-                  "in your own terminal")
-        print(f"  {len(removable)} removable, {len(kept) + len(new)} kept")
+        report(main_root, removable, kept, new, partial, unchecked)
     return status
+
+
+def row(kind, wt, why):
+    print(f"  {kind:<10} {shown(wt['path'])}  [{shown(wt['branch'] or 'no branch')}]  {shown(why)}")
+
+
+def report(root, removable, kept, new, partial, unchecked):
+    if partial:
+        print(f"{shown(root)}: NO REMOVAL COMMANDS: this run cannot see all the machine's processes "
+              f"({partial}), so it cannot tell which worktrees are free. This does not say that "
+              "there is nothing to remove.")
+    else:
+        print(f"{shown(root)}: commands for the user's terminal, each run from here as a command of "
+              "its own; a session does not run them, it hands them to its program manager")
+    for wt, why in removable:
+        row("removable", wt, why)
+        print(f"             {removal(wt)}")
+    for wt, why in kept:
+        row("kept", wt, why)
+    if new:
+        print("  no commit yet (kept):")
+    for wt, why in new:
+        row("kept", wt, why)
+    if partial:
+        names = ", ".join(shown(wt["branch"] or wt["path"]) for wt in unchecked)
+        print(f"  could not check {len(unchecked)}{': ' + names if names else ''}")
+        print(f"  {len(kept) + len(new)} kept. For the removal commands, run this in your own terminal:")
+        print(f"    worktree-removable {shlex.quote(root)}")
+    else:
+        print(f"  {len(removable)} removable, {len(kept) + len(new)} kept")
 
 
 if __name__ == "__main__":

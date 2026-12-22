@@ -159,7 +159,7 @@ class Repo:
         path = os.path.join(self.common, "land", "landed")
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "a") as f:
+            with open(path, "a", encoding="utf-8", errors="surrogateescape") as f:
                 f.write(f"{head} {int(time.time())} {branch}\n")
         except OSError as e:
             print(f"land: '{branch}' landed, but not recorded in {path}: {e}", file=sys.stderr)
@@ -418,8 +418,10 @@ def cmd_merge(repo):
         raise Refused("; ".join(problems))
     head, tree, tip = info["head"], info["tree"], info["tip"]
     where = repo.checkout_of(repo.branch)
-    landing = out(repo.root, "rev-parse", "--abbrev-ref", "HEAD")  # "HEAD" when detached
-    msg = f"Merge branch '{landing}' into {repo.branch}"
+    # not --abbrev-ref, which answers heads/<name> where a tag shares the name
+    landing = git(repo.root, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+    landing = landing.removeprefix("refs/heads/")  # empty when detached
+    msg = f"Merge branch '{landing or 'HEAD'}' into {repo.branch}"
     if where:
         if repo.dirty(where):
             raise Refused(f"the worktree {where} has '{repo.branch}' checked out and is dirty; "
@@ -444,7 +446,7 @@ def cmd_merge(repo):
     if got != tree:
         raise Refused(f"'{repo.branch}' now has tree {got[:12]}, not the passed {tree[:12]}; "
                       "inspect it before pushing anything.")
-    if landing != "HEAD":
+    if landing:
         repo.record_landed(landing, head)
     print(f"land: '{repo.branch}' is now {new_tip[:12]} (tree {tree[:12]}, {repo.mode}). Not pushed.")
     return 0
