@@ -35,13 +35,16 @@ Entries are newest first.
 ## 2026-12-22 (seam-probe: `deny-missing` gains the arm `present`, and `--arm` runs one arm alone; nothing to do)
 
 The case `shared-repo-seats deny-missing` tested a denied path that is missing. Its new arm `present` tests
-one that exists: `<repo>/.git/commondir`, holding one dot, in `denyWrite`. It passes only when three things hold.
+one that exists: `<repo>/.git/commondir`, holding one dot, in `denyWrite`. It passes only when four things hold.
 
 - A session can't write, delete, rename or replace the file.
 - `git status`, `add`, `commit` and a branch switch work inside.
 - Outside, git works throughout and names the same common dir as before.
+- In a test repository that holds the file, a worktree can be made, moved, repaired after a plain `mv` and
+  removed. The same steps run without the file, and the arm prints each difference.
 
-Its plant `deny-dropped-present` leaves the path out of `denyWrite` and must come out FAIL.
+Two plants must come out FAIL. `deny-dropped-present` leaves the path out of `denyWrite`.
+`life-record-changed` changes the test worktree's own `commondir`, and starts no session.
 
 `run`, `red` and `verify` take `--arm ARM`, for a case that declares `arms` with their minutes. Only that arm
 and its plants run: `seam-probe verify shared-repo-seats deny-missing --arm present`, from a plain terminal.

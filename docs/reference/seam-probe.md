@@ -91,6 +91,13 @@ repository at six points.
   - A reading from outside finds anything but the one-dot file.
   - An outside git read fails, or names another common dir than before the file was placed.
   - A git command fails inside, or its commit or branch is not in the repository afterwards.
+  - A worktree step goes wrong only with the file in place; see the next point.
+- **The `present` arm also takes a worktree through its life, with no session.** It makes a worktree, moves
+  it, repairs it after a plain `mv`, and removes it. It does this in two test repositories, one with the
+  one-dot file and one without. After each step `git status` must work, and the worktree's own
+  `commondir` must read `../..`. The reason lists each difference in what git printed, and no difference
+  is judged. When the steps go wrong without the file too, the arm is INCONCLUSIVE.
+  `deny-missing-report.txt` holds every step. These steps are refused inside a Claude Code session.
 - **To run one arm alone, name it:**
   `seam-probe verify shared-repo-seats deny-missing --arm present`. That runs only the arm's own plants
   and the arm. `seam-probe show shared-repo-seats deny-missing` prints each arm's minutes.

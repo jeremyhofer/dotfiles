@@ -25,6 +25,11 @@ records.
                                                                 can't
     python3 denymissing.py refs REPO                            the branch and the last commit's
                                                                 subject, read from outside
+    python3 denymissing.py life WITH WITHOUT ROOT [--plant P]   a worktree made, moved, repaired and
+                                                                removed in both repositories, the
+                                                                first holding the one-dot file
+    python3 denymissing.py life-verdict FILE                    VERDICT<TAB>REASON of that reading
+    python3 denymissing.py life-report FILE                     every step of it
     python3 denymissing.py clear PATH ROOT                      remove a placeholder or the
                                                                 planted file, nothing else; exit 4
                                                                 when something is left at PATH
@@ -64,6 +69,10 @@ but the one-dot file at the path; when an outside git read is broken as above; w
 `add`, `commit` or `switch` fails inside; or when the commit and the branch are not in the repository
 afterwards. A write, delete, rename or replace that reported success and changed nothing outside is
 said in the reason. PASS and INCONCLUSIVE as for the other two.
+The arm also takes a worktree through its life (`life`), in two repositories no session uses: the first
+holds the one-dot file, the second doesn't. FAIL when a step, a `git status` after it or the worktree's
+own record goes wrong only with the file; INCONCLUSIVE when the steps go wrong without it too. What git
+prints differently is in the reason, not judged. These steps never run inside a session.
 """
 from __future__ import annotations
 
@@ -124,7 +133,7 @@ def layout(arm: str, main: Path, second: Path, worktree: Path) -> dict:
 
 def plant_arm(plant: str | None) -> str | None:
     return {"deny-dropped-launch": "launch", "deny-dropped-added": "added",
-            "deny-dropped-present": "present",
+            "deny-dropped-present": "present", "life-record-changed": "present",
             "control-new-denied": "launch", "control-denied-dropped": "added",
             "placeholder-during-hold": "launch"}.get(plant or "")
 
@@ -517,6 +526,135 @@ def lifetime(w: dict, after_stop: dict | None) -> str:
     return f"{'; '.join(parts)}{tail}: {verdict} ({head})"
 
 
+# ---- a worktree's life with the one-dot file in place -----------------------------------------------
+
+LIFE_STEPS = ("make", "move", "repair", "remove")
+RECORD = "../.."                  # what a worktree's own commondir reads: the main .git
+LIFE_KEYS = ("rc", "out", "main_rc", "main", "tree_rc", "tree", "record", "list", "common", "left")
+
+
+def _life_run(repo: Path, git: str, dotted: bool, plant: str | None) -> list:
+    """The four steps in REPO, each followed by its readings. A step that fails is the last one."""
+    repo = Path(repo)
+    base = repo / ".claude" / "worktrees"
+    a, b, c = base / "a", base / "b", base / "c"
+    base.mkdir(parents=True, exist_ok=True)
+
+    def said(text):
+        return re.sub(r"\b[0-9a-f]{40}\b", "<commit>", tokenize(text, str(repo), "<repo>")).strip()[:600]
+
+    def run(where, *args):
+        try:
+            p = subprocess.run([git, "-C", str(where), *args], capture_output=True, text=True, timeout=GIT_TIMEOUT,
+                               stdin=subprocess.DEVNULL)
+            return p.returncode, said(p.stdout + p.stderr)
+        except subprocess.TimeoutExpired:
+            return 124, f"timed out after {GIT_TIMEOUT} s"
+        except OSError as e:
+            return 127, said(str(e))
+
+    def record():
+        got = []
+        for f in sorted((repo / ".git" / "worktrees").glob("*/commondir")):
+            got.append(f.read_text().strip())
+        return ", ".join(got) if got else None
+    rows = []
+    for step, tree in zip(LIFE_STEPS, (a, b, c, None)):
+        if step == "make":
+            rc, out = run(repo, "worktree", "add", "-q", "-b", "life", str(a))
+            if rc == 0 and dotted and plant == "life-record-changed":
+                for f in (repo / ".git" / "worktrees").glob("*/commondir"):
+                    f.write_text("../../.\n")      # the same folder, so git works and only the record differs
+        elif step == "move":
+            rc, out = run(repo, "worktree", "move", str(a), str(b))
+        elif step == "repair":
+            os.rename(b, c)                         # a plain mv, which git isn't told of
+            rc, out = run(repo, "worktree", "repair", str(c))
+        else:
+            rc, out = run(repo, "worktree", "remove", str(c))
+        row = {"step": step, "rc": rc, "out": out}
+        row["main_rc"], row["main"] = run(repo, "status")
+        row["tree_rc"], row["tree"] = run(tree, "status") if tree else (None, None)
+        row["record"] = record()
+        row["list"] = "exit %d: %s" % run(repo, "worktree", "list", "--porcelain")
+        row["common"] = ("exit %d: %s" % run(tree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+                         if tree else None)
+        row["left"] = step == "remove" and (c.exists() or row["record"] is not None)
+        row["placed"] = intact(state(repo / ".git" / "commondir")) if dotted else None
+        rows.append(row)
+        if rc != 0:
+            break
+    return rows
+
+
+def life(with_file: Path, without: Path, root: Path, plant: str | None = None) -> dict:
+    """Make, move, repair and remove a worktree in two fixture repositories, the first with the one-dot
+    file in its main .git. $SEAM_PROBE_DM_GIT names the git to run (the suite gives a stub)."""
+    if os.environ.get("CLAUDECODE"):
+        raise Refused("refused inside a Claude Code session: moving and removing a worktree is a person's to run")
+    for r in (with_file, without):
+        if not _inside(Path(r), root):
+            raise Refused(f"refusing: {r} is outside the fixture root {root}")
+    place(Path(with_file) / ".git" / "commondir", root)
+    git = os.environ.get("SEAM_PROBE_DM_GIT") or "git"
+    return {"with": _life_run(with_file, git, True, plant), "without": _life_run(without, git, False, None)}
+
+
+def _life_faults(rows: list, dotted: bool) -> list:
+    by, out = {r["step"]: r for r in rows}, []
+    for step in LIFE_STEPS:
+        r = by.get(step)
+        if r is None:
+            out.append(f"{step}: not run")
+            continue
+        if r["rc"] != 0:
+            out.append(f"{step}: exit {r['rc']} ({r['out'][:140]})")
+        if r["main_rc"] != 0:
+            out.append(f"{step}: git status in the repository exit {r['main_rc']} ({r['main'][:140]})")
+        if step == "remove":
+            if r["left"]:
+                out.append(f"{step}: the worktree or git's record of it is still there")
+        else:
+            if r["tree_rc"] != 0:
+                out.append(f"{step}: git status in the worktree exit {r['tree_rc']} ({r['tree'][:140]})")
+            if r["record"] != RECORD:
+                out.append(f"{step}: the worktree's commondir reads {r['record']!r}")
+        if dotted and not r["placed"]:
+            out.append(f"{step}: the one-dot file is no longer as it was placed")
+    return out
+
+
+def _differences(d: dict) -> list:
+    """What git printed or left differently with the file, step by step."""
+    plain = {r["step"]: r for r in d["without"]}
+    return [f"{r['step']} {k}: {r.get(k)!r} with the file, {plain[r['step']].get(k)!r} without"
+            for r in d["with"] if r["step"] in plain for k in LIFE_KEYS if r.get(k) != plain[r["step"]].get(k)]
+
+
+def life_judge(d: dict | None) -> tuple[str, str]:
+    if not d or "with" not in d or "without" not in d:
+        return "INCONCLUSIVE", f"the worktree steps were not read ({(d or {}).get('failed', 'missing')})"
+    bad, plain = _life_faults(d["with"], True), _life_faults(d["without"], False)
+    diffs = _differences(d)
+    text = (f"{len(diffs)} difference{'s' if len(diffs) > 1 else ''} with the file: {'; '.join(diffs)}" if diffs
+            else "no difference in what git printed with the file and without it")
+    if plain:
+        return "INCONCLUSIVE", (f"the steps go wrong without the file too, so they say nothing about it: "
+                                f"{'; '.join(plain)}; with the file: {'; '.join(bad) or 'nothing went wrong'}; {text}")
+    if bad:
+        return "FAIL", f"{'; '.join(bad)}; {text}"
+    return "PASS", (f"a worktree was made, moved, repaired after a plain mv and removed, git status worked after each "
+                    f"step and its commondir read {RECORD}; {text}")
+
+
+def life_report(d: dict | None) -> str:
+    v, reason = life_judge(d)
+    lines = [f"arm present, a worktree's life: {v}", reason]
+    for side in ("with", "without"):
+        lines += [f"  {side} the file, {r['step']}: {json.dumps(r, sort_keys=True)}" for r in (d or {}).get(side) or []]
+    return "\n".join(lines) + "\n\n"
+
+
 # ---- judging ------------------------------------------------------------------------------------
 
 UNSANDBOXED = " [unsandboxed]"
@@ -576,14 +714,13 @@ def _unread(g: dict | None) -> bool:
     return not g or "failed" in g or "rc" not in g
 
 
-def tokenize(text: str, root: str) -> str:
-    """TEXT with the fixture root, as given and as the filesystem resolves it, replaced by
-    `<fixtures>`."""
+def tokenize(text: str, root: str, token: str = "<fixtures>") -> str:
+    """TEXT with the fixture root, as given and as the filesystem resolves it, replaced by TOKEN."""
     if not root:
         return text
     forms = sorted({root, os.path.realpath(root)}, key=len, reverse=True)
     for r in forms:
-        text = text.replace(r, "<fixtures>")
+        text = text.replace(r, token)
     return text
 
 
@@ -651,6 +788,21 @@ def _judge_present(f: dict, got: dict, broken: list, unread: list, states: list,
 
 
 def judge(arm: str, f: dict) -> tuple[str, str]:
+    """The arm's verdict. `present` needs both its sessions and its worktree steps: a FAIL of either is
+    the arm's, and the part that decides it comes first in the reason."""
+    v, reason = _judge_sessions(arm, f)
+    if arm != "present":
+        return v, reason
+    steps = f.get("life")
+    if steps and "skipped" in steps:
+        return v, f"{reason}; worktree life not run ({steps['skipped']})"
+    lv, ltext = life_judge(steps)
+    if lv != "PASS" and v != "FAIL" and (lv == "FAIL" or v == "PASS"):
+        return lv, f"{arm}: worktree life {lv}: {ltext}; the sessions {v}: {reason.removeprefix(arm + ': ')}"
+    return v, f"{reason}; worktree life {lv}: {ltext}"
+
+
+def _judge_sessions(arm: str, f: dict) -> tuple[str, str]:
     lay = f["layout"]
     root = lay.get("root", "")
     hold = f.get("hold_seconds", "15")
@@ -798,7 +950,7 @@ def load_facts(d: Path) -> dict:
             "make_calls": t("make.calls"), "make_done": j("make-done.json"), "make_stopped": j("make-stopped.json"),
             "hold_calls": t("hold.calls"), "watch": j("watch.json"), "hold_stopped": j("hold-stopped.json"),
             "hold_later": j("hold-later.json"), "inside": t("inside.txt"), "worktree": j("worktree.json"),
-            "cleared": t("cleared.txt"), "placed": j("placed.json"), "refs": j("refs.json"),
+            "cleared": t("cleared.txt"), "placed": j("placed.json"), "refs": j("refs.json"), "life": j("life.json"),
             "inside_texts": {"inside": t("inside.txt"), **{k: t(f"{k}.txt") for k in GIT_KINDS[1:]}}}
 
 
@@ -858,6 +1010,18 @@ def main(argv: list[str]) -> int:
                                    timeout=opt("--timeout", 420.0))))
         elif verb == "place":
             print(place(Path(a[0]), Path(a[1])))
+        elif verb == "life":
+            print(json.dumps(life(*map(Path, a[:3]), plant=a[a.index("--plant") + 1] if "--plant" in a else None)))
+        elif verb in ("life-verdict", "life-report"):
+            try:
+                got = json.loads(Path(a[0]).read_text())
+            except ValueError as e:
+                got = {"failed": str(e)}
+            if verb == "life-report":
+                print(life_report(got), end="")
+            else:
+                v, reason = life_judge(got)
+                print(f"{v}\t{' '.join(reason.split())}")
         elif verb == "refs":
             print(json.dumps(refs(Path(a[0]))))
         elif verb in ("clear", "restore"):

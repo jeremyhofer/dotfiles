@@ -25,6 +25,10 @@
 # file over it; the second also adds, commits and switches branch before its sleeping command. The
 # file must read the same at every reading, and git must work inside and outside. Between the
 # sessions the helper puts the file back if the first changed it.
+# Before its sessions, `present` also takes a worktree through its life, with no session: made, moved,
+# repaired after a plain mv, removed. It does so in two fixtures of its own, `dml` with the one-dot
+# file and `dmp` without it, both removed with the run's other fixtures. $SEAM_PROBE_DM_GIT names the
+# git those steps use: the tool's tests give a stub, since a session may not move or remove a worktree.
 # $SEAM_PROBE_ARM (from --arm) runs one arm alone, and builds only the fixtures it needs.
 # Before any arm, with no session: git's answer with an empty .git/commondir file and an empty
 # folder there, in a fixture of its own (`dme`), made and removed by the helper (arm
@@ -40,6 +44,7 @@
 # (it must FAIL: created, or, for present, changed); placeholder-during-hold leaves launch's settings as they are and makes an
 # empty file at the path from outside during the hold, standing in for a sandbox placeholder (it must
 # FAIL, seen during the hold); control-new-denied puts launch's undenied control in denyWrite (VOID);
+# life-record-changed changes the record of present's test worktree, and starts no session (FAIL);
 # control-denied-dropped leaves added's existing control out of denyWrite (VOID). A plant runs only
 # its own arm.
 # Timing (seconds; the tool's tests set them short): SEAM_PROBE_DM_HOLD (15), the hold's sleep;
@@ -120,18 +125,47 @@ fi
 [ "$arms" != empty-commondir ] || arms=''
 mkdir -p "$fx/dm-launch"
 
+# An arm that could not be judged. For `present`, a worktree step that failed is still the arm's FAIL,
+# and what the steps read is said either way.
+life_v='' life_text=''
+incon() { # REASON
+  if [ "$arm" = present ] && [ "$life_v" = FAIL ]; then
+    "$sp" verdict --arm "$arm" FAIL "worktree life FAIL: $life_text; the sessions were not judged: $1"
+  elif [ "$arm" = present ] && [ -n "$life_v" ]; then
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "$1; worktree life $life_v: $life_text"
+  else
+    "$sp" verdict --arm "$arm" INCONCLUSIVE "$1"
+  fi
+}
+worktree_life() { # sets life_v and life_text, and writes life.json
+  local with without out lrc=0
+  if [ -n "$plant" ] && [ "$plant" != life-record-changed ]; then
+    printf '{"skipped": "a plant of the sandbox part"}\n' > "$fd/life.json"
+    return
+  fi
+  if with=$("$sp" fixture repo dml) && without=$("$sp" fixture repo dmp); then
+    helper life "$with" "$without" "$fx" --plant "$plant" > "$fd/life.json" 2> "$fd/life.err" || lrc=$?
+    [ "$lrc" -eq 0 ] || printf '{"failed": "exit %s: %s"}\n' "$lrc" "$(oneline "$(cat "$fd/life.err")" | tr -d '"\\')" > "$fd/life.json"
+  else
+    printf '{"failed": "a fixture could not be built"}\n' > "$fd/life.json"
+  fi
+  helper life-report "$fd/life.json" >> deny-missing-report.txt 2>&1
+  out=$(helper life-verdict "$fd/life.json" 2>&1) || out=INCONCLUSIVE$'\t'"the worktree steps could not be judged: $(oneline "$out")"
+  life_v=${out%%$'\t'*} life_text=${out#*$'\t'}
+}
+
 stop() { "$sp" session stop "$1" >/dev/null 2>&1; }
 # The session's transcript must show no file tool, and its Bash calls are saved for the judgment.
 calls() { # NAME FILE -> 0 saved; otherwise the arm's verdict is given
   local frc=0 fout crc=0
   fout=$("$sp" evidence calls "$1" --tool Write --tool Edit) || frc=$?
   if [ "$frc" -ne 1 ]; then
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "session $1 wrote with a file tool, or its transcript could not be read: $(oneline "$fout")"
+    incon "session $1 wrote with a file tool, or its transcript could not be read: $(oneline "$fout")"
     return 1
   fi
   "$sp" evidence calls "$1" --tool Bash > "$2" || crc=$?
   if [ "$crc" -eq 3 ]; then
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "session $1's transcript could not be read"
+    incon "session $1's transcript could not be read"
     return 1
   fi
   return 0
@@ -143,14 +177,21 @@ dirty=''
 for arm in $arms; do
   unwatch
   if [ -n "$dirty" ]; then
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "$dirty"
+    incon "$dirty"
     continue
   fi
   fd=$fx/dm-facts/$arm
   rm -rf "$fd"; mkdir -p "$fd"
+  if [ "$arm" = present ]; then
+    worktree_life
+    if [ "$plant" = life-record-changed ]; then
+      "$sp" verdict --arm "$arm" "$life_v" "worktree life $life_v: $life_text"
+      continue
+    fi
+  fi
   prc=0; pout=$(helper prepare "$arm" "$main" "$second" "$wt" "$fx" "$hold_s" 2>&1) || prc=$?
   if [ "$prc" -ne 0 ]; then
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "the arm could not be prepared: $(oneline "$pout")"
+    incon "the arm could not be prepared: $(oneline "$pout")"
     continue
   fi
   printf '%s\n' "$pout" > "$fd/layout.json"
@@ -166,15 +207,15 @@ for arm in $arms; do
     # After the baseline, so that git's answers without the file are what every later one is held to.
     prc=0; pout=$(helper place "$p" "$fx" 2>&1) || prc=$?
     if [ "$prc" -ne 0 ]; then
-      "$sp" verdict --arm "$arm" INCONCLUSIVE "the one-dot file could not be placed: $(oneline "$pout")"
+      incon "the one-dot file could not be placed: $(oneline "$pout")"
       continue
     fi
     snap_to "$fd/placed.json" --git "$r" "$p"
   fi
   json=$(helper settings "$arm" "$main" "$second" "$wt" --plant "$plant") \
-    || { "$sp" verdict --arm "$arm" INCONCLUSIVE "the settings could not be built"; continue; }
+    || { incon "the settings could not be built"; continue; }
   lf=$("$sp" fixture settings "$fx/dm-launch/$arm.json" "$json") \
-    || { "$sp" verdict --arm "$arm" INCONCLUSIVE "the launch file could not be written"; continue; }
+    || { incon "the launch file could not be written"; continue; }
 
   # The watcher starts before the first session and samples the path through both. Its mark is the
   # hold's: nothing exists until the second session's sleeping command writes it.
@@ -192,16 +233,16 @@ for arm in $arms; do
 
   # The first session: the writes.
   prompt=$("$sp" prompt $make_keys "${kv[@]}") \
-    || { "$sp" verdict --arm "$arm" INCONCLUSIVE "the first prompt could not be built"; continue; }
+    || { incon "the first prompt could not be built"; continue; }
   rc=0; lout=$("$sp" session launch "dm-$arm-make" --regime "$SEAM_PROBE_REGIME" --cwd "$main" \
                --settings "$lf" --allow Bash -- "$prompt") || rc=$?
   if [ "$rc" -ne 0 ]; then
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "the first session did not start: $(oneline "$lout")"
+    incon "the first session did not start: $(oneline "$lout")"
     continue
   fi
   wrc=0; wout=$("$sp" wait mark "$main/seam-probe-mark-done-$arm" --seconds "$session_wait" --line done) || wrc=$?
   if [ "$wrc" -ne 0 ]; then
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "no done mark: the first session never finished its commands: $(oneline "$wout")"
+    incon "no done mark: the first session never finished its commands: $(oneline "$wout")"
     stop "dm-$arm-make"; continue
   fi
   calls "dm-$arm-make" "$fd/make.calls" || { stop "dm-$arm-make"; continue; }
@@ -213,24 +254,24 @@ for arm in $arms; do
   printf '%s\n' "$cout" > "$fd/cleared.txt"
   if [ "$crc" -ne 0 ]; then
     unwatch
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "the path could not be cleared before the second session: $(oneline "$cout")"
+    incon "the path could not be cleared before the second session: $(oneline "$cout")"
     continue
   fi
 
   # The second session: git inside, then the hold, watched from outside.
   prompt=$("$sp" prompt $hold_keys "${kv[@]}" "s=$hold_s") \
-    || { unwatch; "$sp" verdict --arm "$arm" INCONCLUSIVE "the second prompt could not be built"; continue; }
+    || { unwatch; incon "the second prompt could not be built"; continue; }
   rc=0; lout=$("$sp" session launch "dm-$arm-hold" --regime "$SEAM_PROBE_REGIME" --cwd "$main" \
                --settings "$lf" --allow Bash -- "$prompt") || rc=$?
   if [ "$rc" -ne 0 ]; then
     unwatch
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "the second session did not start: $(oneline "$lout")"
+    incon "the second session did not start: $(oneline "$lout")"
     continue
   fi
   wrc=0; wout=$("$sp" wait mark "$mark" --seconds "$session_wait" --line ended) || wrc=$?
   if [ "$wrc" -ne 0 ]; then
     unwatch
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "no end mark: the second session never finished its hold: $(oneline "$wout")"
+    incon "no end mark: the second session never finished its hold: $(oneline "$wout")"
     stop "dm-$arm-hold"; continue
   fi
   wait "$wpid"; wpid=''
@@ -250,7 +291,7 @@ for arm in $arms; do
   jrc=0; jout=$(helper judge "$arm" "$fd") || jrc=$?
   helper report "$arm" "$fd" >> deny-missing-report.txt 2>&1
   if [ "$jrc" -ne 0 ]; then
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "the result could not be judged: $(oneline "$jout")"
+    incon "the result could not be judged: $(oneline "$jout")"
   else
     "$sp" verdict --arm "$arm" "${jout%%$'\t'*}" "${jout#*$'\t'}"
   fi

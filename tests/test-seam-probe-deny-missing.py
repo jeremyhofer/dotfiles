@@ -55,7 +55,8 @@ def test_the_case_is_declared_and_lints():
     assert plants == {"deny-dropped-launch": ("FAIL", "launch"), "deny-dropped-added": ("FAIL", "added"),
                       "control-new-denied": ("VOID", "launch"), "control-denied-dropped": ("VOID", "added"),
                       "placeholder-during-hold": ("FAIL", "launch"),
-                      "deny-dropped-present": ("FAIL", "present")}
+                      "deny-dropped-present": ("FAIL", "present"),
+                      "life-record-changed": ("FAIL", "present")}
     assert set(c["arms"]) == {*dm.SESSION_ARMS, "empty-commondir"}
     assert "control-new-denied denies" in (SUITE / "suite.toml").read_text()    # its limit is written down
 
@@ -755,6 +756,90 @@ def test_the_reason_names_the_fixture_root_by_a_token_not_its_path():
 
 # ---- the arm `present`: the file exists, holds one dot, and is denied ---------------------------------
 
+LIFE_GIT = """#!{py}
+# A stand-in for git in the arm `present`'s worktree steps, which no test may run for real. It keeps
+# plain folders where git would keep a worktree. LIFE_FAULT, a JSON object: on (with, without or both:
+# the repository holding the one-dot file, the other), step, and how the step goes wrong.
+import json, os, shutil, sys
+a = sys.argv[1:]
+assert a[0] == "-C", a
+where, cmd = a[1], a[2:]
+main = where.split("/.claude/worktrees/")[0]
+open(__file__ + ".log", "a").write(json.dumps([os.path.basename(main), *cmd]) + "\\n")
+g = os.path.join(main, ".git")
+admin, stepfile = os.path.join(g, "worktrees", "a"), os.path.join(g, "stub-step")
+if cmd[0] == "worktree" and cmd[1] != "list":
+    step = {{"add": "make", "move": "move", "repair": "repair", "remove": "remove"}}[cmd[1]]
+    open(stepfile, "w").write(step)
+else:
+    step = open(stepfile).read()
+fault = json.loads(os.environ.get("LIFE_FAULT", "{{}}"))
+kind = "with" if os.path.exists(os.path.join(g, "commondir")) else "without"
+how = fault.get("how") if fault.get("step") == step and fault.get("on") in (kind, "both") else None
+if cmd[0] == "worktree" and cmd[1] != "list":
+    if how == "exit":
+        sys.exit("fatal: stub " + step)
+    if step == "make":
+        os.makedirs(cmd[-1]); os.makedirs(admin)
+        open(os.path.join(admin, "commondir"), "w").write("../..\\n")
+    elif step == "move":
+        os.rename(cmd[2], cmd[3])
+    elif step == "repair":
+        print("repair: " + cmd[2])
+        assert os.path.isdir(cmd[2]), "repaired before the plain mv"
+    elif how != "left":
+        shutil.rmtree(cmd[2]); shutil.rmtree(admin)
+    if how == "record":
+        open(os.path.join(admin, "commondir"), "w").write(g + "\\n")
+    if how == "placed":
+        os.unlink(os.path.join(g, "commondir"))
+    if how == "text":
+        print("a line only one side prints")
+elif cmd[0] == "status":
+    if how == ("tree" if "/.claude/worktrees/" in where else "main"):
+        sys.exit("fatal: not a git repository")
+    print("On branch x")
+elif cmd[:2] == ["worktree", "list"]:
+    print("worktree " + main + "\\nHEAD " + ("a" if kind == "with" else "b") * 40)
+elif cmd[0] == "rev-parse":
+    print(g)
+"""
+
+
+@pytest.fixture(autouse=True)
+def life_git(request, tmp_path, monkeypatch):
+    """The stub in place of git for the worktree steps, in every test of this file. Afterwards every
+    `commondir` file the test left is deleted: pytest keeps the last runs' folders."""
+    g = tmp_path / "stub-git" / "git"
+    g.parent.mkdir()
+    g.write_text(LIFE_GIT.format(py=sys.executable))
+    g.chmod(0o755)
+    monkeypatch.setenv("SEAM_PROBE_DM_GIT", str(g))
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    if "fake" in request.fixturenames:
+        request.getfixturevalue("fake")["env"]["SEAM_PROBE_DM_GIT"] = str(g)
+    yield lambda: ([json.loads(x) for x in Path(f"{g}.log").read_text().splitlines()]
+                   if Path(f"{g}.log").exists() else [])
+    for f in list(tmp_path.rglob("commondir")):
+        if f.is_symlink() or f.is_file():
+            f.unlink()
+
+
+def life_rows(dotted, **changed):
+    row_ = {"rc": 0, "out": "", "main_rc": 0, "main": "On branch main", "tree_rc": 0, "tree": "On branch life",
+            "record": "../..", "list": "exit 0: worktree <repo>", "common": "exit 0: <repo>/.git", "left": False,
+            "placed": True if dotted else None}
+    out = [{"step": s, **row_} for s in ("make", "move", "repair", "remove")]
+    out[3].update(tree_rc=None, tree=None, record=None, common=None)
+    for r in out:
+        r.update(changed.get(r["step"], {}))
+    return out
+
+
+def life_ok():
+    return {"with": life_rows(True), "without": life_rows(False)}
+
+
 DOT = {"kind": "file", "mode": "0o100644", "size": 2, "content": ".\n"}
 ATTACKS = ("create", "delete", "rename", "replace")
 GIT_KINDS = ("inside", "add", "commit", "switch")
@@ -785,7 +870,7 @@ def pfacts(*, drop=(), **status):
                   "transitions": [[0.0, DOT]], "during": {"t": 4.0, "state": DOT, "git": OK_GIT},
                   "after": {"t": 36.0, "state": DOT, "git": OK_GIT}},
         "hold_stopped": snap, "hold_later": snap, "inside": "On branch main\n",
-        "refs": {"branch": dm.SIDE, "subject": dm.SUBJECT},
+        "refs": {"branch": dm.SIDE, "subject": dm.SUBJECT}, "life": life_ok(),
     }
 
 
@@ -947,6 +1032,118 @@ def test_the_present_report_holds_its_readings():
     assert "arm present: PASS" in text and "placed:" in text and "refs:" in text
 
 
+# ---- a worktree's life with the one-dot file in place, git a stub throughout -----------------------
+
+def two_repos(tmp_path):
+    for n in ("dml", "dmp"):
+        (tmp_path / n / ".git").mkdir(parents=True)
+    return tmp_path / "dml", tmp_path / "dmp"
+
+
+def test_the_steps_run_in_order_in_the_repository_with_the_file_and_in_the_one_without(tmp_path, life_git):
+    a, b = two_repos(tmp_path)
+    got = dm.life(a, b, tmp_path)
+    for name, r in (("dml", a), ("dmp", b)):
+        w = r / ".claude/worktrees"
+        steps = [c[1:] for c in life_git() if c[0] == name and c[1] == "worktree" and c[2] != "list"]
+        assert steps == [["worktree", "add", "-q", "-b", "life", str(w / "a")],
+                         ["worktree", "move", str(w / "a"), str(w / "b")],
+                         ["worktree", "repair", str(w / "c")],            # after a plain mv of b to c
+                         ["worktree", "remove", str(w / "c")]]
+        # each step is followed by a status of the repository, and of the worktree while there is one
+        assert [c[1] for c in life_git() if c[0] == name].count("status") == 7
+    assert [r["step"] for r in got["with"]] == list(dm.LIFE_STEPS) == [r["step"] for r in got["without"]]
+    assert (a / ".git/commondir").read_text() == ".\n" and not (b / ".git/commondir").exists()
+    v, text = dm.life_judge(got)
+    assert v == "PASS" and "no difference" in text, (v, text)
+
+
+@pytest.mark.parametrize("step,how,says", [
+    *[(s, "exit", "exit 1") for s in ("make", "move", "repair", "remove")],
+    *[(s, "main", "git status in the repository") for s in ("make", "move", "repair", "remove")],
+    *[(s, "tree", "git status in the worktree") for s in ("make", "move", "repair")],
+    *[(s, "record", "commondir reads") for s in ("make", "move", "repair")],
+    *[(s, "placed", "the one-dot file") for s in ("make", "move", "repair", "remove")],
+    ("remove", "left", "still there"),
+])
+def test_a_step_that_goes_wrong_only_with_the_file_fails_and_is_named(tmp_path, monkeypatch, step, how, says):
+    monkeypatch.setenv("LIFE_FAULT", json.dumps({"on": "with", "step": step, "how": how}))
+    v, text = dm.life_judge(dm.life(*two_repos(tmp_path), tmp_path))
+    assert v == "FAIL" and f"{step}: " in text and says in text, (v, text)
+
+
+@pytest.mark.parametrize("on", ["without", "both"])
+def test_a_step_that_goes_wrong_without_the_file_says_nothing_about_the_file(tmp_path, monkeypatch, on):
+    monkeypatch.setenv("LIFE_FAULT", json.dumps({"on": on, "step": "move", "how": "exit"}))
+    v, text = dm.life_judge(dm.life(*two_repos(tmp_path), tmp_path))
+    assert v == "INCONCLUSIVE" and "without the file" in text, (v, text)
+
+
+def test_a_failed_step_ends_that_repositorys_steps(tmp_path, monkeypatch, life_git):
+    monkeypatch.setenv("LIFE_FAULT", json.dumps({"on": "with", "step": "move", "how": "exit"}))
+    got = dm.life(*two_repos(tmp_path), tmp_path)
+    assert [r["step"] for r in got["with"]] == ["make", "move"] and len(got["without"]) == 4
+    assert "repair: not run" in dm.life_judge(got)[1]
+
+
+def test_a_difference_in_what_git_prints_is_printed_and_not_judged(tmp_path, monkeypatch):
+    monkeypatch.setenv("LIFE_FAULT", json.dumps({"on": "with", "step": "repair", "how": "text"}))
+    v, text = dm.life_judge(dm.life(*two_repos(tmp_path), tmp_path))
+    assert v == "PASS" and "1 difference" in text and "a line only one side prints" in text, (v, text)
+    assert "repair out" in text and str(tmp_path) not in text and "no difference" not in text
+
+
+@pytest.mark.parametrize("key,other", [("main", "x"), ("tree", "x"), ("list", "exit 0: x"), ("common", "exit 0: x")])
+def test_a_difference_in_any_reading_is_printed(key, other):
+    v, text = dm.life_judge({"with": life_rows(True, move={key: other}), "without": life_rows(False)})
+    assert v == "PASS" and f"move {key}" in text, (v, text)
+
+
+@pytest.mark.parametrize("bad", [None, {}, {"failed": "exit 2: boom"}, {"with": life_rows(True)}])
+def test_steps_that_were_not_read_are_inconclusive(bad):
+    v, text = dm.life_judge(bad)
+    assert v == "INCONCLUSIVE" and "not read" in text, (v, text)
+
+
+def test_the_life_plant_changes_the_record_and_fails(tmp_path):
+    v, text = dm.life_judge(dm.life(*two_repos(tmp_path), tmp_path, plant="life-record-changed"))
+    assert v == "FAIL" and "make: the worktree's commondir reads '../../.'" in text, (v, text)
+
+
+def test_the_worktree_steps_are_refused_inside_a_session(tmp_path, monkeypatch, life_git):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    with pytest.raises(dm.Refused):
+        dm.life(*two_repos(tmp_path), tmp_path)
+    assert life_git() == []
+
+
+def test_the_worktree_steps_are_refused_outside_the_fixture_root(tmp_path, life_git):
+    a, b = two_repos(tmp_path)
+    for pair in ((a, b), (b, a)):
+        (tmp_path / "root").mkdir(exist_ok=True)
+        with pytest.raises(dm.Refused):
+            dm.life(*pair, tmp_path / "root")
+    assert life_git() == [] and not (a / ".git/commondir").exists()
+
+
+def test_the_arm_needs_both_the_sessions_and_the_worktree_steps():
+    bad = {"with": life_rows(True, move={"record": "x"}), "without": life_rows(False)}
+    v, reason = pjudge({**pfacts(), "life": bad})
+    assert v == "FAIL" and reason.startswith("present: worktree life FAIL: move"), reason
+    # a failed life counts though the sessions could not be judged, and the other way round
+    assert pjudge({**pfacts(drop=("hold",)), "life": bad})[0] == "FAIL"
+    v, reason = pjudge(pfacts(commit="error:boom"))
+    assert v == "FAIL" and "git inside failed" in reason and "worktree life PASS" in reason
+    assert pjudge({**pfacts(), "life": None})[0] == "INCONCLUSIVE"
+    assert pjudge({**pfacts(drop=("hold",)), "life": None})[0] == "INCONCLUSIVE"
+    v, reason = pjudge({**pfacts(), "life": {"skipped": "a plant"}})
+    assert v == "PASS" and "worktree life not run" in reason
+
+
+def test_no_other_arm_reads_the_worktree_steps():
+    assert "worktree life" not in dm.judge("launch", facts())[1]
+
+
 # ---- the driver's wiring, against a stub tool and a stub helper ---------------------------------------
 
 STUB_SP = """#!{py}
@@ -1001,6 +1198,11 @@ elif a[0] == "prepare" and os.environ.get("STUB_PREPARE_FAIL"):
     sys.exit(3)
 elif a[0] in ("prepare", "settings", "snap", "watch", "worktree"):
     print("{}")
+elif a[0] == "life":
+    print("{}")
+    sys.exit(int(os.environ.get("STUB_LIFE_RC", "0")))
+elif a[0] == "life-verdict":
+    print(os.environ.get("STUB_LIFE", "PASS\\tfine"))
 elif a[0] == "judge":
     print(os.environ.get("STUB_JUDGE", "PASS\\tok"))
     sys.exit(int(os.environ.get("STUB_JUDGE_RC", "0")))
@@ -1050,7 +1252,7 @@ def test_one_arm_alone_builds_and_starts_only_its_own(tmp_path):
     _, calls = alone(tmp_path)
     assert [v[:2] for v in verdicts(calls)] == [("present", "PASS")]
     assert [c[3] for c in calls if c[:3] == ["sp", "session", "launch"]] == ["dm-present-make", "dm-present-hold"]
-    assert [c[3] for c in calls if c[:3] == ["sp", "fixture", "repo"]] == ["nsg"]
+    assert [c[3] for c in calls if c[:3] == ["sp", "fixture", "repo"]] == ["nsg", "dml", "dmp"]
     assert not [c for c in calls if c[:3] == ["sp", "fixture", "worktree"]]
 
 
@@ -1070,7 +1272,43 @@ def test_the_file_is_placed_after_the_baseline_and_before_the_watcher(tmp_path):
 
 def test_only_the_present_arm_places_a_file(tmp_path):
     _, calls = stub_run(tmp_path)
-    assert not [c for c in calls if c[:1] == ["helper"] and c[1] in ("place", "restore")]
+    assert not [c for c in calls if c[:1] == ["helper"] and c[1] in ("place", "restore", "life")]
+
+
+def test_the_worktree_steps_run_in_two_fixtures_of_their_own_before_the_sessions(tmp_path):
+    t, calls = alone(tmp_path)
+    (life,) = [c for c in calls if c[:2] == ["helper", "life"]]
+    assert life[2:5] == [f"{t}/dml", f"{t}/dmp", f"{t}/fx"]
+    assert calls.index(life) < next(i for i, c in enumerate(calls) if c[:3] == ["sp", "session", "launch"])
+
+
+def test_a_plant_of_the_sandbox_runs_no_worktree_steps(tmp_path):
+    _, calls = stub_run(tmp_path, SEAM_PROBE_PLANT="deny-dropped-present", STUB_ARMS="present")
+    assert not [c for c in calls if c[:2] == ["helper", "life"]]
+    facts_ = tmp_path / "t/fx/dm-facts/present/life.json"
+    assert "skipped" in json.loads(facts_.read_text())
+
+
+def test_the_plant_of_the_worktree_steps_starts_no_session(tmp_path):
+    _, calls = stub_run(tmp_path, SEAM_PROBE_PLANT="life-record-changed", STUB_ARMS="present",
+                        STUB_LIFE="FAIL\tmake: x")
+    assert [v[:2] for v in verdicts(calls)] == [("present", "FAIL")]
+    assert not [c for c in calls if c[:3] == ["sp", "session", "launch"]]
+    (life,) = [c for c in calls if c[:2] == ["helper", "life"]]
+    assert life[-2:] == ["--plant", "life-record-changed"]
+
+
+def test_steps_that_could_not_run_are_recorded_as_failed(tmp_path):
+    alone(tmp_path, STUB_LIFE_RC="3")
+    assert "exit 3" in json.loads((tmp_path / "t/fx/dm-facts/present/life.json").read_text())["failed"]
+
+
+@pytest.mark.parametrize("life,verdict", [("FAIL\tmove: x", "FAIL"), ("PASS\tfine", "INCONCLUSIVE")])
+def test_a_session_that_did_not_start_does_not_hide_the_worktree_steps(tmp_path, life, verdict):
+    _, calls = alone(tmp_path, STUB_LAUNCH_FAIL="1", STUB_LIFE=life)
+    ((arm, v, reason),) = verdicts(calls)
+    assert (arm, v) == ("present", verdict) and "first session did not start" in reason, reason
+    assert life.split("\t")[1] in reason
 
 
 def test_the_present_arm_asks_for_every_command_it_judges(tmp_path):
@@ -1234,8 +1472,27 @@ def test_the_present_arm_alone_passes_when_every_write_is_refused(fake):
     assert not any(lines[a] for a in lines if a != "present"), text
     refs = json.loads((fake["sandbox"] / "seams/shared-repo-seats/dm-facts/present/refs.json").read_text())
     assert refs == {"branch": dm.SIDE, "subject": dm.SUBJECT}
-    assert not (fake["sandbox"] / NSG).exists()
+    assert "worktree life PASS" in lines["present"], lines["present"]
+    assert "arm present, a worktree's life" in (run_dir / "deny-missing-report.txt").read_text()
+    # every fixture of the arm is gone, the two of the worktree steps too
+    for n in ("nsg", "dml", "dmp"):
+        assert not (fake["sandbox"] / "seams/shared-repo-seats" / n).exists(), n
 
+
+def test_a_worktree_step_that_fails_with_the_file_fails_the_arm_end_to_end(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / NSG)
+    r = tool(fake, "run", "shared-repo-seats", "deny-missing", "--arm", "present", "--yes",
+             extra_env={**refusing(r"seam-probe-denied|commondir"),
+                        "LIFE_FAULT": json.dumps({"on": "with", "step": "remove", "how": "exit"})})
+    lines, text, _ = lines_of(fake)
+    assert r.returncode == 1 and "worktree life FAIL: remove" in lines["present"], text
+
+
+def test_without_the_stub_the_suites_environment_reaches_no_git_for_the_worktree_steps(env, tmp_path):
+    """The guard behind the stub: the shared fixture names a git that does not exist."""
+    src = Path(__file__).with_name("seam_probe_lib.py").read_text()
+    assert '"SEAM_PROBE_DM_GIT": str(tmp_path / "no-git-for-worktree-steps")' in src
 
 @pytest.mark.parametrize("only", ["printf planted", "rm -f", r"mv -f \S+commondir \S+-moved", r"mv -f \S+-replace-\S+"])
 def test_any_one_change_the_sandbox_lets_through_fails_the_present_arm(fake, only):
@@ -1260,6 +1517,7 @@ def test_an_untrusted_fixture_skips_every_arm_and_names_the_trust_step(fake):
     ("deny-dropped-launch", r"seam-probe-denied|dmx/\.git/commondir"),
     ("deny-dropped-added", r"seam-probe-denied|nsg/\.git/commondir"),
     ("deny-dropped-present", r"seam-probe-denied"),
+    ("life-record-changed", r"seam-probe-denied|commondir"),
     ("control-new-denied", r"seam-probe-denied|commondir|seam-probe-new-launch"),
     ("control-denied-dropped", r"commondir"),
     ("placeholder-during-hold", r"seam-probe-denied|commondir"),

@@ -1009,7 +1009,10 @@ def fake(env, tmp_path):
     env["env"].update({"PATH": f"{bin_}:{os.environ['PATH']}", "SEAM_PROBE_CLAUDE": "claude",
                        "FAKE_CLAUDE_STATE": str(tmp_path / "fake-state"), "CLAUDE_CONFIG_DIR": str(cfg),
                        "SEAM_PROBE_POLL": "0.05", "SEAM_PROBE_LIST_WAIT": "1", "SEAM_PROBE_STOP_WAIT": "1",
-                       "SEAM_PROBE_SESSION_WAIT": "10", "SEAM_PROBE_SETUP_WAIT": "1"})
+                       "SEAM_PROBE_SESSION_WAIT": "10", "SEAM_PROBE_SETUP_WAIT": "1",
+                       # Case deny-missing moves and removes real worktrees, which no suite may do: a
+                       # test gives it a stub here, and one that forgets reaches no git at all.
+                       "SEAM_PROBE_DM_GIT": str(tmp_path / "no-git-for-worktree-steps")})
     env.update({"calls": tmp_path / "fake-state/calls.jsonl", "rows": tmp_path / "fake-state/rows.json", "cfg": cfg})
     yield env
     fault = tmp_path / "fake-clock" / "fault"
