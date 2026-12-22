@@ -473,6 +473,14 @@ def wait_bg(*args, env=None):
                             stderr=subprocess.PIPE, text=True, env=e)
 
 
+def write_whole(path, text):
+    """Rewrite a file a running tool re-reads. write_text empties it first, and a poll that lands there
+    reads nothing: the load file's reader then ends with exit 1."""
+    new = path.with_name(path.name + ".new")
+    new.write_text(text)
+    os.replace(new, path)
+
+
 def test_wait_on_a_free_slot_runs_the_command_at_once(isolated):
     r = slot("wait", "--free", "--interval", "0.1", "--", "sh", "-c", "echo ran")
     assert r.returncode == 0 and r.stdout.strip() == "ran", r.stderr
@@ -518,7 +526,7 @@ def test_wait_holds_while_the_load_is_high_then_runs_when_it_falls(isolated):
                 env={"FLEET_SLOT_LOAD": str(lf)})
     time.sleep(1.5)
     assert p.poll() is None and not mark.exists(), "the command ran at a load above the limit"
-    lf.write_text("3.0 5 6\n")
+    write_whole(lf, "3.0 5 6\n")
     assert p.wait(timeout=WAIT_BOUND) == 0 and mark.exists()
 
 
