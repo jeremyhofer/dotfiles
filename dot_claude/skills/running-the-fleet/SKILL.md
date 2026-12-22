@@ -133,6 +133,7 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 ## 4. Stop work, and end a stop
 
 `fleet-stop start` records a stop, and `fleet-stop hold` a hold on a tool until a set time. Its help has the rules.
+
 Name what to stop (one repository, one tool or everything) and why. Where a seat asked you for the stop, pass
 `--asked-by <seat>`, so that it may end it too. Both verbs print the seats that run. The tool sends nothing: send the
 message to each running seat that the stop reaches. When you start a seat during a stop, tell it.
@@ -151,6 +152,8 @@ A seat or tool that the stop does not reach keeps working.
 
   Run it with `run_in_background: true`. The heartbeat is 55 minutes at most, because a wake after Claude Code's
   one-hour prompt cache has expired rewrites the whole context.
+- At each arm, start `fleet-wait` first. When its first line is out, run `fleet-canonicals status`, and act on each
+  `handoff UNPLACED` line. `fleet-wait` takes the files present at its start as known, so it never reports them.
 - It exits at the earliest of the deadline or a change in the fleet, one line for each reason: a request result, a timing-slot
   request waiting on a free slot, a staged handoff, a seat that was live and is gone, a seat that passed a context level, new
   alerts, an alerts copy that stopped or can't be read, a snapshot gone stale, and with `--ci` a CI run.

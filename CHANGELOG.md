@@ -68,6 +68,8 @@ Skills `fleet-messaging` and `parking-and-handoff` carry the accepted text on ha
   "If the seat isn't running, send your message to the director" is gone.
 - `parking-and-handoff`: a park stops what it leaves running and doesn't ask first; the handoff is written in `$TMPDIR` and
   staged; a start reads the order, then the messages left, then the handoff.
+- The hub arms `fleet-wait` first and reads `fleet-canonicals status` after it: a park staged between two waits wakes
+  neither. Skill `running-the-fleet` says so too, in `fleet-messaging`'s `hub-side.md` words.
 - `fleet-canonicals leave`, which these texts name, is not built yet, and the launcher shows no messages left.
 
 ---
