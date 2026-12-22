@@ -247,6 +247,33 @@ def test_ending_an_unknown_or_already_ended_stop_is_an_error(fleet):
     assert r.returncode == 2 and "already" in r.stderr
 
 
+def test_the_seat_that_asked_for_a_stop_may_end_it_and_so_may_the_starter(fleet):
+    asked = fleet.start(DIRECTOR, "repo:a", "asked for", "--asked-by", "s1")
+    assert fleet.lines(DIRECTOR)[0]["asked_by"] == "s1"
+    assert "asked by s1" in fleet.run("list").stdout
+    assert fleet.as_seat("s2", "end", asked).returncode == 1 and not fleet.file("s2").exists()
+    r = fleet.as_seat("s1", "end", asked)
+    assert r.returncode == 0, r.stderr
+    assert fleet.run("check", "--repo", "a").returncode == 0
+    mine = fleet.start(DIRECTOR, "repo:b", "asked for", "--asked-by", "s1")
+    assert fleet.as_seat(DIRECTOR, "end", mine).returncode == 0
+
+
+def test_the_asker_of_a_stop_on_all_may_not_end_it(fleet):
+    sid = fleet.start(DIRECTOR, "all", "x", "--asked-by", "s1")
+    r = fleet.as_seat("s1", "end", sid)
+    assert r.returncode == 1 and "only Jeremy" in r.stderr
+    assert fleet.run("check", "--repo", "a").returncode == 1
+
+
+def test_asked_by_must_be_a_plain_name_and_the_help_says_who_may_end(fleet):
+    r = fleet.as_seat("s1", "start", "--covers", "repo:a", "--why", "x", "--asked-by", "../s2")
+    assert r.returncode == 2 and not fleet.file("s1").exists()
+    help_ = " ".join(fleet.run("--help").stdout.split())
+    assert "--asked-by <seat>" in help_
+    assert "the seat named by --asked-by" in help_
+
+
 # ---- holds -----------------------------------------------------------------------------------
 
 def test_a_hold_covers_its_tool_until_its_time_then_stops_by_itself(fleet):
