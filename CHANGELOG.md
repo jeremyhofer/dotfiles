@@ -770,7 +770,10 @@ decided. To undo it, revert this entry's commit, then apply, and change your hoo
   - A domain with no such folder does nothing.
 - `check` walks the folders that write grants cover. It now opens, lists and stats nothing in a listed
   folder, also when a link or another grant leads there, and prints a `NOT CHECKED` line for it on every run.
-- A line that is not one path, or a list that cannot be read, is exit 2 before anything is walked.
+- A line that is not one path, or a list that cannot be read, is exit 2 before anything is walked. A link
+  that leads nowhere, at any part of the list's path, counts as unreadable.
+- A listed folder that does not exist says so on its line. A managed settings file that lies in or links into a
+  listed folder is exit 2.
 - `overlay-doctor`'s Tier G line counts the folders not checked.
 
 Deployed files: `private_dot_local/bin/executable_sandbox-grants`,
@@ -780,8 +783,10 @@ Deployed files: `private_dot_local/bin/executable_sandbox-grants`,
 
 No private-layer change. `check` can now report lines on a machine that was clean before, and exit 1 or 2.
 
-- **A write entry that reaches another repository's `.git/hooks`, `.git/config` or `core.hooksPath`
-  folder is `EXPOSED`**, unless a deny covers it. A plain `check` prints one line for each such grant, with
+- **A write entry that reaches another repository's `.git/hooks`, `.git/config`, `.git/commondir`,
+  `.git/config.worktree` (with `extensions.worktreeConfig` on) or `core.hooksPath` folder is `EXPOSED`**,
+  unless a deny covers it. Don't deny a `.git/commondir` that does not exist: the sandbox's placeholder
+  there breaks Git. A repository that a seat writes is a line for that file. A plain `check` prints one line for each such grant, with
   the count of repositories it exposes and, if short, one of them. `check --all` prints one line for each
   grant and repository, with the deny that would close it. The exit status is the same both ways.
   The tool changes no setting. Search limits are in `docs/reference/sandbox-grants.md`.

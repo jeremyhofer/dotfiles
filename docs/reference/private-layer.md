@@ -1122,13 +1122,20 @@ are ignored.
 ~/.cache/example-vault
 ```
 
-A line holds one path: no `*`, `?`, `[` or `{`, no `.` or `..` component, and no comment after it.
+A line holds one path:
 
-A line that breaks this, or a file that exists and cannot be read, is exit 2 before anything is walked.
+- no `*`, `?`, `[` or `{`, and no `}` at its end;
+- no `.` or `..` component;
+- no `#`, so a comment goes on its own line;
+- no whitespace, comma or semicolon followed by `/` or `~/`, which reads as a second path.
+
+A line that breaks this, a file that exists and cannot be read, or a link that leads nowhere at any part of the
+file's path is exit 2 before anything is walked.
 No option or variable points the tool at another file.
 
 `check` opens, lists and stats nothing in a listed folder, also when a link or another grant leads
-there. It prints one `NOT CHECKED` line for each folder on every run.
+there. It prints one `NOT CHECKED` line for each folder on every run. That line says so where no such folder
+exists on the machine.
 [`sandbox-grants.md`](sandbox-grants.md#folders-the-check-does-not-open) has the limits.
 
 ## Private rules for one clone: `~/.dotlocal/local-context/`

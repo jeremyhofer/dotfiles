@@ -459,15 +459,29 @@ sandbox-grants list --all
   for what is read only; a note under `check` repeats this. `overlay-doctor` counts an `EXPOSED` line with the others. `list --all` marks a `keptOut` row. When `fleet-canonicals`
   is missing or does not load, the other lines still print, then a line on stderr says the kept-out check
   could not run, and the exit status is 2.
-- `EXPOSED`, git hooks and config: a write entry reaches another repository's `.git/hooks`, `.git/config` or
-  the folder its `core.hooksPath` names. A hook, or a command named in the config, runs for whoever next runs
-  git there, outside any sandbox. Claude Code protects both only in the repository a session started in.
+- `EXPOSED`, git hooks and config: a write entry reaches one of these in another repository:
+
+  - `.git/hooks`;
+  - `.git/config`;
+  - `.git/commondir`, there or not: Git takes its config and hooks from the folder that the file names;
+  - `.git/config.worktree`, where `extensions.worktreeConfig` is on;
+  - the folder that `core.hooksPath` names.
+
+  A hook, or a command named in the config, runs for whoever next runs git there, outside any sandbox.
+  Claude Code protects `.git/hooks` and `.git/config` only in the repository a session started in.
 
   It applies to every write entry of every source above, with or without a `keptOut` row, and clears by the
-  same deny rules. A grant with both denied is quiet. With one denied, the other is reported. There is one line
+  same deny rules. A grant with each of them denied is quiet. Any left out is reported. There is one line
   for each entry, with the count of repositories and, if its path is short, one of them. `check --all` prints
   one line for each entry and repository, with what it reaches and the `Edit(...)` deny that would close it.
-  An entry inside the hooks folder has no such deny, so the line says to narrow it. The tool
+  An entry inside the hooks folder has no such deny, so the line says to narrow it.
+
+  Don't deny a `.git/commondir` that does not exist. The sandbox holds a deny of a missing path with an
+  empty file, and Git fails on an empty `commondir`. For that file the line gives no deny and says to narrow
+  the grant. `fleet-canonicals` denies only the hooks and config of a repository that a seat writes, so
+  each such repository is a line.
+
+  The tool
   adds no deny and removes no grant. The label and exit status are those of the kept-out finding, so
   `overlay-doctor` counts these too.
 
@@ -484,7 +498,8 @@ sandbox-grants list --all
   - a deeper repository that neither the record names nor a `.git` file leads to;
   - a repository that only a symlink inside a granted folder leads to;
   - a `core.hooksPath` set outside the repository's own config (the user's Git configuration, or an include);
-  - a `.git` file that a grant lets a session rewrite to point at a Git directory of its own.
+  - a `.git` file that a grant lets a session rewrite to point at a Git directory of its own;
+  - the `commondir` and `config.worktree` of a linked worktree, under `.git/worktrees/`.
 
 - **Composed launch settings.** For each seat with a `canonicalLaunchSettings`, the check calls
   `fleet-canonicals`' `compose_settings` and reads the result: the launch file, the record's reach and the
@@ -513,7 +528,10 @@ The domain lists folders in `~/.dotlocal/sandbox-grants/skip`
 - a `.git` file or a setting that names a place in it;
 - the folder's real path, where the folder or a parent of it is a link.
 
-To tell a link, the check reads the folder's own name without following it.
+To tell a link, the check reads the folder's own name without following it. A listed folder that does not
+exist says so on its line, so that a mistyped name shows. It changes no exit status.
+
+A managed settings file that lies in a listed folder, or is a link into one, is exit 2.
 
 Each folder is a `NOT CHECKED` line on every run, before the other lines. It is no finding and changes
 no exit status. The clean summary counts the folders not checked. Each git line of a grant

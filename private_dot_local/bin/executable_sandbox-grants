@@ -154,13 +154,15 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
 
 FOLDERS NOT CHECKED. ~/.dotlocal/sandbox-grants/skip, which the domain supplies, names folders that `check` must
 not look into, one absolute or ~/ path a line; blank lines and lines starting with # are ignored. No pattern, no . or
-.. component, no comment after a path. check opens, lists and stats nothing in such a folder, whether it gets there
+.. component, no # or final } in a path, and no second path on a line (whitespace, a comma or a semicolon followed by
+/ or ~/). A declared folder that does not exist says so on its NOT CHECKED line. check opens, lists and stats nothing in such a folder, whether it gets there
 by the path, by a link, through a grant above or inside it, or through a .git file or a setting that names a place in
 it; where the folder or a parent of it is a link, the real path is declared too. It looks at the folder's own name,
 to tell a link. Each folder is a NOT CHECKED line on every run, before the other lines. That line is no finding and
 does not change the exit status; the clean summary and each git line of a grant that reaches the folder say that the
-folder was not checked. A file that exists and cannot be read, or a line that is not such a path, is exit 2 before
-anything is walked, and nothing else prints. No file means no folder. LIMITS: a bind mount of the folder elsewhere is
+folder was not checked. A file that exists and cannot be read, a link that leads nowhere at any part of its path, or
+a line that is not such a path, is exit 2 before anything is walked, and nothing else prints. No file means no folder.
+A managed settings file that lies in or leads into a declared folder is exit 2. LIMITS: a bind mount of the folder elsewhere is
 not told apart; a program the check starts (fleet-decl, which reads the record) is not held by this list; and a
 composed launch setting does not show a grant that the launcher makes only for a folder it finds, where that folder
 is a declared one or lies in one.
@@ -178,11 +180,14 @@ one note line names each such seat of the record as not checked here, and it doe
 GIT HOOKS AND CONFIG. A hook, or a command named in a repository's config, runs for whoever next runs git there,
 outside any sandbox, and Claude Code protects both only in the repository a session started in. So every write entry
 of every source above (allowWrite, a file-tool allow rule, an added directory) that reaches another repository's
-hooks folder, its config, or the folder its core.hooksPath names, and is not cleared as in 3, is EXPOSED: one line for
+hooks folder, its config, its commondir file, its config.worktree (with extensions.worktreeConfig on) or the folder
+its core.hooksPath names, and is not cleared as in 3, is EXPOSED: one line for
 each entry, naming it, its file, the count of repositories it exposes and, if its path is short, one of them.
 `check --all` prints one line for each entry and repository instead, with what it reaches and the Edit(...) deny that
-would close it, or says to narrow the grant where the entry lies inside what it reaches, since no deny clears that.
---all changes no other line and not the exit status. The tool changes nothing. A grant with both denied is quiet; with one denied, the other is reported. The label and exit status 1 are
+would close it, or says to narrow the grant where the entry lies inside what it reaches, since no deny clears that. For
+a commondir that does not exist it gives no deny and says to narrow the grant: the sandbox holds a deny of a missing
+path with an empty file, and Git fails on an empty commondir.
+--all changes no other line and not the exit status. The tool changes nothing. A grant with each of them denied is quiet; any left out is reported. The label and exit status 1 are
 those of the kept-out finding, which this is the same fault as: a write entry over a place no session should write.
 ANOTHER repository: for a seat's composed settings and for a repository settings file, the repository of the launch
 folder (in a linked worktree, the main repository's Git directory) is the session's own, and is not reported when it
@@ -193,7 +198,8 @@ the folder a .git file names and a worktree's common directory), and each projec
 depth. The search follows no symlink, lists no network mount and stops after 2000000 names with a note. NOT FOUND: a
 repository more than four folders below an entry that neither the record names nor a .git file leads to, one a
 symlink in a granted folder leads to, a core.hooksPath set outside the repository's own config (the user's Git
-configuration, an include), and a .git file the grant lets a session rewrite to point at a Git directory of its own.
+configuration, an include), a .git file the grant lets a session rewrite to point at a Git directory of its own, and
+the commondir and config.worktree of a linked worktree (under worktrees/ in the Git directory).
 
 ADMIN-REQUIRED. Claude Code's name for a sandbox whose escape hatch an administrator has closed: any
 managed source (managed-settings.json, then each managed-settings.d/*.json) setting
@@ -287,13 +293,17 @@ class Skips:
         self.fold = str.casefold if sys.platform == "darwin" else str
         self.shown = [home_path(f) for f in folders]
         self.paths, self.parts, self.links = [], [], {}  # paths: (path, how the declaration shows it)
+        self.absent = set()  # the declarations (as shown) under which no folder exists
         for f in folders:
             self.add(f, home_path(f))
         # A declared folder may be a link, or lie behind one: its real path is declared with it. This follows the
         # folder's own name, and never goes into a folder already declared.
         for f in folders:
-            real = self.walk(f, True, own=self.split(f))[1]
-            if real is not None:
+            blocked, real = self.walk(f, True, own=self.split(f))
+            # Said only where the walk got an answer: it never looks inside a folder declared beside this one.
+            if not blocked and real is None and self.gone:
+                self.absent.add(home_path(f))
+            elif real is not None:
                 self.add(real, home_path(f))
 
     def split(self, path):
@@ -315,6 +325,7 @@ class Skips:
         declared folder whose own name may be looked at."""
         todo = [c for c in os.path.join(os.getcwd(), path).split("/") if c]
         done, hops = [], 0
+        self.gone = False  # True when the walk stops at a name that is not there
         while todo:
             c = todo.pop(0)
             if c == ".":
@@ -331,7 +342,8 @@ class Skips:
             if step not in self.links:
                 try:
                     self.links[step] = self.readlink(step) if stat.S_ISLNK(self.lstat(step).st_mode) else None
-                except OSError:
+                except OSError as e:
+                    self.gone = e.errno in (errno.ENOENT, errno.ENOTDIR)
                     return False, None
             target = self.links[step]
             if target is not None:
@@ -379,8 +391,12 @@ def skip_problem(line):
         return "it holds a pattern character (%s)" % " ".join(SKIP_PATTERN_CHARS)
     if "\0" in line:
         return "it holds a NUL character"
-    if re.search(r"\s#", line):
+    if "#" in line:
         return "a comment goes on its own line"
+    if re.search(r"[\s,;]~?/", line):
+        return "it holds a second path, and each path goes on its own line"
+    if line.endswith("}"):
+        return "it ends in a }"
     if any(c in (".", "..") for c in line.split("/")):
         return "it holds a . or .. component"
     return None
@@ -390,12 +406,14 @@ def load_skips():
     """The folders SKIP_FILE declares, as absolute paths; [] when there is no such file. Anything else that stops
     the reading, or a line that is not one path, is Unreadable: a folder left out of the list would be walked."""
     f = os.path.expanduser(SKIP_FILE)
-    parent = os.path.dirname(f)
     try:
         os.lstat(f)
     except FileNotFoundError:
-        if os.path.islink(parent) and not os.path.exists(parent):
-            raise Unreadable("the list of folders not checked, %s, lies behind a link that leads nowhere" % SKIP_FILE)
+        part = os.path.dirname(f)
+        while os.path.dirname(part) != part:
+            if os.path.islink(part) and not os.path.exists(part):
+                raise Unreadable("the list of folders not checked, %s, lies behind a link that leads nowhere" % SKIP_FILE)
+            part = os.path.dirname(part)
         return []
     except OSError as e:
         raise Unreadable("the list of folders not checked, %s, could not be read: %s" % (SKIP_FILE, e.strerror or e))
@@ -547,9 +565,18 @@ def managed_sources(managed_dir):
     then each managed-settings.d/*.json by name, a later one overriding an earlier."""
     sources = []
     main = os.path.join(managed_dir, "managed-settings.json")
-    if os.path.exists(main):
+    dropins = os.path.join(managed_dir, "managed-settings.d")
+
+    def readable(src):
+        # A turned-away call reads as a missing file, which would pass for no managed setting.
+        if SKIPS.holds(src):
+            raise Unreadable("the managed settings %s lie in or lead into a folder declared as not checked, so they "
+                             "were not read" % home_path(src))
+        return src
+
+    if os.path.exists(readable(main)):
         sources.append(main)
-    sources += sorted(glob.glob(os.path.join(managed_dir, "managed-settings.d", "*.json")))
+    sources += [readable(src) for src in sorted(glob.glob(os.path.join(readable(dropins), "*.json")))]
     out = []
     for src in sources:
         data = load_json(src, "the managed settings file")
@@ -947,10 +974,11 @@ def record_repositories(errors):
     return found
 
 
-def git_config_core(gitdir, key):
-    """The last value of core.KEY in the config of the Git directory GITDIR, or None. Includes are not followed."""
+def git_config(gitdir, section_wanted, key, name="config"):
+    """The last value of SECTION_WANTED.KEY in the file NAME of the Git directory GITDIR, or None; a key written
+    with no = is "true". Includes are not followed."""
     try:
-        text = read_regular(os.path.join(gitdir, "config"))
+        text = read_regular(os.path.join(gitdir, name))
     except (OSError, ValueError):
         return None
     section, value = "", None
@@ -959,20 +987,28 @@ def git_config_core(gitdir, key):
         head = re.match(r"\[([^\]]*)\]\s*(.*)$", line)
         if head:
             section, line = head.group(1).strip().lower(), head.group(2)
-        m = re.match(r"(?i)%s\s*=\s*(\"[^\"]*\"|[^#;]*)" % key, line)
-        if section == "core" and m:
-            value = m.group(1).strip().strip('"')
+        m = re.match(r"(?i)%s\s*(?:=\s*(\"[^\"]*\"|[^#;]*)|(?=[#;]|$))" % key, line)
+        if section == section_wanted and m:
+            value = "true" if m.group(1) is None else m.group(1).strip().strip('"')
     return value
 
 
 def git_targets(gitdir, trees):
-    """(path, is a folder) for each place in the repository that git runs code from: its hooks, its config and, when
-    core.hooksPath names one, that folder, read against each working tree."""
-    out = [(os.path.join(gitdir, "hooks"), True), (os.path.join(gitdir, "config"), False)]
-    hooks = git_config_core(gitdir, "hooksPath")
+    """(path, is a folder) for each place in the repository that git runs code from, or takes such a setting from:
+    its hooks, its config, its commondir file (there or not: Git reads config and hooks from the folder it names),
+    config.worktree where extensions.worktreeConfig is on and, when core.hooksPath names one, that folder, read
+    against each working tree."""
+    out = [(os.path.join(gitdir, "hooks"), True), (os.path.join(gitdir, "config"), False),
+           (os.path.join(gitdir, "commondir"), False)]
+    hooks = git_config(gitdir, "core", "hooksPath")
+    # Any value but a false one counts as on, so a spelling this does not know can only add a line.
+    if (git_config(gitdir, "extensions", "worktreeConfig") or "false").lower() not in ("false", "no", "off", "0"):
+        out.append((os.path.join(gitdir, "config.worktree"), False))
+        own = git_config(gitdir, "core", "hooksPath", "config.worktree")
+        hooks = hooks if own is None else own
     if hooks and hooks != os.devnull:
         if not trees:
-            tree = git_config_core(gitdir, "worktree")
+            tree = git_config(gitdir, "core", "worktree")
             trees = [os.path.normpath(os.path.join(gitdir, tree))] if tree else [
                 os.path.dirname(gitdir) if os.path.basename(gitdir) == ".git" else gitdir]
         for tree in sorted(trees):
@@ -1040,9 +1076,14 @@ def git_lines(a, sources, grants_read, errors, notes):
                     for path, folder in targets[gitdir]:
                         if reaches(fc, place, is_glob, path) and not cleared_hit(fc, src, place, is_glob, path,
                                                                                  sb_denies, edit_denies):
-                            # Would a deny of the path close it? Not for an entry that lies inside it.
+                            # Would a deny of the path close it? Not for an entry that lies inside it (no denies).
+                            # None: a deny would, and must not be written. The sandbox holds a deny of a missing
+                            # path with an empty placeholder, and Git fails on an empty commondir.
                             denies = []
-                            if cleared_by(fc, place, is_glob, [path], path, src == ALLOW_WRITE):
+                            closes = cleared_by(fc, place, is_glob, [path], path, src == ALLOW_WRITE)
+                            if closes and path == os.path.join(gitdir, "commondir") and not os.path.lexists(path):
+                                denies = None
+                            elif closes:
                                 for form in real_forms(path, False):
                                     rule = '"Edit(%s%s)"' % (rule_path("/" + "/".join(form)), "/**" if folder else "")
                                     if rule not in denies:
@@ -1059,13 +1100,18 @@ def git_lines(a, sources, grants_read, errors, notes):
         for (i, src, raw, _), reached in hits.items():
             s = sources[i]
             paths = sorted(reached, key=home_path)
-            denies = [d for path in paths for d in reached[path]]
+            denies = [d for path in paths for d in reached[path] or ()]
+            missing = [home_path(path) for path in paths if reached[path] is None]
             fixes = []
             if denies:
                 fixes.append("deny in permissions.deny %s: %s" % (deny_where(s, src, raw), ", ".join(denies)))
-            if not all(reached.values()):
+            if [] in reached.values():
                 fixes.append("remove or narrow the grant %s, since a deny does not clear a grant inside it"
                              % deny_where(s, src, raw))
+            if missing:
+                fixes.append("narrow the grant %s. Don't deny %s, which does not exist: the sandbox holds that deny "
+                             "with an empty file, and Git fails on an empty commondir"
+                             % (deny_where(s, src, raw), " or ".join(missing)))
             lines.append("EXPOSED  %s %s in %s reaches the git hooks or config of another repository (%s), where code "
                          "can be planted that runs outside the sandbox; %s%s"
                          % (src, raw, s["label"], ", ".join(home_path(x) for x in paths), "; ".join(fixes),
@@ -1084,9 +1130,12 @@ def git_lines(a, sources, grants_read, errors, notes):
         if any(reached):
             fixes.append("check --all prints each deny that closes it, or narrow the grant %s"
                          % deny_where(s, src, raw))
-        if not all(reached):
+        if [] in reached:
             fixes.append("remove or narrow the grant %s, since a deny does not clear a grant inside it%s"
                          % (deny_where(s, src, raw), "" if any(reached) else " (check --all lists what it reaches)"))
+        if None in reached:
+            fixes.append("narrow the grant %s, since no deny is safe for a commondir file that does not exist "
+                         "(check --all says why)" % deny_where(s, src, raw))
         lines.append("EXPOSED  %s %s in %s reaches the git hooks or config of another repository: %d %s%s. Code can be "
                      "planted there that runs outside the sandbox; %s%s"
                      % (src, raw, s["label"], count, "repository" if count == 1 else "repositories", shown,
@@ -1853,7 +1902,8 @@ def cmd_check(a):
     SKIPS = Skips(load_skips())
     for shown in SKIPS.shown:
         print("NOT CHECKED  %s is declared in %s, so nothing in it is opened, listed or statted, and no grant that "
-              "reaches it is shown clean" % (shown, SKIP_FILE))
+              "reaches it is shown clean%s" % (shown, SKIP_FILE, "; no such folder exists here, so check the spelling"
+                                               if shown in SKIPS.absent else ""))
     SKIPS.install()
     findings, errors = [], []  # ERRORS: a repository file or a fleet-decl call that could not be read, each a line
     rows = load_grants(a.grants)

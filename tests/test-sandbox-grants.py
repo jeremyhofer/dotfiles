@@ -2153,7 +2153,13 @@ def granting(m, *allow_write, allow=(), dirs=(), deny=()):
     return m
 
 
-BOTH = ["~/w/r/.git/config", "~/w/r/.git/hooks"]
+def targets_of(repo):
+    """What a grant of the whole of REPO reaches there."""
+    return ["%s/.git/%s" % (repo, x) for x in ("commondir", "config", "hooks")]
+
+
+BOTH = targets_of("~/w/r")
+DENY_ALL = ["Edit(~/w/r/.git/commondir)", "Edit(~/w/r/.git/config)", "Edit(~/w/r/.git/hooks/**)"]
 
 
 @pytest.mark.parametrize("entry", ["~/w/r", "~/w/r/.git", "~/w", "~/w/r*", "~/w/*/.git/**", "~/w/{r,x}"],
@@ -2181,14 +2187,16 @@ def test_a_parent_folder_holding_several_repositories_is_reported_for_each(tmp_p
     git_repo(m.home / "w" / "r")
     git_repo(m.home / "w" / "group" / "s")
     p = granting(m, "~/w").check("--all")
-    assert named_targets(p) == sorted(BOTH + ["~/w/group/s/.git/config", "~/w/group/s/.git/hooks"]), p.stdout + p.stderr
+    assert named_targets(p) == sorted(BOTH + targets_of("~/w/group/s")), p.stdout + p.stderr
 
 
-@pytest.mark.parametrize("denied,left", [(["Edit(~/w/r/.git/hooks/**)", "Edit(~/w/r/.git/config)"], []),
-                                         (["Edit(~/w/r/.git/hooks/**)"], ["~/w/r/.git/config"]),
-                                         (["Edit(~/w/r/.git/config)"], ["~/w/r/.git/hooks"])],
-                         ids=["both", "hooks-only", "config-only"])
-def test_a_grant_is_quiet_only_when_both_hooks_and_config_are_denied(tmp_path, denied, left):
+@pytest.mark.parametrize("denied,left", [
+    (DENY_ALL, []),
+    (DENY_ALL[:2], ["~/w/r/.git/hooks"]),
+    ([DENY_ALL[0], DENY_ALL[2]], ["~/w/r/.git/config"]),
+    (DENY_ALL[1:], ["~/w/r/.git/commondir"])],
+    ids=["all", "no-hooks", "no-config", "no-commondir"])
+def test_a_grant_is_quiet_only_when_every_target_is_denied(tmp_path, denied, left):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
     p = granting(m, "~/w/r", deny=denied).check("--all")
@@ -2202,6 +2210,57 @@ def test_a_grant_that_reaches_neither_is_not_reported(tmp_path, entry):
     (m.home / "w" / "plain").mkdir()
     p = granting(m, entry).check("--all")
     assert p.returncode == 0 and not git_lines(p), p.stdout + p.stderr
+
+
+# The sandbox holds a deny of a missing path with an empty placeholder, and Git fails on an empty commondir.
+@pytest.mark.parametrize("flags", [(), ("--all",)], ids=["plain", "all"])
+def test_no_deny_of_a_commondir_that_is_not_there_is_suggested(tmp_path, flags):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    line = git_lines(granting(m, "~/w/r", deny=DENY_ALL[1:]).check(*flags))[0]
+    assert "commondir)" not in line.replace(".git/commondir)", "", 1 if flags else 0), line
+    assert "narrow the grant" in line and "since a deny does not clear" not in line, line
+    if flags:
+        assert "Don't deny ~/w/r/.git/commondir" in line and "Git fails" in line, line
+
+
+def test_a_commondir_that_is_there_is_told_its_deny(tmp_path):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    (m.home / "w" / "r" / ".git" / "commondir").write_text(".\n")
+    line = git_lines(granting(m, "~/w/r", deny=DENY_ALL[1:]).check("--all"))[0]
+    assert '"Edit(~/w/r/.git/commondir)"' in line and "Don't deny" not in line, line
+
+
+def test_the_deny_list_for_a_repository_holds_no_commondir_that_is_not_there(tmp_path):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    line = git_lines(granting(m, "~/w/r").check("--all"))[0]
+    assert '"Edit(~/w/r/.git/config)"' in line and '"Edit(~/w/r/.git/commondir)"' not in line, line
+
+
+@pytest.mark.parametrize("setting,read", [
+    ("\tworktreeConfig = true", True), ("\tworktreeconfig = 1", True), ("\tworktreeConfig", True),
+    ("\tworktreeConfig = false", False), ("\tworktreeConfig = off", False), ("", False)],
+    ids=["true", "one", "bare", "false", "off", "unset"])
+def test_config_worktree_is_a_target_where_git_reads_it(tmp_path, setting, read):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    (m.home / "w" / "r" / ".git" / "config").write_text("[core]\n\tbare = false\n[extensions]\n%s\n" % setting)
+    p = granting(m, "~/w/r", deny=DENY_ALL).check("--all")
+    assert named_targets(p) == (["~/w/r/.git/config.worktree"] if read else []), p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["extension-on", "extension-off"])
+def test_a_hooks_path_set_in_config_worktree_is_read_where_git_reads_it(tmp_path, read):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r", hooks_path=".husky")
+    with (m.home / "w" / "r" / ".git" / "config").open("a") as fh:
+        fh.write("[extensions]\n\tworktreeConfig = %s\n" % ("true" if read else "false"))
+    (m.home / "w" / "r" / ".git" / "config.worktree").write_text("[core]\n\thooksPath = .own-hooks\n")
+    deny = DENY_ALL + ["Edit(~/w/r/.git/config.worktree)"]
+    p = granting(m, "~/w/r", deny=deny).check("--all")
+    assert named_targets(p) == ["~/w/r/.own-hooks" if read else "~/w/r/.husky"], p.stdout + p.stderr
 
 
 def test_the_check_changes_no_grant(tmp_path):
@@ -2245,7 +2304,7 @@ def test_a_hooks_path_folder_inside_the_grant_is_reported(tmp_path, entry):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r", hooks_path=".husky")
     (m.home / "w" / "r" / ".husky").mkdir()
-    p = granting(m, entry, deny=["Edit(~/w/r/.git/hooks/**)", "Edit(~/w/r/.git/config)"]).check("--all")
+    p = granting(m, entry, deny=DENY_ALL).check("--all")
     assert p.returncode == 1 and named_targets(p) == ["~/w/r/.husky"], p.stdout + p.stderr
 
 
@@ -2337,7 +2396,7 @@ def test_a_launch_files_grant_of_another_repository_is_reported_and_of_its_own_i
     m = seated(tmp_path, {"sandbox": {"filesystem": {"allowWrite": ["~/devel/proj", "~/devel/other"]}}})
     git_repo(m.record.parent / "other")
     p = seat_check(m, "--all")
-    assert p.returncode == 1 and named_targets(p) == ["~/devel/other/.git/config", "~/devel/other/.git/hooks"], \
+    assert p.returncode == 1 and named_targets(p) == targets_of("~/devel/other"), \
         p.stdout + p.stderr
     assert "~/.dotlocal/seats/proj.json" in git_lines(p)[0], p.stdout
 
@@ -2360,22 +2419,23 @@ def test_a_repository_files_grant_of_its_own_repository_is_not_another(tmp_path)
     write_json(m.record.parent / "proj" / ".claude" / "settings.json",
                {"sandbox": {"filesystem": {"allowWrite": ["~/devel/proj", "~/devel/other"]}}})
     p = seat_check(m, "--all")
-    assert named_targets(p) == ["~/devel/other/.git/config", "~/devel/other/.git/hooks"], p.stdout + p.stderr
+    assert named_targets(p) == targets_of("~/devel/other"), p.stdout + p.stderr
 
 
 def test_the_user_settings_reach_every_session_so_no_repository_is_its_own(tmp_path):
     m = granting(seated(tmp_path, {}), "~/devel/proj")
     p = seat_check(m, "--all")
-    assert named_targets(p) == ["~/devel/proj/.git/config", "~/devel/proj/.git/hooks"], p.stdout + p.stderr
+    assert named_targets(p) == targets_of("~/devel/proj"), p.stdout + p.stderr
 
 
-def test_what_the_record_composes_is_quiet_on_hooks_and_still_held_to_kept_out(tmp_path):
+def test_what_the_record_composes_leaves_only_commondir_and_is_still_held_to_kept_out(tmp_path):
     m = seated(tmp_path, {}, extra="    canonicalWrites: [other]\n    canonicalData: [~/.local/state]\n",
                other="  other:\n    path: other\n")
     git_repo(m.record.parent / "other")
-    p = seat_check(m)
-    lines = exposed_lines(p)
-    assert p.returncode == 1 and not git_lines(p) and len(lines) == 1, p.stdout + p.stderr
+    p = seat_check(m, "--all")
+    lines = [x for x in exposed_lines(p) if x not in git_lines(p)]
+    assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
+    assert set(named_targets(p)) == {"~/devel/other/.git/commondir"}, p.stdout
     assert "~/.local/state/d" in lines[0] and "the fleet record" in lines[0], lines[0]
 
 
@@ -2530,6 +2590,7 @@ watch(io, "open", True)
 loader = importlib.machinery.SourceFileLoader("sandbox_grants_rec", os.environ["TOOL_UNDER_TEST"])
 mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("sandbox_grants_rec", loader))
 loader.exec_module(mod)
+sys.platform = os.environ.get("FAKE_PLATFORM") or sys.platform
 sys.exit(mod.main(sys.argv[1:]))
 '''
 
@@ -2597,7 +2658,7 @@ def assert_untouched(calls, folder):
     assert calls and not bad, "called in %s: %s" % (folder, sorted(set(bad))[:20])
 
 
-def recorded_check(m, *args):
+def recorded_check(m, *args, platform=""):
     wrapper = m.tmp / "recorder.py"
     wrapper.write_text(RECORDER)
     log = m.tmp / "calls"
@@ -2605,7 +2666,8 @@ def recorded_check(m, *args):
     git = m.bin / "git"
     git.write_text('#!/bin/sh\nprintf "%%s\\n" "$PWD $*" >>"%s"\nexit 1\n' % (m.tmp / "git-calls"))
     git.chmod(0o755)
-    p = seat_check(m, *args, tool=wrapper, env_extra={"CALL_LOG": str(log), "TOOL_UNDER_TEST": str(TOOL)})
+    p = seat_check(m, *args, tool=wrapper, env_extra={"CALL_LOG": str(log), "TOOL_UNDER_TEST": str(TOOL),
+                                                       "FAKE_PLATFORM": platform})
     calls = [json.loads(x) for x in log.read_text().splitlines()]
     assert not (m.tmp / "git-calls").exists(), "git was started: " + (m.tmp / "git-calls").read_text()
     return p, calls
@@ -2694,6 +2756,106 @@ def test_each_declared_folder_prints_its_line_on_every_run(tmp_path):
     assert p.returncode == 2 and len(not_checked(p)) == 2, p.stdout + p.stderr
 
 
+def test_a_path_with_a_space_a_comma_or_a_semicolon_in_a_name_is_one_path(tmp_path):
+    m = Machine(tmp_path)
+    (m.home / "My Data, old; ~x").mkdir()
+    declare(m, "~/My Data, old; ~x")
+    p = m.check("--no-repos")
+    assert p.returncode == 0 and len(not_checked(p)) == 1, p.stdout + p.stderr
+    assert "no such folder" not in not_checked(p)[0], p.stdout
+
+
+NO_SUCH = "no such folder exists here, so check the spelling"
+
+
+def test_a_declared_folder_that_is_not_there_says_so_and_keeps_the_exit_status(tmp_path):
+    m = Machine(tmp_path)
+    (m.home / "there").mkdir()
+    (m.home / "to-there").symlink_to(m.home / "there")
+    (m.home / "to-nothing").symlink_to(m.home / "gone")
+    (m.home / "file").write_text("x")
+    declare(m, "~/there", "~/to-there", "~/absent", "~/nope/below", "~/to-nothing", "~/file/below")
+    p = m.check("--no-repos")
+    assert p.returncode == 0, p.stdout + p.stderr
+    said = {x.split()[2]: NO_SUCH in x for x in not_checked(p)}
+    assert said == {"~/there": False, "~/to-there": False, "~/absent": True, "~/nope/below": True,
+                    "~/to-nothing": True, "~/file/below": True}, p.stdout
+
+
+def test_whether_a_folder_inside_a_declared_one_is_there_is_not_looked_at(tmp_path):
+    m = Machine(tmp_path)
+    (m.home / "p").mkdir()
+    declare(m, "~/p", "~/p/absent")
+    p, calls = recorded_check(m, "--no-repos")
+    assert_untouched(calls, m.home / "p")
+    assert p.returncode == 0 and len(not_checked(p)) == 2 and NO_SUCH not in p.stdout, p.stdout + p.stderr
+
+
+def test_a_pattern_directly_below_a_declared_folder_does_not_list_it(tmp_path):
+    m = Machine(tmp_path)
+    priv = m.home / "data" / "private"
+    (priv / "one").mkdir(parents=True)
+    declare(m, "~/data/private")
+    granting(m, "~/data/private/*")
+    p, calls = recorded_check(m)
+    assert_untouched(calls, priv)
+    assert len(not_checked(p)) == 1, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("target,entry", [
+    ("../data/private", "~/w/rel"), ("../data/private", "~/w/rel/repo"), ("../data/beside/../private", "~/w/rel"),
+    ("private", "~/data/rel")], ids=["up", "up-and-into", "up-twice", "beside"])
+def test_a_relative_link_into_a_declared_folder_is_not_followed_in(tmp_path, target, entry):
+    m = Machine(tmp_path)
+    priv = m.home / "data" / "private"
+    git_repo(priv / "repo")
+    (m.home / "data" / "beside").mkdir()
+    link = m.home / entry[2:].split("/repo")[0]
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(target)
+    declare(m, "~/data/private")
+    granting(m, entry)
+    p, calls = recorded_check(m)
+    assert_untouched(calls, priv)
+    assert not git_lines(p) and len(not_checked(p)) == 1, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("platform,touched", [("darwin", False), ("linux", True)])
+def test_on_macos_a_declared_folder_is_told_apart_without_regard_to_case(tmp_path, platform, touched):
+    # The line spells the folder in another case than the disk has: one folder on macOS, two on Linux.
+    m = Machine(tmp_path)
+    real = m.home / "data" / "private"
+    git_repo(real / "repo")
+    declare(m, "~/DATA/Private")
+    granting(m, "~/data")
+    p, calls = recorded_check(m, platform=platform)
+    if touched:
+        with pytest.raises(AssertionError, match="called in"):
+            assert_untouched(calls, real)
+    else:
+        assert_untouched(calls, real)
+    assert bool(git_lines(p)) == touched, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("how", ["the-file", "the-drop-in-folder", "a-drop-in"])
+def test_a_managed_settings_file_that_links_into_a_declared_folder_is_exit_2(tmp_path, how):
+    m = Machine(tmp_path)
+    priv = m.home / "private"
+    (priv / "d").mkdir(parents=True)
+    write_json(priv / "d" / "50-x.json", {"sandbox": {"enabled": False}})
+    if how == "the-file":
+        (m.managed / "managed-settings.json").symlink_to(priv / "d" / "50-x.json")
+    elif how == "the-drop-in-folder":
+        (m.managed / "managed-settings.d").symlink_to(priv / "d")
+    else:
+        (m.managed / "managed-settings.d").mkdir()
+        (m.managed / "managed-settings.d" / "50-x.json").symlink_to(priv / "d" / "50-x.json")
+    declare(m, "~/private")
+    p, calls = recorded_check(m, "--no-repos")
+    assert_untouched(calls, priv)
+    assert p.returncode == 2 and "managed settings" in p.stderr and "not checked" in p.stderr, p.stdout + p.stderr
+
+
 @pytest.mark.parametrize("flags", [(), ("--all",)], ids=["plain", "all"])
 def test_the_line_for_a_grant_above_a_declared_folder_says_it_is_not_all_of_it(tmp_path, flags):
     m = Machine(tmp_path)
@@ -2729,7 +2891,8 @@ def test_without_a_list_no_line_says_not_checked(tmp_path):
 
 
 BAD_ENTRIES = ["relative/path", "~", "~someone/x", "$HOME/x", '"~/x"', "~/x/*", "~/x/**", "~/x/{a,b}", "~/x/?",
-               "~/x/[ab]", "~/x/../y", "~/x/./y", "~/x # why", "~/x\0y", b"~/\xff"]
+               "~/x/[ab]", "~/x/../y", "~/x/./y", "~/x # why", "~/x\0y", b"~/\xff",
+               "~/x ~/y", "/x /y", "~/x\t~/y", "~/x,~/y", "~/x, /y", "~/x;~/y", "~/x;/y", "~/x#why", "~/x}"]
 
 
 def walk_did_not_start(m, p, calls, says):
@@ -2750,13 +2913,16 @@ def test_an_entry_that_cannot_be_read_stops_the_check_before_any_walk(tmp_path, 
         assert "line 2" in p.stderr, p.stderr
 
 
-@pytest.mark.parametrize("how", ["folder", "dangling", "unreadable", "parent-is-a-file", "parent-dangles"])
+@pytest.mark.parametrize("how", ["folder", "dangling", "unreadable", "parent-is-a-file", "parent-dangles",
+                                 "grandparent-dangles"])
 def test_a_list_that_cannot_be_read_stops_the_check_before_any_walk(tmp_path, how):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
     granting(m, "~/w")
     f = m.home / SKIP
-    if how.startswith("parent"):
+    if how == "grandparent-dangles":
+        f.parent.parent.symlink_to(tmp_path / "gone")
+    elif how.startswith("parent"):
         f.parent.parent.mkdir(parents=True)
         f.parent.write_text("x") if how == "parent-is-a-file" else f.parent.symlink_to(tmp_path / "gone")
     else:
