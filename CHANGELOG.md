@@ -71,7 +71,7 @@ Entries are newest first.
   Expect several hundred MB. That is an estimate from one machine, where four hook repositories took
   about 0.6 GB installed. No sandbox can finish the download, so your run is the first full one. It
   prints the installed size at the end. Where mise's shims are on `PATH`, a SOPS error line from
-  mise may show. It is harmless: the build gets no key.
+  mise may show. It is harmless: the build isn't given the SOPS key's path.
 - **It needs** uv, and Python 3.11 or later: the version of the project's own `pre-commit`
   environment where it has one. It downloads no Python.
 - **How to see that it worked.** It ends with `Done:` and the number of hook repositories. The next
@@ -80,7 +80,8 @@ Entries are newest first.
   folder is whole where the command says. Run the same command again to go on, or undo. Either way,
   make no commit from a terminal in such a project until the command has ended with `Done:`, or you
   have undone it and accept what the old folder holds.
-- **To undo it**, from a terminal:
+- **If the move stops**, the command prints where the old folder is and what to run.
+- **To undo it**, close every Claude Code session first. Then, from a terminal:
 
   ```sh
   pre-commit-rebuild --undo
@@ -89,9 +90,10 @@ Entries are newest first.
   It moves the rebuilt folder to `~/.local/state/pre-commit-rebuild/new` and the old one back. Running the
   step or its undo twice loses nothing. **The restored folder holds what sessions could write**, and a
   commit from a terminal then runs it. Deleting that `old` folder is a separate, later decision.
-- **After a hook's version changes**, run the same command again before the next commit from a
-  terminal, then `pre-commit-sandbox-sync` in a session. It moves nothing then, and installs only
-  what is missing. A commit would build the new version from caches that sessions can write.
+- **After a hook's version changes**, close every Claude Code session. Then run the same command again
+  before the next commit from a terminal, and then `pre-commit-sandbox-sync` in a session. It moves
+  nothing then, and installs only what is missing. A commit would build the new version from caches
+  that sessions can write.
 - The command gives the build empty caches in a new folder under `~/.local/state`, which no session is
   granted. It refuses, and changes nothing, where the deny is not live, where `PATH` has an entry
   that a session may write, such as a folder the live settings grant, or where a file

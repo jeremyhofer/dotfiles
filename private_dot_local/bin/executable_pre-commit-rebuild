@@ -39,7 +39,7 @@ the folders used here. The terminal uses the default hook folder. PATH has no en
 is known to be able to write, or that the settings grant. No file directly in ~/.cache would steer a build: rustup, mise, Go and
 others look for configuration in each folder above the one they work in. Of the terminal's variables
 a build gets only those in KEEP.
-A mise shim on PATH may print a SOPS error during a run. It is harmless: a build gets no key.
+A mise shim on PATH may print a SOPS error during a run. It is harmless: a build isn't given the SOPS key's path.
 
 WHAT IT TRUSTS. Each PROJECT's .pre-commit-config.yaml as it stands, as a commit there does. Read the
 `repo:` lines first. Also the person's own configuration files, and the programs on PATH.
@@ -54,6 +54,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -62,6 +63,7 @@ import tempfile
 import uuid
 
 NAME = "pre-commit-rebuild"
+COULD_WRITE = "what sessions could write before the deny, and a commit from a terminal now runs it"
 # What step 2 downloads, from the index uv is set to (pypi.org, files.pythonhosted.org by default).
 # Made by uv, for every platform and Python 3.11 or later; to change a version, make it again:
 #   echo pre-commit==VERSION | uv pip compile --universal --python-version 3.11 --generate-hashes \
@@ -368,14 +370,31 @@ def relocate(source, target):
     remove(holder)
 
 
+def said(error):
+    """The text of error. A failed copy of a folder carries one line for each file; three are enough."""
+    files = error.args[0] if isinstance(error, shutil.Error) and error.args else None
+    if not isinstance(files, list):
+        return str(error) or "interrupted"
+    text = "; ".join("%s: %s" % (source, why) for source, _, why in files[:3])
+    return text + ("; and %d more" % (len(files) - 3) if len(files) > 3 else "")
+
+
+def stopped(what, error):
+    warn("%s stopped: %s" % (what, said(error)))
+    full = (errno.ENOSPC, errno.EDQUOT)
+    text = str(error)
+    if getattr(error, "errno", None) in full or any("[Errno %d]" % number in text for number in full):
+        warn("the disk or its quota is full. Free space first, then go on as below")
+
+
 def discard(work):
     """Remove a run's work folder. Where that fails, say so and name it; return whether it is gone."""
     try:
         remove(work)
         return True
-    except OSError as error:
+    except (OSError, KeyboardInterrupt) as error:
         warn("the work folder %s could not be removed (%s). It holds this run's downloads and caches; no hook "
-             "needs it" % (work, error))
+             "needs it" % (work, said(error)))
         return False
 
 
@@ -471,12 +490,35 @@ def start_folder():
     return old
 
 
+def nothing_to_undo():
+    """Say that no move is on record, and name each folder at an old name that is still there."""
+    names = os.listdir(OWN)
+    left = [os.path.join(OWN, name) for name in sorted(names) if re.fullmatch(r"old(-\d+)?", name)]
+    left = [folder for folder in left if os.path.isdir(folder)]
+    if not left:
+        print("There is nothing to undo: no folder that this command moved is left. Nothing changed.")
+        return 0
+    print("There is nothing to undo: no move is on record. Nothing changed.")
+    for folder in left:
+        step = "mv %s %s" % (shlex.quote(folder), shlex.quote(HOOKS))
+        if os.path.lexists(HOOKS):
+            step = "mv %s %s && %s" % (shlex.quote(HOOKS), shlex.quote(free(NEW)), step)
+        print("%s is still there. To put it back, close every Claude Code session, then run this from a "
+              "terminal:\n  %s" % (folder, step))
+    print("Such a folder may hold %s." % COULD_WRITE)
+    return 0
+
+
 def undo():
     record = read_record()
     old = record["old"]
     if not old or not os.path.isdir(old):
-        print("There is nothing to undo: no folder that this command moved is left. Nothing changed.")
-        return 0
+        later = [folder for folder in record.get("later", []) if os.path.isdir(folder)]
+        if not later:
+            return nothing_to_undo()
+        print("%s is gone, so this puts back %s, which a later run moved." % (old, later[0]))
+        old = later[0]
+    restoring = False
     try:
         with hooks_lock():
             if os.path.isdir(HOOKS) and os.listdir(HOOKS):
@@ -485,18 +527,22 @@ def undo():
                 print("The rebuilt hooks are now in %s" % new)
             elif os.path.isdir(HOOKS):
                 os.rmdir(HOOKS)
+            restoring = True
             relocate(old, HOOKS)
         os.unlink(RECORD)
     except (OSError, shutil.Error, KeyboardInterrupt) as error:
-        warn("the undo stopped: %s" % (str(error) or "interrupted"))
-        if os.path.isdir(old):
+        stopped("the undo", error)
+        # The old folder arrives at HOOKS by one rename, so HOOKS is whole where it is there.
+        if os.path.isdir(old) and not (restoring and os.path.isdir(HOOKS)):
             warn("the old folder is whole in %s. Run `%s --undo` again to put it back. Until then, make no commit "
                  "from a terminal in a project that uses pre-commit" % (old, NAME))
-        else:
-            warn("the old folder is back at %s" % HOOKS)
+            return 1
+        warn("the old folder is back at %s. It holds %s" % (HOOKS, COULD_WRITE))
+        if os.path.isdir(old):
+            warn("a copy is also still in %s. Run `%s --undo` again to finish" % (old, NAME))
         return 1
     print("The old folder is put back at %s" % HOOKS)
-    print("It holds what sessions could write before the deny, and a commit from a terminal now runs it.")
+    print("It holds %s." % COULD_WRITE)
     for folder in record.get("later", []):
         if os.path.isdir(folder):
             print("A folder that a later run moved is still at %s" % folder)
@@ -580,7 +626,7 @@ def others(folder, projects):
 def rebuild(projects):
     print("This downloads %s and what it needs, and each hook repository below with its packages.\n"
           "A hook in Node or Go may bring its own runtime or compiler. Expect several hundred MB." % PRE_COMMIT)
-    print("A SOPS error line from mise may show below. It is harmless: the build gets no key.")
+    print("A SOPS error line from mise may show below. It is harmless: the build isn't given the SOPS key's path.")
     for project in projects:
         with open(os.path.join(project, CONFIG), encoding="utf-8", errors="replace") as handle:
             for repo in re.findall(r"^[\s-]*repo:\s*(\S+)", handle.read(), re.M):
@@ -594,14 +640,14 @@ def rebuild(projects):
         try:
             fetched = [fetch(project, work) for project in projects]
         except failures as error:
-            warn("the download of %s stopped: %s" % (PRE_COMMIT, str(error) or "interrupted"))
+            stopped("the download of %s" % PRE_COMMIT, error)
             warn("the hook folder was not moved, and nothing in it changed. Run the same command again to go on. "
                  "Until it ends with `Done:`, make no commit from a terminal in a project that uses pre-commit")
             return 1
         try:
             old = start_folder()
         except failures as error:
-            warn("the move stopped: %s" % (str(error) or "interrupted"))
+            stopped("the move", error)
             old = read_record()["old"]
             if old and os.path.isdir(old):
                 warn("the old folder is whole in %s. Run the same command again to go on, or `%s --undo` to put it "
@@ -614,7 +660,7 @@ def rebuild(projects):
             for project, (repository, python) in zip(projects, fetched):
                 install(project, repository, python, work)
         except failures as error:
-            warn("the install stopped: %s" % (str(error) or "interrupted"))
+            stopped("the install", error)
             if old:
                 warn("the old hooks are whole in %s, and nothing is lost. Run the same command again to go on, or "
                      "`%s --undo` to put them back" % (old, NAME))
@@ -623,14 +669,20 @@ def rebuild(projects):
             warn("until then, make no commit from a terminal in a project that uses pre-commit: it would build the "
                  "missing hooks from the ordinary caches")
             return 1
-        used = size(work)
+        try:
+            used = size(work)
+        except (OSError, KeyboardInterrupt) as error:
+            used = None
+            warn("the size of the work folder could not be measured (%s)" % said(error))
     finally:
         gone = discard(work)
     built = [where for where in rows(HOOKS, "SELECT path FROM repos")
              if any("env-" in name for name in os.listdir(where))]
-    print("\nDone: %d hook %s installed in %s, %s. The work folder reached %s and %s."
-          % (len(built), "repository is" if len(built) == 1 else "repositories are", HOOKS, size(HOOKS), used,
-             "is deleted" if gone else "is left at " + work))
+    fate = "is deleted" if gone else "is left at " + work
+    print("\nDone: %d hook %s installed in %s, %s. %s."
+          % (len(built), "repository is" if len(built) == 1 else "repositories are", HOOKS, size(HOOKS),
+             "The work folder %s, of unknown size, %s" % (work, fate) if used is None
+             else "The work folder reached %s and %s" % (used, fate)))
     print("To see that it worked: the next commit from a terminal prints no 'Installing environment'.")
     if old:
         print("The old hooks are in %s. `%s --undo` puts them back." % (old, NAME))
@@ -664,7 +716,7 @@ def main(argv):
         warn("%s. Nothing changed." % why)
         return 2
     except (OSError, shutil.Error) as error:
-        warn("stopped: %s" % error)
+        stopped("the command", error)
         return 1
 
 

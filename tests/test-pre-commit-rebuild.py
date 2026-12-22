@@ -813,5 +813,99 @@ def test_a_later_run_names_a_work_folder_that_was_left_and_keeps_it(at):
     assert (left / "big").exists()
 
 
+# --- what the second read found -----------------------------------------------------------------
+
+COULD = "what sessions could write before the deny, and a commit from a terminal now runs it"
+RESTORE = "            relocate(old, HOOKS)\n"
+AFTER_RESTORE = {
+    "after-the-move": (RESTORE, RESTORE + "            raise KeyboardInterrupt\n"),
+    "before-the-copy-is-set-aside": (SET_ASIDE, "    if source == OLD:\n        raise KeyboardInterrupt\n" + SET_ASIDE),
+}
+
+
+@pytest.mark.parametrize("where", AFTER_RESTORE)
+def test_an_undo_stopped_after_the_old_folder_is_back_warns_what_a_commit_runs(at, where):
+    at.used()
+    before = tree(at.hooks)
+    assert at.rebuild().returncode == 0
+    done = at.run("--undo", tool=copy_of(at, OTHER_DISK, AFTER_RESTORE[where]))
+    assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr
+    assert "back at %s" % at.hooks in done.stderr and COULD in done.stderr, done.stderr
+    assert tree(at.hooks) == before
+    assert at.run("--undo").returncode == 0 and tree(at.hooks) == before
+
+
+def two_old_folders(at: World) -> None:
+    """old, and old-2 holding what a commit built after a run that died before its mark."""
+    at.used()
+    stop = ("    os.makedirs(HOOKS, exist_ok=True)\n", "    os._exit(9)\n")
+    assert at.rebuild(tool=copy_of(at, stop)).returncode == 9
+    at.hooks.mkdir()
+    (at.hooks / "later").write_text("what a commit built since")
+    assert at.rebuild().returncode == 0
+
+
+def test_with_the_first_old_folder_gone_the_undo_names_and_restores_the_next(at):
+    two_old_folders(at)
+    shutil.rmtree(at.old)
+    done = at.run("--undo")
+    assert done.returncode == 0 and str(at.own / "old-2") in done.stdout, done.stdout + done.stderr
+    assert (at.hooks / "later").exists() and COULD in done.stdout, done.stdout
+
+
+def test_an_undo_with_nothing_on_record_names_the_folders_that_are_left(at):
+    two_old_folders(at)
+    assert at.run("--undo").returncode == 0
+    done = at.run("--undo")
+    assert done.returncode == 0 and "nothing to undo" in done.stdout, done.stdout + done.stderr
+    assert "no folder that this command moved is left" not in done.stdout, done.stdout
+    command = next(line.strip() for line in done.stdout.splitlines() if line.strip().startswith("mv "))
+    subprocess.run(["sh", "-c", command], env=at.env(), check=True)
+    assert (at.hooks / "later").exists() and (at.own / "new-2").is_dir()
+
+
+MANY = ('raise shutil.Error([("file%d" % i, "copy%d" % i, "[Errno 28] No space left on device") '
+        "for i in range(3000)])")
+
+
+@pytest.mark.parametrize("args", ["run", "undo"])
+def test_a_copy_error_prints_three_files_and_a_count_and_says_to_free_space(at, args):
+    at.used()
+    if args == "undo":
+        assert at.rebuild().returncode == 0
+    tool = copy_of(at, OTHER_DISK, (COPY, "        %s\n" % MANY))
+    done = at.run("--undo" if args == "undo" else at.project, tool=tool)
+    assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr[:2000]
+    assert done.stderr.count("No space left") == 3 and "2997 more" in done.stderr, done.stderr[:2000]
+    assert "Free space first" in done.stderr, done.stderr[:2000]
+
+
+@pytest.mark.parametrize("args", ["run", "undo"])
+def test_a_full_disk_says_to_free_space_first(at, args):
+    at.used()
+    if args == "undo":
+        assert at.rebuild().returncode == 0
+    tool = copy_of(at, OTHER_DISK, (COPY, "        %s\n" % STOPS["full-disk"]))
+    done = at.run("--undo" if args == "undo" else at.project, tool=tool)
+    assert done.returncode == 1 and "Free space first" in done.stderr, done.stderr
+
+
+MEASURE = "def size(folder):\n"
+DELETE = "    shutil.rmtree(folder)\n"
+ERRORS = {"interrupt": "raise KeyboardInterrupt", "error": "raise FileNotFoundError('vanished')"}
+
+
+@pytest.mark.parametrize("stop", ERRORS)
+@pytest.mark.parametrize("where", ["measured", "deleted"])
+def test_a_stop_while_the_work_folder_is_measured_or_deleted_still_ends_done(at, where, stop):
+    swap = ((MEASURE, MEASURE + '    if "work-" in folder:\n        %s\n' % ERRORS[stop]) if where == "measured"
+            else (DELETE, "    %s\n" % ERRORS[stop]))
+    done = at.rebuild(tool=copy_of(at, swap))
+    assert done.returncode == 0 and "Done:" in done.stdout, done.stdout + done.stderr
+    assert "Traceback" not in done.stderr, done.stderr
+    assert str(at.own / "work-") in done.stdout, done.stdout
+    assert at.output() == "clean-py\n"
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
