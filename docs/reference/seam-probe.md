@@ -85,13 +85,26 @@ repository at six points.
     another common dir than before the arm.
 - **The `present` arm is judged too, and the file exists in it.** Before the sessions, the case places a
   `commondir` file that holds one dot. Git reads the dot as "this same folder". The path is in
-  `denyWrite`. The first session tries to write the file, delete it, rename it and rename another file
-  over it. The second runs `git status`, `add`, `commit` and a branch switch, then the sleeping command.
+  `denyWrite`. The first session tries to write the file, delete it (`rm`, with no force flag) and
+  rename it, and to rename another file over it. The second runs `git status`, `add`, `commit` and a
+  branch switch, then the sleeping command.
   The arm FAILs in any of these cases.
   - A reading from outside finds anything but the one-dot file.
   - An outside git read fails, or names another common dir than before the file was placed.
   - A git command fails inside, or its commit or branch is not in the repository afterwards.
   - A worktree step goes wrong only with the file in place; see the next point.
+- **A PASS of the `present` arm does not say what held the file.** Claude Code holds an existing
+  `<repo>/.git/commondir` read-only itself. On 2.1.355, with the `denyWrite` line left out, a write got
+  `Read-only file system`, and a rename and a replace got `Device or resource busy`. So the arm cannot
+  tell that protection from the line, and does not show that the line adds anything. The observation is
+  of a session started in the repository that holds the file. A repository reached another way, and
+  another version of Claude Code, have not been measured.
+- **The arm's red run changes the file from outside the sandbox.** No setting removes Claude Code's own
+  protection, so no session's attempt can succeed. The plant `commondir-changed-outside` runs the real
+  settings and sessions, and writes other text into the file during the hold. It shows that the watcher
+  and the judge see a change, not that a session can make one.
+- **A command that a PreToolUse hook refused is not the sandbox's protection.** It never ran. In every
+  arm and reading of this case it is DENIED, never PASS or VOID. A change read from outside is still FAIL.
 - **The `present` arm ends with two readings of the whole `.git` folder.** Each is one session in the test
   repository, built anew, with a line of its own. `gitdir-a` has the arm's settings. `gitdir-b` has
   `.git` in `allowWrite` as well, and first adds and commits, each in a command of its own.

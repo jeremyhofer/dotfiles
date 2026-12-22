@@ -32,6 +32,23 @@ Entries are newest first.
 
 ---
 
+## 2026-12-22 (seam-probe: `deny-missing` has a new red run for the arm `present`, and a hook's refusal no longer counts; nothing to do)
+
+On Claude Code 2.1.355 the plant `deny-dropped-present` read BLIND: the file held with the `denyWrite`
+line left out. Claude Code holds an existing `<repo>/.git/commondir` read-only itself.
+
+- A PASS of the arm `present` now says that it does not tell Claude Code's protection from the line.
+- `commondir-changed-outside` replaces the plant. It writes other text into the file from outside the
+  sandbox, so it proves the watcher and the judge, not a session.
+- A command that a PreToolUse hook refused makes an arm or a reading DENIED, unless it already FAILs.
+  Before, a hook that refused the delete counted as the sandbox holding the file.
+- The delete attempt is `rm`, not `rm -f`, so that a guard against forced deletes does not answer for
+  the sandbox.
+
+The case's script changed, so run `verify` again.
+
+---
+
 ## 2026-12-22 (seam-probe: the arm `present` of `deny-missing` also tries to replace the whole `.git`; nothing to do)
 
 A session that can't touch `.git/commondir` may still rename `.git` and put an altered copy in its place.
