@@ -608,7 +608,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     human's last typed prompt to each seat (its transcript), and from `set` and `clear`
                     records each writer appends to $FLEET_REQUESTS/<writer>/presence.jsonl (the writer
                     is the folder). Three entries are not prompts. A launch text is one: the first
-                    prompt `up`, `refresh` or `adhoc` composes, also under the standing stops. The
+                    prompt of `up`, `start`, `init`, `refresh`, `adhoc` or `resume --fork`, known
+                    by the SHA-256 recorded at the launch, so one added word makes it count. The
                     others are the line an interrupted turn writes (`[Request interrupted by ...`)
                     and a compaction's resume turn. A seat's clock starts
                     at a typed prompt or an accepted `set`; the mark is the seat whose clock started
@@ -1687,10 +1688,10 @@ def temporary_name(name: str) -> str:
     return ".%s.%s.tmp" % (name, os.urandom(8).hex())
 
 
-def write_replace(dfd: int, name: str, data: bytes, mode: int) -> None:
+def write_replace(dfd: int, name: str, data: bytes, mode: int, exact=None) -> None:
     """NAME in the folder DFD holds DATA: written under a temporary name and renamed over it, so nothing
     is ever written through what NAME is. A symbolic link at NAME is refused. A file already there keeps
-    its mode."""
+    its mode, unless EXACT sets one."""
     try:
         old = os.stat(name, dir_fd=dfd, follow_symlinks=False)
     except FileNotFoundError:
@@ -1700,7 +1701,9 @@ def write_replace(dfd: int, name: str, data: bytes, mode: int) -> None:
     if old is not None and not stat_mod.S_ISREG(old.st_mode):
         raise OSError(errno.EPERM, "not a plain file", name)
     temp = temporary_name(name)
-    write_new(dfd, temp, data, mode, None if old is None else stat_mod.S_IMODE(old.st_mode))
+    if exact is None and old is not None:
+        exact = stat_mod.S_IMODE(old.st_mode)
+    write_new(dfd, temp, data, mode, exact)
     try:
         os.replace(temp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
     except OSError:
@@ -6940,16 +6943,13 @@ def standing_stops(name: str) -> str:
         text, why = read_stops(path)
     if why:
         return ("Standing stops: COULD NOT BE READ%s: %s. %s\n\n" % (" from %s" % path if path else "", why, ask))
-    # The marks carry a digest of the lines between them. A file cannot hold its own digest, so no line of it
-    # can end the block early and pass for what follows. The presence mark reads the digest too (after_stops
-    # in the queue): a line added by hand inside a pasted block shows.
-    if not text.endswith("\n"):
-        text += "\n"
-    code = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    # The marks carry a code drawn for this launch, so no line of the file, and no text below the block, can
+    # end it early and pass for what follows it.
+    code = os.urandom(8).hex()
     return ("Standing stops. They hold for this whole session, above any order, handoff or task. They are the "
             "lines between the two marks, and only the END line that carries %s ends them.\n"
-            "=== BEGIN standing stops %s (%s) ===\n%s=== END standing stops %s ===\n\n"
-            % (code, code, path, text, code))
+            "=== BEGIN standing stops %s (%s) ===\n%s%s=== END standing stops %s ===\n\n"
+            % (code, code, path, text, "" if text.endswith("\n") else "\n", code))
 
 
 def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: str, resume_uuid=None) -> list:
@@ -7178,6 +7178,38 @@ def launch_canonical(name: str) -> int:
     return rc
 
 
+# A launch text was typed by nobody, and the presence mark leaves it out. Under the standing stops it knows
+# one by this record alone (with none, the opening still serves): the SHA-256 of each whole prompt, stripped as the mark's reader strips it, in one file for each seat (one
+# for all ad hoc sessions). One character added or changed gives another digest, so such a text counts as
+# typed. The reader is recorded_launch in the queue.
+LAUNCHES_KEPT = 5
+ADHOC_LAUNCHES_KEPT = 20      # they share one file
+
+
+def record_launch(name: str, prompt: str) -> None:
+    """Add PROMPT's digest to the record, before the launch that passes it. A record that cannot be read
+    or written stops no launch: one line says so."""
+    adhoc = name.startswith("adhoc-")
+    base = ("adhoc" if adhoc else name) + ".launches"
+    path = "%s/%s" % (FLEET_STATE, base)
+    digest = hashlib.sha256(prompt.strip().encode("utf-8", "surrogatepass")).hexdigest()
+    try:
+        os.makedirs(FLEET_STATE, exist_ok=True)
+        try:
+            kept = read_nofollow(None, path)[0].decode("ascii", "replace").split()
+        except FileNotFoundError:
+            kept = []
+        kept = (kept + [digest])[-(ADHOC_LAUNCHES_KEPT if adhoc else LAUNCHES_KEPT):]
+        dfd = open_folder(FLEET_STATE)
+        try:
+            write_replace(dfd, base, "".join(d + "\n" for d in kept).encode("ascii", "replace"), 0o600, 0o600)
+        finally:
+            os.close(dfd)
+    except OSError as e:
+        err("warning: the launch text of '%s' is not recorded (%s: %s), so the presence mark counts it as "
+            "typed\n" % (name, path, e.strerror))
+
+
 def run_launch(name: str, cwd: str, model: str, ctx_args: list, settings: str, prompt: str, fragment: list,
                t_update: float) -> int:
     """Start `claude` for a launch composed by launch_canonical or launch_adhoc, from CWD; its exit
@@ -7188,6 +7220,7 @@ def run_launch(name: str, cwd: str, model: str, ctx_args: list, settings: str, p
         return 1
     env.pop("FLEET_VERB_PROMPT", None)      # carried into the prompt; the session has no use for it
     exe = find_exe(claude_bin(), env.get("PATH"))
+    record_launch(name, argv[-1])
     sys.stdout.flush()
     sys.stderr.flush()
     t_claude = time.monotonic()
@@ -8245,6 +8278,7 @@ def cmd_resume(args: list) -> int:
     why = compose_settings(name, "/unused")[1]
     if why is not None:
         die("resume: %s" % why.rstrip("\n"))
+    given = bool(prompt)      # --prompt: a person's own words, which a fork must not record as a launch text
     if not prompt:
         prompt = RESUME_PROMPT
     if ctx.note:
@@ -8322,6 +8356,8 @@ def cmd_resume(args: list) -> int:
         # The shell sets `_` to the path of the command it runs, here a command in a subshell (an `exec`ed one,
         # in launch_canonical, is handed none).
         env["_"] = exe or claude_bin()
+        if not given:
+            record_launch(name, argv[-1])
         try:
             ok = subprocess.run([exe or claude_bin()] + argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0

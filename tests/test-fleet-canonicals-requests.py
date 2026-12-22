@@ -5531,33 +5531,56 @@ NOT_TYPED = [
 ]
 
 # A launch text under the standing stops (test-fleet-canonicals-orders.py reads the texts the launcher itself
-# composes). The code is the digest of the lines between the marks.
-STOPS_CODE = hashlib.sha256(b"No push.\n").hexdigest()[:16]
-STOPS_HEAD = ("Standing stops. They hold for this whole session, above any order, handoff or task. They are the "
-              "lines between the two marks, and only the END line that carries %s ends them.\n"
-              "=== BEGIN standing stops %s (/q/director-canonical/standing-stops.md) ===\nNo push.\n"
-              % (STOPS_CODE, STOPS_CODE))
+# composes). The mark knows it by the record of launches alone.
+STOPS_HEAD = ("Standing stops. They hold for this whole session.\n=== BEGIN standing stops 0123456789abcdef "
+              "(/q/director-canonical/standing-stops.md) ===\nNo push.\n=== END standing stops 0123456789abcdef "
+              "===\n\n")
 KICKOFF = next(e["message"]["content"] for label, e in NOT_TYPED if label == "a seat's kickoff")
+LAUNCHED = STOPS_HEAD + KICKOFF
 
 
-def _under_stops(rest, code=STOPS_CODE):
-    return STOPS_HEAD + "=== END standing stops %s ===\n\n" % code + rest
+def _recorded(fleet, text, name="alpha-canonical"):
+    fleet.state.mkdir(parents=True, exist_ok=True)
+    path = fleet.state / (name + ".launches")
+    path.write_text(hashlib.sha256(text.encode()).hexdigest() + "\n")
+    return path
 
 
-def test_presence_a_launch_text_under_the_stops_is_not_typed(fleet):
-    assert fleet.q.typed_prompt_text(_typed(1, _under_stops(KICKOFF))) == ""
+def test_presence_a_recorded_launch_text_is_not_typed(fleet):
+    _recorded(fleet, LAUNCHED)
+    assert fleet.q.typed_prompt_text(_typed(1, LAUNCHED + "\n")) == ""
 
 
 @pytest.mark.parametrize("text", [
-    pytest.param(_under_stops(KICKOFF, "f" * 16), id="two-ids"),
-    pytest.param(_under_stops(KICKOFF).replace("No push.\n", "No push.\nwhy?\n"), id="typed-inside"),
-    pytest.param(_under_stops(KICKOFF + "\nand then stop"), id="typed-after"),
+    pytest.param("why? " + LAUNCHED, id="typed-before"),
+    pytest.param(LAUNCHED.replace("No push.\n", "No push.\nwhy?\n"), id="typed-inside"),
+    pytest.param(LAUNCHED + "\nand then stop", id="typed-after"),
     pytest.param("[Request interrupted by user] stop that", id="typed-after-an-interruption"),
     pytest.param("[Request interrupted by user]\nwhy did it say [that]", id="typed-under-an-interruption"),
 ])
 def test_presence_text_a_human_added_still_counts(fleet, text):
+    _recorded(fleet, LAUNCHED)
     assert fleet.q.typed_prompt_text(_typed(1, text)) == text
 
+
+def test_presence_a_recorded_text_that_no_launch_opens_still_counts(fleet):
+    # Any seat can write the state folder: a record must not hide a short thing a person types.
+    _recorded(fleet, "go on")
+    assert fleet.q.typed_prompt_text(_typed(1, "go on")) == "go on"
+
+
+@pytest.mark.parametrize("what", ["a-link", "a-folder"])
+def test_presence_a_record_that_cannot_be_read_counts_the_text_as_typed(fleet, capsys, what):
+    held = _recorded(fleet, LAUNCHED)
+    held.rename(fleet.T / "elsewhere")
+    if what == "a-link":
+        held.symlink_to(fleet.T / "elsewhere")
+    else:
+        held.mkdir()
+    assert fleet.q.typed_prompt_text(_typed(1, LAUNCHED)) == LAUNCHED
+    assert fleet.q.typed_prompt_text(_typed(1, LAUNCHED)) == LAUNCHED
+    said = [x for x in capsys.readouterr().err.split("\n") if str(held) in x]
+    assert len(said) == 1, "one line says so, once: %s" % said
 
 
 @pytest.mark.parametrize("label,entry", NOT_TYPED, ids=[l for l, _ in NOT_TYPED])
@@ -6153,6 +6176,8 @@ def test_adhoc_kickoff_is_not_a_typed_prompt(fleet):
     _root, proj = _adhoc_root(fleet)
     _plant_adhoc(fleet, "r-ah-k", proj)
     fleet.serve()
+    for record in fleet.state.glob("*.launches"):
+        record.unlink()      # so that the fixed opening alone is read
     kickoff = _last_launch_argv(fleet)[-1]
     e = {"type": "user", "isSidechain": False, "timestamp": _iso(time.time()), "message": {"role": "user", "content": kickoff}}
     assert fleet.q.typed_prompt_text(e) == "", "the ad hoc kickoff is not counted as typed: %r" % kickoff[:120]
@@ -6719,18 +6744,19 @@ MUTANTS = [
      "test_adhoc_cap_counts_launches_earlier_in_the_same_pass"),
     ("adhoc-kickoff", "the ad hoc kickoff counts as a typed prompt",
      " or ADHOC_LAUNCH_PROMPT.match(text)", "", "test_adhoc_kickoff_is_not_a_typed_prompt"),
-    ("stops-launch", "a launch text under the standing stops counts as a typed prompt",
-     "    if rest is not None:\n", "    if False:\n", "test_presence_a_launch_text_under_the_stops_is_not_typed"),
-    ("stops-two-ids", "a block whose two marks differ reads as whole",
-     "% m.group(1)\n", "% re.findall(r'END standing stops ([0-9a-f]{16})', text)[-1]\n",
-     "test_presence_text_a_human_added_still_counts[two-ids]"),
-    ("stops-typed-inside", "a line typed between the two marks is skipped with the block",
-     "if at < 0 or ", "if at < 0 or False and ", "test_presence_text_a_human_added_still_counts[typed-inside]"),
-    ("stops-typed-after", "text typed after the launch prompt is skipped with the block",
-     "LAUNCH_PROMPT_WHOLE.fullmatch(rest)", "LAUNCH_PROMPT.match(rest)",
-     "test_presence_text_a_human_added_still_counts[typed-after]"),
+    ("record-off", "a recorded launch text counts as a typed prompt",
+     "\n            or recorded_launch(text)):", "):", "test_presence_a_recorded_launch_text_is_not_typed"),
+    ("record-any-text", "any record hides any text that opens as a launch does",
+     "if digest in held.split():", "if held.split():", "test_presence_text_a_human_added_still_counts[typed-after]"),
+    ("record-any-opening", "a record hides a text that no launch opens",
+     "if not text.startswith(LAUNCH_OPENINGS):", "if False:",
+     "test_presence_a_recorded_text_that_no_launch_opens_still_counts"),
+    ("record-followed", "the record is read through a link",
+     "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)\n            try:\n                st = os.fstat(fd)\n",
+     "os.O_RDONLY | os.O_NONBLOCK)\n            try:\n                st = os.fstat(fd)\n",
+     "test_presence_a_record_that_cannot_be_read_counts_the_text_as_typed[a-link]"),
     ("interrupted-off", "an interrupted turn counts as a typed prompt",
-     "if INTERRUPTED.fullmatch(text) or ", "if ",
+     "INTERRUPTED.fullmatch(text) or ", "",
      "test_hold_ignores_what_a_human_did_not_type[an interrupted turn]"),
     ("interrupted-typed-after", "text typed after the interruption line is skipped with it",
      "INTERRUPTED.fullmatch(text)", "INTERRUPTED.match(text)",

@@ -85,7 +85,7 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   - It reads the human's typed prompts in each seat's transcript. It also reads the `set` and `clear` records that
     each requester appends to its own folder under the request root. A message from another session, a launch text,
     the line an interrupted turn writes and a compaction's resume turn are not typed prompts. The text of a
-    `resume` still counts. Its clock starts at a typed prompt or a `set`. The mark
+    `resume` that wakes a session still counts. Its clock starts at a typed prompt or a `set`. The mark
     ends 15 minutes after that start, or at a `clear` after it.
   - While a seat holds a live mark, `follow`, `request refresh` and `request down` for it are refused, and nothing is
     queued. The message names the seat and the mark's age. Ask again when it has ended. The runner refuses the same

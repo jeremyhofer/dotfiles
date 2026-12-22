@@ -67,15 +67,13 @@ that another session left there could carry a write, or publish a file, outside 
 Nothing to do. `fleet-canonicals` no longer counts two texts as typed by a person, in the presence
 mark, in the 5-minute hold or in `status`:
 
-- the first prompt that `up`, `refresh` or `adhoc` composes, under a whole block of standing stops or
-  with the answers block;
+- the first prompt that `up`, `start`, `init`, `refresh`, `adhoc` or `resume --fork` passes, known by
+  a SHA-256 recorded in the state folder before the launch;
 - the line Claude Code writes for an interrupted turn, `[Request interrupted by user]`.
 
 So a seat newly launched or interrupted no longer refuses `follow` for 15 minutes on that
-account. The text of a `resume` still counts.
-
-The two marks of the standing stops now carry a digest of the lines between them, not a random code.
-So a line added by hand inside a pasted block counts as typed.
+account. The text of a `resume` that wakes a session still counts. So does a launch text with one
+character added, and one launched before this change under standing stops.
 
 ## 2026-12-22 (the suite runs claim their cores with `fleet-slot share`; nothing to do)
 

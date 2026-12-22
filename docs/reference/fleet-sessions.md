@@ -114,8 +114,9 @@ is the seat whose `canonicalRole` is `director`.
 
 `fleet-canonicals` reads the file at every start, refresh, resume and ad hoc launch, so a change needs
 no apply. Its text opens the first prompt, above any order, handoff or task. It stands as written,
-between a BEGIN and an END line. Both carry a digest of the lines between them, so no line of the file
-can end the block early. A running session does not reread it: send it a new stop by message.
+between a BEGIN and an END line. Both carry a random code drawn for that start. So neither a line of
+the file nor a text below the block can end it early. A running session does not reread it: send it a
+new stop by message.
 
 With no stop on, the file says so. The prompt says that the stops could not be read when the file is:
 
@@ -143,6 +144,7 @@ sandbox excludes runs outside that bound.
 | `$FLEET_STATE/<name>.handoff` | `handoff --set`, `stage`, `place`, `--stub` | the pointer: the handoff's absolute path, then `# set-at <epoch seconds>` | no |
 | `$FLEET_STATE/handoff-staging/YYYY-MM-DD-HHMM-<name>-park.md` (or `-checkpoint.md`) | `stage` | staged handoffs; `place` removes one only when its content is in a commit of the placed copy and no pointer names it | no |
 | `$FLEET_STATE/stub-handoffs/YYYY-MM-DD-HHMMSS-<name>-stub.md` | `down`/`refresh --stub` | a generated "nothing to inherit" handoff; never placed | no |
+| `$FLEET_STATE/<name>.launches` (`adhoc.launches` for every ad hoc session) | `up`, `start`, `init`, `refresh`, `adhoc`, `resume --fork` without `--prompt` | a SHA-256 of each launch text, the last 5 (20 for ad hoc); mode 0600; the presence mark reads it | no |
 | `$FLEET_REQUESTS/<requester>/<id>.request.json` (default `~/.local/state/fleet-requests`) | `request` (written to a temp file, then renamed) | a queued lifecycle request: `id`, `time` (epoch seconds), `verb`, `name`, `reason`, `requester`. The folder is the requester: a seat may write only its own (its `--settings`, at launch), and a `requester` field naming anyone else is refused as forged | no |
 | `$FLEET_REQUESTS/<requester>/<id>.running.json`, `<id>.served.json`, `<id>.cancelled.json` | `serve-requests`; `request cancel` | the same request, while its verb runs, once it is done with, or once withdrawn; removed after seven days | no |
 | `$FLEET_REQUESTS/<requester>/<id>.result.json` | `serve-requests`; `request cancel` | the outcome (`done`, `failed`, `refused` or `cancelled`), the check that refused it, the verb's output; or `waiting`, with the time the wait began, while a request for a working session stays queued; removed after seven days | no |
@@ -759,13 +761,18 @@ The mark has two sources. One is the human's last typed prompt in each seat's tr
 its own `<request root>/<writer>/presence.jsonl`. The writer is the folder, never a field, as for a
 request. So a seat's own-folder grant is all it needs, and no session gains access.
 
-A launch text is not a prompt. It is the first prompt that `up`, `refresh` or `adhoc` composes, and
-neither the mark nor the hold above counts it. Under the standing stops, the tool skips only a whole
-block. Both marks carry the code that the introduction names, and the code matches the lines between
-them. The launch prompt must follow. A message that
-quotes a block or holds part of one counts as typed. So does one with text before the block, between
-it and the prompt, or after the prompt. The text of a `resume` still counts. So does a launch text whose stops
-could not be read. The line Claude Code writes for an interrupted turn
+A launch text is not a prompt. It is the first prompt that `up`, `start`, `init`, `refresh`, `adhoc`
+or `resume --fork` passes, and neither the mark nor the hold above counts it. The tool knows it by a
+record. Before the launch it writes a SHA-256 of the whole prompt to `$FLEET_STATE/<name>.launches`.
+A text with one character added or changed has another digest, so it counts as typed. Some texts have
+no record:
+
+- the text of a `resume` that wakes a session, and a `resume --prompt`, which count as typed;
+- a launch whose record could not be written, which counts as typed, and the tool says so in one line.
+
+One rule is older and stays. A launch prompt or an ad hoc opening with no stops above it is skipped by
+its opening, whatever follows it. Any seat can write `$FLEET_STATE`, so the record is read only for a
+text that opens as a launch text does. The line Claude Code writes for an interrupted turn
 (`[Request interrupted by user]`) is not a prompt either, unless typed text stands beside it.
 
 A compaction's resume turn is not a prompt. Claude Code writes it as a `user` entry marked

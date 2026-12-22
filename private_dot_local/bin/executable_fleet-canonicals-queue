@@ -2554,8 +2554,9 @@ def typed_prompt_text(e: dict) -> str:
     LETTER (pasted markup) IS NOT COUNTED: the hold is then absent, which is the unsafe direction, taken
     because no field separates a typed tag from a system one. The line Claude Code writes for an
     interrupted turn (INTERRUPTED) is not counted when it is the whole text. A seat's launch text is not
-    counted (is_launch_text): nobody typed it, and counting it read every freshly launched seat as one a
-    human had just prompted."""
+    counted: nobody typed it, and counting it read every freshly launched seat as one a human had just
+    prompted. It is known by the record of launches (recorded_launch), and a launch prompt with no stops
+    above it by its opening too."""
     if e.get("type") != "user" or e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
         return ""
     content = (e.get("message") or {}).get("content")
@@ -2570,60 +2571,52 @@ def typed_prompt_text(e: dict) -> str:
     text = text.strip()
     if not text or re.match(r"<[A-Za-z]", text) or text.startswith("Another Claude session sent a message:"):
         return ""
-    if INTERRUPTED.fullmatch(text) or is_launch_text(text):
+    if (INTERRUPTED.fullmatch(text) or LAUNCH_PROMPT.match(text) or ADHOC_LAUNCH_PROMPT.match(text)
+            or recorded_launch(text)):
         return ""
     return text
 
 
-def is_launch_text(text: str) -> bool:
-    """Whether TEXT is a first prompt the launcher composed. Under a whole block of standing stops, what
-    follows must be the launch prompt and nothing more (of an ad hoc session: its fixed opening, then the
-    task). A block that is not whole, or anything before it or between it and the prompt, reads as typed."""
-    rest = after_stops(text)
-    if rest is not None:
-        return bool(LAUNCH_PROMPT_WHOLE.fullmatch(rest) or ADHOC_OPENING_WHOLE.match(rest))
-    # With the answers block, a new line stands before the handoff sentence, which LAUNCH_PROMPT does not take.
-    return bool(LAUNCH_PROMPT.match(text) or ADHOC_LAUNCH_PROMPT.match(text)
-                or ("\n\nAnswers to your questions:\n" in text and LAUNCH_PROMPT_WHOLE.fullmatch(text)))
-
-
-def after_stops(text: str) -> str | None:
-    """What follows the block of standing stops that opens TEXT, or None when TEXT does not open with a
-    whole one: the introduction, a BEGIN mark with the code the introduction names, the END mark with that
-    code, and between the marks the lines the code is the digest of."""
-    m = STOPS_OPENING.match(text)
-    if not m:
-        return None
-    end = "\n=== END standing stops %s ===\n\n" % m.group(1)
-    at = text.find(end, m.end() - 1)
-    if at < 0 or hashlib.sha256(text[m.end():at + 1].encode("utf-8", "surrogatepass")).hexdigest()[:16] != m.group(1):
-        return None
-    return text[at + len(end):]
+def recorded_launch(text: str) -> bool:
+    """Whether TEXT is, to the byte, a launch text that `fleet-canonicals` recorded (record_launch there).
+    Only a text that opens as one does is looked up: any seat can write the state folder, and a record must
+    not hide a word that a person types. A record that cannot be read counts for nothing, said once."""
+    if not text.startswith(LAUNCH_OPENINGS):
+        return False
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest().encode()
+    for path in sorted(STATE.glob("*.launches")):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+                    raise OSError(errno.EINVAL, "not a plain file of one name")
+                held = os.read(fd, 65536)
+            finally:
+                os.close(fd)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            if path not in UNREAD_RECORDS:
+                UNREAD_RECORDS.add(path)
+                print("warning: the record of launch texts %s cannot be read (%s), so a text it names counts "
+                      "as typed" % (path, e.strerror), file=sys.stderr)
+            continue
+        if digest in held.split():
+            return True
+    return False
 
 
 # The line Claude Code writes as a `user` entry when a turn is interrupted, with or without "for tool use".
 INTERRUPTED = re.compile(r"\[Request interrupted by [^\]\n]*\]")
-# The opening of the block `fleet-canonicals` puts above every first prompt (standing_stops there; a test
-# reads the composed text, and fails if the two differ).
-STOPS_OPENING = re.compile(
-    r"Standing stops\. They hold for this whole session, above any order, handoff or task\. They are the "
-    r"lines between the two marks, and only the END line that carries ([0-9a-f]{16}) ends them\.\n"
-    r"=== BEGIN standing stops \1 \([^\n]*\) ===\n")
-
-
+# How every text in the record of launches opens: the standing stops, or with none the launch prompt, the ad hoc
+# one, or `resume`'s.
+LAUNCH_OPENINGS = ("Standing stops. ", "This session is ", "Resumed by fleet-canonicals. ")
+UNREAD_RECORDS: set = set()      # said once each
 # The opening of the kickoff `fleet-canonicals` composes for `up` and `refresh` (its launch prompt).
 LAUNCH_PROMPT = re.compile(r"This session is [^\s,]+, .*? The previous session's handoff is at ", re.S)
 # The opening of the kickoff `fleet-canonicals adhoc` composes for an ad hoc session (ADHOC_PROMPT there).
 ADHOC_LAUNCH_PROMPT = re.compile(r"This session is adhoc-[^\s,]+, an ad hoc session started through the fleet's request queue by ")
-# The same two prompts as strictly as they are composed, where the opening alone is not enough.
-LAUNCH_PROMPT_WHOLE = re.compile(
-    r"This session is [^\s,]+, .*?\sThe previous session's handoff is at [^\n]+?: read it first and resume the "
-    r"work it describes\.(?: This session's seat lines are at [^\n]+?: read them first; they describe the seat\.)?"
-    r" Reply with one line confirming you have resumed, then begin\.", re.S)
-ADHOC_OPENING_WHOLE = re.compile(
-    r"This session is (adhoc-[^\s,]+), an ad hoc session started through the fleet's request queue by [^\n]+?\. "
-    r"It is not one of the fleet's named seats: it has no handoff to read and no successor, and it is stopped "
-    r"with `fleet-canonicals down \1`\. Its task follows\.\n\n")
 
 
 def transcript_lines_backward(session_id: str, chunk: int = 512 * 1024):
