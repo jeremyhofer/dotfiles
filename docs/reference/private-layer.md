@@ -1129,8 +1129,8 @@ A line holds one path:
 - no `#`, so a comment goes on its own line;
 - no whitespace, comma or semicolon followed by `/` or `~/`, which reads as a second path.
 
-A line that breaks this, a file that exists and cannot be read, or a link that leads nowhere at any part of the
-file's path is exit 2 before anything is walked.
+A line that breaks this is exit 2 before anything is walked. So is a file that exists and cannot be read,
+or a link that leads nowhere at any part of the file's path.
 No option or variable points the tool at another file.
 
 `check` opens, lists and stats nothing in a listed folder, also when a link or another grant leads
