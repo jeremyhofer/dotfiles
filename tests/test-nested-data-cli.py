@@ -1725,10 +1725,12 @@ INCOMPLETE = {
         [("source/x", "k"), ("source/.chezmoiroot", "-> x/in")], {}, ".chezmoiroot: Not a directory"),
     "a .chezmoiroot of mode 000": (
         [("source/.chezmoiroot", "home\n"), ("source/home", None)], {"source/.chezmoiroot": 0},
-        ".chezmoiroot cannot be read (Permission denied), so the guard walked the whole checkout"),
+        ".chezmoiroot cannot be read (Permission denied), so the guard walked the checkout, skipping the dot"
+        " folders that every walk skips"),
     "a .chezmoiroot that links to a file of mode 000": (
         [("source/.chezmoiroot", "-> r"), ("source/r", "home\n"), ("source/home", None)], {"source/r": 0},
-        ".chezmoiroot cannot be read (Permission denied), so the guard walked the whole checkout"),
+        ".chezmoiroot cannot be read (Permission denied), so the guard walked the checkout, skipping the dot"
+        " folders that every walk skips"),
 }
 
 
@@ -1916,6 +1918,17 @@ def test_a_chezmoi_named_folder_with_one_file_that_gets_a_line_has_none_of_its_o
     r = run_with(s, older, {s / "sub" / ".chezmoidata" / ".chezmoix" / "a": 0})
     assert r.returncode == 1, (r.stdout, r.stderr)
     assert [ln.split(" (")[0] for ln in r.stdout.splitlines()] == ["sub/.chezmoidata/.chezmoix/b"], r.stdout
+
+
+@PYTHONS
+def test_a_pipe_in_a_chezmoi_named_folder_is_listed_without_being_opened(tmp_path: Path, older: bool) -> None:
+    """A guard that opens it waits for a writer: the run then ends at DEADLINE and the test fails."""
+    s = build(tmp_path, [("source/sub/.chezmoidata/.chezmoix", None)])
+    fifo(s / "sub" / ".chezmoidata" / ".chezmoix" / "f")
+    r = run_with(s, older)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    [line] = r.stdout.splitlines()
+    assert line == "sub/.chezmoidata/.chezmoix/f (not a regular file, so the guard did not open it)", line
 
 
 # --- a link into a worktree is listed when a folder on the way to the finding cannot be entered -----

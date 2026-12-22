@@ -1433,7 +1433,8 @@ def shadowing_data(root: Path) -> tuple:
         if e.errno is None:  # it names no folder
             raise
         src = root
-        unread.append(f"{quoted('.chezmoiroot')} cannot be read ({e.strerror}), so the guard walked the whole checkout")
+        unread.append(f"{quoted('.chezmoiroot')} cannot be read ({e.strerror}), so the guard walked the checkout,"
+                      " skipping the dot folders that every walk skips")
     try:
         os.stat(root / ".chezmoiroot")
     except (FileNotFoundError, NotADirectoryError) as e:
@@ -1641,11 +1642,12 @@ def nested_data(root: Path) -> int:
     was not read, and after a finding holds NESTED_DATA_NOTE. Exit 1 when a finding is printed, whatever else could
     not be read; 2 when none is printed and something was not read, or ROOT is not a directory; 0 when none is
     printed and nothing is known to be unread.
-    A `.chezmoiroot` that cannot be read, or is a dangling link, is something not read: the walk then covers the
-    whole checkout, so a data folder of the root it was meant to name is listed as nested.
+    A `.chezmoiroot` that cannot be read, or is a dangling link, is something not read: the walk then starts at the
+    checkout and skips the dot folders that every walk skips. A data folder of the root it was meant to name is then
+    listed as nested, unless that root is below such a folder, where nothing is found.
     Known exceptions, where the lines or the exit say less than is there. A `.chezmoiroot` that names no folder gives
-    2 and hides every finding. One that is a folder is taken for none, and gives 0 when nothing else is found, though
-    chezmoi fails on it (measured, v2.74.2).
+    2 and hides every finding. One that is a folder or a named pipe is taken for none, and gives 0 when nothing else
+    is found, though chezmoi fails on a folder and hangs on a pipe (measured, v2.74.2).
     A caller that reads the exit status alone tells an answer from a failure to answer: an older apply-suites.py
     without this command exits 2 with its usage line."""
     if not os.path.isdir(root):

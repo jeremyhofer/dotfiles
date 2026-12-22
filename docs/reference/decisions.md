@@ -537,14 +537,16 @@ What it costs:
      The check goes on past what it cannot read, and names each such thing on a line of its own. It exits 1 when
      it prints a finding, 2 when it prints none and something was not read, and else 0.
 
-     A `.chezmoiroot` that cannot be read, or is a dangling link, counts as not read. The check then walks the whole
-     checkout, so it can list the data folder of the intended source root as nested. The exit is 1 with a finding,
-     and else 2.
+     A `.chezmoiroot` that cannot be read, or is a dangling link, counts as not read. The check then walks from the
+     checkout and skips the dot folders that every walk skips. It can list the data folder of the intended source
+     root as nested. It finds nothing in a source root below a skipped folder. The exit is 1 with a finding, and
+     else 2.
 
-     Two known cases say less than is there:
+     Three known cases say less than is there:
      - A `.chezmoiroot` that names no folder hides every finding. The exit is 2.
      - A `.chezmoiroot` that is a folder is taken for none. The exit is 0 when nothing else is found, though
        chezmoi fails on it (measured).
+     - A `.chezmoiroot` that is a named pipe is taken for none in the same way. Chezmoi hangs on it (measured).
 
      Inside a `.chezmoidata/` folder, a folder whose first dot-led name
      starts with `.chezmoi` makes chezmoi fail (measured). The check lists a link of that name. It lists a folder

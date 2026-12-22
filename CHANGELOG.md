@@ -32,6 +32,25 @@ Entries are newest first.
 
 ---
 
+## 2026-12-22 (the nested-data guard no longer hides a finding or passes a dangling `.chezmoiroot`; ACTION if a private layer keeps a copy of the guard)
+
+Nothing to do after the apply, unless `pre` now refuses one. **ACTION if a private layer keeps a copy of
+`apply-suites.py`'s guard:** copy these four changes into it.
+
+- A folder named `.chezmoi<name>` in a `.chezmoidata/` folder now has a line when none of its files gets one.
+  That is a file of mode 000, a dangling link, or a folder of mode 444. The status is 1, where it was 2.
+- A `.chezmoiroot` that is a dangling link now counts as not read. The status is 2 with no finding, where it was 0.
+  Chezmoi fails on such a link.
+- A `.chezmoiroot` that cannot be read no longer stops the check. The guard walks from the checkout and says so.
+  It skips the dot folders that every walk skips, so it finds nothing in a source root below one. The status is 1
+  with a finding, and else 2. A data folder of any other intended source root is then listed as nested.
+- A link into a worktree or clone is listed even when the folder that holds the finding cannot be entered.
+  A `.git` inside such a folder cannot be seen. A link can then be listed for the worktree around it.
+
+Three cases still say less than is there. A `.chezmoiroot` that names no folder gives 2 and hides every finding.
+One that is a folder is taken for none, and gives 0 when nothing else is found. So is one that is a named pipe,
+and chezmoi hangs on it.
+
 ## 2026-12-22 (seam-probe: the arm `present` of `deny-missing` also tries to replace the whole `.git`; nothing to do)
 
 A session that can't touch `.git/commondir` may still rename `.git` and put an altered copy in its place.
@@ -223,23 +242,6 @@ No private-layer change. The skills `working-with-nx`, `claude-config-layers` an
   next sample. A short window's total can then still exceed the kernel's.
 - Stored samples keep the old figures. Don't compare a window from before the apply with one after it.
 - macOS figures don't change: the fault needs bubblewrap, the Linux sandbox.
-
-## 2026-12-22 (the nested-data guard no longer hides a finding or passes a dangling `.chezmoiroot`; ACTION if a private layer keeps a copy of the guard)
-
-Nothing to do after the apply, unless `pre` now refuses one. **ACTION if a private layer keeps a copy of
-`apply-suites.py`'s guard:** copy these four changes into it.
-
-- A folder named `.chezmoi<name>` in a `.chezmoidata/` folder now has a line when none of its files gets one.
-  That is a file of mode 000, a dangling link, or a folder of mode 444. The status is 1, where it was 2.
-- A `.chezmoiroot` that is a dangling link now counts as not read. The status is 2 with no finding, where it was 0.
-  Chezmoi fails on such a link.
-- A `.chezmoiroot` that cannot be read no longer hides findings. The guard walks the whole checkout and says so.
-  The status is 1 with a finding, and else 2. A data folder of the intended source root is then listed as nested.
-- A link into a worktree or clone is listed even when the folder that holds the finding cannot be entered.
-  A `.git` inside such a folder cannot be seen. A link can then be listed for the worktree around it.
-
-Two cases still say less than is there. A `.chezmoiroot` that names no folder gives 2 and hides every finding.
-One that is a folder is taken for none, and gives 0 when nothing else is found.
 
 ## 2026-12-21 (the nested-data guard closes three gaps, prints no step and no command, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; refuses a worktree kept outside a dot folder; ACTION if a private layer's apply wrapper rewrites the guard's lines)
 
