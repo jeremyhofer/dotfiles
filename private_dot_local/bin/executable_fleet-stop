@@ -90,6 +90,9 @@ usage: fleet-stop <verb> [options]
         in one call; a stop on `all` covers everything), exit 0 and print nothing otherwise,
         exit 2 on a usage or read error.
 
+start and hold also print the seats that run on this machine, from the session snapshot, or say
+that they cannot be read. They send nothing.
+
 --as says who you are from a terminal; inside a named session the session's name is used and --as
 cannot contradict it. Records live in $FLEET_REQUESTS/<seat>/stops.jsonl. A PAUSED file in
 $FLEET_REQUESTS is shown, and counts, as Jeremy's stop on everything; this tool never touches it.
@@ -265,6 +268,43 @@ def describe(e):
     return "  ".join(p for p in parts if p) + "  -- " + why
 
 
+# ---- who to tell -----------------------------------------------------------------------------
+
+def seats_running():
+    """(running, maybe, why) from the session snapshot, which a timer writes outside every sandbox:
+    the seats it reads live, the ones it could not tell, and why the whole list is unread (then both
+    lists are empty). Every seat may write the file, so only plain names are taken from it."""
+    try:
+        mod = queue_module()
+        doc = mod.read_snapshot()
+        seats = doc.get("seats") if doc else None
+        if not isinstance(seats, dict):
+            return [], [], f"no readable session snapshot at {mod.SNAPSHOT}"
+        limit = int(os.environ.get("FLEET_SNAPSHOT_MAX_AGE") or mod.config()["snapshot-max-age"])
+        taken = doc.get("takenAt")
+        if not isinstance(taken, int) or now() - taken > limit:
+            return [], [], f"the session snapshot is older than {limit}s, or does not say when it was taken"
+        states = {n: v.get("state") for n, v in seats.items() if FOLDER.fullmatch(n) and isinstance(v, dict)}
+    except (Exception, SystemExit) as e:     # the record is written by now: this list never fails the verb
+        return [], [], f"reading the session snapshot failed ({type(e).__name__})"
+    return (sorted(n for n, s in states.items() if s == "live"),
+            sorted(n for n, s in states.items() if s == "unknown"), "")
+
+
+def print_who_to_tell():
+    running, maybe, why = seats_running()
+    if why:
+        print(f"which seats run cannot be read: {why}. The record is made; `fleet-canonicals status` may show them.")
+    else:
+        for title, names in (("running seats on this machine", running), ("may be running (not readable)", maybe)):
+            if names or names is running:
+                print(f"{title}:" + ("" if names else " none"))
+                for n in names:
+                    print("  " + n)
+    print("This tool sends no message. Whoever starts the stop or hold sends the message to each running seat "
+          "that it reaches.")
+
+
 # ---- writing ---------------------------------------------------------------------------------
 
 def new_id():
@@ -345,6 +385,7 @@ def cmd_start(a):
     asked = {"asked_by": a.asked_by} if a.asked_by else {}
     rec = record(seat, "stop", covers=a.covers, why=why, told_jeremy=bool(a.told_jeremy), **asked)
     print(f"{rec['id']}  stop on {a.covers} recorded for {seat}")
+    print_who_to_tell()
     return 0
 
 
@@ -356,6 +397,7 @@ def cmd_hold(a):
     seat = writer(a.as_, "hold")
     rec = record(seat, "hold", covers="tool:" + a.tool, until=until, why=why)
     print(f"{rec['id']}  hold on tool:{a.tool} until {iso(until)} recorded for {seat}")
+    print_who_to_tell()
     return 0
 
 

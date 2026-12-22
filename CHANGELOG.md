@@ -60,6 +60,7 @@ A new tool, `fleet-stop`, deploys to `~/.local/bin`. It keeps one record of the 
 `PAUSED` file as a stop on everything without touching it. Nothing reads it yet: the launcher and the CI trigger are wired
 to it later. It reads and appends only a regular file with one link, of at most 16 MiB, and follows no link.
 A stop started with `--asked-by <seat>` may be ended by that seat too.
+`start` and `hold` print the seats that run, for whoever starts the stop to send its message to.
 
 Skills `fleet-messaging` and `parking-and-handoff` carry the accepted text on handing work over:
 

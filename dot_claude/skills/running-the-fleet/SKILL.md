@@ -132,10 +132,13 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 
 ## 4. Stop work, and end a stop
 
-There is no stop tool yet. Today a stop is a message to each running seat that the stop reaches. Name what to stop
-(one repository, one tool or everything), why, and who may end it. A seat that starts later was not told, so tell it
-when you start it. Tell the human at once, except for the smaller stop that line 6 of your seat's lines leaves for the weekly
-report. A seat or tool that the stop does not reach keeps working.
+`fleet-stop start` records a stop, and `fleet-stop hold` a hold on a tool until a set time. Its help has the rules.
+Name what to stop (one repository, one tool or everything) and why. Where a seat asked you for the stop, pass
+`--asked-by <seat>`, so that it may end it too. Both verbs print the seats that run. The tool sends nothing: send the
+message to each running seat that the stop reaches. When you start a seat during a stop, tell it.
+
+Tell the human at once, except for the smaller stop that line 6 of your seat's lines leaves for the weekly report.
+A seat or tool that the stop does not reach keeps working.
 
 ## 5. Wait, and be woken
 

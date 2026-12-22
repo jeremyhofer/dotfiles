@@ -47,7 +47,8 @@ class Fleet:
     def env(self, session=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CODE", "FLEET_"))}
         env.update(FLEET_REQUESTS=str(self.req), XDG_RUNTIME_DIR=str(self.run_dir), HOME=str(self.root),
-                   FLEET_QUEUE_TOOL=str(QUEUE))
+                   FLEET_QUEUE_TOOL=str(QUEUE), FLEET_STATE=str(self.root / "state"),
+                   FLEET_CANONICALS_CONFIG=str(self.root / "no-config"))
         if self.now is not None:
             env["FLEET_STOP_NOW"] = str(self.now)
         if session:
@@ -69,6 +70,13 @@ class Fleet:
     def as_terminal(self, who, *args):
         """Run from a terminal, outside any session, saying who with --as."""
         return self.run(*args, as_=who)
+
+    def snapshot(self, seats, age=0, text=None):
+        """The session snapshot the runner writes: each seat's state, taken AGE seconds ago."""
+        (self.root / "state").mkdir(exist_ok=True)
+        taken = (self.now or int(time.time())) - age
+        (self.root / "state" / "sessions.json").write_text(text if text is not None else json.dumps(
+            {"version": 1, "takenAt": taken, "seats": {n: {"state": s} for n, s in seats.items()}}))
 
     def file(self, seat):
         return self.req / seat / "stops.jsonl"
@@ -272,6 +280,42 @@ def test_asked_by_must_be_a_plain_name_and_the_help_says_who_may_end(fleet):
     help_ = " ".join(fleet.run("--help").stdout.split())
     assert "--asked-by <seat>" in help_
     assert "the seat named by --asked-by" in help_
+
+
+# ---- who to tell -----------------------------------------------------------------------------
+
+START = ("start", "--covers", "repo:a", "--why", "x")
+HOLD = ("hold", "--tool", "ci", "--until", "+1h", "--why", "x")
+
+
+@pytest.mark.parametrize("verb", [START, HOLD], ids=["start", "hold"])
+def test_a_stop_and_a_hold_print_every_running_seat_and_who_sends_the_message(fleet, verb):
+    fleet.snapshot({"alpha": "live", "beta": "dead", "gamma": "live", "delta": "unknown", "eps": "stopped",
+                    "bad name\n": "live"})
+    r = fleet.as_seat("alpha", *verb)
+    assert r.returncode == 0, r.stderr
+    after = r.stdout.splitlines()[1:]
+    assert [ln.strip() for ln in after if ln.startswith("  ")] == ["alpha", "gamma", "delta"], r.stdout
+    assert "beta" not in r.stdout and "eps" not in r.stdout and "bad name" not in r.stdout
+    assert "may be running" in r.stdout
+    assert "Whoever starts the stop or hold sends the message to each running seat that it reaches" in r.stdout
+    assert "cannot be read" not in r.stdout
+
+
+@pytest.mark.parametrize("how", ["none", "stale", "garbage", "no-seats"])
+def test_with_no_readable_list_of_seats_it_says_so_and_still_records(fleet, how):
+    if how == "stale":
+        fleet.snapshot({"alpha": "live"}, age=3600)
+    elif how == "garbage":
+        fleet.snapshot({}, text="{not json")
+    elif how == "no-seats":
+        fleet.snapshot({}, text=json.dumps({"takenAt": int(time.time())}))
+    for verb in (START, HOLD):
+        r = fleet.as_seat("s1", *verb)
+        assert r.returncode == 0, r.stderr
+        assert "which seats run cannot be read" in r.stdout and "alpha" not in r.stdout, r.stdout
+        assert "Whoever starts the stop or hold sends the message" in r.stdout
+    assert [rec["kind"] for rec in fleet.lines("s1")] == ["stop", "hold"]
 
 
 # ---- holds -----------------------------------------------------------------------------------
