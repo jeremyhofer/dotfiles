@@ -2663,7 +2663,7 @@ def lock_stage(name: str) -> None:
     fd, why = mod.stage_lock(name, wait)
     if fd < 0:
         die("stage: %s.\n  Nothing was staged and no pointer moved. A `follow` of this seat holds it while it "
-            "places and queues; stage again once it has ended, and tell the hub the handoff changed." % why)
+            "places and queues. Once it has ended, tell the hub the handoff changed, then stage again." % why)
 
 
 def cmd_stage(args: list) -> int:

@@ -75,8 +75,10 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
   never overwrites a staged file. Staging needs your Bash sandbox to write `$FLEET_STATE` (default
   `~/.local/state/fleet-canonicals`), not the handoffs repository. Where `stage-check` is configured,
   it runs the handoffs repository's commit gates on the draft and refuses with their findings.
+- A real word the spelling check refuses, such as a file name, passes when its line ends with
+  `<!-- codespell:ignore <word> -->`.
 - While the hub's `follow` places and queues your last park, `stage` waits for it, at most 60 s, then
-  refuses with nothing staged. Stage again, and tell the hub the handoff changed.
+  refuses with nothing staged. Tell the hub the handoff changed, then stage again.
 - A bare decision-record number is ambiguous where the handoffs repository cites several logs.
   `doc-lint`'s `bare-adr` check refuses it where the repository's `.doc-lint` declares `adr-owners:`,
   and with it every other handoff in the same `place` run. A configured `stage-check` catches it at

@@ -100,7 +100,7 @@ every turn of a background session. Update the tracker before the commit.
    with the same session continuing needs no handoff.
 
 5. **Stop**, when recycling or handing over. Open no new threads. Do not `/compact` at high context
-   fill (cheap only at about 60% or less with a warm cache); a fresh session beats it.
+   fill; a fresh session beats it.
 
    **Clear the presence mark when the human ordered the park or said he is leaving.** Run
    `fleet-canonicals presence clear <your name>` before you stop. Do not clear it at the context
@@ -122,8 +122,7 @@ Run `fleet-canonicals stage <name> <draft> [--kind checkpoint]`: it copies the d
 `$FLEET_STATE/handoff-staging/` and records the pointer. A refusal means nothing was staged: fix the
 draft and stage again. `stage` refuses a `Supersedes` line that does not name the current handoff (it
 prints the line to add) and, where `stage-check` is configured, a draft that fails the handoffs
-repository's commit gates. A real word the spelling check refuses, such as a file name, passes when its
-line ends with `<!-- codespell:ignore <word> -->`. Parking while the hub is down is fine, but `$FLEET_STATE` is backed up
+repository's commit gates (a refused real word: `references/handoff-details.md`). Parking while the hub is down is fine, but `$FLEET_STATE` is backed up
 nowhere, so **say in the handoff that it is still staged**.
 
 **Never use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** The test is
@@ -223,8 +222,6 @@ the park message to it with the line. Where the human does, or the seat may requ
 - **A seat that changes its handoff restages before it reports "parked".**
 - Send the park message after your last staging.
 - When your handoff must change after the park message, tell the hub before you stage again.
-
-The reason: `references/why.md`, "What follows the park".
 
 ## When the coordinating seat parks
 
