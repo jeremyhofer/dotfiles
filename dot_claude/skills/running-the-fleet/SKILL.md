@@ -10,6 +10,11 @@ coordinates the others. This page is sorted by what the director needs to do. Fo
 the tool does today. Read a tool's `--help` before you use it for the first time: it is the full reference, and this page
 only says where to start.
 
+A deny rule matches how a command starts, not what it does. So it denies `--help` too, as for
+`dotfiles-apply --help` or `wt remove --help`. Read the help text in the tool's own file instead, as a
+command by itself. For a compiled program such as `wt`, read its documentation. The deny rules stay
+as they are.
+
 Where a job has its own skill, the line points to it: `canonical-takeover` (starting and stopping a seat),
 `parking-and-handoff` (following a park), `fleet-messaging` (messages and the wake-up) and `handing-over-work` (the form of an
 order). Where the machine has a skill for alerts or for CI runs, use it for those.
@@ -106,6 +111,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   and queues a refresh for (1) or a stop for (2) and (3). It refuses a seat that has not parked yet, and a seat whose line
   says the human is working live with it. It also refuses a seat that holds a live presence mark (section 2). Pass `--human-ok` only on
   the human's own word: it passes both.
+- `follow` waits for the request's result, up to 900 s by default, and a seat that is working delays it.
+  That is longer than a command's 120-second limit, so run `follow` with `run_in_background: true`.
 - `follow` takes `--model`, `--effort` and `--compact-window` for the refresh, as `request refresh` does. Where the
   seat's last launch carried such an override and you give none, it refuses and names the flags that keep it.
   It refuses a partial set too, and names each flag left out. To refresh on the declared values, pass
@@ -136,6 +143,15 @@ There is no stop tool yet. Today a stop is a message to each running seat that t
 (one repository, one tool or everything), why, and who may end it. A seat that starts later was not told, so tell it
 when you start it. Tell the human at once, except for the smaller stop that line 6 of your seat's lines leaves for the weekly
 report. A seat or tool that the stop does not reach keeps working.
+
+**A hold for a dotfiles apply** is announced ahead.
+
+- The director names its start time at least 30 minutes ahead.
+- From the notice, a seat starts no builder that can't finish before the hold.
+- A seat's running builders commit on their branches before the hold starts.
+- A private layer's full gate runs against the base commit that is about to be applied. It runs before the hold starts.
+- The apply waits for that gate's pass.
+- A hold for a security fault or lost data starts at once.
 
 ## 5. Wait, and be woken
 
