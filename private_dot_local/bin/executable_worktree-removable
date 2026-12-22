@@ -3,35 +3,54 @@
 
     worktree-removable [REPO...]    each REPO (default: the repository of the current directory)
 
-Read-only: it removes nothing, fetches nothing and writes nothing.
+Read-only: it removes nothing, fetches nothing, contacts no remote and writes nothing.
 
-A linked worktree may be removed when both hold:
+A linked worktree may be removed when all of these hold:
+  - it is not in use: no live process has its working folder or an open file in it, and it carries no
+    lock (`git worktree lock`, which Claude Code also uses on the worktrees it locks);
   - its tree is clean: `git status` shows no staged, unstaged or untracked entry, an untracked
     sandbox placeholder aside (the rule `land` applies: a device file of any name, or an empty
     unwritable file under a name a Claude Code sandbox masks);
-  - its work is elsewhere: its HEAD is an ancestor of the default branch, or `git cherry` finds
-    every commit of its branch already there (a cherry-picked landing), or `origin` holds its branch
-    at its HEAD or past it, or another origin branch does (a commit pushed under a different name:
-    a tip equal to HEAD is preferred, then one past it, the first by name; read with
-    `git ls-remote`, the remote-tracking refs as last fetched when origin cannot be reached, which
-    the line says).
-A locked worktree, and one whose directory is gone, is kept.
+  - its work is on the default branch, local or origin's as last fetched: its HEAD is an ancestor
+    of it, or `git cherry` finds every commit of its branch there (a cherry-picked or rebased
+    landing). A branch that is only pushed is not removable. Neither is a branch squashed from
+    several commits, or one with a merge commit that the default branch lacks;
+  - its branch has a commit of its own. The evidence is a commit in the branch's reflog that HEAD
+    still holds, or `land`'s record of the landing. A new branch looks landed, so it is kept under
+    "no commit yet", with the age of its worktree. A branch landed by another tool stays there when
+    its reflog holds no commit: it was made from commits that already existed, or the entries expired.
+A worktree whose directory is gone is kept, and so is one that holds the default branch.
+
+Processes. On Linux it reads /proc/<pid>/cwd, exe, fd and maps. On macOS it runs `lsof`. It sees
+only what the user may read, so another user's process, root's included, is missed. So is a session
+or subagent that works in a worktree and has no process there at that moment, unless it holds a lock.
+A sandbox hides processes. Where the tool cannot see the machine's processes, it lists nothing as
+removable and says which worktrees it could not check: run it in your own terminal then. It can see
+them on Linux only from the first process namespace, so a container cannot; on macOS only outside a
+sandbox. WORKTREE_REMOVABLE_VIEW=whole|partial overrides that answer, for the tests.
 
 Output, for each REPO: one line naming it, then for each removable worktree its path, its branch
-and why its work is elsewhere, and on the next line the removal command for the user's terminal, run from REPO as a
-command of its own (a session does not run it: the base grants no sandbox exclusion for a removal, and
-claude-worktree-hook refuses one; a session hands these lines to its program manager): `wt remove --no-hooks --foreground <branch>`, or `git worktree remove <path>`
-for a worktree with no branch. Then one line per kept worktree with the reason, and a count.
+and why its work is on the default branch, and on the next line the removal command for the user's
+terminal, run from REPO as a command of its own (a session does not run it: the base grants no
+sandbox exclusion for a removal, and claude-worktree-hook refuses one; a session hands these lines
+to its program manager): `wt remove --no-hooks --foreground <branch>`, or `git worktree remove
+<path>` for a worktree with no branch. Then one line per kept worktree with the reason, and a count.
 
 Exit: 0 when it answered (whatever it listed); 2 on a usage error or a REPO that is not a git
 repository. The default branch is origin's HEAD where it is set, else `main`.
 """
+import ctypes
 import os
+import shutil
 import stat
 import subprocess
 import sys
+import time
 
 GIT = os.environ.get("WORKTREE_REMOVABLE_GIT", "git")
+
+# The kernel's fixed inode number for the first process namespace (PID_NS_INIT_INO).
+FIRST_PID_NAMESPACE = "pid:[4026531836]"
 
 # The names a Claude Code sandbox masks with a placeholder, as a path ending. The rule has four
 # copies, kept identical: land's PLACEHOLDER_NAMES (private_dot_local/bin/executable_land), whose
@@ -97,7 +116,7 @@ def worktrees(repo):
     for line in r.stdout.splitlines() + [""]:
         if line.startswith("worktree "):
             cur = {"path": line[len("worktree "):], "head": "", "branch": None,
-                   "locked": False, "prunable": False, "bare": False}
+                   "locked": None, "prunable": False, "bare": False}
         elif cur is None:
             continue
         elif line.startswith("HEAD "):
@@ -107,7 +126,7 @@ def worktrees(repo):
         elif line == "bare":
             cur["bare"] = True
         elif line.startswith("locked"):
-            cur["locked"] = True
+            cur["locked"] = line[len("locked "):]  # the lock's reason, often empty
         elif line.startswith("prunable"):
             cur["prunable"] = True
         elif line == "":
@@ -121,75 +140,216 @@ def default_branch(repo):
     return ref.rsplit("/", 1)[-1] if ref else "main"
 
 
-def origin_heads(repo):
-    """{branch: sha} on origin, and whether it was read live (False: the remote-tracking refs)."""
-    r = git(repo, "ls-remote", "--heads", "origin")
-    if r.returncode == 0:
-        heads = {}
-        for line in r.stdout.splitlines():
-            sha, _, ref = line.partition("\t")
-            if ref.startswith("refs/heads/"):
-                heads[ref[len("refs/heads/"):]] = sha
-        return heads, True
-    heads = {}
-    for line in out(repo, "for-each-ref", "--format=%(objectname) %(refname)",
-                    "refs/remotes/origin/").splitlines():
-        sha, _, ref = line.partition(" ")
-        name = ref[len("refs/remotes/origin/"):]
-        if name != "HEAD":
-            heads[name] = sha
-    return heads, False
-
-
 def ancestor(repo, a, b):
     return git(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
 
 
-def elsewhere(repo, wt, target, heads, live):
-    """Why this worktree's work is elsewhere, or None."""
+def seatbelt():
+    """macOS: 1 when this process is sandboxed, 0 when it is not, None when that cannot be asked."""
+    try:
+        check = ctypes.CDLL("/usr/lib/libSystem.dylib").sandbox_check
+        check.argtypes, check.restype = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        return check(os.getpid(), None, 0)
+    except (OSError, AttributeError):
+        return None
+
+
+def partial_view():
+    """Why this command may not see every process of the machine, or None when it does. Only a
+    positive answer counts: what cannot be asked is a partial view."""
+    forced = os.environ.get("WORKTREE_REMOVABLE_VIEW")
+    if forced in ("whole", "partial"):
+        return None if forced == "whole" else "WORKTREE_REMOVABLE_VIEW says the view is partial"
+    if sys.platform.startswith("linux"):
+        try:
+            if os.readlink("/proc/self/ns/pid") == FIRST_PID_NAMESPACE:
+                return None
+        except OSError:
+            return "/proc cannot be read"
+        return "this command has its own process namespace, as in a sandbox or a container"
+    if sys.platform == "darwin":
+        return None if seatbelt() == 0 else "this command runs in a sandbox, or cannot tell"
+    return f"no way to read processes on {sys.platform}"
+
+
+def parse_lsof(text):
+    """[(pid, command, descriptor, path)] from `lsof -F pcfn`."""
+    found, pid, command, fd = [], None, "", ""
+    for line in text.splitlines():
+        field, value = line[:1], line[1:]
+        if field == "p":
+            pid, command = int(value), ""
+        elif field == "c":
+            command = value
+        elif field == "f":
+            fd = value
+        elif field == "n" and value.startswith("/") and pid is not None:
+            found.append((pid, command, fd, value))
+    return found
+
+
+def lsof_processes():
+    exe = shutil.which("lsof") or "/usr/sbin/lsof"
+    try:
+        r = subprocess.run([exe, "-n", "-P", "-w", "-F", "pcfn"], capture_output=True, text=True,
+                           errors="replace", stdin=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return [], "lsof did not answer"
+    found = parse_lsof(r.stdout)
+    # it exits non-zero over files it cannot read, so the proof that it worked is finding this process
+    if not any(p[0] == os.getpid() for p in found):
+        return [], "lsof did not list this process"
+    return found, None
+
+
+def proc_processes():
+    def read(path):
+        try:
+            return os.readlink(path)
+        except OSError:
+            return None
+
+    found = []
+    try:
+        pids = [int(n) for n in os.listdir("/proc") if n.isdigit()]
+    except OSError:
+        return [], "/proc cannot be read"
+    for pid in pids:
+        base = f"/proc/{pid}"
+        links = [("cwd", read(f"{base}/cwd")), ("txt", read(f"{base}/exe"))]
+        try:
+            links += [("fd", read(f"{base}/fd/{n}")) for n in os.listdir(f"{base}/fd")]
+        except OSError:
+            pass  # gone, or not ours to read
+        try:
+            with open(f"{base}/maps", errors="replace") as f:
+                links += [("mem", parts[5]) for parts in (l.rstrip("\n").split(None, 5) for l in f)
+                          if len(parts) == 6]
+        except OSError:
+            pass
+        # maps names a file once for each mapping: one entry for each path is enough
+        links = list({path: (fd, path) for fd, path in reversed(links) if path and path.startswith("/")}.values())
+        if not links:
+            continue
+        try:
+            with open(f"{base}/comm", errors="replace") as f:
+                command = f.read().strip()
+        except OSError:
+            command = "?"
+        found += [(pid, command, fd, path) for fd, path in links]
+    return found, None
+
+
+def processes():
+    """(entries, why the view is partial or None). The entries are read even from a partial view: a
+    process that is seen still counts."""
+    partial = partial_view()
+    found, failed = lsof_processes() if sys.platform == "darwin" else proc_processes()
+    return [p for p in found if p[0] != os.getpid()], partial or failed
+
+
+def user_of(path, entries):
+    """The line that says which process uses the worktree at `path`, or None."""
+    root = os.path.realpath(path)
+    hits = [e for e in entries if e[3] == root or e[3].startswith(root + os.sep)]
+    if not hits:
+        return None
+    # a working folder says more than an open file
+    pid, command, fd, _ = min(hits, key=lambda e: (e[2] != "cwd", e[0]))
+    what = "its working folder" if fd == "cwd" else "an open file"
+    return f"in use: process {pid} ({command}) has {what} there"
+
+
+def on_default(repo, wt, targets):
+    """(why its work is on the default branch or None, whether the patch ids said so)."""
     head, branch = wt["head"], wt["branch"]
-    if out(repo, "rev-parse", "--verify", "--quiet", target) and ancestor(repo, head, target):
-        return f"landed: in {target}"
-    if branch and out(repo, "rev-parse", "--verify", "--quiet", target):
+    for target in targets:
+        if ancestor(repo, head, target):
+            return f"landed: in {target}", False
+    for target in targets:
+        if not branch:
+            break
+        # git cherry passes over merge commits, so one on the branch alone would go unread
+        if out(repo, "rev-list", "--merges", "--count", f"{target}..{head}") != "0":
+            continue
         r = git(repo, "cherry", target, branch)
         lines = r.stdout.splitlines()
         if r.returncode == 0 and lines and all(l.startswith("-") for l in lines):
-            return f"landed: every commit already in {target}"
-    if branch and branch in heads:
-        theirs = heads[branch]
-        how = "" if live else ", as last fetched"
-        if theirs == head:
-            return f"on origin{how}"
-        if out(repo, "cat-file", "-t", theirs) == "commit" and ancestor(repo, head, theirs):
-            return f"on origin, which is past it{how}"
-    how = "" if live else ", as last fetched"
-    past = None
-    for name in sorted(heads):
-        tip = heads[name]
-        if name == branch or out(repo, "cat-file", "-t", tip) != "commit":
-            continue
-        if tip == head:
-            return f"on origin as {name}{how}"
-        if past is None and ancestor(repo, head, tip):
-            past = name
-    if past:
-        return f"on origin in {past}, which is past it{how}"
-    return None
+            return f"landed: every commit already in {target}", True
+    return None, False
 
 
-def assess(repo):
-    """(removable, kept): lists of (worktree, reason)."""
+def recorded_by_land(common, branch, head, born):
+    """Did `land` land this branch at this HEAD? A record older than the branch is another's."""
+    try:
+        with open(os.path.join(common, "land", "landed"), errors="replace") as f:
+            for line in f:
+                part = line.rstrip("\n").split(" ", 2)
+                if len(part) == 3 and part[0] == head and part[2] == branch:
+                    if born is None or (part[1].isdigit() and int(part[1]) >= born):
+                        return True
+    except OSError:
+        pass
+    return False
+
+
+def own_commit(repo, common, branch, head, by_patch):
+    """Has the branch a commit of its own? A new branch and one that was fast-forwarded into the
+    default branch look the same in the graph, so this asks the reflog and `land`'s record."""
+    log = [line.split("\0") for line in
+           out(repo, "log", "-g", "--date=unix", "--format=%H%x00%gs%x00%gd",
+               f"refs/heads/{branch}", "--").splitlines()]
+    created = bool(log) and log[-1][1].startswith("branch: Created")
+    born = int(log[-1][2].rsplit("@{", 1)[1].rstrip("}")) if created else None
+    if recorded_by_land(common, branch, head, born):
+        return True
+    for sha, subject, _ in log:
+        if subject.startswith(("commit", "cherry-pick", "revert", "am:")):
+            if ancestor(repo, sha, head):
+                return True
+            # rebased since: the same change under another hash
+            if out(repo, "cherry", head, sha, f"{sha}~1").startswith("-"):
+                return True
+    # Landed by patch id, the branch holds commits the default branch does not. They are its own
+    # unless the branch has not moved since it was made (from another branch's commits).
+    return by_patch and not (created and len(log) == 1)
+
+
+def age(path):
+    try:
+        days = int((time.time() - os.path.getmtime(os.path.join(path, ".git"))) // 86400)
+    except OSError:
+        return "age unknown"
+    return f"made {days} day{'' if days == 1 else 's'} ago"
+
+
+def assess(repo, common):
+    """(removable, kept, new, partial): the first three are lists of (worktree, reason), `new` the
+    kept ones with no commit yet; `partial` says why processes could not all be seen, when that
+    alone kept a worktree."""
     target = default_branch(repo)
-    heads, live = origin_heads(repo)
-    removable, kept = [], []
-    for wt in worktrees(repo):
-        if wt["bare"] or wt["branch"] == target:
-            continue  # a bare container's root, or the default branch's own worktree
+    targets = [name for name, ref in ((target, f"refs/heads/{target}"),
+                                      (f"origin/{target}", f"refs/remotes/origin/{target}"))
+               if out(repo, "rev-parse", "--verify", "--quiet", ref)]
+    found = worktrees(repo)
+    entries, partial = processes()
+    removable, kept, new, unchecked = [], [], [], False
+    for wt in found:
+        if wt["bare"]:
+            continue  # a bare container's root
         if wt["prunable"] or not os.path.isdir(wt["path"]):
             kept.append((wt, "its directory is gone (`git worktree prune` clears the entry)"))
             continue
-        if wt["locked"]:
-            kept.append((wt, "locked"))
+        if wt["branch"] == target:
+            kept.append((wt, "holds the default branch"))
+            continue
+        if wt["locked"] is not None:
+            reason = " ".join(wt["locked"].split())
+            kept.append((wt, f"locked: {reason}" if reason else "locked"))
+            continue
+        used = user_of(wt["path"], entries)
+        if used:
+            kept.append((wt, used))
             continue
         d = dirty(wt["path"])
         if d is None:
@@ -199,12 +359,20 @@ def assess(repo):
             more = f" and {len(d) - 3} more" if len(d) > 3 else ""
             kept.append((wt, "not clean: " + ", ".join(d[:3]) + more))
             continue
-        why = elsewhere(repo, wt, target, heads, live)
+        why, by_patch = on_default(repo, wt, targets)
         if why is None:
-            kept.append((wt, f"its work is on neither {target} nor origin"))
+            kept.append((wt, f"its work is not on {target} (pushed only, or squashed from several commits)"))
+            continue
+        if wt["branch"] and not own_commit(repo, common, wt["branch"], wt["head"], by_patch):
+            new.append((wt, "no commit of its own seen in its reflog or in land's record; "
+                            f"{age(wt['path'])}"))
+            continue
+        if partial:
+            unchecked = True
+            kept.append((wt, f"could not check whether it is in use ({why})"))
             continue
         removable.append((wt, why))
-    return removable, kept
+    return removable, kept, new, partial if unchecked else None
 
 
 def removal(wt):
@@ -231,7 +399,7 @@ def main(argv):
         common = out(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
         main_root = os.path.dirname(common) if common.endswith("/.git") else root
         try:
-            removable, kept = assess(main_root)
+            removable, kept, new, partial = assess(main_root, common)
         except NotARepo as e:
             print(f"worktree-removable: {given}: {e}", file=sys.stderr)
             status = 2
@@ -243,7 +411,14 @@ def main(argv):
             print(f"             {removal(wt)}")
         for wt, why in kept:
             print(f"  kept       {wt['path']}  [{wt['branch'] or 'no branch'}]  {why}")
-        print(f"  {len(removable)} removable, {len(kept)} kept")
+        if new:
+            print("  no commit yet (kept):")
+        for wt, why in new:
+            print(f"  kept       {wt['path']}  [{wt['branch']}]  {why}")
+        if partial:
+            print(f"  processes not all visible: {partial}. For the commands, run `worktree-removable` "
+                  "in your own terminal")
+        print(f"  {len(removable)} removable, {len(kept) + len(new)} kept")
     return status
 
 

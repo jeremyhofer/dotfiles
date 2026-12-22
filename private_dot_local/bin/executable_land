@@ -18,6 +18,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 EXIT_REFUSED = 1
 EXIT_USAGE = 2
@@ -63,6 +64,8 @@ sandbox makes some, or in a directory without write permission): git would write
 stop, leaving it dirty. `status` reports the same. land never pushes.
 
 The ledger of passes is <git common dir>/land/passed: shared by every worktree, never committed.
+Beside it, `merge` adds each branch it lands to `landed` (the commit, the time, the branch), which
+worktree-removable reads: in the graph, a branch landed by fast-forward looks like a new one.
 
 exit codes:
   0  done (or, for status, `merge` would proceed)
@@ -150,6 +153,16 @@ class Repo:
         head = out(self.root, "rev-parse", "HEAD")
         with open(self.ledger, "a") as f:
             f.write(f"{tree} {now} {head}\n")
+
+    def record_landed(self, branch, head):
+        """The land stands whether or not this is written, so a failure only warns."""
+        path = os.path.join(self.common, "land", "landed")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a") as f:
+                f.write(f"{head} {int(time.time())} {branch}\n")
+        except OSError as e:
+            print(f"land: '{branch}' landed, but not recorded in {path}: {e}", file=sys.stderr)
 
     def checkout_of(self, branch):
         """The worktree path that has `branch` checked out, or None."""
@@ -405,7 +418,8 @@ def cmd_merge(repo):
         raise Refused("; ".join(problems))
     head, tree, tip = info["head"], info["tree"], info["tip"]
     where = repo.checkout_of(repo.branch)
-    msg = f"Merge branch '{out(repo.root, 'rev-parse', '--abbrev-ref', 'HEAD')}' into {repo.branch}"
+    landing = out(repo.root, "rev-parse", "--abbrev-ref", "HEAD")  # "HEAD" when detached
+    msg = f"Merge branch '{landing}' into {repo.branch}"
     if where:
         if repo.dirty(where):
             raise Refused(f"the worktree {where} has '{repo.branch}' checked out and is dirty; "
@@ -430,6 +444,8 @@ def cmd_merge(repo):
     if got != tree:
         raise Refused(f"'{repo.branch}' now has tree {got[:12]}, not the passed {tree[:12]}; "
                       "inspect it before pushing anything.")
+    if landing != "HEAD":
+        repo.record_landed(landing, head)
     print(f"land: '{repo.branch}' is now {new_tip[:12]} (tree {tree[:12]}, {repo.mode}). Not pushed.")
     return 0
 

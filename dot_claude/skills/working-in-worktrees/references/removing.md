@@ -11,6 +11,10 @@ from where the layout says to stand.
    cherry-picked work, use `git cherry -v <target> <branch>`: a `-` line is a commit whose change is
    already on the target, a `+` line is one that is not. An ancestry check reports every
    cherry-picked branch as unlanded.
+
+   A squash of two or more commits shows `+` lines though its work landed:
+   - `worktree-removable` keeps such a branch.
+   - Check the merged pull request, then hand the person the removal command yourself.
 2. **Prove nothing in it exists only there**, gitignored files included:
 
    ```sh
@@ -39,6 +43,9 @@ from where the layout says to stand.
    ```sh
    wt remove --no-hooks --foreground <branch> --format=json
    ```
+
+   A sandbox hides processes. There the tool lists no command and names the worktrees it could not
+   check. Hand over `worktree-removable <repo>` for the person to run.
 
    `<branch>` is the worktree's branch, which is usually also its directory's name; for a detached
    worktree, which has none, the command is a plain `git worktree remove <path>`. After the person
@@ -74,5 +81,5 @@ A session can't remove a worktree: the base grants no sandbox exclusion for a re
 sandboxed and stops halfway (`.git/worktrees` is read-only there), and `claude-worktree-hook`
 refuses it. The removal is the person's, run in their own terminal.
 
-If the person's removal is refused and you cannot see why, run steps 1 to 3 again and hand over the
-refusal with the command `worktree-removable` printed.
+If the person's removal is refused and you cannot see why, repeat steps 1 to 3. Then hand over
+the refusal and the command they ran.

@@ -51,6 +51,22 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (`worktree-removable` lists fewer worktrees; a sandboxed session gets no command; nothing to do)
+
+Nothing to do. `worktree-removable` listed worktrees that still held work.
+
+- **In use.** It keeps a worktree where a live process has its working folder or an open file, and
+  one that is locked.
+- **Sandbox.** A sandbox hides processes. There the tool lists nothing as removable, and names the
+  worktrees it could not check. Run it in your own terminal for the removal commands. A session
+  hands you that command in place of the lines.
+- **Pushed only.** A branch that is on `origin` and not on the default branch is kept. So is a
+  branch whose two or more commits were squashed into one, and one with a merge commit that the default branch lacks.
+- **No commit yet.** A branch with no commit of its own is kept under "no commit yet", with the age
+  of its worktree. The evidence of a commit is the branch's reflog or `land`'s new record.
+- **`land`** adds each branch it lands to `landed`, beside its `passed` ledger in the repository's
+  Git folder. A branch landed earlier, or by another tool, is judged by its reflog alone.
+
 ## 2026-12-22 (`stage`, `handoff --set` and `place` refuse planted links; nothing to do)
 
 Nothing to do, unless you link something inside the `fleet-canonicals` state folder yourself. A state

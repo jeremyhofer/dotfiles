@@ -39,7 +39,9 @@ an edge the page does not cover. Headings follow the page's. Path:
   a worktree, which a session can't remove:
   - the worktree: the removal is the person's, in their own terminal. Run `worktree-removable` in the
     owning checkout and hand its commands to your program manager, who passes them on, so the handoff
-    names each leftover worktree with its command (skill `working-in-worktrees`);
+    names each leftover worktree with its command (skill `working-in-worktrees`). The tool may be
+    unable to check processes, as in a sandbox. Then hand on `worktree-removable <repo>` and name
+    the worktrees;
   - the remote branch: `git-branch-gone <branch> --delete`, then confirm with `git ls-remote`;
   - one it keeps goes into the work's tracker entry with its reason; one it cannot remove goes in with
     what blocks it, for whoever can;
