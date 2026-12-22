@@ -366,10 +366,34 @@ Rules the merge imposes:
 - **`permissions.deny` is joined with the base's.** The base denies the file tools every `.jsonl`
   file under `~/.claude/projects`, the session transcripts, which a resume loads. It also denies
   every session writes to three of the folders under `~/.cache` whose content runs outside the sandbox
-  ([`sandbox-grants.md`](sandbox-grants.md#cache-folders-the-base-denies-writes-to)). The merge joins
-  the base's rules and the fragment's, base first, a rule both declare kept once, and the join
-  replaces the live list. So list only this domain's own rules here. A fragment that declares no
+  ([`sandbox-grants.md`](sandbox-grants.md#cache-folders-the-base-denies-writes-to)).
+  It denies them `~/.claude/settings.json` and `~/.local/state/sandbox-lock`, the sandbox lock's state, too. Write each
+  rule as `Edit(...)`: Claude Code matches no `Write(<path>)` rule, and `Edit` covers the Write tool.
+  The merge joins the base's rules and the fragment's, base first, a rule both declare kept once, and
+  the join replaces the live list. So list only this domain's own rules here. A fragment that declares no
   deny list gets the base's rules followed by the live file's, so no rule a machine held is lost.
+- **A deny value that cannot be meant is dropped.** `sandbox.filesystem.denyRead`,
+  `sandbox.filesystem.denyWrite` and `permissions.deny` count only as a list of text entries, none of
+  them blank, `null` or `<no value>`, and `sandbox` and `sandbox.filesystem` never as `null`. Any other
+  value is dropped with one line on stderr that names the key, and the live denies stand. An empty list
+  `[]` removes a list's live entries.
+  A fragment that needs a path inside one of the four places declares it in
+  `sandbox.filesystem.allowRead`, or in the managed settings where they set
+  `allowManagedReadPathsOnly`. Name the path itself. An `allowRead` entry that is one of the places,
+  or a folder above one, cancels the lock there. `sandbox-lock status` says so.
+  The lock needs a sandbox that is on. `status` also names `sandbox.enabled` false, or set in neither the
+  user nor the managed settings, and `sandbox.filesystem.disabled` true. It does not read a project's or
+  a launch's own settings, and one of those may turn the sandbox on.
+- **`sandbox.filesystem.denyRead` is joined with the base's too.** The base hides four places from
+  every sandboxed command (the sandbox lock), listed as data in `.chezmoitemplates/sandbox-lock.linux`.
+  A fragment's own `denyRead` joins that list, base first, an entry both declare kept once. The join
+  replaces the live array. List only this domain's own entries (live data, snapshots), never the base's.
+  A fragment that fails, or that declares no `denyRead` list, gets the base's entries followed by the
+  live file's. So no path the domain had hidden opens. A fragment that stops declaring the list
+  therefore hides its old paths until each is deleted from the live file.
+  A fragment can no longer drop a base entry by declaring a list. The person takes the lock out with
+  `sandbox-lock off`; an apply after that leaves the base's entries out and keeps the fragment's.
+  macOS has none of the base's entries.
 - **Never declare `permissions.allow`** (the app appends to it as permissions are granted; declaring
   it would discard them) **or `model`** (an enforced default belongs in the machine's managed
   settings).

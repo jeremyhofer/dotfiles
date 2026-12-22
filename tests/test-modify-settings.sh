@@ -41,7 +41,9 @@ JSON
 EOF
 # The context cap file is pointed at a path that does not exist unless a case sets CAP, so no case
 # reads this machine's own ~/.dotlocal/claude/context-cap-percent.
-run() { printf '%s' "$1" | CLAUDE_SETTINGS_FRAGMENT="$2" CLAUDE_CONTEXT_CAP_FILE="${CAP:-$TMP/no-cap}" bash "$SCRIPT" 2>"$TMP/err"; }
+# HOME is a folder of the suite's own, so the sandbox lock's state under the real one is never read.
+mkdir -p "$TMP/home"
+run() { printf '%s' "$1" | HOME="$TMP/home" CLAUDE_SETTINGS_FRAGMENT="$2" CLAUDE_CONTEXT_CAP_FILE="${CAP:-$TMP/no-cap}" bash "$SCRIPT" 2>"$TMP/err"; }
 val() { printf '%s' "$1" | jq -r "$2"; }
 
 # A) no fragment: a fresh machine gets the base defaults only
@@ -50,9 +52,10 @@ printf '%s' "$out" | jq -e . >/dev/null 2>&1 || { echo "FAIL: empty input must y
 [ "$(val "$out" '.statusLine.type')" = "command" ] || { echo "FAIL: base must declare the status line"; fail=1; }
 [ "$(val "$out" '.editorMode')" = "vim" ] || { echo "FAIL: base default editorMode missing"; fail=1; }
 [ "$(val "$out" '.awaySummaryEnabled')" = "false" ] || { echo "FAIL: base must turn the away recap off"; fail=1; }
-# The base declares its own tools' sandbox grants (.chezmoidata/sandbox-grants.toml), never the
-# sandbox's policy: whether it is on, and what it denies, are the domain's.
-[ "$(val "$out" '.sandbox | del(.filesystem.allowWrite, .excludedCommands) | del(.filesystem | select(. == {})) | tojson')" = "{}" ] \
+# The base declares its own tools' sandbox grants (.chezmoidata/sandbox-grants.toml) and the places
+# the sandbox lock hides (.chezmoitemplates/sandbox-lock.*; tests/test-sandbox-lock.py), never the
+# sandbox's policy: whether it is on is the domain's.
+[ "$(val "$out" '.sandbox | del(.filesystem.allowWrite, .filesystem.denyRead, .excludedCommands) | del(.filesystem | select(. == {})) | tojson')" = "{}" ] \
   || { echo "FAIL: the base must declare only grants under sandbox: $(val "$out" '.sandbox')"; fail=1; }
 val "$out" '.sandbox.filesystem.allowWrite[]' | grep -qx '~/.local/state/fleet-canonicals' \
   || { echo "FAIL: an in-session base grant must reach the merged file"; fail=1; }
@@ -81,12 +84,12 @@ out=$(run '{"editorMode":"vim"}' "$TMP/absent")
   || { echo "FAIL: a live file without env gets exactly the base env: $(val "$out" '.env')"; fail=1; }
 
 # B) the fragment's declared block wins over the base; live-only keys survive; model is untouched
-live='{"model":"opus","permissions":{"allow":["Bash(ls:*)"]},"sandbox":{"filesystem":{"allowWrite":["~/ad-hoc"],"denyRead":["~/secret"]}}}'
+live='{"model":"opus","permissions":{"allow":["Bash(ls:*)"]},"sandbox":{"filesystem":{"allowWrite":["~/ad-hoc"],"denyWrite":["~/secret"]}}}'
 out=$(run "$live" "$frag")
 [ "$(val "$out" '.editorMode')" = "emacs" ] || { echo "FAIL: fragment must win over the base default"; fail=1; }
 [ "$(val "$out" '.model')" = "opus" ] || { echo "FAIL: live model must survive"; fail=1; }
 [ "$(val "$out" '.permissions.allow | length')" = "1" ] || { echo "FAIL: live permissions.allow must survive"; fail=1; }
-[ "$(val "$out" '.sandbox.filesystem.denyRead[0]')" = "~/secret" ] || { echo "FAIL: live-only nested key must survive"; fail=1; }
+[ "$(val "$out" '.sandbox.filesystem.denyWrite[0]')" = "~/secret" ] || { echo "FAIL: live-only nested key must survive"; fail=1; }
 # a declared grant array REPLACES the live one, as the join of the base's grants and the
 # fragment's: the ad-hoc live grant is gone, the fragment's is last, after every base grant
 [ "$(printf '%s' "$out" | jq -c '.sandbox.filesystem.allowWrite | (index("~/ad-hoc"), .[-1])' | tr '\n' ' ')" = 'null "~/granted" ' ] \
@@ -403,7 +406,7 @@ out=$(run '{"env":{"OLD_A":"1"}}' "$frag")
 # the base's (an entry both declare kept once), never replacing it; the join still replaces the live
 # array, so a grant added by hand is reverted; and a second apply changes nothing.
 plant() { # <name> <toml rows>: a source tree holding only those grant rows; prints the rendered script
-  mkdir -p "$TMP/$1/.chezmoidata"; printf '%s\n' "$2" > "$TMP/$1/.chezmoidata/sandbox-grants.toml"
+  mkdir -p "$TMP/$1/.chezmoidata" "$TMP/$1/.chezmoitemplates"; cp "$SRC"/.chezmoitemplates/sandbox-lock.* "$TMP/$1/.chezmoitemplates/"; printf '%s\n' "$2" > "$TMP/$1/.chezmoidata/sandbox-grants.toml"
   render "$TMP/$1" "$TMP/$1.sh" 2>"$TMP/render-err" || { echo "FAIL: $1 does not render: $(cat "$TMP/render-err")" >&2; fail=1; }
   printf '%s' "$TMP/$1.sh"
 }
@@ -413,7 +416,7 @@ row() { # <tool> <kind> <value> <inSession>
 rows=$(row t-in write '~/.local/state/t-in' true; row t-out write '~/.local/state/t-out' false
        row t-cmd command 'tool-x *' true; row t-host host 'example.test:443' true; row t-dup write '~/shared' true)
 planted=$(plant planted "$rows")
-runp() { printf '%s' "$1" | CLAUDE_SETTINGS_FRAGMENT="$2" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$planted" 2>"$TMP/err"; }
+runp() { printf '%s' "$1" | HOME="$TMP/home" CLAUDE_SETTINGS_FRAGMENT="$2" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$planted" 2>"$TMP/err"; }
 out=$(runp '' "$TMP/absent")
 [ "$(printf '%s' "$out" | jq -c '[.sandbox.filesystem.allowWrite, .sandbox.excludedCommands, .sandbox.network.allowedDomains]')" \
   = '[["~/.local/state/t-in","~/shared"],["tool-x *"],["example.test:443"]]' ] \
@@ -434,20 +437,22 @@ again=$(runp "$out" "$gfrag")
 [ "$(printf '%s' "$again" | jq -S -c .)" = "$(printf '%s' "$out" | jq -S -c .)" ] || { echo "FAIL: the grant join applied twice must change nothing"; fail=1; }
 # No grant rows at all (the data file absent): the merge declares no grant, and a live grant survives.
 empty=$(plant nogrants '')
-out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | CLAUDE_SETTINGS_FRAGMENT="$TMP/absent" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$empty" 2>"$TMP/err")
+out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | HOME="$TMP/home" CLAUDE_SETTINGS_FRAGMENT="$TMP/absent" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$empty" 2>"$TMP/err")
 [ "$(printf '%s' "$out" | jq -c '.sandbox.filesystem.allowWrite')" = '["~/live"]' ] \
   || { echo "FAIL: with no grant rows a live grant must survive: $(printf '%s' "$out" | jq -c .sandbox)"; fail=1; }
 
 # L) permissions.deny: the base declares that no session's file tools write a transcript under
 # ~/.claude/projects (a forged line there would reach a resumed session as a typed prompt); a
 # session's memory folder there stays writable, so every base rule under that folder names .jsonl
-# files only. The fragment's deny list is JOINED after the base's, a rule both declare kept once,
-# and the join replaces the live list, as the grant arrays do. A fragment that declares no deny
-# list leaves the base's rules in place and keeps the live list's rules after them, so a machine
-# whose fragment declares none loses no rule it held before. A second apply changes nothing.
+# files only. It then denies three cache folders, and the settings file and the sandbox lock's state
+# (tests/test-sandbox-lock.py); $base_deny is the base's list in its order. The fragment's deny
+# list is JOINED after the base's, a rule both declare kept once, and the join replaces the live
+# list, as the grant arrays do. A fragment that declares no deny list leaves the base's rules in
+# place and keeps the live list's rules after them, so a machine whose fragment declares none loses
+# no rule it held before. A second apply changes nothing.
 transcripts='Edit(~/.claude/projects/**/*.jsonl)'
 # every base rule, as the list reads in JSON (test-cache-denies.py says why the cache folders are there)
-base_deny="\"$transcripts\",\"Edit(~/.cache/yay)\",\"Edit(~/.cache/yay/**)\",\"Edit(~/.cache/mise/python/pyenv)\",\"Edit(~/.cache/mise/python/pyenv/**)\",\"Edit(~/.cache/pre-commit)\",\"Edit(~/.cache/pre-commit/**)\""
+base_deny="\"$transcripts\",\"Edit(~/.cache/yay)\",\"Edit(~/.cache/yay/**)\",\"Edit(~/.cache/mise/python/pyenv)\",\"Edit(~/.cache/mise/python/pyenv/**)\",\"Edit(~/.cache/pre-commit)\",\"Edit(~/.cache/pre-commit/**)\",\"Edit(~/.claude/settings.json)\",\"Edit(~/.local/state/sandbox-lock)\",\"Edit(~/.local/state/sandbox-lock/**)\""
 out=$(run '' "$TMP/absent")
 [ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[$base_deny]" ] \
   || { echo "FAIL: with no fragment the base must deny the file tools the transcripts: $(printf '%s' "$out" | jq -c '.permissions')"; fail=1; }

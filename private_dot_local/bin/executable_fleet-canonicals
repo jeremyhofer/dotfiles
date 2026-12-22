@@ -119,6 +119,10 @@ FLEET_CONFIG = os.environ.get("FLEET_CANONICALS_CONFIG") or os.path.join(
 FORMS_FILE = os.environ.get("HANDING_OVER_WORK_FORMS") or os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "handing-over-work", "forms.json")
 SNAPSHOT_FILE = os.environ.get("FLEET_SNAPSHOT_FILE") or os.path.join(FLEET_STATE, "sessions.json")
+# What a hint says about reading a unit's state, since a session under the sandbox lock cannot reach
+# the user's service manager itself: `machine-log` can, and only some seats hold it.
+MACHINE_LOG_HINT = ("run `machine-log state <unit>` bare; a session without machine-log asks a seat "
+                    "that holds it, through the coordinator")
 PID_RECORD_DIR = os.environ.get("FLEET_PID_RECORD_DIR") or os.path.join(HOME, ".claude", "sessions")
 AGENTS_CMD = os.environ.get("FLEET_AGENTS_JSON_CMD") or "claude agents --json"
 SPACE = " \t\r\n\f\v"
@@ -217,7 +221,13 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     live process holds the name though `claude agents --json` omits it, so down
                     and refresh cannot see it either), or `off (on demand)` (down, and its
                     autostart is false: the intended state, not a gap); exit 0 only if every
-                    one is OK or off. A live seat's line also shows its context use and its
+                    one is OK or off. While the sandbox lock is out (`sandbox-lock off`), a line
+                    `sandbox lock: OUT since <date>` and the command `sandbox-lock on` follows the
+                    seat lines and the exit status is 1; so does a line when the settings lack a
+                    place of the lock (`NOT WHOLE`) or cannot be checked (`NOT CHECKED`). It stops no
+                    launch, refresh or queue run
+                    (SANDBOX_LOCK_CMD names another program than `sandbox-lock`, for a test).
+                    A live seat's line also shows its context use and its
                     Claude Code build (`claude 2.1.319`), flagged VERSION-DIFFERS when that is
                     not the build `claude --version` reports (advisory: refresh the seat), and
                     `user-active Nm ago`: the age of the last prompt a human typed to it (`none`
@@ -1014,9 +1024,9 @@ def snapshot_taken() -> str:
 def snapshot_gate(verb: str) -> None:
     if not os.path.exists(SNAPSHOT_FILE):
         die("%s: no session snapshot (%s), so a seat this session cannot see could be reported absent; "
-            "refusing. Enable the snapshot timer: systemctl --user enable --now "
-            "fleet-canonicals-snapshot.timer (macOS: the local.dotfiles.fleet-canonicals-snapshot "
-            "LaunchAgent)" % (verb, SNAPSHOT_FILE))
+            "refusing. Is the snapshot timer running? machine-log state "
+            "fleet-canonicals-snapshot.timer (%s; macOS: the local.dotfiles.fleet-canonicals-snapshot "
+            "LaunchAgent)" % (verb, SNAPSHOT_FILE, MACHINE_LOG_HINT))
     taken = snapshot_taken()
     if not re.fullmatch(r"[0-9]+", taken):
         die("%s: the session snapshot %s is not a regular file of at most 16 MiB holding JSON with a takenAt "
@@ -1029,9 +1039,9 @@ def snapshot_gate(verb: str) -> None:
         fresh = False
     if not fresh:
         die("%s: the session snapshot is %ds old (snapshot-max-age %ss), so it may no longer describe "
-            "the sessions; refusing. Is the snapshot timer running? systemctl --user status "
-            "fleet-canonicals-snapshot.timer (macOS: launchctl print "
-            "gui/$(id -u)/local.dotfiles.fleet-canonicals-snapshot)" % (verb, age, SNAPSHOT_MAX_AGE))
+            "the sessions; refusing. Is the snapshot timer running? machine-log state "
+            "fleet-canonicals-snapshot.timer (%s; macOS: launchctl print "
+            "gui/$(id -u)/local.dotfiles.fleet-canonicals-snapshot)" % (verb, age, SNAPSHOT_MAX_AGE, MACHINE_LOG_HINT))
 
 
 def seat_entry(name: str):
@@ -1965,6 +1975,10 @@ def cmd_status() -> int:
             unhealthy = 1
     for line in adhoc_lines(rows):
         out(line + "\n")
+    lock = sandbox_lock_line()
+    if lock:
+        out(lock + "\n")
+        unhealthy = 1
     handoffs_dir = config_value("FLEET_HANDOFFS_DIR", "handoffs")
     search = config_value("FLEET_HANDOFFS_SEARCH", "handoffs-search") or handoffs_dir
     orphans = unplaced_handoffs(search)
@@ -1991,6 +2005,57 @@ def superseded_by(orphans: list) -> dict:
             if p != n and p in orphans:
                 later.setdefault(p, n)
     return later
+
+
+def sandbox_lock_listed() -> bool:
+    """Whether the deployed list of the lock's places names one, so this machine has the lock. A list that
+    is there and cannot be read counts: it cannot be shown to name none."""
+    try:
+        with open(os.path.expanduser("~/.local/share/dotfiles/sandbox-lock.json"), "rb") as fh:
+            return bool(json.load(fh)["entries"])
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
+def sandbox_lock_line() -> str:
+    """The line for a sandbox lock that is out (`out <date>`), not whole (`partial <n>/<total>`), cancelled
+    (`cancelled <cause>`) or not checkable (`unchecked`), as `sandbox-lock status --porcelain` answers;
+    "" for `in` and `none`. With no such answer (no tool, a failure, any other text) it says "not checked"
+    where the deployed list names a place, and "" on a machine that never had the lock. `status` is the
+    only reader: the line marks the fleet unhealthy and blocks no launch, refresh or queue run.
+    SANDBOX_LOCK_CMD names another program."""
+    exe = os.environ.get("SANDBOX_LOCK_CMD") or shutil.which("sandbox-lock")
+    answer = ""
+    if exe:
+        try:
+            p = subprocess.run([exe, "status", "--porcelain"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=10)
+            if p.returncode == 0:
+                answer = p.stdout.decode("utf-8", "replace").strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if answer in ("in", "none"):
+        return ""
+    m = re.fullmatch(r"out (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d)", answer)
+    if m:
+        return ("sandbox lock: OUT since %s  -- the places it hides are open to every sandboxed command; "
+                "put it back from your own terminal: sandbox-lock on" % m.group(1))
+    m = re.fullmatch(r"partial (\d+)/(\d+)", answer)
+    if m:
+        return ("sandbox lock: NOT WHOLE, the settings hold %s of %s places  -- the others are open to every "
+                "sandboxed command; put it back from your own terminal: sandbox-lock on" % m.groups())
+    if answer.startswith("cancelled "):
+        return ("sandbox lock: NOT IN EFFECT, %s  -- places it hides are open to sandboxed commands; "
+                "see: sandbox-lock status" % answer[len("cancelled "):])
+    if answer == "unchecked":
+        return ("sandbox lock: NOT CHECKED  -- the settings or the list of places cannot be read; "
+                "see: sandbox-lock status")
+    if sandbox_lock_listed():
+        return ("sandbox lock: NOT CHECKED  -- `sandbox-lock status --porcelain` gave no answer; "
+                "see: sandbox-lock status, and apply the base again if it is missing")
+    return ""
 
 
 def adhoc_lines(rows) -> list:
@@ -7496,9 +7561,10 @@ def cmd_refresh(args: list) -> int:
                     die("refresh: '%s' is stopped, but the session snapshot was not retaken within %ss of the stop,\n"
                         "  and the one there either predates the stop, so it still lists the stopped session, or is not a\n"
                         "  regular file of at most 16 MiB; NOT launching on it.\n"
-                        "  Is the snapshot timer running? systemctl --user status fleet-canonicals-snapshot.timer\n"
+                        "  Is the snapshot timer running? machine-log state fleet-canonicals-snapshot.timer\n"
+                        "  (%s)\n"
                         "  (macOS: launchctl print gui/$(id -u)/local.dotfiles.fleet-canonicals-snapshot)\n"
-                        "  Once it has run: fleet-canonicals up %s" % (name, snap_wait, name))
+                        "  Once it has run: fleet-canonicals up %s" % (name, snap_wait, MACHINE_LOG_HINT, name))
                 time.sleep(1)
                 waited += 1
             out("note     %-24s waited %ss for a session snapshot taken after the stop\n" % (name, waited))

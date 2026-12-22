@@ -74,7 +74,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   `claude-usage-override` (one temporary override of usage throttles) · `context-footprint` (bytes
   of always-on context against a budget) · `memory-doctor` (auto-memory store health) ·
   `claude-context-probe` (what Claude Code loads) · `sandbox-grants` (the base tools' sandbox
-  grants; `check`: does this machine carry them) · `claude-project-settings` (writes declared repo
+  grants; `check`: does this machine carry them) · `sandbox-lock` (the user's own terminal only: `off` takes the places the sandbox hides out of the settings, `on` puts them back, `status`; a session cannot run it) · `claude-project-settings` (writes declared repo
   and directory settings) · `claude-trust-check` (unaccepted workspace-trust prompts) ·
   `claude-mask-sweep` (stale sandbox placeholder files) · `pre-commit-sandbox-sync` (in a session,
   copy the installed `pre-commit` hooks into the session's own hook folder) · `pre-commit-rebuild` (from

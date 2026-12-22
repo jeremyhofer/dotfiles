@@ -226,6 +226,16 @@ run status
 eq "no state at all is exit 1" "$rc" 1
 has "says never" "$out" "never"
 
+# Under the sandbox lock `systemctl --user` cannot reach the user manager, so the line that reports the
+# service's state tells a session to ask `machine-log` itself instead of naming systemctl.
+mkdir -p "$w/stubbin"
+printf '#!/bin/sh\nexit 1\n' > "$w/stubbin/systemctl"; chmod +x "$w/stubbin/systemctl"
+printf '{"last_id":"x","last_connect":1793566000,"last_event":1793566990,"last_message_time":1793565000}' > "$state_file"
+out=$(PATH="$w/stubbin:$PATH" NTFY_INBOX_NOW=1793567000 python3 "$TOOL" status 2>&1)
+has "an unreadable user service names machine-log" "$out" "machine-log state ntfy-inbox.service"
+has "and says who holds it for a session without it" "$out" "a session without machine-log asks a seat that holds it, through the coordinator"
+lacks "and names no systemctl --user" "$out" "systemctl --user"
+
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && echo PASS
 [ "$fail" -eq 0 ]

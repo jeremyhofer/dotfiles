@@ -333,6 +333,8 @@ class Fleet:
             "CLAUDE_USAGE_OVERRIDE_CMD": BIN / "executable_claude-usage-override",
             "FLEET_CANONICALS_BIN": str(TOOL), "FLEET_CANONICALS_QUEUE": QUEUE_SRC,
             "PATH": str(world / "bin") + os.pathsep + CLEAN_PATH,
+            # No sandbox-lock tool: the machine's own would answer for this fixture HOME.
+            "SANDBOX_LOCK_CMD": T / "no-sandbox-lock",
         }
         for k, v in env.items():
             monkeypatch.setenv(k, str(v))
@@ -4787,6 +4789,9 @@ def test_status_refuses_a_stale_snapshot(fleet):
     r = fleet.fc("status")
     assert r.status != 0 and re.search(r"snapshot is 1\d\ds old", r.out) and "fleet-canonicals-snapshot" in r.out, \
         "status refuses a stale snapshot, naming the timer (rc=%s): %s" % (r.status, r.out)
+    assert "machine-log state fleet-canonicals-snapshot.timer" in r.out and "systemctl --user" not in r.out, \
+        "the stale-snapshot hint names machine-log, which a session under the sandbox lock can run: %s" % r.out
+    assert "a session without machine-log asks a seat that holds it, through the coordinator" in r.out, r.out
 
 
 # A missing snapshot refuses as a stale one does. Until 2026-11-17 it fell back to
@@ -4800,6 +4805,8 @@ def test_status_refuses_a_missing_snapshot(fleet):
         and "MISSING" not in r.out and "alpha-canonical" not in r.out, \
         "status refuses a missing snapshot, naming the timer, and reports no seat; nor does the refusal carry " \
         "the verdict word callers grep for (rc=%s): %s" % (r.status, r.out)
+    assert "machine-log state fleet-canonicals-snapshot.timer" in r.out and "systemctl --user" not in r.out, \
+        "the missing-snapshot hint names machine-log, not systemctl --user: %s" % r.out
 
 
 # up: refuses a seat the snapshot shows live or unknown; a dead one starts
@@ -5026,6 +5033,10 @@ def test_serve_snapshot_missing(fleet):
     fleet.plant("r-snap5", "up", "gamma-canonical", "gamma-canonical")
     fleet.serve()
     fleet.expect("r-snap5", "refused", "snapshot", "the runner refuses a request while there is no snapshot")
+    doc = str(fleet.result_doc("r-snap5"))
+    assert "machine-log state fleet-canonicals-snapshot.timer" in doc and "systemctl --user" not in doc, \
+        "the refusal's hint names machine-log, which a session under the sandbox lock can run: %s" % doc
+    assert "a session without machine-log asks a seat that holds it, through the coordinator" in doc, doc
 
 
 def test_serve_snapshot_unknown_seat(fleet):
@@ -5162,6 +5173,8 @@ def test_refresh_with_no_snapshot_after_the_stop_refuses_naming_the_next_step(fl
     r = fleet.fc("refresh", "gamma-canonical", env={"FLEET_REFRESH_SNAPSHOT_WAIT": "2"})
     assert r.status != 0 and "not retaken" in r.out and "fleet-canonicals up gamma-canonical" in r.out and "started 1" not in r.out, \
         "refresh: no snapshot after the stop within the wait refuses, naming the next step (rc=%s): %s" % (r.status, r.out)
+    assert "machine-log state fleet-canonicals-snapshot.timer" in r.out and "systemctl --user" not in r.out, \
+        "the refresh refusal's hint names machine-log, not systemctl --user: %s" % r.out
 
 
 # refresh gates on the snapshot BEFORE it stops anything: its relaunch (`up`) refuses a stale or

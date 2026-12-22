@@ -1,0 +1,13 @@
+{{- /*
+The sandbox lock's places, one absolute path per line: what every sandboxed command cannot reach.
+They are data. dot_claude/modify_settings.json.tmpl renders them into sandbox.filesystem.denyRead of
+~/.claude/settings.json, private_dot_local/share/dotfiles/sandbox-lock.json.tmpl deploys a copy that
+`sandbox-lock` reads, and run_onchange_after_announce-sandbox-lock.sh.tmpl is keyed on this file, so a
+line added here is the whole change: no code names a place. The user's runtime folder takes the id
+from the machine. The few paths the managed settings lay back into it are theirs, not listed here.
+Blank lines are dropped. macOS has an empty twin, sandbox-lock.darwin.
+*/ -}}
+/run/user/{{ .chezmoi.uid }}
+/tmp/.X11-unix
+/run/ssh-unix-local
+/run/dbus

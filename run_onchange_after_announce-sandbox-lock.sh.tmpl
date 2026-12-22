@@ -1,0 +1,50 @@
+{{ if eq .chezmoi.os "linux" -}}
+#!/bin/sh
+# Tells the person, after an apply that first deploys or changes the sandbox lock, that the lock is in
+# (or stays out) and which command is the way back.
+#
+# Why: the lock hides places from every sandboxed command, so a tool that used to reach one fails.
+# Nothing else tells the person that the apply did it, or how to take the
+# lock out. chezmoi re-runs this script whenever its rendered text changes, and the line below carries
+# the hash of the lock's list, so adding or removing a place re-runs it:
+#   places: {{ include ".chezmoitemplates/sandbox-lock.linux" | sha256sum }}
+#
+# It asks `sandbox-lock status --porcelain`, which reads the state file and the settings that this
+# apply just wrote. It says "IN" only when every entry is in the settings and no setting cancels them:
+# the merge changes nothing where `jq` is missing, for one. A state file left by `sandbox-lock off` is honored.
+# Exit 0 always: a message must never fail an apply.
+answer=
+if [ -x "$HOME/.local/bin/sandbox-lock" ]; then
+    answer=$("$HOME/.local/bin/sandbox-lock" status --porcelain 2>/dev/null </dev/null)
+fi
+running="Whether a running session takes up this change is not verified, so treat running sessions as affected."
+case $answer in
+"out "*)
+    echo "sandbox lock: the lock is OUT (the state file that 'sandbox-lock off' wrote is in place; 'sandbox-lock status' shows it), so this apply left it out."
+    echo "  To put it back, run in your own terminal, not in a session: sandbox-lock on"
+    ;;
+in)
+    echo "sandbox lock: IN. Every sandboxed command is now refused these places:"
+    for place in {{ range (includeTemplate "sandbox-lock.linux" . | splitList "\n" | compact) }}{{ . | squote }} {{ end }}; do
+        echo "    $place"
+    done
+    echo "  Tools that reach those places fail from a session. $running"
+    echo "  To take the lock out, run in your own terminal, not in a session: sandbox-lock off"
+    echo "  (the opposite is: sandbox-lock on)"
+    ;;
+"cancelled "*)
+    echo "sandbox lock: NOT IN EFFECT. The settings hold its places, and this cancels them: ${answer#cancelled }."
+    echo "  Do not rely on it. Change that setting where it is declared (declare one that is not set), apply again, then run: sandbox-lock status"
+    echo "  This message does not repeat at the next apply unless the lock's list changes."
+    ;;
+none)
+    echo "sandbox lock: this machine's list names no place, so the lock hides nothing here."
+    ;;
+*)
+    echo "sandbox lock: NOT CONFIRMED. The settings do not show the whole lock (sandbox-lock answered: ${answer:-nothing})."
+    echo "  Do not rely on it. Check that jq is installed, apply again, then run: sandbox-lock status"
+    echo "  This message does not repeat at the next apply unless the lock's list changes."
+    ;;
+esac
+exit 0
+{{ end -}}

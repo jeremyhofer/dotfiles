@@ -5,6 +5,11 @@
 session_env:
   - { name: SSH_AUTH_SOCK, value: "${XDG_RUNTIME_DIR}/ssh-agent.socket" }
   - { name: SSH_ASKPASS_REQUIRE, value: "never" }
+  # tmux keeps its socket in the runtime folder, which the sandbox lock hides from every sandboxed
+  # command, so a session cannot attach to or command the person's tmux server. An empty value (no
+  # XDG_RUNTIME_DIR) is ignored by tmux, which then uses /tmp as before. A server started before this
+  # lands keeps its old socket until tmux is restarted.
+  - { name: TMUX_TMPDIR, value: "${XDG_RUNTIME_DIR}" }
 
 # mise, on a machine whose generated config sets miseActive = true. Each value is stated once here
 # and rendered into every file that puts it in a context's environment; no template holds a copy.

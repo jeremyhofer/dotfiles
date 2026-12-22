@@ -47,8 +47,9 @@
 # right for arrays the app never writes (sandbox paths, deny rules, hook lists): the source is
 # authoritative, and an entry added by hand to the live file and not declared is reverted on the
 # next apply. It is wrong only for arrays the app accretes, which is why those are never declared.
-# The three sandbox grant arrays, permissions.deny and the hook lists are the three places the base
-# and the fragment both declare, and each is joined rather than replaced (the next three sections).
+# The three sandbox grant arrays, sandbox.filesystem.denyRead, permissions.deny and the hook lists
+# are the four places the base and the fragment both declare, and each is joined rather than
+# replaced (the next four sections).
 #
 # SANDBOX GRANTS. This file is a chezmoi template so that it can read the base's own grants,
 # .chezmoidata/sandbox-grants.toml (one row per tool and grant, with its reason; that file's header
@@ -58,6 +59,35 @@
 # an entry both declare kept once, and the join replaces the live array as any declared array does,
 # so a grant added by hand to the live file is still reverted. Before this, a fragment's array
 # replaced everything, so a fragment that listed its own grants would have erased the base's.
+#
+# THE SANDBOX LOCK. The base hides a few places from every sandboxed command, in
+# sandbox.filesystem.denyRead: the user's runtime folder, the X11 socket folder, the ssh-agent
+# socket folder and the system bus folder (the paths the managed settings re-open stay readable).
+# The places are DATA, one per line in .chezmoitemplates/sandbox-lock.linux, with an empty .darwin
+# twin so that macOS hides none; a later part adds a line there and no code here. The user id comes
+# from the machine at render time. The domain's own denyRead JOINS the base's list (base first, an
+# entry both declare kept once) instead of replacing it, so a domain's list can drop none of them;
+# a hand-added entry is still reverted, as in every declared array. A fragment that fails, or that
+# declares no denyRead list, gets the base's list followed by the live file's entries, so a fragment
+# that breaks opens no path a domain had hidden; removing such an entry then takes an edit of the live file.
+#
+# DENY VALUES THAT CANNOT BE MEANT. A declared array replaces the live one, so a fragment that renders
+# a broken deny would drop every deny the live file holds. So sandbox.filesystem.denyRead,
+# sandbox.filesystem.denyWrite and permissions.deny are taken from the fragment only as a list of
+# text entries, none of them blank, "null" or holding a template's "no value" mark, and sandbox and
+# sandbox.filesystem never as null. Any other value is dropped from the declared block with one line
+# on stderr that names the key, and the live denies stand. An empty list [] is meant, and removes them
+# (the base's own stay). A live file that is not valid JSON is merged as empty, as it always was; one
+# line on stderr says that its denies cannot be read.
+#
+# THE WAY BACK. `sandbox-lock off`, run by the person in a terminal (the tool refuses a session),
+# writes a state file; while a whole state file written by that tool stands, the base's entries stay
+# out of the join, so an apply does not bring the lock back, and only `sandbox-lock on` does. The
+# state is read by that tool itself (`sandbox-lock status --porcelain`, which follows no link and
+# accepts only a plain file of the right owner and shape): anything else, including no tool, no
+# python3 and no state, reads as "the lock is in". With the lock out and no domain list the apply
+# removes the base's entries from the live array, and leaves every other entry alone.
+#
 # A malformed row (a missing field, an unknown kind, a write path not written ~/... in letters,
 # digits and . _ / -, or holding a .. segment, a non-boolean inSession) refuses the merge: the script prints the row and exits 1, and chezmoi reports this
 # target as failed and leaves the live file as it was. That is a defect in this repository, which
@@ -80,6 +110,9 @@
 # pre-commit writes to its folder itself, so ~/.zshenv gives a sandboxed command a hook folder of its
 # own (PRE_COMMIT_HOME). It is not in `env` here, which would give hooks and other programs outside
 # the sandbox that folder too.
+# Every session's file tools are denied this settings file and the sandbox lock's state folder (THE WAY
+# BACK), so none can change what the way back leaves behind. These are Edit rules only: Claude Code
+# matches no Write(path) rule, and Edit(path) covers the Write tool.
 # The fragment's deny list is joined after the base's, a rule both declare kept once, and
 # the join replaces the live list as any declared array does. A fragment that declares no deny list
 # gets the base's rules followed by the live list's, so a machine whose fragment declares none keeps
@@ -187,6 +220,11 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 
+# A live file that is there and is not JSON is merged as empty, and its denies go with it: say so.
+if [ -n "${live//[[:space:]]/}" ] && ! printf '%s' "$live" | jq . >/dev/null 2>&1; then
+  printf 'modify_settings.json: the live settings file is not valid JSON, so its denies cannot be read and none of them is carried over\n' >&2
+fi
+
 if [ -z "${live//[[:space:]]/}" ] || ! printf '%s' "$live" | jq -e . >/dev/null 2>&1; then
   live='{}'
 fi
@@ -209,7 +247,10 @@ base=$(cat <<EOF
       "Edit(~/.cache/mise/python/pyenv)",
       "Edit(~/.cache/mise/python/pyenv/**)",
       "Edit(~/.cache/pre-commit)",
-      "Edit(~/.cache/pre-commit/**)"
+      "Edit(~/.cache/pre-commit/**)",
+      "Edit(~/.claude/settings.json)",
+      "Edit(~/.local/state/sandbox-lock)",
+      "Edit(~/.local/state/sandbox-lock/**)"
     ]
   },
   "skipWorkflowUsageWarning": true,
@@ -282,6 +323,27 @@ grants=$(printf '%s' "$grant_rows" | jq -c '
   exit 1
 }
 
+# The sandbox lock (header, THE SANDBOX LOCK): its places, one per line from the OS's fragment, then
+# whether the way back has taken it out. The fragment is selected by the file name, and any other OS
+# than Linux takes the empty one.
+lock_lines=$(cat <<'LOCKLINES'
+{{ $lockOs := ternary "linux" "darwin" (eq .chezmoi.os "linux") -}}
+{{ includeTemplate (printf "sandbox-lock.%s" $lockOs) . }}
+LOCKLINES
+)
+lock_entries=$(printf '%s\n' "$lock_lines" | jq -Rn '[inputs | select(length > 0)]' 2>/dev/null) || lock_entries=
+if [ -z "$lock_entries" ] || ! printf '%s' "$lock_entries" | jq -e 'all(.[]; type == "string" and test("^/[A-Za-z0-9._/@+-]+$") and (test("[.][.]") | not))' >/dev/null 2>&1; then
+  printf 'modify_settings.json: the sandbox lock fragment holds an entry that is not an absolute path in letters, digits and . _ / @ + -; refusing the merge\n' >&2
+  exit 1
+fi
+lock_active=true
+lock_tool="$HOME/.local/bin/sandbox-lock"
+if [ -x "$lock_tool" ]; then
+  case $("$lock_tool" status --porcelain 2>/dev/null </dev/null) in
+    "out "*) lock_active=false ;;
+  esac
+fi
+
 cap_path=${CLAUDE_CONTEXT_CAP_FILE:-"$HOME/.dotlocal/claude/context-cap-percent"}
 if [ -e "$cap_path" ] || [ -L "$cap_path" ]; then
   printf 'modify_settings.json: context-cap file %s is no longer read: the base pins the auto-compact window at 400000 tokens and sets no percent; delete the file\n' "$cap_path" >&2
@@ -310,6 +372,34 @@ if [ -f "$frag_path" ]; then
       printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, a percent of the pinned auto-compact window; the key is dropped (set CLAUDE_CODE_AUTO_COMPACT_WINDOW instead)\n' "$frag_path" >&2
       domain=$(printf '%s' "$domain" | jq -c 'del(.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)')
     fi
+    # A deny value that nobody can have meant (header, DENY VALUES THAT CANNOT BE MEANT) is dropped
+    # from the declared block, so the live one stands. Line 1: the dropped keys; line 2: the block.
+    if ! checked=$(printf '%s' "$domain" | jq -r '
+          def obj: type == "object";
+          def meant: type == "string"
+            and (gsub("^\\s+|\\s+$"; "") | . != "" and . != "null" and (contains("<no " + "value>") | not));
+          def texts: type == "array" and all(.[]; meant);
+          [ (if has("sandbox") and .sandbox == null then ["sandbox"] else empty end),
+            (if (.sandbox | obj) and (.sandbox | has("filesystem")) and .sandbox.filesystem == null
+             then ["sandbox", "filesystem"] else empty end),
+            (("denyRead", "denyWrite") as $k
+             | if (.sandbox | obj) and (.sandbox.filesystem | obj) and (.sandbox.filesystem | has($k))
+                  and (.sandbox.filesystem[$k] | texts | not) then ["sandbox", "filesystem", $k] else empty end),
+            (if (.permissions | obj) and (.permissions | has("deny")) and (.permissions.deny | texts | not)
+             then ["permissions", "deny"] else empty end) ] as $bad
+          | ($bad | map(join(".")) | join(" ")), (delpaths($bad) | tojson)'); then
+      printf 'modify_settings.json: the deny values of settings fragment %s could not be checked; refusing the merge\n' "$frag_path" >&2
+      exit 1
+    fi
+    domain=${checked#*$'\n'}
+    for key in ${checked%%$'\n'*}; do
+      case $key in
+        sandbox|sandbox.filesystem)
+          printf 'modify_settings.json: settings fragment %s declares %s as null; it is dropped and the live denies are kept (leave the key out or declare an object; to remove a list of denies, declare [] at sandbox.filesystem.denyRead or sandbox.filesystem.denyWrite)\n' "$frag_path" "$key" >&2 ;;
+        *)
+          printf 'modify_settings.json: settings fragment %s declares %s as null, or not as a list of text entries (a blank entry, "null" and "<no %s>" do not count); it is dropped and the live denies are kept (correct the value; an empty list [] is what removes them)\n' "$frag_path" "$key" value >&2 ;;
+      esac
+    done
   else
     printf 'modify_settings.json: settings fragment %s failed or did not print a JSON object; applying the base block only\n' "$frag_path" >&2
   fi
@@ -326,13 +416,15 @@ retired_env=$(jq -cn --argjson b "$retired_env" --argjson d "$domain_retired_env
 
 # The merge is captured, with a sentinel so its trailing newline survives, and printed unchanged
 # after the env-change lines below; its exit status is the script's, as when it went straight out.
-merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson grants "$grants" '
+merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson grants "$grants" --argjson lockEntries "$lock_entries" --argjson lockActive "$lock_active" '
   def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
   def arr: if type == "array" then . else [] end;
   ($base.hooks // {}) as $bh | ($domain.hooks // {}) as $dh
   | (if ($domain.sandbox | type) == "object" then $domain.sandbox else {} end) as $ds
   | (try .permissions.deny catch null | arr) as $liveDeny
   | (try $domain.permissions.deny catch null) as $domainDeny
+  | (try .sandbox.filesystem.denyRead catch null | arr) as $liveRead
+  | (try $domain.sandbox.filesystem.denyRead catch null) as $domainRead
   | (. * ($base | del(.hooks)) * ($domain | del(.hooks)))
   | ((try $base.permissions.deny catch null | arr)
       + (if ($domainDeny | type) == "array" then $domainDeny else $liveDeny end) | once) as $deny
@@ -340,6 +432,13 @@ merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$d
   | reduce (["write", ["filesystem", "allowWrite"]], ["command", ["excludedCommands"]], ["host", ["network", "allowedDomains"]]) as [$k, $p] (.;
       (($grants[$k] | arr) + ($ds | try getpath($p) catch null | arr) | once) as $joined
       | if ($joined | length) > 0 then setpath(["sandbox"] + $p; $joined) else . end)
+  | ((if $lockActive then $lockEntries else [] end)
+      + (if ($domainRead | type) == "array" then $domainRead
+         else ($liveRead | map(select(. as $x | $lockEntries | index([$x]) | not))) end) | once) as $deny
+  | if ($deny | length) > 0 then setpath(["sandbox", "filesystem", "denyRead"]; $deny)
+    elif ((.sandbox.filesystem.denyRead? // null) | type) == "array" and (.sandbox.filesystem.denyRead | length) > 0 then
+      del(.sandbox.filesystem.denyRead)
+    else . end
   | if (($bh | length) + ($dh | length)) > 0 then
       .hooks = ((if (.hooks | type) == "object" then .hooks else {} end)
         + reduce ((($bh | keys_unsorted) + ($dh | keys_unsorted)) | unique[]) as $e ({};

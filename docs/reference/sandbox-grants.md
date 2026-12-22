@@ -114,7 +114,8 @@ source, not run). From a terminal they work as before.
 On Linux the sandbox holds a deny for a missing path with a placeholder, an empty file, which a
 killed command can leave on disk. So `run_after_create-sandbox-deny-dirs.sh.tmpl` makes the folders
 on each apply and replaces an empty file left there. It makes pyenv's and pre-commit's on every
-Linux machine, and yay's on Arch and the systems built on it. After a cleared cache the placeholder
+Linux machine, and yay's on Arch and the systems built on it. It makes `~/.local/state/sandbox-lock`,
+the folder of `sandbox-lock`, for the same reason. After a cleared cache the placeholder
 can come back until the next apply. yay, mise or pre-commit may then fail to make its folder.
 
 This runs the apply's folder step alone, from a terminal. It touches only those paths, and it removes

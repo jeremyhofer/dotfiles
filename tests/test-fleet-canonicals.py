@@ -274,6 +274,8 @@ class Fx:
             "FLEET_CLAUDE_CMD": str(w / "claude-stub"), "TMPROOT_LAUNCHLOG": str(self.launchlog),
             "FLEET_REPO_CMD": str(w / "fleet-repo-stub"),
             "FLEET_AGENTS_JSON_CMD": "cat %s" % (T / "agents.json"),
+            # No sandbox-lock tool: the machine's own is never asked (a case that wants one sets it).
+            "SANDBOX_LOCK_CMD": str(T / "no-sandbox-lock"),
         })
         # A session snapshot holding no seats, which every case reads: status, up, clean and refresh
         # refuse without one (since 2026-11-17), and a seat a fresh snapshot does not list is read
@@ -418,6 +420,90 @@ def test_status_reports_each_session_state(fx):
     chk(seq(r.out, "beta-canonical", "DUPLICATE"), "two sessions with one name report DUPLICATE", "beta: %s" % r.out)
     chk(seq(r.out, "gamma-canonical", "MISSING"), "rostered but absent reports MISSING", "gamma: %s" % r.out)
     chk(r.rc == 1, "status exits non-zero when the fleet is not healthy", "status exit %s" % r.rc)
+
+
+def lock_stub(fx, answer):
+    """A `sandbox-lock` that answers `status --porcelain` with ANSWER, and records every call."""
+    stub = fx.T / "sandbox-lock-stub"
+    stub.write_text("#!/bin/sh\necho \"$@\" >> %s\necho '%s'\n" % (fx.T / "lock-calls", answer))
+    stub.chmod(0o755)
+    return {"SANDBOX_LOCK_CMD": stub, "CANONICAL_ROSTER": fx.T / "roster-alpha"}
+
+
+def test_status_says_when_the_sandbox_lock_is_out_and_marks_the_fleet_unhealthy(fx):
+    (fx.T / "roster-alpha").write_text("alpha-canonical\n")
+    quiet = fx.run("status", env=lock_stub(fx, "in"))
+    chk(quiet.rc == 0 and "sandbox lock" not in quiet.out, "with the lock in, status prints no lock line and the fleet is healthy",
+        "lock in (rc=%s): %s" % (quiet.rc, quiet.out))
+    r = fx.run("status", env=lock_stub(fx, "out 2026-12-19T20:00:00+00:00"))
+    chk("sandbox lock: OUT since 2026-12-19T20:00:00+00:00" in r.out and "sandbox-lock on" in r.out,
+        "status prints 'sandbox lock: OUT since <date>' and the command that puts it back", "lock out: %s" % r.out)
+    chk(r.rc == 1, "a lock that is out marks status unhealthy", "lock out (rc=%s): %s" % (r.rc, r.out))
+    chk(seq(r.out, "alpha-canonical", "OK"), "and the seat lines are unchanged", r.out)
+
+
+def test_status_without_the_lock_tool_or_with_garbage_prints_no_lock_line(fx):
+    (fx.T / "roster-alpha").write_text("alpha-canonical\n")
+    for answer in ("garbage", "", "out"):
+        r = fx.run("status", env=lock_stub(fx, answer))
+        chk(r.rc == 0 and "sandbox lock" not in r.out, "an answer that is not 'in' or 'out <date>' is no lock line (%r)" % answer, r.out)
+    r = fx.run("status", env={"SANDBOX_LOCK_CMD": fx.T / "no-such-tool", "CANONICAL_ROSTER": fx.T / "roster-alpha"})
+    chk(r.rc == 0 and "sandbox lock" not in r.out, "a missing tool is no lock line", r.out)
+
+
+def test_status_says_when_the_sandbox_lock_is_not_whole_and_marks_the_fleet_unhealthy(fx):
+    (fx.T / "roster-alpha").write_text("alpha-canonical\n")
+    r = fx.run("status", env=lock_stub(fx, "partial 2/4"))
+    chk("sandbox lock: NOT WHOLE" in r.out and "2 of 4" in r.out and "sandbox-lock on" in r.out,
+        "a lock the settings do not hold in full gets a line with the way to put it back", "partial: %s" % r.out)
+    chk(r.rc == 1, "a lock that is not whole marks status unhealthy", "partial (rc=%s): %s" % (r.rc, r.out))
+    r = fx.run("status", env=lock_stub(fx, "unchecked"))
+    chk("sandbox lock: NOT CHECKED" in r.out and "sandbox-lock status" in r.out, "a lock that cannot be checked says so", r.out)
+    chk(r.rc == 1, "and is not healthy", "unchecked (rc=%s): %s" % (r.rc, r.out))
+
+
+def lock_list(fx, text):
+    """The deployed list of the lock's places in the fixture HOME, as an apply leaves it."""
+    d = fx.T / "home" / ".local" / "share" / "dotfiles"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "sandbox-lock.json").write_text(text)
+
+
+def test_status_says_not_checked_when_the_lock_tool_gives_no_answer_where_places_are_listed(fx):
+    (fx.T / "roster-alpha").write_text("alpha-canonical\n")
+    lock_list(fx, '{"entries": ["/run/dbus"]}')
+    crash = fx.T / "sandbox-lock-crash"
+    crash.write_text("#!/bin/sh\necho in\nexit 3\n")
+    crash.chmod(0o755)
+    base = {"CANONICAL_ROSTER": fx.T / "roster-alpha"}
+    cases = {"missing": dict(base, SANDBOX_LOCK_CMD=fx.T / "no-such-tool"), "crashing": dict(base, SANDBOX_LOCK_CMD=crash)}
+    cases.update((repr(a), lock_stub(fx, a)) for a in ("", "garbage", "out"))
+    for label, env in cases.items():
+        r = fx.run("status", env=env)
+        chk(r.rc == 1 and "sandbox lock: NOT CHECKED" in r.out and "sandbox-lock status" in r.out,
+            "no answer on a machine that lists a place is 'not checked' (%s)" % label, "%s: %s" % (r.rc, r.out))
+    for answer in ("in", "none"):
+        r = fx.run("status", env=lock_stub(fx, answer))
+        chk(r.rc == 0 and "sandbox lock" not in r.out, "an answer of %r stays quiet" % answer, r.out)
+    lock_list(fx, '{"entries": []}')
+    r = fx.run("status", env=cases["missing"])
+    chk(r.rc == 0 and "sandbox lock" not in r.out, "a list that names no place stays quiet", r.out)
+    shutil.rmtree(fx.T / "home" / ".local")  # the fixture refuses a case that leaves a file under HOME
+
+
+def test_status_says_when_something_cancels_the_lock(fx):
+    (fx.T / "roster-alpha").write_text("alpha-canonical\n")
+    r = fx.run("status", env=lock_stub(fx, "cancelled sandbox.enabled is false"))
+    chk("sandbox lock: NOT IN EFFECT" in r.out and "sandbox.enabled is false" in r.out, "it names the cause", r.out)
+    chk(r.rc == 1, "and is not healthy", "%s: %s" % (r.rc, r.out))
+
+
+def test_the_lock_line_blocks_no_other_verb():
+    src = TOOL.read_text()
+    chk(src.count("sandbox_lock_line(") == 2, "the lock's state is read in `status` alone: no launch, refresh or queue run asks",
+        "sandbox_lock_line( appears %d times" % src.count("sandbox_lock_line("))
+    chk("sandbox-lock" not in (TOOL.parent / "executable_fleet-canonicals-queue").read_text(),
+        "the request queue does not read the lock", "the queue names sandbox-lock")
 
 
 def test_dedupe_dry_run_targets_only_the_older_duplicate(fx):

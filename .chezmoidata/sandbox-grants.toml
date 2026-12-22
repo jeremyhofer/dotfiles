@@ -321,3 +321,11 @@ kind = "write"
 value = "~/.local/state/mise"
 reason = "Only reads here: it counts the links in mise's tracked-configs folder and looks for others; it writes nothing, so no grant is needed."
 inSession = false
+
+[[sandboxGrants]]
+tool = "sandbox-lock"
+kind = "write"
+value = "~/.local/state/sandbox-lock"
+reason = "The way back from the sandbox lock keeps its state file and its log here. Only the person's terminal runs it, and no session is granted the folder (nor ~/.claude/settings.json, which the tool edits), so no session can take the lock out or change what the command leaves behind; the base also denies the file tools (Edit, Write) both."
+inSession = false
+keptOut = true

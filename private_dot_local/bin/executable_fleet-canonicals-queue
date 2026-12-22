@@ -2823,7 +2823,8 @@ def check_snapshot(req: dict, ctx: Pass, path: Path) -> str | None:
     # could tell whether the seat is running.
     if not SNAPSHOT.exists():
         return (f"no session snapshot ({SNAPSHOT}); is fleet-canonicals-snapshot running? "
-                "systemctl --user enable --now fleet-canonicals-snapshot.timer "
+                "machine-log state fleet-canonicals-snapshot.timer (run it bare; a session without "
+                "machine-log asks a seat that holds it, through the coordinator) "
                 "(macOS: the local.dotfiles.fleet-canonicals-snapshot LaunchAgent)")
     try:
         d = read_snapshot()     # bounded: a FIFO at the snapshot's name never hangs the pass

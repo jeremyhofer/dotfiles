@@ -1,0 +1,772 @@
+#!/usr/bin/env python3
+"""sandbox-lock -- take the sandbox lock out, put it back, and say which it is.
+
+    sandbox-lock off                 take the lock out
+    sandbox-lock on                  put it back
+    sandbox-lock status [--porcelain]   in, out (and since when), or not whole
+
+`status --porcelain` prints one line: `in`, when the settings hold every entry of the lock's list and
+nothing cancels them; `out <date>`, when `off` took the lock out; `none`, when the list names no place;
+`partial <n>/<total>`, when the lock was not taken out and the settings hold only n of its entries;
+`cancelled <cause>[; <cause>]`, when they hold every entry and another setting cancels them; or
+`unchecked`, when the settings, the list or the managed settings cannot be read.
+
+WHAT CANCELS AN ENTRY. An `allowRead` path that is one of the places, or a folder above one;
+`sandbox.filesystem.disabled` true; `sandbox.enabled` false, or set in neither file read, because
+Claude Code's default is off. They are read from the live settings file and from the managed settings
+(SANDBOX_LOCK_MANAGED_DIR names another folder for those). A managed switch overrides the user's, and
+with `allowManagedReadPathsOnly` only the managed `allowRead` counts. An `allowRead` path inside a
+place re-opens that path alone, and cancels nothing. A project's or a launch's own settings are not
+read, and one of those may turn the sandbox on where `status` names an unset `sandbox.enabled`.
+
+WHAT THE LOCK IS. The base's settings hide a few places from every sandboxed command (the user's
+runtime folder, the X11 socket folder, the ssh-agent socket folder, the system bus folder): one entry per
+place, four today, in sandbox.filesystem.denyRead of ~/.claude/settings.json, listed as data in
+.chezmoitemplates/sandbox-lock.linux of the source. Through those places a sandboxed command reaches
+programs outside the sandbox. The apply renders the entries; this tool is the one way back.
+
+RUN IT IN YOUR OWN TERMINAL. It refuses when CLAUDECODE is set (a Claude Code session, including a
+shell line typed into one after `!`), when process 1 is bwrap (a sandboxed command), and on Linux when
+/proc/1/comm cannot be read or is empty, because a sandbox can hide process 1. That is a courtesy: the
+barrier is the filesystem. No sandbox write grant covers ~/.local/state/sandbox-lock or
+~/.claude/settings.json, and the base denies the file tools (Edit, Write) both, so a session can neither
+run this nor change what it leaves behind. Where your own terminal gets the last refusal, the machine
+hides process 1 (a /proc mounted with hidepid): make /proc/1/comm readable, then run it again.
+
+OFF does three things, in this order:
+  1. writes ~/.local/state/sandbox-lock/state, a small JSON file naming this tool and the date;
+  2. removes the lock's entries from sandbox.filesystem.denyRead of the live settings (an atomic
+     write, other entries and keys kept);
+  3. appends a dated line to ~/.local/state/sandbox-lock/log.
+ON puts the entries back at the front of the list, then deletes the state file, then appends a line.
+A run whose log write failed is finished by running the verb again, which adds the missing line.
+Each new state file and settings file is written beside the old one, read back, and only then renamed
+over it, both before either rename. A write that is cut short or fails therefore leaves both files as
+they were, and the run exits 1 and says so. A log line that is cut short is removed again.
+The log only grows: `on` adds a line and removes none. In both orders the live settings change on the
+side that keeps the lock in, so a run that stops half way leaves them no more open than the state
+file says. Each prints what it changed and names the log; a repeat changes nothing and says so. A
+step that was already done is skipped, so a run that stopped half way is finished by running it
+again.
+
+THE APPLY HONORS THE STATE. While a whole state file this tool wrote stands, the apply leaves the
+entries out of the settings it renders, so an apply after `off` does not bring the lock back; only
+`on` does. The apply asks this tool (`status --porcelain`), so there is one reader. Every other state
+means the lock is in: no file, an empty or unreadable or malformed one, a symlink, a file that is not
+plain, a file with another owner or more than one link, a folder or file others can write.
+
+THE FILES. ~/.local/state/sandbox-lock/ is made with mode 0700, by the apply or by this tool, and holds
+plain files only. An empty file in the folder's place counts as no folder, and `off` replaces it: a
+sandbox can leave one there, because it holds a deny on a missing path with a placeholder. This tool
+refuses a symlink or a file that is not a plain file at any of its paths (the folder, state, log, the
+settings file, the deployed list), and opens each with O_NOFOLLOW, through the folder's descriptor.
+The deployed list of entries, ~/.local/share/dotfiles/sandbox-lock.json, comes from the apply.
+
+Exit status: 0 done, or nothing to do, or status; 1 a path is unsafe or a file unreadable or a write
+failed; 2 bad usage, or refused because this is a session or a sandbox.
+Python 3.9 or later, standard library only.
+"""
+import datetime
+import json
+import os
+import re
+import stat
+import sys
+
+PROG = "sandbox-lock"
+STATE_NAME = "state"
+LOG_NAME = "log"
+FORMAT = 1
+# What `off` and `on` say about sessions that are already running. Nobody has measured it; a
+# measurement changes this constant, the apply's message and the changelog together.
+REFRESH_HINT = ("Whether a running session takes up this change is not verified, so treat running sessions as "
+                "affected. Refresh the seats you run, one at a time: fleet-canonicals refresh <name>")
+ISO = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+ENTRY = re.compile(r"^/[A-Za-z0-9._/@+-]+$")
+MAX_READ = 1 << 20
+
+
+class Unsafe(Exception):
+    """A path that must not be touched: the message says which and why."""
+
+
+class NotWritten(Exception):
+    """A new file could not be put in place; the settings file and the state file are as they were."""
+
+
+def say(text):
+    sys.stdout.write(text + "\n")
+
+
+def err(text):
+    sys.stderr.write("%s: %s\n" % (PROG, text))
+
+
+def pid1_name():
+    """The name of process 1, read from /proc/1/comm; None where that cannot be read: macOS has no /proc,
+    and a sandbox on Linux can hide process 1."""
+    try:
+        with open("/proc/1/comm", "r") as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
+
+
+def refusal():
+    """Why this must not run here, or None. A session sets CLAUDECODE; a sandboxed command has bwrap as
+    process 1, or on Linux no readable process 1."""
+    if os.environ.get("CLAUDECODE"):
+        return ("refusing: CLAUDECODE is set, so this is a Claude Code session. Run %s in your own "
+                "terminal, outside any session. A session stops here and asks the user to run it." % PROG)
+    name = pid1_name()
+    if sys.platform == "linux" and not name:
+        return ("refusing: /proc/1/comm cannot be read or is empty, as in a sandbox that hides process 1. "
+                "Run %s in your own terminal. A session stops here and asks the user to run it. If this is "
+                "your own terminal, the machine hides process 1: make /proc/1/comm readable, then run it "
+                "again." % PROG)
+    if name == "bwrap":
+        return ("refusing: process 1 is bwrap, so this runs inside the sandbox. Run %s in your own "
+                "terminal. A session stops here and asks the user to run it." % PROG)
+    return None
+
+
+def home():
+    return os.path.expanduser("~")
+
+
+def paths():
+    h = home()
+    d = os.path.join(h, ".local", "state", PROG)
+    return {"dir": d, "state": os.path.join(d, STATE_NAME), "log": os.path.join(d, LOG_NAME),
+            "settings": os.path.join(h, ".claude", "settings.json"),
+            "list": os.path.join(h, ".local", "share", "dotfiles", "sandbox-lock.json")}
+
+
+def now():
+    return datetime.datetime.now().astimezone().replace(microsecond=0).isoformat()
+
+
+# ---- checks that follow no link -------------------------------------------------------------------
+
+def check_plain(st, path, what):
+    """Raise Unsafe unless ST (an lstat or fstat of PATH) is a plain file this user owns, with one link
+    and no write bit for group or others."""
+    if stat.S_ISLNK(st.st_mode):
+        raise Unsafe("%s %s is a symlink; refusing to follow it" % (what, path))
+    if not stat.S_ISREG(st.st_mode):
+        raise Unsafe("%s %s is not a plain file; refusing" % (what, path))
+    if st.st_nlink != 1:
+        raise Unsafe("%s %s has %d links; refusing" % (what, path, st.st_nlink))
+    if st.st_uid != os.getuid():
+        raise Unsafe("%s %s belongs to another user; refusing" % (what, path))
+    if st.st_mode & 0o022:
+        raise Unsafe("%s %s has mode %o, so others can write it; refusing" % (what, path, stat.S_IMODE(st.st_mode)))
+
+
+def check_dir(st, path):
+    if stat.S_ISLNK(st.st_mode):
+        raise Unsafe("the state folder %s is a symlink; refusing to follow it" % path)
+    if not stat.S_ISDIR(st.st_mode):
+        raise Unsafe("the state folder %s is not a folder; refusing" % path)
+    if st.st_uid != os.getuid():
+        raise Unsafe("the state folder %s belongs to another user; refusing" % path)
+    if st.st_mode & 0o022:
+        raise Unsafe("the state folder %s has mode %o, so others can write in it; it must be 700"
+                     % (path, stat.S_IMODE(st.st_mode)))
+
+
+def lstat_or_none(path):
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+
+
+def is_placeholder(st):
+    """An empty plain file of this user's, with one link: what a sandbox can leave where a denied path is
+    missing. It holds nothing, so it counts as no folder."""
+    return stat.S_ISREG(st.st_mode) and st.st_size == 0 and st.st_nlink == 1 and st.st_uid == os.getuid()
+
+
+def open_dir(path):
+    """The state folder's descriptor, or None when it does not exist or a placeholder stands there; Unsafe when it is not a plain
+    folder of this user's. Opened without following a link, and checked on the descriptor."""
+    st = lstat_or_none(path)
+    if st is None or is_placeholder(st):
+        return None
+    check_dir(st, path)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        check_dir(os.fstat(fd), path)
+    except Unsafe:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_plain(path, what, dir_fd=None, name=None):
+    """The bytes of a plain file, or None when it does not exist. No link is followed; a file that is
+    not plain raises Unsafe. A fifo or device is refused before it is opened."""
+    st = lstat_or_none(path)
+    if st is None:
+        return None
+    check_plain(st, path, what)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    fd = os.open(name, flags, dir_fd=dir_fd) if dir_fd is not None else os.open(path, flags)
+    try:
+        check_plain(os.fstat(fd), path, what)
+        return os.read(fd, MAX_READ + 1)
+    finally:
+        os.close(fd)
+
+
+# ---- the state ---------------------------------------------------------------------------------------
+
+def parse_state(raw):
+    """The `since` date of a whole state file this tool wrote, or None for anything else."""
+    if raw is None or len(raw) > 4096 or not raw.endswith(b"\n"):
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(doc, dict) or set(doc) != {"format", "writer", "state", "since"}:
+        return None
+    if doc["format"] != FORMAT or doc["writer"] != PROG or doc["state"] != "off":
+        return None
+    since = doc["since"]
+    if not isinstance(since, str) or not ISO.match(since):
+        return None
+    try:
+        datetime.datetime.fromisoformat(since)
+    except ValueError:
+        return None
+    return since
+
+
+def read_state(p):
+    """(since, why): SINCE is the date when a whole state file this tool wrote stands, else None; WHY
+    says what made it None. Every failure is None: the lock is in."""
+    try:
+        dfd = open_dir(p["dir"])
+    except (Unsafe, OSError) as e:
+        return None, str(e)
+    if dfd is None:
+        return None, "no state file"
+    try:
+        try:
+            raw = read_plain(p["state"], "the state file", dir_fd=dfd, name=STATE_NAME)
+        except (Unsafe, OSError) as e:
+            return None, str(e)
+    finally:
+        os.close(dfd)
+    if raw is None:
+        return None, "no state file"
+    since = parse_state(raw)
+    if since is None:
+        return None, "the state file is not a whole one written by %s" % PROG
+    return since, ""
+
+
+def state_bytes(since):
+    return (json.dumps({"format": FORMAT, "writer": PROG, "state": "off", "since": since}, sort_keys=True)
+            + "\n").encode("utf-8")
+
+
+# ---- the entries and the live settings --------------------------------------------------------------
+
+def load_entries(p):
+    """The lock's entries from the deployed list. Unsafe when it is missing or unreadable."""
+    try:
+        raw = read_plain(p["list"], "the deployed list")
+    except (Unsafe, OSError) as e:
+        raise Unsafe(str(e))
+    if raw is None:
+        raise Unsafe("%s is missing; apply the base first (chezmoi apply), which deploys it" % p["list"])
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+        entries = doc["entries"]
+        ok = isinstance(entries, list) and all(isinstance(e, str) and ENTRY.match(e) and ".." not in e
+                                               for e in entries)
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+        ok = False
+    if not ok:
+        raise Unsafe("%s is not a list of entries; apply the base again" % p["list"])
+    return entries
+
+
+def load_settings(p):
+    try:
+        raw = read_plain(p["settings"], "the settings file")
+    except (Unsafe, OSError) as e:
+        raise Unsafe(str(e))
+    if raw is None:
+        raise Unsafe("%s does not exist; apply the base first" % p["settings"])
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise Unsafe("%s is not valid JSON; changing nothing" % p["settings"])
+    if not isinstance(doc, dict):
+        raise Unsafe("%s is not a JSON object; changing nothing" % p["settings"])
+    return doc
+
+
+def deny_list(doc):
+    fs = doc.get("sandbox")
+    fs = fs.get("filesystem") if isinstance(fs, dict) else None
+    lst = fs.get("denyRead") if isinstance(fs, dict) else None
+    return [x for x in lst] if isinstance(lst, list) else []
+
+
+def set_deny(doc, lst):
+    sb = doc.get("sandbox")
+    if not isinstance(sb, dict):
+        sb = doc["sandbox"] = {}
+    fs = sb.get("filesystem")
+    if not isinstance(fs, dict):
+        fs = sb["filesystem"] = {}
+    if lst:
+        fs["denyRead"] = lst
+    else:
+        fs.pop("denyRead", None)
+
+
+def write_all(fd, data):
+    """Writes every byte of DATA; a write that takes none of the rest is an error."""
+    view = memoryview(data)
+    while view:
+        n = os.write(fd, view)
+        if n <= 0:
+            raise OSError("the write stopped short")
+        view = view[n:]
+
+
+def stage(path, data, mode, dir_fd=None):
+    """Writes DATA to a new file PATH, created exclusively and without following a link, and reads it
+    back. On any failure the new file is removed."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode, dir_fd=dir_fd)
+    try:
+        try:
+            write_all(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+        try:
+            back = b""
+            while len(back) <= len(data):
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                back += chunk
+        finally:
+            os.close(fd)
+        if back != data:
+            raise OSError("%s does not read back as written" % path)
+    except BaseException:
+        discard(path, dir_fd)
+        raise
+    return path
+
+
+def discard(path, dir_fd=None):
+    """Removes a new file that will not be used; nothing when there is none."""
+    if path is not None:
+        try:
+            os.unlink(path, dir_fd=dir_fd)
+        except OSError:
+            pass
+
+
+def stage_settings(p, doc):
+    """The new settings file, beside the live one and with its mode; `os.replace` puts it in place."""
+    path = p["settings"]
+    data = (json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+    return stage("%s.%s.%d.tmp" % (path, PROG, os.getpid()), data, stat.S_IMODE(os.lstat(path).st_mode))
+
+
+def stage_in_dir(dfd, name, data):
+    """The new file NAME of the state folder, under a temporary name; `os.rename` puts it in place."""
+    return stage(".%s.%d.tmp" % (name, os.getpid()), data, 0o600, dir_fd=dfd)
+
+
+def restore_state(dfd, old):
+    """Puts the state file back as OLD (None: there was none). Where that fails, removes it: with no
+    state file the lock reads as in."""
+    if old is not None:
+        tmp = None
+        try:
+            tmp = stage_in_dir(dfd, STATE_NAME, old)
+            os.rename(tmp, STATE_NAME, src_dir_fd=dfd, dst_dir_fd=dfd)
+            return
+        except OSError:
+            discard(tmp, dfd)
+    discard(STATE_NAME, dfd)
+
+
+def commit(p, dfd, state=None, settings=None):
+    """Puts a new state file (STATE, its bytes) and a new settings file (SETTINGS, the document) in
+    place. Both are written and checked first, so a failure leaves both as they were: NotWritten."""
+    state_tmp = settings_tmp = old = None
+    state_moved = False
+    try:
+        if state is not None:
+            old = read_plain(p["state"], "the state file", dir_fd=dfd, name=STATE_NAME)
+            state_tmp = stage_in_dir(dfd, STATE_NAME, state)
+        if settings is not None:
+            settings_tmp = stage_settings(p, settings)
+        if state_tmp is not None:
+            os.rename(state_tmp, STATE_NAME, src_dir_fd=dfd, dst_dir_fd=dfd)
+            state_moved = True
+        if settings_tmp is not None:
+            os.replace(settings_tmp, p["settings"])
+    except OSError as e:
+        if state_moved:
+            restore_state(dfd, old)
+        raise NotWritten(str(e))
+    finally:
+        discard(state_tmp, dfd)
+        discard(settings_tmp)
+
+
+def append_log(dfd, line):
+    """Appends LINE whole, or leaves the log as it was."""
+    fd = os.open(LOG_NAME, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
+    try:
+        check_plain(os.fstat(fd), "log", "the log")
+        size = os.fstat(fd).st_size
+        try:
+            write_all(fd, (line + "\n").encode("utf-8"))
+            os.fsync(fd)
+        except OSError:
+            os.ftruncate(fd, size)
+            raise
+    finally:
+        os.close(fd)
+
+
+def log_line(dfd, verb, line):
+    """The record of a change that is already made: a failure says so, and how to add the line."""
+    try:
+        append_log(dfd, line)
+    except OSError as e:
+        raise Unsafe("the lock is %s, but its line could not be added to the log (%s); free the space or "
+                     "fix the fault, then run: %s %s" % ("OUT" if verb == "off" else "IN", e, PROG, verb))
+
+
+def log_lags(p, verb):
+    """True when the last line of the log records the other verb, or, for `off`, when there is no line:
+    an earlier run of VERB changed things and could not write its line."""
+    dfd = open_dir(p["dir"])
+    raw = None
+    if dfd is not None:
+        try:
+            raw = read_plain(p["log"], "the log", dir_fd=dfd, name=LOG_NAME)
+        finally:
+            os.close(dfd)
+    lines = (raw or b"").splitlines()
+    if not lines:
+        return verb == "off"
+    last = lines[-1].split(b" ")
+    return len(last) > 1 and last[1] != verb.encode() + b":"
+
+
+def record_missing(p, verb):
+    """Appends the line that an earlier run of VERB could not write; returns what it says."""
+    dfd = ensure_dir(p)
+    try:
+        append_log(dfd, "%s %s: recorded an earlier run whose line was not written" % (now(), verb))
+    finally:
+        os.close(dfd)
+    return ("%s: the lock is already %s; added the line that an earlier run did not write to %s"
+            % (PROG, "OUT" if verb == "off" else "IN", p["log"]))
+
+
+def ensure_dir(p):
+    """The state folder's descriptor, made with mode 0700 when absent, in place of a placeholder."""
+    dfd = open_dir(p["dir"])
+    if dfd is None:
+        if lstat_or_none(p["dir"]) is not None:
+            os.unlink(p["dir"])
+        os.makedirs(os.path.dirname(p["dir"]), exist_ok=True)
+        os.mkdir(p["dir"], 0o700)
+        os.chmod(p["dir"], 0o700)
+        dfd = open_dir(p["dir"])
+    return dfd
+
+
+def preflight(p):
+    """Check every path this tool may touch, before the first change. Returns (entries, settings doc,
+    state date or None, whether the state path holds a regular file)."""
+    entries = load_entries(p)
+    doc = load_settings(p)
+    dfd = open_dir(p["dir"])
+    state_there = False
+    try:
+        if dfd is not None:
+            read_plain(p["log"], "the log", dir_fd=dfd, name=LOG_NAME)
+            st = lstat_or_none(p["state"])
+            if st is not None:
+                check_plain(st, p["state"], "the state file")
+                state_there = True
+    finally:
+        if dfd is not None:
+            os.close(dfd)
+    since, _ = read_state(p)
+    return entries, doc, since, state_there
+
+
+# ---- the verbs ---------------------------------------------------------------------------------------
+
+def cmd_off(p):
+    entries, doc, since, _ = preflight(p)
+    if not entries:
+        say("%s: this machine's lock lists no place (macOS has none); nothing to take out" % PROG)
+        return 0
+    live = deny_list(doc)
+    present = [e for e in entries if e in live]
+    if not present and since is not None:
+        if log_lags(p, "off"):
+            say(record_missing(p, "off"))
+            return 0
+        say("%s: the lock is already OUT since %s; changed nothing. Record: %s" % (PROG, since, p["log"]))
+        return 0
+    stamp = since or now()
+    done = []
+    lines = ["%s: taking the lock out" % PROG]
+    dfd = ensure_dir(p)
+    try:
+        if present:
+            set_deny(doc, [x for x in live if x not in entries])
+        commit(p, dfd, state=state_bytes(stamp) if since is None else None, settings=doc if present else None)
+        if since is None:
+            done.append("wrote the state file")
+            lines.append("  state:    wrote %s" % p["state"])
+        if present:
+            done.append("removed %d entries from the settings" % len(present))
+            lines.append("  settings: removed %d entries from %s (sandbox.filesystem.denyRead)" % (len(present), p["settings"]))
+        log_line(dfd, "off", "%s off: %s" % (stamp if since is None else now(), "; ".join(done)))
+        lines.append("  record:   appended a line to %s" % p["log"])
+    finally:
+        os.close(dfd)
+    lines.append("The lock is OUT since %s. Put it back with: %s on" % (stamp, PROG))
+    lines.append(REFRESH_HINT)
+    say("\n".join(lines))
+    return 0
+
+
+def cmd_on(p):
+    entries, doc, since, state_there = preflight(p)
+    if not entries:
+        say("%s: this machine's lock lists no place (macOS has none); nothing to put back" % PROG)
+        return 0
+    live = deny_list(doc)
+    missing = [e for e in entries if e not in live]
+    if not state_there and not missing:
+        if log_lags(p, "on"):
+            say(record_missing(p, "on"))
+            return 0
+        say("%s: the lock is already IN; changed nothing. Record: %s" % (PROG, p["log"]))
+        return 0
+    done = []
+    lines = ["%s: putting the lock back" % PROG]
+    dfd = ensure_dir(p)
+    try:
+        if missing:
+            set_deny(doc, entries + [x for x in live if x not in entries])
+            commit(p, dfd, settings=doc)
+            done.append("put back %d entries" % len(missing))
+            lines.append("  settings: put back %d entries in %s (sandbox.filesystem.denyRead)" % (len(missing), p["settings"]))
+        if state_there:
+            os.unlink(STATE_NAME, dir_fd=dfd)
+            done.append("deleted the state file")
+            lines.append("  state:    deleted %s%s" % (p["state"], "" if since else " (it was not a whole state file)"))
+        log_line(dfd, "on", "%s on: %s" % (now(), "; ".join(done)))
+        lines.append("  record:   appended a line to %s" % p["log"])
+    finally:
+        os.close(dfd)
+    lines.append("The lock is IN. Take it out again with: %s off" % PROG)
+    lines.append(REFRESH_HINT)
+    say("\n".join(lines))
+    return 0
+
+
+def held(p):
+    """(n, total): how many of the lock's entries the live settings hold, or None when the deployed list
+    or the settings cannot be read."""
+    try:
+        entries = load_entries(p)
+        if not entries:
+            return 0, 0
+        live = deny_list(load_settings(p))
+    except (Unsafe, OSError):
+        return None
+    return len([e for e in entries if e in live]), len(entries)
+
+
+def managed_dir():
+    return os.environ.get("SANDBOX_LOCK_MANAGED_DIR") or (
+        "/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
+
+
+def managed_settings():
+    """The managed settings documents, in the order they apply. Unsafe when one there cannot be read."""
+    top = managed_dir()
+    drop = os.path.join(top, "managed-settings.d")
+    try:
+        names = sorted(n for n in os.listdir(drop) if n.endswith(".json") and not n.startswith("."))
+    except FileNotFoundError:
+        names = []
+    except OSError as e:
+        raise Unsafe(str(e))
+    docs = []
+    for path in [os.path.join(top, "managed-settings.json")] + [os.path.join(drop, n) for n in names]:
+        try:
+            with open(path, "rb") as fh:
+                doc = json.loads(fh.read(MAX_READ).decode("utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as e:
+            raise Unsafe("%s: %s" % (path, e))
+        if not isinstance(doc, dict):
+            raise Unsafe("%s is not a JSON object" % path)
+        docs.append(doc)
+    return docs
+
+
+def sandbox_of(doc):
+    """(sandbox, sandbox.filesystem) of a settings document; {} for what is absent or no object."""
+    sb = doc.get("sandbox")
+    sb = sb if isinstance(sb, dict) else {}
+    fs = sb.get("filesystem")
+    return sb, fs if isinstance(fs, dict) else {}
+
+
+def real_path(text):
+    """The path an `allowRead` entry or a place stands for, or None for one that is not absolute."""
+    text = re.sub(r"(/\*{1,2})+$", "", text) or "/"
+    if text == "~" or text.startswith("~/"):
+        text = home() + text[1:]
+    if not text.startswith("/"):
+        return None
+    return os.path.realpath("/" + text.lstrip("/"))
+
+
+def cancels(p):
+    """What cancels the lock's entries although the settings hold them: a list of causes, empty when
+    nothing does. Unsafe when a settings file or the list cannot be read."""
+    entries = load_entries(p)
+    user = load_settings(p)
+    managed = managed_settings()
+    causes = []
+    unset = object()
+    for key in ("disabled", "enabled"):
+        value, where = unset, ""
+        for doc, label in [(user, "")] + [(d, " in the managed settings") for d in managed]:
+            sb, fs = sandbox_of(doc)
+            holder = fs if key == "disabled" else sb
+            if key in holder:
+                value, where = holder[key], label
+        if key == "disabled" and value is True:
+            causes.append("sandbox.filesystem.disabled is true" + where)
+        if key == "enabled" and value is False:
+            causes.append("sandbox.enabled is false" + where)
+        if key == "enabled" and value is unset:
+            causes.append("sandbox.enabled is not set in the user or the managed settings: a project's or a "
+                          "launch's own settings are not read, and one of those may turn the sandbox on")
+    managed_only = any(sandbox_of(d)[1].get("allowManagedReadPathsOnly") is True for d in managed)
+    allowed = []
+    for doc, label in ([] if managed_only else [(user, "")]) + [(d, " in the managed settings") for d in managed]:
+        lst = sandbox_of(doc)[1].get("allowRead")
+        allowed += [(x, label) for x in (lst if isinstance(lst, list) else []) if isinstance(x, str)]
+    for place in entries:
+        target = real_path(place)
+        for text, label in allowed:
+            opened = real_path(text)
+            if opened is not None and (target == opened or target.startswith(opened.rstrip("/") + "/")):
+                through = "" if text == place else " (through %s)" % "".join(c if c.isprintable() else "?" for c in text)
+                causes.append("allowRead re-opens %s%s%s" % (place, through, label))
+                break
+    return causes
+
+
+def cmd_status(p, porcelain):
+    since, why = read_state(p)
+    count = held(p)
+    causes = []
+    if not since and count and count[1]:
+        try:
+            causes = cancels(p)
+        except (Unsafe, OSError):
+            count = None
+    if porcelain:
+        if since:
+            say("out %s" % since)
+        elif count is None:
+            say("unchecked")
+        elif not count[1]:
+            say("none")
+        elif count[0] != count[1]:
+            say("partial %d/%d" % count)
+        else:
+            say("cancelled %s" % "; ".join(causes) if causes else "in")
+        return 0
+    note = "" if since or why in ("", "no state file") else " (%s; read as not taken out)" % why
+    if since:
+        say("sandbox lock: OUT since %s" % since)
+        say("  put it back with: %s on" % PROG)
+    elif count is None:
+        say("sandbox lock: NOT CHECKED, the settings or the list of places cannot be read%s" % note)
+        say("  apply the base again (chezmoi apply), then: %s status" % PROG)
+    elif not count[1]:
+        say("sandbox lock: this machine's list names no place, so the lock hides nothing here" + note)
+    elif count[0] != count[1]:
+        say("sandbox lock: NOT WHOLE, the settings hold %d of %d places%s" % (count + (note,)))
+        say("  put it back with: %s on" % PROG)
+        for cause in causes:
+            say("  also cancelled by: %s" % cause)
+    elif causes:
+        say("sandbox lock: NOT IN EFFECT, the settings hold the places and this cancels them%s" % note)
+        for cause in causes:
+            say("  %s" % cause)
+        say("  change that setting where it is declared (declare one that is not set), apply, then: %s status" % PROG)
+    else:
+        say("sandbox lock: IN" + note)
+    say("  record: %s" % p["log"])
+    if since and count and count[0]:
+        say("  note: the settings file still carries %d of %d entries; an apply or `%s off` settles it"
+            % (count + (PROG,)))
+    return 0
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help", "help"):
+        sys.stdout.write(__doc__)
+        return 0
+    verb, rest = (argv[0], argv[1:]) if argv else ("", [])
+    p = paths()
+    if verb == "status" and rest in ([], ["--porcelain"]):
+        return cmd_status(p, bool(rest))
+    if verb in ("off", "on") and not rest:
+        why = refusal()
+        if why:
+            err(why)
+            return 2
+        try:
+            return cmd_off(p) if verb == "off" else cmd_on(p)
+        except NotWritten as e:
+            err("could not write: %s. The settings file and the state file are as they were. Free the space "
+                "or fix the fault, then run: %s %s" % (e, PROG, verb))
+            return 1
+        except Unsafe as e:
+            err(str(e))
+            return 1
+        except OSError as e:
+            err("%s: stopped; run it again to finish (a step already done is skipped)" % e)
+            return 1
+    sys.stderr.write("usage: %s off | on | status [--porcelain]\n" % PROG)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

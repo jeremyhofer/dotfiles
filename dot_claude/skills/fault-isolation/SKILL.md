@@ -61,7 +61,7 @@ is the finding, not the symptom.
 | # | Rung | One cheap command | Discriminator — what tells you it IS or ISN'T this layer |
 |---|---|---|---|
 | 1 | **Process** | re-run it bare, alone, in the foreground | Behaves differently unwrapped → it was rung 0, not a fault |
-| 2 | **Host** | `uptime`; `systemctl --failed`; `df -h /` `/tmp` | A unit latched `failed`, a full filesystem, or **uptime past ~30 days** — all three cause "network" symptoms |
+| 2 | **Host** | `uptime`; `machine-log state <unit>` for each unit you suspect (a session without `machine-log` asks a seat that holds it, through the coordinator); `df -h /` `/tmp` | A unit latched `failed`, a full filesystem, or **uptime past ~30 days** — all three cause "network" symptoms |
 | 3 | **Link** | `ping -c 20 <default-gateway>` | **The DISTRIBUTION, not the loss.** The incidents behind this skill ran at **0% packet loss**; the signal was baseline ~3 ms with bursts past 2000 ms. A mean hides it; a loss figure hides it completely |
 | 4 | **LAN** | the same ping from a DIFFERENT host on the same segment | Both bad → LAN or uplink. One bad → that host's own link (and note wired vs wireless differ) |
 | 5 | **WAN** | ping/curl something outside, from a host proven good at rung 4 | Isolates house-side from provider-side |

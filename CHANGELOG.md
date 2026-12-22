@@ -51,6 +51,95 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (the sandbox lock and its way back, `sandbox-lock`; ACTION)
+
+ACTION, for a domain whose fragment declares `sandbox.filesystem.denyRead` or `permissions.deny`: list
+only the domain's own entries. The merge now joins the fragment's `denyRead` to the base's list, base
+first, each entry once. A fragment that fails, or declares no `denyRead`, gets the base's entries
+followed by the live file's, so no path it had hidden opens. The base's `permissions.deny` gains three
+`Edit` rules, on `~/.claude/settings.json` and `~/.local/state/sandbox-lock`, after the cache folders'. A domain suite that compares a whole array must expect the base's entries first. See
+`docs/reference/private-layer.md`.
+
+ACTION, for a machine that needs a path inside one of the four places: declare the exception before the
+apply that brings the lock. Without it a sandboxed command can't reach the path. Signing comes first: an
+agent socket in the runtime folder, such as `ssh-agent.socket` where the base points `SSH_AUTH_SOCK`,
+is hidden, and then no session can sign a commit or push. The base also reads
+`claude-usage` there (the context figures). The seam is `sandbox.filesystem.allowRead`: in the private
+layer's fragment, as `declared.sandbox.filesystem.allowRead`. Where the machine's managed settings set
+`sandbox.filesystem.allowManagedReadPathsOnly`, only their own `allowRead` counts, so put it there.
+
+- **The lock.** `~/.claude/settings.json` gains `sandbox.filesystem.denyRead` entries. They hide four
+  places from every sandboxed command: the user's runtime folder (the numeric user id comes from the machine), the X11
+  socket folder, the ssh-agent socket folder and the system bus folder. Paths the managed settings
+  re-open stay readable. The places are data, one per line in `.chezmoitemplates/sandbox-lock.linux`.
+  The `.darwin` twin is empty, so macOS hides none. A tool that reaches one of these places from a
+  sandboxed command fails. A tool that needs the user's service manager asks `machine-log`, the base's
+  read-only tool for the journal and unit state.
+- **A broken deny value keeps the live denies.** A fragment's `sandbox.filesystem.denyRead`,
+  `sandbox.filesystem.denyWrite` or `permissions.deny` counts only as a list of text entries. No
+  entry may be blank, `null` or `<no value>`. `sandbox` and `sandbox.filesystem` never count as `null`. Any other
+  value is dropped, one line on stderr names the key and what to do, and the live denies stand. An empty
+  list `[]` still removes a list's denies.
+- **A live settings file that is not valid JSON** is still merged as empty. One line on stderr now says
+  that its denies can't be read and are not carried over.
+- **The way back, `sandbox-lock`.** Run it in your own terminal. `sandbox-lock off` writes
+  `~/.local/state/sandbox-lock/state`, removes the entries from the live settings, and appends a dated
+  line to the log beside it. `sandbox-lock on` puts the entries back first, then deletes the state file
+  and appends a line. So a run that stops half way leaves the settings no more open than the state file
+  says, and running it again finishes. `status` says which it is. An apply after `off` leaves
+  the lock out, and only `on` brings it back. A missing, empty, unreadable or malformed state file means
+  the lock is in, and so does a symlink or a hard-linked one. A session cannot run it: it refuses
+  under `CLAUDECODE`, when process 1 is `bwrap`, and on Linux when `/proc/1/comm` cannot be read. No
+  sandbox grant covers its folder or the settings file, and the base denies the file tools both.
+  Where your own terminal gets that last refusal, the machine hides process 1 (a `/proc` mounted with
+  `hidepid`): make /proc/1/comm readable, then run it again. A run whose log write failed is finished
+  the same way, and the second run adds the missing line. Each new state file and settings file is
+  written beside the old one, read back and then renamed. A write that is cut short, on a full disk for
+  one, leaves both files as they were. The run then exits 1 and says so.
+- **Running sessions.** Whether a running session takes up this change is not verified, so treat
+  running sessions as affected. That holds for the apply, `off` and `on`.
+- **`in` means checked.** `sandbox-lock status --porcelain` answers `in` only when the settings hold
+  every entry and nothing cancels them. It answers `partial <n>/<total>` when they lack one. It answers
+  `none` when the machine's list names no place (macOS), and `unchecked` when it cannot read a file. It
+  answers `cancelled <cause>` when `sandbox.enabled` is false, `sandbox.filesystem.disabled` is true, or
+  an `allowRead` path is one of the places or a folder above one. It answers the same when neither the
+  live nor the managed settings set `sandbox.enabled`, because Claude Code's default is off. It reads
+  those two, not a project's or a launch's own settings. One of those may turn the sandbox on. An
+  `allowRead` path inside a place, as the exceptions above, stays `in`.
+  The apply's message says `IN` only on `in`; on a machine with no `jq` it says `NOT CONFIRMED`.
+- **The state folder.** The apply makes `~/.local/state/sandbox-lock`
+  (`run_after_create-sandbox-deny-dirs.sh.tmpl`), because a sandbox can leave an empty file where a
+  denied path is missing. The tool also replaces such a file itself.
+- `fleet-canonicals status` prints `sandbox lock: OUT since <date>` and the command `sandbox-lock on`
+  while the lock is out, and exits 1. It does the same, as `NOT WHOLE`, `NOT IN EFFECT` or
+  `NOT CHECKED`, when the settings lack an entry, cancel one, or cannot be checked. A tool that gives no
+  answer is `NOT CHECKED` on a machine whose deployed list names a place. It stops no launch, refresh or
+  queue run.
+- `TMUX_TMPDIR` is set to the runtime folder (the `session_env` list in `.chezmoidata.yaml`), so tmux's socket sits inside a hidden
+  place.
+- **ACTION: end the old tmux server.** A server started before the apply keeps its old socket in
+  `/tmp`, which the lock does not hide, so a session can still command it. `tmux kill-server` in a new
+  shell is not enough: the new shell looks in the new folder, finds no server there and leaves the old
+  one running. Ending the server ends every session in it, so save the work in each first. Then, in a
+  terminal outside tmux, end it by its old socket and check that it is gone:
+
+  ```sh
+  tmux -S /tmp/tmux-$(id -u)/default kill-server
+  tmux -S /tmp/tmux-$(id -u)/default ls
+  ```
+
+  The second command must fail with one of two answers, and both are good. `no server running on` and
+  that socket: the server is gone. `error connecting to` and that socket, with
+  `(No such file or directory)`: there is no socket there. A server started with `-L` or
+  `-S` has another socket: `ls /tmp/tmux-$(id -u)/` lists the `-L` ones.
+- The hints that named `systemctl --user` (`fleet-canonicals`, `fleet-canonicals-queue`, `ntfy-inbox`)
+  and skill `fault-isolation` now name `machine-log state <unit>`. They add that a session without
+  `machine-log` asks a seat that holds it, through the coordinator.
+- A new script, `run_onchange_after_announce-sandbox-lock.sh.tmpl`, prints, after the apply that first deploys or changes the lock's
+  list, that the lock is in (or that it is not confirmed) and the command `sandbox-lock off`.
+
+---
+
 ## 2026-12-22 (older changelog entries move to monthly archive files; read them if your last apply was before 2026-12-01)
 
 - **What moved.** The entries of July to November 2026 are now in `CHANGELOG-2026-07.md` to
