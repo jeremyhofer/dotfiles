@@ -130,9 +130,11 @@ CLEAN-START. `clean-start --draft FILE [--dry-run [--write]] [--tag NAME]` makes
     text it rewrites though it is no link. A path in a
     fenced or indented code block, a
     path left as written in a frozen file, or one in a file that is not markdown is left alone and
-    printed with its file and line. A code-span path in the draft that names no file from the
-    repository root is tried from the draft's folder, then the folder above it, and written from
-    the root.
+    printed with its file and line. It reads each `frozen:` value as a plain path prefix. A
+    value that holds a `*` stops every run, a dry run too, before anything is written, and the
+    message names it. Put plain prefixes that cover the same files in its place. A code-span path
+    in the draft that names no file from the repository root is tried from the draft's folder,
+    then the folder above it, and written from the root.
 
     The real run refuses, and writes nothing, in nine cases: a tracked file is changed or staged;
     the draft has a `--draft` finding; the tag (default `register-old-form`) is missing or not at
@@ -1526,7 +1528,10 @@ It rewrites these, though they are no link:
 It prints a link to `sub/f(1).md` or `x.md?x=1` as already broken when it works. It
 doesn't correct it, so the move breaks it.
 A line that is a long run of `[` takes time that grows with the square of its length.
-These lists of limits aren't complete. Read the move's diff before you commit it."""
+These lists of limits aren't complete. Read the move's diff before you commit it.
+A `.doc-lint` `frozen:` value that holds a `*` stops every run, a dry run too, before
+anything is written. clean-start reads each value as a plain path prefix. Put plain prefixes
+that cover the same files in its place."""
 MD_LINK = re.compile(r"(\[[^\]]*\]\(\s*<?)([^)\s>]+)(>?(?:\s+[\"'(][^)]*)?\))")
 CODE_SPAN = re.compile(r"(`+)(.+?)\1")
 # A code span that may be a path: relative, one token of path characters, holding a `/`.
@@ -1871,7 +1876,26 @@ class CleanStart:
             return "the draft is inside the register it moves."
         if (git_out(self.repo, "ls-files", "--", self.reg + "/old") or "").strip():
             return ("%s/old holds tracked files: this register has moved already." % self.reg)
+        starred = self.starred_frozen()
+        if starred:
+            return ("`.doc-lint` has a `frozen:` value with a `*`: %s. clean-start reads each value "
+                    "as a plain path prefix, so it could rewrite a file that the value freezes. Put "
+                    "plain prefixes that cover the same files in its place, commit that, set tag %s "
+                    "at HEAD and run again." % (", ".join(starred), self.tag))
         return None
+
+    def starred_frozen(self):
+        """The `frozen:` values that hold a `*`. Every `frozen:` line counts, spaced as `doc-lint`
+        accepts it, so that no value it may read as a pattern gets past."""
+        cfg = self.repo / ".doc-lint"
+        if not cfg.is_file():
+            return []
+        found = []
+        for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+            key, sep, value = line.partition(":")
+            if sep and key.strip() == "frozen":
+                found += [v for v in value.split() if "*" in v]
+        return found
 
     def load(self):
         lint, self.model = read_draft(self.draft)

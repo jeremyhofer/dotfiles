@@ -91,6 +91,11 @@ code block and an HTML comment. A dry run over a large file that has no blank li
 `register --help` and `clean-start.md` list the known limits: shapes the run does not read, and
 text it still rewrites. Read the move's diff before you commit it.
 
+A `frozen:` value that holds a `*` now stops `register clean-start`, a dry run too, before anything
+is written. The script reads plain prefixes only, so it could rewrite a file that such a value
+freezes. Put plain prefixes that cover the same files in its place, then commit and set the tag
+again.
+
 ---
 
 ## 2026-12-21 (claude-message-stamp-hook: a time up to 60 minutes ahead on a message's first line is refused; nothing to do)

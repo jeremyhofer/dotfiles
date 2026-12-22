@@ -32,8 +32,9 @@ What is held:
      the move writes, a path the repository ignores, two standing Friction lists), and writes
      nothing then. Any other untracked file stops nothing. A dry run
      alone writes nothing; `--dry-run --write` renders the tree unstaged, and stops only at a
-     tracked change or an occupied path. No run commits or sets a tag; the real run stages by
-     name what it moved, wrote or changed. Each line that still names an old path is listed.
+     tracked change or an occupied path. A `frozen:` value that holds a `*` stops every run before
+     anything is written. No run commits or sets a tag; the real run stages by name what it moved,
+     wrote or changed. Each line that still names an old path is listed.
   7. The skill pages say what the script does."""
 import importlib.machinery
 import importlib.util
@@ -1744,12 +1745,42 @@ def test_a_frozen_link_to_a_folder_with_no_moved_file_follows_the_folder(tmp_pat
     assert read(repo, FROZEN_DIR + "/ABC-0004-old.md") == "[s](sub/) [e](../../closed/empty/)\n"
 
 
+# 9. a `frozen:` value with a `*` ------------------------------------------------------------
+@pytest.mark.parametrize("dry, write_tree", [(False, False), (True, True), (True, False)],
+                         ids=["real", "dry-run-write", "dry-run"])
+@pytest.mark.parametrize("config", ["frozen: frozen/ docs/*/adr/\n",
+                                    "frozen: frozen/\n  frozen : docs/*/adr/\n"],
+                         ids=["first-line", "later-line"])
+def test_a_frozen_value_with_a_star_stops_the_run_and_changes_no_file(tmp_path, config, dry,
+                                                                      write_tree):
+    repo = make_repo(tmp_path)
+    write(repo, ".doc-lint", config)
+    committed(repo)
+    files = lambda: {p.relative_to(repo).as_posix(): p.read_bytes() for p in repo.rglob("*")
+                     if p.is_file() and ".git" not in p.relative_to(repo).parts}
+    before, tree = files(), status(repo)
+    res = run(repo, dry=dry, write=write_tree)
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "docs/*/adr/" in res.stderr and "plain path prefix" in res.stderr, res.stderr
+    assert "commit" in res.stderr and "Nothing is written." in res.stderr, res.stderr
+    assert files() == before and status(repo) == tree
+
+
+def test_a_star_in_a_comment_or_another_key_stops_nothing(tmp_path):
+    repo = make_repo(tmp_path)
+    write(repo, ".doc-lint", "# frozen: docs/*/\nspec-dirs: docs/*/specs/\nfrozen: frozen/\n")
+    committed(repo)
+    res = run(repo, dry=False)
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
 # 7. the skill pages -------------------------------------------------------------------------
 def test_the_pages_say_what_the_script_does():
     cs = (REFS / "clean-start.md").read_text()
     assert "## Mapping" in cs and "three columns" in cs and "`From` endings" in cs
     assert "`register-old-form`" in cs
     assert "`--dry-run --write`" in cs and "scratch clone" in cs
+    assert "holds a `*` stops every run" in cs
     fr = (REFS / "friction.md").read_text()
     assert "`<new id>/friction.md`" in fr
     for page in ("clean-start.md", "friction.md", "new-form.md"):
@@ -1763,7 +1794,7 @@ UNREAD = ["brackets", "escaped `\\]`", "linked image", "next line",
 # What is rewritten though it is no link, printed wrongly, or slow.
 LIMITS = ["code span that wraps", "after a definition or a table", "`\\[e](",
           "`<pre>` or `<div>`", "`sub/f(1).md`", "`x.md?x=1`", "long run of `[`",
-          "aren't complete"]
+          "aren't complete", "holds a `*` stops every run"]
 
 
 def test_the_page_and_the_help_list_the_shapes_the_run_does_not_read():

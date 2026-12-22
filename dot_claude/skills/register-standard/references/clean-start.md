@@ -58,6 +58,10 @@ the old work in them. The human reads the draft in one sitting.
    - A `.doc-lint` `frozen:` entry is a plain path prefix. A frozen file that stays is left as
      it is. A frozen file that the move moves has the markdown links the move breaks corrected.
      The run also rewrites some text that is no link, listed below.
+   - A `frozen:` value that holds a `*` stops every run, a `--dry-run` too, before anything is
+     written. `doc-lint` reads such a value as a pattern, and this script can't yet. The seat
+     puts plain prefixes that cover the same files in its place, commits that, and sets the
+     tag again.
    - A link whose text wraps a line is read as any other, within its paragraph.
    - Text in a code span or an HTML comment is no link. A fenced or indented code block is left as
      written. The run breaks both rules in the cases listed below.
