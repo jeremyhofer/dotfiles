@@ -71,7 +71,22 @@ Nothing to do. `worktree-removable` listed worktrees that still held work.
 - **Detached.** A detached worktree is kept when its HEAD reflog holds a commit that the default
   branch lacks. So is a worktree on a branch, when that commit is in no branch's reflog either.
 - **`land`** adds each branch it lands to `landed`, beside its `passed` ledger in the repository's
-  Git folder.
+  Git folder. It writes through no link and waits on no FIFO there; the land stands, and it says so.
+- **Ignored files.** A worktree that holds an ignored file or folder is kept, and the line names it.
+  Rebuilt ones such as `node_modules`, `.nx` and `__pycache__` don't count. An ignored folder
+  with no file in it keeps nothing.
+- **Hidden edits.** So is one with a file marked assume-unchanged, or a skip-worktree file that is
+  there. A sparse checkout is judged as before.
+- **Whitespace.** A commit that differs from the default branch only in whitespace is not landed.
+- **Other cases kept.** Two worktrees on one branch, and a copied branch with no commit of its
+  own. A missing or unreadable HEAD reflog, and a worktree that a process names by another path.
+- **Lost with the branch.** Under a removal command, one line names the commits that only the
+  branch's reflog holds, such as ones reset away. Read it before you remove.
+- **Git variables.** `GIT_DIR` and its kin in your environment no longer steer the checks.
+- **No answer.** A stat that does not come back, as on a dead network mount, is waited for a short
+  time. Then the worktree is kept, and the line says why.
+- **`land` with git variables.** Under a hook's `GIT_DIR`, a merge could move nothing and still be
+  reported and recorded as landed. `land` now refuses when the branch does not hold `HEAD`.
 - **The removal refusal** of `claude-worktree-hook` now asks a session for that one command.
 
 ## 2026-12-22 (`stage`, `handoff --set` and `place` refuse planted links; nothing to do)

@@ -45,6 +45,8 @@ from where the layout says to stand.
    - A sandbox hides processes. There it prints NO REMOVAL COMMANDS, names what it could not check,
      and gives `worktree-removable <repo>`. Hand over that one command.
    - Outside a sandbox, it lists each removable worktree with its command. Hand over the commands.
+   - Under a command, "its reflog alone holds N commits" names what the branch's removal loses. Read
+     those commits (`git show <id>`), and hand the line over with the command.
 
    The commands it prints in the person's terminal:
 

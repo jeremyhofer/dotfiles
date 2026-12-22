@@ -19,8 +19,10 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import os
+import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -28,8 +30,24 @@ import pytest
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_worktree-removable"
 LAND = HERE.parent / "private_dot_local" / "bin" / "executable_land"
-ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
-           WORKTREE_REMOVABLE_VIEW="whole")
+# A small environment of the suite's own, not a copy of the caller's: a failure's traceback prints the
+# environment that a subprocess call was given.
+class Env(dict):
+    """An environment that a failure's traceback prints by its variables' names alone."""
+    def __repr__(self) -> str:
+        return "Env(%s)" % ", ".join(sorted(self))
+
+
+ENV = Env({**{k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE") if k in os.environ},
+       "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "WORKTREE_REMOVABLE_VIEW": "whole"})
+
+
+@pytest.fixture(autouse=True)
+def small_environment(monkeypatch) -> None:
+    """The same for the tool loaded into this process, and for a child given no environment."""
+    for name in list(os.environ):
+        if name not in ENV and not name.startswith("PYTEST_"):
+            monkeypatch.delenv(name)
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -45,7 +63,7 @@ def commit(where: Path, name: str) -> None:
 
 def lister(*repos: Path, **env: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(TOOL), *map(str, repos)], capture_output=True,
-                          text=True, env={**ENV, **env}, stdin=subprocess.DEVNULL)
+                          text=True, env=Env({**ENV, **env}), stdin=subprocess.DEVNULL)
 
 
 def landed(repo: Path, name: str) -> Path:
@@ -235,10 +253,10 @@ def test_a_commit_that_was_reset_away_does_not_count(repo: Path) -> None:
     assert "no commit of its own" in entry(lister(repo), "kept", "undone")
 
 
-def land(repo: Path, wt: Path, command: str) -> subprocess.CompletedProcess:
-    env = {**ENV, "LAND_LEAK_CMD": "true", "LAND_SLOT_CMD": "true", "LAND_SLOT_WAIT_MIN": "0"}
+def land(repo: Path, wt: Path, command: str, timeout: int | None = None) -> subprocess.CompletedProcess:
+    env = Env({**ENV, "LAND_LEAK_CMD": "true", "LAND_SLOT_CMD": "true", "LAND_SLOT_WAIT_MIN": "0"})
     return subprocess.run([sys.executable, str(LAND), command], cwd=wt, env=env, check=True,
-                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
 
 
 # A branch made at a commit that already existed: its reflog holds no commit, so only land's record
@@ -252,7 +270,7 @@ def landed_by_land(repo: Path, name: str, **config: str) -> Path:
     path = repo / ".claude" / "worktrees" / name
     subprocess.run(["git", "worktree", "add", "-q", str(path), "-b", name,
                     git("rev-parse", "HEAD", cwd=side)], cwd=repo, check=True,
-                   env={**ENV, "GIT_COMMITTER_DATE": "@1000000 +0000"})
+                   env=Env({**ENV, "GIT_COMMITTER_DATE": "@1000000 +0000"}))
     land(repo, path, "check")
     land(repo, path, "merge")
     return path
@@ -311,6 +329,23 @@ def test_land_records_the_branch_name_though_a_tag_shares_it(repo: Path) -> None
     land(repo, wt, "check")
     land(repo, wt, "merge")
     assert record_of(repo).read_text().rstrip("\n").endswith(" tagged"), record_of(repo).read_text()
+
+
+def test_land_under_a_hooks_git_variables_records_nothing_it_did_not_land(repo: Path) -> None:
+    """With GIT_DIR set, the merge `land` makes in the default branch's worktree acts on this one and
+    moves nothing. A commit with no net change leaves the trees equal, which hid it."""
+    git("config", "land.gate", "true", cwd=repo)
+    wt = add(repo, "hooked")
+    git("commit", "-q", "--allow-empty", "-m", "nothing", cwd=wt)
+    land(repo, wt, "check")
+    main = git("rev-parse", "main", cwd=repo)
+    gitdir = git("rev-parse", "--absolute-git-dir", cwd=wt)
+    env = Env({**ENV, "GIT_DIR": gitdir, "LAND_LEAK_CMD": "true", "LAND_SLOT_CMD": "true"})
+    r = subprocess.run([sys.executable, str(LAND), "merge"], cwd=wt, env=env, capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, timeout=60)
+    assert git("rev-parse", "main", cwd=repo) == main, "control: main did not move"
+    assert not record_of(repo).exists(), r.stdout
+    assert r.returncode == 1 and "does not hold" in r.stderr, r.stdout + r.stderr
 
 
 def test_an_old_record_does_not_speak_for_a_new_branch_of_the_same_name(repo: Path) -> None:
@@ -403,7 +438,7 @@ def test_on_macos_a_sandboxed_process_does_not_see_the_machine(monkeypatch, sand
 def test_on_macos_lsof_output_is_read_by_process_and_descriptor() -> None:
     mod = load(TOOL, "worktree_removable_lsof")
     text = "p12\nczsh\nfcwd\nn/a/b\np13\ncvim\nf4\nn/a/c/.x.swp\nf5\nnpipe\n"
-    assert mod.parse_lsof(text) == [(12, "zsh", "cwd", "/a/b"), (13, "vim", "4", "/a/c/.x.swp")]
+    assert mod.parse_lsof(text) == [(12, "zsh", "cwd", "/a/b", None), (13, "vim", "4", "/a/c/.x.swp", None)]
 
 
 def test_a_dirty_worktree_is_kept_with_its_paths(repo: Path) -> None:
@@ -603,7 +638,7 @@ def other_branch_landed(repo: Path) -> None:
 def landed_long_ago(repo: Path, name: str) -> Path:
     """As `landed`, with the worktree and its commit dated well in the past."""
     path = repo / ".claude" / "worktrees" / name
-    old = {**ENV, "GIT_COMMITTER_DATE": "@1000000 +0000"}
+    old = Env({**ENV, "GIT_COMMITTER_DATE": "@1000000 +0000"})
     subprocess.run(["git", "worktree", "add", "-q", str(path), "-b", name], cwd=repo, env=old, check=True)
     (path / ("own-" + name)).write_text("x\n")
     git("add", "own-" + name, cwd=path)
@@ -731,6 +766,342 @@ def test_a_tag_named_main_changes_nothing(repo: Path) -> None:
     commit(wt, "not-on-main")
     git("tag", "main", "shadowed", cwd=repo)
     assert "its work is not on main" in entry(lister(repo), "kept", "shadowed")
+
+
+# -- what a removal would delete ------------------------------------------------------------------
+
+def ignore(repo: Path, *patterns: str) -> None:
+    (repo / ".git" / "info" / "exclude").write_text("".join(p + "\n" for p in patterns))
+
+
+def test_ignored_results_keep_a_landed_worktree_and_are_named(repo: Path) -> None:
+    ignore(repo, "results/", "*.log", "node_modules/")
+    wt = landed(repo, "results")
+    for name in ("results/run.csv", "trace.log", "node_modules/x/y.js"):
+        (wt / name).parent.mkdir(parents=True, exist_ok=True)
+        (wt / name).write_text("x\n")
+    got = entry(lister(repo), "kept", "results")
+    assert "ignored files, which its removal would delete: results/, trace.log" in got, got
+    assert "node_modules" not in got, got
+
+
+def test_ignored_folders_that_are_always_rebuilt_keep_nothing(repo: Path) -> None:
+    ignore(repo, "node_modules/", ".nx/", "__pycache__/", ".pytest_cache/", ".ruff_cache/", ".mypy_cache/")
+    wt = landed(repo, "rebuilt")
+    for name in ("node_modules", ".nx", "deep/er/__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"):
+        (wt / name).mkdir(parents=True)
+        (wt / name / "f").write_text("x\n")
+    entry(lister(repo), "removable", "rebuilt")
+
+
+def test_an_ignored_folder_with_no_file_in_it_keeps_nothing(repo: Path) -> None:
+    """Claude Code leaves such a folder in each worktree it works in; removing it loses nothing."""
+    ignore(repo, ".claude/.cc-writes/", "out/")
+    wt = landed(repo, "leftover")
+    (wt / ".claude" / ".cc-writes").mkdir(parents=True)
+    (wt / "out" / "deeper").mkdir(parents=True)
+    entry(lister(repo), "removable", "leftover")
+    (wt / "out" / "deeper" / "result").write_text("x\n")
+    assert "its removal would delete: out/" in entry(lister(repo), "kept", "leftover")
+
+
+@pytest.mark.parametrize("what", ["link", "fifo", "socket"])
+def test_an_ignored_folder_that_holds_something_other_than_a_folder_keeps_it(repo: Path, monkeypatch,
+                                                                              what: str) -> None:
+    ignore(repo, "out/")
+    wt = landed(repo, "odd-content")
+    deep = wt / "out" / "deeper"
+    deep.mkdir(parents=True)
+    if what == "link":
+        (deep / "x").symlink_to(repo)
+    elif what == "fifo":
+        os.mkfifo(deep / "x")
+    else:
+        # a socket's whole path has a short limit, and this process must not stay in the worktree
+        with monkeypatch.context() as inside, socket.socket(socket.AF_UNIX) as s:
+            inside.chdir(deep)
+            s.bind("x")
+    assert "its removal would delete: out/" in entry(lister(repo), "kept", "odd-content")
+
+
+def test_an_ignored_folder_that_cannot_be_read_keeps_the_worktree(repo: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads any folder")
+    ignore(repo, "out/")
+    wt = landed(repo, "closed")
+    (wt / "out" / "shut").mkdir(parents=True)
+    (wt / "out" / "shut").chmod(0)
+    try:
+        assert entry(lister(repo), "kept", "closed")
+    finally:
+        (wt / "out" / "shut").chmod(0o755)
+
+
+def test_an_ignored_folder_whose_walk_gives_no_answer_keeps_the_worktree(repo: Path, monkeypatch) -> None:
+    mod = load(TOOL, "worktree_removable_hung_folder")
+    monkeypatch.setenv("WORKTREE_REMOVABLE_VIEW", "whole")
+    monkeypatch.setattr(mod, "WALK_TIMEOUT", 0.2)
+    ignore(repo, "out/")
+    (landed(repo, "slow") / "out").mkdir()
+    released = threading.Event()
+    monkeypatch.setattr(mod, "holds_no_file", lambda folder: released.wait(5), raising=False)
+    try:
+        removable, kept = mod.assess(str(repo), str(repo / ".git"))[:2]
+    finally:
+        released.set()
+    assert not removable and "would delete: out/" in kept[0][1], (removable, kept)
+
+
+def note_of(r: subprocess.CompletedProcess, name: str) -> str:
+    """The line under the removal command of `name`."""
+    out = lines(r)
+    after = out[out.index(entry(r, "removable", name)) + 2:]
+    return after[0] if after and after[0].startswith("its reflog alone holds") else ""
+
+
+def test_commits_that_only_the_branchs_reflog_holds_are_named(repo: Path) -> None:
+    wt = add(repo, "reset-away")
+    commit(wt, "wip")
+    wip = git("rev-parse", "--short=12", "HEAD", cwd=wt)
+    git("reset", "-q", "--hard", "main", cwd=wt)
+    commit(wt, "b")
+    git("merge", "-q", "--ff-only", "reset-away", cwd=repo)
+    landed(repo, "plain")
+    r = lister(repo)
+    assert note_of(r, "reset-away") == f"its reflog alone holds 1 commit, lost with the branch: {wip}", r.stdout
+    assert note_of(r, "plain") == "", r.stdout
+    assert "its reflog alone holds" in lister(Path("--help")).stdout
+
+
+def indented(repo: Path, wt: Path) -> None:
+    """The branch and main each add code.py under one message, one line indented differently."""
+    for where, text in ((wt, "if x:\n    y()\n    z()\n"), (repo, "if x:\n    y()\nz()\n")):
+        (where / "code.py").write_text(text)
+        git("add", "code.py", cwd=where)
+        git("commit", "-q", "-m", "code", cwd=where)
+
+
+def test_a_commit_that_differs_from_main_in_indentation_is_not_landed(repo: Path) -> None:
+    wt = add(repo, "indent")
+    indented(repo, wt)
+    assert "its work is not on main" in entry(lister(repo), "kept", "indent")
+
+
+def test_a_reflog_commit_that_differs_in_indentation_is_not_on_main(repo: Path) -> None:
+    wt = add(repo, "indent-detached", "--detach")
+    indented(repo, wt)
+    git("checkout", "-q", git("rev-parse", "main", cwd=repo), cwd=wt)
+    assert "its reflog holds a commit that is not on main" in entry(lister(repo), "kept", "indent-detached")
+
+
+@pytest.mark.parametrize("what", ["binary", "mode", "renamed"])
+def test_a_picked_commit_that_is_not_plain_text_still_counts(repo: Path, what: str) -> None:
+    commit(repo, "old-name")
+    wt = add(repo, "odd-pick")
+    if what == "renamed":
+        git("mv", "old-name", "new name", cwd=wt)
+    else:
+        (wt / "f").write_bytes(b"\0\1\2\n" if what == "binary" else b"x\n")
+        if what == "mode":
+            (wt / "f").chmod(0o755)
+        git("add", "f", cwd=wt)
+    git("commit", "-q", "-m", what, cwd=wt)
+    commit(repo, "main-on")
+    git("cherry-pick", "odd-pick", cwd=repo)
+    assert "every commit already in main" in entry(lister(repo), "removable", "odd-pick")
+
+
+@pytest.mark.parametrize("flag", ["--skip-worktree", "--assume-unchanged"])
+def test_an_edit_that_status_is_told_to_overlook_keeps_the_worktree(repo: Path, flag: str) -> None:
+    wt = landed(repo, "overlooked")
+    git("update-index", flag, "own-overlooked", cwd=wt)
+    (wt / "own-overlooked").write_text("edited\n")
+    got = entry(lister(repo), "kept", "overlooked")
+    assert "git status overlooks" in got and "own-overlooked" in got, got
+
+
+def test_a_sparse_checkout_is_judged(repo: Path) -> None:
+    for name in ("docs/d", "src/s"):
+        (repo / name).parent.mkdir()
+        commit(repo, name)
+    wt = landed(repo, "sparse")
+    git("sparse-checkout", "set", "docs", cwd=wt)
+    assert not (wt / "src" / "s").exists(), "control: the file is left out"
+    entry(lister(repo), "removable", "sparse")
+
+
+# -- processes under another path -----------------------------------------------------------------
+
+def test_a_file_held_under_another_path_keeps_the_worktree(repo: Path, tmp_path: Path) -> None:
+    wt = landed(repo, "aliased")
+    os.link(wt / "own-aliased", tmp_path / "alias")
+    with process_in(tmp_path, holding=tmp_path / "alias") as p:
+        got = entry(lister(repo), "kept", "aliased")
+    assert f"in use: process {p.pid} " in got, got
+
+
+def test_on_macos_lsof_escapes_and_identities_are_read() -> None:
+    mod = load(TOOL, "worktree_removable_escapes")
+    text = "p12\nczsh\nfcwd\nD0x100000f\ni42\nn/a/w\\xc3\\xa9/x\\\\x41\\ty\n"
+    assert mod.parse_lsof(text) == [(12, "zsh", "cwd", "/a/w\u00e9/x\\x41\ty", (0x100000f, 42))]
+
+
+def test_on_macos_an_escaped_path_still_names_its_user(tmp_path: Path) -> None:
+    mod = load(TOOL, "worktree_removable_escaped_user")
+    wt = tmp_path / "w\u00e9"
+    wt.mkdir()
+    escaped = str(wt).replace("\u00e9", "\\xc3\\xa9")
+    entries = mod.parse_lsof(f"p12\nczsh\nfcwd\nn{escaped}\n")
+    assert "process 12 (zsh)" in (mod.user_of(str(wt), entries) or "")
+
+
+@pytest.mark.parametrize("how", ["missing", "unreadable"])
+def test_a_head_reflog_that_cannot_be_read_keeps_the_worktree(repo: Path, how: str) -> None:
+    wt = landed(repo, "no-log")
+    log = Path(git("rev-parse", "--absolute-git-dir", cwd=wt)) / "logs" / "HEAD"
+    if how == "missing":
+        log.unlink()
+    elif os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    else:
+        log.chmod(0)
+    assert "HEAD reflog is missing or cannot be read" in entry(lister(repo), "kept", "no-log")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_stat_that_gets_no_answer_makes_the_view_partial(monkeypatch) -> None:
+    """As on a dead network mount: the stat of what a process holds does not come back."""
+    mod = load(TOOL, "worktree_removable_hung_stat")
+    monkeypatch.setattr(mod, "STAT_TIMEOUT", 0.2, raising=False)
+    released, real, hung = threading.Event(), os.stat, []
+
+    def stat(path, *a, **k):
+        if str(path).startswith("/proc/"):
+            hung.append(path)
+            if len(hung) == 1:          # once, so that a tool with no bound ends too
+                released.wait(5)
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(mod.os, "stat", stat)
+    try:
+        assert mod.proc_processes()[1] == "a process's file gave no answer to a stat"
+        assert len(hung) == 1, "one wait, not one for each file"
+    finally:
+        released.set()
+
+
+def test_a_worktree_whose_files_give_no_answer_is_kept(repo: Path, monkeypatch) -> None:
+    mod = load(TOOL, "worktree_removable_hung_walk")
+    monkeypatch.setenv("WORKTREE_REMOVABLE_VIEW", "whole")
+    monkeypatch.setattr(mod, "WALK_TIMEOUT", 0.2, raising=False)
+    landed(repo, "hung")
+    released = threading.Event()
+    monkeypatch.setattr(mod, "identities", lambda root: released.wait(5) and set() or set(), raising=False)
+    try:
+        removable, kept = mod.assess(str(repo), str(repo / ".git"))[:2]
+    finally:
+        released.set()
+    assert not removable and "gave no answer" in kept[0][1], (removable, kept)
+
+
+# -- land's record ---------------------------------------------------------------------------------
+
+def plant(record: Path, what: str, tmp_path: Path) -> Path:
+    """Put a link or a FIFO at the record, or a link at its folder; the file behind the link."""
+    victim = tmp_path / "victim"
+    if what == "fifo":
+        record.unlink(missing_ok=True)
+        os.mkfifo(record)
+    elif what == "link":
+        if record.exists():
+            record.rename(victim)
+        else:
+            victim.write_text("")
+        record.symlink_to(victim)
+    else:
+        moved = tmp_path / "moved"
+        record.parent.rename(moved)
+        record.parent.symlink_to(moved)
+        victim = moved / record.name
+    return victim
+
+
+@pytest.mark.parametrize("what", ["link", "fifo", "linked-folder"])
+def test_a_planted_record_is_not_read(repo: Path, tmp_path: Path, what: str) -> None:
+    landed_by_land(repo, "planted")
+    entry(lister(repo), "removable", "planted")
+    plant(record_of(repo), what, tmp_path)
+    r = subprocess.run([sys.executable, str(TOOL), str(repo)], capture_output=True, text=True, env=ENV,
+                       stdin=subprocess.DEVNULL, timeout=60)
+    assert "no commit of its own" in entry(r, "kept", "planted")
+
+
+@pytest.mark.parametrize("what", ["link", "fifo", "linked-folder"])
+def test_land_writes_through_no_planted_record(repo: Path, tmp_path: Path, what: str) -> None:
+    git("config", "land.gate", "true", cwd=repo)
+    wt = add(repo, "safe")
+    commit(wt, "own-safe")
+    land(repo, wt, "check")
+    victim = plant(record_of(repo), what, tmp_path)
+    r = land(repo, wt, "merge", timeout=60)
+    assert "landed, but not recorded" in r.stderr, r.stderr
+    assert git("rev-parse", "main", cwd=repo) == git("rev-parse", "HEAD", cwd=wt)
+    assert what == "fifo" or not victim.exists() or victim.read_text() == ""
+
+
+# -- branches and the environment ------------------------------------------------------------------
+
+def test_a_copied_branch_does_not_inherit_commits(repo: Path) -> None:
+    later = Env({**ENV, "GIT_COMMITTER_DATE": "@4000000000 +0000"})  # no older than any worktree
+    wt = add(repo, "original")
+    (wt / "o").write_text("x\n")
+    git("add", "o", cwd=wt)
+    subprocess.run(["git", "commit", "-q", "-m", "o"], cwd=wt, env=later, check=True)
+    git("merge", "-q", "--ff-only", "original", cwd=repo)
+    git("branch", "-c", "original", "copy", cwd=repo)
+    git("worktree", "add", "-q", str(repo / ".claude" / "worktrees" / "copy"), "copy", cwd=repo)
+    r = lister(repo)
+    entry(r, "removable", "original")
+    assert "no commit of its own" in entry(r, "kept", "copy")
+
+
+def test_two_worktrees_on_one_branch_are_both_kept(repo: Path) -> None:
+    landed(repo, "shared")
+    git("worktree", "add", "-q", "-f", str(repo / ".claude" / "worktrees" / "twice"), "shared", cwd=repo)
+    r = lister(repo)
+    for name in ("shared", "twice"):
+        hits = [l for l in lines(r) if l.startswith("kept") and f"/worktrees/{name}  " in l]
+        assert hits and "another worktree is on its branch" in hits[0], r.stdout
+
+
+@pytest.mark.parametrize("variable", ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                                      "GIT_OBJECT_DIRECTORY"])
+def test_the_callers_git_variables_misdirect_nothing(repo: Path, tmp_path: Path, variable: str) -> None:
+    landed(repo, "pointed")
+    other = tmp_path / "elsewhere"
+    git("init", "-q", "-b", "main", str(other), cwd=tmp_path)
+    value = {"GIT_DIR": other / ".git", "GIT_WORK_TREE": other, "GIT_INDEX_FILE": other / "index",
+             "GIT_COMMON_DIR": other / ".git", "GIT_OBJECT_DIRECTORY": other / ".git" / "objects"}[variable]
+    plain = lister(repo)
+    r = lister(repo, **{variable: str(value)})
+    assert (r.returncode, r.stdout) == (0, plain.stdout), r.stdout + r.stderr
+
+
+# -- what keeps a worktree when the tool cannot answer ---------------------------------------------
+
+@pytest.mark.parametrize("name", ["rebase-apply", "sequencer"])
+def test_a_folder_of_an_operation_under_way_keeps_the_worktree(repo: Path, name: str) -> None:
+    wt = detached_landed(repo, "midway")
+    (Path(git("rev-parse", "--absolute-git-dir", cwd=wt)) / name).mkdir()
+    assert "in the middle of" in entry(lister(repo), "kept", "midway")
+
+
+def test_a_process_reader_that_fails_makes_the_view_partial(monkeypatch) -> None:
+    mod = load(TOOL, "worktree_removable_failed")
+    monkeypatch.setattr(mod, "partial_view", lambda: None)
+    for reader in ("proc_processes", "lsof_processes"):
+        monkeypatch.setattr(mod, reader, lambda: ([], "the reader failed"))
+    assert mod.processes()[1] == "the reader failed"
 
 
 # -- what it says, and what it leaves alone --------------------------------------------------------
