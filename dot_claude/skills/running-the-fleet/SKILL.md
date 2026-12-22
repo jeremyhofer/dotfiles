@@ -165,7 +165,7 @@ report. A seat or tool that the stop does not reach keeps working.
     subagent running, parks and refreshes now. A working seat finishes its current step, then parks, never mid-run.
   - `context-critical-pct` (default 35), the critical level, is the hard limit. Get a seat parked before it reaches
     this level. A seat at this level stops its step at once in a clean state, waits for no new result, and parks. If the
-    human is working in the seat now, ask first. Stop every subagent; a builder stages its work first.
+    human is working in the seat now, ask first. Stop every subagent; a builder commits its work first, or stages it where the commit fails.
   - Never refresh a seat with live delegates, since a refresh ends them. Before the context maximum, name the
     human's `/compact` for that seat.
   - A private layer may set its own values for these keys. The defaults hold where it sets none.

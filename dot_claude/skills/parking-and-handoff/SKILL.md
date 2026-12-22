@@ -61,7 +61,8 @@ every turn of a background session. Update the tracker before the commit.
 
    **Leave any worktree this session entered**: a canonical parks from its primary checkout
    (`canonicalLaunchDir`). Merge the branch if done (skill `working-in-worktrees`), or keep it and say
-   so in its tracker entry; then `ExitWorktree` either way. Left undecided, the stop can fail
+   so in its tracker entry; then `ExitWorktree` either way. A stream that goes on keeps one branch name
+   (skill `working-in-worktrees`, "A stream across sessions"). Left undecided, the stop can fail
    (`references/refresh-stop-and-close.md`, "A worktree wedges the stop").
 
    **Audit what this session leaves running, decide what becomes of each, and report it**; never
@@ -73,10 +74,12 @@ every turn of a background session. Update the tracker before the commit.
    no longer need. Park only when that is safe. When a refresh or a stop follows this park, wait
    for your subagents or stop them first, because it ends them. Below the critical level, wait for one
    whose result you need. Stop the others, because the fresh session can't reach them. At the
-   critical level wait for no result. Tell each builder to stage its work now, wait only for that, then stop it.
-   Stop every other subagent. Name each one's order and worktree in the handoff. **State the audit's limit:** the
-   Bash sandbox hides other processes from `ps`, so the list is what the session started, not proof
-   the machine is quiet.
+   critical level wait for no result. Before a park, each builder commits what it has. At the critical
+   level, tell each builder to commit now, wait only for that, then stop it. Where its commit fails, it
+   leaves the work staged. Stop every other subagent. Name each one's order, branch and commit in the
+   handoff. For work that is only staged, name the worktree too, as the place to read it from.
+   **State the audit's limit:** the Bash sandbox hides other processes from `ps`, so the list is what
+   the session started, not proof the machine is quiet.
 
    **Then audit what this session made and leaves behind:** each worktree, pushed branch and scratch
    tree outside its temporary root. Remove each once the work that needed it has landed, in this
@@ -93,7 +96,7 @@ every turn of a background session. Update the tracker before the commit.
 2. **Update the work-tracker entries you touched**, including those from step 1b.
 
 3. **Commit everything**, then push only where the repository's push policy allows. Where it needs
-   the human first, commit and stop.
+   the human first, commit and stop. Push each unfinished stream's branch under the stream's name.
 
 4. **Write or refresh a dated handoff and record it as the pointer**, when recycling or handing over.
    It is not ready until `fleet-canonicals handoff --check <name>` prints `READY`. A pause that ends
@@ -176,7 +179,9 @@ file's name carries local `HHMM` after the date, as `stage` writes it.
 
 Each piece of work's state goes in its tracker entry: where it stands, the next step, any unmerged
 branch, anything promised to another session, and for work in phases the plan's path and current
-phase. The handoff only points to the entry. **Copy nothing from the handoff you started from.** If it
+phase. The handoff only points to the entry. For an unmerged branch it names the branch and its
+commit, and never a worktree as the place to go on. A next step that publishes, sends or deletes
+names the check that shows it is still to do. **Copy nothing from the handoff you started from.** If it
 still matters, put it in its entry; if it fits none, finish it, add an entry where you may, put it
 under "Not written elsewhere", or drop it.
 
@@ -220,6 +225,7 @@ the park message to it with the line. Where the human does, or the seat may requ
 `references/refresh-stop-and-close.md`. End that turn on a statement.
 
 - **A seat that changes its handoff restages before it reports "parked".**
+- When you act on a message after you staged, stage again before you stop.
 - Send the park message after your last staging.
 - When your handoff must change after the park message, tell the hub before you stage again.
 
