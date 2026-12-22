@@ -1001,9 +1001,7 @@ def test_read2_an_anchor_link_in_a_friction_line_points_at_its_old_entry(tmp_pat
 def test_read3_the_texts_say_nine_cases():
     help_text = Path(REG).read_text().split('"""')[1]       # the CLEAN-START text
     page = (REFS / "clean-start.md").read_text()
-    log = (HERE.parent / "CHANGELOG.md").read_text().split("\n## ")
-    entry = next(e for e in log if e.startswith("2026-12-19 (`register clean-start`"))
-    for text in (help_text, page, entry):
+    for text in (help_text, page):
         assert "nine cases" in text and "seven cases" not in text and "six cases" not in text
     for text in (help_text, page):
         assert "no quote" in text and "past the open tasks" in text

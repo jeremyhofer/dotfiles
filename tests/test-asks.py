@@ -1622,8 +1622,7 @@ def test_the_clip_docstring_names_the_cut_marker_the_code_writes():
 def test_help_and_docs_state_the_fork_rule_the_guarded_block_and_the_whole_id_rule(asks):
     h = asks.run("--help").stdout
     root = HERE.parent
-    docs = {"help": h, "tooling-reference": (root / "dot_claude" / "tooling-reference.md").read_text(),
-            "changelog": (root / "CHANGELOG.md").read_text().split("## 2026-12-18 (`asks`", 1)[1].split("\n## ", 1)[0]}
+    docs = {"help": h, "tooling-reference": (root / "dot_claude" / "tooling-reference.md").read_text()}
     for label, text in docs.items():
         flat = " ".join(text.split())
         assert "never marks" in flat and "fork" in flat, (label, "fork rule")

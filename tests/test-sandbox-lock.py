@@ -41,7 +41,6 @@ import importlib.util
 import json
 import os
 import re
-import shlex
 import shutil
 import stat
 import subprocess
@@ -962,22 +961,16 @@ def test_a_second_run_after_a_failed_log_write_adds_the_missing_line(tool, home,
 # --- what the person is told ----------------------------------------------------------------------------------
 
 RUNNING = "Whether a running session takes up this change is not verified, so treat running sessions as affected."
-
-
-def entry():
-    text = (REPO / "CHANGELOG.md").read_text()
-    head = text.index("(the sandbox lock and its way back")
-    return text[text.rindex("\n## ", 0, head):text.index("\n---\n", head)]
+STEP = "make /proc/1/comm readable, then run it again"
 
 
 def flat(text):
     return " ".join(text.split())
 
 
-def test_the_tool_and_the_changelog_say_the_same_about_running_sessions(tool, home, monkeypatch, capsys):
+def test_off_and_on_say_what_happens_to_running_sessions(tool, home, monkeypatch, capsys):
     assert RUNNING in run(tool, monkeypatch, capsys, "off")[1]
     assert RUNNING in run(tool, monkeypatch, capsys, "on")[1]
-    assert RUNNING in flat(entry())
 
 
 @needs_chezmoi
@@ -989,82 +982,30 @@ def test_the_apply_message_says_the_same_about_running_sessions(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["", None])
-def test_the_hidden_process_1_refusal_help_and_changelog_give_the_next_step(tool, home, monkeypatch, capsys, name):
-    step = "make /proc/1/comm readable, then run it again"
+def test_the_hidden_process_1_refusal_and_help_give_the_next_step(tool, home, monkeypatch, capsys, name):
     if sys.platform == "linux":
-        assert step in run(tool, monkeypatch, capsys, "off", pid1=name)[2]
-    assert step in flat(run(tool, monkeypatch, capsys, "--help")[1])
-    assert step in flat(entry())
-
-
-def test_the_action_entry_says_the_exceptions_go_in_first_and_by_which_seam():
-    action = entry().split("- **The lock.**")[0]
-    for word in ("before the apply", "sign", "declared.sandbox.filesystem.allowRead",
-                 "allowManagedReadPathsOnly", "ssh-agent.socket"):
-        assert word in flat(action), word
-
-
-def changelog_commands():
-    """The fenced commands of the entry's tmux step."""
-    blocks = re.findall(r"```sh\n(.*?)```", entry(), re.S)
-    lines = [l.strip() for b in blocks for l in b.splitlines() if "tmux" in l and l.strip()]
-    return lines
-
-
-@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
-def test_the_changelogs_command_ends_a_server_that_a_new_shell_cannot_reach(tmp_path):
-    """On a fixture server only: its socket folder stands in for /tmp/tmux-<uid>."""
-    assert "`tmux kill-server` in a new shell is not enough" in flat(entry())
-    kill, check = changelog_commands()
-    old = "/tmp/tmux-$(id -u)/default"
-    assert old in kill and old in check, (kill, check)
-    with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"), prefix="tx") as root:
-        sock_dir = os.path.join(root, "tmux-%d" % os.getuid())
-        sock = os.path.join(sock_dir, "default")
-        env = {"PATH": os.environ["PATH"], "HOME": root, "TMUX_TMPDIR": root}
-
-        def sh(cmd, **more):
-            return subprocess.run(["sh", "-c", cmd], env={**env, **more}, capture_output=True, text=True, timeout=30)
-
-        def fixture(cmd):
-            out = cmd.replace(old, shlex.quote(sock))
-            assert "/tmp/tmux-" not in out.replace(sock, ""), out
-            return out
-
-        p = sh("tmux -f /dev/null new-session -d -s fixture 'sleep 60'")
-        assert p.returncode == 0, p.stderr
-        try:
-            new = os.path.join(root, "new")
-            os.mkdir(new)
-            assert sh("tmux kill-server", TMUX_TMPDIR=new).returncode != 0
-            assert sh("tmux -S %s ls" % shlex.quote(sock)).returncode == 0, "the old server lives on"
-            assert sh(fixture(kill), TMUX_TMPDIR=new).returncode == 0
-            gone = sh(fixture(check), TMUX_TMPDIR=new)
-            assert gone.returncode != 0 and "no server running" in gone.stderr, (gone.returncode, gone.stderr)
-        finally:
-            sh("tmux -S %s kill-server" % shlex.quote(sock))
+        assert STEP in run(tool, monkeypatch, capsys, "off", pid1=name)[2]
+    assert STEP in flat(run(tool, monkeypatch, capsys, "--help")[1])
 
 
 # --- the tmux check's good answers, and who is affected ------------------------------------------------------
 
+# What the changelog's entry says `tmux ls` answers when no server is there; suite-changelog-entries reads it.
 GOOD_ANSWERS = ("no server running on", "error connecting to")
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
-def test_the_tmux_check_names_each_good_answer(tmp_path):
+def test_a_socket_that_no_server_used_gives_the_other_good_answer(tmp_path):
     """A socket that no server ever used answers in another way than one whose server was ended."""
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"), prefix="tx") as root:
         p = subprocess.run(["tmux", "-S", os.path.join(root, "never"), "ls"], capture_output=True, text=True,
                            env={"PATH": os.environ["PATH"], "HOME": root}, timeout=30)
-    assert p.returncode != 0 and p.stderr.startswith("error connecting to"), p.stderr
-    for answer in GOOD_ANSWERS:
-        assert "`%s" % answer in flat(entry()), answer
-    assert "(No such file or directory)" in flat(entry())
+    assert p.returncode != 0 and p.stderr.startswith(GOOD_ANSWERS[1]), p.stderr
 
 
 def test_no_line_says_that_only_later_sessions_are_affected():
-    for text in (flat(entry()), flat(AFTER_TMPL.read_text().replace("\n#", " "))):
-        assert not re.search(r"session started after the apply|from the next session", text), text[:200]
+    text = flat(AFTER_TMPL.read_text().replace("\n#", " "))
+    assert not re.search(r"session started after the apply|from the next session", text), text[:200]
 
 
 # --- a write that is cut short or fails ------------------------------------------------------------------------

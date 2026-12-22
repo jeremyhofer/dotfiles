@@ -823,13 +823,6 @@ def test_a_read_with_no_entries_says_so_on_one_line(tmp_path):
         assert p.stdout.strip() == "machine-log: no entries in this window", (args, p.stdout)
 
 
-def test_the_changelog_entry_names_both_rows():
-    text = (REPO / "CHANGELOG.md").read_text()
-    i = text.index("`machine-log`: the journal and unit state")
-    entry_text = text[i:text.index("\n---\n", i)]
-    assert "write row" in entry_text and "grants nothing" in entry_text and "no write row" not in entry_text
-
-
 # --- the program manager's ruling: no slice or scope, and two command-line shapes dropped -----------
 
 @pytest.mark.parametrize("name", ["system.slice", "-.slice", "user-1.slice", "session-1.scope", "run-r1.scope"])
@@ -1011,14 +1004,10 @@ def test_help_names_no_other_verb(box):
 
 
 def test_the_published_texts_state_the_residual_and_the_refusals():
-    # The changelog is read from the tool's own entry, by its heading: a later entry may name the tool too.
-    for rel, mark in (("dot_claude/tooling-reference.md", "machine-log"), ("CHANGELOG.md", "(`machine-log`:")):
-        text = (REPO / rel).read_text()
-        i = text.index(mark)
-        part = text[i:i + 4000]
-        assert "any unit kind" not in part, rel
-        assert "residual" in part.lower() and ".slice" in part and "dropped" in part, rel
     ref = (REPO / "dot_claude/tooling-reference.md").read_text()
+    part = ref[ref.index("machine-log"):][:4000]
+    assert "any unit kind" not in part
+    assert "residual" in part.lower() and ".slice" in part and "dropped" in part
     assert "the first of iwd" not in ref
     head = TOOL.read_text().split('"""')[1]
     assert "124" in head

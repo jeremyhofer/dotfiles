@@ -225,7 +225,10 @@ test-install-test-gate.sh           private_dot_local/bin/executable_install-tes
 test-pre-commit-trigger.sh          private_dot_local/bin/executable_install-test-gate run_onchange_install-git-hooks.sh.tmpl
 test-land.py                        private_dot_local/bin/executable_land private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
 test-worktree-removable.py          private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_land
-test-nested-data-cli.py             tests/apply-suites.py CHANGELOG.md
+# The text of the changelog's entries, in the root file and every monthly archive: no other line names
+# the changelog, so an edit to it re-runs none of the tools' suites.
+test-changelog-entries.py           CHANGELOG*.md tests/test-sandbox-lock.py
+test-nested-data-cli.py             tests/apply-suites.py
 # The chezmoi on the machine, pinned: it skips a worktree under a dot folder (the guard above relies on it). `chezmoi --version` is an Nx runtime input of every suite, so an upgrade re-runs it.
 test-chezmoi-skips-worktrees.py     tests/test-chezmoi-skips-worktrees.py
 test-verify-task-io.py              private_dot_local/bin/executable_verify-task-io
@@ -268,7 +271,7 @@ test-register-lint-new-form.py       private_dot_local/bin/executable_register-l
 test-register-lint-parts.py          private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_fleet-decl
 test-lint-new-register.py            private_dot_local/bin/executable_adr-lint private_dot_local/bin/executable_doc-lint
 test-register-roll-history.py       private_dot_local/bin/executable_register
-test-register-clean-start.py         private_dot_local/bin/executable_register private_dot_local/bin/executable_register-lint dot_claude/skills/register-standard/references/clean-start.md dot_claude/skills/register-standard/references/friction.md dot_claude/skills/register-standard/references/new-form.md CHANGELOG.md dot_claude/tooling-reference.md
+test-register-clean-start.py         private_dot_local/bin/executable_register private_dot_local/bin/executable_register-lint dot_claude/skills/register-standard/references/clean-start.md dot_claude/skills/register-standard/references/friction.md dot_claude/skills/register-standard/references/new-form.md dot_claude/tooling-reference.md
 test-register-json.py               private_dot_local/bin/executable_register
 test-register-new-form.py            private_dot_local/bin/executable_register private_dot_local/bin/executable_register-lint
 test-register-standard-pages.py       dot_claude/skills/register-standard/SKILL.md dot_claude/skills/register-standard/references/**
@@ -312,7 +315,7 @@ test-scaffold-overlay.sh            setup/scaffold-overlay overlay-skeleton/**
 test-modify-settings.sh             dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-sandbox-grants-wide-glob.py    private_dot_local/bin/executable_sandbox-grants private_dot_local/bin/executable_fleet-canonicals
 test-sandbox-grants.py              private_dot_local/bin/executable_sandbox-grants private_dot_local/bin/executable_fleet-decl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** private_dot_local/share/dotfiles/sandbox-grants.json.tmpl run_after_create-sandbox-grant-dirs.sh.tmpl private_dot_local/bin/executable_* tests/source_copy.py setup/overlay-doctor
-test-sandbox-lock.py              private_dot_local/bin/executable_sandbox-lock private_dot_local/share/dotfiles/sandbox-lock.json.tmpl .chezmoitemplates/sandbox-lock.* dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* run_onchange_after_announce-sandbox-lock.sh.tmpl run_after_create-sandbox-deny-dirs.sh.tmpl dot_zshenv.tmpl dot_config/environment.d/session-env.conf.tmpl tests/source_copy.py CHANGELOG.md
+test-sandbox-lock.py              private_dot_local/bin/executable_sandbox-lock private_dot_local/share/dotfiles/sandbox-lock.json.tmpl .chezmoitemplates/sandbox-lock.* dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* run_onchange_after_announce-sandbox-lock.sh.tmpl run_after_create-sandbox-deny-dirs.sh.tmpl dot_zshenv.tmpl dot_config/environment.d/session-env.conf.tmpl tests/source_copy.py
 test-statusline-dir.sh              dot_claude/statusline-command.sh
 test-statusline-context-window.py   dot_claude/statusline-command.sh
 test-statusline-usage.sh            dot_claude/statusline-command.sh private_dot_local/bin/executable_claude-usage-override mise.toml package.json

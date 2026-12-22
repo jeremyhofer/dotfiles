@@ -909,21 +909,6 @@ def test_the_not_read_lists_name_the_keys_that_run_a_command_outside_the_sandbox
 
 # --- the texts that describe the check -------------------------------------------------------------------
 
-def changelog_entry(marker):
-    text = (REPO / "CHANGELOG.md").read_text()
-    for part in text.split("\n## ")[1:]:
-        head, _, body = part.partition("\n")
-        if marker in head:
-            return head, body.split("\n---")[0]
-    raise AssertionError("no CHANGELOG entry whose heading names " + marker)
-
-
-def test_the_changelog_entry_for_the_exposed_check_says_action_if_in_its_heading_and_its_text():
-    head, body = changelog_entry("EXPOSED")
-    assert "ACTION if" in head, head
-    assert "**ACTION if" in body and "No private-layer change" not in body, body
-
-
 def test_the_tooling_reference_gives_the_exit_status_as_the_tool_does():
     line = next(x for x in (REPO / "dot_claude" / "tooling-reference.md").read_text().splitlines() if x.startswith("`sandbox-grants`"))
     assert "exit 0 clean" not in line, line
@@ -1928,14 +1913,11 @@ def test_a_launch_folder_is_relative_to_devel_in_home_when_fleet_root_is_unset(t
 # known reading; only the root's settings.local.json is named as read by Claude Code for a subfolder session; the
 # launch root is FLEET_ROOT, else ~/Devel; the skill names the grants copy's real path.
 def round_six_texts():
-    # The round's own entry, found by its heading: a later entry above it must not move the check onto that one.
-    head = "\n".join(changelog_entry("`sandbox-grants check` follows symlinks a glob matches"))
     return {"--help": flat(subprocess.run([sys.executable, str(TOOL), "--help"], capture_output=True, text=True).stdout),
             "doc": flat((REPO / "docs" / "reference" / "sandbox-grants.md").read_text()),
             "skill": flat((REPO / "dot_claude" / "skills" / "sandbox-grants" / "SKILL.md").read_text()),
             "tooling-reference": next(x for x in (REPO / "dot_claude" / "tooling-reference.md").read_text().splitlines()
-                                      if x.startswith("`sandbox-grants`")),
-            "changelog-head": flat(head)}
+                                      if x.startswith("`sandbox-grants`"))}
 
 
 def test_the_texts_say_the_cap_counts_names_listed_per_alternative():
@@ -2124,7 +2106,6 @@ def test_the_texts_name_the_git_dir_limit_the_launch_folder_anchor_and_every_san
     skill = fix_four_texts()["skill"].replace("`", "")
     assert "read against the launch folder" in skill and "the repository files above" in skill, skill
     assert "Neither the user nor the managed" not in skill, skill
-    assert "No unreadable source leaves the run clean." not in (REPO / "CHANGELOG.md").read_text()
     src = TOOL.read_text()
     assert "in a seat's launch folder, or in the repository root above it, outranks" not in flat(src)
 

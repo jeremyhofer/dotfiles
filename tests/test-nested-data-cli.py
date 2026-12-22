@@ -1986,24 +1986,5 @@ def test_the_shadowing_docstring_says_which_dot_files_in_a_data_folder_chezmoi_i
     assert "a dot file in `.chezmoidata/` whose first dot-led part does not start with `.chezmoi`" in text
 
 
-def changelog_entry(marker: str) -> str:
-    text = (HERE.parent / "CHANGELOG.md").read_text()
-    for part in text.split("\n## ")[1:]:
-        head, _, body = part.partition("\n")
-        if marker in head:
-            return body.split("\n---")[0]
-    raise AssertionError("no CHANGELOG entry whose heading names " + marker)
-
-
-def test_no_sentence_in_the_nested_data_guard_entry_runs_over_25_words() -> None:
-    body = changelog_entry("the nested-data guard closes three gaps")
-    long = []
-    for para in re.split(r"\n\s*\n|\n\s*- ", body):
-        for sentence in re.split(r"(?<=[.?!])[\"`)]*\s+(?=[A-Z*`\"(])", flat(para)):
-            if len(sentence.split()) > 25:
-                long.append((len(sentence.split()), sentence[:80]))
-    assert long == []
-
-
 if __name__ == "__main__":
     sys.exit(pytest.main(["-rs", __file__, "-q"]))
