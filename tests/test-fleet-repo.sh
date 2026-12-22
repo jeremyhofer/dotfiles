@@ -1370,6 +1370,9 @@ check "bare: a failed fetch of an existing container cuts nothing" \
 upd() { FR update --batch --project "$1" --skip-no-url > "$TMP/out" 2>&1; rc=$?; }
 unpushed_line() { grep -q "$1: $2 not pushed yet" "$TMP/out" && ! grep -q -e "repairs" -e "no upstream" "$TMP/out"; }
 lost_line() { grep -q "$1: $2 has no upstream, skipped (fleet-repo clone $3 repairs it)" "$TMP/out" && ! grep -q "not pushed" "$TMP/out"; }
+# check on a bare container, which is offline, goes by the mark `clone` left
+chk_unpushed() { grep -q "^$1: branch $2 not pushed yet .*does not ask the remote" "$TMP/out" && ! grep -q "no-upstream" "$TMP/out"; }
+chk_lost() { grep -q "^\[no-upstream\] $1: branch $2 has no upstream (fleet-repo clone $1 repairs it)" "$TMP/out" && ! grep -q "not pushed" "$TMP/out"; }
 for o in us u1 ubd uba; do
   case $o in
     us) mkorigin $o main; nb_std $o "" fresh; w=$o/.worktrees/fresh; gd=$o ;;
@@ -1380,6 +1383,16 @@ for o in us u1 ubd uba; do
   FR clone $o >/dev/null 2>&1
   upd $o
   check "update $o: a branch cut and never pushed is 'not pushed yet', exit 0" '[ "$rc" = 0 ] && unpushed_line $w fresh'
+  case $o in
+    ubd)
+      FR check $o > "$TMP/out" 2>&1; rc=$?
+      check "check $o: a branch cut and never pushed is 'not pushed yet', not a missing upstream" \
+        'chk_unpushed $o fresh' ;;
+    uba)
+      FR check $o > "$TMP/out" 2>&1; rc=$?
+      check "check $o: a branch cut and never pushed is 'not pushed yet', and no drift" \
+        '[ "$rc" = 0 ] && chk_unpushed $o fresh && ! grep -q "^\[" "$TMP/out"' ;;
+  esac
   # pushed: a clone that fetches a set without it has no tracking ref until clone runs again
   git -C $w commit -q --allow-empty -m work; git -C $w push -q origin fresh >/dev/null 2>&1
   case $o in
@@ -1398,7 +1411,11 @@ for o in us u1 ubd uba; do
       git --git-dir=$gd/.git update-ref -d refs/remotes/origin/fresh
       upd $o
       check "update $o: a pushed branch whose remote branch is gone has lost its upstream" \
-        '[ "$rc" = 1 ] && lost_line $w fresh $o' ;;
+        '[ "$rc" = 1 ] && lost_line $w fresh $o'
+      if [ $o = uba ]; then
+        FR check $o > "$TMP/out" 2>&1; rc=$?
+        check "check $o: ...and check reports the missing upstream, exit 1" '[ "$rc" = 1 ] && chk_lost $o fresh'
+      fi ;;
   esac
 done
 for o in ul ulb; do
@@ -1408,6 +1425,10 @@ for o in ul ulb; do
   git -C $w branch --unset-upstream
   upd $o
   check "update $o: a cut branch whose upstream was unset gets the repair line, exit 1" '[ "$rc" = 1 ] && lost_line $w fresh $o'
+  if [ $o = ulb ]; then
+    FR check $o > "$TMP/out" 2>&1; rc=$?
+    check "check $o: a cut branch whose upstream was unset is still a missing upstream, exit 1" '[ "$rc" = 1 ] && chk_lost $o fresh'
+  fi
 done
 
 # a record without the case: branches the remote has are tracked as before, and nothing new is said

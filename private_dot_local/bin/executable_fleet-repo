@@ -129,8 +129,9 @@ name or is refused. It gets no fetch refspec (a refspec for a missing branch fai
 one left by an earlier run is removed). Run `clone` again after the first push to fetch it. Until
 the push, `update` says the branch is "not pushed yet" and that is no failure (it knows from
 branch.<name>.fleetrepounpushed, which `clone` sets and `update` removes once the upstream is there,
-and it asks the remote). `check` on a bare container still reports the branch as having no upstream,
-and the refspec as missing where the container fetches a set. Nothing is guessed:
+and it asks the remote). `check` on a bare container says "not pushed yet" too, from that mark alone
+since it is offline, and counts no drift for the upstream; it still reports the refspec as missing
+where the container fetches a set. Nothing is guessed:
 `clone` asks the remote, and creates nothing, with the reason, when the remote cannot be asked, when
 its HEAD names no branch, or when a fetch fails. A branch the remote has is never cut anew.
 
@@ -163,7 +164,8 @@ WHAT EACH VERB DOES, for a BARE entry
                     launch passes it; a name the manifest does not have is still exit 2.
   check [<project>] Drift between declaration and disk, reported and never fixed: no container, a
                     plain clone where a container is declared, fetch refspecs that differ from the
-                    declared set, a missing worktree, a missing upstream, a worktrunk default
+                    declared set, a missing worktree, a missing upstream (a branch `clone` cut and
+                    marked is instead a "not pushed yet" line and no drift), a worktrunk default
                     branch not pinned to the declared branch (standard), a container the
                     generated worktrunk config has no table for, a container still in the old
                     .bare shape (old-layout, with the conversion commands). With no project, every entry that
@@ -1271,12 +1273,18 @@ def branch_config(d, branch, key):
                err_null=True)[1].rstrip("\n")
 
 
+def marked_unpushed(d, branch):
+    """Whether the repository's own configuration still says cut_branch made this branch and no update
+    has seen it pushed: the mark, with the upstream cut_branch wrote. Offline."""
+    return (branch_config(d, branch, UNPUSHED) == "true" and branch_config(d, branch, "remote") == "origin"
+            and branch_config(d, branch, "merge") == "refs/heads/" + branch)
+
+
 def not_pushed_yet(d, branch):
-    """Whether a branch with no usable upstream is one that cut_branch made and nobody has pushed. Its
-    configuration must still be what cut_branch wrote, and the remote itself must say it lacks the
-    branch: a clone that fetches a set has no tracking ref for a pushed one until `clone` runs again."""
-    if (branch_config(d, branch, UNPUSHED) != "true" or branch_config(d, branch, "remote") != "origin"
-            or branch_config(d, branch, "merge") != "refs/heads/" + branch):
+    """Whether a branch with no usable upstream is one that cut_branch made and nobody has pushed. It
+    must be marked, and the remote itself must say it lacks the branch: a clone that fetches a set has
+    no tracking ref for a pushed one until `clone` runs again."""
+    if not marked_unpushed(d, branch):
         return False
     seen = ask_remote(["-C", d], [branch])
     return seen is not None and branch not in seen[2]
@@ -2090,6 +2098,9 @@ def check_bare(p):
             drift("missing-worktree", p, "no worktree at %s for %s" % (d, b))
             continue
         if has_ref(bare, "refs/heads/" + b) and not upstream_ok(common, b):
+            if marked_unpushed(d, b):
+                out("%s: branch %s not pushed yet (from the mark clone left; check does not ask the remote)\n" % (p, b))
+                continue
             drift("no-upstream", p, "branch %s has no upstream (fleet-repo clone %s repairs it)" % (b, p))
 
     # wt-config-gen writes a per-project table; a container without one gets worktrunk's nested

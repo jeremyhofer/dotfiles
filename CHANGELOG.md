@@ -66,7 +66,8 @@ No private-layer change.
   after the first push. Until then `update` says the branch is "not pushed yet" and exits 0, so a
   launch does not warn. `clone` marks the branch in the repository's git config
   (`branch.<name>.fleetrepounpushed`), and `update` removes the mark once the upstream is there.
-  `check` on a bare container still reports no upstream, and refspec drift where it fetches a set.
+  `check` on a bare container says "not pushed yet" too, from the mark alone because it is offline.
+  It still reports refspec drift where the container fetches a set.
 - A branch is cut only when `ls-remote` answers without it. An unreachable remote, a failed fetch or
   a remote HEAD that names no branch creates nothing and says why.
 - Deployed files changed: `private_dot_local/bin/executable_fleet-repo`,
