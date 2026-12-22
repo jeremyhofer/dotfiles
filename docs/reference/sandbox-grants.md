@@ -144,7 +144,8 @@ outside a sandbox may use it:
 The folder starts empty, and installing a hook there needs hosts that a session may not reach
 (`pypi.org`, `proxy.golang.org`, `nodejs.org` and others). `pre-commit-sandbox-sync` fills it instead,
 from the installed hooks in `~/.cache/pre-commit`, with every path in a text file or a symlink
-rewritten. It needs no network. Run it in a session:
+rewritten. It needs no network. The copy can be large, about 1.8 GB on one machine: it takes every
+hook version installed there, and the tool removes none. Run it in a session:
 
 - when a commit fails while pre-commit installs a hook;
 - after a hook's version changed, once a commit or `pre-commit install-hooks` in a terminal has

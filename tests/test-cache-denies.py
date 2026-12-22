@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""Two of the folders under ~/.cache whose content a program later runs outside every sandbox, which
+"""Three of the folders under ~/.cache whose content a program later runs outside every sandbox, which
 the base denies every session's writes to: the permissions.deny rules in the composed user settings
 (dot_claude/modify_settings.json.tmpl), and the apply step that makes the folders
 (run_after_create-sandbox-deny-dirs.sh.tmpl). pre-commit writes its folder itself, so ~/.zshenv gives a

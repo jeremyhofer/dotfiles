@@ -141,6 +141,54 @@ def test_a_row_that_names_a_path_outside_the_shared_folder_is_not_followed(at, t
     assert at.rows() == {}
 
 
+def test_a_row_of_the_session_database_that_leads_outside_its_folder_is_not_written_to(at, tmp_path):
+    at.add("repoaaa", "v1")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    at.own.mkdir()
+    (at.own / "repolink").symlink_to(outside)
+    for where in (outside, at.own / "repolink"):
+        with sqlite3.connect(at.own / "db.db") as db:
+            db.execute("DROP TABLE IF EXISTS repos")
+            db.execute("CREATE TABLE repos (repo TEXT NOT NULL, ref TEXT NOT NULL, path TEXT NOT NULL,"
+                       " PRIMARY KEY (repo, ref))")
+            db.execute("INSERT INTO repos VALUES (?, 'v1', ?)", (URL, str(where)))
+        done = at.run()
+        assert done.returncode == 0 and str(where) in done.stderr, done.stderr
+        assert list(outside.iterdir()) == []
+        copy = at.rows()["v1"]
+        assert copy.parent == at.own and not copy.is_symlink() and (copy / "py_env/bin/hook").exists()
+
+
+def test_a_binary_file_is_copied_as_it_is(at):
+    repo = at.add("repoaaa", "v1")
+    assert at.run().returncode == 0
+    assert (at.rows()["v1"] / "py_env/cached.pyc").read_bytes() == (repo / "py_env/cached.pyc").read_bytes()
+
+
+def test_a_copy_that_fails_leaves_no_part_of_it_and_a_later_run_completes_it(at):
+    repo = at.add("repoaaa", "v1")
+    os.mkfifo(repo / "py_env/pipe")  # copying a named pipe fails, after the files beside it
+    done = at.run()
+    assert done.returncode == 1 and "the copy stopped" in done.stderr, done.stderr
+    assert "Traceback" not in done.stderr
+    assert [p.name for p in at.own.glob("repo*/*")] == []
+    (repo / "py_env/pipe").unlink()
+    assert at.run().returncode == 0
+    assert (at.rows()["v1"] / "py_env/bin/hook").exists()
+
+
+def test_a_link_in_the_shared_folder_that_leads_out_of_it_is_not_followed(at, tmp_path):
+    (tmp_path / "private").mkdir()
+    (tmp_path / "private/file").write_text("x")
+    (at.shared / "repolink").symlink_to(tmp_path / "private")
+    with sqlite3.connect(at.shared / "db.db") as db:
+        db.execute("INSERT INTO repos VALUES (?, 'v9', ?)", (URL, str(at.shared / "repolink")))
+    done = at.run()
+    assert done.returncode == 0 and "v9" in done.stderr
+    assert at.rows() == {}
+
+
 def test_outside_a_sandboxed_session_it_does_nothing(at):
     at.add("repoaaa", "v1")
     done = at.run(PRE_COMMIT_HOME=None)

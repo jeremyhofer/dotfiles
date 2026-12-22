@@ -45,9 +45,23 @@ Entries are newest first.
   `~/.cache/pre-commit-sandbox`, without the network. One run covers every project on the machine.
   Run it again after a hook's version changed and a terminal has installed the new one. No
   private-layer change.
-- **ACTION, once, on each machine where `pre-commit` is used.** Sessions could write
-  `~/.cache/pre-commit` until now, and the deny keeps what it holds. Replace the folder from a
-  terminal. Where the apply said that the path is a symlink, look at the link first.
+- **ACTION, once, after the apply, on each machine where `pre-commit` is used. Don't run the move
+  below yet.** Sessions could write `~/.cache/pre-commit` until now, and the deny keeps what it holds,
+  so the folder has to be replaced. The next commit from a terminal then installs the hooks again,
+  and that rebuild also takes programs from other caches that sessions can write:
+  - `~/.cache/virtualenv`, shown: `pre-commit` takes pip from it to build a Python hook, and an
+    altered copy there ran in a test;
+  - pip's cache and Go's build cache, likely.
+
+  A later entry gives the step for those caches. Wait for it.
+
+  The order is then:
+  1. apply;
+  2. run `pre-commit-sandbox-sync` in a session, as above;
+  3. close the running sessions;
+  4. run the move from a terminal.
+
+  Where the apply said that the path is a symlink, look at the link first. The move:
 
   ```sh
   mv ~/.cache/pre-commit ~/.local/state/pre-commit-old && mkdir ~/.cache/pre-commit
@@ -63,12 +77,18 @@ Entries are newest first.
   mv ~/.cache/pre-commit ~/.local/state/pre-commit-new && mv ~/.local/state/pre-commit-old ~/.cache/pre-commit
   ```
 
-  Don't use `pre-commit clean` for this. It deletes the folder, and with it the saved patches of
-  unstaged changes. Deleting the moved folder is a separate, later decision.
+  Run the undo only once. A second run moves the restored folder into
+  `~/.local/state/pre-commit-new` and leaves no `~/.cache/pre-commit`. This puts it back:
 
-  The next commit from a terminal installs the hooks again, over the network. Until it has,
-  `pre-commit-sandbox-sync` has no hook to copy, so run the tool before the move, or after that
-  commit.
+  ```sh
+  mv ~/.local/state/pre-commit-new/pre-commit ~/.cache/pre-commit
+  ```
+
+  Don't use `pre-commit clean` in place of the move. It deletes the folder, and with it the saved
+  patches of unstaged changes. Deleting the moved folder is a separate, later decision.
+
+  After the move, `pre-commit-sandbox-sync` has no hook to copy until a commit from a terminal has
+  installed the hooks again, over the network.
 - The base's `permissions.deny` now denies every session writes into `~/.cache/pre-commit`, by a
   command or a file tool. A commit from a terminal runs the hooks in it, outside every sandbox. The
   apply makes the folder on Linux. Sessions may still write other folders under `~/.cache` with such

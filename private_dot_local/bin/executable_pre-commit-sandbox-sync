@@ -17,7 +17,8 @@ session's folder does not have, and records the copy in that folder's own db.db.
 symlink that names the old place is rewritten, so a copied hook does not lead back to the shared
 folder. A binary file is copied as it is: a compiled Python file or a Go program can name the old
 path as information, and nothing is run from there by it. The shared folder is only read. It is
-locked against a pre-commit that is installing into it, and so is the session's folder.
+locked against a pre-commit that is installing into it, and so is the session's folder. A row of the
+session folder's db.db that leads outside that folder is not followed: a new copy replaces it.
 
 It refuses where PRE_COMMIT_HOME is unset, as in a terminal: there is no session folder to fill.
 
@@ -110,7 +111,12 @@ def sync(shared, own):
                 warn("left out %s at %s: its folder is not in %s" % (repo, ref, shared))
                 continue
             known = db.execute("SELECT path FROM repos WHERE repo = ? AND ref = ?", (repo, ref)).fetchone()
-            copy = known[0] if known and os.path.isdir(known[0]) else tempfile.mkdtemp(prefix="repo", dir=own)
+            copy = known[0] if known else ""
+            if copy and os.path.dirname(os.path.realpath(copy)) != own:
+                warn("replaced the row for %s at %s: %s is not in %s" % (repo, ref, copy, own))
+                copy = ""
+            if not os.path.isdir(copy):
+                copy = tempfile.mkdtemp(prefix="repo", dir=own)
             if top_up(source, copy):
                 copied += 1
                 print("copied %s at %s" % (repo, ref))
