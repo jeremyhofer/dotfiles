@@ -2,9 +2,9 @@
 """fleet-stop -- one record of the stops and holds that are on, for every seat to read.
 
 A stop keeps every seat away from what it names: a repository, a tool, or everything. A hold is a
-stop on one tool that ends by itself at a set time. A stop is one message to each running seat, and a
-seat that starts later is never told; this record is where it can find it. Nothing reads the record by
-itself yet: no launcher shows it and no CI trigger checks it.
+stop on one tool that ends by itself at a set time. A stop is one message to each running seat; a seat
+that starts while it is on is shown it by `fleet-canonicals`, and under a stop on everything the request
+queue refuses every request. No CI trigger checks the record yet.
 
 FILES. Under $FLEET_REQUESTS (default ~/.local/state/fleet-requests), the same root the request
 queue uses. Each writer appends only to its own folder, <writer>/stops.jsonl: JSON Lines, one record a
@@ -56,8 +56,8 @@ Stopping work (the rule for using this tool)
     lines say when to ask for one. The director starts it with the tool `fleet-stop`, which records why. Whoever starts a stop or a hold
     sends a message to each running seat that it reaches. If the director isn't running, start it yourself, for your own repository or for a tool you look after. For another seat's tool,
     ask that seat to start it. If that seat isn't running either, start the stop yourself, and tell Jeremy at once. Then leave the director a message.
-30. While a stop is on, change nothing it covers. The launcher doesn't show stops and `ci-trigger` doesn't refuse a run yet, so look
-    with `fleet-stop list`.
+30. While a stop is on, change nothing it covers. The launcher shows a starting seat the stops that are on. It tells a running
+    seat nothing, and `ci-trigger` doesn't refuse a run yet, so look with `fleet-stop list`.
     You can still read, send messages, and park. If you can't write in an entry, put its state in the handoff.
 31. When you meet a stop, leave your work as it is, even if it is half done. Stop any program or subagent of
     yours that is changing what the stop covers. Work on something it doesn't cover.
@@ -223,12 +223,13 @@ def entries():
     for _folder, rec in records:
         if rec.get("kind") in ("stop", "hold") and valid_covers(rec.get("covers")):
             if rec["kind"] == "hold" and (not isinstance(rec.get("until"), int)
+                                          or not 0 <= rec["until"] < 10 ** 11
                                           or not str(rec["covers"]).startswith("tool:")):
                 continue
             items.setdefault(rec["id"], dict(rec))
     ends = {}
     for _folder, rec in records:
-        if rec.get("kind") == "end" and rec.get("stop") in items:
+        if rec.get("kind") == "end" and isinstance(rec.get("stop"), str) and rec["stop"] in items:
             if may_end(rec["by"], items[rec["stop"]]):
                 ends.setdefault(rec["stop"], rec)
     result = []
@@ -257,7 +258,7 @@ def entries():
 
 
 def describe(e):
-    parts = [e["id"], e["kind"], e["covers"], "by " + e["by"], e.get("at", "")]
+    parts = [e["id"], e["kind"], e["covers"], "by " + e["by"], str(e.get("at", ""))]
     if isinstance(e.get("asked_by"), str) and FOLDER.fullmatch(e["asked_by"]):
         parts.insert(4, "asked by " + e["asked_by"])
     if e["kind"] == "hold":

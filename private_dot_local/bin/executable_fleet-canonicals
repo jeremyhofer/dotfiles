@@ -338,6 +338,15 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     --seat NAME places, reports and prunes only that declared canonical's
                     dated handoffs (not one of a canonical whose name extends NAME);
                     `request refresh` runs it before it writes the request.
+  leave <name> (--message TEXT | --message-file PATH) [--as REQUESTER]
+                    leave a message for a canonical that is not running. It reads it in its start
+                    text at its next `up`, `refresh` or `resume`, under "Messages left for you",
+                    after any order and before the handoff, and only once (a `resume --fork` shows
+                    it and marks nothing). At most 40 lines and 6000 characters, never cut. It is
+                    appended to the sender's own request folder (left.jsonl); who is sending is
+                    decided as for `request`. A seat the fleet record does not declare for this
+                    machine is refused. A running seat is warned about, not refused: it is not
+                    shown the message until it next starts.
   dedupe [--dry-run] [<name>]
                     enforce one session per canonical name, keeping the newest: stop the
                     older process(es), then delete their rows (transcripts are kept).
@@ -606,7 +615,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     acting on another (unless the requester is on request-any), one asking
                     for itself a verb request-own-verbs leaves out, a self-refresh
                     (unless allow-self-refresh), over the rate limits (3 per canonical, 10 for
-                    the fleet, per hour), while $FLEET_REQUESTS/PAUSED exists, a request whose
+                    the fleet, per hour), while $FLEET_REQUESTS/PAUSED exists, while a stop on everything that
+                    `fleet-stop` holds is on or its record cannot be read, a request whose
                     requester field is not its folder (forged), up/refresh/resume at 85%
                     of the 7-day window (unless exempt, or while `claude-usage-override status`
                     reports an override active), up/resume in an untrusted workspace,
@@ -6706,7 +6716,65 @@ def _asks_block(name: str):
     return "Answers to your questions", body, done
 
 
-START_BLOCKS = (asks_block,)
+LEFT_BLOCK_BYTES = 30000       # the messages left, UTF-8; the oldest is shown whatever its size
+STOPS_BLOCK_MAX = 20
+
+
+def left_block(name: str):
+    """The messages `leave` holds for NAME that it has not been shown, oldest first, or None. Each line of
+    a message is set in behind a bar, so none can pass for a line of the launcher's own. A seat's start
+    never fails for this."""
+    try:
+        q = queue_module()
+        found = q.left_for(name) if q is not None else []
+        if not found:
+            return None
+        shown, parts, used = [], [], 0
+        for m in found:
+            lines = [re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", " ", x) for x in m["text"].splitlines()]
+            item = "- from %s at %s:\n%s" % (m["by"], q.stamp(m["time"]), "\n".join("  | " + x for x in lines))
+            size = len(item.encode("utf-8", "replace"))
+            if shown and used + size > LEFT_BLOCK_BYTES:
+                break
+            shown.append(m)
+            parts.append(item.encode("utf-8", "replace").decode("utf-8"))     # a lone surrogate is "?"
+            used += size
+        more = len(found) - len(shown)
+        if more:
+            parts.append("(%d more message%s; %s at the next start. Each is in %s/<sender>/left.jsonl.)"
+                         % (more, "" if more == 1 else "s", "it shows" if more == 1 else "they show", q.QUEUE))
+    except (Exception, SystemExit):
+        err("warning: could not read the messages left for %s; starting it without them\n" % name)
+        return None
+
+    def done():
+        try:
+            q.mark_left_shown(name, shown)
+        except (Exception, SystemExit):
+            err("warning: could not record that %s was shown its messages; it may be shown them again\n" % name)
+    return "Messages left for you", "\n".join(parts), done
+
+
+def stops_block(name: str):
+    """The stops and holds that are on, or None. A record that cannot be read is said, never left out: a
+    seat that is told nothing would take it that nothing is stopped."""
+    heading = "Stops and holds that are on"
+    try:
+        q = queue_module()
+        found = q.stops_on() if q is not None else []
+        if not found:
+            return None
+        parts = ["- " + line for _e, line in found[:STOPS_BLOCK_MAX]]
+        if len(found) > len(parts):
+            parts.append("(%d more; `fleet-stop list` prints them all.)" % (len(found) - len(parts)))
+        parts.append("Change nothing that they cover.")
+        body = "\n".join(parts).encode("utf-8", "replace").decode("utf-8")
+    except (Exception, SystemExit):
+        body = "The record of stops could not be read. Run `fleet-stop list` before you change anything."
+    return heading, body, lambda: None
+
+
+START_BLOCKS = (left_block, stops_block, asks_block)
 
 
 def start_blocks(name: str) -> tuple:
@@ -8126,7 +8194,7 @@ def print_usage(stream) -> None:
 
 def main(argv: list) -> int:
     verb = argv[0] if argv else ""
-    if verb in ("request", "follow", "serve-requests", "snapshot", "presence"):
+    if verb in ("request", "follow", "serve-requests", "snapshot", "presence", "leave"):
         return run_queue(argv)
     if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset", "down", "stop",
                 "up", "start", "init", "refresh", "resume", "resume-at", "adhoc", "access"):

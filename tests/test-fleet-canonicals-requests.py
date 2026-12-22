@@ -2765,6 +2765,16 @@ def test_serve_refuses_a_malformed_request_or_verb(fleet):
     assert fleet.claude_calls() == "", "no refused request reached claude: %s" % fleet.claude_calls()
 
 
+def test_serve_stop_on_everything(fleet):
+    (fleet.Q / "director-canonical").mkdir(parents=True)
+    (fleet.Q / "director-canonical" / "stops.jsonl").write_text(json.dumps(
+        {"kind": "stop", "id": "s-all", "time": 0, "at": "x", "by": "director-canonical", "covers": "all",
+         "why": "everything is wrong"}) + "\n")
+    fleet.plant("r-s", "up", "alpha-canonical", "alpha-canonical")
+    fleet.serve()
+    fleet.expect("r-s", "refused", "stops", "a stop on everything refuses every request")
+
+
 def test_serve_paused(fleet):
     fleet.Q.mkdir(parents=True)
     (fleet.Q / "PAUSED").write_text("")
@@ -5996,6 +6006,7 @@ MUTANTS = [
          "test_serve_refuses_a_request_naming_another_requester_than_its_folder"),
     _off("verb", "a verb outside the four, or an option smuggled in a verb or name, is served", "test_serve_refuses_a_malformed_request_or_verb"),
     _off("paused", "a PAUSED queue is served", "test_serve_paused"),
+    _off("stops", "a request is served under a stop on everything", "test_serve_stop_on_everything"),
     _off("age", "a stale request is served", "test_serve_age"),
     _off("never_touch", "the never-touch canonical is acted on", "test_serve_never_touch"),
     _off("declared", "a canonical declared for another machine is acted on", "test_serve_declared_for_this_machine"),

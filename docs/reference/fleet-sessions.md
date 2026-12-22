@@ -121,6 +121,8 @@ seat's role, its program manager and the repositories it may write. A builder se
 | `$FLEET_REQUESTS/<requester>/<id>.running.json`, `<id>.served.json`, `<id>.cancelled.json` | `serve-requests`; `request cancel` | the same request, while its verb runs, once it is done with, or once withdrawn; removed after seven days | no |
 | `$FLEET_REQUESTS/<requester>/<id>.result.json` | `serve-requests`; `request cancel` | the outcome (`done`, `failed`, `refused` or `cancelled`), the check that refused it, the verb's output; or `waiting`, with the time the wait began, while a request for a working session stays queued; removed after seven days | no |
 | `$FLEET_REQUESTS/PAUSED` | the human | while it exists, the runner refuses every request | no |
+| `$FLEET_REQUESTS/<writer>/stops.jsonl` | `fleet-stop` | the stops and holds that writer started or ended, appended and never rewritten. A seat's start text lists those that are on. The runner refuses every request under a stop on everything, or while a record can't be read | no |
+| `$FLEET_REQUESTS/<writer>/left.jsonl` | `leave`; each launch and confirmed wake | the messages that writer left. In a seat's own folder, also which messages the seat was shown | no |
 | `$FLEET_REQUESTS/audit.jsonl` | `serve-requests` | one line per served or withdrawn request; the rate limits are counted from it. A line holds the id, verb, name and requester, never the reason (the request and its result keep that). Its id and name are never cut, and its other free-text fields are cut to 128 characters. Intake refuses an id or a name over 128. That refusal's line holds the first 128, and so does the line of a withdrawn file with such an id, or with such a name (a short-id request a seat wrote by hand). Each is marked `id_cut` or `name_cut`, with the whole text's sha256. In the root, which no seat may write, so a grant to write a request is not one to rewrite the history. Until 2026-12-05 it was `$FLEET_STATE/requests-audit.jsonl`, which the first pass copies here | no |
 | `$FLEET_STATE/seat-lines/<name>.md` | each launch of a seat that has role lines or duties | the one file handed to `claude` as `--append-system-prompt-file`: role lines, then duties | no |
 | `~/.local/share/fleet-canonicals/seat-lines.md` | the apply | the text of the role lines, with its `<...>` placeholders | with the dotfiles |
@@ -610,6 +612,7 @@ No notification is sent. The runner refuses, in this order, a request that:
   its file name), names a verb other than the six (`up`, `down`, `refresh`, `resume`, `init`, `adhoc`), or
   carries an option such as `--force` or `--stub`;
 - arrives while `requests/PAUSED` exists, or is older than `request-max-age`;
+- arrives under a stop on everything, or while the record of stops can't be read (`fleet-stop list`);
 - names a canonical on `never-touch`, or one the fleet record does not declare for this machine (an
   `adhoc-` name is checked instead as "An ad hoc session" below says);
 - names a canonical other than its requester, from a requester not on `request-any` (an ad hoc

@@ -45,7 +45,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   `wt-config-gen` (worktrunk's user config) · `worktrees-subvolume` (a clone's `.claude/worktrees` as
   a btrfs subvolume, so snapshots skip worktrees).
 - The fleet. `fleet-canonicals`: the long-running named sessions (status, up/down, refresh,
-  handoffs, the request queue, the presence mark: `presence set|clear|show`, `--human-ok`); skills
+  handoffs, the request queue, `leave` for a seat that isn't running, the presence mark: `presence set|clear|show`, `--human-ok`); skills
   `canonical-takeover` and `running-the-fleet`. `fleet-canonicals-queue`: behind
   `fleet-canonicals request`. `fleet-stop`: the record of stops and holds on repositories, tools or
   everything (`start`, `end`, `hold`, `list`, `check`). `asks`: the questions seats put to the person they work for, and the

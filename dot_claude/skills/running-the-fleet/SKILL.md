@@ -136,7 +136,7 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 
 Name what to stop (one repository, one tool or everything) and why. Where a seat asked you for the stop, pass
 `--asked-by <seat>`, so that it may end it too. Both verbs print the seats that run. The tool sends nothing: send the
-message to each running seat that the stop reaches. When you start a seat during a stop, tell it.
+message to each running seat that the stop reaches. A seat that starts during the stop is shown it.
 
 Tell the human at once, except for the smaller stop that line 6 of your seat's lines leaves for the weekly report.
 A seat or tool that the stop does not reach keeps working.

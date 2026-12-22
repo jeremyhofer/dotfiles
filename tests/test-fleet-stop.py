@@ -282,6 +282,16 @@ def test_asked_by_must_be_a_plain_name_and_the_help_says_who_may_end(fleet):
     assert "the seat named by --asked-by" in help_
 
 
+@pytest.mark.parametrize("bad", [{"kind": "end", "id": "m1", "stop": [1]}, {"kind": "stop", "id": "m2", "covers": "all", "at": 5},
+                                 {"kind": "hold", "id": "m3", "covers": "tool:ci", "until": 10 ** 30}],
+                         ids=["stop-not-a-name", "at-not-text", "until-past-any-clock"])
+def test_a_record_with_a_field_of_the_wrong_shape_crashes_no_reader(fleet, bad):
+    fleet.plant("s1", dict(bad, by="s1"))
+    for verb in (("list", "--past"), ("check", "--repo", "a")):
+        r = fleet.run(*verb)
+        assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr[-300:])
+
+
 # ---- who to tell -----------------------------------------------------------------------------
 
 START = ("start", "--covers", "repo:a", "--why", "x")
@@ -451,7 +461,7 @@ def test_help_carries_the_rule_lines_29_to_33(fleet):
 def test_help_claims_no_reader_that_does_not_exist(fleet):
     out = " ".join(fleet.run("--help").stdout.split())
     assert "The launcher shows each stop" not in out and "`ci-trigger` refuses a run" not in out
-    assert "doesn't show stops" in out and "doesn't refuse a run yet" in out
+    assert "shows a starting seat the stops that are on" in out and "doesn't refuse a run yet" in out
 
 
 # ---- a file another seat can plant -----------------------------------------------------------

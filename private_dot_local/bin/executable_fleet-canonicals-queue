@@ -53,6 +53,10 @@ directory $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals) that every sea
   <requester>/presence.jsonl      the writer's `set` and `clear` records of the presence mark, appended and
                                   never rewritten; opened without following a link (the section "the
                                   presence mark", above CHECKS, has the rules)
+  <requester>/stops.jsonl         `fleet-stop`'s records; the runner refuses every request under a stop on
+                                  everything, or while the record cannot be read
+  <requester>/left.jsonl          `leave`'s messages, and which of them a seat was shown (the section
+                                  "messages left for a seat", above CHECKS)
   PAUSED                          while it exists, every request is refused
   audit.jsonl                     one line per served or withdrawn request, appended by the runner
                                   alone. In the root, which no seat may write, so a grant to write a
@@ -146,6 +150,8 @@ import contextlib
 import errno
 import fcntl
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import math
 import os
@@ -2024,6 +2030,168 @@ def follow_wait(verb: str, name: str, num: str, wait: float, result: Path) -> in
         time.sleep(FOLLOW_POLL)
 
 
+# ---- the stops -------------------------------------------------------------------------------
+
+STOP_LINE_MAX = 300
+
+
+def stops_on() -> list[tuple[dict, str]]:
+    """(entry, one printable line) for each stop and hold that is on, read by `fleet-stop`'s own code
+    from this queue's root; empty where that tool is not installed. It raises, or exits as that tool
+    does, when the record cannot be read."""
+    cands = [os.environ.get("FLEET_STOP_TOOL"), HERE / "fleet-stop", HERE / "executable_fleet-stop"]
+    tool = next((Path(c) for c in cands if c and Path(c).is_file()), None)
+    if tool is None:
+        return []
+    loader = importlib.machinery.SourceFileLoader("fleet_stop", str(tool))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_stop", loader))
+    loader.exec_module(mod)
+    mod.REQUESTS = QUEUE
+    out = []
+    for e in mod.entries():
+        if e["status"] == "on":
+            line = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", mod.describe(e))
+            out.append((e, line if len(line) <= STOP_LINE_MAX else line[:STOP_LINE_MAX] + "\u2026"))
+    return out
+
+
+# ---- messages left for a seat ----------------------------------------------------------------
+#
+# Each sender appends to its own folder, <sender>/left.jsonl, and the launcher records what it showed a
+# seat in that seat's folder, in the same file name. The sender and the reader of a record are its
+# FOLDER, as a request's requester is: a record whose `by` is another name counts for nothing.
+
+LEFT_FILE = "left.jsonl"
+LEFT_MAX = 16 * 1024 * 1024
+LEAVE_USAGE = "usage: fleet-canonicals leave <seat> (--message TEXT | --message-file PATH) [--as <name>]"
+
+
+def open_left(path: Path, flags: int) -> tuple[int, int]:
+    """PATH opened without following a link and without blocking, as (descriptor, size): a regular
+    file with one link, of at most LEFT_MAX bytes, or OSError."""
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+    st = os.fstat(fd)
+    why = ("it is not a regular file" if not stat.S_ISREG(st.st_mode)
+           else "it has %d links" % st.st_nlink if st.st_nlink != 1
+           else "it is over %d bytes" % LEFT_MAX if st.st_size > LEFT_MAX else "")
+    if why:
+        os.close(fd)
+        raise OSError(0, why)
+    return fd, st.st_size
+
+
+def left_records() -> list[tuple[str, dict]]:
+    """(folder, record) for every record in every folder's left.jsonl. A file that cannot be read is
+    named on stderr and skipped, so that one seat's folder holds up no other seat's messages."""
+    out: list[tuple[str, dict]] = []
+    try:
+        folders = sorted(p for p in QUEUE.iterdir()
+                         if REQUESTER_SHAPE.fullmatch(p.name) and not p.is_symlink() and p.is_dir())
+    except OSError:
+        return out
+    for folder in folders:
+        try:
+            fd, _size = open_left(folder / LEFT_FILE, os.O_RDONLY)
+            with os.fdopen(fd, "rb") as fh:
+                data = fh.read(LEFT_MAX)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            print(f"warning: cannot read {folder / LEFT_FILE} ({exc.strerror or exc}); skipped", file=sys.stderr)
+            continue
+        for raw in data.split(b"\n"):
+            try:
+                rec = json.loads(raw.decode("utf-8", "replace"))
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(rec, dict) and rec.get("by") == folder.name and isinstance(rec.get("id"), str):
+                out.append((folder.name, rec))
+    return out
+
+
+def left_for(seat: str) -> list[dict]:
+    """The messages left for SEAT that it has not been shown, oldest first."""
+    records = left_records()
+    shown = {(r.get("from"), r.get("left")) for folder, r in records
+             if folder == seat and r.get("kind") == "shown"
+             and isinstance(r.get("from"), str) and isinstance(r.get("left"), str)}
+    out = [r for folder, r in records
+           if r.get("kind") == "left" and r.get("to") == seat and (folder, r["id"]) not in shown
+           and type(r.get("time")) is int and 0 <= r["time"] < 10 ** 11
+           and isinstance(r.get("text"), str) and r["text"].strip() and not message_problem(r["text"])]
+    # `ns` orders two messages left within one second: the later may cancel the earlier.
+    return sorted(out, key=lambda r: (r["time"], r["ns"] if type(r.get("ns")) is int else 0, r["id"]))
+
+
+def append_left(writer: str, rec: dict) -> None:
+    """Append REC to WRITER's own left.jsonl; OSError where it cannot."""
+    folder = QUEUE / writer
+    folder.mkdir(parents=True, exist_ok=True)
+    if folder.is_symlink():
+        raise OSError(0, "its folder is a link")
+    data = (json.dumps(rec) + "\n").encode("utf-8")     # ASCII, so no character of a message splits a line
+    fd, size = open_left(folder / LEFT_FILE, os.O_RDWR | os.O_APPEND | os.O_CREAT)
+    try:
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            data = b"\n" + data                          # end a torn line, so this record is on its own
+        if size + len(data) > LEFT_MAX:
+            raise OSError(0, "it is full: no reader takes more than %d bytes" % LEFT_MAX)
+        while data:
+            data = data[os.write(fd, data):]
+    finally:
+        os.close(fd)
+
+
+def left_record(writer: str, kind: str, **fields) -> dict:
+    t = now()
+    return dict({"kind": kind, "id": f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(t))}-{secrets.token_hex(4)}",
+                 "time": t, "ns": time.time_ns(), "at": stamp(t), "by": writer}, **fields)
+
+
+def mark_left_shown(seat: str, messages: list[dict]) -> None:
+    """Record, in SEAT's own folder, that it was shown each of MESSAGES."""
+    for m in messages:
+        append_left(seat, left_record(seat, "shown", **{"from": m["by"], "left": m["id"]}))
+
+
+def cmd_leave(argv: list[str]) -> int:
+    pos: list[str] = []
+    given = {"--message": "", "--message-file": "", "--as": ""}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            print(LEAVE_USAGE)
+            return 0
+        if a in given:
+            if i + 1 >= len(argv) or not argv[i + 1].strip():
+                die(f"leave: {a} needs a value\n{LEAVE_USAGE}")
+            given[a] = argv[i + 1].strip()
+            i += 2
+            continue
+        if a.startswith("-"):
+            die(f"leave: unknown option '{a}'\n{LEAVE_USAGE}")
+        pos.append(a)
+        i += 1
+    if len(pos) != 1 or not (given["--message"] or given["--message-file"]):
+        die(f"leave: need one seat and a message\n{LEAVE_USAGE}")
+    seat = pos[0]
+    text = message_given(given["--message"], given["--message-file"], "leave", LEAVE_USAGE, "Nothing was left.")
+    ok, why = declared_here(seat)
+    if not ok:
+        die(f"leave: {why}. Nothing was left: no start on this machine would show it.", 1)
+    writer = who_is_asking(given["--as"], "leave")
+    try:
+        append_left(writer, left_record(writer, "left", to=seat, text=text))
+    except OSError as exc:
+        die(no_grant("leave", QUEUE / writer, exc), 1)
+    print(f"left     a message for {seat} (from {writer}); it is shown when the seat next starts")
+    entry = park_seat(seat, config())
+    if (entry and entry.get("state") == "live") or live_pid_records(seat):
+        print(f"warning  {seat} is running, and a running seat is not shown it; to reach it now, send it a message")
+    return 0
+
+
 # ---- the checks ------------------------------------------------------------------------------
 # Each takes the request and the pass context and returns None to pass, or the reason it refuses.
 # They run in this order and the first refusal is the one recorded, so the cheap and certain ones
@@ -2159,6 +2327,18 @@ def check_paused(req: dict, ctx: Pass, path: Path) -> str | None:
     if (QUEUE / "PAUSED").exists():
         return f"the queue is paused ({QUEUE / 'PAUSED'} exists)"
     return None
+
+
+def check_stops(req: dict, ctx: Pass, path: Path) -> str | None:
+    """A stop on everything refuses every request. One that covers less refuses none here: the queue
+    does not know what a seat will change. A record that cannot be read refuses too, as `fleet-stop
+    check` never reads one as clear."""
+    try:
+        hits = [line for e, line in stops_on() if e["covers"] == "all"]
+    except (Exception, SystemExit):     # fleet-stop's own die has said why on stderr
+        return ("the record of stops could not be read (`fleet-stop list` says why), and an unread "
+                "record is never taken as clear")
+    return f"a stop on everything is on: {hits[0]}" if hits else None
 
 
 def check_age(req: dict, ctx: Pass, path: Path) -> str | None:
@@ -3625,6 +3805,7 @@ CHECKS = [
     ("folder", check_folder),
     ("verb", check_verb),
     ("paused", check_paused),
+    ("stops", check_stops),
     ("age", check_age),
     ("never-touch", check_never_touch),
     ("declared", check_declared),
@@ -4299,12 +4480,14 @@ def cmd_snapshot(argv: list[str]) -> int:
 
 
 def main() -> int:
-    verbs = ("request", "follow", "serve-requests", "live-holders", "snapshot", "presence")
+    verbs = ("request", "follow", "serve-requests", "live-holders", "snapshot", "presence", "leave")
     if len(sys.argv) < 2 or sys.argv[1] not in verbs:
-        die("usage: fleet-canonicals-queue request|follow|serve-requests|live-holders|snapshot|presence ... (run it as `fleet-canonicals`)")
+        die("usage: fleet-canonicals-queue request|follow|serve-requests|live-holders|snapshot|presence|leave ... (run it as `fleet-canonicals`)")
     verb, rest = sys.argv[1], sys.argv[2:]
     if verb == "presence":
         return cmd_presence(rest)
+    if verb == "leave":
+        return cmd_leave(rest)
     if verb == "live-holders":
         return cmd_live_holders(rest)
     if verb == "snapshot":

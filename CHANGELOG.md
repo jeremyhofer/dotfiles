@@ -57,8 +57,9 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
 
 A new tool, `fleet-stop`, deploys to `~/.local/bin`. It keeps one record of the stops and holds that are on (`start`,
 `end`, `hold`, `list`, `check`), in each seat's own `stops.jsonl` under the request queue's folder, and reads the queue's
-`PAUSED` file as a stop on everything without touching it. Nothing reads it yet: the launcher and the CI trigger are wired
-to it later. It reads and appends only a regular file with one link, of at most 16 MiB, and follows no link.
+`PAUSED` file as a stop on everything without touching it. A seat's start text lists the stops and holds that are on.
+The request runner refuses every request under a stop on everything. It does the same while the record can't be read.
+The CI trigger doesn't check the record yet. `fleet-stop` reads and appends only a regular file with one link, of at most 16 MiB, and follows no link.
 A stop started with `--asked-by <seat>` may be ended by that seat too.
 `start` and `hold` print the seats that run, for whoever starts the stop to send its message to.
 
@@ -70,7 +71,10 @@ Skills `fleet-messaging` and `parking-and-handoff` carry the accepted text on ha
   staged; a start reads the order, then the messages left, then the handoff.
 - The hub arms `fleet-wait` first and reads `fleet-canonicals status` after it: a park staged between two waits wakes
   neither. Skill `running-the-fleet` says so too, in `fleet-messaging`'s `hub-side.md` words.
-- `fleet-canonicals leave`, which these texts name, is not built yet, and the launcher shows no messages left.
+- `fleet-canonicals leave <seat> (--message TEXT | --message-file PATH)` leaves a message, at most 40 lines, for a seat
+  that isn't running. Its next `up`, `refresh` or `resume` shows it once, under "Messages left for you". It refuses a seat
+  the fleet record doesn't declare for this machine, and warns about one that runs. Records are in each sender's
+  `left.jsonl` under the request queue's folder.
 
 ---
 
