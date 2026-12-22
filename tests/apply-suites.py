@@ -1161,7 +1161,7 @@ def chezmoi_reading(rel: Path) -> str:
 # refuse data fail it all the same (measured, v2.74.2). `execute-template` reads or fails on both. The guard does
 # not read `.chezmoiignore`, which can be a template and differ by machine, so it refuses either way and a line that
 # says an apply reads or fails says on what condition. Another repository copies these words.
-UNLESS_IGNORED = " unless .chezmoiignore names its folder"
+UNLESS_IGNORED = " unless .chezmoiignore names a plain folder above it"
 
 
 def unless_ignored(rel: Path) -> str:

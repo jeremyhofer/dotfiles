@@ -1322,11 +1322,11 @@ KIND_TAIL = {
     "sub/.chezmoidata.yaml.bak": "an apply ignores it",
     "sub/.chezmoidata/.hidden.yaml": "an apply ignores it",
     "sub/.chezmoidata/.hid/a.yaml": "an apply ignores it",
-    "sub/.chezmoidata.yaml": "of a kind an apply reads unless .chezmoiignore names its folder",
+    "sub/.chezmoidata.yaml": "of a kind an apply reads unless .chezmoiignore names a plain folder above it",
     ".chezmoitemplates/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoitemplates directory",
     ".chezmoiscripts/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoiscripts directory",
     ".chezmoiexternals/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoiexternals directory",
-    "sub/.chezmoidata/README.md": "chezmoi fails: unknown format unless .chezmoiignore names its folder",
+    "sub/.chezmoidata/README.md": "chezmoi fails: unknown format unless .chezmoiignore names a plain folder above it",
 }
 
 

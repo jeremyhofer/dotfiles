@@ -827,8 +827,9 @@ That now holds before Python 3.14 too. There, a folder that can be listed and no
 hidden every finding. Such a folder now counts as not read, whatever it holds. So does a `.chezmoiroot` that is a
 loop, or that holds a NUL or names a loop.
 
-A line that says an apply reads or fails on data now ends "unless .chezmoiignore names its folder". For a
-same-bytes file that is read, the words are "of a kind an apply reads unless .chezmoiignore names its folder".
+A line that says an apply reads or fails on data now ends "unless .chezmoiignore names a plain folder above
+it". For a same-bytes file that is read, the words are "of a kind an apply reads unless .chezmoiignore names a
+plain folder above it".
 They replace "still read by an apply", which was false for `chezmoi cat` in a named folder.
 
 The three `.chezmoi<name>/` folders at the root that refuse data keep their words, since `cat` fails there even

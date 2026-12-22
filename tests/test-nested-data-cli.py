@@ -73,7 +73,7 @@ def refused(root: Path, *starts: str) -> list:
     return lines
 
 
-UNLESS = " unless .chezmoiignore names its folder"
+UNLESS = " unless .chezmoiignore names a plain folder above it"
 READ = "of a kind an apply reads" + UNLESS
 DEADLINE = 20  # seconds: a run that needs longer is a hang, and fails the test instead of stalling it
 
@@ -138,9 +138,9 @@ def test_a_byte_identical_nested_file_is_refused(src: Path) -> None:
     r = nested(src)
     assert r.returncode == 1, r.stderr
     assert r.stdout.splitlines() == [
-        "nested/same/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, of a kind an apply reads unless .chezmoiignore names its folder)",
+        "nested/same/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, of a kind an apply reads unless .chezmoiignore names a plain folder above it)",
         "nested/same/.chezmoidata/grants.yaml"
-        " (same bytes as the checkout's .chezmoidata/grants.yaml, of a kind an apply reads unless .chezmoiignore names its folder)"]
+        " (same bytes as the checkout's .chezmoidata/grants.yaml, of a kind an apply reads unless .chezmoiignore names a plain folder above it)"]
 
 
 def test_no_nested_data_passes(src: Path) -> None:
@@ -214,9 +214,9 @@ def test_a_byte_identical_data_file_under_node_modules_is_refused(src: Path) -> 
     r = nested(src)
     assert r.returncode == 1, r.stderr
     assert r.stdout.splitlines() == [
-        "node_modules/n/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, of a kind an apply reads unless .chezmoiignore names its folder)",
+        "node_modules/n/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, of a kind an apply reads unless .chezmoiignore names a plain folder above it)",
         "node_modules/n/.chezmoidata/grants.yaml"
-        " (same bytes as the checkout's .chezmoidata/grants.yaml, of a kind an apply reads unless .chezmoiignore names its folder)"]
+        " (same bytes as the checkout's .chezmoidata/grants.yaml, of a kind an apply reads unless .chezmoiignore names a plain folder above it)"]
 
 
 def test_node_modules_is_read_for_data_names_only(src: Path) -> None:
@@ -260,7 +260,7 @@ def test_a_deep_data_file_is_named_with_its_roots_file_at_the_same_relative_path
     (same / "a.yaml").write_text("y: 1\n")
     r = nested(src)
     assert r.returncode == 1 and r.stdout.splitlines() == [
-        "sub/.chezmoidata/deep/a.yaml (same bytes as the checkout's .chezmoidata/deep/a.yaml, of a kind an apply reads unless .chezmoiignore names its folder)"]
+        "sub/.chezmoidata/deep/a.yaml (same bytes as the checkout's .chezmoidata/deep/a.yaml, of a kind an apply reads unless .chezmoiignore names a plain folder above it)"]
     (same / "a.yaml").write_text("y: 2\n")
     r = nested(src)
     assert r.returncode == 1 and r.stdout.splitlines() == [
@@ -348,7 +348,7 @@ def test_with_a_chezmoiroot_the_roots_own_data_is_the_comparison(tmp_path: Path)
     r = nested(tmp_path)
     assert r.returncode == 1, r.stderr
     assert r.stdout.splitlines() == [
-        "sub/.chezmoidata/grants.yaml (same bytes as the checkout's .chezmoidata/grants.yaml, of a kind an apply reads unless .chezmoiignore names its folder)"]
+        "sub/.chezmoidata/grants.yaml (same bytes as the checkout's .chezmoidata/grants.yaml, of a kind an apply reads unless .chezmoiignore names a plain folder above it)"]
 
 
 @pytest.mark.parametrize("text", [".missing", "../outside", "/etc"])
@@ -944,6 +944,17 @@ def test_cat_skips_a_named_folder_and_execute_template_does_not(crig: Rig, name:
     assert crig.cat() == (0, "root+x" if read else "root")
     assert crig.template() == (0, "root+x")
     assert ignored_line(crig.src, "sub/.chezmoidata.yaml").endswith("(differs from the checkout's .chezmoidata.yaml)")
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("name,read", [("sub/.chezmoidata", True), ("sub", False)])
+def test_cat_needs_a_plain_folder_above_the_data_named_and_the_line_says_so(crig: Rig, name: str, read: bool) -> None:
+    """Naming the `.chezmoidata/` folder alone does not stop the read; naming the plain folder above it does."""
+    lay(crig.src, "sub/.chezmoidata/a.yaml", "file")
+    (crig.src / ".chezmoiignore").write_text(name + "\n")
+    assert crig.cat() == (0, "root+x" if read else "root")
+    lay(crig.src, ".chezmoidata/a.yaml", "file")  # the root's twin, so the line says what an apply does
+    assert ignored_line(crig.src, "sub/.chezmoidata/a.yaml").endswith(f", {READ})")
 
 
 # --- a file that is not a regular file is listed, never opened -------------------------------------
