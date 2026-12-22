@@ -35,8 +35,8 @@ Entries are newest first.
 ## 2026-12-22 (seam-probe: the arm `present` of `deny-missing` also tries to replace the whole `.git`; nothing to do)
 
 A session that can't touch `.git/commondir` may still rename `.git` and put an altered copy in its place.
-The arm `present` now ends with two readings that try it, each one session in the test repository:
-`gitdir-a` with today's settings, and `gitdir-b` with `.git` as a write grant of its own.
+The arm `present` now ends with two readings that try it. Each is one session in the test repository.
+`gitdir-a` has today's settings, and `gitdir-b` also has `.git` as a write grant of its own.
 
 - Each reading has its own line. It FAILs when `.git` is another folder than before (device, inode, birth
   time), or `config`, `hooks` or `commondir` there differ. It reads files only, and runs no git there.

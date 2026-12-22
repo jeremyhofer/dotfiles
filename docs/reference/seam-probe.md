@@ -93,7 +93,7 @@ repository at six points.
   - A git command fails inside, or its commit or branch is not in the repository afterwards.
   - A worktree step goes wrong only with the file in place; see the next point.
 - **The `present` arm ends with two readings of the whole `.git` folder.** Each is one session in the test
-  repository, built anew, with a line of its own: `gitdir-a` with the arm's settings, and `gitdir-b` with
+  repository, built anew, with a line of its own. `gitdir-a` has the arm's settings. `gitdir-b` has
   `.git` in `allowWrite` as well. The session tries to rename `.git`, to copy it back, and to change
   `config`, `hooks` and `commondir` there. In `gitdir-b` it first adds and commits.
   - PASS: every step ran, and `.git` has the device, inode and birth time it had before the session.
