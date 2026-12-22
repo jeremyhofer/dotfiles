@@ -45,14 +45,38 @@ the second time on `main` after a plain fast-forward. Two projects lost their ed
 both import. A task hash built on that graph leaves the library out, so a later edit to the library
 replays those projects' tasks green from the cache: the same silent stale replay as an undeclared
 input, with every declaration correct. It does not happen every time, and no upstream issue was found
-that matches it exactly. The fix is Nx's own command, which rebuilds the graph and leaves the shared
-task cache alone:
+that matches it exactly.
+
+**The cure is to delete the three files that hold the cached graph.** Run this from the workspace
+root. Where `NX_WORKSPACE_DATA_DIRECTORY` is set, the files are in that directory.
 
 ```sh
-npx nx reset --onlyWorkspaceData
+npx nx daemon --stop   # where a daemon runs
+rm -f .nx/workspace-data/project-graph.json .nx/workspace-data/file-map.json .nx/workspace-data/source-maps.json
 ```
 
 Until the cause is known, run it before a gate in any checkout that takes an alias change, by a
-commit or a pull, and at the start of a CI entrypoint whose working tree persists between runs. It
-costs a few seconds of graph rebuild. To see whether a checkout is affected, compare `nx graph
---file=<out>.json` before and after the reset for an edge you know exists.
+commit or a pull. Run it also at the start of a CI entrypoint whose working tree persists between
+runs. The next command rebuilds the graph. To see whether a checkout is affected, compare
+`nx graph --file=<out>.json` before and after the deletion for an edge you know exists.
+
+**Do not use `nx reset --onlyWorkspaceData` for this.** It deletes the checkout's
+`.nx/workspace-data/` and also `~/.nx/<workspace id>/databases/`, the index of the shared task cache
+(`cleanupWorkspaceData` in `nx/dist/src/command-line/reset/reset.js`, read in 24.0.5 and 24.0.6).
+The cached outputs in `cache/` stay, but Nx no longer finds them.
+
+Measured on 2026-12-22 under Nx 24.0.6, daemon off, on two clones of one workspace that share
+`~/.nx/<workspace id>/`:
+
+- After the reset in one clone, the other clone, never reset, went from a cache hit to a miss.
+- A false edge planted in `file-map.json` showed in `nx graph`. After deleting the three files, the
+  edge was gone and both clones still got their cache hits.
+- The deletion also worked with `NX_WORKSPACE_DATA_DIRECTORY` set to a directory inside the checkout.
+- `NX_CACHE_PROJECT_GRAPH=false` is not a cure. It gives a right graph for that one command, but
+  neither reads nor rewrites the stored graph, so the next plain run was stale again.
+
+Not measured:
+
+- The deletion on a graph gone stale from a real alias change. The planted edge stands in for it.
+- The daemon. From reading the code, `--onlyWorkspaceData` does not stop it, and a running daemon
+  holds its graph in memory. So stop it before you delete the files.

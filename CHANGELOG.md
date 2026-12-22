@@ -51,6 +51,20 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (a stale Nx project graph: delete three files, do not reset, `working-with-nx`; ACTION)
+
+ACTION, for a repository whose own script or CI entrypoint runs `nx reset --onlyWorkspaceData`:
+replace that command with the step below. The reset also deletes the shared task cache's index, so
+every checkout of the repository loses its cache hits (measured under Nx 24.0.6).
+
+```sh
+npx nx daemon --stop   # where a daemon runs
+rm -f .nx/workspace-data/project-graph.json .nx/workspace-data/file-map.json .nx/workspace-data/source-maps.json
+```
+
+Run it from the workspace root. Where `NX_WORKSPACE_DATA_DIRECTORY` is set, the three files are in
+that directory. The skill `working-with-nx` gave the reset before this change.
+
 ## 2026-12-22 (`claude-usage-report --phases`, and a Sittings section in the weekly readout; nothing to do)
 
 Nothing to do. `claude-usage-report --phases` splits each session into start, resume, work and park, and
