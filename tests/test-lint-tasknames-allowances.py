@@ -536,8 +536,8 @@ def test_the_nx_build_file_is_nx_json(box):
     (alpha / "nx.json").write_text("{}")
     (box / "bin").mkdir(exist_ok=True)
     npx = box / "bin" / "npx"
-    npx.write_text(f"#!{sys.executable}\nimport sys\n"
-                   "print('[\"app\"]' if 'projects' in sys.argv else '{\"targets\": {\"foo\": {}}}')\n")
+    npx.write_text(f"#!{sys.executable}\n"
+                   "print('{\"graph\": {\"nodes\": {\"app\": {\"data\": {\"targets\": {\"foo\": {}}}}}}}')\n")
     npx.chmod(0o755)
     r = lint(box, allow=allowance(path="nx.json"))
     assert "INFO  [nx:app] foo: allowed" in r.stdout, out(r)

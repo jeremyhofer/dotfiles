@@ -124,5 +124,126 @@ def test_a_check_that_reaches_a_live_target_is_still_faulted(repo):
     assert "ERROR [just] check-site: triad" in r.stdout, out(r)
 
 
+# ---- the Nx reader -----------------------------------------------------------------------------
+# A stand-in `npx` answers for the failures and odd outputs; the last tests run the real Nx that
+# this checkout installs, since only it shows what Nx does with a project it cannot read.
+
+def graph(**targets):
+    """The document `nx graph --print` writes, for projects given as name=[target, ...]."""
+    nodes = {n: {"name": n, "data": {"targets": {t: {} for t in ts}}} for n, ts in targets.items()}
+    return json.dumps({"graph": {"nodes": nodes, "dependencies": {}}}, indent=2) + "\n"
+
+
+def stub_nx(repo, stdout="", stderr="", code=0):
+    (repo / "nx.json").write_text("{}")
+    bin_ = repo.parent / "bin"
+    bin_.mkdir(exist_ok=True)
+    npx = bin_ / "npx"
+    npx.write_text(f"#!{sys.executable}\nimport sys\n"
+                   "if sys.argv[1:] != ['--no-install', 'nx', 'graph', '--print']:\n"
+                   "    sys.exit('unexpected call: ' + ' '.join(sys.argv[1:]))\n"
+                   f"sys.stdout.write({stdout!r})\nsys.stderr.write({stderr!r})\nsys.exit({code})\n")
+    npx.chmod(0o755)
+
+
+def lint_nx(repo, **extra):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LINT_TASKNAMES_", "NX_"))}
+    env.update(HOME=str(repo.parent / "home"), PATH=f"{repo.parent / 'bin'}{os.pathsep}{env['PATH']}")
+    env.update(extra)
+    return subprocess.run([sys.executable, str(TOOL), str(repo)], capture_output=True, text=True, env=env)
+
+
+def refused(r):
+    assert r.returncode == 2 and "READER ERROR [nx]" in r.stderr, out(r)
+    assert "clean." not in r.stdout and "Traceback" not in r.stderr, out(r)
+
+
+def test_one_graph_call_gives_every_projects_targets(repo):
+    stub_nx(repo, graph(app=["build:app", "test"], lib=["lint:lib"]))
+    r = lint_nx(repo)
+    assert r.returncode == 1 and "nx(3)" in r.stdout, out(r)
+    assert "[nx:app] build:app" in r.stdout and "[nx:lib] lint:lib" in r.stdout, out(r)
+
+
+def test_text_before_the_graph_is_read_past(repo):
+    stub_nx(repo, "\n NX   Daemon is not running\n{ not json\n{\"note\": 1}\n" + graph(app=["build:app"]))
+    r = lint_nx(repo)
+    assert r.returncode == 1 and "[nx:app] build:app" in r.stdout, out(r)
+
+
+GOOD = graph(app=["test"])
+UNREADABLE = {
+    "nothing": "",
+    "not json": "Something went wrong\n",
+    "a cut document": GOOD[:len(GOOD) // 2],
+    "text after the document": GOOD + "and more\n",
+    "a list": "[]\n",
+    "no graph": "{}\n",
+    "no nodes": '{"graph": {}}\n',
+    "no project": graph(),
+    "a node with no data": '{"graph": {"nodes": {"app": {}}}}\n',
+    "targets that are not a table": '{"graph": {"nodes": {"app": {"data": {"targets": []}}}}}\n',
+}
+
+
+@pytest.mark.parametrize("label", sorted(UNREADABLE))
+def test_an_unreadable_or_empty_graph_is_refused(repo, label):
+    stub_nx(repo, UNREADABLE[label])
+    refused(lint_nx(repo))
+
+
+def test_a_failed_call_is_refused_even_with_a_graph_on_stdout(repo):
+    stub_nx(repo, GOOD, "boom\n", 1)
+    refused(lint_nx(repo))
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_a_partial_graph_notice_is_refused(repo, stream):
+    notice = "\n \x1b[33mNX\x1b[0m   An error occurred while processing the project graph. Showing partial graph.\n\n"
+    if stream == "stdout":
+        stub_nx(repo, notice + GOOD)
+    else:
+        stub_nx(repo, GOOD, notice)
+    r = lint_nx(repo)
+    refused(r)
+    assert "partial graph" in r.stderr, out(r)
+
+
+def test_a_missing_npx_is_refused(repo):
+    (repo / "nx.json").write_text("{}")
+    refused(lint_nx(repo, PATH=str(repo.parent / "home")))
+
+
+def real_nx(repo, **projects):
+    """An Nx workspace using this checkout's Nx, with each project's `project.json` text nested."""
+    modules = HERE.parent / "node_modules"
+    assert (modules / ".bin/nx").exists(), "run a frozen install: this test runs the repository's Nx"
+    (repo / "node_modules").symlink_to(modules)
+    (repo / "nx.json").write_text("{}")
+    (repo / "package.json").write_text('{"name": "fixture", "version": "0.0.0"}')
+    for name, text in projects.items():
+        (repo / "packages" / name).mkdir(parents=True)
+        (repo / "packages" / name / "project.json").write_text(text)
+    # Nx's own directories stay inside the workspace they serve, and no outer NX_ variable reaches it.
+    return lint_nx(repo, NX_DAEMON="false", NX_ISOLATE_PLUGINS="false",
+                   NX_CACHE_DIRECTORY=str(repo / ".nx/cache"),
+                   NX_WORKSPACE_DATA_DIRECTORY=str(repo / ".nx/workspace-data"))
+
+
+def project(name, target):
+    return json.dumps({"name": name, "targets": {target: {"command": "true"}}})
+
+
+def test_real_nx_a_bad_name_in_a_nested_project_json_is_refused(repo):
+    r = real_nx(repo, a=project("a", "test"), b=project("b", "build:planted"))
+    assert r.returncode == 1 and "ERROR [nx:b] build:planted: separator" in r.stdout, out(r)
+
+
+@pytest.mark.parametrize("label,second", [("does not parse", '{"name": "b",'),
+                                          ("repeats a name", project("a", "build:planted"))])
+def test_real_nx_a_project_it_cannot_take_is_refused(repo, label, second):
+    refused(real_nx(repo, a=project("a", "test"), b=second))
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))
