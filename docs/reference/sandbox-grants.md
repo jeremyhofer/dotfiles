@@ -502,6 +502,35 @@ sandbox-grants list --all
 
 `sh setup/overlay-doctor` runs it as an advisory tier and prints the count.
 
+### Folders the check does not open
+
+The domain lists folders in `~/.dotlocal/sandbox-grants/skip`
+([format](private-layer.md#folders-sandbox-grants-check-does-not-open-dotlocalsandbox-grantsskip)).
+`check` opens, lists and stats nothing in them. That holds for each way into one:
+
+- the folder's own path, or a grant above it or inside it;
+- a symlink that leads into it;
+- a `.git` file or a setting that names a place in it;
+- the folder's real path, where the folder or a parent of it is a link.
+
+To tell a link, the check reads the folder's own name without following it.
+
+Each folder is a `NOT CHECKED` line on every run, before the other lines. It is no finding and changes
+no exit status. The clean summary counts the folders not checked. Each git line of a grant
+that reaches one names it, because its count of repositories may be short. `overlay-doctor` adds the
+count of folders to its Tier G line.
+
+A listed folder changes what other lines can show:
+
+- A repository settings file in a listed folder reads as absent.
+- A repository settings file that is a link into one is a line on stderr, and the run exits 2.
+- A seat's composed launch settings can omit a grant. The launcher makes some grants only for a folder
+  it finds. It does not find one that is listed or lies in a listed one.
+- No `NO DIR` line is printed for a row in one.
+
+Limits: a bind mount of a listed folder elsewhere is not told apart. `fleet-decl`, which the check
+starts to read the fleet record, is not held by the list.
+
 A seat whose own composed launch settings set `sandbox.allowUnsandboxedCommands` to `false` is
 admin-required too, unless the managed settings set it `true`. Then each grant in a declared repository file
 in its launch folder, or above it, is an `INERT` line naming the seat.

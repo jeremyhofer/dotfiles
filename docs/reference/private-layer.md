@@ -1102,6 +1102,35 @@ nothing and is counted in the summary. A changed value is a different line, so i
 lines and lines starting with `#` are ignored. A file named by the option or the variable that does not exist
 is a usage error; a missing default file is not.
 
+## Folders `sandbox-grants check` does not open: `~/.dotlocal/sandbox-grants/skip`
+
+`sandbox-grants check` walks the folders that write grants cover, to find Git repositories in them. A
+domain with a folder that no session may look into lists it here. `overlay-doctor` runs the same
+check, so it holds there too. The base names no folder.
+
+The file and what reads it:
+
+| File | Read by | Without it |
+| --- | --- | --- |
+| `~/.dotlocal/sandbox-grants/skip` | `sandbox-grants check` | every granted folder is walked |
+
+The file holds one folder per line, absolute or starting `~/`. Blank lines and lines starting with `#`
+are ignored.
+
+```text
+# ~/.dotlocal/sandbox-grants/skip
+~/.cache/example-vault
+```
+
+A line holds one path: no `*`, `?`, `[` or `{`, no `.` or `..` component, and no comment after it.
+
+A line that breaks this, or a file that exists and cannot be read, is exit 2 before anything is walked.
+No option or variable points the tool at another file.
+
+`check` opens, lists and stats nothing in a listed folder, also when a link or another grant leads
+there. It prints one `NOT CHECKED` line for each folder on every run.
+[`sandbox-grants.md`](sandbox-grants.md#folders-the-check-does-not-open) has the limits.
+
 ## Private rules for one clone: `~/.dotlocal/local-context/`
 
 Claude Code loads `CLAUDE.local.md` at a repository's root after `CLAUDE.md`, for every session in the

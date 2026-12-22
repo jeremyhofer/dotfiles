@@ -667,6 +667,10 @@ stub_sg() { # $1 exit status, $2 stdout
 sgrun() { out=$(PATH="$tmp/sgbin:$tmp/dombin:$PATH" SANDBOX_GRANTS_FILE="$1" OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?; }
 stub_sg 0 "sandbox-grants: every in-session grant (3) is in ~/.claude/settings.json"; sgrun "$tmp/sg.json"
 printf '%s\n' "$out" | grep -q 'OK .*Tier G' || { echo "FAIL(G1): clean grants not reported"; echo "$out"; exit 1; }
+# A folder the domain declares as not checked: the OK line must say so.
+stub_sg 0 "NOT CHECKED  ~/planted (declared)"; sgrun "$tmp/sg.json"
+printf '%s\n' "$out" | grep -q 'OK .*Tier G.*1 declared folder(s) not checked' || { echo "FAIL(G1b): a folder not checked is not counted"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q 'planted' && { echo "FAIL(G1b): the tier names a path"; echo "$out"; exit 1; }
 stub_sg 1 "MISSING  write grant ~/a (a) is not in x
 INERT    p: sandbox.excludedCommands in /r/.claude/settings.local.json"; sgrun "$tmp/sg.json"
 [ "$rc" -eq 0 ] || { echo "FAIL(G2): findings changed the exit status to $rc"; echo "$out"; exit 1; }

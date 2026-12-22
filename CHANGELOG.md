@@ -760,6 +760,22 @@ decided. To undo it, revert this entry's commit, then apply, and change your hoo
 
 ---
 
+## 2026-12-21 (sandbox-grants check skips the folders a domain lists; ACTION where a domain has a private one)
+
+- **ACTION, before the apply, where a machine holds a folder that sessions may not look into.** The private
+  layer adds it to `dot_dotlocal/sandbox-grants/skip`. That deploys to `~/.dotlocal/sandbox-grants/skip`.
+  It takes one absolute or `~/` path a line, with no pattern.
+  - Deploy that file with the private layer's apply first.
+  - Do not run `sandbox-grants check` or `overlay-doctor` on that machine until both are applied.
+  - A domain with no such folder does nothing.
+- `check` walks the folders that write grants cover. It now opens, lists and stats nothing in a listed
+  folder, also when a link or another grant leads there, and prints a `NOT CHECKED` line for it on every run.
+- A line that is not one path, or a list that cannot be read, is exit 2 before anything is walked.
+- `overlay-doctor`'s Tier G line counts the folders not checked.
+
+Deployed files: `private_dot_local/bin/executable_sandbox-grants`,
+`dot_claude/skills/sandbox-grants/SKILL.md`, `dot_claude/tooling-reference.md`.
+
 ## 2026-12-21 (sandbox-grants check: grants that reach another repository's git hooks, and each seat's launch settings; nothing to do)
 
 No private-layer change. `check` can now report lines on a machine that was clean before, and exit 1 or 2.

@@ -152,6 +152,19 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
   5. where the sandbox is ADMIN-REQUIRED, each grant in a repository settings file
      the fleet record declares, which Claude Code then ignores (below).
 
+FOLDERS NOT CHECKED. ~/.dotlocal/sandbox-grants/skip, which the domain supplies, names folders that `check` must
+not look into, one absolute or ~/ path a line; blank lines and lines starting with # are ignored. No pattern, no . or
+.. component, no comment after a path. check opens, lists and stats nothing in such a folder, whether it gets there
+by the path, by a link, through a grant above or inside it, or through a .git file or a setting that names a place in
+it; where the folder or a parent of it is a link, the real path is declared too. It looks at the folder's own name,
+to tell a link. Each folder is a NOT CHECKED line on every run, before the other lines. That line is no finding and
+does not change the exit status; the clean summary and each git line of a grant that reaches the folder say that the
+folder was not checked. A file that exists and cannot be read, or a line that is not such a path, is exit 2 before
+anything is walked, and nothing else prints. No file means no folder. LIMITS: a bind mount of the folder elsewhere is
+not told apart; a program the check starts (fleet-decl, which reads the record) is not held by this list; and a
+composed launch setting does not show a grant that the launcher makes only for a folder it finds, where that folder
+is a declared one or lies in one.
+
 COMPOSED LAUNCH SETTINGS. For each seat the fleet record gives a canonicalLaunchSettings, the check composes what a
 launch of it passes with --settings, by calling fleet-canonicals' compose_settings (the seat's launch file, the
 record's reach and the request queue's grants), and reads that as one more source, "the composed launch settings of
@@ -203,7 +216,7 @@ fleet-decl on PATH to read it is a line on stderr, and the run exits 2.
     sandbox-grants list      the in-session rows, one per line: tool, kind, value
     sandbox-grants list --all  every row, with in-session or not, and `kept out of sessions` on a keptOut row
 
-Exit status: 0 nothing to report in what is read (for the kept-out and git checks: none of the sources above
+Exit status (a NOT CHECKED line changes none): 0 nothing to report in what is read (for the kept-out and git checks: none of the sources above
 reaches a keptOut row or another repository's hooks or config; the sources not read, the working directory among them,
 can still); 1 findings; 2 bad usage, a seat whose launch settings cannot be composed, or a
 file it must read is unreadable or malformed (the grants copy, the settings file, a managed file, the fleet
@@ -214,13 +227,16 @@ lines still print first).
 Files: the grants copy at $SANDBOX_GRANTS_FILE, default ~/.local/share/dotfiles/sandbox-grants.json;
 the user settings at ~/.claude/settings.json; the managed directory /etc/claude-code (Linux) or
 /Library/Application Support/ClaudeCode (macOS). Each has a flag above, for tests and for reading
-another copy. Python 3.9 standard library only.
+another copy. The list of folders not checked, ~/.dotlocal/sandbox-grants/skip, has no flag: a run cannot be pointed
+away from it. Python 3.9 standard library only.
 """
 
+import builtins
 import errno
 import glob
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import platform
@@ -253,6 +269,150 @@ class MatcherUnavailable(Unreadable):
 def home_path(p):
     home = os.path.expanduser("~")
     return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
+
+
+# ---- the folders the domain declares as not checked ------------------------------------------------------------
+SKIP_FILE = "~/.dotlocal/sandbox-grants/skip"
+SKIP_PATTERN_CHARS = "*?[{"
+
+
+class Skips:
+    """The folders declared in SKIP_FILE, and the test of whether a call on a path would look into one. install()
+    puts that test under every call of this process that opens, lists or stats a path, the calls of the modules it
+    loads included, so no caller has to remember it. A turned-away call fails as on a missing path."""
+
+    def __init__(self, folders=()):
+        self.lstat, self.readlink = os.lstat, os.readlink
+        # macOS's file system ignores case by default, so there one folder has many spellings.
+        self.fold = str.casefold if sys.platform == "darwin" else str
+        self.shown = [home_path(f) for f in folders]
+        self.paths, self.parts, self.links = [], [], {}  # paths: (path, how the declaration shows it)
+        for f in folders:
+            self.add(f, home_path(f))
+        # A declared folder may be a link, or lie behind one: its real path is declared with it. This follows the
+        # folder's own name, and never goes into a folder already declared.
+        for f in folders:
+            real = self.walk(f, True, own=self.split(f))[1]
+            if real is not None:
+                self.add(real, home_path(f))
+
+    def split(self, path):
+        return [self.fold(c) for c in path.split("/") if c]
+
+    def add(self, path, shown):
+        if (path, shown) not in self.paths:
+            self.paths.append((path, shown))
+            self.parts.append(self.split(path))
+
+    def inside(self, comps, own=None):
+        comps = [self.fold(c) for c in comps]
+        return any(comps[:len(p)] == p and not comps == p == own for p in self.parts)
+
+    def walk(self, path, follow, own=None):
+        """(True, None) when a call on PATH would reach a declared folder or anything in one; else (False, the
+        real path, or None where it cannot be followed to the end). It goes a name at a time, as the kernel
+        does, and tests each step BEFORE it looks at it. FOLLOW: a link as the last name is followed. OWN is a
+        declared folder whose own name may be looked at."""
+        todo = [c for c in os.path.join(os.getcwd(), path).split("/") if c]
+        done, hops = [], 0
+        while todo:
+            c = todo.pop(0)
+            if c == ".":
+                continue
+            if c == "..":
+                del done[-1:]
+                continue
+            done.append(c)
+            if self.inside(done, own):
+                return True, None
+            if not todo and not follow:
+                break
+            step = "/" + "/".join(done)
+            if step not in self.links:
+                try:
+                    self.links[step] = self.readlink(step) if stat.S_ISLNK(self.lstat(step).st_mode) else None
+                except OSError:
+                    return False, None
+            target = self.links[step]
+            if target is not None:
+                hops += 1
+                if hops > 40:
+                    return False, None
+                done = [] if target.startswith("/") else done[:-1]
+                todo = [x for x in target.split("/") if x] + todo
+        return self.inside(done, own), "/" + "/".join(done)
+
+    def holds(self, path, follow=True):
+        return bool(self.parts) and self.walk(os.fsdecode(path), follow)[0]
+
+    def install(self):
+        def guarded(mod, name, follows):
+            real = getattr(mod, name)
+
+            def call(path=".", *args, **kwargs):
+                if not isinstance(path, int):
+                    follow = follows and kwargs.get("follow_symlinks", True)
+                    if name == "open" and mod is os and args and args[0] & os.O_NOFOLLOW:
+                        follow = False
+                    if self.holds(os.fspath(path), follow or os.fsdecode(path).endswith("/")):
+                        raise FileNotFoundError(errno.ENOENT, "in a folder declared as not checked", path)
+                return real(path, *args, **kwargs)
+
+            setattr(mod, name, call)
+
+        if self.parts:
+            for name, follows in (("lstat", False), ("readlink", False), ("stat", True), ("access", True),
+                                  ("listdir", True), ("scandir", True), ("open", True)):
+                guarded(os, name, follows)
+            guarded(builtins, "open", True)
+            guarded(io, "open", True)
+
+
+SKIPS = Skips()
+
+
+def skip_problem(line):
+    """Why LINE is not an entry of SKIP_FILE, or None."""
+    if not (line.startswith("/") or line.startswith("~/")):
+        return "it is not an absolute path or a ~/ path"
+    if any(c in line for c in SKIP_PATTERN_CHARS):
+        return "it holds a pattern character (%s)" % " ".join(SKIP_PATTERN_CHARS)
+    if "\0" in line:
+        return "it holds a NUL character"
+    if re.search(r"\s#", line):
+        return "a comment goes on its own line"
+    if any(c in (".", "..") for c in line.split("/")):
+        return "it holds a . or .. component"
+    return None
+
+
+def load_skips():
+    """The folders SKIP_FILE declares, as absolute paths; [] when there is no such file. Anything else that stops
+    the reading, or a line that is not one path, is Unreadable: a folder left out of the list would be walked."""
+    f = os.path.expanduser(SKIP_FILE)
+    parent = os.path.dirname(f)
+    try:
+        os.lstat(f)
+    except FileNotFoundError:
+        if os.path.islink(parent) and not os.path.exists(parent):
+            raise Unreadable("the list of folders not checked, %s, lies behind a link that leads nowhere" % SKIP_FILE)
+        return []
+    except OSError as e:
+        raise Unreadable("the list of folders not checked, %s, could not be read: %s" % (SKIP_FILE, e.strerror or e))
+    try:
+        text = read_regular(f)
+    except (OSError, ValueError) as e:
+        raise Unreadable("the list of folders not checked, %s, could not be read: %s" % (SKIP_FILE, e))
+    out = []
+    for n, line in enumerate(text.split("\n"), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        why = skip_problem(line)
+        if why:
+            raise Unreadable("%s line %d is not one folder's path (%s): %s" % (SKIP_FILE, n, why, json.dumps(line)))
+        out.append(re.sub("^/+", "/", os.path.normpath(os.path.expanduser(line))))
+    return out
 
 
 def read_regular(path):
@@ -738,7 +898,7 @@ def search_down(top, found, notes):
             return
         if depth < GIT_WALK_DEPTH:
             queue.extend((e.path, depth + 1) for e in sorted(entries, key=lambda e: e.name)
-                         if e.is_dir(follow_symlinks=False))
+                         if not SKIPS.holds(e.path, False) and e.is_dir(follow_symlinks=False))
 
 
 def repositories_near(fc, place, is_glob, notes, searched):
@@ -864,6 +1024,7 @@ def git_lines(a, sources, grants_read, errors, notes):
     fc = a.matcher
     named = {} if a.no_repos else record_repositories(errors)
     searched, targets, hits = {}, {}, {}
+    short = {}  # (source index, key, entry) -> the end of its line, naming the declared folders it reaches
     for i, s in enumerate(sources):
         own = own_git_dirs(s.get("folders", ()))
         for grants, sb_denies, edit_denies in grants_read[i]:
@@ -887,6 +1048,12 @@ def git_lines(a, sources, grants_read, errors, notes):
                                     if rule not in denies:
                                         denies.append(rule)
                             hits.setdefault((i, src, json.dumps(raw), gitdir), {})[path] = denies
+                            unseen = list(dict.fromkeys(shown for folder, shown in SKIPS.paths
+                                                        if reaches(fc, place, is_glob, folder)))
+                            if unseen:
+                                short[(i, src, json.dumps(raw))] = (
+                                    ". This grant also reaches what was not checked: %s, so there may be more"
+                                    % ", ".join(unseen))
     lines = []
     if a.all:
         for (i, src, raw, _), reached in hits.items():
@@ -900,8 +1067,9 @@ def git_lines(a, sources, grants_read, errors, notes):
                 fixes.append("remove or narrow the grant %s, since a deny does not clear a grant inside it"
                              % deny_where(s, src, raw))
             lines.append("EXPOSED  %s %s in %s reaches the git hooks or config of another repository (%s), where code "
-                         "can be planted that runs outside the sandbox; %s"
-                         % (src, raw, s["label"], ", ".join(home_path(x) for x in paths), "; ".join(fixes)))
+                         "can be planted that runs outside the sandbox; %s%s"
+                         % (src, raw, s["label"], ", ".join(home_path(x) for x in paths), "; ".join(fixes),
+                            short.get((i, src, raw), "")))
         return lines
     by_grant = {}  # (source index, key, entry) -> {Git directory: what it reaches there}
     for (i, src, raw, gitdir), reached in hits.items():
@@ -920,9 +1088,9 @@ def git_lines(a, sources, grants_read, errors, notes):
             fixes.append("remove or narrow the grant %s, since a deny does not clear a grant inside it%s"
                          % (deny_where(s, src, raw), "" if any(reached) else " (check --all lists what it reaches)"))
         lines.append("EXPOSED  %s %s in %s reaches the git hooks or config of another repository: %d %s%s. Code can be "
-                     "planted there that runs outside the sandbox; %s"
+                     "planted there that runs outside the sandbox; %s%s"
                      % (src, raw, s["label"], count, "repository" if count == 1 else "repositories", shown,
-                        "; ".join(fixes)))
+                        "; ".join(fixes), short.get((i, src, raw), "")))
     return lines
 
 
@@ -1672,13 +1840,21 @@ def exposed(a, rows, settings, errors):
                  "working directory, which is a write root, managed settings other than sandbox.enabled, "
                  "sandbox.filesystem.disabled and the admin-required keys, other repository settings files, a Git root "
                  "found only through GIT_DIR or GIT_WORK_TREE, --add-dir, a symlink inside a granted folder that leads into or "
-                 "above a kept-out path, a symlink matched by a pattern with **, any other source"
+                 "above a kept-out path, a symlink matched by a pattern with **, any other source%s"
                  % (len(kept), sources[0]["label"], ", ".join(fc.FILE_TOOLS),
-                    " and ".join(home_path(x) for x in sources[0]["anchors"])))
+                    " and ".join(home_path(x) for x in sources[0]["anchors"]),
+                    ", and nothing in the folders declared in %s" % SKIP_FILE if SKIPS.shown else ""))
     return lines, notes, composed
 
 
 def cmd_check(a):
+    global SKIPS
+    # First of all: an entry that cannot be read ends the run here, before anything is walked.
+    SKIPS = Skips(load_skips())
+    for shown in SKIPS.shown:
+        print("NOT CHECKED  %s is declared in %s, so nothing in it is opened, listed or statted, and no grant that "
+              "reaches it is shown clean" % (shown, SKIP_FILE))
+    SKIPS.install()
     findings, errors = [], []  # ERRORS: a repository file or a fleet-decl call that could not be read, each a line
     rows = load_grants(a.grants)
     label = settings_label(a.settings)
@@ -1703,7 +1879,8 @@ def cmd_check(a):
         for r in live_rows:
             if r["kind"] == "write" and r["value"] not in seen:
                 seen.add(r["value"])
-                if not os.path.isdir(os.path.expanduser(r["value"])):
+                folder = os.path.expanduser(r["value"])
+                if not SKIPS.holds(folder) and not os.path.isdir(folder):
                     findings.append("NO DIR   %s (%s) does not exist, so its grant has no effect; apply the base, which creates it"
                                     % (r["value"], r["tool"]))
     reasons = admin_required(a.managed_dir)
@@ -1774,7 +1951,10 @@ def cmd_check(a):
         return 2
     if findings:
         return 1
-    print("sandbox-grants: every in-session grant (%d) is in %s" % (len(live_rows), home_path(a.settings)))
+    n = len(SKIPS.shown)
+    print("sandbox-grants: every in-session grant (%d) is in %s%s" % (len(live_rows), home_path(a.settings), "" if not n
+          else "; %d declared folder%s not checked, so a grant that reaches %s is not shown clean"
+          % (n, " was" if n == 1 else "s were", "it" if n == 1 else "one")))
     return 0
 
 

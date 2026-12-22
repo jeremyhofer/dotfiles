@@ -119,6 +119,11 @@ Exit 2 means an input is unreadable; its message names the file. It also means t
 not run, because `fleet-canonicals` is missing or does not load; the other lines print first. `sh setup/overlay-doctor`
 runs the same check as advisory Tier G and prints the count.
 
+A `NOT CHECKED` line names a folder that the domain lists in `~/.dotlocal/sandbox-grants/skip`. The check
+opened, listed and statted nothing in it, so a grant that reaches it is not shown clean. Do not look into
+the folder to fill the gap. A folder that no session may look into goes in that file before anyone runs
+`check`: one absolute or `~/` path a line, no pattern.
+
 A passing check does not prove the refused command now works: retry it.
 
 **Measure it where the documentation is not enough.** Which layer grants what to which seat, and

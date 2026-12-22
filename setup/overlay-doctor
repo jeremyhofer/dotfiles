@@ -1407,12 +1407,14 @@ def tier_g():
     grants = os.environ.get("SANDBOX_GRANTS_FILE") or (HOME + "/.local/share/dotfiles/sandbox-grants.json")
     if which("sandbox-grants") and isf(grants):
         rc, o = spawn(["sandbox-grants", "check"], merge_err=True)
+        skipped = sum(1 for ln in lines_of(o) if ln.startswith("NOT CHECKED"))
+        unseen = "; %d declared folder(s) not checked" % skipped if skipped else ""
         if rc == 0:
             note("OK          Tier G: every in-session sandbox grant the base declares is in "
-                 "~/.claude/settings.json, and no write entry in it reaches a kept-out path")
+                 "~/.claude/settings.json, and no write entry in it reaches a kept-out path" + unseen)
         elif rc == 1:
             n = sum(1 for ln in lines_of(o) if re.match(r"(MISSING|NO DIR|INERT|EXPOSED)", ln))
-            note("advisory    Tier G: %d sandbox-grant finding(s); run `sandbox-grants check` for each" % n)
+            note("advisory    Tier G: %d sandbox-grant finding(s); run `sandbox-grants check` for each%s" % (n, unseen))
         elif "kept-out check could not run" in o:
             # Exit 2 also when the matcher it loads from fleet-canonicals is missing or broken.
             note("advisory    Tier G: the sandbox-grants kept-out check could not run, because fleet-canonicals "

@@ -2497,3 +2497,285 @@ def test_no_line_names_a_seat_when_every_seat_is_composed_or_repos_are_not_read(
     assert not unchecked(seat_check(m))
     m.record.write_text(m.record.read_text() + "  b:\n    path: b\n    canonical: b-seat\n")
     assert not unchecked(seat_check(m, "--no-repos"))
+
+
+# --- the folders the domain declares are not checked --------------------------------------------------------
+# ~/.dotlocal/sandbox-grants/skip names folders the tool must not open, list or stat. A printed line proves
+# nothing about that, so two recorders watch the calls: one in the tool's own process, under os and open, and,
+# where strace can run, one under every process the check starts.
+SKIP = ".dotlocal/sandbox-grants/skip"
+
+RECORDER = r'''import builtins, importlib.machinery, importlib.util, io, json, os, sys
+sys.dont_write_bytecode = True
+log = os.open(os.environ["CALL_LOG"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+
+
+def watch(mod, name, follows):
+    real = getattr(mod, name)
+
+    def call(path=".", *args, **kw):
+        if not isinstance(path, int):
+            follow = follows and kw.get("follow_symlinks", True)
+            os.write(log, (json.dumps([name, os.path.join(os.getcwd(), os.fsdecode(path)), follow]) + "\n").encode())
+        return real(path, *args, **kw)
+
+    setattr(mod, name, call)
+
+
+for name, follows in (("lstat", False), ("readlink", False), ("stat", True), ("listdir", True),
+                      ("scandir", True), ("open", True), ("access", True)):
+    watch(os, name, follows)
+watch(builtins, "open", True)
+watch(io, "open", True)
+loader = importlib.machinery.SourceFileLoader("sandbox_grants_rec", os.environ["TOOL_UNDER_TEST"])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("sandbox_grants_rec", loader))
+loader.exec_module(mod)
+sys.exit(mod.main(sys.argv[1:]))
+'''
+
+
+def declare(m, *lines):
+    f = m.home / SKIP
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("".join(x + "\n" for x in lines))
+    return f
+
+
+def not_checked(p):
+    return [x for x in p.stdout.splitlines() if x.startswith("NOT CHECKED")]
+
+
+def private_machine(tmp_path):
+    """A machine with a folder ~/.cache/private holding repositories, and every way the check could get into it:
+    grants above it, inside it and through a link, a .git file that names a Git directory in it, a core.hooksPath
+    in it, record projects and a data folder in it, a seat launched in it and a repository settings file that is a
+    link into it. Returns (machine, the folder)."""
+    m = Machine(tmp_path, grants=GRANTS + [row("p", "write", "~/.cache/private/state")])
+    priv = m.home / ".cache" / "private"
+    git_repo(priv / "repo")
+    git_dir(priv / "bare.git")
+    (priv / "state").mkdir()
+    (priv / "hooks").mkdir()
+    write_json(priv / "settings.json", {"sandbox": {"filesystem": {"allowWrite": ["~/never-read"]}}})
+    w = m.home / "w"
+    git_repo(w / "r", hooks_path=str(priv / "hooks"))
+    (w / "link").symlink_to(priv)
+    (w / "gitfile").mkdir()
+    (w / "gitfile" / ".git").write_text("gitdir: %s\n" % (priv / "repo" / ".git"))
+    m.record = m.home / "devel" / "mani.yaml"
+    m.record.parent.mkdir(parents=True)
+    m.record.write_text(
+        "projects:\n  inside:\n    path: %s\n    canonical: in-seat\n    canonicalLaunchDir: ../.cache/private/repo\n"
+        "  proj:\n    path: proj\n    canonical: proj-seat\n    canonicalLaunchDir: proj\n"
+        "    canonicalLaunchSettings: seats/proj.json\n    canonicalData: [~/.cache/private/state]\n"
+        "    claudeLocalSettings: c/proj.json\n" % (priv / "repo"))
+    git_repo(m.record.parent / "proj")
+    write_json(m.home / ".dotlocal" / "seats" / "proj.json",
+               {"sandbox": {"filesystem": {"allowWrite": ["~/w/link/repo"]}, "allowUnsandboxedCommands": False}})
+    granting(m, "~/.cache", "~/.cache/private/repo", "~/w", "~/w/link", "~/w/link/repo/.git/hooks",
+             "~/.cache/priv*/repo", allow=["Edit(~/w/*/repo/**)", "Edit(~/.cache/private/**)"],
+             deny=["Edit(~/w/link/**)"])
+    s = json.loads(m.settings.read_text())
+    s["sandbox"]["filesystem"]["allowWrite"].append("~/.cache/private/state")
+    m.settings.write_text(json.dumps(s))
+    return m, priv
+
+
+def resolved(path, follow):
+    path = os.path.normpath(path)
+    return os.path.realpath(path) if follow else os.path.join(os.path.realpath(os.path.dirname(path)),
+                                                              os.path.basename(path))
+
+
+def assert_untouched(calls, folder):
+    """No call in CALLS, (name, path, follows a final link), is on anything in FOLDER, nor lists, opens or
+    follows into FOLDER itself. A look at the folder's own name without following it is allowed: that is how a
+    declared folder that is a link is told apart."""
+    real = os.path.realpath(folder)
+    bad = [(name, path) for name, path, follow in calls
+           if (r := resolved(path, follow)).startswith(real + "/") or (r == real and follow)]
+    assert calls and not bad, "called in %s: %s" % (folder, sorted(set(bad))[:20])
+
+
+def recorded_check(m, *args):
+    wrapper = m.tmp / "recorder.py"
+    wrapper.write_text(RECORDER)
+    log = m.tmp / "calls"
+    log.unlink(missing_ok=True)
+    git = m.bin / "git"
+    git.write_text('#!/bin/sh\nprintf "%%s\\n" "$PWD $*" >>"%s"\nexit 1\n' % (m.tmp / "git-calls"))
+    git.chmod(0o755)
+    p = seat_check(m, *args, tool=wrapper, env_extra={"CALL_LOG": str(log), "TOOL_UNDER_TEST": str(TOOL)})
+    calls = [json.loads(x) for x in log.read_text().splitlines()]
+    assert not (m.tmp / "git-calls").exists(), "git was started: " + (m.tmp / "git-calls").read_text()
+    return p, calls
+
+
+@pytest.mark.parametrize("flags", [(), ("--all",), ("--no-repos",)], ids=["plain", "all", "no-repos"])
+def test_nothing_in_a_declared_folder_is_opened_listed_or_statted(tmp_path, flags):
+    m, priv = private_machine(tmp_path)
+    declare(m, "# private", "", "~/.cache/private")
+    p, calls = recorded_check(m, *flags)
+    assert_untouched(calls, priv)
+    assert len(not_checked(p)) == 1 and "~/.cache/private" in not_checked(p)[0], p.stdout + p.stderr
+    assert "Traceback" not in p.stderr and "never-read" not in p.stdout, p.stdout + p.stderr
+
+
+def test_the_recorder_sees_a_check_that_is_not_told_to_skip_the_folder(tmp_path):
+    m, priv = private_machine(tmp_path)
+    _, calls = recorded_check(m)
+    with pytest.raises(AssertionError, match="called in"):
+        assert_untouched(calls, priv)
+
+
+STRACE_CALL = re.compile(r'^\d+ +(\w+)\((?:AT_FDCWD(?:<[^>]*>)?, )?"((?:[^"\\]|\\.)*)"(.*)$')
+
+
+def test_no_process_the_check_starts_looks_into_a_declared_folder(tmp_path):
+    strace = shutil.which("strace")
+    if not strace or subprocess.run([strace, "-f", "-o", os.devnull, "true"], capture_output=True).returncode:
+        pytest.skip("strace cannot run here")
+    m, priv = private_machine(tmp_path)
+    declare(m, "~/.cache/private")
+    log = tmp_path / "strace.log"
+    wrapper = tmp_path / "traced.py"
+    wrapper.write_text("import os, sys\nos.execv(%r, [%r, '-f', '-s', '4096', '-e', 'trace=%%file', '-o', %r, sys.executable, "
+                       "%r, *sys.argv[1:]])\n" % (strace, strace, str(log), str(TOOL)))
+    p = seat_check(m, tool=wrapper)
+    assert not_checked(p), p.stdout + p.stderr
+    calls = []
+    for line in log.read_text(errors="replace").splitlines():
+        found = STRACE_CALL.match(line)
+        if found and found[2].startswith("/") and found[1] != "execve":
+            name, path, rest = found.groups()
+            follow = not (name.startswith(("lstat", "readlink")) or "AT_SYMLINK_NOFOLLOW" in rest or "O_NOFOLLOW" in rest)
+            calls.append((name, path, follow))
+    assert_untouched(calls, priv)
+
+
+@pytest.mark.parametrize("linked", ["the-folder", "a-parent"])
+def test_a_declared_folder_reached_by_its_real_path_is_not_looked_into(tmp_path, linked):
+    m = Machine(tmp_path)
+    real = m.home / "data" / "private"
+    git_repo(real / "repo")
+    if linked == "the-folder":
+        (m.home / "alias").symlink_to(real)
+        declare(m, "~/alias")
+    else:
+        (m.home / "alias").symlink_to(m.home / "data")
+        declare(m, "~/alias/private")
+    granting(m, "~/data", "~/data/private/repo")
+    p, calls = recorded_check(m)
+    assert_untouched(calls, real)
+    assert not git_lines(p) and len(not_checked(p)) == 1, p.stdout + p.stderr
+    # A repository beside it gives the grant over the real path a line, which names the folder it reaches.
+    git_repo(m.home / "data" / "beside")
+    p, calls = recorded_check(m)
+    assert_untouched(calls, real)
+    lines = git_lines(p)
+    assert len(lines) == 1 and "not checked: ~/alias" in lines[0], p.stdout + p.stderr
+
+
+def test_each_declared_folder_prints_its_line_on_every_run(tmp_path):
+    m = Machine(tmp_path)
+    (m.home / "p").mkdir()
+    declare(m, "~/p/", "%s/absent" % m.home)
+    p = m.check("--no-repos")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert [x.split()[2] for x in not_checked(p)] == ["~/p", "~/absent"], p.stdout
+    last = p.stdout.splitlines()[-1]
+    assert "every in-session grant" in last and "2 declared folders were not checked" in last, last
+    assert "not shown clean" in last, last
+    m.settings.write_text(json.dumps({"sandbox": {"enabled": True}}))
+    p = m.check()
+    assert p.returncode == 1 and len(not_checked(p)) == 2, p.stdout + p.stderr
+    m.grants.write_text("[")
+    p = m.check()
+    assert p.returncode == 2 and len(not_checked(p)) == 2, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("flags", [(), ("--all",)], ids=["plain", "all"])
+def test_the_line_for_a_grant_above_a_declared_folder_says_it_is_not_all_of_it(tmp_path, flags):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    git_repo(m.home / "w" / "private" / "hidden")
+    git_repo(m.home / "other" / "o")
+    declare(m, "~/w/private")
+    p = granting(m, "~/w", "~/other").check(*flags)
+    lines = git_lines(p)
+    above = [x for x in lines if '"~/w"' in x]
+    beside = [x for x in lines if '"~/other"' in x]
+    assert above and beside and "hidden" not in p.stdout, p.stdout + p.stderr
+    assert all("not checked: ~/w/private" in x for x in above), above
+    assert not any("not checked:" in x for x in beside), beside
+
+
+def test_a_row_inside_a_declared_folder_is_not_called_missing(tmp_path):
+    m = Machine(tmp_path, grants=GRANTS + [row("p", "write", "~/p/state")])
+    (m.home / "p" / "state").mkdir(parents=True)
+    declare(m, "~/p")
+    p = m.check("--no-repos")
+    assert p.returncode == 0 and "NO DIR" not in p.stdout, p.stdout + p.stderr
+
+
+def test_without_a_list_no_line_says_not_checked(tmp_path):
+    m = Machine(tmp_path)
+    for text in (None, "# nothing declared\n\n"):
+        if text:
+            declare(m).write_text(text)
+        p = m.check("--no-repos")
+        assert p.returncode == 0 and "not checked:" not in p.stdout and "NOT CHECKED" not in p.stdout, p.stdout
+        assert "declared folder" not in p.stdout, p.stdout
+
+
+BAD_ENTRIES = ["relative/path", "~", "~someone/x", "$HOME/x", '"~/x"', "~/x/*", "~/x/**", "~/x/{a,b}", "~/x/?",
+               "~/x/[ab]", "~/x/../y", "~/x/./y", "~/x # why", "~/x\0y", b"~/\xff"]
+
+
+def walk_did_not_start(m, p, calls, says):
+    assert p.returncode == 2 and says in p.stderr, p.stdout + p.stderr
+    assert not p.stdout, p.stdout
+    assert not [c for c in calls if c[0] in ("scandir", "listdir") and c[1].startswith(str(m.home))], calls
+
+
+@pytest.mark.parametrize("entry", BAD_ENTRIES, ids=[repr(x) for x in BAD_ENTRIES])
+def test_an_entry_that_cannot_be_read_stops_the_check_before_any_walk(tmp_path, entry):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    granting(m, "~/w")
+    declare(m).write_bytes(b"~/fine\n" + (entry if isinstance(entry, bytes) else entry.encode()) + b"\n")
+    p, calls = recorded_check(m)
+    walk_did_not_start(m, p, calls, "sandbox-grants/skip")
+    if isinstance(entry, str):
+        assert "line 2" in p.stderr, p.stderr
+
+
+@pytest.mark.parametrize("how", ["folder", "dangling", "unreadable", "parent-is-a-file", "parent-dangles"])
+def test_a_list_that_cannot_be_read_stops_the_check_before_any_walk(tmp_path, how):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    granting(m, "~/w")
+    f = m.home / SKIP
+    if how.startswith("parent"):
+        f.parent.parent.mkdir(parents=True)
+        f.parent.write_text("x") if how == "parent-is-a-file" else f.parent.symlink_to(tmp_path / "gone")
+    else:
+        f.parent.mkdir(parents=True)
+        if how == "folder":
+            f.mkdir()
+        elif how == "dangling":
+            f.symlink_to(tmp_path / "gone")
+        else:
+            if os.geteuid() == 0:
+                pytest.skip("root reads any file")
+            f.write_text("~/p\n")
+            f.chmod(0)
+    p, calls = recorded_check(m)
+    walk_did_not_start(m, p, calls, "sandbox-grants")
+
+
+def test_the_texts_name_the_file_of_folders_not_checked():
+    for doc in ("docs/reference/private-layer.md", "docs/reference/sandbox-grants.md", "CHANGELOG.md",
+                "dot_claude/tooling-reference.md", "dot_claude/skills/sandbox-grants/SKILL.md",
+                "private_dot_local/bin/executable_sandbox-grants"):
+        assert "~/.dotlocal/sandbox-grants/skip" in (REPO / doc).read_text(), doc
