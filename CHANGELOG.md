@@ -32,6 +32,176 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (the nested-data guard closes three gaps, prints no step and no command, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; refuses a worktree kept outside a dot folder; ACTION if a private layer's apply wrapper rewrites the guard's lines)
+
+Nothing to do after the apply, unless `pre` now refuses one: see below. **ACTION if a private layer's apply
+wrapper rewrites the guard's lines:** see the paragraph that starts with those words. A machine that keeps a git
+worktree or clone outside `.claude/worktrees/` and `.worktrees/` is now refused if it holds nested data. A
+session works out how to get it out of the source tree.
+
+This amends the entry "the nested-data guard skips a worktree", below, which named two forms the guard
+missed and said a follow-up would close them. This is that follow-up.
+
+`apply-suites.py pre` and `nested-data` now refuse three more forms. They also stop passing a nested data
+file with the same bytes as the checkout's file at the same relative path. Each nested file an apply
+reads is refused. It does not matter whether the file differs from the checkout's, has the same bytes,
+or has no counterpart there.
+
+The guard goes by name. A file named `.chezmoidata.<anything>`, or any
+file in a `.chezmoidata/` folder, is refused. That holds when chezmoi reads it, ignores it
+(`.chezmoidata.txt`), fails on it (`.chezmoidata/README.md`, data in `.chezmoitemplates/`) or renders
+the same with it. The
+message says only that each line "is chezmoi data below the source root" and does not claim an effect.
+
+Why the identical copy no longer passes: on chezmoi 2.74.2 an identical copy was measured to change an
+apply's result in two cases. One is the root's `.chezmoidata.yaml` against its `.chezmoidata/` folder.
+The other is two files inside the root's `.chezmoidata/`. No copy can be assumed safe, so the check
+refuses them all. This replaces the rule of the 2026-12-02 entry, which let an identical copy pass.
+
+A worktree below `.claude/worktrees/` or `.worktrees/` still passes, as before, because an apply never
+reads it. The refusal line for a copy with the same bytes says "same bytes as the checkout's X". It then says what
+an apply does with that kind of file, as `chezmoi cat` shows it. The three endings are "of a kind an apply
+reads", "an apply ignores it" and "chezmoi fails: <its words>".
+
+An apply ignores `.chezmoidata.txt`. It
+also ignores a path in `.chezmoidata/` with a dot-led part such as `.hid/`. The first dot-led part must
+not start with `.chezmoi`. Chezmoi fails on a data name in `.chezmoitemplates/`,
+`.chezmoiscripts/` or `.chezmoiexternals/`.
+
+It fails on an unlisted extension in `.chezmoidata/`. It
+also fails when the first dot-led part below `.chezmoidata/` starts with `.chezmoi` ("not allowed in
+.chezmoidata directory"). Below `.chezmoidata/`, that first dot-led part decides, even ahead of those three folder names.
+
+The guard prints no step and no command for any finding, from `nested-data` or from `pre`. The code that worked
+out steps is gone. Each line names the data and why chezmoi reads it. A link that reaches the data has its own
+line.
+
+A name is printed in quotes, with every character outside printable ASCII escaped, so it stays on its line.
+
+`nested-data` writes only findings to stdout, one a line. After a finding it writes this text to stderr, and
+`pre` prints it too:
+
+> Paths are relative to the source root. Chezmoi reads data by name in folders below the root. A finding is
+> such a file or folder, or a link that may lead to one. Nothing was changed. This check prints no command: a
+> session works out the step. First it checks four things. Is there a Git repository around or inside the
+> data, with or without a .git entry? Is the data in a worktree or a clone? Does a link lead into its folder
+> or out of it? Does that folder hold files that exist nowhere else? Until each of these is answered, it moves
+> the data aside and does not delete it.
+
+The exit status is 1 whenever a finding is printed. That holds when something else could not be read, and stderr
+then says what. It is 2 when no finding is printed and the check is not complete. It is 0 when no finding is
+printed and nothing is known to be unread. One exception: a `.chezmoiroot` that is a dangling link, or a folder,
+is taken for none. It gives 0 when nothing else is found, though chezmoi 2.74.2 fails on it.
+
+Two cases give 2 though the tree holds a finding. A `.chezmoiroot` file with no read permission, or one that
+names no folder, gives 2 with none printed, whatever nested data the tree holds. The other case is a folder
+inside a `.chezmoidata/` folder, whose own name starts with `.chezmoi`. It gets no line when none of its files
+can be read, so the exit is 2 when nothing else is found.
+
+Each thing that could not be read has one stderr line that names it. For one below a linked data folder, the line
+names the link and the path in the folder: "'a.yaml' below it cannot be read".
+
+That now holds before Python 3.14 too. There, a folder that can be listed and not entered (mode 444) had
+hidden every finding. Such a folder now counts as not read, whatever it holds. So does a `.chezmoiroot` that is a
+loop, or that holds a NUL or names a loop.
+
+A line that says an apply reads or fails on data now ends "unless .chezmoiignore names a plain folder above
+it". For a same-bytes file that is read, the words are "of a kind an apply reads unless .chezmoiignore names a
+plain folder above it".
+They replace "still read by an apply", which was false for `chezmoi cat` in a named folder.
+
+The three `.chezmoi<name>/` folders at the root that refuse data keep their words, since `cat` fails there even
+when the folder is named. The guard refuses the same trees as before.
+
+Why: each version that worked out steps printed one that lost content in some shape of tree. A refusal with no
+step cannot.
+
+**ACTION if a private layer's apply wrapper rewrites the guard's lines.** Treat each stdout line as a finding
+and pass it through unchanged. Add no step, claim no effect and give no "make it match". Refuse on any finding,
+whatever the exit status, and print the fixed text above word for word. Report "not checked" and go on only when
+there is no finding. A wrapper that takes a path from a line has to allow for the quotes.
+
+The forms:
+
+- A `.chezmoidata.<fmt>` file or a `.chezmoidata/` folder under `node_modules`, at any depth. Nothing
+  else under `node_modules` is read, and a dot folder in it is skipped. Measured on chezmoi 2.74.2 with
+  `chezmoi cat`: an apply reads data under `node_modules/`, `sub/node_modules/` and `node_modules/pkg/`,
+  in both forms.
+- A file at any depth below a `.chezmoidata/` folder (`sub/.chezmoidata/deep/a.yaml`), not only the first
+  level.
+- A file that is not a regular file (a named pipe, say) under a data name or in a `.chezmoidata/` folder.
+  The same holds anywhere below a link that points to the root. The guard checks the file's type before
+  it reads a byte, and lists it without opening it. The line reads "(not a regular file, so the guard did
+  not open it)" and says nothing of chezmoi, because chezmoi's answer differs by kind. It was measured
+  on chezmoi 2.74.2 with a 5 s limit. In a `.chezmoidata/` folder, a pipe whose name has no leading dot
+  exits 1 ("unsupported file type named pipe"), at any depth.
+
+  A pipe named `.chezmoidata.yaml`, or `.chezmoidata.toml` below `node_modules`, makes chezmoi hang. A
+  pipe named `.chezmoidata.txt`, or `.chezmoidata/.hidden`, exits 0. Opening a named pipe would hang the
+  check, and so the apply.
+- A `.chezmoidata` below the root that is a symlink to a folder. Measured with `chezmoi cat`: the data
+  under the link replaces the root's. The guard lists the link on one line, with its target. A second link
+  to the same folder is listed too. A link with no
+  target exits 2. So does a dangling link, a mode-000 file or a mode-000 folder inside a
+  `.chezmoidata/` folder, real or linked. So does a mode-000 plain folder. Chezmoi fails on each.
+
+  The message for one below a linked folder names the link and the path in the folder, never a path through the
+  link. A `.chezmoidata.<format>` that is a folder, or links to one, is a finding too (chezmoi fails: "is a directory"). A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked
+  folder holding data, are not read, so the guard leaves them.
+
+What else changed:
+
+- When there is nested data, the guard looks at every link of the checkout. It keeps no list of names: a
+  template, the ignore list, a deployed file and the source root's own data link count the same.
+- A link reaches the data when it ends at it, at a folder above it, or at a folder that holds such a link.
+  A chain of links counts, and so does a path that leaves the checkout and comes back.
+- A data-named folder counts with all that is in it. A link that ends in it, passes through it or sits in it
+  reaches the data.
+- A worktree or clone that holds a finding counts the same way for a link from outside it.
+- The guard cannot rule out some links, and lists them too. They are a loop, a path it may not read, a
+  path through `/proc`, and a link to a folder outside the checkout. A folder it cannot list counts too.
+- The guard does not see a link from outside the checkout, or a path written in a file.
+- A link to nothing the guard refuses is a valid setup and gets no line. Measured on chezmoi 2.74.2: it reads a
+  root link in all five formats, a root folder link, and a file link inside the folder.
+- An empty folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder, is a finding.
+  That holds for a real folder and one reached through a link, at any depth. A folder that holds a file
+  keeps the one line of that file.
+- Measured on chezmoi 2.74.2: it exits 1 ("not allowed in .chezmoidata directory") on
+  `.chezmoidata/.chezmoidata.yaml/` and on `.chezmoidata/.chezmoifoo/`, empty or not. The guard had
+  exited 0. A plain dot folder ahead of the name hides it from chezmoi (exit 0), so the guard passes
+  `.chezmoidata/.hid/.chezmoifoo/`.
+- A name counts as data only when it is exactly `.chezmoidata.<format>`. Measured on chezmoi 2.74.2 with
+  `chezmoi cat`: `.chezmoidata.foo.yaml` reads as nothing, as a file, a folder or a link to a folder.
+  `.chezmoidata.yaml` as a folder fails ("is a directory"), and as a file it is read. A folder named
+  `.chezmoidata.foo.yaml` passes. A file of that name is still listed, because the guard refuses by
+  name.
+
+  A plain one prints `sub/.chezmoidata.foo.yaml (the checkout has no .chezmoidata.foo.yaml)`.
+  Only a copy with the same bytes as the checkout's file gets "an apply ignores it".
+  `tests/test-nested-data-cli.py` pins each against `chezmoi cat`.
+- The guard no longer walks a `.chezmoi<name>/` folder an apply does not enter. Measured with `chezmoi
+  cat`: data in `.chezmoifoo/`, `sub/.chezmoibar/`, `.chezmoidata.d/` and `.chezmoiignore.d/` is not read.
+  The guard walks only `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`
+  among dot folders. That set is what was measured, not read from chezmoi's source. A chezmoi that reads
+  another dot folder would escape the guard.
+- The walk starts from the folder a `.chezmoiroot` names. A source root that is a dot folder is checked
+  again. Data outside that folder, which an apply does not read, is not. A `.chezmoiroot`
+  that names no folder inside the checkout refuses the apply.
+- `tests/test-chezmoi-skips-worktrees.py` can run without uv or pytest: `python3
+  tests/test-chezmoi-skips-worktrees.py --plain`. `pre` runs it right after the guard, before it looks for
+  the other tools the suites need. Its template check now calls a template that a worktree shadows. A
+  `diff` now shows whether a worktree's `.chezmoiremove` would delete from the destination.
+- `pre` now does this. `DOTFILES_SKIP_PRE_APPLY=1`: skips everything, as before. Nested data found:
+  refuses, as before. Otherwise, with `chezmoi` and `python3` both on the hook's PATH: runs that test,
+  and refuses the apply if it fails.
+
+  Passing, it goes on to the suites, or skips them when another tool
+  is missing, as before. With either missing: does not run it, and goes on as before. git is not needed
+  for it: the test calls none. The test also runs once more among the suites, cached.
+- `tests/test-chezmoiremove.py` leaves `.worktrees` out of its copy, as it leaves out `.claude`.
+
+---
+
 ## 2026-12-21 (a seat begins to park at the high context level, no longer at the watch level; on trial, the human decides on 2026-12-28; ACTION if a private layer's hook asks for a park at the watch level)
 
 What each context level asks of a seat changed. The levels, their defaults and the flag names did not:
@@ -760,176 +930,6 @@ session restarts.
 
 **ACTION once on a machine whose Claude daemon was started before the 400k-window apply:** run
 the step above, after the apply has finished. No private layer has to change.
-
----
-
-## 2026-12-21 (the nested-data guard closes three gaps, prints no step and no command, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; refuses a worktree kept outside a dot folder; ACTION if a private layer's apply wrapper rewrites the guard's lines)
-
-Nothing to do after the apply, unless `pre` now refuses one: see below. **ACTION if a private layer's apply
-wrapper rewrites the guard's lines:** see the paragraph that starts with those words. A machine that keeps a git
-worktree or clone outside `.claude/worktrees/` and `.worktrees/` is now refused if it holds nested data. A
-session works out how to get it out of the source tree.
-
-This amends the entry under it, which named two forms the guard missed and said a follow-up would close
-them. This is that follow-up.
-
-`apply-suites.py pre` and `nested-data` now refuse three more forms. They also stop passing a nested data
-file with the same bytes as the checkout's file at the same relative path. Each nested file an apply
-reads is refused. It does not matter whether the file differs from the checkout's, has the same bytes,
-or has no counterpart there.
-
-The guard goes by name. A file named `.chezmoidata.<anything>`, or any
-file in a `.chezmoidata/` folder, is refused. That holds when chezmoi reads it, ignores it
-(`.chezmoidata.txt`), fails on it (`.chezmoidata/README.md`, data in `.chezmoitemplates/`) or renders
-the same with it. The
-message says only that each line "is chezmoi data below the source root" and does not claim an effect.
-
-Why the identical copy no longer passes: on chezmoi 2.74.2 an identical copy was measured to change an
-apply's result in two cases. One is the root's `.chezmoidata.yaml` against its `.chezmoidata/` folder.
-The other is two files inside the root's `.chezmoidata/`. No copy can be assumed safe, so the check
-refuses them all. This replaces the rule of the 2026-12-02 entry, which let an identical copy pass.
-
-A worktree below `.claude/worktrees/` or `.worktrees/` still passes, as before, because an apply never
-reads it. The refusal line for a copy with the same bytes says "same bytes as the checkout's X". It then says what
-an apply does with that kind of file, as `chezmoi cat` shows it. The three endings are "of a kind an apply
-reads", "an apply ignores it" and "chezmoi fails: <its words>".
-
-An apply ignores `.chezmoidata.txt`. It
-also ignores a path in `.chezmoidata/` with a dot-led part such as `.hid/`. The first dot-led part must
-not start with `.chezmoi`. Chezmoi fails on a data name in `.chezmoitemplates/`,
-`.chezmoiscripts/` or `.chezmoiexternals/`.
-
-It fails on an unlisted extension in `.chezmoidata/`. It
-also fails when the first dot-led part below `.chezmoidata/` starts with `.chezmoi` ("not allowed in
-.chezmoidata directory"). Below `.chezmoidata/`, that first dot-led part decides, even ahead of those three folder names.
-
-The guard prints no step and no command for any finding, from `nested-data` or from `pre`. The code that worked
-out steps is gone. Each line names the data and why chezmoi reads it. A link that reaches the data has its own
-line.
-
-A name is printed in quotes, with every character outside printable ASCII escaped, so it stays on its line.
-
-`nested-data` writes only findings to stdout, one a line. After a finding it writes this text to stderr, and
-`pre` prints it too:
-
-> Paths are relative to the source root. Chezmoi reads data by name in folders below the root. A finding is
-> such a file or folder, or a link that may lead to one. Nothing was changed. This check prints no command: a
-> session works out the step. First it checks four things. Is there a Git repository around or inside the
-> data, with or without a .git entry? Is the data in a worktree or a clone? Does a link lead into its folder
-> or out of it? Does that folder hold files that exist nowhere else? Until each of these is answered, it moves
-> the data aside and does not delete it.
-
-The exit status is 1 whenever a finding is printed. That holds when something else could not be read, and stderr
-then says what. It is 2 when no finding is printed and the check is not complete. It is 0 when no finding is
-printed and nothing is known to be unread. One exception: a `.chezmoiroot` that is a dangling link, or a folder,
-is taken for none. It gives 0 when nothing else is found, though chezmoi 2.74.2 fails on it.
-
-Two cases give 2 though the tree holds a finding. A `.chezmoiroot` file with no read permission, or one that
-names no folder, gives 2 with none printed, whatever nested data the tree holds. The other case is a folder
-inside a `.chezmoidata/` folder, whose own name starts with `.chezmoi`. It gets no line when none of its files
-can be read, so the exit is 2 when nothing else is found.
-
-Each thing that could not be read has one stderr line that names it. For one below a linked data folder, the line
-names the link and the path in the folder: "'a.yaml' below it cannot be read".
-
-That now holds before Python 3.14 too. There, a folder that can be listed and not entered (mode 444) had
-hidden every finding. Such a folder now counts as not read, whatever it holds. So does a `.chezmoiroot` that is a
-loop, or that holds a NUL or names a loop.
-
-A line that says an apply reads or fails on data now ends "unless .chezmoiignore names a plain folder above
-it". For a same-bytes file that is read, the words are "of a kind an apply reads unless .chezmoiignore names a
-plain folder above it".
-They replace "still read by an apply", which was false for `chezmoi cat` in a named folder.
-
-The three `.chezmoi<name>/` folders at the root that refuse data keep their words, since `cat` fails there even
-when the folder is named. The guard refuses the same trees as before.
-
-Why: each version that worked out steps printed one that lost content in some shape of tree. A refusal with no
-step cannot.
-
-**ACTION if a private layer's apply wrapper rewrites the guard's lines.** Treat each stdout line as a finding
-and pass it through unchanged. Add no step, claim no effect and give no "make it match". Refuse on any finding,
-whatever the exit status, and print the fixed text above word for word. Report "not checked" and go on only when
-there is no finding. A wrapper that takes a path from a line has to allow for the quotes.
-
-The forms:
-
-- A `.chezmoidata.<fmt>` file or a `.chezmoidata/` folder under `node_modules`, at any depth. Nothing
-  else under `node_modules` is read, and a dot folder in it is skipped. Measured on chezmoi 2.74.2 with
-  `chezmoi cat`: an apply reads data under `node_modules/`, `sub/node_modules/` and `node_modules/pkg/`,
-  in both forms.
-- A file at any depth below a `.chezmoidata/` folder (`sub/.chezmoidata/deep/a.yaml`), not only the first
-  level.
-- A file that is not a regular file (a named pipe, say) under a data name or in a `.chezmoidata/` folder.
-  The same holds anywhere below a link that points to the root. The guard checks the file's type before
-  it reads a byte, and lists it without opening it. The line reads "(not a regular file, so the guard did
-  not open it)" and says nothing of chezmoi, because chezmoi's answer differs by kind. It was measured
-  on chezmoi 2.74.2 with a 5 s limit. In a `.chezmoidata/` folder, a pipe whose name has no leading dot
-  exits 1 ("unsupported file type named pipe"), at any depth.
-
-  A pipe named `.chezmoidata.yaml`, or `.chezmoidata.toml` below `node_modules`, makes chezmoi hang. A
-  pipe named `.chezmoidata.txt`, or `.chezmoidata/.hidden`, exits 0. Opening a named pipe would hang the
-  check, and so the apply.
-- A `.chezmoidata` below the root that is a symlink to a folder. Measured with `chezmoi cat`: the data
-  under the link replaces the root's. The guard lists the link on one line, with its target. A second link
-  to the same folder is listed too. A link with no
-  target exits 2. So does a dangling link, a mode-000 file or a mode-000 folder inside a
-  `.chezmoidata/` folder, real or linked. So does a mode-000 plain folder. Chezmoi fails on each.
-
-  The message for one below a linked folder names the link and the path in the folder, never a path through the
-  link. A `.chezmoidata.<format>` that is a folder, or links to one, is a finding too (chezmoi fails: "is a directory"). A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked
-  folder holding data, are not read, so the guard leaves them.
-
-What else changed:
-
-- When there is nested data, the guard looks at every link of the checkout. It keeps no list of names: a
-  template, the ignore list, a deployed file and the source root's own data link count the same.
-- A link reaches the data when it ends at it, at a folder above it, or at a folder that holds such a link.
-  A chain of links counts, and so does a path that leaves the checkout and comes back.
-- A data-named folder counts with all that is in it. A link that ends in it, passes through it or sits in it
-  reaches the data.
-- A worktree or clone that holds a finding counts the same way for a link from outside it.
-- The guard cannot rule out some links, and lists them too. They are a loop, a path it may not read, a
-  path through `/proc`, and a link to a folder outside the checkout. A folder it cannot list counts too.
-- The guard does not see a link from outside the checkout, or a path written in a file.
-- A link to nothing the guard refuses is a valid setup and gets no line. Measured on chezmoi 2.74.2: it reads a
-  root link in all five formats, a root folder link, and a file link inside the folder.
-- An empty folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder, is a finding.
-  That holds for a real folder and one reached through a link, at any depth. A folder that holds a file
-  keeps the one line of that file.
-- Measured on chezmoi 2.74.2: it exits 1 ("not allowed in .chezmoidata directory") on
-  `.chezmoidata/.chezmoidata.yaml/` and on `.chezmoidata/.chezmoifoo/`, empty or not. The guard had
-  exited 0. A plain dot folder ahead of the name hides it from chezmoi (exit 0), so the guard passes
-  `.chezmoidata/.hid/.chezmoifoo/`.
-- A name counts as data only when it is exactly `.chezmoidata.<format>`. Measured on chezmoi 2.74.2 with
-  `chezmoi cat`: `.chezmoidata.foo.yaml` reads as nothing, as a file, a folder or a link to a folder.
-  `.chezmoidata.yaml` as a folder fails ("is a directory"), and as a file it is read. A folder named
-  `.chezmoidata.foo.yaml` passes. A file of that name is still listed, because the guard refuses by
-  name.
-
-  A plain one prints `sub/.chezmoidata.foo.yaml (the checkout has no .chezmoidata.foo.yaml)`.
-  Only a copy with the same bytes as the checkout's file gets "an apply ignores it".
-  `tests/test-nested-data-cli.py` pins each against `chezmoi cat`.
-- The guard no longer walks a `.chezmoi<name>/` folder an apply does not enter. Measured with `chezmoi
-  cat`: data in `.chezmoifoo/`, `sub/.chezmoibar/`, `.chezmoidata.d/` and `.chezmoiignore.d/` is not read.
-  The guard walks only `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`
-  among dot folders. That set is what was measured, not read from chezmoi's source. A chezmoi that reads
-  another dot folder would escape the guard.
-- The walk starts from the folder a `.chezmoiroot` names. A source root that is a dot folder is checked
-  again. Data outside that folder, which an apply does not read, is not. A `.chezmoiroot`
-  that names no folder inside the checkout refuses the apply.
-- `tests/test-chezmoi-skips-worktrees.py` can run without uv or pytest: `python3
-  tests/test-chezmoi-skips-worktrees.py --plain`. `pre` runs it right after the guard, before it looks for
-  the other tools the suites need. Its template check now calls a template that a worktree shadows. A
-  `diff` now shows whether a worktree's `.chezmoiremove` would delete from the destination.
-- `pre` now does this. `DOTFILES_SKIP_PRE_APPLY=1`: skips everything, as before. Nested data found:
-  refuses, as before. Otherwise, with `chezmoi` and `python3` both on the hook's PATH: runs that test,
-  and refuses the apply if it fails.
-
-  Passing, it goes on to the suites, or skips them when another tool
-  is missing, as before. With either missing: does not run it, and goes on as before. git is not needed
-  for it: the test calls none. The test also runs once more among the suites, cached.
-- `tests/test-chezmoiremove.py` leaves `.worktrees` out of its copy, as it leaves out `.claude`.
 
 ---
 
