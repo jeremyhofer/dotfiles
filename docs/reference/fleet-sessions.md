@@ -117,16 +117,18 @@ no apply. Its text opens the first prompt, above any order, handoff or task. It 
 between a BEGIN and an END line. Both carry a code drawn for that launch, so no line of the file can
 end the block early. A running session does not reread it: send it a new stop by message.
 
-With no stop on, the file says so. The prompt says that the stops could not be read, and to ask the
-director before any work, when the file is:
+With no stop on, the file says so. The prompt says that the stops could not be read when the file is:
 
 - missing, empty or unreadable;
 - not a plain file (a symbolic link, a FIFO, a folder);
 - over 16,000 bytes, not UTF-8, or holding a NUL byte.
 
-The launch goes on in each case. The same notice appears when the record names two directors, or
-cannot be read. A record with no `canonicalRole`, or only `independent` ones, has no director, and its
-launches carry nothing.
+The notice then says what to do before any work. A seat is told to ask the director. The director's
+own launch says to write the file again, and to ask the human. The launch goes on in each case.
+
+The same notice appears, and says to ask the human, when the record names no one director: it has
+other roles but no director, it has two, or it cannot be read. A record with no `canonicalRole`, or
+only `independent` ones, has no director, and its launches carry nothing.
 
 The cap keeps the whole prompt, one argument of `claude`, well under Linux's 128 KiB limit for one.
 Another seat cannot write the file. Its sandbox may write only its own request folder, and its

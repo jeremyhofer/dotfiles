@@ -327,7 +327,8 @@ def roles(fleet):
     for n in ("alpha", "beta", "gamma", "director", "elsewhere"):
         line = "    canonical: %s-canonical\n" % n
         assert line in text
-        text = text.replace(line, line + "    canonicalRole: %s\n" % ("director" if n == "director" else "independent"))
+        role = 'director\n    canonicalOwnFiles: "its own notes"' if n == "director" else "independent"
+        text = text.replace(line, line + "    canonicalRole: %s\n" % role)
     rec = fleet.T / "rec.yaml"
     rec.write_text(text)
     fleet.mp.setenv("FLEET_RECORD", str(rec))
@@ -480,6 +481,39 @@ def test_two_directors_in_the_record_read_as_stops_that_cannot_be_read(roles):
     rec.write_text(rec.read_text().replace("canonicalRole: independent", "canonicalRole: director", 1))
     prompt = _adhoc(roles)
     assert prompt.startswith(NOT_READ) and "more than one director" in prompt, prompt
+    assert "Ask the human before any work." in prompt and "Ask the director" not in prompt, prompt
+
+
+def test_a_record_of_roles_with_no_director_asks_the_human(roles):
+    rec = roles.T / "rec.yaml"
+    rec.write_text(rec.read_text().replace("canonicalRole: director", "canonicalRole: project"))
+    prompt = _up(roles)
+    assert prompt.startswith(NOT_READ) and "names no director" in prompt, prompt
+    assert "Ask the human before any work." in prompt and "Ask the director" not in prompt, prompt
+
+
+def _director_up(fleet):
+    lines = fleet.T / "seat-lines.md"
+    lines.write_text("@@ director\nYou are the director.\n")       # its role's lines, which its launch needs
+    fleet.mp.setenv("FLEET_SEAT_LINES", str(lines))
+    r = fleet.fc("up", DIRECTOR, timeout=60)
+    assert r.status == 0, r
+    return _prompt(fleet)
+
+
+def _director_wake(fleet):
+    fleet.stopped_row("st000005", DIRECTOR); fleet.transcript("st000005", "ended")
+    r = fleet.fc("resume", DIRECTOR)
+    assert r.status == 0, r
+    return _prompt(fleet)
+
+
+@pytest.mark.parametrize("launch", [_director_up, _director_wake], ids=["up", "resume-wake"])
+def test_the_directors_own_launch_is_told_to_write_the_file_and_ask_the_human(roles, launch):
+    roles.stops.unlink()
+    first = launch(roles).split("\n\n")[0]
+    assert first == ("%s from %s: it is missing. Write the file again, and ask the human before any work."
+                     % (NOT_READ, roles.stops)), first
 
 
 def test_a_record_with_no_roles_has_no_coordinating_seat_and_no_stops(fleet):

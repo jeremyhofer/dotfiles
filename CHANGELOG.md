@@ -39,7 +39,7 @@ Entries are newest first.
   (`~/.local/state/fleet-requests/<that seat>/`). It is read at each launch, so a change needs no apply.
 - **ACTION, on each such machine, after the apply.** The director writes the file. With no stop on, it
   says so. Until it exists, every launch's prompt says that the stops could not be read, and to ask the
-  director before any work. The director's own launch says to write the file and to ask the human.
+  director before any work. The director's own launch says to write the file again, and to ask the human.
   The launch still goes on.
 - A record with no `canonicalRole`, or only `independent` ones, is unaffected.
 
