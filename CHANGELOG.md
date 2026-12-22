@@ -98,6 +98,12 @@ Skills `fleet-messaging` and `parking-and-handoff` carry the accepted text on ha
   staged; a start reads the order, then the messages left, then the handoff.
 - The hub arms `fleet-wait` first and reads `fleet-canonicals status` after it: a park staged between two waits wakes
   neither. Skill `running-the-fleet` says so too, in `fleet-messaging`'s `hub-side.md` words.
+- Three rules are settled, each in the skill named:
+  1. One check and one read (`handing-over-work`): the `checker` checks big work, and the hub reads only its proof.
+  2. Background session (`parking-and-handoff`, `fleet-messaging`): one started with `claude --bg`. Each turn ends on a
+     statement, except one that answers the human's own prompt.
+  3. Nightly tier (`handing-over-work`): a check too slow to run before landing waits for the nightly run. Where there is
+     none, it runs before landing.
 - `fleet-canonicals leave <seat> (--message TEXT | --message-file PATH)` leaves a message, at most 40 lines, for a seat
   that isn't running. Its next `up`, `refresh` or `resume` shows it once, under "Messages left for you". It refuses a seat
   the fleet record doesn't declare for this machine, and warns about one that runs. Records are in each sender's
