@@ -77,6 +77,7 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
   it runs the handoffs repository's commit gates on the draft and refuses with their findings.
 - When `stage`, `handoff --set` or `place` refuses a link, look at the path it names (`ls -li`). Tell
   the human who made it, if you can tell. Remove it when nobody meant it, then run the command again.
+  `place` stops only that seat (NOT-PLACED) and places the others.
 - A real word the spelling check refuses, such as a file name, passes when its line ends with
   `<!-- codespell:ignore <word> -->`.
 - While the hub's `follow` places and queues your last park, `stage` waits for it, at most 60 s, then

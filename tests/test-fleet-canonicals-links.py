@@ -230,11 +230,11 @@ def nothing_placed(world, commits):
     assert sorted(p.name for p in world.dest.iterdir() if not p.is_symlink()) == [OLD]
 
 
-def test_place_refuses_a_link_at_a_staged_file(world):
+def test_place_stops_at_a_link_at_a_staged_file(world):
     world.staging.joinpath(NEW).symlink_to(world.victim(text=document(OLD)))
     before, n = world.outside(), world.commits()
     rc, o = world.fc("place")
-    refused(world, world.staging / NEW, rc, o, before)
+    stopped(world, "alpha-canonical", world.staging / NEW, rc, o, before)
     nothing_placed(world, n)
 
 
@@ -242,19 +242,52 @@ def test_place_refuses_a_hard_link_at_a_staged_file(world):
     os.link(world.victim(text=document(OLD)), world.staging / NEW)
     before, n = world.outside(), world.commits()
     rc, o = world.fc("place")
-    refused(world, world.staging / NEW, rc, o, before)
+    stopped(world, "alpha-canonical", world.staging / NEW, rc, o, before)
     nothing_placed(world, n)
 
 
-@pytest.mark.parametrize("seat", ["alpha-canonical", "beta-canonical"])
-def test_place_refuses_a_link_at_any_pointer(world, seat):
+def stopped(world, seat, path, rc, output, before):
+    """SEAT is not placed, the line names PATH, and the run exits 1."""
+    assert rc == 1, "exit 1: %s" % output
+    line = [x for x in output.split("\n") if x.startswith("NOT-PLACED") and seat in x]
+    assert len(line) == 1 and str(path) in line[0] and "link" in line[0], output
+    assert world.outside() == before, "nothing outside was written: %s" % world.outside()
+
+
+def test_place_stops_the_seat_whose_pointer_is_a_link(world):
     world.staged()
     victim = world.victim(text=str(world.staging / NEW) + "\n# set-at 5\n")
-    world.pointer(seat).symlink_to(victim)
+    world.pointer().symlink_to(victim)
     before, n = world.outside(), world.commits()
     rc, o = world.fc("place")
-    refused(world, world.pointer(seat), rc, o, before)
+    stopped(world, "alpha-canonical", world.pointer(), rc, o, before)
     nothing_placed(world, n)
+    assert (world.staging / NEW).is_file()
+
+
+@pytest.mark.parametrize("argv", [["place"], ["place", "--seat", "alpha-canonical"]], ids=["all", "seat"])
+def test_a_link_at_another_seats_pointer_stops_that_seat_alone(world, argv):
+    world.staged()
+    world.staged(BETA, supersedes="")
+    world.pointer("beta-canonical").symlink_to(world.victim())
+    before = world.outside()
+    rc, o = world.fc(*argv)
+    assert (world.dest / NEW).is_file() and not (world.dest / BETA).exists(), o
+    if "--seat" in argv:
+        assert rc == 0 and "beta" not in o and world.outside() == before, o
+    else:
+        stopped(world, "beta-canonical", world.pointer("beta-canonical"), rc, o, before)
+
+
+@pytest.mark.parametrize("where", ["staged", "stub"])
+def test_a_link_that_is_no_handoff_is_passed_over(world, where):
+    world.staged()
+    world.stubs.mkdir()
+    link = (world.staging if where == "staged" else world.stubs) / "notes.md"
+    link.symlink_to(world.victim())
+    before = world.outside()
+    rc, o = world.fc("place")
+    assert rc == 1 and (world.dest / NEW).is_file() and str(link) in o and world.outside() == before, o
 
 
 @pytest.mark.parametrize("name", ["handoff-staging", "stub-handoffs"])
@@ -268,14 +301,14 @@ def test_place_refuses_a_linked_folder_of_the_state(world, name):
     nothing_placed(world, n)
 
 
-def test_place_refuses_a_link_at_a_stub_handoff(world):
-    world.staged()
+def test_a_linked_stub_is_no_predecessor(world):
+    world.staged(supersedes="2026-09-01-000000-alpha-canonical-stub.md")
     world.stubs.mkdir()
     stub = world.stubs / "2026-09-01-000000-alpha-canonical-stub.md"
     stub.symlink_to(world.victim())
     before, n = world.outside(), world.commits()
     rc, o = world.fc("place")
-    refused(world, stub, rc, o, before)
+    assert rc == 1 and str(stub) in o and "BROKEN-CHAIN" in o and world.outside() == before, o
     nothing_placed(world, n)
 
 
@@ -286,7 +319,8 @@ def test_place_refuses_a_link_where_it_would_write_the_placed_copy(world, exists
     (world.dest / NEW).symlink_to(target)
     before, n = world.outside(), world.commits()
     rc, o = world.fc("place")
-    refused(world, world.dest / NEW, rc, o, before)
+    stopped(world, "alpha-canonical", world.dest / NEW, rc, o, before)
+    assert "If you made it" in o, o
     nothing_placed(world, n)
 
 
@@ -296,7 +330,8 @@ def test_place_refuses_a_link_in_the_searched_tree_under_a_staged_name(world):
     (world.search / "archive" / NEW).symlink_to(world.victim())
     before, n = world.outside(), world.commits()
     rc, o = world.fc("place")
-    refused(world, world.search / "archive" / NEW, rc, o, before)
+    stopped(world, "alpha-canonical", world.search / "archive" / NEW, rc, o, before)
+    assert "If you made it" in o, o
     nothing_placed(world, n)
 
 
@@ -356,6 +391,8 @@ def unseen(mod, monkeypatch):
     """The first look finds nothing, as when the link is planted just after it."""
     assert hasattr(mod, "refuse_planted"), "the tool has no look for planted links"
     monkeypatch.setattr(mod, "refuse_planted", lambda *a, **k: None)
+    if hasattr(mod, "place_look"):
+        monkeypatch.setattr(mod, "place_look", lambda *a, **k: ({}, {}))
 
 
 def test_a_link_planted_after_the_look_at_a_staged_file_is_not_read(world, monkeypatch, capfd):
@@ -432,6 +469,88 @@ def test_a_link_planted_at_the_temporary_name_of_a_placed_copy_is_refused(world,
     rc, o = run(mod, capfd, "place")
     assert rc != 0 and "NOT-PLACED" in o and str(temp) in o, o
     assert victim.read_text() == SECRET and not (world.dest / NEW).exists()
+
+
+def test_a_pointer_that_becomes_a_link_during_place_keeps_the_staged_copy(world, monkeypatch, capfd):
+    mod = load(world, monkeypatch)
+    staged = world.staged()
+    world.pointer().write_text("%s\n# set-at 5\n" % staged)
+    victim = world.victim(text="%s\n" % staged)
+    real_write = mod.write_replace
+
+    def write_then_plant(dfd, name, *a, **kw):
+        real_write(dfd, name, *a, **kw)
+        if name == NEW:
+            world.pointer().unlink()
+            world.pointer().symlink_to(victim)
+
+    monkeypatch.setattr(mod, "write_replace", write_then_plant)
+    rc, o = run(mod, capfd, "place")
+    assert (world.dest / NEW).is_file(), "control: the copy was placed: %s" % o
+    assert rc != 0 and str(world.pointer()) in o and "link" in o, o
+    assert staged.is_file(), "the staged copy the pointer may name was deleted: %s" % o
+    assert victim.read_text() == "%s\n" % staged
+
+
+def test_the_stage_check_reads_the_bytes_that_are_staged(world):
+    src = world.draft()
+    check, seen = world.root / "check", world.root / "seen"
+    check.write_text("#!/bin/sh\nprintf 'swapped\\n' > '%s'\ncat \"$1\" > '%s'\necho \"$1\"\nexit 1\n" % (src, seen))
+    check.chmod(0o755)
+    world.env["FLEET_STAGE_CHECK"] = str(check)
+    rc, o = stage(world, src)
+    assert rc != 0 and seen.read_text() == document(), seen.read_text()
+    assert str(src) in o.split("\n"), "the check's output names the draft: %s" % o
+
+
+def test_set_refuses_a_hard_linked_staged_handoff(world):
+    os.link(world.victim(), world.staging / NEW)
+    before = world.outside()
+    rc, o = world.fc("handoff", "alpha-canonical", "--set", str(world.staging / NEW))
+    refused(world, world.staging / NEW, rc, o, before)
+    assert not world.pointer().exists()
+
+
+def test_set_knows_the_state_folder_by_another_spelling(world):
+    world.staged()
+    moved = world.link_folder(world.staging)
+    (world.root / "via").symlink_to(world.root)
+    world.env["FLEET_STATE"] = str(world.root / "via" / "state")
+    before = world.outside()
+    rc, o = world.fc("handoff", "alpha-canonical", "--set", str(world.state / "handoff-staging" / NEW))
+    assert moved.joinpath(NEW).is_file(), "control"
+    refused(world, "handoff-staging", rc, o, before)
+    assert not world.pointer().exists()
+
+
+def test_stage_refuses_a_draft_behind_a_linked_folder_of_the_state(world):
+    (world.out / "drafts").mkdir()
+    (world.out / "drafts" / "draft.md").write_text(document())
+    (world.state / "drafts").symlink_to(world.out / "drafts")
+    before = world.outside()
+    rc, o = stage(world, world.state / "drafts" / "draft.md")
+    refused(world, world.state / "drafts", rc, o, before)
+    assert not list(world.staging.iterdir()), "nothing was published"
+
+
+def test_stage_reads_its_own_input_by_that_name(world):
+    with open(world.draft(), "rb") as fh:
+        p = subprocess.run([str(TOOL), "stage", "alpha-canonical", "/dev/stdin"], env=world.env, cwd=world.root,
+                           stdin=fh, capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (world.staging / STAGED_AS).read_text() == document()
+
+
+def test_a_link_planted_at_the_temporary_name_of_a_staged_copy_is_refused(world, monkeypatch, capfd):
+    mod = load(world, monkeypatch)
+    monkeypatch.setattr(mod, "temporary_name", lambda name: ".%s.tmp" % name)
+    world.draft()
+    victim = world.victim()
+    temp = world.staging / (".%s.tmp" % STAGED_AS)
+    temp.symlink_to(victim)
+    rc, o = run(mod, capfd, "stage", "alpha-canonical", "draft.md")
+    assert rc != 0 and str(temp) in o and "Nothing was written" in o, o
+    assert victim.read_text() == SECRET and not (world.staging / STAGED_AS).exists() and not world.pointer().exists()
 
 
 if __name__ == "__main__":

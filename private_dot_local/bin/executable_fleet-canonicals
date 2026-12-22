@@ -354,12 +354,15 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     dated handoffs (not one of a canonical whose name extends NAME);
                     `request refresh` runs it before it writes the request.
                     LINKS. `stage`, `handoff --set` and `place` follow no symbolic link below the
-                    state folder, at a handoff's name in the handoffs tree, or at the draft. Each
-                    refuses such a link, names the path, writes nothing and exits non-zero. They
-                    also refuse a hard link at a pointer or a staged or stub handoff. Links at or
+                    state folder, at a handoff's name in the handoffs tree, or at the draft
+                    (`stage <name> /dev/stdin` reads its own input). They also refuse a hard link
+                    at a pointer or a staged or stub handoff. `stage` and `handoff --set` name the
+                    path, write nothing and exit non-zero. `place` stops only the seat whose
+                    pointer, staged handoff or placed name is the link (NOT-PLACED), passes over a
+                    link that is no seat's handoff, and exits 1. Under --seat, another seat's link
+                    does not stop it. A linked staging or stub folder stops the run. Links at or
                     above the state folder and the handoffs directory are followed: they are your
-                    setup. `place` reads every seat's pointer, so a link at one stops it, under
-                    --seat too.
+                    setup.
   dedupe [--dry-run] [<name>]
                     enforce one session per canonical name, keeping the newest: stop the
                     older process(es), then delete their rows (transcripts are kept).
@@ -724,7 +727,8 @@ configuration (file, then the variable that overrides each key):
   request-adhoc-max = <n>|none [3]  ad hoc sessions live at once; `request adhoc` is refused at it;
                                      none (or empty) sets no cap, 0 refuses every one
   stage-check = <executable> FLEET_STAGE_CHECK      run by `stage` as `<executable> <draft>` before
-                                                    staging; non-zero refuses and prints its output.
+                                                    staging, on a private copy of the draft under
+                                                    its name; non-zero refuses and prints its output.
                                                     Set it to the handoffs repository's commit gates,
                                                     so a draft fails where its author still owns it
 
@@ -1616,16 +1620,18 @@ def planted(path: str, hard: bool = True) -> str:
 
 
 def link_below(root: str, path: str) -> str:
-    """The first symbolic link below ROOT on the way to PATH, PATH included; "" for none, or when PATH is
-    not below ROOT."""
-    root = os.path.normpath(root)
-    if not os.path.normpath(path).startswith(root + "/"):
-        return ""
-    at = root
-    for part in os.path.normpath(path)[len(root) + 1:].split("/"):
-        at = "%s/%s" % (at, part)
-        if os.path.islink(at):
+    """The first symbolic link below ROOT on the way to PATH (absolute), PATH included; "" for none, or
+    when PATH does not pass through ROOT. ROOT is known by where it resolves to, so another spelling of it
+    is the same folder."""
+    real = os.path.realpath(root)
+    at, inside = "", False
+    for part in os.path.normpath(path).split("/"):
+        if not part:
+            continue
+        at = at + "/" + part
+        if inside and os.path.islink(at):
             return at
+        inside = inside or os.path.realpath(at) == real
     return ""
 
 
@@ -1807,17 +1813,29 @@ def write_pointer(name: str, text: str) -> str:
     return ""
 
 
-def read_pointer(name: str, own: bool = False) -> str:
-    """The first line of the pointer that holds anything once `#` comments and surrounding space are
-    gone; "" when there is no readable pointer or nothing in it. OWN as in pointer_text."""
-    text = pointer_text(name, own)
-    if text is None:
-        return ""
+def pointer_line(text: str) -> str:
+    """The first line of a pointer's TEXT that holds anything once `#` comments and surrounding space are
+    gone."""
     for line in text.split("\n"):
         line = line.split("#", 1)[0].strip(SPACE)
         if line:
             return line
     return ""
+
+
+def pointer_entries() -> list:
+    """The names in FLEET_STATE that are pointers, a link that leads nowhere included."""
+    try:
+        return sorted(n for n in os.listdir(FLEET_STATE) if n.endswith(".handoff") and not n.startswith("."))
+    except OSError:
+        return []
+
+
+def read_pointer(name: str, own: bool = False) -> str:
+    """The first line of the pointer that holds anything once `#` comments and surrounding space are
+    gone; "" when there is no readable pointer or nothing in it. OWN as in pointer_text."""
+    text = pointer_text(name, own)
+    return "" if text is None else pointer_line(text)
 
 
 def file_mtime(path: str):
@@ -1840,16 +1858,6 @@ def handoff_set_at(name: str, own: bool = False):
             return m.group(1)
     mt = file_mtime(ptr)
     return None if mt is None else str(mt)
-
-
-def pointer_files() -> list:
-    """`"$FLEET_STATE"/*.handoff` that are files, in the shell's glob order."""
-    try:
-        names = [n for n in os.listdir(FLEET_STATE) if n.endswith(".handoff") and not n.startswith(".")]
-    except OSError:
-        return []
-    return ["%s/%s" % (FLEET_STATE, n)
-            for n in sorted(names, key=collate_key) if os.path.isfile("%s/%s" % (FLEET_STATE, n))]
 
 
 def all_canonical_names():
@@ -2282,9 +2290,16 @@ def prune_staging(dry: int, seat: str = "", names: list = ()) -> None:
     staging = staging_dir()
     if not os.path.isdir(staging):
         return
-    named = set()
-    for ptr in pointer_files():
-        t = read_pointer(basename(ptr)[:-len(".handoff")], own=True)
+    named, unsure = set(), []      # unsure: seats whose pointer is there and cannot be read
+    for entry in pointer_entries():
+        try:
+            data = read_nofollow(None, "%s/%s" % (FLEET_STATE, entry))[0]
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unsure.append(entry[:-len(".handoff")])
+            continue
+        t = pointer_line(data.decode("utf-8", "surrogateescape"))
         if t:
             named.add(basename(t))
     _hdir, search = handoff_config()
@@ -2295,6 +2310,11 @@ def prune_staging(dry: int, seat: str = "", names: list = ()) -> None:
             continue
         placed = tree.first(base) if tree is not None else None
         if placed is None or base in named:
+            continue
+        # A copy the pointer may name stays, and so does a link.
+        if any(is_seat_handoff(base, u, list(names)) for u in unsure):
+            continue
+        if planted(staging + "/" + base) or os.path.islink(placed):
             continue
         items.append((base, staging + "/" + base, placed))
     hist = in_placed_history_many([(f, placed) for _b, f, placed in items])
@@ -2333,6 +2353,9 @@ def handoff_set(name: str, set_to: str) -> str:
     link = link_below(FLEET_STATE, full) or (set_to if os.path.islink(set_to) else "")
     if link:
         refuse_planted("handoff --set", [], [link])
+    held = (os.path.realpath(staging_dir()), os.path.realpath(stub_dir()))
+    if os.path.realpath(dirname(set_to)) in held:
+        refuse_planted("handoff --set", [set_to])      # a hard link there publishes another file
     if not os.path.exists(set_to):
         die("handoff --set: no such file: %s" % set_to)
     d = cd_pwd(dirname(set_to))
@@ -2509,34 +2532,57 @@ def is_seat_handoff(base: str, seat: str, names: list) -> bool:
     return not any(n != seat and n.startswith(seat + "-") and is_canonical_handoff(base, [n]) for n in names)
 
 
-def place_paths(seat: str, names: list, dest: str, search: str) -> tuple:
-    """(own, linked) for refuse_planted: every path `place` reads or writes. Every seat's pointer is one,
-    under --seat too; of the staged files, under --seat, only that seat's."""
+def seat_of(base: str, names: list) -> str:
+    """The declared canonical whose dated handoff BASE is, "" for none."""
+    return next((n for n in names if n and is_seat_handoff(base, n, names)), "")
+
+
+def place_look(seat: str, names: list, dest: str, search: str) -> tuple:
+    """What `place` finds planted before it writes anything: (stuck, passed). STUCK is {seat: why}: a link
+    at that seat's pointer, staged handoff or placed name, so none of its handoffs is placed. PASSED is
+    {file name: why} for a link that is no seat's handoff. Under --seat, only that seat's are listed."""
     staging = staging_dir()
-    own, linked = [staging, stub_dir()], []
+    stuck, passed = {}, {}
+
+    def found(who: str, base: str, why: str) -> None:
+        if who:
+            if not seat or who == seat:
+                stuck.setdefault(who, why)
+        elif not seat:
+            passed[base] = why
+
+    for entry in pointer_entries():
+        path = "%s/%s" % (FLEET_STATE, entry)
+        why = planted(path)
+        if why:
+            who = entry[:-len(".handoff")]
+            found(who if who in names else "", entry, "%s %s, and it is not followed" % (path, why))
     try:
-        own += ["%s/%s" % (FLEET_STATE, n) for n in sorted(os.listdir(FLEET_STATE))
-                if n.endswith(".handoff") and not n.startswith(".")]
+        for base in sorted(os.listdir(stub_dir())):
+            why = planted("%s/%s" % (stub_dir(), base))
+            if why and (not seat or base.endswith("-%s-stub.md" % seat)):
+                passed[base] = "%s/%s %s, so it is no predecessor" % (stub_dir(), base, why)
     except OSError:
         pass
-    try:      # a stub is a predecessor by being there
-        if not os.path.islink(stub_dir()):
-            own += ["%s/%s" % (stub_dir(), n) for n in sorted(os.listdir(stub_dir())) if n.endswith(".md")]
-    except OSError:
-        pass
     try:
-        bases = [] if os.path.islink(staging) else sorted(os.listdir(staging))
+        bases = sorted(os.listdir(staging))
     except OSError:
         bases = []
     for base in bases:
-        if not base.endswith(".md") or base.startswith(".") or (seat and not is_seat_handoff(base, seat, names)):
+        if not base.endswith(".md") or base.startswith("."):
             continue
-        own.append("%s/%s" % (staging, base))
-        linked.append("%s/%s" % (dest, base))
-        found = tree_of(search).first(base)
-        if found is not None:
-            linked.append(found)
-    return own, linked
+        path, who = "%s/%s" % (staging, base), seat_of(base, names)
+        why = planted(path)
+        if why:
+            found(who, base, "%s %s, and it is not followed" % (path, why))
+            continue
+        if not who:
+            continue
+        for linked in ("%s/%s" % (dest, base), tree_of(search).first(base)):
+            if linked is not None and os.path.islink(linked):
+                found(who, base, "%s is a symbolic link in the handoffs tree, which `place` does not follow. "
+                      "If you made it, put the file itself there, or move the link out of the tree" % linked)
+    return stuck, passed
 
 
 def cmd_place(args: list) -> int:
@@ -2601,10 +2647,20 @@ def cmd_place(args: list) -> int:
     names = text.split("\n")
     if seat and seat not in names:
         die("place: --seat %s names no declared canonical; nothing was placed" % seat)
-    refuse_planted("place", *place_paths(seat, names, dest, prog))
+    # The two folders are every seat's, so a link there ends the run. A link at one file stops one seat.
+    refuse_planted("place", [staging, stub_dir()])
+    stuck, passed = place_look(seat, names, dest, prog)
 
     cands, judgment, left = [], [], 0
+    for who in sorted(stuck):
+        out("NOT-PLACED      %s  (%s. None of its handoffs is placed or pruned)\n" % (who, stuck[who]))
+        left = 1
+    for base in sorted(passed):
+        out("NEEDS-JUDGMENT  %s  (%s; it is passed over)\n" % (base, passed[base]))
+        left = 1
     for base in unplaced_handoffs(prog):
+        if base in passed or seat_of(base, names) in stuck:
+            continue
         if seat:
             # One seat's placement: another seat's handoff and a draft are not this run's to place or report.
             if is_seat_handoff(base, seat, names):
@@ -2619,7 +2675,7 @@ def cmd_place(args: list) -> int:
     replacing: list = []
     if commit == 1:
         for base, placed in edited_after_placement(names):
-            if seat and not is_seat_handoff(base, seat, names):
+            if (seat and not is_seat_handoff(base, seat, names)) or seat_of(base, names) in stuck:
                 continue
             if cd_pwd(dirname(placed)) != dest:
                 out("NEEDS-JUDGMENT  %s  (edited in staging after placement, but placed outside %s: %s)\n"
@@ -2666,7 +2722,7 @@ def cmd_place(args: list) -> int:
             # The first-launch stub `init` writes is outside the handoffs tree, and a seat's first park
             # names it, so a predecessor in the stub folder is resolved.
             missing = [p for p in preds[base] if p not in cur and tree.first(p) is None
-                       and not os.path.isfile("%s/%s" % (stub_dir(), p))]
+                       and (planted("%s/%s" % (stub_dir(), p)) or not os.path.isfile("%s/%s" % (stub_dir(), p)))]
             if not missing:
                 continue
             if base not in reported:
@@ -2771,8 +2827,16 @@ def cmd_place(args: list) -> int:
     if commit != 1:
         out("not committed   place-commit is off; committing %s is up to whoever owns it\n" % dest)
 
-    for ptr in pointer_files():
-        pname = basename(ptr)[:-len(".handoff")]
+    for entry in pointer_entries():
+        ptr, pname = "%s/%s" % (FLEET_STATE, entry), entry[:-len(".handoff")]
+        why = planted(ptr)
+        if why:
+            # One that became a link after the first look: said here, and prune_staging keeps that seat's copies.
+            if pname in names and pname not in stuck and (not seat or pname == seat):
+                out("NOT-REPOINTED   %s  (%s %s, and it is not followed; its staged copies are kept)\n"
+                    % (pname, ptr, why))
+                left = 1
+            continue
         target = read_pointer(pname, own=True)
         if not target:
             continue
@@ -2791,6 +2855,29 @@ def cmd_place(args: list) -> int:
         die(lock_msg)
     prune_staging(dry, seat, names)
     return left
+
+
+def check_copy(check: str, src: str, data: bytes) -> tuple:
+    """run_stage_check on a private copy of DATA, so the check reads the bytes that are staged and no
+    later ones. The copy has the draft's name, and the output says the draft's path for it."""
+    import tempfile
+    try:
+        hold = tempfile.mkdtemp(prefix="fleet-stage-")
+    except OSError as e:
+        die("stage: no private folder for the stage-check's copy: %s. Nothing was staged." % e.strerror)
+    copy = os.path.join(hold, "draft.md" if src == "/dev/stdin" else basename(src))
+    try:
+        dfd = open_folder(hold)
+        try:
+            write_new(dfd, basename(copy), data, 0o600)
+        finally:
+            os.close(dfd)
+        rc, raw = run_stage_check(check, copy)
+    except OSError as e:
+        die("stage: the stage-check's copy cannot be written: %s. Nothing was staged." % e.strerror)
+    finally:
+        shutil.rmtree(hold, ignore_errors=True)
+    return rc, raw.replace(os.fsencode(copy), os.fsencode(src))
 
 
 def run_stage_check(check: str, src: str):
@@ -2958,8 +3045,14 @@ def cmd_stage(args: list) -> int:
     stamp = os.environ.get("FLEET_STAGE_STAMP") or time.strftime("%Y-%m-%d-%H%M")
     staging = staging_dir()
     dest = "%s/%s-%s-%s.md" % (staging, stamp, name, kind)
-    refuse_planted("stage", [pointer_path(name), staging, dest], [src])      # the lock: lock_stage
-    if not os.path.isfile(src):
+    # /dev/stdin is a link by nature, and by that exact name it is this process's own input.
+    piped = src == "/dev/stdin"
+    linked = []
+    if not piped:
+        full = src if src.startswith("/") else logical_cwd().rstrip("/") + "/" + src
+        linked = [link_below(FLEET_STATE, full) or src]
+    refuse_planted("stage", [pointer_path(name), staging, dest], linked)      # the lock: lock_stage
+    if not (stat_mod.S_ISREG(os.fstat(0).st_mode) if piped else os.path.isfile(src)):
         die("stage: no such file: %s" % src)
     lock_stage(name)
 
@@ -2967,7 +3060,10 @@ def cmd_stage(args: list) -> int:
     parts, limit = load_handoff_form()
     # Read once, so what is checked here is what is staged.
     try:
-        data, mode = read_nofollow(None, src, hard=False)
+        if piped:
+            data, mode = sys.stdin.buffer.read(), stat_mod.S_IMODE(os.fstat(0).st_mode)
+        else:
+            data, mode = read_nofollow(None, src, hard=False)
     except OSError as e:
         die("stage: cannot read %s: it %s. Nothing was written." % (src, why_of(e)))
     lines = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -3008,7 +3104,7 @@ def cmd_stage(args: list) -> int:
         if not (os.path.isfile(check) and os.access(check, os.X_OK)):
             die("stage: the configured stage-check is not an executable file: %s\n  Nothing was staged. Fix "
                 "stage-check in %s (or FLEET_STAGE_CHECK) and stage again." % (check, FLEET_CONFIG))
-        crc, raw = run_stage_check(check, src)
+        crc, raw = check_copy(check, src, data)
         if crc != 0:
             err(raw.decode("utf-8", "surrogateescape").rstrip("\n") + "\n")
             die("stage: the handoffs repository's check refused %s (exit %d from %s).\n  Nothing was staged "
@@ -3026,12 +3122,19 @@ def cmd_stage(args: list) -> int:
     exists = "stage: %s already exists; refusing to overwrite a staged handoff" % dest
     if os.path.lexists(dest):
         die(exists)
+    # Written under a temporary name and renamed, so no reader meets half a handoff. The stage lock keeps
+    # another stage of this seat from taking the name between the look above and the rename.
+    temp = temporary_name(basename(dest))
     try:
-        write_new(sfd, basename(dest), data, mode)
-    except FileExistsError:
-        die(exists)
-    except OSError:
-        die("stage: could not write %s" % dest)
+        write_new(sfd, temp, data, mode)
+    except OSError as e:
+        die("stage: could not write %s: %s %s. Nothing was written."
+            % (dest, os.path.join(staging, e.filename or temp), why_of(e)))
+    try:
+        os.replace(temp, basename(dest), src_dir_fd=sfd, dst_dir_fd=sfd)
+    except OSError as e:
+        os.unlink(temp, dir_fd=sfd)
+        die("stage: could not write %s: %s. Nothing was written." % (dest, e.strerror))
     try:
         handoff_set(name, dest)
     except SystemExit:

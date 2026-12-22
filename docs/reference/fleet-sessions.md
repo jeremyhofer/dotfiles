@@ -170,7 +170,7 @@ The settings in the config file, each overridable by an environment variable for
 | `remote-control` | `FLEET_REMOTE_CONTROL` | `true`: `up`, `refresh` and `resume --fork` launch each canonical with `--remote-control <name>`, so it is reachable from the Claude app under its name; a canonical's manifest `canonicalRemoteControl` overrides it. A queued `resume` runs `claude respawn <id>`, which takes no other argument (Claude Code 2.1.319); whether a respawned session keeps Remote Control is unmeasured | `false`: no Remote Control |
 | `autostart-default` | `FLEET_AUTOSTART_DEFAULT` | `true` or `false`: whether a bare `up` (and `resume-at`) starts a canonical whose fleet-record entry sets no `canonicalAutostart`. A value other than true or false is reported and treated as true, so a typo never keeps a critical seat down | `true`: every canonical autostarts, as before the key existed |
 | `place-commit` | `FLEET_PLACE_COMMIT` | `true`: `place` commits the files it placed, and only those, in the repository holding `handoffs`; it never pushes | `false`: copies only |
-| `stage-check` | `FLEET_STAGE_CHECK` | an executable `stage` runs as `<check> <draft>` before staging; non-zero refuses the draft and prints the check's output. Point it at a script that runs the handoffs repository's blocking commit gates on the draft, so a draft that `place`'s commit would refuse is refused while its author can fix it. One that is not an executable file refuses every `stage` | no check |
+| `stage-check` | `FLEET_STAGE_CHECK` | an executable `stage` runs as `<check> <draft>` before staging. `<draft>` is a private copy of the bytes to be staged, under the draft's file name. A non-zero exit refuses the draft and prints the check's output. Point it at a script that runs the handoffs repository's blocking commit gates on the draft. Then a draft that `place`'s commit would refuse is refused while its author can fix it. One that is not an executable file refuses every `stage` | no check |
 
 The request queue's keys (no variable overrides them; names are space- or comma-separated, and a
 key set to nothing is an empty list, not the default):
@@ -366,12 +366,18 @@ than the launch directory and its repository root.
    file refuses both. `request refresh` and a `place` run by hand take no lock.
 
    **`stage`, `handoff --set` and `place` follow no planted link.** Every seat can write
-   `$FLEET_STATE`, so any of them can leave a symbolic link there. The three commands refuse one
-   below `$FLEET_STATE`, at a handoff's name in the handoffs tree, and at the draft. They also refuse
-   a hard link at a pointer or at a staged or stub handoff. The refusal names the path, writes
-   nothing and exits non-zero. Each file is written under a temporary name and renamed into place.
-   Links at or above `$FLEET_STATE` and the handoffs directory are your own setup, and are followed.
-   `place` reads every seat's pointer, so a link at one pointer stops it, under `--seat` too.
+   `$FLEET_STATE`, so any of them can leave a symbolic link there. The three commands follow none
+   below `$FLEET_STATE`, at a handoff's name in the handoffs tree, or at the draft. `stage <name>
+   /dev/stdin` is the exception: it reads its own input. They also refuse a hard link at a pointer or
+   at a staged or stub handoff. `stage` and `handoff --set` name the path, write nothing and exit
+   non-zero. Each file is written under a temporary name and renamed into place. Links at or above
+   `$FLEET_STATE` and the handoffs directory are your own setup, and are followed.
+
+   `place` stops one seat at a link at its pointer, its staged handoff or its name in the handoffs
+   tree. It prints NOT-PLACED for that seat, places the others and exits 1. It passes over a link
+   that is no seat's handoff, also with exit 1. Under `--seat`, another seat's link does not stop it.
+   A linked staging or stub folder stops the whole run. The `stage-check` runs on a private copy of
+   the bytes that get staged.
 4. The human runs `fleet-canonicals refresh <name>`. The successor reads the staged copy: placing
    is not a prerequisite for continuity.
 5. Later, on **the same machine**, the hub runs `fleet-canonicals place --dry-run`, then `place`.
