@@ -168,7 +168,8 @@ A push followed by a deletion on the remote, with neither `clone` nor `update` b
 leave no trace of the push. `update` then still says "not pushed yet", and `clone` does not warn.
 
 On a bare container that fetches a set, `clone` warns and exits 1 for a declared branch that is gone
-from the remote, has a local branch and is not unpushed. It keeps that branch.
+from the remote. This holds where it has a local branch and is not unpushed. `clone` keeps that
+branch.
 
 `fleet-repo check` on a bare container says "not pushed yet" for a marked branch, and counts no drift
 for its upstream. `check` is offline, so it goes by the mark and does not ask the remote. Where that

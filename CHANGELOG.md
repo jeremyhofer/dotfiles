@@ -67,11 +67,11 @@ No private-layer change.
   launch does not warn. `clone` marks the branch in the repository's git config
   (`branch.<name>.fleetrepounpushed`). `clone` removes the mark once it sees the branch on the
   remote, and `update` once the upstream is there.
-  `check` on a bare container says "not pushed yet" too, from the mark alone because it is offline.
+- `check` on a bare container says "not pushed yet" too, from the mark alone because it is offline.
   It still reports refspec drift where the container fetches a set.
-- A branch with no usable upstream, whose configured one is its own name and is not on the remote, is
-  "gone from the remote" to `update` (exit 1), unless it is unpushed. Before, `update` said it had no
-  upstream and that `clone` repairs it.
+- `update` now says that a branch is "gone from the remote" (exit 1). Its configured upstream is
+  its own name, the remote lacks it, and it is not unpushed. Before, `update` said it had no upstream
+  and that `clone` repairs it.
 - On a bare container, `clone` still warns and exits 1 for a declared branch with a local branch
   that is gone from the remote. It no longer calls a declared branch "no longer declared" or says to delete it.
 - A branch is cut only when `ls-remote` answers without it. An unreachable remote, a failed fetch or
