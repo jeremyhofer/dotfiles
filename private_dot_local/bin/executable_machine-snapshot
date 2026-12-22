@@ -46,9 +46,18 @@ child the kernel adds the child's CPU time to the parent's "children" counters (
 (the process itself) and `reaped` (children that ended in the interval). A child seen alive in an
 earlier sample had part of its CPU counted then, so that part is subtracted from its parent's
 reaped figure when it disappears. When its parent has disappeared too, the child was orphaned and
-reaped by a subreaper above it, so the correction goes to its nearest surviving ancestor. It is still
+reaped by a subreaper above it, so the correction goes to its nearest surviving ancestor. A command
+sandbox that ended (bubblewrap, Linux) is the known exception: its init is reaped by the nearest
+systemd above it, `systemd --user` for a session, so the correction goes there. What is
+left in that systemd's `reaped` figure can include sandboxed commands that no sample saw alive; their
+session is unknown, so it stays under no session. The figures are still
 approximate (the nearest surviving ancestor is not always the subreaper that reaped it), which is why
-totals are labeled CPU-seconds and not presented as exact.
+totals are labeled CPU-seconds and not presented as exact. Two cases still count twice. Inside a
+sandbox that is still running, an orphan (a browser whose test worker ended) is reaped by the
+sandbox's init, but the correction goes to the process above the worker. The init is in the session,
+so the session's figure and its `peak` are then too high. And a sample reads one process after another,
+so it can read a parent before the parent reaps a child, and then find the child gone. That CPU is
+subtracted too early, and counts as new in the next sample.
 
 ATTRIBUTION. A row's `session` is the nearest ancestor whose command name, or the first word of
 whose command line, is $MACHINE_SNAPSHOT_SESSION_COMM (default `claude`), shown with that process's
@@ -574,12 +583,20 @@ def cmd_record():
     def gone(pid):
         return pid not in procs or procs[pid]["start"] != prev[pid]["start"]
 
+    # A Linux command sandbox is the exception to "nearest": bubblewrap runs a monitor and, below it,
+    # an init, both named bwrap, and the monitor exits without waiting for the init. The kernel hands
+    # the init, with all the CPU it reaped, to systemd (--user, for a session), or to pid 1 where
+    # there is none; the shell above gets the monitor alone. So once the walk passes an ended bwrap
+    # under an ended bwrap, only a systemd can be the reaper.
     def reaper(pid):
-        ppid, seen = prev[pid]["ppid"], {pid}
-        while ppid in prev and gone(ppid) and ppid not in seen:
+        ppid, seen, orphaned = prev[pid]["ppid"], {pid}, False
+        while ppid in prev and ppid not in seen:
+            orphaned = orphaned or (gone(ppid) and prev[pid]["comm"] == prev[ppid]["comm"] == "bwrap")
+            if not gone(ppid) and (not orphaned or prev[ppid]["comm"] == "systemd"):
+                return ppid
             seen.add(ppid)
-            ppid = prev[ppid]["ppid"]
-        return ppid
+            pid, ppid = ppid, prev[ppid]["ppid"]
+        return "1" if orphaned else ppid
 
     counted = {}
     for pid, p in prev.items():

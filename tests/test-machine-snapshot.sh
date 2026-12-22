@@ -552,5 +552,47 @@ err=$(python3 "$TOOL" tree-cpu 2>&1 >/dev/null); rc=$?
 eq "tree-cpu: a pid is required" "$rc" 1
 has "tree-cpu: and says so" "$err" "usage: machine-snapshot tree-cpu PID"
 
+# 21) A sandboxed tree ends: bwrap's monitor exits without waiting for its init, so systemd --user
+#     reaps the init with everything it reaped, and the shell above gets the monitor alone. 10 s were
+#     counted while the node was alive; systemd's counter grows by 12, so 2 s are new. The shell
+#     also reaped 4 s of an ordinary command, which must stay with it, and so in the session's peak.
+# sandbox_tree: the table with the sandbox running
+sandbox_tree() {
+  reset
+  proc 50 1 S 0 0 5 systemd / 0 '/usr/lib/systemd/systemd --user'
+  proc 100 50 S "$(t 5)" 0 10 claude "$HOME/Devel/proj"
+  proc 200 100 S 0 0 20 zsh "$HOME/Devel/proj"
+  proc 300 200 S 0 0 30 bwrap "$HOME/Devel/proj"
+  proc 301 300 S 0 0 30 bwrap "$HOME/Devel/proj"
+  proc 400 301 R "$(t 10)" 0 40 node "$HOME/Devel/proj"
+}
+export MACHINE_SNAPSHOT_DIR="$w/state"; rm -rf "$w/state"
+sandbox_tree; rec 5000
+reset
+proc 50 1 S 0 "$(t 12)" 5 systemd / 0 '/usr/lib/systemd/systemd --user'
+proc 100 50 S "$(t 5)" 0 10 claude "$HOME/Devel/proj"
+proc 200 100 S 0 "$(t 4)" 20 zsh "$HOME/Devel/proj"
+rec 5015
+eq "sandbox: systemd --user's reaped CPU excludes the ended tree" "$(last_row 50 reaped)" "2.0"
+eq "sandbox: the shell above keeps what it reaped itself" "$(last_row 200 reaped)" "4.0"
+eq "sandbox: peak counts the shell's 4 s, and none of systemd's" \
+  "$(pj "$(peak --session-pid 100 --from 5001 --to 5015 --cap 16)")" "0.267 1"
+# The shell and claude ended with it: still systemd --user.
+rm -rf "$w/state"; sandbox_tree; rec 5000
+reset
+proc 50 1 S 0 "$(t 17)" 5 systemd / 0 '/usr/lib/systemd/systemd --user'
+rec 5015
+eq "sandbox: the whole session ended too, and every second counted is subtracted once" \
+  "$(last_row 50 reaped)" "2.0"
+# No systemd between the sandbox and pid 1: pid 1 reaps it, whatever its name.
+rm -rf "$w/state"; sandbox_tree
+proc 1 0 S 0 0 1 init /; proc 50 1 S 0 0 5 login /
+rec 5000
+reset
+proc 1 0 S 0 "$(t 12)" 1 init /; proc 50 1 S 0 0 5 login /
+proc 100 50 S "$(t 5)" 0 10 claude "$HOME/Devel/proj"
+rec 5015
+eq "sandbox: with no systemd ancestor, pid 1 is charged" "$(last_row 1 reaped)" "2.0"
+
 echo "passed $pass, failed $fail"
 [ "$fail" -eq 0 ]

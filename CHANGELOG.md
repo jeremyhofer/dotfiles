@@ -32,6 +32,21 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (Linux: `machine-snapshot` counts an ended sandbox's CPU once; its totals fall)
+
+- No action. From the first sample after the apply, `now`, `since` and `between` show lower totals on
+  a Linux machine whose sessions use the command sandbox. The part under no session falls most.
+- The CPU of a command sandbox that had ended was counted twice: once in its session, and again as
+  `reaped` CPU of `systemd --user`. In one measured window the tool showed 22.8 cores, and the kernel 14.3.
+- A session's own figure can rise a little, and so can `peak`, from which `fleet-slot share` sizes a
+  claim. The old correction was taken from the session's shell, and removed CPU that the shell had
+  reaped itself.
+- Two double counts remain, so totals can still exceed the kernel's. A process orphaned inside a
+  sandbox that is still running, such as a test's browser, counts twice in its session, and so in
+  `peak`. A process that ends while a sample is being read can count again in the next sample.
+- Stored samples keep the old figures. Don't compare a window from before the apply with one after it.
+- macOS figures don't change: the fault needs bubblewrap, the Linux sandbox.
+
 ## 2026-12-21 (the nested-data guard closes three gaps, prints no step and no command, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; refuses a worktree kept outside a dot folder; ACTION if a private layer's apply wrapper rewrites the guard's lines)
 
 Nothing to do after the apply, unless `pre` now refuses one: see below. **ACTION if a private layer's apply
