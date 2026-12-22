@@ -75,6 +75,7 @@ import os
 import re
 import resource
 import secrets
+import select
 import shlex
 import shutil
 import signal
@@ -1590,10 +1591,11 @@ def cmd_share(argv: list[str]) -> int:
         # SIGTERM and SIGHUP are passed on. SIGINT is ignored here: from a terminal the command
         # gets its own, and passing it on would deliver it twice.
         forward = lambda sig, _frame: child.send_signal(sig)   # noqa: E731
+        wake = signal_wakeup()
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, forward)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        rc = child.wait()
+        rc = wait_for_command(child, wake)
         wall = max(time.monotonic() - w0, 1e-6)
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
@@ -1624,11 +1626,44 @@ def record_unclaimed(opts: dict, job: str) -> int:
     return 0
 
 
+# A signal's Python handler runs between two steps of the interpreter, not when the signal arrives. One
+# that arrives just before a blocking read or wait starts is therefore only flagged, and its handler
+# waits for that call to return. So every wait a handler has to end is a `select` that also watches
+# this pipe, which the interpreter's C handler writes to as the signal arrives.
+
+def signal_wakeup() -> int:
+    """A file descriptor that turns readable when a signal with a Python handler arrives."""
+    r, w = os.pipe()
+    os.set_blocking(r, False)
+    os.set_blocking(w, False)
+    signal.set_wakeup_fd(w, warn_on_full_buffer=False)
+    return r
+
+
+def drain(wake: int) -> None:
+    try:
+        while os.read(wake, 4096):
+            pass
+    except BlockingIOError:
+        pass
+
+
+def wait_for_command(child: subprocess.Popen, wake: int) -> int:
+    """`child.wait()`, but a signal's handler runs however close to the wait the signal arrives."""
+    signal.signal(signal.SIGCHLD, lambda _sig, _frame: None)   # so the command's end wakes it too
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})   # a caller may have left it blocked
+    while child.poll() is None:
+        select.select([wake], [], [])
+        drain(wake)
+    return child.returncode
+
+
 class StdinLines:
     """Lines read from standard input a chunk at a time, so the holder can wait for a claim and watch for
     the writer closing the pipe at once, and not lose what the writer sent meanwhile."""
 
-    def __init__(self) -> None:
+    def __init__(self, wake: int) -> None:
+        self.wake = wake
         self.buf = b""
         self.eof = False
 
@@ -1642,11 +1677,18 @@ class StdinLines:
         else:
             self.eof = True
 
+    def wait(self, seconds: float | None) -> None:
+        """Wait up to `seconds` (None: for good) for the writer or a signal, and take what was written.
+        `feed` is called only once the pipe is readable, so the read itself never blocks."""
+        ready = select.select([0, self.wake], [], [], seconds)[0]
+        if self.wake in ready:
+            drain(self.wake)
+        if 0 in ready:
+            self.feed()
+
     def pause(self, seconds: float) -> bool:
         """Wait up to `seconds`; True when the writer has closed the pipe."""
-        import select
-        if select.select([0], [], [], seconds)[0]:
-            self.feed()
+        self.wait(seconds)
         return self.eof
 
 
@@ -1663,9 +1705,12 @@ def hold_claim(who: str, job: str, cmd: list[str], opts: dict, mode: str, wants_
     def terminate(_sig, _frame):
         raise SystemExit(0)
 
+    if sys.stdin is None:
+        os.open(os.devnull, os.O_RDONLY)   # takes 0: no standard input is end-of-file, not the wake pipe
+    wake = signal_wakeup()
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, terminate)
-    lines = StdinLines()
+    lines = StdinLines(wake)
 
     def on_wait(why: str, others: list[dict]) -> None:
         print(f"fleet-slot: share --hold: waiting: {why}. Claims: {describe_claims(others)}", file=sys.stderr)
@@ -1694,7 +1739,7 @@ def hold_claim(who: str, job: str, cmd: list[str], opts: dict, mode: str, wants_
                 if lines.eof:
                     out.write(lines.buf + (b"\n" if lines.buf else b""))
                     break
-                lines.feed()
+                lines.wait(None)
         return 0
     finally:
         # From here a second signal must not cut the bookkeeping short.

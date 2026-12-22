@@ -8,11 +8,13 @@ under a temp dir, so nothing reads or writes the machine's real slot. fleet-slot
 subprocess, the way a session meets it."""
 import json
 import re
+import signal
 import socket
 import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -1500,6 +1502,103 @@ def test_sigterm_releases_a_hold_and_records_its_end(isolated):
     a.wait(timeout=WAIT_BOUND)
     assert claim_files(isolated) == [] and len(ends(isolated)) == 1
     a.stdin.close()
+
+
+# A signal that lands after the interpreter's last signal check and before a blocking call starts is
+# only flagged: nothing runs its Python handler until that call returns, and a call that waits on a
+# pipe or a child may not return for hours. This runner puts a signal exactly there. It sends the
+# signal and enters the tool's first blocking call (a read or select of stdin, or a wait for the
+# command) inside one C-level `map`, where no handler can run between the two. The signal goes through
+# libc, since `os.kill` runs the handler itself before it returns.
+IN_THE_WINDOW = """
+import ctypes, functools, importlib.machinery, importlib.util, operator, os, select, signal, sys
+tool, number, argv = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+placed = []
+
+def place(real, blocks):
+    def call(*args):
+        if placed or not blocks(*args) or signal.getsignal(number) == signal.SIG_DFL:
+            return real(*args)
+        placed.append(True)
+        os.write(2, b"placed\\n")
+        send = functools.partial(ctypes.CDLL(None).kill, os.getpid(), number)   # os.kill runs the handler
+        return list(map(operator.call, [send, functools.partial(real, *args)]))[1]
+    return call
+
+os.read = place(os.read, lambda fd, n: fd == 0)
+os.waitpid = place(os.waitpid, lambda pid, flags: flags == 0)
+select.select = place(select.select, lambda r, *rest: True)
+loader = importlib.machinery.SourceFileLoader("fleet_slot", tool)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_slot", loader))
+loader.exec_module(mod)
+sys.exit(mod.main(argv))
+"""
+
+
+@contextmanager
+def signalled_in_the_window(number, *args, env):
+    """`share` with `args`, sent signal `number` in the window. Its stdin stays open throughout."""
+    p = subprocess.Popen([sys.executable, "-c", IN_THE_WINDOW, str(TOOL), str(int(number)), "share", *args],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         env=dict(os.environ, **env), start_new_session=True)
+    try:
+        yield p
+    finally:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)   # a command `share` started and never signalled
+        except ProcessLookupError:
+            pass
+        p.communicate()
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
+def test_a_signal_just_before_an_admitted_hold_blocks_still_releases_it(isolated, number):
+    env = budget(isolated)
+    with signalled_in_the_window(number, "--hold", "--cores", "4", "--as", "alpha", *HOLD_ARGV, env=env) as p:
+        assert (first_line(p) or "").startswith("admitted ")
+        assert p.wait(timeout=WAIT_BOUND) == 0
+        assert "placed" in p.stderr.read()
+    assert claim_files(isolated) == [] and len(ends(isolated)) == 1
+
+
+def test_a_signal_just_before_a_waiting_hold_blocks_still_ends_it(isolated):
+    env = budget(isolated)
+    a = hold_bg("--cores", "4", "--as", "alpha", "--interval", "0.1", *HOLD_ARGV, env=env)
+    assert (first_line(a) or "").startswith("admitted ")
+    # An interval longer than the bound: the wake-up has to come from the signal.
+    with signalled_in_the_window(signal.SIGTERM, "--hold", "--cores", "2", "--as", "beta",
+                                 "--interval", "600", "--timeout", "900", *HOLD_ARGV, env=env) as b:
+        assert b.wait(timeout=WAIT_BOUND) == 0
+        assert "placed" in b.stderr.read() and b.stdout.read() == ""
+        assert len(claim_files(isolated)) == 1, "only alpha's claim should be left"
+    a.stdin.close()
+    assert a.wait(timeout=WAIT_BOUND) == 0
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
+def test_a_signal_just_before_share_waits_for_its_command_is_still_passed_on(isolated, number):
+    env = budget(isolated)
+    command = [sys.executable, "-c", "import time; time.sleep(600)"]
+    with signalled_in_the_window(number, "--cores", "1", "--as", "alpha", "--", *command, env=env) as p:
+        assert p.wait(timeout=WAIT_BOUND) == 128 + number
+        assert "placed" in p.stderr.read()
+    assert claim_files(isolated) == [] and len(ends(isolated)) == 1
+
+
+def test_a_hold_started_with_no_standard_input_ends_at_once(isolated):
+    env = dict(os.environ, **budget(isolated))
+    r = subprocess.run([sys.executable, str(TOOL), "share", "--hold", "--as", "alpha", *HOLD_ARGV], env=env,
+                       capture_output=True, text=True, timeout=WAIT_BOUND, preexec_fn=lambda: os.close(0))
+    assert r.returncode == 0 and r.stdout.startswith("admitted "), r.stderr
+    assert claim_files(isolated) == [] and len(ends(isolated)) == 1
+
+
+def test_share_sees_its_command_end_when_its_caller_blocked_sigchld(isolated):
+    env = dict(os.environ, **budget(isolated))
+    r = subprocess.run([sys.executable, str(TOOL), "share", "--as", "alpha", "--", "sleep", "0.5"], env=env,
+                       capture_output=True, text=True, timeout=WAIT_BOUND,
+                       preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD}))
+    assert r.returncode == 0, r.stderr
 
 
 def test_a_hold_whose_reader_is_gone_releases_quietly(isolated):
