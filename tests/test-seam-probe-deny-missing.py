@@ -1155,8 +1155,24 @@ def test_no_other_arm_reads_the_worktree_steps():
 # ---- the driver's wiring, against a stub tool and a stub helper ---------------------------------------
 
 STUB_SP = """#!{py}
-import json, os, sys
+import json, os, sys, time
 a = sys.argv[1:]
+
+
+def logged(start):
+    # The driver starts the watcher in the background, and it may log late. Wait until the log holds a
+    # line that starts with START. The limit is under stub_run's, so the test's assertion reports it.
+    end = time.monotonic() + 45
+    while time.monotonic() < end:
+        if os.path.exists(os.environ["STUB_LOG"]):
+            if any(x.startswith(start) for x in open(os.environ["STUB_LOG"]).read().splitlines()):
+                return
+        time.sleep(0.02)
+
+
+# STUB_WATCHER_FIRST: a session's launch is logged only once the watcher has logged its start.
+if a[:2] == ["session", "launch"] and os.environ.get("STUB_WATCHER_FIRST"):
+    logged('["helper", "watch"')
 log = open(os.environ["STUB_LOG"], "a")
 t = os.environ["STUB_T"]
 log.write(json.dumps(["sp"] + a) + "\\n"); log.close()
@@ -1183,6 +1199,9 @@ elif a[:2] in (["session", "launch"], ["wait", "mark"]):
     k = (int(open(n).read()) if os.path.exists(n) else 0) + 1
     open(n, "w").write(str(k))
     if str(k) in os.environ.get("STUB_" + ("LAUNCH" if a[0] == "session" else "WAIT") + "_FAIL", "").split(","):
+        # The driver ends the watcher after this failure, so let the watcher run git first.
+        if os.environ.get("STUB_WATCH"):
+            logged('["git"]')
         print("stub: failed")
         sys.exit(1)
 """
@@ -1267,7 +1286,7 @@ def stub_run(tmp_path, **extra):
 
 
 def test_the_driver_watches_the_denied_path_and_repository_of_the_arm_before_the_first_session(tmp_path):
-    t, calls = stub_run(tmp_path)
+    t, calls = stub_run(tmp_path, STUB_WATCHER_FIRST="1")
     p, r = f"{t}/second/.git/commondir", f"{t}/second"
     watch = [c for c in calls if c[:2] == ["helper", "watch"]]
     assert len(watch) == 1 and watch[0][2:5] == [p, r, f"{t}/main/seam-probe-hold-added"], watch
@@ -2181,7 +2200,7 @@ def test_no_git_runs_after_unwatch_when_a_session_of_the_file_part_failed(tmp_pa
     bin_.mkdir()
     (bin_ / "git").write_text(f'#!/bin/sh\necho \'["git"]\' >> {log}\n')
     (bin_ / "git").chmod(0o755)
-    _, calls = alone(tmp_path, PATH=f"{own_python(bin_)}:/usr/bin:/bin", STUB_WATCH="4", STUB_WAIT_FAIL="1")
+    _, calls = alone(tmp_path, PATH=f"{own_python(bin_)}:/usr/bin:/bin", STUB_WATCH="120", STUB_WAIT_FAIL="1")
     first = next(i for i, c in enumerate(calls) if c[:2] == ["helper", "gitdir-prepare"])
     time.sleep(0.5)
     calls = [json.loads(x) for x in log.read_text().splitlines()]
