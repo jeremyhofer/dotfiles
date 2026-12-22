@@ -32,6 +32,35 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (a seat begins to park at the high context level, no longer at the watch level; on trial until 2026-12-28; ACTION if a private layer's hook asks for a park at the watch level)
+
+What each context level asks of a seat changed. The levels, their defaults and the flag names did not:
+
+- **Watch** (`context-watch-pct`): start no new subagent and no long step. Go on with the work in hand.
+  It is no reason to park. Before, a seat parked here at its next natural break.
+- **High** (`context-high-pct`): finish the current step, then park.
+- **Critical** (`context-critical-pct`): the hard limit. Stop the step at once in a clean state, wait for no
+  new result, and park. Stop a subagent whose result isn't needed.
+
+The check behind `PARK LOOKS WRONG` follows. `park-early-pct` now defaults to the high level, and signal
+(d), a park text that names the context gate, holds under the high level. One signal alone still prints
+nothing. A seat that parks at a natural break between watch and high gets no line when no other signal
+holds. A park text that says the seat parked "under" or "short of" the context gate no longer counts as a
+park at it. `fleet-wait` still wakes at high and critical only.
+
+A domain's own values in `~/.config/fleet-canonicals/config` keep their meaning as numbers. Two cases to
+know:
+
+- A domain that sets `context-watch-pct` and no `context-high-pct` has its parks weighed against the
+  default high level. Set `context-high-pct` too.
+- **ACTION if a private layer's hook asks for a park at the watch level.** The hook holds its own text, which
+  this change does not reach. This check counts its parks as early (one signal, which prints nothing alone).
+  Change that text to match.
+
+The trial ends on 2026-12-28. To undo it, revert this entry's commit, then apply.
+
+---
+
 ## 2026-12-21 (every first prompt of a launch shows the standing stops file; ACTION on a machine whose fleet record names a director: write the file)
 
 - `fleet-canonicals` opens the first prompt of every start, refresh, resume and ad hoc launch with

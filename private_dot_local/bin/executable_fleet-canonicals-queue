@@ -1420,17 +1420,18 @@ def override_flags(ov: dict[str, str]) -> str:
 # ---- does this park look wrong ---------------------------------------------------------------
 # A seat parks when its context reaches the gate its handoff names. A park far below it is a fault in
 # the measure, not in the seat: a parking hook that measures against the wrong window parks seats far
-# below the watch level, and each is refreshed at once, with nothing flagging it. So at
+# below the high level, where a park starts, and each is refreshed at once, with nothing flagging it. So at
 # each refresh `follow` or `request refresh` makes, four signals are weighed for the seat:
-#   (a) its context is under park-early-pct of its window, read from the snapshot `status` reads;
+#   (a) its context is under park-early-pct of its window (default: the high level), read from the
+#       snapshot `status` reads;
 #   (b) the session that parked lasted under park-short-minutes, from its transcript's first entry
 #       to its last reply the snapshot records;
 #   (c) this park's (b) holds, and the seat's last served refresh in the audit recorded (b) too. That
 #       is the last refresh the runner served, whether or not it recorded a measure; a refresh typed
 #       in a terminal is not in the audit;
 #   (d) its park text (the handoff the pointer names) says it parked at the context gate, where the
-#       snapshot reads under context-watch-pct.
-# Two signals print PARK_WRONG. (c) holds only with (b), and (d) only under the watch level, so it
+#       snapshot reads under context-high-pct.
+# Two signals print PARK_WRONG. (c) holds only with (b), and (d) only under the high level, so it
 # prints for (a) with (b), for (a) or (b) with gate text, or for (b) on two refreshes running. The
 # line prints at enqueue, once the request is queued, so a request the runner refuses later has
 # printed it too; the request's sidecar carries it into a served or failed result and its audit
@@ -1447,16 +1448,17 @@ PARK_WRONG = "PARK LOOKS WRONG"
 # gate" is a plan), then "context gate" later in the same sentence. A negation counts only where it is
 # bound to that park: just before "parked" ("not parked", "hasn't yet parked") or between it and the
 # gate ("parked for the usage window, not at the context gate"). One in another clause or sentence
-# ("No blockers.", "I didn't finish the port, so I parked ...") is not. "before" or "below" between
-# them places the park short of the gate ("parked early, below the context gate") only when it leads
-# to the gate, with at most three words between ("before it reached the context gate"); "before" or
-# "below" in another phrase ("parked, as planned before, at the context gate") places nothing. A sentence ends at
-# its stop and whitespace, or at a stop right before a capital ("parked.The context gate fired.").
+# ("No blockers.", "I didn't finish the port, so I parked ...") is not. "before", "below", "under" or
+# "short of" between them places the park short of the gate ("parked early, below the context gate")
+# only when it leads to the gate, with at most three words between ("before it reached the context
+# gate"); such a word in another phrase ("parked, as planned before, at the context gate") places
+# nothing. A sentence ends at its stop and whitespace, or at a stop right before a capital
+# ("parked.The context gate fired.").
 PARK_SENTENCE = re.compile(r"(?<=[.!?;])(?:\s+|(?=[A-Z]))")
 PARK_PARKED = re.compile(r"\bparked\b", re.I)
 PARK_GATE_WORDS = re.compile(r"\bcontext gate\b", re.I)
 PARK_NOT_BEFORE = re.compile(r"(?:\b(?:not|never)|n't)\s+(?:\w+\s+)?$", re.I)
-PARK_NOT_BETWEEN = re.compile(r"\b(?:not|never|no)\b|n't\b|\b(?:before|below)\s+(?:[\w%]+\s+){0,3}$", re.I)
+PARK_NOT_BETWEEN = re.compile(r"\b(?:not|never|no)\b|n't\b|\b(?:before|below|under|short\s+of)\s+(?:[\w%]+\s+){0,3}$", re.I)
 
 
 def names_gate(line: str) -> bool:
@@ -1490,10 +1492,10 @@ def park_number(cfg: dict[str, str], env: str, key: str, default: int) -> int:
 
 
 def park_levels(cfg: dict[str, str]) -> tuple[int, int, int]:
-    """(the watch level, park-early-pct, park-short-minutes). The early level defaults to the watch
-    level, which `status` flags CONTEXT-WATCH from, and shares its default of 20."""
-    watch = park_number(cfg, "FLEET_CONTEXT_WATCH_PCT", "context-watch-pct", 20)
-    return (watch, park_number(cfg, "FLEET_PARK_EARLY_PCT", "park-early-pct", watch),
+    """(the high level, park-early-pct, park-short-minutes). A park starts at the high level, which
+    `status` flags CONTEXT-HIGH from, so the early level defaults to it and shares its default of 25."""
+    high = park_number(cfg, "FLEET_CONTEXT_HIGH_PCT", "context-high-pct", 25)
+    return (high, park_number(cfg, "FLEET_PARK_EARLY_PCT", "park-early-pct", high),
             park_number(cfg, "FLEET_PARK_SHORT_MINUTES", "park-short-minutes", 15))
 
 
@@ -1574,7 +1576,7 @@ def park_check(name: str, handoff: Path | None, cfg: dict[str, str] | None = Non
     cfg = cfg or config()
     if STUB_MARK in park_text(handoff):
         return "", {}
-    watch, early_pct, short_min = park_levels(cfg)
+    high, early_pct, short_min = park_levels(cfg)
     seat = park_seat(name, cfg)
     c = seat.get("context") if seat else None
     c = c if isinstance(c, dict) else {}
@@ -1604,7 +1606,7 @@ def park_check(name: str, handoff: Path | None, cfg: dict[str, str] | None = Non
     prev = last_park(name)
     if fields.get("park_short") is True and prev.get("park_short") is True:
         said.append("(c) its last two sessions were both short")
-    if pct_ok and pct < watch and park_text_names_gate(handoff):
+    if pct_ok and pct < high and park_text_names_gate(handoff):
         said.append("(d) the park text names the context gate")
     if len(said) >= 2:
         fields["park_looks_wrong"] = f"{PARK_WRONG}: {name}: " + "; ".join(said)
@@ -4009,7 +4011,8 @@ def seat_declarations(host: str) -> tuple[list[str], dict[str, str]] | None:
 # ---- context use ----------------------------------------------------------------------------
 # Jeremy, 2026-11-10 06:50: canonicals were running to 70-80% of their context window; he wants it
 # watched and seats refreshed proactively above 50%. Since 2026-12-20 the bands are 20/25/35 by default,
-# below compaction under the base's pinned 400k auto-compact window (near 367k, 36.7% of 1M). The figure is the prompt size of the session's
+# and since 2026-12-21, on trial, a park starts at the high band; the watch band is no reason to park.
+# The bands sit below compaction under the base's pinned 400k auto-compact window (near 367k, 36.7% of 1M). The figure is the prompt size of the session's
 # last main-thread reply, read from its transcript: input_tokens + cache_read_input_tokens +
 # cache_creation_input_tokens of that entry's message.usage (the director's hand method, 06:50).
 # The window is not in the transcript, which records the bare model id. It comes, in order, from

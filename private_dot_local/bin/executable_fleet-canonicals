@@ -553,11 +553,12 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     40 lines and 6000 characters, never cut. A (2) or (3) line refuses it, and so
                     does a message over either limit; nothing is placed or queued.
                     Before a refresh it weighs four signals: (a) the seat's context, from the snapshot
-                    `status` reads, is under park-early-pct of its window; (b) the session lasted under
+                    `status` reads, is under park-early-pct of its window (default: the high level,
+                    where a park starts); (b) the session lasted under
                     park-short-minutes (its transcript's first entry to its last reply); (c) (b) holds,
                     and so did it on the seat's last refresh the runner served, from its audit line (a
                     refresh typed in a terminal is not in the audit); (d) the handoff says it parked at
-                    the context gate, under context-watch-pct. Two signals print `PARK LOOKS WRONG:
+                    the context gate, under context-high-pct. Two signals print `PARK LOOKS WRONG:
                     <seat>: <each signal>`: (a) with (b), (a) or (b) with gate text, or (b) on two
                     refreshes running. It is printed at enqueue, once the refresh is queued, so a
                     refresh the runner then refuses has printed it too; a refused result and its audit
@@ -654,11 +655,16 @@ configuration (file, then the variable that overrides each key):
                                      base's status line records the measured window per session, which
                                      wins) and its launch model does not end in [1m] (then 1000000);
                                      the snapshot's context percent is against it
-  context-watch-pct = <pct>  [20]    status flags a seat CONTEXT-WATCH from this context use
-  context-high-pct = <pct>   [25]    ... CONTEXT-HIGH from this
-  context-critical-pct = <pct> [35]  ... CONTEXT-CRITICAL from this (FLEET_CONTEXT_WATCH_PCT,
-                                     _HIGH_PCT, _CRITICAL_PCT); advisory, the exit code ignores them
-  park-early-pct = <pct> [the watch level]  park signal (a) of follow and request refresh: a
+  context-watch-pct = <pct>  [20]    status flags a seat CONTEXT-WATCH from this context use: start no
+                                     new subagent and no long step, and go on with the work in hand.
+                                     It is no reason to park
+  context-high-pct = <pct>   [25]    ... CONTEXT-HIGH from this: finish the current step, then park
+  context-critical-pct = <pct> [35]  ... CONTEXT-CRITICAL from this, the hard limit: stop the step at
+                                     once in a clean state, wait for no new result, and park. A
+                                     subagent whose result isn't needed is stopped. The variables are
+                                     FLEET_CONTEXT_WATCH_PCT, _HIGH_PCT and _CRITICAL_PCT; advisory,
+                                     the exit code ignores the flags
+  park-early-pct = <pct> [the high level]  park signal (a) of follow and request refresh: a
                                      park under this context use (FLEET_PARK_EARLY_PCT)
   park-short-minutes = <min> [15]    park signal (b): a session that parked sooner than this
                                      (FLEET_PARK_SHORT_MINUTES)

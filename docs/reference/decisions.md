@@ -454,8 +454,9 @@ starts are refused once weekly usage passes 85%.
 I started by writing a scheduled resume for sessions that hit usage limits. Then I looked at a month
 of data: 105 sessions, none ended by a usage limit, none filled its context, and 81% ended when I
 stopped replying. The cost that mattered was cold cache reloads, where 0.6% of cache-write events
-carried 33% of cache-write tokens. I deleted the scheduled resume. Now sessions park at a natural
-break between 35 and 40% of their context and a fresh one picks up from the handoff.
+carried 33% of cache-write tokens. I deleted the scheduled resume. Now a session begins to park at the
+high context level (25% of its window by default). It finishes its current step first, and a fresh one
+picks up from the handoff (section 15, item 7).
 
 What else I looked at for the queue: a sandbox exclusion for the lifecycle commands, a supervisor
 that keeps sessions up, and me running every start and stop by hand.
@@ -538,7 +539,7 @@ lists them. These calls are provisional, made by the coordinating session on my 
 
 1. It warns and never refuses. A seat that parks early on purpose is still refreshed, and a false
    alarm costs one line.
-2. It takes two signals. (c) holds only with (b), and (d) only under the watch level. So it prints
+2. It takes two signals. (c) holds only with (b), and (d) only under the high level. So it prints
    for (a) with (b), or (a) or (b) with gate text. It also prints for (b) twice running. Each is
    common alone; together they point at a fault in the measure, not in the seat.
 3. The measure rides in a sidecar file beside the request, never in the request. A runner not yet
@@ -550,6 +551,10 @@ lists them. These calls are provisional, made by the coordinating session on my 
 6. `fleet-wait` takes park lines from the audit, which only the runner writes. It keeps its mark
    in the reader's own requester folder. A seat can write its own results. Every seat can write
    the state folder. So a line or a mark in either could be forged.
+
+7. (a) and (d) are read against the high level, where a park starts. They were read against the watch
+   level before 2026-12-21. This holds while the levels' new meaning is on trial, until 2026-12-28
+   (`fleet-sessions.md`, "Context use").
 
 What it costs: the first park after an apply has no (c), since no earlier park was recorded. A
 `fleet-wait` whose session has no resolvable name wakes only on a park served during that wait.

@@ -31,9 +31,10 @@ already waiting at its start, and prints one line per reason:
   event seat-missing <name> <state>     a seat the snapshot showed live is now dead, unknown or gone
   event snapshot-stale <age>s           the session snapshot is older than snapshot-max-age
   event seat-context <seat> is at <n>%. If it isn't parking, ask it to.
-                                        a live seat passed a context level it was below when the
-                                        wait started (see "The defaults": two levels, so a seat
-                                        wakes the wait at each)
+                                        a live seat passed the high or the critical context level,
+                                        which it was below when the wait started, so a seat wakes the
+                                        wait at each. The watch level is silent: it is no reason to
+                                        park, so there is nothing to ask of the seat
   event alerts <n> new                  the local copy of the alerts (`ntfy-inbox`) holds <n> messages
                                         this session's own reading mark has not seen (see below)
   event alerts-stopped                  `ntfy-inbox` was saving alerts at the start and has seen no
@@ -208,7 +209,8 @@ def snapshot_max_age() -> int:
 
 def context_levels() -> list[int]:
     """The two context percentages a seat wakes the wait at: the high and critical levels
-    `fleet-canonicals status` flags with, under the same keys and defaults."""
+    `fleet-canonicals status` flags with, under the same keys and defaults. The watch level wakes
+    nothing, because a park starts at the high level."""
     return [config_int("context-high-pct", 25, "FLEET_CONTEXT_HIGH_PCT"),
             config_int("context-critical-pct", 35, "FLEET_CONTEXT_CRITICAL_PCT")]
 

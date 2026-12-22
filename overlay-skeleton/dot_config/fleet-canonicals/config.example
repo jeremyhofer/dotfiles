@@ -7,3 +7,13 @@
 # all run with a 1M window, a 200k default makes every seat read five times fuller than it is, and
 # the context flags fire early. A model whose name ends in [1m] is read as 1M either way.
 # context-window = 1000000
+#
+# context-watch-pct, context-high-pct, context-critical-pct: the context levels, each a percent of
+# that window. `fleet-canonicals --help` has their defaults.
+#   - From the watch level a seat starts no new subagent and no long step, and goes on with the work
+#     in hand. It is no reason to park.
+#   - From the high level it finishes the current step, then parks. The check behind PARK LOOKS WRONG
+#     reads a park under the high level as early. park-early-pct moves only its signal (a); signal (d),
+#     a park text that names the context gate, stays at the high level.
+#   - The critical level is the hard limit: it stops the step at once in a clean state, waits for no new
+#     result, and parks. A subagent whose result isn't needed is stopped.

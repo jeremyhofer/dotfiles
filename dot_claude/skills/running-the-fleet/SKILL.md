@@ -117,10 +117,10 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   name, passes when its line ends with `<!-- codespell:ignore <word> -->`. The seat cannot edit the word list.
 - `fleet-canonicals handoff --check <seat>` prints `READY` or the refusal a refresh would print. It changes nothing.
 - **Before a refresh, `follow` weighs whether the park looks wrong.** It reads four signals for the seat:
-  - (a) its context is under `park-early-pct` of its window, from the snapshot `status` reads;
+  - (a) its context is under `park-early-pct` of its window (default: the high level), from the snapshot `status` reads;
   - (b) its session lasted under `park-short-minutes` (15);
   - (c) (b) holds, and held on the seat's last refresh in the audit (a refresh typed in a terminal is not there);
-  - (d) its handoff says it parked at the context gate, under the watch level.
+  - (d) its handoff says it parked at the context gate, under the high level.
 
   Two signals print `PARK LOOKS WRONG: <seat>: <each signal>`: (a) with (b), (a) or (b) with gate text, or (b) on two
   refreshes running. The refresh goes ahead. A served or failed refresh's audit line carries the line, and
@@ -149,17 +149,23 @@ report. A seat or tool that the stop does not reach keeps working.
   Run it with `run_in_background: true`. The heartbeat is 55 minutes at most, because a wake after Claude Code's
   one-hour prompt cache has expired rewrites the whole context.
 - It exits at the earliest of the deadline or a change in the fleet, one line for each reason: a request result, a timing-slot
-  request waiting on a free slot, a staged handoff, a seat that was live and is gone, a seat that passed a context level, new
+  request waiting on a free slot, a staged handoff, a seat that was live and is gone, a seat that passed the high or the critical context level, new
   alerts, an alerts copy that stopped or can't be read, a snapshot gone stale, and with `--ci` a CI run.
   It also exits on a park that looks wrong (section 3), once for each park. Its first line says what it watches and
   what it does not.
-- A line that says a seat is at a percent of its context means: ask that seat to park, if it isn't parking.
+- A line that says a seat is at a percent of its context means the seat passed the high or the critical level. If it
+  isn't parking, ask it to. `fleet-wait` is silent at the watch level, which is no reason to park.
 - **The director's context bands** are three keys in the fleet-canonicals config. They are percents of a seat's
-  context window. `fleet-canonicals status` flags each band and `fleet-wait` reports a seat that passes one.
-  - `context-watch-pct` (default 20): tell the seat to park at its next natural break. Send it no new work.
-  - `context-high-pct` (default 25) is the target. A waiting seat parks and refreshes now. A working seat parks at
-    the end of its current step, never mid-run.
-  - `context-critical-pct` (default 35): no seat passes this with work in flight.
+  context window. `fleet-canonicals status` flags each band. `fleet-wait` reports a seat that passes the high
+  or the critical one.
+  - `context-watch-pct` (default 20), the watch level: the seat starts no new subagent and no long step, and goes on
+    with the work in hand. It is no reason to park, so don't ask the seat to. Send it no work that needs a new
+    subagent or a long step.
+  - `context-high-pct` (default 25), the high level: a park starts here. A waiting seat, one with no step running,
+    parks and refreshes now. A working seat finishes its current step, then parks, never mid-run.
+  - `context-critical-pct` (default 35), the critical level, is the hard limit. Get a seat parked before it reaches
+    this level. A seat at this level stops its step at once in a clean state, waits for no new result, and parks. It
+    stops a subagent whose result isn't needed.
   - Never refresh a seat with live delegates, since a refresh ends them. Before the context maximum, name the
     human's `/compact` for that seat.
   - A private layer may set its own values for these keys. The defaults hold where it sets none.

@@ -1241,15 +1241,15 @@ def test_contract_follow_dry_run_through_the_real_chain(fleet, monkeypatch):
 # Before a refresh, `follow` and `request refresh` weigh four signals for the seat: (a) its context is
 # under park-early-pct of its window; (b) the session that parked lasted under park-short-minutes;
 # (c) this park's (b) holds and the seat's last audited refresh recorded (b) too; (d) the park text
-# names the context gate while the snapshot reads under the watch level. Two print one line: (a) with
+# names the context gate while the snapshot reads under the high level. Two print one line: (a) with
 # (b), (a) or (b) with gate text, or (b) on two refreshes running. The
 # measure rides in a sidecar beside the request (<id>.park.json), never in the request, and the runner
 # copies a valid one into a served result and its audit line. The refresh goes ahead either way.
 
 PARK_GATE_LINE = "Parked at 20% at the context gate, so the next session starts clean."
-PARK_AB = ("PARK LOOKS WRONG: alpha-canonical: (a) 84k of 1000k, under 20%; "
+PARK_AB = ("PARK LOOKS WRONG: alpha-canonical: (a) 84k of 1000k, under 25%; "
            "(b) the session lasted 5 min, under 15 min")
-PARK_AD = "PARK LOOKS WRONG: alpha-canonical: (a) 84k of 1000k, under 20%; (d) the park text names the context gate"
+PARK_AD = "PARK LOOKS WRONG: alpha-canonical: (a) 84k of 1000k, under 25%; (d) the park text names the context gate"
 
 
 def _iso(epoch):
@@ -1431,7 +1431,7 @@ def test_park_thresholds_come_from_the_config(fleet, monkeypatch):
     assert fleet.q.park_check("alpha-canonical", None)[1].get("park_early") is False
 
 
-def test_park_text_naming_the_gate_under_the_watch_level_is_caught(fleet, monkeypatch):
+def test_park_text_naming_the_gate_under_the_high_level_is_caught(fleet, monkeypatch):
     # The fault the check exists for: a park text saying the session parked at the context gate at
     # "20%", where the snapshot `status` reads says 84k of 1000k (8.4%). `follow` printed the line in the
     # hub's own session, so it marks the park seen for that session's fleet-wait.
@@ -1447,7 +1447,7 @@ def test_park_text_naming_the_gate_under_the_watch_level_is_caught(fleet, monkey
     assert rid in _mark_ids(fleet), "follow marks the park it printed, for its own fleet-wait: %s" % _mark(fleet)
 
 
-def test_park_text_naming_the_gate_at_the_watch_level_is_silent(fleet, monkeypatch):
+def test_park_text_naming_the_gate_past_the_high_level_is_silent(fleet, monkeypatch):
     # The control: the same park text where the snapshot reads 300k of 1000k, at the gate in truth.
     f = _follow_setup(fleet, monkeypatch, LINE1)
     _with_gate_text(f)
@@ -1455,6 +1455,79 @@ def test_park_text_naming_the_gate_at_the_watch_level_is_silent(fleet, monkeypat
     _answer(fleet, [DONE])
     r = _follow(fleet, "alpha-canonical", "--as", HUB)
     assert r.status == 0 and "PARK LOOKS WRONG" not in r.out, "a park at the gate in truth prints nothing: %s" % r
+
+
+# A park starts at the high level, so one between watch and high is early. Each case gives the config,
+# the tokens read of a 1000k window, and the percent the line names, or None where the signal is absent.
+PARK_HIGH_CASES = [
+    pytest.param("", 249000, 25, id="just-under-high"),
+    pytest.param("", 250000, None, id="at-high"),
+    pytest.param("context-high-pct = 30", 299000, 30, id="just-under-a-moved-high"),
+    pytest.param("context-high-pct = 30", 300000, None, id="at-a-moved-high"),
+    # The watch level above the reading, and the reading past high: a check that reads watch fires.
+    pytest.param("context-watch-pct = 40", 300000, None, id="past-high-under-a-moved-watch")]
+
+
+@pytest.mark.parametrize("config,tokens,under", PARK_HIGH_CASES)
+def test_park_signal_a_holds_under_the_high_level(fleet, config, tokens, under):
+    # In a five-minute session, (b) holds in every case, so the line prints exactly where (a) holds.
+    fleet.set_config(config)
+    _short_session(fleet)
+    _park_snapshot(fleet, tokens, session="s-short")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert fields.get("park_short") is True, "the control: (b) holds: %s" % fields
+    want = "" if under is None else (
+        "PARK LOOKS WRONG: alpha-canonical: (a) %dk of 1000k, under %d%%; "
+        "(b) the session lasted 5 min, under 15 min" % (tokens // 1000, under))
+    assert line == want and fields.get("park_early") is (under is not None), (line, fields)
+
+
+@pytest.mark.parametrize("config,tokens,under", PARK_HIGH_CASES)
+def test_park_signal_d_holds_under_the_high_level(fleet, config, tokens, under):
+    # park-early-pct = 5 keeps (a) absent, and (b) holds, so the line prints exactly where (d) holds.
+    fleet.set_config("park-early-pct = 5\n" + config)
+    _short_session(fleet)
+    _park_snapshot(fleet, tokens, session="s-short")
+    f = fleet.T / "gate.md"
+    f.write_text("# Park\n\n" + PARK_GATE_LINE + "\n")
+    line, fields = fleet.q.park_check("alpha-canonical", f)
+    assert fields.get("park_short") is True and fields.get("park_early") is False, "the control: %s" % fields
+    want = "" if under is None else ("PARK LOOKS WRONG: alpha-canonical: (b) the session lasted 5 min, "
+                                     "under 15 min; (d) the park text names the context gate")
+    assert line == want, (line, fields)
+
+
+@pytest.mark.parametrize("variable,value,tokens", [("FLEET_CONTEXT_HIGH_PCT", "30", 270000),
+                                                   ("FLEET_PARK_EARLY_PCT", "40", 300000)])
+def test_park_levels_read_their_variables(fleet, monkeypatch, variable, value, tokens):
+    # Each reading is past the default high level of 25, so only the variable makes the park early.
+    monkeypatch.setenv(variable, value)
+    _short_session(fleet)
+    _park_snapshot(fleet, tokens, session="s-short")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert fields.get("park_early") is True and "under %s%%;" % value in line, (line, fields)
+
+
+@pytest.mark.parametrize("early,tokens,is_early", [
+    pytest.param(40, 350000, True, id="set-above-high"),
+    pytest.param(20, 250000, False, id="set-below-high")])
+def test_park_early_pct_stands_above_or_below_the_high_level(fleet, early, tokens, is_early):
+    # park-early-pct replaces the high level for (a), whichever of the two is larger.
+    fleet.set_config("context-high-pct = 30\npark-early-pct = %d" % early)
+    _short_session(fleet)
+    _park_snapshot(fleet, tokens, session="s-short")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert fields.get("park_early") is is_early and ("under %d%%;" % early in line) is is_early, (line, fields)
+
+
+def test_a_park_at_a_natural_break_between_watch_and_high_prints_nothing(fleet, monkeypatch):
+    # 220k of 1000k, a long session, a park text that names no gate: (a) alone, recorded and silent.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _park_snapshot(fleet, 220000)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    side = _sidecar(fleet, _queued_doc(fleet)["id"]) or {}
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out and "park_looks_wrong" not in side, r
+    assert side.get("park_early") is True, "between watch and high is early: %s" % side
 
 
 def test_park_text_saying_it_did_not_park_at_the_gate_is_not_d(fleet, monkeypatch):
@@ -1770,7 +1843,7 @@ def test_park_c_compares_with_the_last_audited_refresh_not_the_last_measured_one
     ("No blockers. Parked at the context gate.", True),
     ("I didn't finish the port, so I parked at the context gate.", True),
     ("Next session: park at the context gate (20%).", False),
-    ("Park at the context gate, as the watch level says.", False),
+    ("Park at the context gate, as the high level says.", False),
     ("Parked for the usage window, not at the context gate.", False)])
 def test_park_gate_text_is_a_past_park_negated_only_where_bound_to_it(fleet, text, gate):
     f = fleet.T / "gate.md"
@@ -2167,7 +2240,9 @@ def test_park_gate_text_of_the_read_is_not_a_park_at_the_gate(fleet, text):
 @pytest.mark.parametrize("text", [
     "Parked, as planned before, at the context gate.",
     "Parked at 18%, below my usual level, at the context gate.",
-    "Parked at 18%, below the usual level, at the context gate."])
+    "Parked at 18%, below the usual level, at the context gate.",
+    "Parked, under the new rule, at the context gate.",
+    "Parked short of time, at the context gate."])
 def test_a_bare_before_or_below_elsewhere_in_the_sentence_does_not_silence_a_park_at_the_gate(fleet, text):
     f = fleet.T / "gate.md"
     f.write_text("# Park\n\n" + text + "\n")
@@ -2177,7 +2252,9 @@ def test_a_bare_before_or_below_elsewhere_in_the_sentence_does_not_silence_a_par
 @pytest.mark.parametrize("text", [
     "Parked well before the context gate.",
     "Parked early, below the 20% context gate.",
-    "Parked before it reached the context gate."])
+    "Parked before it reached the context gate.",
+    "Parked at 22%, under the context gate.",
+    "Parked at 22%, short of the context gate."])
 def test_before_or_below_that_leads_to_the_gate_places_the_park_short_of_it(fleet, text):
     f = fleet.T / "gate.md"
     f.write_text("# Park\n\n" + text + "\n")
@@ -5006,7 +5083,7 @@ def test_status_context_bands(fleet):
     assert rc_high == rc_low, "status: the flag does not change the exit code (advisory): %s flagged vs %s not" % (rc_high, rc_low)
     line = _ctx_status(fleet, 40000)
     assert re.search(r"context 20.*CONTEXT-WATCH", line) and "CONTEXT-HIGH" not in line, \
-        "status: exactly 20%% is CONTEXT-WATCH (a refresh at the next boundary), not HIGH: %s" % line
+        "status: exactly 20%% is CONTEXT-WATCH (no reason to park), not HIGH: %s" % line
     # The default bands sit below compaction: the base pins a 400k auto-compact window, which compacts near
     # 367k, 36.7% of a 1M window. 20-25 watch, 25-35 high, 35+ critical.
     line = _ctx_status(fleet, 49800)
@@ -6288,12 +6365,12 @@ MUTANTS = [
      "            if False:\n                print(f\"fleet-canonicals: the park mark",
      "test_an_over_cap_mark_is_said_and_rewritten_with_only_the_new_id_and_no_offset"),
     ("park-gate-below", "a park placed below the context gate counts as one at it",
-     "|\\b(?:before|below)\\s+(?:[\\w%]+\\s+){0,3}$\", re.I)",
+     "|\\b(?:before|below|under|short\\s+of)\\s+(?:[\\w%]+\\s+){0,3}$\", re.I)",
      "\", re.I)",
      "test_park_gate_text_of_the_read_is_not_a_park_at_the_gate[Parked early, below the context gate.]"),
     ("park-gate-bare-before", "a bare before or below anywhere between 'parked' and the gate silences it",
-     "|\\b(?:before|below)\\s+(?:[\\w%]+\\s+){0,3}$\", re.I)",
-     "|\\b(?:before|below)\\b\", re.I)",
+     "|\\b(?:before|below|under|short\\s+of)\\s+(?:[\\w%]+\\s+){0,3}$\", re.I)",
+     "|\\b(?:before|below|under|short\\s+of)\\b\", re.I)",
      "test_a_bare_before_or_below_elsewhere_in_the_sentence_does_not_silence_a_park_at_the_gate[Parked, as planned before, at the context gate.]"),
     ("ident-mark", "an id over the cap is cut in its refusal's line with no mark",
      '    entry[key + "_cut"] = True\n', "    pass\n",

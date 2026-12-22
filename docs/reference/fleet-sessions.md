@@ -539,16 +539,25 @@ percent is of the context window, so on a 200k model the same bands flag from 40
 critical level, 350k, leaves about 17k before compaction, so a seat flagged critical parks at once. A domain sets its
 own bands in the config. The bands assume the status line still records the 1M model window under the
 pin, not the 400k compaction window; read one pinned session's recorded window after an apply to
-confirm it. Past the watch level a refresh is a judgment that grows stricter as context
-grows (Jeremy's rule of 2026-11-10, whose bands began at 50%). Watch means
-refresh at the next natural boundary, high means park at the end of the current step, and
-critical means park now. The director's sweep acts on these words. The flags are advisory: they do
-not change `status`'s exit code.
+confirm it.
 
-A park can be wrong: a parking hook that reads the wrong window parks a seat far below the watch
-level. So before a refresh, `follow` and `request refresh` weigh four signals for the seat:
+What each level asks of a seat is on trial. The human decides on 2026-12-28, and the levels stay as they
+are until then.
 
-- (a) its context at park is under `park-early-pct` of its window (default: the watch level),
+- **Watch:** start no new subagent and no long step. Go on with the work in hand. It is no reason to
+  park.
+- **High:** finish the current step, then park.
+- **Critical:** the hard limit. Stop the step at once in a clean state, wait for no new result, and park.
+  Stop a subagent whose result isn't needed.
+
+Before 2026-12-21 a seat parked from the watch level, at its next natural break. The director's sweep
+acts on the words of the three levels above. `fleet-wait` wakes at high and critical only, since watch
+asks for no park. The flags are advisory: they do not change `status`'s exit code.
+
+A park can be wrong: a parking hook that reads the wrong window parks a seat far below the high
+level, where a park starts. So before a refresh, `follow` and `request refresh` weigh four signals for the seat:
+
+- (a) its context at park is under `park-early-pct` of its window (default: the high level),
   read from the same snapshot and window as `status`;
 - (b) its session lasted under `park-short-minutes` (15), from its transcript's first entry to its
   last reply;
@@ -556,12 +565,13 @@ level. So before a refresh, `follow` and `request refresh` weigh four signals fo
   line. A last refresh with no measure means no (c). A refresh typed in a terminal is not in the
   audit;
 - (d) its handoff says it parked at the context gate, while the snapshot puts it under
-  `context-watch-pct`.
+  `context-high-pct`.
 
 Two signals print one line, for example
-`PARK LOOKS WRONG: <seat>: (a) 84k of 1000k, under 20%; (d) the park text names the context gate`.
-(c) holds only with (b), and (d) only under the watch level. So the line prints for (a) with (b),
-for (a) or (b) with gate text, or for (b) on two refreshes running. It prints at enqueue, once the
+`PARK LOOKS WRONG: <seat>: (a) 84k of 1000k, under 25%; (d) the park text names the context gate`.
+(c) holds only with (b), and (d) only under the high level. So the line prints for (a) with (b),
+for (a) or (b) with gate text, or for (b) on two refreshes running. A seat that parks at a natural
+break between watch and high gives (a) alone when no other signal holds, and (a) alone prints nothing. It prints at enqueue, once the
 request is queued. A request refused before then prints none. A request the runner refuses has
 printed it, and its result and audit line carry none.
 
