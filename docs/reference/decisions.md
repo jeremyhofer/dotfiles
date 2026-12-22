@@ -537,19 +537,18 @@ What it costs:
      The check goes on past what it cannot read, and names each such thing on a line of its own. It exits 1 when
      it prints a finding, 2 when it prints none and something was not read, and else 0.
 
-     Four known cases say less than is there:
-     - A `.chezmoiroot` file with no read permission, or one that names no folder, hides every finding. The
-       exit is 2.
-     - A folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder, has no line when none of its
-       files can be read. The exit is 2 when nothing else is found.
-     - A link into a worktree or clone can go unlisted, when the finding there is in a folder the check cannot
-       enter. The exit is still 1.
-     - A `.chezmoiroot` that is a dangling link, or a folder, is taken for none. The exit is 0 when nothing else is
-       found, though chezmoi fails on it (measured).
+     A `.chezmoiroot` that cannot be read, or is a dangling link, counts as not read. The check then walks the whole
+     checkout, so it can list the data folder of the intended source root as nested. The exit is 1 with a finding,
+     and else 2.
+
+     Two known cases say less than is there:
+     - A `.chezmoiroot` that names no folder hides every finding. The exit is 2.
+     - A `.chezmoiroot` that is a folder is taken for none. The exit is 0 when nothing else is found, though
+       chezmoi fails on it (measured).
 
      Inside a `.chezmoidata/` folder, a folder whose first dot-led name
-     starts with `.chezmoi` makes chezmoi fail (measured). The check lists an empty one, or a link
-     of that name, and a folder that holds files is listed through them. A symlinked subfolder
+     starts with `.chezmoi` makes chezmoi fail (measured). The check lists a link of that name. It lists a folder
+     through the lines of its files, and on its own line when no file in it gets one. A symlinked subfolder
      inside a real `.chezmoidata/`, and a plain symlinked folder that holds data, are not read by
      chezmoi's data walk. Where they reach nested data, they count like any other link.
    - It refuses by name, not by effect. Some of what it lists chezmoi ignores, fails on, or reads with

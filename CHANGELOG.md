@@ -224,6 +224,23 @@ No private-layer change. The skills `working-with-nx`, `claude-config-layers` an
 - Stored samples keep the old figures. Don't compare a window from before the apply with one after it.
 - macOS figures don't change: the fault needs bubblewrap, the Linux sandbox.
 
+## 2026-12-22 (the nested-data guard no longer hides a finding or passes a dangling `.chezmoiroot`; ACTION if a private layer keeps a copy of the guard)
+
+Nothing to do after the apply, unless `pre` now refuses one. **ACTION if a private layer keeps a copy of
+`apply-suites.py`'s guard:** copy these four changes into it.
+
+- A folder named `.chezmoi<name>` in a `.chezmoidata/` folder now has a line when none of its files gets one.
+  That is a file of mode 000, a dangling link, or a folder of mode 444. The status is 1, where it was 2.
+- A `.chezmoiroot` that is a dangling link now counts as not read. The status is 2 with no finding, where it was 0.
+  Chezmoi fails on such a link.
+- A `.chezmoiroot` that cannot be read no longer hides findings. The guard walks the whole checkout and says so.
+  The status is 1 with a finding, and else 2. A data folder of the intended source root is then listed as nested.
+- A link into a worktree or clone is listed even when the folder that holds the finding cannot be entered.
+  A `.git` inside such a folder cannot be seen. A link can then be listed for the worktree around it.
+
+Two cases still say less than is there. A `.chezmoiroot` that names no folder gives 2 and hides every finding.
+One that is a folder is taken for none, and gives 0 when nothing else is found.
+
 ## 2026-12-21 (the nested-data guard closes three gaps, prints no step and no command, drops its identical-copy pass and starts from `.chezmoiroot`; `pre` runs one pinning test first; refuses a worktree kept outside a dot folder; ACTION if a private layer's apply wrapper rewrites the guard's lines)
 
 Nothing to do after the apply, unless `pre` now refuses one: see below. **ACTION if a private layer's apply
@@ -282,13 +299,8 @@ A name is printed in quotes, with every character outside printable ASCII escape
 
 The exit status is 1 whenever a finding is printed. That holds when something else could not be read, and stderr
 then says what. It is 2 when no finding is printed and the check is not complete. It is 0 when no finding is
-printed and nothing is known to be unread. One exception: a `.chezmoiroot` that is a dangling link, or a folder,
-is taken for none. It gives 0 when nothing else is found, though chezmoi 2.74.2 fails on it.
-
-Two cases give 2 though the tree holds a finding. A `.chezmoiroot` file with no read permission, or one that
-names no folder, gives 2 with none printed, whatever nested data the tree holds. The other case is a folder
-inside a `.chezmoidata/` folder, whose own name starts with `.chezmoi`. It gets no line when none of its files
-can be read, so the exit is 2 when nothing else is found.
+printed and nothing is known to be unread. The entry of 2026-12-22 says where the status and the lines said
+less than was there, and what is left of that.
 
 Each thing that could not be read has one stderr line that names it. For one below a linked data folder, the line
 names the link and the path in the folder: "'a.yaml' below it cannot be read".

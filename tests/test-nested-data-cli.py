@@ -1719,6 +1719,16 @@ INCOMPLETE = {
     "a source root that cannot be entered": ([("source/x", "k")], {"source": 0o444}, ".: Permission denied"),
     "a .chezmoiroot that is a loop": ([("source/.chezmoiroot", "-> .chezmoiroot")], {},
                                       ".chezmoiroot: Too many levels of symbolic links"),
+    "a .chezmoiroot that is a dangling link": ([("source/.chezmoiroot", "-> gone")], {},
+                                               ".chezmoiroot: No such file or directory"),
+    "a .chezmoiroot that links through a file": (
+        [("source/x", "k"), ("source/.chezmoiroot", "-> x/in")], {}, ".chezmoiroot: Not a directory"),
+    "a .chezmoiroot of mode 000": (
+        [("source/.chezmoiroot", "home\n"), ("source/home", None)], {"source/.chezmoiroot": 0},
+        ".chezmoiroot cannot be read (Permission denied), so the guard walked the whole checkout"),
+    "a .chezmoiroot that links to a file of mode 000": (
+        [("source/.chezmoiroot", "-> r"), ("source/r", "home\n"), ("source/home", None)], {"source/r": 0},
+        ".chezmoiroot cannot be read (Permission denied), so the guard walked the whole checkout"),
 }
 
 
@@ -1871,6 +1881,64 @@ def test_a_finding_whose_root_twin_cannot_be_read_is_printed(src: Path) -> None:
     assert r.returncode == 1, (r.stdout, r.stderr)
     assert r.stdout.splitlines() == ["sub/.chezmoidata.toml (the checkout's .chezmoidata.toml cannot be read)"]
     assert ".chezmoidata.toml: Permission denied" in r.stderr
+
+
+# --- a `.chezmoi<name>` folder in a data folder whose files get no line has its own ----------------
+
+@NOT_ROOT
+@PYTHONS
+@pytest.mark.parametrize("where", ["real", "linked"])
+@pytest.mark.parametrize("case", ["a file of mode 000", "a dangling link", "a folder of mode 444",
+                                  "a deeper file of mode 000"])
+def test_a_chezmoi_named_folder_whose_files_get_no_line_has_its_own(
+        tmp_path: Path, case: str, where: str, older: bool) -> None:
+    data = "source/sub/.chezmoidata" if where == "real" else "store"
+    f = data + "/.chezmoix/" + ("in/f" if case == "a deeper file of mode 000" else "f")
+    entries = [(f, "-> gone" if case == "a dangling link" else "k")]
+    if where == "linked":
+        entries.append(("source/sub/.chezmoidata", "-> $S/../store"))
+    s = build(tmp_path, entries)
+    modes = {"a file of mode 000": {f: 0}, "a deeper file of mode 000": {f: 0}, "a dangling link": {},
+             "a folder of mode 444": {data + "/.chezmoix": 0o444}}[case]
+    r = run_with(s, older, {tmp_path / p: mode for p, mode in modes.items()})
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    start = ("sub/.chezmoidata/.chezmoix (a folder whose name starts with " if where == "real" else
+             f"sub/.chezmoidata -> {tmp_path.resolve()}/store (a link to a folder) holds: .chezmoix (a folder ")
+    assert r.stdout.startswith(start), r.stdout
+    assert not_read(r) and NOTE in r.stderr.splitlines(), r.stderr
+    no_command(r.stdout + r.stderr)
+
+
+@NOT_ROOT
+@PYTHONS
+def test_a_chezmoi_named_folder_with_one_file_that_gets_a_line_has_none_of_its_own(tmp_path: Path, older: bool) -> None:
+    s = build(tmp_path, [("source/sub/.chezmoidata/.chezmoix/a", "k"), ("source/sub/.chezmoidata/.chezmoix/b", "k")])
+    r = run_with(s, older, {s / "sub" / ".chezmoidata" / ".chezmoix" / "a": 0})
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert [ln.split(" (")[0] for ln in r.stdout.splitlines()] == ["sub/.chezmoidata/.chezmoix/b"], r.stdout
+
+
+# --- a link into a worktree is listed when a folder on the way to the finding cannot be entered -----
+
+# {case: (the finding's entry, the folder of mode 444)}
+UNENTERED = {
+    "a data-named folder": (("source/wt/x/.chezmoidata.yaml", None), "source/wt/x"),
+    "a chezmoi-named folder": (("source/wt/.chezmoidata/.chezmoix", None), "source/wt/.chezmoidata"),
+}
+
+
+@NOT_ROOT
+@PYTHONS
+@pytest.mark.parametrize("case", sorted(UNENTERED))
+def test_a_link_into_a_checkout_is_listed_when_the_finding_cannot_be_looked_at(
+        tmp_path: Path, case: str, older: bool) -> None:
+    finding, shut = UNENTERED[case]
+    s = build(tmp_path, [("source/wt/.git", None), finding, ("source/wt/other", "k"), ("source/l", "-> wt/other")])
+    r = run_with(s, older, {tmp_path / shut: 0o444})
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert any(ln.startswith("l -> ") for ln in r.stdout.splitlines()), r.stdout
+    assert not_read(r), r.stderr
+    no_command(r.stdout + r.stderr)
 
 
 # --- which links count: conditions with no other test ----------------------------------------------

@@ -1289,6 +1289,10 @@ def link_lines(root: Path, src: Path, found: list, unread: list) -> list:
     listed: set = set()  # the links that are findings
     for f in found:
         try:
+            # First: a folder on the way to the finding may not be enterable, and what follows then raises.
+            checkout = checkout_of(src, f.at.relative_to(src))
+            if checkout is not None:
+                checkouts |= own(src / checkout)
             held |= folders(f.at.parent)
             held |= own(f.at)
             if f.tree:
@@ -1299,9 +1303,6 @@ def link_lines(root: Path, src: Path, found: list, unread: list) -> list:
                 held |= folders(end)
                 if not root.is_relative_to(end):
                     whole |= own(end)
-            checkout = checkout_of(src, f.at.relative_to(src))
-            if checkout is not None:
-                checkouts |= own(src / checkout)
         except OSError as e:
             not_read(f.at, e)
 
@@ -1424,12 +1425,20 @@ def shadowing_data(root: Path) -> tuple:
     followed is listed too, on its own line. Every folder below a `.chezmoidata/` folder, a dot folder
     included, is walked, whether the folder is real or linked (chezmoi reads no dot folder there; refusing it
     too is the safe side)."""
-    src = chezmoi_source_root(root)
     found: list = []  # of Finding
-
     unread: list = []
     try:
-        lstat_or_none(root / ".chezmoiroot", follow=True)
+        src = chezmoi_source_root(root)
+    except OSError as e:
+        if e.errno is None:  # it names no folder
+            raise
+        src = root
+        unread.append(f"{quoted('.chezmoiroot')} cannot be read ({e.strerror}), so the guard walked the whole checkout")
+    try:
+        os.stat(root / ".chezmoiroot")
+    except (FileNotFoundError, NotADirectoryError) as e:
+        if os.path.islink(root / ".chezmoiroot"):  # a dangling link: `src` is `root`, and chezmoi fails
+            unread.append(f"{quoted('.chezmoiroot')}: {e.strerror}")
     except OSError as e:  # a loop: `src` is then `root`, and the check is not complete
         unread.append(f"{quoted('.chezmoiroot')}: {e.strerror}")
 
@@ -1457,17 +1466,28 @@ def shadowing_data(root: Path) -> tuple:
             return False
         return info is not None and stat.S_ISLNK(info.st_mode)
 
+    def gets_line(path: str) -> bool:
+        """Whether the file at `path`, in a `.chezmoidata/` folder, gets a line: one that cannot be looked at, or
+        is a regular file that cannot be read, goes into `unread` and gets none."""
+        try:
+            if stat.S_ISREG(os.stat(path).st_mode):
+                Path(path).read_bytes()
+        except OSError:
+            return False
+        return True
+
     def chezmoi_named_dirs(here: Path, dirnames: list) -> list:
         """The folders in `here`, a folder inside a `.chezmoidata/` folder, that chezmoi refuses by name:
         the first dot-led part below `.chezmoidata` starts with `.chezmoi` (measured on v2.74.2: it fails,
         "not allowed in .chezmoidata directory", empty or not, at any depth, real or linked; a plain dot
-        folder ahead of it hides it). One that holds a file is left to that file's line; one that holds
-        none, and a link to a folder, has only its own."""
+        folder ahead of it hides it). One that holds a file with a line (gets_line) is left to that line; any
+        other, and a link to a folder, has its own."""
         parts = here.relative_to(src).parts
         if any(p.startswith(".") for p in parts[parts.index(".chezmoidata") + 1:]):
             return []
         return [d for d in sorted(dirnames) if d.startswith(".chezmoi")
-                and (os.path.islink(here / d) or not any(f for _, _, f in os.walk(here / d)))]
+                and (os.path.islink(here / d) or not any(gets_line(os.path.join(top, f))
+                                                         for top, _, names in os.walk(here / d) for f in names))]
 
     def walk():
         for dirpath, dirnames, filenames in os.walk(src, onerror=not_listed):
@@ -1621,12 +1641,11 @@ def nested_data(root: Path) -> int:
     was not read, and after a finding holds NESTED_DATA_NOTE. Exit 1 when a finding is printed, whatever else could
     not be read; 2 when none is printed and something was not read, or ROOT is not a directory; 0 when none is
     printed and nothing is known to be unread.
-    Known exceptions, where the lines or the exit say less than is there. A `.chezmoiroot` file with no read
-    permission, or one that names no folder, gives 2 and hides every finding. A folder whose name starts with
-    `.chezmoi`, inside a `.chezmoidata/` folder, is left to the lines of its files, so it has no line when none of them
-    can be read: 2 if there is no other finding. A link into a worktree or clone can go unlisted beside a finding in a
-    folder there that cannot be entered (still 1). A `.chezmoiroot` that is a dangling link, or a folder, is taken for
-    none, and gives 0 when nothing else is found, though chezmoi fails on it (measured, v2.74.2).
+    A `.chezmoiroot` that cannot be read, or is a dangling link, is something not read: the walk then covers the
+    whole checkout, so a data folder of the root it was meant to name is listed as nested.
+    Known exceptions, where the lines or the exit say less than is there. A `.chezmoiroot` that names no folder gives
+    2 and hides every finding. One that is a folder is taken for none, and gives 0 when nothing else is found, though
+    chezmoi fails on it (measured, v2.74.2).
     A caller that reads the exit status alone tells an answer from a failure to answer: an older apply-suites.py
     without this command exits 2 with its usage line."""
     if not os.path.isdir(root):
