@@ -59,11 +59,11 @@ every checkout of the repository loses its cache hits (measured under Nx 24.0.6)
 
 ```sh
 npx nx daemon --stop   # where a daemon runs
-rm -f .nx/workspace-data/project-graph.json .nx/workspace-data/file-map.json .nx/workspace-data/source-maps.json
+graph_dir="${NX_WORKSPACE_DATA_DIRECTORY:-.nx/workspace-data}"
+rm -f "$graph_dir/project-graph.json" "$graph_dir/file-map.json" "$graph_dir/source-maps.json"
 ```
 
-Run it from the workspace root. Where `NX_WORKSPACE_DATA_DIRECTORY` is set, the three files are in
-that directory. The skill `working-with-nx` gave the reset before this change.
+Run it from the workspace root. The skill `working-with-nx` gave the reset before this change.
 
 ## 2026-12-22 (`claude-usage-report --phases`, and a Sittings section in the weekly readout; nothing to do)
 

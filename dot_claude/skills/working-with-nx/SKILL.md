@@ -72,17 +72,18 @@ directories inside the workspace.
 
 **The project graph is cached too, and it can go stale after a path-alias change** (`paths` in
 `tsconfig.base.json`). A task then replays green after an edit to a library it imports. When a
-checkout takes an alias change, by a commit or a pull, run this before a gate. Run it also at the
-start of a CI entrypoint whose working tree persists between runs. Run it from the workspace root:
+checkout takes an alias change, by an edit, a pull, a merge or a branch switch, run this before a
+gate. Run it also at the start of a CI entrypoint whose working tree persists between runs. Run it
+from the workspace root:
 
 ```sh
 npx nx daemon --stop   # where a daemon runs
-rm -f .nx/workspace-data/project-graph.json .nx/workspace-data/file-map.json .nx/workspace-data/source-maps.json
+graph_dir="${NX_WORKSPACE_DATA_DIRECTORY:-.nx/workspace-data}"
+rm -f "$graph_dir/project-graph.json" "$graph_dir/file-map.json" "$graph_dir/source-maps.json"
 ```
 
-Where `NX_WORKSPACE_DATA_DIRECTORY` is set, the three files are in that directory. Do not use
-`nx reset --onlyWorkspaceData` for this: it deletes the shared task cache's index, so every checkout
-loses its cache hits.
+Do not use `nx reset --onlyWorkspaceData` for this: it deletes the shared task cache's index, so
+every checkout loses its cache hits.
 
 Read `references/cache-and-graph.md` to check whether a checkout's graph is stale.
 

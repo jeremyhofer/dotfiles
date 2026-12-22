@@ -48,15 +48,16 @@ input, with every declaration correct. It does not happen every time, and no ups
 that matches it exactly.
 
 **The cure is to delete the three files that hold the cached graph.** Run this from the workspace
-root. Where `NX_WORKSPACE_DATA_DIRECTORY` is set, the files are in that directory.
+root:
 
 ```sh
 npx nx daemon --stop   # where a daemon runs
-rm -f .nx/workspace-data/project-graph.json .nx/workspace-data/file-map.json .nx/workspace-data/source-maps.json
+graph_dir="${NX_WORKSPACE_DATA_DIRECTORY:-.nx/workspace-data}"
+rm -f "$graph_dir/project-graph.json" "$graph_dir/file-map.json" "$graph_dir/source-maps.json"
 ```
 
-Until the cause is known, run it before a gate in any checkout that takes an alias change, by a
-commit or a pull. Run it also at the start of a CI entrypoint whose working tree persists between
+Until the cause is known, run it before a gate in any checkout that takes an alias change, by an
+edit, a pull, a merge or a branch switch. Run it also at the start of a CI entrypoint whose working tree persists between
 runs. The next command rebuilds the graph. To see whether a checkout is affected, compare
 `nx graph --file=<out>.json` before and after the deletion for an edge you know exists.
 
