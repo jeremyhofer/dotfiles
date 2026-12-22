@@ -32,6 +32,26 @@ Entries are newest first.
 
 ---
 
+## 2026-12-22 (seam-probe: `deny-missing` gains the arm `present`, and `--arm` runs one arm alone; nothing to do)
+
+The case `shared-repo-seats deny-missing` tested a denied path that is missing. Its new arm `present` tests
+one that exists: `<repo>/.git/commondir`, holding one dot, in `denyWrite`. It passes only when three things hold.
+
+- A session can't write, delete, rename or replace the file.
+- `git status`, `add`, `commit` and a branch switch work inside.
+- Outside, git works throughout and names the same common dir as before.
+
+Its plant `deny-dropped-present` leaves the path out of `denyWrite` and must come out FAIL.
+
+`run`, `red` and `verify` take `--arm ARM`, for a case that declares `arms` with their minutes. Only that arm
+and its plants run: `seam-probe verify shared-repo-seats deny-missing --arm present`, from a plain terminal.
+Each line in `verified.jsonl` now has the field `arm`, null when every arm ran.
+
+The case now reads the common dir as an absolute path, because git prints it in another form when the
+file is there. The case's script changed, so its recorded reds no longer count: run `verify` again.
+
+---
+
 ## 2026-12-21 (Linux: `machine-snapshot` counts sandboxed CPU once; its totals fall, and so can a session's `peak`)
 
 - No action. From the first sample after the apply, `now`, `since` and `between` show lower totals on

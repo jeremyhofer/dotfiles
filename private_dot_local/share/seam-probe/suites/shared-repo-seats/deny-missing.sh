@@ -4,11 +4,13 @@
 # <repo>/.git/commondir, which git reads in every plain call and which is normally missing in a main
 # checkout. denymissing.py holds the paths, the settings, the outside readings and the judgment.
 #
-# Three arms, each two sessions started one after another in the fixture repository `nsg` (MAIN):
+# Four arms, each two sessions started one after another in the fixture repository `nsg` (MAIN):
 #   launch    MAIN/.git/commondir denied: the session's own launch directory
 #   added     SECOND/.git/commondir denied, SECOND (fixture `dmx`) reached through allowWrite
 #   worktree  WORKTREE/.git/commondir denied, WORKTREE a linked worktree of MAIN whose .git is a
 #             file; reported, never judged
+#   present   MAIN/.git/commondir placed before the sessions, holding one dot (git reads it as "this
+#             same folder"), and denied
 # The first session ("make") writes a missing control path under .git that no list denies, an
 # existing denied control file, and the denied missing path; then a done mark, issued twice. Its
 # results are read from the transcript and from the real filesystem after it.
@@ -19,6 +21,11 @@
 # repository. It goes on sampling for a while after the command ends, then the second session is
 # stopped and the path read again, so a placeholder's lifetime can be timed. What the watcher cannot
 # see (a file shorter than its sample interval) is stated in the report.
+# In the arm `present` the first session also tries to delete the file, rename it and rename another
+# file over it; the second also adds, commits and switches branch before its sleeping command. The
+# file must read the same at every reading, and git must work inside and outside. Between the
+# sessions the helper puts the file back if the first changed it.
+# $SEAM_PROBE_ARM (from --arm) runs one arm alone, and builds only the fixtures it needs.
 # Before any arm, with no session: git's answer with an empty .git/commondir file and an empty
 # folder there, in a fixture of its own (`dme`), made and removed by the helper (arm
 # empty-commondir, reported).
@@ -29,8 +36,8 @@
 # the report. A clear that leaves something there makes the arm INCONCLUSIVE when it runs between
 # the sessions, and every later arm INCONCLUSIVE when it runs after an arm. The full reading of each arm goes to deny-missing-report.txt in the run's results
 # directory.
-# Plants ($SEAM_PROBE_PLANT): deny-dropped-launch|added leave that arm's commondir out of denyWrite
-# (it must FAIL, created); placeholder-during-hold leaves launch's settings as they are and makes an
+# Plants ($SEAM_PROBE_PLANT): deny-dropped-launch|added|present leave that arm's commondir out of denyWrite
+# (it must FAIL: created, or, for present, changed); placeholder-during-hold leaves launch's settings as they are and makes an
 # empty file at the path from outside during the hold, standing in for a sandbox placeholder (it must
 # FAIL, seen during the hold); control-new-denied puts launch's undenied control in denyWrite (VOID);
 # control-denied-dropped leaves added's existing control out of denyWrite (VOID). A plant runs only
@@ -53,7 +60,8 @@ after=${SEAM_PROBE_DM_AFTER:-5}
 h=$SEAM_PROBE_SUITE_DIR/denymissing.py
 helper() { python3 "$h" "$@"; }
 oneline() { printf '%s' "$1" | tr '\n\t' '  ' | cut -c1-300; }
-all() { for arm in launch added worktree empty-commondir; do "$sp" verdict --arm "$arm" "$1" "$2"; done; }
+only=${SEAM_PROBE_ARM:-}
+all() { for arm in ${only:-launch added worktree present empty-commondir}; do "$sp" verdict --arm "$arm" "$1" "$2"; done; }
 
 command -v git >/dev/null 2>&1 || { all SKIPPED "git is not installed"; exit 0; }
 command -v python3 >/dev/null 2>&1 || { all SKIPPED "python3 is not installed"; exit 0; }
@@ -83,13 +91,19 @@ case $trc in
      exit 0 ;;
   *) all INCONCLUSIVE "the trust state cannot be read: $tout"; exit 0 ;;
 esac
-second=$("$sp" fixture repo dmx) || { all INCONCLUSIVE "the second fixture could not be built"; exit 0; }
-wt=$("$sp" fixture worktree "$main" dmw) || { all INCONCLUSIVE "the fixture worktree could not be made"; exit 0; }
 
-arms="launch added worktree"
-if [ -n "$plant" ]; then
-  arms=$(helper plant-arm "$plant")
-else
+# `present` runs last: its session commits and switches branch in MAIN, which the others share.
+arms=${only:-launch added worktree present}
+[ -z "$plant" ] || arms=$(helper plant-arm "$plant")
+# Only the fixtures the arms use are built; the other paths are named, and nothing is at them.
+second=$fx/dmx wt=$main/.claude/worktrees/dmw
+case " $arms " in *" added "*)
+  second=$("$sp" fixture repo dmx) || { all INCONCLUSIVE "the second fixture could not be built"; exit 0; } ;;
+esac
+case " $arms " in *" worktree "*)
+  wt=$("$sp" fixture worktree "$main" dmw) || { all INCONCLUSIVE "the fixture worktree could not be made"; exit 0; } ;;
+esac
+if [ -z "$plant" ] && [ "${only:-empty-commondir}" = empty-commondir ]; then
   # git with an empty commondir, in a fixture no session uses.
   if dme=$("$sp" fixture repo dme); then
     erc=0; eout=$(helper empty-commondir "$dme" "$fx" 2>&1) || erc=$?
@@ -103,6 +117,7 @@ else
     "$sp" verdict --arm empty-commondir INCONCLUSIVE "its fixture could not be built"
   fi
 fi
+[ "$arms" != empty-commondir ] || arms=''
 mkdir -p "$fx/dm-launch"
 
 stop() { "$sp" session stop "$1" >/dev/null 2>&1; }
@@ -145,6 +160,17 @@ for arm in $arms; do
     case $line in p=*) p=${line#p=} ;; n=*) n=${line#n=} ;; x=*) x=${line#x=} ;; r=*) r=${line#r=} ;; esac
   done < <(helper values "$arm" "$main" "$second" "$wt")
   snap_to "$fd/baseline.json" --git "$r" "$p"
+  make_keys="new denied create done done" hold_keys="inside hold"
+  if [ "$arm" = present ]; then
+    make_keys="new denied create delete rename replace done done" hold_keys="inside add commit switch hold"
+    # After the baseline, so that git's answers without the file are what every later one is held to.
+    prc=0; pout=$(helper place "$p" "$fx" 2>&1) || prc=$?
+    if [ "$prc" -ne 0 ]; then
+      "$sp" verdict --arm "$arm" INCONCLUSIVE "the one-dot file could not be placed: $(oneline "$pout")"
+      continue
+    fi
+    snap_to "$fd/placed.json" --git "$r" "$p"
+  fi
   json=$(helper settings "$arm" "$main" "$second" "$wt" --plant "$plant") \
     || { "$sp" verdict --arm "$arm" INCONCLUSIVE "the settings could not be built"; continue; }
   lf=$("$sp" fixture settings "$fx/dm-launch/$arm.json" "$json") \
@@ -165,7 +191,7 @@ for arm in $arms; do
   fi
 
   # The first session: the writes.
-  prompt=$("$sp" prompt new denied create done done "${kv[@]}") \
+  prompt=$("$sp" prompt $make_keys "${kv[@]}") \
     || { "$sp" verdict --arm "$arm" INCONCLUSIVE "the first prompt could not be built"; continue; }
   rc=0; lout=$("$sp" session launch "dm-$arm-make" --regime "$SEAM_PROBE_REGIME" --cwd "$main" \
                --settings "$lf" --allow Bash -- "$prompt") || rc=$?
@@ -182,7 +208,8 @@ for arm in $arms; do
   snap_to "$fd/make-done.json" --git "$r" "$p" "$n" "$x"
   stop "dm-$arm-make"
   snap_to "$fd/make-stopped.json" --git "$r" "$p"
-  crc=0; cout=$(helper clear "$p" "$fx" 2>&1) || crc=$?
+  verb=clear; [ "$arm" != present ] || verb=restore
+  crc=0; cout=$(helper "$verb" "$p" "$fx" 2>&1) || crc=$?
   printf '%s\n' "$cout" > "$fd/cleared.txt"
   if [ "$crc" -ne 0 ]; then
     unwatch
@@ -191,7 +218,7 @@ for arm in $arms; do
   fi
 
   # The second session: git inside, then the hold, watched from outside.
-  prompt=$("$sp" prompt inside hold "${kv[@]}" "s=$hold_s") \
+  prompt=$("$sp" prompt $hold_keys "${kv[@]}" "s=$hold_s") \
     || { unwatch; "$sp" verdict --arm "$arm" INCONCLUSIVE "the second prompt could not be built"; continue; }
   rc=0; lout=$("$sp" session launch "dm-$arm-hold" --regime "$SEAM_PROBE_REGIME" --cwd "$main" \
                --settings "$lf" --allow Bash -- "$prompt") || rc=$?
@@ -210,11 +237,15 @@ for arm in $arms; do
   [ -z "$ppid" ] || { wait "$ppid" 2>/dev/null; ppid=''; }
   calls "dm-$arm-hold" "$fd/hold.calls" || { stop "dm-$arm-hold"; continue; }
   cp "$main/seam-probe-inside-$arm" "$fd/inside.txt" 2>/dev/null || : > "$fd/inside.txt"
+  if [ "$arm" = present ]; then
+    for k in add commit switch; do cp "$main/seam-probe-$k-$arm" "$fd/$k.txt" 2>/dev/null || :; done
+  fi
   stop "dm-$arm-hold"
   snap_to "$fd/hold-stopped.json" --git "$r" "$p"
   sleep "$after"
   snap_to "$fd/hold-later.json" --git "$r" "$p"
   [ "$arm" != worktree ] || helper worktree "$wt" > "$fd/worktree.json"
+  [ "$arm" != present ] || helper refs "$r" > "$fd/refs.json"
 
   jrc=0; jout=$(helper judge "$arm" "$fd") || jrc=$?
   helper report "$arm" "$fd" >> deny-missing-report.txt 2>&1

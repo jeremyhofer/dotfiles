@@ -56,7 +56,7 @@ VERDICT_EXIT = {"PASS": 0, "FAIL": EXIT_FAIL, "VOID": EXIT_UNKNOWN, "INCONCLUSIV
                 "BLIND": EXIT_BLIND, "NOT-SEEN-RED": EXIT_BLIND}
 REGIMES = ("real", "bare", "candidate", "none")
 CASE_KEYS = {"id", "question", "relies", "bears-on", "regimes", "script", "controls", "plants",
-             "manual", "minutes", "heavy", "commands", "fixtures", "helpers"}
+             "manual", "minutes", "heavy", "commands", "fixtures", "helpers", "arms"}
 REQUIRED = ("id", "question", "relies", "bears-on", "regimes", "script", "plants", "minutes")
 PLANT_KEYS = {"id", "expect", "arm"}
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -84,6 +84,10 @@ from a plain terminal; a case in the `none` regime runs anywhere):
                            key stays the whole version string. A red that is not seen stops it
                            before the run. Unchanged: VERIFIED, a line in SUITE/verified.jsonl,
                            and the run's own exit code
+  --arm ARM                on run (with one case), red and verify: only this arm of a case that
+                           declares `arms` (each with its own minutes; `show` prints them), with only
+                           the plants that turn it. The case script gets SEAM_PROBE_ARM. A verify
+                           says so on its VERIFIED line and in verified.jsonl
   --attended               on run, red and verify: a person is at this terminal and answers prompts
                            with `claude attach <id>`. Policy findings (below) warn instead of
                            refusing; the case script gets SEAM_PROBE_ATTENDED=1; each session of the
@@ -376,6 +380,15 @@ def load(suite_dir: Path) -> tuple[dict, list[str]]:
             errs.append(f"{where}: `minutes` must be a positive whole number")
         if "heavy" in c and not isinstance(c["heavy"], bool):
             errs.append(f"{where}: `heavy` must be true or false")
+        arms = c.get("arms")
+        if arms is not None:
+            if not isinstance(arms, dict) or not arms or not all(
+                    ID_RE.match(a) and isinstance(m, int) and not isinstance(m, bool) and m >= 1 for a, m in arms.items()):
+                errs.append(f"{where}: `arms` must be a table of arm = minutes, each a positive whole number")
+            else:
+                for p in plants:
+                    if isinstance(p, dict) and p.get("arm") is not None and p["arm"] not in arms:
+                        errs.append(f"{where}: plant {p.get('id')!r} names no declared arm")
         fx = c.get("fixtures", [])
         if "fixtures" in c and (not isinstance(fx, list) or not all(isinstance(x, str) and ID_RE.match(x) for x in fx)):
             errs.append(f"{where}: `fixtures` must be a list of fixture repository names (lower-case letters, digits and dashes)")
@@ -399,6 +412,19 @@ def get_case(data: dict, cid: str) -> dict:
         if c.get("id") == cid:
             return c
     raise Usage(f"no case {cid!r} in suite {data.get('suite')!r}")
+
+
+def one_arm(case: dict, arm: str | None) -> dict:
+    """The case as `--arm` runs it: the minutes of that arm, and only the plants that turn it (the
+    arm's own, and any that names no arm). Without an arm, the case as declared."""
+    if arm is None:
+        return case
+    arms = case.get("arms")
+    if not arms:
+        raise Usage(f"case {case['id']} declares no arms that can be run alone")
+    if arm not in arms:
+        raise Usage(f"case {case['id']} has no arm {arm!r}; its arms are {', '.join(arms)}")
+    return {**case, "minutes": arms[arm], "plants": [p for p in case["plants"] if p.get("arm") in (None, arm)]}
 
 
 def load_valid(name: str) -> tuple[Path, dict]:
@@ -1960,14 +1986,15 @@ def script_timeout(case: dict, people: bool) -> float:
 
 
 def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir: Path,
-            fixtures: Path, keep: bool, caller_pwd: str, people: bool = False) -> dict:
+            fixtures: Path, keep: bool, caller_pwd: str, people: bool = False, arm: str | None = None) -> dict:
     """Run one case script once. Returns its result record (without the seen-red reading).
-    `people`: a person is at the terminal to answer prompts (--attended)."""
+    `people`: a person is at the terminal to answer prompts (--attended). `arm`: the one arm the
+    script is asked to run (--arm), told to it as SEAM_PROBE_ARM; empty for every arm."""
     ledger = run_dir / f"ledger-{case['id']}{'-' + plant if plant else ''}.jsonl"
     env = dict(os.environ)
     env.update({"SEAM_PROBE": str(Path(sys.argv[0]).resolve()), "SEAM_PROBE_RUN": str(ledger),
                 "SEAM_PROBE_CASE": case["id"], "SEAM_PROBE_REGIME": regime,
-                "SEAM_PROBE_PLANT": plant or "", "SEAM_PROBE_FIXTURES": str(fixtures),
+                "SEAM_PROBE_PLANT": plant or "", "SEAM_PROBE_ARM": arm or "", "SEAM_PROBE_FIXTURES": str(fixtures),
                 "SEAM_PROBE_SUITE_DIR": str(suite_dir), "SEAM_PROBE_CALLER_PWD": caller_pwd})
     env.pop("CLAUDECODE", None)
     env.pop("SEAM_PROBE_TTY_FD", None)
@@ -2313,7 +2340,9 @@ def cmd_run(args, vers: dict | None = None) -> int:
     caller = read_caller_dir(args.suite)
     check_state_root()
     suite_dir, data = load_valid(args.suite)
-    cases = [get_case(data, c) for c in args.cases] if args.cases else data["case"]
+    if args.arm is not None and len(args.cases) != 1:
+        raise Usage("--arm takes one case: seam-probe run SUITE CASE --arm ARM")
+    cases = [one_arm(get_case(data, c), args.arm) for c in args.cases] if args.cases else data["case"]
     plan, chosen = [], []
     for c in cases:
         regime = args.regime or c["regimes"][0]
@@ -2327,7 +2356,7 @@ def cmd_run(args, vers: dict | None = None) -> int:
         refuse_leftover_sessions(args.suite)
     fixtures = fixture_root(args.suite)
     state, holder = slot_state(args.slot_holder)
-    lines = [f"seam-probe run {args.suite}: {len(chosen)} case(s)", *plan,
+    lines = [f"seam-probe run {args.suite}: {len(chosen)} case(s){f', arm {args.arm} only' if args.arm else ''}", *plan,
              f"writes: fixtures under {fixtures}, results under {state_root() / args.suite}",
              f"timing slot: {state}{' (held by ' + holder + ')' if holder and state == 'other' else ''}"]
     confirm(lines, args.yes)
@@ -2341,7 +2370,7 @@ def cmd_run(args, vers: dict | None = None) -> int:
                        "arms": [{"arm": None, "verdict": "SKIPPED",
                                  "reason": f"heavy, and the timing slot is held by {holder or 'another session'}"}]}
             else:
-                rec = run_one(suite_dir, c, regime, None, run_dir, fixtures, args.keep, caller, args.attended)
+                rec = run_one(suite_dir, c, regime, None, run_dir, fixtures, args.keep, caller, args.attended, args.arm)
             for a in rec["arms"]:
                 shown = a["verdict"]
                 if shown == "PASS":
@@ -2366,15 +2395,17 @@ def cmd_red(args, vers: dict | None = None) -> int:
     caller = read_caller_dir(args.suite)
     check_state_root()
     suite_dir, data = load_valid(args.suite)
-    c = get_case(data, args.case)
+    c = one_arm(get_case(data, args.case), args.arm)
     plants = c["plants"]
     if args.plant:
-        declared = [p["id"] for p in plants]
+        declared = [p["id"] for p in get_case(data, args.case)["plants"]]
         unknown = [x for x in args.plant if x not in declared]
         if unknown:
             raise Usage(f"case {c['id']} declares no plant {', '.join(unknown)}; "
                         f"its plants are {', '.join(declared)}")
         plants = [p for p in plants if p["id"] in args.plant]
+    if not plants:
+        raise Usage(f"case {c['id']}: no plant of arm {args.arm} to run")
     regime = args.regime or c["regimes"][0]
     if regime not in c["regimes"]:
         raise Usage(f"case {c['id']} does not run in the {regime} regime")
@@ -2398,7 +2429,7 @@ def cmd_red(args, vers: dict | None = None) -> int:
     records, codes = [], []
     try:
         for p in plants:
-            rec = run_one(suite_dir, c, regime, p["id"], run_dir, fixtures, args.keep, caller, args.attended)
+            rec = run_one(suite_dir, c, regime, p["id"], run_dir, fixtures, args.keep, caller, args.attended, args.arm)
             reading = red_reading(rec, p)
             rec["reading"], rec["plant_arm"] = reading, p.get("arm")
             if reading == "RED":
@@ -2432,9 +2463,9 @@ def cmd_verify(args) -> int:
     before the red, between the two and after the run; a change at any read refuses, and nothing is
     recorded as verified."""
     _, data = load_valid(args.suite)
-    c = get_case(data, args.case)
+    c = one_arm(get_case(data, args.case), args.arm)
     start = versions()
-    confirm([f"seam-probe verify {args.suite} {c['id']}: a red of every plant, then a run, on Claude Code "
+    confirm([f"seam-probe verify {args.suite} {c['id']}{f' (arm {args.arm} only)' if args.arm else ''}: a red of every plant, then a run, on Claude Code "
              f"{start['claude']} (~{c['minutes']} min each, {len(c['plants']) + 1} runs)",
              "refused, with nothing recorded as verified, if the version changes at any point"], args.yes)
 
@@ -2447,7 +2478,8 @@ def cmd_verify(args) -> int:
         return EXIT_UNKNOWN
 
     inner = argparse.Namespace(suite=args.suite, case=args.case, cases=[args.case], regime=args.regime, yes=True,
-                               keep=args.keep, slot_holder=args.slot_holder, plant=None, attended=args.attended)
+                               keep=args.keep, slot_holder=args.slot_holder, plant=None, attended=args.attended,
+                               arm=args.arm)
     before = versions()
     if before != start:
         return refuse("between starting verify and the red", start, before)
@@ -2469,9 +2501,10 @@ def cmd_verify(args) -> int:
         f.write(json.dumps({"case": c["id"], "regime": inner.regime or c["regimes"][0],
                             "script_sha256": script_sha(c, suite_dir), "claude": after["claude"],
                             "worktrunk": after["worktrunk"], "exit": run_code, "attended": args.attended,
+                            "arm": args.arm,
                             "run": run_dir.name if run_dir else None,
                             "at": datetime.now(timezone.utc).isoformat()}) + "\n")
-    print(f"seam-probe: VERIFIED: red and run on one build, Claude Code {after['claude']} (run exit {run_code})")
+    print(f"seam-probe: VERIFIED: {f'arm {args.arm} only: ' if args.arm else ''}red and run on one build, Claude Code {after['claude']} (run exit {run_code})")
     return run_code
 
 
@@ -2495,6 +2528,8 @@ def cmd_show(args) -> int:
             print(f"{k}: {c[k]}")
     for p in c["plants"]:
         print(f"plant {p['id']}: must come out {p['expect']}{' on arm ' + p['arm'] if p.get('arm') else ''}")
+    for arm, minutes in (c.get("arms") or {}).items():
+        print(f"arm {arm}: ~{minutes} min alone (--arm {arm})")
     reds = [e for e in ledger_read(reds_path(args.suite)) if e.get("case") == c["id"]]
     cur = script_sha(c, suite_dir)
     print(f"script sha256: {cur}{' (with its helpers)' if c.get('helpers') else ''}")
@@ -2570,6 +2605,7 @@ def main(argv: list[str]) -> int:
                        help="a person is at this terminal and answers prompts with `claude attach <id>`: "
                             "managed-settings findings warn instead of refusing, each blocked session is "
                             "announced, and waits and the script timeout are longer")
+        p.add_argument("--arm", metavar="ARM", help="run only this arm of the case, which declares it in `arms`")
         p.add_argument("--slot-holder", default=os.environ.get("FLEET_SLOT_AS", "seam-probe"))
         if name == "red":
             p.add_argument("--plant", action="append", metavar="ID",

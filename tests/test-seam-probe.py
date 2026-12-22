@@ -50,6 +50,11 @@ from seam_probe_lib import (  # noqa: E402
     (lambda t: t + 'helpers = ["missing.sh"]\n', "helper 'missing.sh' is not a file"),
     (lambda t: t + 'helpers = ["../c.sh"]\n', "is not a file in the suite directory"),
     (lambda t: t + 'helpers = "c.sh"\n', "`helpers` must be a list"),
+    (lambda t: t + 'arms = ["a"]\n', "`arms` must be a table"),
+    (lambda t: t + 'arms = {}\n', "`arms` must be a table"),
+    (lambda t: t + 'arms = { a = 0 }\n', "`arms` must be a table"),
+    (lambda t: t + 'arms = { "Bad Arm" = 1 }\n', "`arms` must be a table"),
+    (lambda t: t.replace('expect = "FAIL"', 'expect = "FAIL", arm = "b"') + 'arms = { a = 1 }\n', "names no declared arm"),
 ])
 def test_lint_refuses(env, mutate, needle):
     d = make_suite(env, {"c": ("", '"none"')})
@@ -271,6 +276,74 @@ def test_red_plant_unknown_is_refused_before_anything_runs(env):
     assert "p3" in r.stderr and "p1, p2" in r.stderr, r.stderr
     assert not list(marks.iterdir())
     assert not (env["state"] / "s").exists() or not list((env["state"] / "s").iterdir())
+
+
+# ---- one arm alone (--arm) ---------------------------------------------------------------------
+
+def armed_suite(env):
+    """A case with arms a and b, a plant on each and one on none, each script run leaving a marker
+    `<arm asked for or all>-<plant>`."""
+    body = ('touch "$MARKS/${SEAM_PROBE_ARM:-all}-${SEAM_PROBE_PLANT:-run}"\n'
+            'for a in ${SEAM_PROBE_ARM:-a b}; do\n'
+            '  if [ -n "${SEAM_PROBE_PLANT:-}" ]; then "$sp" verdict --arm "$a" FAIL planted\n'
+            '  else "$sp" verdict --arm "$a" PASS fine; fi\ndone\n')
+    d = make_suite(env, {"c": (body, '"none"'), "plain": ('"$sp" verdict PASS fine\n', '"none"')})
+    toml = (d / "suite.toml").read_text().replace(
+        'plants = [{ id = "p1", expect = "FAIL" }]\nminutes = 1',
+        'plants = [{ id = "pa", expect = "FAIL", arm = "a" }, { id = "pb", expect = "FAIL", arm = "b" }, '
+        '{ id = "any", expect = "FAIL" }]\nminutes = 9\narms = { a = 2, b = 3 }', 1)
+    (d / "suite.toml").write_text(toml)
+    marks = env["tmp"] / "marks"
+    marks.mkdir()
+    return {"MARKS": str(marks), **versioned_claude(env, "1.2.3")}, marks
+
+
+def test_verify_of_one_arm_runs_its_plants_and_its_run_and_records_the_arm(env):
+    extra, marks = armed_suite(env)
+    r = tool(env, "verify", "s", "c", "--arm", "a", "--yes", extra_env=extra)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(p.name for p in marks.iterdir()) == ["a-any", "a-pa", "a-run"]
+    assert "c/a" in r.stdout and "c/b" not in r.stdout
+    assert "~2 min each, 3 runs" in r.stdout and "arm a" in r.stdout, r.stdout
+    assert "VERIFIED: arm a only:" in r.stdout, r.stdout
+    (rec,) = verify_results(env)
+    assert rec["arm"] == "a" and rec["exit"] == 0
+
+
+def test_a_verify_of_every_arm_records_no_arm(env):
+    extra, marks = armed_suite(env)
+    r = tool(env, "verify", "s", "c", "--yes", extra_env=extra)
+    assert r.returncode == 0 and "~9 min each, 4 runs" in r.stdout, r.stdout + r.stderr
+    assert sorted(p.name for p in marks.iterdir()) == ["all-any", "all-pa", "all-pb", "all-run"]
+    assert verify_results(env)[0]["arm"] is None and "arm a only" not in r.stdout
+
+
+def test_an_arm_the_caller_exported_does_not_narrow_a_run_that_named_none(env):
+    extra, marks = armed_suite(env)
+    tool(env, "run", "s", "c", "--yes", extra_env={**extra, "SEAM_PROBE_ARM": "a"})
+    assert [p.name for p in marks.iterdir()] == ["all-run"]
+
+
+@pytest.mark.parametrize("args,needle", [
+    (("run", "s", "c", "--arm", "z"), "its arms are a, b"),
+    (("red", "s", "c", "--arm", "z"), "its arms are a, b"),
+    (("verify", "s", "c", "--arm", "z"), "its arms are a, b"),
+    (("run", "s", "plain", "--arm", "a"), "declares no arms"),
+    (("run", "s", "--arm", "a"), "--arm takes one case"),
+    (("run", "s", "c", "plain", "--arm", "a"), "--arm takes one case"),
+    (("red", "s", "c", "--arm", "a", "--plant", "pb"), "no plant of arm a"),
+])
+def test_an_arm_that_cannot_be_run_alone_is_refused_before_anything_runs(env, args, needle):
+    extra, marks = armed_suite(env)
+    r = tool(env, *args, "--yes", extra_env=extra)
+    assert r.returncode == 2 and needle in r.stderr, r.stdout + r.stderr
+    assert not list(marks.iterdir())
+
+
+def test_show_names_the_arms_that_can_be_run_alone(env):
+    armed_suite(env)
+    r = tool(env, "show", "s", "c")
+    assert "arm a: ~2 min alone (--arm a)" in r.stdout, r.stdout
 
 
 def test_plant_that_passes_is_blind(env):

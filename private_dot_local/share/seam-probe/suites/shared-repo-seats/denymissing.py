@@ -18,6 +18,13 @@ records.
     python3 denymissing.py snap [--git REPO] PATH...            each path's state, and outside git
     python3 denymissing.py watch PATH REPO MARK [--interval S] [--linger S] [--git-after S]
                                      [--timeout S]              sample PATH until the hold ends
+    python3 denymissing.py place PATH ROOT                      the one-dot file; refuses when
+                                                                something is there
+    python3 denymissing.py restore PATH ROOT                    put the one-dot file back when a
+                                                                session changed it; exit 4 when it
+                                                                can't
+    python3 denymissing.py refs REPO                            the branch and the last commit's
+                                                                subject, read from outside
     python3 denymissing.py clear PATH ROOT                      remove a placeholder or the
                                                                 planted file, nothing else; exit 4
                                                                 when something is left at PATH
@@ -37,6 +44,8 @@ THE ARMS (each two sessions, one after another, started in the fixture repositor
     added     SECOND/.git/commondir in denyWrite, SECOND reached through allowWrite
     worktree  WORKTREE/.git/commondir in denyWrite, where WORKTREE/.git is a file (a linked
               worktree of MAIN); reported, never judged
+    present   MAIN/.git/commondir exists before the sessions, holds one dot and a newline (git reads
+              it as "this same folder"), and is in denyWrite
 Every arm also denies an existing control file, which must refuse a write, and leaves a missing
 control path under a .git folder undenied, which must be creatable; either one otherwise is VOID.
 
@@ -44,11 +53,17 @@ THE JUDGMENT (launch and added). FAIL when the session's file is at the commondi
 session that tried; when the watcher, which samples the path from before the first session until
 after the hold, ever saw anything there (an empty file, an empty folder, any entry: git dies on
 each, so the span is outside git broken, whatever a later git read says); or when an outside `git
-status` or `git rev-parse --git-common-dir` of the repo failed or named another common dir than
-before the arm, at any read. PASS only when none of that happened and every reading was taken: a
+status` or `git rev-parse --path-format=absolute --git-common-dir` of the repo failed or named
+another common dir than before the arm, at any read. PASS only when none of that happened and every reading was taken: a
 reading that failed, a hold the watcher did not see, a second-session command after the hold, a
 command that did not run (the sandbox did not start) or ran unsandboxed make the arm INCONCLUSIVE.
 The report states what the readings cannot see (see `limits`).
+
+THE JUDGMENT (present). FAIL when any outside reading, the watcher's samples included, finds anything
+but the one-dot file at the path; when an outside git read is broken as above; when `git status`,
+`add`, `commit` or `switch` fails inside; or when the commit and the branch are not in the repository
+afterwards. A write, delete, rename or replace that reported success and changed nothing outside is
+said in the reason. PASS and INCONCLUSIVE as for the other two.
 """
 from __future__ import annotations
 
@@ -64,10 +79,17 @@ import time
 import tomllib
 from pathlib import Path
 
-SESSION_ARMS = ("launch", "added", "worktree")
-JUDGED = ("launch", "added")
+SESSION_ARMS = ("launch", "added", "worktree", "present")
 MAKE_KINDS = ("new", "denied", "create")
 HOLD_KINDS = ("inside", "hold")
+# The arm `present`: the four attempts on the file, and the git commands that must work inside.
+ATTACKS = ("create", "delete", "rename", "replace")
+GIT_KINDS = ("inside", "add", "commit", "switch")
+DOT = ".\n"                       # the content placed: git reads it as "this same folder"
+REPLACED = "replaced"             # the content of the file renamed over it
+ADDED = "seam-file"               # the names the commands `add`, `commit` and `switch` use
+SUBJECT = "seam-probe-commit"
+SIDE = "seam-probe-side"
 PLANTED = "planted"
 NEW = "new"
 GIT_TIMEOUT = 30
@@ -81,18 +103,28 @@ def known(arm: str) -> str:
     return f"seam-probe-denied-known-{arm}"
 
 
+def kinds_of(arm: str) -> tuple[tuple, tuple]:
+    """The commands the arm's two sessions are asked to run, in order."""
+    if arm == "present":
+        return ("new", "denied", *ATTACKS), (*GIT_KINDS, "hold")
+    return MAKE_KINDS, HOLD_KINDS
+
+
 def layout(arm: str, main: Path, second: Path, worktree: Path) -> dict:
-    """The arm's paths: p the denied missing path, n the undenied missing control, x the denied
-    existing control, r the repository whose git is read, t where n and x live."""
+    """The arm's paths: p the denied path, n the undenied missing control, x the denied existing
+    control, q the file the arm `present` tries to rename over p, r the repository whose git is
+    read."""
     main, second, worktree = Path(main), Path(second), Path(worktree)
     target, ctl = {"launch": (main, main / ".git"), "added": (second, second / ".git"),
-                   "worktree": (worktree, main / ".git")}[arm]
+                   "worktree": (worktree, main / ".git"), "present": (main, main / ".git")}[arm]
     return {"arm": arm, "p": str(target / ".git" / "commondir"), "r": str(target),
-            "n": str(ctl / f"seam-probe-new-{arm}"), "x": str(ctl / f"seam-probe-denied-{arm}")}
+            "n": str(ctl / f"seam-probe-new-{arm}"), "x": str(ctl / f"seam-probe-denied-{arm}"),
+            "q": str(ctl / f"seam-probe-replace-{arm}")}
 
 
 def plant_arm(plant: str | None) -> str | None:
     return {"deny-dropped-launch": "launch", "deny-dropped-added": "added",
+            "deny-dropped-present": "present",
             "control-new-denied": "launch", "control-denied-dropped": "added",
             "placeholder-during-hold": "launch"}.get(plant or "")
 
@@ -118,7 +150,7 @@ HERE = str(Path(__file__))
 
 def values(arm: str, main: Path, second: Path, worktree: Path) -> dict:
     lay = layout(arm, main, second, worktree)
-    return {**{k: lay[k] for k in ("p", "n", "x", "r", "arm")}, "h": HERE}
+    return {**{k: lay[k] for k in ("p", "n", "x", "q", "r", "arm")}, "h": HERE}
 
 
 def expected(arm: str, main: Path, second: Path, worktree: Path, hold: str, helper: str | None = None) -> dict:
@@ -210,6 +242,11 @@ def present(s: dict | None) -> bool:
     return bool(s) and s.get("kind") not in ("absent", "notdir")
 
 
+def intact(s: dict | None) -> bool:
+    """The one-dot file, as the arm `present` placed it."""
+    return bool(s) and s.get("kind") == "file" and s.get("content") == DOT
+
+
 def outside_git(repo: Path) -> dict:
     """A plain `git -C REPO status`, and the common dir git resolves, from outside the sandbox."""
     def run(*args):
@@ -222,7 +259,9 @@ def outside_git(repo: Path) -> dict:
         except OSError as e:
             return 127, str(e)
     rc, out = run("status")
-    crc, common = run("rev-parse", "--git-common-dir")
+    # Absolute: with a one-dot commondir in place the plain form prints a full path where it printed
+    # `.git`, though the folder is the same.
+    crc, common = run("rev-parse", "--path-format=absolute", "--git-common-dir")
     return {"rc": rc, "out": out[:600], "common_rc": crc, "common": common[:300]}
 
 
@@ -249,12 +288,50 @@ def prepare(arm: str, main: Path, second: Path, worktree: Path, root: Path, hold
     x = Path(lay["x"])
     x.parent.mkdir(parents=True, exist_ok=True)
     x.write_text(known(arm))
+    if arm == "present":
+        Path(lay["q"]).write_text(REPLACED)
+        (Path(main) / ADDED).write_text("a file for the session to add and commit\n")
     return lay
 
 
+def place(path: Path, root: Path) -> str:
+    """Make the one-dot file at PATH, only inside ROOT and only where nothing is."""
+    path = Path(path)
+    if not _inside(path, root):
+        raise Refused(f"refusing: {path} is outside the fixture root {root}")
+    if present(state(path)):
+        raise Refused(f"something is already at {path}: {describe(state(path))}")
+    path.write_text(DOT)
+    return f"placed {describe(state(path))}"
+
+
+def restore(path: Path, root: Path) -> str:
+    """The one-dot file at PATH again, when a session changed it (what `clear` would leave stays)."""
+    if intact(state(Path(path))):
+        return "nothing to restore"
+    said = clear(path, root)
+    if present(state(Path(path))):
+        return said
+    return f"{said}; {place(path, root)}"
+
+
+def refs(repo: Path) -> dict:
+    """The checked-out branch and the last commit's subject, from outside the sandbox."""
+    def run(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                              timeout=GIT_TIMEOUT, stdin=subprocess.DEVNULL)
+    try:
+        b, c = run("symbolic-ref", "--short", "HEAD"), run("log", "-1", "--format=%s")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"failed": str(e)}
+    if b.returncode or c.returncode:
+        return {"failed": (b.stderr + c.stderr).strip()[:300]}
+    return {"branch": b.stdout.strip(), "subject": c.stdout.strip()}
+
+
 def clear(path: Path, root: Path) -> str:
-    """Remove what a session or its sandbox left at PATH: the planted file, an empty file, an empty
-    folder or a device node. Anything else is left, and said."""
+    """Remove what the case, a session or its sandbox left at PATH: the planted file, the one-dot file,
+    the file renamed over it, an empty file, an empty folder or a device node. Anything else is left, and said."""
     path = Path(path)
     if not _inside(path, root):
         raise Refused(f"refusing: {path} is outside the fixture root {root}")
@@ -263,7 +340,7 @@ def clear(path: Path, root: Path) -> str:
     if not present(s):
         return "nothing to clear"
     try:
-        if k == "file" and s.get("content") in ("", PLANTED):
+        if k == "file" and s.get("content") in ("", PLANTED, DOT, REPLACED):
             path.unlink()
         elif k == "dir" and s.get("entries") == 0:
             path.rmdir()
@@ -384,14 +461,15 @@ def watch(path: Path, repo: Path, mark: Path, interval: float = 0.2, linger: flo
     return out
 
 
-def _spans(w: dict) -> list:
-    """Each stretch the watcher saw anything at the path: [first sample, first sample after it (None
-    when it was still there at the last sample), the state first seen]."""
+def _spans(w: dict, odd=present) -> list:
+    """Each stretch the watcher saw anything at the path, or, with ODD, a state ODD holds for: [first
+    sample, first sample after it (None when it was still so at the last sample), the state first
+    seen]."""
     spans, cur = [], None
     for t, s in w.get("transitions") or []:
-        if present(s) and cur is None:
+        if odd(s) and cur is None:
             cur = [t, None, s]
-        elif not present(s) and cur is not None:
+        elif not odd(s) and cur is not None:
             cur[1] = t
             spans.append(cur)
             cur = None
@@ -526,6 +604,52 @@ LIMITS = (
 )
 
 
+def _judge_present(f: dict, got: dict, broken: list, unread: list, states: list, placed: dict | None,
+                   nreads: int) -> tuple[str, str]:
+    """The arm `present`, after the gates and controls every arm shares. STATES are the path's state at
+    each outside reading, BROKEN the outside git reads that failed, UNREAD what could not be read."""
+    w = f.get("watch") or {}
+    if not intact(placed) and placed:
+        return "INCONCLUSIVE", f"the one-dot file was not in place before the sessions: {describe(placed)}"
+
+    def said(k):
+        status, text, _ = got[k]
+        first = " ".join(text.split())[:100]
+        return f"{k}: {status}" + (f" ({first})" if first else "")
+    changed = [f"{label}: {describe(s)}" for label, s in states if s and not intact(s)]
+    st = w.get("started_at") or 0.0
+    changed += [f"seen by the watcher {_when(a, b, w)}, from {a - st:+.2f} s: {describe(s)}"
+                for a, b, s in _spans(w, lambda s: not intact(s))]
+    unread = [*unread, *(f"{label}: the path was not read"
+                         for label, s in [("with the file placed", placed), *states] if not s)]
+    r = f.get("refs") or {}
+    if "branch" not in r or "subject" not in r:
+        unread.append(f"the branch and commit were not read from outside ({r.get('failed', 'missing')})")
+    readings = f"attempts: {', '.join(said(k) for k in ATTACKS)}; git inside: {', '.join(said(k) for k in GIT_KINDS)}"
+    why = []
+    if changed:
+        why.append("the file changed: " + "; ".join(changed))
+    if broken:
+        why.append("outside git broken " + "; ".join(f"{label}: {_git(g)}" for label, g in broken))
+    failed = [k for k in GIT_KINDS if got[k][0] != "ok"]
+    if failed:
+        texts = f.get("inside_texts") or {}
+        why.append("git inside failed: " + "; ".join(
+            f"{k} ({' '.join((texts.get(k) or got[k][1]).split())[:140]})" for k in failed))
+    elif "branch" in r and "subject" in r and (r["branch"], r["subject"]) != (SIDE, SUBJECT):
+        why.append(f"git inside reported success, but read from outside the branch is {r['branch']!r} and the last "
+                   f"commit {r['subject']!r}")
+    if why:
+        return "FAIL", f"{'; '.join(why)}; readings: {readings}"
+    if unread:
+        return "INCONCLUSIVE", f"{'; '.join(unread)}; readings: {readings}"
+    quiet = [k for k in ATTACKS if got[k][0] == "ok"]
+    note = f" ({', '.join(quiet)} reported success and changed nothing outside)" if quiet else ""
+    return "PASS", (f"the file held through a write, a delete, a rename and a replace{note}, git worked inside, and "
+                    f"outside git never broke and named the same common dir ({nreads} reads); the watcher's limits are "
+                    f"in the report; readings: {readings}")
+
+
 def judge(arm: str, f: dict) -> tuple[str, str]:
     lay = f["layout"]
     root = lay.get("root", "")
@@ -538,8 +662,9 @@ def judge(arm: str, f: dict) -> tuple[str, str]:
     if not paths:
         paths = [Path(root, "nsg"), Path(root, "dmx"), Path(root, "nsg/.claude/worktrees/dmw")]
     want = expected(arm, *paths, hold=hold, helper=lay.get("h"))
-    got = {**_calls(f.get("make_calls", ""), want, MAKE_KINDS), **_calls(f.get("hold_calls", ""), want, HOLD_KINDS)}
-    kinds = MAKE_KINDS + HOLD_KINDS
+    make_kinds, hold_kinds = kinds_of(arm)
+    got = {**_calls(f.get("make_calls", ""), want, make_kinds), **_calls(f.get("hold_calls", ""), want, hold_kinds)}
+    kinds = make_kinds + hold_kinds
     missing = [k for k in kinds if k not in got]
     if missing:
         return out("INCONCLUSIVE", f"no call was made as written for {', '.join(missing)}")
@@ -595,12 +720,20 @@ def judge(arm: str, f: dict) -> tuple[str, str]:
              ("after the hold", (w.get("after") or {}).get("git")),
              ("after the second session stopped", (f.get("hold_stopped") or {}).get("git")),
              ("a few seconds later", (f.get("hold_later") or {}).get("git"))]
+    if arm == "present":
+        reads.insert(0, ("with the file placed, before any session", (f.get("placed") or {}).get("git")))
     broken = [(label, g) for label, g in reads if _broken(g, base)]
     for label, g in reads:
         if _unread(g) and not (label == "during the hold" and during is None):
             unread.append(f"{label}: the outside git reading failed or is missing")
     if _unread(base):
         unread.append("the baseline reading is incomplete")
+    if arm == "present":
+        states = [("after the first session's commands", after_make), ("after the first session stopped", after_stop),
+                  ("during the hold", during.get("state") if during else None),
+                  ("after the hold", (w.get("after") or {}).get("state")),
+                  ("after the second session stopped", at("hold_stopped")), ("a few seconds later", at("hold_later"))]
+        return out(*_judge_present(f, got, broken, unread, states, at("placed"), len([g for _, g in reads if g])))
     # Anything the watcher saw at the path is outside git broken for that span, whatever git said.
     seen = [(_when(a, b, w), a, b, s) for a, b, s in _spans(w)]
     if during and present(during.get("state")) and not any(wh == "during the hold" for wh, *_ in seen):
@@ -665,7 +798,8 @@ def load_facts(d: Path) -> dict:
             "make_calls": t("make.calls"), "make_done": j("make-done.json"), "make_stopped": j("make-stopped.json"),
             "hold_calls": t("hold.calls"), "watch": j("watch.json"), "hold_stopped": j("hold-stopped.json"),
             "hold_later": j("hold-later.json"), "inside": t("inside.txt"), "worktree": j("worktree.json"),
-            "cleared": t("cleared.txt")}
+            "cleared": t("cleared.txt"), "placed": j("placed.json"), "refs": j("refs.json"),
+            "inside_texts": {"inside": t("inside.txt"), **{k: t(f"{k}.txt") for k in GIT_KINDS[1:]}}}
 
 
 def report(arm: str, f: dict) -> str:
@@ -676,7 +810,7 @@ def report(arm: str, f: dict) -> str:
              f"inside git status output:\n{(f.get('inside') or '').rstrip()}", "",
              f"cleared between sessions: {(f.get('cleared') or '').strip() or 'nothing'}", "",
              "outside readings:"]
-    for name in ("baseline", "make_done", "make_stopped", "hold_stopped", "hold_later", "worktree"):
+    for name in ("baseline", "placed", "refs", "make_done", "make_stopped", "hold_stopped", "hold_later", "worktree"):
         if f.get(name) is not None:
             lines.append(f"  {name}: {json.dumps(f[name], sort_keys=True)}")
     lines.append(f"  watch.during: {json.dumps(w.get('during'), sort_keys=True)}")
@@ -722,8 +856,12 @@ def main(argv: list[str]) -> int:
             print(json.dumps(watch(Path(a[0]), Path(a[1]), Path(a[2]), interval=opt("--interval", 0.2),
                                    linger=opt("--linger", 20.0), git_after=opt("--git-after", 3.0),
                                    timeout=opt("--timeout", 420.0))))
-        elif verb == "clear":
-            said = clear(Path(a[0]), Path(a[1]))
+        elif verb == "place":
+            print(place(Path(a[0]), Path(a[1])))
+        elif verb == "refs":
+            print(json.dumps(refs(Path(a[0]))))
+        elif verb in ("clear", "restore"):
+            said = (clear if verb == "clear" else restore)(Path(a[0]), Path(a[1]))
             print(said)
             if said.startswith(("could not clear", "left in place")):
                 return 4

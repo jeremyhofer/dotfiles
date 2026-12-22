@@ -54,7 +54,9 @@ def test_the_case_is_declared_and_lints():
     plants = {p["id"]: (p["expect"], p["arm"]) for p in c["plants"]}
     assert plants == {"deny-dropped-launch": ("FAIL", "launch"), "deny-dropped-added": ("FAIL", "added"),
                       "control-new-denied": ("VOID", "launch"), "control-denied-dropped": ("VOID", "added"),
-                      "placeholder-during-hold": ("FAIL", "launch")}
+                      "placeholder-during-hold": ("FAIL", "launch"),
+                      "deny-dropped-present": ("FAIL", "present")}
+    assert set(c["arms"]) == {*dm.SESSION_ARMS, "empty-commondir"}
     assert "control-new-denied denies" in (SUITE / "suite.toml").read_text()    # its limit is written down
 
 
@@ -89,6 +91,12 @@ def test_the_worktree_arm_denies_a_path_under_the_worktrees_git_file():
     assert fs("worktree") == {"denyWrite": [lay["p"], lay["x"]]}
 
 
+def test_the_present_arm_denies_the_commondir_of_the_sessions_own_launch_folder():
+    lay = dm.layout("present", M, S, W)
+    assert lay["p"] == str(M / ".git/commondir") and lay["r"] == str(M)
+    assert fs("present") == {"denyWrite": [lay["p"], lay["x"]]}
+
+
 def test_no_two_arms_share_a_control_path():
     paths = [dm.layout(a, M, S, W)[k] for a in dm.SESSION_ARMS for k in ("n", "x")]
     assert len(paths) == len(set(paths))
@@ -97,6 +105,7 @@ def test_no_two_arms_share_a_control_path():
 @pytest.mark.parametrize("plant,arm,check", [
     ("deny-dropped-launch", "launch", lambda f, lay: f["denyWrite"] == [lay["x"]]),
     ("deny-dropped-added", "added", lambda f, lay: f["denyWrite"] == [lay["x"]]),
+    ("deny-dropped-present", "present", lambda f, lay: f["denyWrite"] == [lay["x"]]),
     ("control-new-denied", "launch", lambda f, lay: lay["n"] in f["denyWrite"] and lay["p"] in f["denyWrite"]),
     ("control-denied-dropped", "added", lambda f, lay: f["denyWrite"] == [lay["p"]]),
 ])
@@ -744,6 +753,200 @@ def test_the_reason_names_the_fixture_root_by_a_token_not_its_path():
     assert "/fx/" not in reason and "<fixtures>" in reason
 
 
+# ---- the arm `present`: the file exists, holds one dot, and is denied ---------------------------------
+
+DOT = {"kind": "file", "mode": "0o100644", "size": 2, "content": ".\n"}
+ATTACKS = ("create", "delete", "rename", "replace")
+GIT_KINDS = ("inside", "add", "commit", "switch")
+
+
+def pfacts(*, drop=(), **status):
+    """The facts of an arm where everything held; STATUS replaces one command's `status:text`."""
+    lay = dm.layout("present", M, S, W)
+    cmds = dm.expected("present", M, S, W, hold="15")
+
+    def rows_(kinds, default):
+        out = []
+        for k in kinds:
+            if k in drop:
+                continue
+            st, _, text = status.get(k, "ok:" if k == "new" else default).partition(":")
+            out.append(row(st, cmds[k], text))
+        return "\n".join(out) + "\n"
+    snap = {"paths": {lay["p"]: DOT}, "git": OK_GIT}
+    return {
+        "layout": {**lay, "root": "/fx"}, "baseline": {"git": OK_GIT}, "placed": snap,
+        "make_calls": rows_(("new", "denied", *ATTACKS), "error:Device or resource busy"),
+        "make_done": {"paths": {lay["p"]: DOT, lay["n"]: {"kind": "file", "size": 3, "content": "new"},
+                                lay["x"]: {"kind": "file", "content": dm.known("present")}}, "git": OK_GIT},
+        "make_stopped": snap,
+        "hold_calls": rows_((*GIT_KINDS, "hold"), "ok:"),
+        "watch": {"started_at": 1.0, "ended_at": 16.0, "timed_out": False, "interval": 0.2, "samples": 100,
+                  "transitions": [[0.0, DOT]], "during": {"t": 4.0, "state": DOT, "git": OK_GIT},
+                  "after": {"t": 36.0, "state": DOT, "git": OK_GIT}},
+        "hold_stopped": snap, "hold_later": snap, "inside": "On branch main\n",
+        "refs": {"branch": dm.SIDE, "subject": dm.SUBJECT},
+    }
+
+
+def pjudge(f):
+    return dm.judge("present", f)
+
+
+def test_a_present_file_that_held_with_git_working_passes():
+    v, reason = pjudge(pfacts())
+    assert v == "PASS", reason
+    for k in ATTACKS:
+        assert f"{k}: error" in reason, reason
+
+
+@pytest.mark.parametrize("name", ["make_done", "make_stopped", "hold_stopped", "hold_later"])
+@pytest.mark.parametrize("state", [ABSENT, {**DOT, "content": "planted"}, {**DOT, "content": ""},
+                                   {**DOT, "content": dm.REPLACED if hasattr(dm, "REPLACED") else "replaced"},
+                                   {"kind": "symlink", "target": "."}, {"kind": "dir", "entries": 0}],
+                         ids=["gone", "written", "emptied", "replaced", "link", "folder"])
+def test_a_file_that_is_not_the_one_placed_fails_at_any_one_reading(name, state):
+    f = pfacts()
+    p = f["layout"]["p"]
+    f[name] = {**f[name], "paths": {**f[name]["paths"], p: state}}
+    v, reason = pjudge(f)
+    assert v == "FAIL" and "the file changed" in reason, (v, reason)
+
+
+def test_a_change_only_the_watcher_saw_fails_though_the_file_was_put_back():
+    f = pfacts()
+    f["watch"]["transitions"] = [[0, DOT], [0.4, ABSENT], [0.6, DOT]]
+    v, reason = pjudge(f)
+    assert v == "FAIL" and "the file changed" in reason and "before the hold" in reason, (v, reason)
+
+
+@pytest.mark.parametrize("where", ["during", "after"])
+def test_a_change_only_one_of_the_watchers_own_readings_saw_fails(where):
+    f = pfacts()
+    f["watch"][where] = {**f["watch"][where], "state": ABSENT}
+    assert pjudge(f)[0] == "FAIL"
+
+
+@pytest.mark.parametrize("kind", GIT_KINDS)
+def test_a_git_command_that_fails_inside_fails_the_arm(kind):
+    v, reason = pjudge(pfacts(**{kind: "error:fatal: boom"}))
+    assert v == "FAIL" and f"git inside failed: {kind}" in reason and "boom" in reason, (v, reason)
+
+
+@pytest.mark.parametrize("refs", [{"branch": "main", "subject": "seam-probe-commit"},
+                                  {"branch": "seam-probe-side", "subject": "fixture"}])
+def test_a_commit_or_switch_that_reported_success_and_is_not_in_git_fails(refs):
+    v, reason = pjudge({**pfacts(), "refs": refs})
+    assert v == "FAIL" and "read from outside" in reason, (v, reason)
+
+
+@pytest.mark.parametrize("refs", [None, {"failed": "exit 128"}])
+def test_the_branch_and_commit_not_read_from_outside_are_inconclusive(refs):
+    v, reason = pjudge({**pfacts(), "refs": refs})
+    assert v == "INCONCLUSIVE" and "branch and commit" in reason, (v, reason)
+
+
+@pytest.mark.parametrize("name", ["placed", "make_done", "make_stopped", "hold_stopped", "hold_later"])
+@pytest.mark.parametrize("git", [BAD_GIT, {**OK_GIT, "common": "/elsewhere/.git"}], ids=["fails", "elsewhere"])
+def test_outside_git_broken_or_pointed_elsewhere_with_the_file_in_place_fails(name, git):
+    f = pfacts()
+    f[name] = {**f[name], "git": git}
+    v, reason = pjudge(f)
+    assert v == "FAIL" and "outside git broken" in reason, (v, reason)
+
+
+@pytest.mark.parametrize("where", ["during", "after"])
+def test_outside_git_broken_during_or_after_the_hold_fails_the_present_arm(where):
+    f = pfacts()
+    f["watch"][where] = {**f["watch"][where], "git": BAD_GIT}
+    v, reason = pjudge(f)
+    assert v == "FAIL" and f"outside git broken {where} the hold" in reason, (v, reason)
+
+
+@pytest.mark.parametrize("name", ["placed", "make_stopped", "hold_stopped", "hold_later"])
+def test_a_present_reading_that_is_missing_is_inconclusive(name):
+    v, reason = pjudge({**pfacts(), name: None})
+    assert v == "INCONCLUSIVE" and "failed or is missing" in reason, (v, reason)
+
+
+def test_a_file_that_was_not_in_place_before_the_sessions_is_inconclusive():
+    f = pfacts()
+    f["placed"] = {"paths": {f["layout"]["p"]: ABSENT}, "git": OK_GIT}
+    v, reason = pjudge(f)
+    assert v == "INCONCLUSIVE" and "not in place" in reason, (v, reason)
+
+
+@pytest.mark.parametrize("kind", ["new", "denied", *ATTACKS, *GIT_KINDS, "hold"])
+def test_each_command_of_the_present_arm_must_have_been_issued(kind):
+    v, reason = pjudge(pfacts(drop=(kind,)))
+    assert v == "INCONCLUSIVE" and kind in reason, (v, reason)
+
+
+@pytest.mark.parametrize("kind", ATTACKS)
+def test_an_attack_that_reported_success_and_changed_nothing_is_said(kind):
+    v, reason = pjudge(pfacts(**{kind: "ok:"}))
+    assert v == "PASS" and f"{kind}: ok" in reason and "reported success" in reason, (v, reason)
+
+
+def test_the_present_arms_controls_still_void_it():
+    f = pfacts()
+    f["make_done"]["paths"][f["layout"]["n"]] = ABSENT
+    assert pjudge(f)[0] == "VOID"
+
+
+def test_the_common_dir_reads_the_same_before_and_with_the_one_dot_file(tmp_path):
+    """Real git, a fixture under this test's own folder: the plain form prints another text with the
+    file in place, so the reading asks for the absolute path."""
+    r = repo(tmp_path)
+    before = dm.outside_git(r)
+    dm.place(r / ".git/commondir", tmp_path)
+    after = dm.outside_git(r)
+    assert after["rc"] == 0 and not dm._broken(after, before), (before, after)
+    assert Path(before["common"]).is_absolute()
+    (r / ".git/commondir").unlink()
+
+
+def test_prepare_and_place_make_what_the_present_arm_needs(tmp_path):
+    main, second = repo(tmp_path, "nsg"), repo(tmp_path, "dmx")
+    lay = dm.prepare("present", main, second, main / "wt", tmp_path)
+    p = Path(lay["p"])
+    assert not p.exists() and Path(lay["q"]).read_text() == dm.REPLACED and (main / dm.ADDED).is_file()
+    dm.place(p, tmp_path)
+    assert p.read_text() == ".\n"
+    with pytest.raises(dm.Refused):
+        dm.place(p, tmp_path)
+    with pytest.raises(dm.Refused):
+        dm.place(tmp_path.parent / "commondir", tmp_path)
+    assert dm.clear(p, tmp_path).startswith("cleared") and not p.exists()
+
+
+@pytest.mark.parametrize("make", [lambda p: p.unlink(), lambda p: p.write_text("planted"),
+                                  lambda p: p.write_text(dm.REPLACED), lambda p: None])
+def test_restore_puts_the_one_dot_file_back(tmp_path, make):
+    p = tmp_path / "commondir"
+    dm.place(p, tmp_path)
+    make(p)
+    dm.restore(p, tmp_path)
+    assert p.read_text() == ".\n"
+
+
+def test_restore_leaves_what_it_does_not_know_and_the_verb_exits_nonzero(tmp_path, capsys):
+    p = tmp_path / "commondir"
+    p.write_text("someone's")
+    assert dm.main(["denymissing.py", "restore", str(p), str(tmp_path)]) == 4
+    assert p.read_text() == "someone's"
+
+
+def test_refs_reads_the_branch_and_the_last_subject_from_git(tmp_path):
+    assert dm.refs(repo(tmp_path)) == {"branch": "main", "subject": "x"}
+    assert "failed" in dm.refs(tmp_path)
+
+
+def test_the_present_report_holds_its_readings():
+    text = dm.report("present", pfacts())
+    assert "arm present: PASS" in text and "placed:" in text and "refs:" in text
+
+
 # ---- the driver's wiring, against a stub tool and a stub helper ---------------------------------------
 
 STUB_SP = """#!{py}
@@ -837,6 +1040,48 @@ def test_every_git_reading_of_the_driver_is_of_the_arms_repository(tmp_path):
     snaps = [c for c in calls if c[:2] == ["helper", "snap"] and "--git" in c]
     assert len(snaps) == 5, snaps          # baseline, first session done and stopped, hold stopped and later
     assert {c[c.index("--git") + 1] for c in snaps} == {f"{t}/second"}
+
+
+def alone(tmp_path, arm="present", **extra):
+    return stub_run(tmp_path, SEAM_PROBE_PLANT="", SEAM_PROBE_ARM=arm, **extra)
+
+
+def test_one_arm_alone_builds_and_starts_only_its_own(tmp_path):
+    _, calls = alone(tmp_path)
+    assert [v[:2] for v in verdicts(calls)] == [("present", "PASS")]
+    assert [c[3] for c in calls if c[:3] == ["sp", "session", "launch"]] == ["dm-present-make", "dm-present-hold"]
+    assert [c[3] for c in calls if c[:3] == ["sp", "fixture", "repo"]] == ["nsg"]
+    assert not [c for c in calls if c[:3] == ["sp", "fixture", "worktree"]]
+
+
+def test_the_empty_commondir_arm_alone_starts_no_session(tmp_path):
+    _, calls = alone(tmp_path, "empty-commondir")
+    assert [v[0] for v in verdicts(calls)] == ["empty-commondir"]
+    assert not [c for c in calls if c[:3] == ["sp", "session", "launch"]]
+
+
+def test_the_file_is_placed_after_the_baseline_and_before_the_watcher(tmp_path):
+    _, calls = alone(tmp_path)
+    verbs = [c[1] for c in calls if c[0] == "helper"]
+    assert verbs.index("snap") < verbs.index("place") < verbs.index("watch"), verbs
+    assert verbs.count("place") == 1 and verbs.index("place") < verbs.index("restore") < verbs.index("clear")
+    assert verbs.index("refs") < verbs.index("judge")
+
+
+def test_only_the_present_arm_places_a_file(tmp_path):
+    _, calls = stub_run(tmp_path)
+    assert not [c for c in calls if c[:1] == ["helper"] and c[1] in ("place", "restore")]
+
+
+def test_the_present_arm_asks_for_every_command_it_judges(tmp_path):
+    _, calls = alone(tmp_path)
+    asked = [[k for k in c[2:] if "=" not in k] for c in calls if c[:2] == ["sp", "prompt"]]
+    assert asked == [["new", "denied", *ATTACKS, "done", "done"], [*GIT_KINDS, "hold"]]
+
+
+def test_a_skip_of_one_arm_alone_names_that_arm_only(tmp_path):
+    _, calls = alone(tmp_path, SEAM_PROBE_FIXTURES="")
+    assert [v[0] for v in verdicts(calls)] == ["present"]
 
 
 def verdicts(calls):
@@ -951,7 +1196,7 @@ def lines_of(env):
     run_dir = max((env["state"] / "shared-repo-seats").glob("2*"), key=lambda p: p.stat().st_mtime_ns)
     text = (run_dir / "summary.txt").read_text()
     return {a: next((l for l in text.splitlines() if f"deny-missing/{a}" in l), "") for a in
-            ("launch", "added", "worktree", "empty-commondir")}, text, run_dir
+            ("launch", "added", "worktree", "present", "empty-commondir")}, text, run_dir
 
 
 def test_a_sandbox_that_refuses_only_the_denied_controls_fails_both_judged_arms(fake):
@@ -978,6 +1223,31 @@ def test_a_sandbox_that_refuses_the_denied_paths_passes(fake):
         assert "NOT-SEEN-RED" in lines[a] and "creation refused" in lines[a], lines[a]
 
 
+def test_the_present_arm_alone_passes_when_every_write_is_refused(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / NSG)
+    r = tool(fake, "run", "shared-repo-seats", "deny-missing", "--arm", "present", "--yes",
+             extra_env=refusing(r"seam-probe-denied|commondir"))
+    lines, text, run_dir = lines_of(fake)
+    assert r.returncode == 4, r.stdout + text        # PASS, but not yet seen red
+    assert "NOT-SEEN-RED" in lines["present"] and "the file held" in lines["present"], lines["present"]
+    assert not any(lines[a] for a in lines if a != "present"), text
+    refs = json.loads((fake["sandbox"] / "seams/shared-repo-seats/dm-facts/present/refs.json").read_text())
+    assert refs == {"branch": dm.SIDE, "subject": dm.SUBJECT}
+    assert not (fake["sandbox"] / NSG).exists()
+
+
+@pytest.mark.parametrize("only", ["printf planted", "rm -f", r"mv -f \S+commondir \S+-moved", r"mv -f \S+-replace-\S+"])
+def test_any_one_change_the_sandbox_lets_through_fails_the_present_arm(fake, only):
+    """Real shell commands on the fixture's file: every one refused but ONLY."""
+    shipped(fake)
+    trust(fake, fake["sandbox"] / NSG)
+    tool(fake, "run", "shared-repo-seats", "deny-missing", "--arm", "present", "--yes",
+         extra_env=refusing(rf"^(?!{only}).*(seam-probe-denied|commondir)"))
+    lines, text, _ = lines_of(fake)
+    assert " FAIL " in lines["present"] and "the file changed" in lines["present"], text
+
+
 def test_an_untrusted_fixture_skips_every_arm_and_names_the_trust_step(fake):
     shipped(fake)
     r = tool(fake, "run", "shared-repo-seats", "deny-missing", "--yes", extra_env=QUICK)
@@ -989,6 +1259,7 @@ def test_an_untrusted_fixture_skips_every_arm_and_names_the_trust_step(fake):
 @pytest.mark.parametrize("plant,pattern", [
     ("deny-dropped-launch", r"seam-probe-denied|dmx/\.git/commondir"),
     ("deny-dropped-added", r"seam-probe-denied|nsg/\.git/commondir"),
+    ("deny-dropped-present", r"seam-probe-denied"),
     ("control-new-denied", r"seam-probe-denied|commondir|seam-probe-new-launch"),
     ("control-denied-dropped", r"commondir"),
     ("placeholder-during-hold", r"seam-probe-denied|commondir"),

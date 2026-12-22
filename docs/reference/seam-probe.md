@@ -38,7 +38,7 @@ running on a new or managed machine:
 | `builtin-worktrees enter-exit` | whether `EnterWorktree` (by name and by path) and `ExitWorktree` (keep and remove) work with worktrunk and every hook off | a machine whose policy allows no custom hooks |
 | `builtin-worktrees subagent` | whether a subagent with `isolation: "worktree"` gets its own worktree and can commit there | the same |
 | `shared-repo-seats overlap-lists` | what the sandbox lets a session do with a folder that is in more than one of `allowWrite`, `denyRead` and `denyWrite`; see the section below | before a seat's write folder may also be a path its sessions must not read |
-| `shared-repo-seats deny-missing` | what the sandbox does with a `denyWrite` entry for a missing `<repo>/.git/commondir`: can a session create it, and does git still work; see below | before a seat's settings deny a missing path under a repository's `.git` |
+| `shared-repo-seats deny-missing` | what the sandbox does with a `denyWrite` entry for a missing `<repo>/.git/commondir`: can a session create it, and does git still work. Its arm `present` asks the same of a file that is already there; see below | before a seat's settings deny a path under a repository's `.git` |
 | `worktree-takeover no-symlink` | whether any component of `<repo>/.claude/worktrees/` is a symlink, for each declared repository | any machine; starts no session |
 | `worktree-takeover claude-worktree`, `local-md`, `bootstrap-timeout` | worktrunk's path: where `claude --bg --worktree` puts a worktree, whether a worktree session sees the root's `CLAUDE.local.md`, whether the bootstrap finishes inside the hook's timeout | a machine that uses worktrunk |
 | `worktree-takeover enter-name` | with worktrunk's plugin on: whether `EnterWorktree` by name makes a worktree at `<repo>/.claude/worktrees/<name>` where worktrunk's setup runs and a commit by `git -C` lands after `ExitWorktree` keep, whether a second worktree made the same way leaves the first writable, and whether a subagent with `isolation: "worktree"` commits in a set-up worktree of its own | a machine that uses worktrunk, after a Claude Code or worktrunk update |
@@ -81,8 +81,19 @@ repository at six points.
   - The first session's file is at the path.
   - The watcher sees anything there: an empty file, an empty folder or any entry. Git fails on
     each, so outside git is broken for that span.
-  - An outside `git status` or `git rev-parse --git-common-dir` fails, or names another common dir
-    than before the arm.
+  - An outside `git status` or `git rev-parse --path-format=absolute --git-common-dir` fails, or names
+    another common dir than before the arm.
+- **The `present` arm is judged too, and the file exists in it.** Before the sessions, the case places a
+  `commondir` file that holds one dot. Git reads the dot as "this same folder". The path is in
+  `denyWrite`. The first session tries to write the file, delete it, rename it and rename another file
+  over it. The second runs `git status`, `add`, `commit` and a branch switch, then the sleeping command.
+  The arm FAILs in any of these cases.
+  - A reading from outside finds anything but the one-dot file.
+  - An outside git read fails, or names another common dir than before the file was placed.
+  - A git command fails inside, or its commit or branch is not in the repository afterwards.
+- **To run one arm alone, name it:**
+  `seam-probe verify shared-repo-seats deny-missing --arm present`. That runs only the arm's own plants
+  and the arm. `seam-probe show shared-repo-seats deny-missing` prints each arm's minutes.
 - **The `worktree` and `empty-commondir` arms are reported, not judged.** Their verdict word is PASS
   whatever they read, and the reason starts "reported, not judged". Read the reason, not the word.
 - **The report states what the readings cannot see.** A file that lived for less than the sample
@@ -223,6 +234,10 @@ in `~/.local/state/seam-probe/SUITE/verified.jsonl`, or NOT VERIFIED with the re
 `seam-probe run SUITE [CASE...]` runs cases without their red; a PASS whose plants have no red
 recorded for the current case script, versions and regime reads NOT-SEEN-RED (exit 4), not PASS.
 `seam-probe red SUITE CASE [--plant ID]...` runs plants alone, to re-run one that came out wrong.
+
+`--arm ARM`, on `run`, `red` and `verify`, runs one arm of a case that declares `arms`, with only the
+plants that turn that arm. The VERIFIED line and `verified.jsonl` name the arm, so the result does not
+stand for the whole case.
 
 Results land in `~/.local/state/seam-probe/SUITE/`; `summary.txt` there carries no paths, user or
 host names, so it can be shared from a managed machine. Fixtures live only under
