@@ -1270,9 +1270,7 @@ def link_lines(root: Path, src: Path, found: list, unread: list) -> list:
     ids: dict = {}
 
     def not_read(path: Path, e: OSError) -> None:
-        what = f"{quoted(os.path.relpath(path, src))}: {e.strerror}"
-        if what not in unread:  # the walk for data may have met it first
-            unread.append(what)
+        unread.append(f"{quoted(os.path.relpath(path, src))}: {e.strerror}")
 
     def own(path: Path) -> set:
         """The identity of the entry at `path`, not followed; empty when nothing is there."""
@@ -1402,8 +1400,8 @@ def shadowing_data(root: Path) -> tuple:
 
     A `.chezmoidata` below the root that is a symlink to a folder is followed, and its files are listed on one
     line that names the link, not a path through it: `sub/.chezmoidata -> <target> (a link to a folder) holds:
-    <file> (<why>); ...`. No line names a path through the link, and an error below one names the link too, never
-    the file below it, because removing a path through the link deletes the target's file.
+    <file> (<why>); ...`. No line names a path through the link, and an error below one names the link too, with
+    the path of what was not read in the folder, because removing a path through the link deletes the target's file.
     A file that is a symlink is listed as `<path> -> <target> (a link to a file: ...)`. Every followed
     `.chezmoidata` link with a target in the tree has its line, even when the walk below it finds no file (a
     folder named `.chezmoidata.yaml` in the target still makes chezmoi fail).
@@ -1421,8 +1419,8 @@ def shadowing_data(root: Path) -> tuple:
     measured): a dangling link or a mode-000 file inside a `.chezmoidata/` folder, with or without a copy at
     the root (the file is read before the root's copy is looked for). A folder that can be listed and not
     entered (mode 444) goes into `unread` too, whatever it holds. The walk goes on past each, so that
-    nothing unread hides a finding. A `.chezmoidata.<format>` name that is a folder, or links to one, is a
-    finding that says chezmoi fails on it ("is a directory", measured). A second link to a folder already
+    it hides no finding elsewhere (nested_data names the exceptions). A `.chezmoidata.<format>` name that is a
+    folder, or links to one, is a finding that says chezmoi fails on it ("is a directory", measured). A second link to a folder already
     followed is listed too, on its own line. Every folder below a `.chezmoidata/` folder, a dot folder
     included, is walked, whether the folder is real or linked (chezmoi reads no dot folder there; refusing it
     too is the safe side)."""
@@ -1438,13 +1436,12 @@ def shadowing_data(root: Path) -> tuple:
     def not_listed(e: OSError) -> None:
         unread.append(f"{quoted(os.path.relpath(e.filename, src))}: {e.strerror}")
 
-    def not_read_below(link: Path, target: Path, e: OSError) -> None:
-        """An error below a linked folder names the link, never a path through it."""
-        unread.append(below_text(link, target, e))
-
-    def below_text(link: Path, target: Path, e: OSError) -> str:
-        return (f"{quoted(link.relative_to(src))} -> {quoted(target)} is a link to a folder, and something"
-                f" below it cannot be read ({e.strerror})")
+    def not_read_below(link: Path, target: Path, at: Path, e: OSError) -> None:
+        """`at`, the linked folder or a path in it, cannot be read. The line names the link, and `at` by its path in
+        the folder, as `holds:` does: never a path through the link."""
+        what = " that" if at == link else f", and {quoted(at.relative_to(link))} below it"
+        unread.append(f"{quoted(link.relative_to(src))} -> {quoted(target)} is a link to a folder{what}"
+                      f" cannot be read ({e.strerror})")
 
     def data_link(here: Path, via: tuple | None = None) -> bool:
         """Whether `here`, a folder the walk has listed, holds a link named `.chezmoidata`. A folder can be listed and
@@ -1453,9 +1450,10 @@ def shadowing_data(root: Path) -> tuple:
         try:
             info = lstat_or_none(here / ".chezmoidata")
         except OSError as e:
-            what = below_text(*via, e) if via else f"{quoted(here.relative_to(src))}: {e.strerror}"
-            if what not in unread:
-                unread.append(what)
+            if via:
+                not_read_below(*via, here, e)
+            else:
+                unread.append(f"{quoted(here.relative_to(src))}: {e.strerror}")
             return False
         return info is not None and stat.S_ISLNK(info.st_mode)
 
@@ -1499,7 +1497,8 @@ def shadowing_data(root: Path) -> tuple:
                     continue
                 if not followed:
                     continue
-                for sub, subdirs, names in os.walk(link, onerror=lambda e, l=link, t=target: not_read_below(l, t, e)):
+                for sub, subdirs, names in os.walk(link, onerror=lambda e, l=link, t=target:
+                                                  not_read_below(l, t, Path(e.filename), e)):
                     yield sub, names, (link, target), [], chezmoi_named_dirs(Path(sub), subdirs)
                     data_link(Path(sub), (link, target))
 
@@ -1572,7 +1571,7 @@ def shadowing_data(root: Path) -> tuple:
                 if via is None:
                     unread.append(f"{quoted(rel)}: {e.strerror}")
                 else:
-                    not_read_below(via[0], via[1], e)
+                    not_read_below(*via, f, e)
                 continue
             name = quoted(twin.relative_to(src))
             try:
@@ -1606,22 +1605,30 @@ def shadowing_data(root: Path) -> tuple:
             else:
                 found.append(Finding(f, f"{quoted(rel)} ({why}"))
 
-    if not found:
-        return [], list(dict.fromkeys(unread))  # two walks can meet the same thing
-    links = link_lines(root, src, found, unread)  # walks the whole checkout, so only when there is a finding
+    # The walk for links covers the whole checkout, so it is made only when there is a finding.
+    links = link_lines(root, src, found, unread) if found else []
     lines = []
     for f in found:
         line = f"{f.text})"
         lines.append(line if f.entries is None else f"{line} holds: {'; '.join(f.entries) or 'no file that was read'}")
+    # Each line names its own thing, so equal lines are one thing met twice: by both walks, or the root's copy by two
+    # nested files of its name.
     return lines + links, list(dict.fromkeys(unread))
 
 
 def nested_data(root: Path) -> int:
     """`nested-data [ROOT]`: shadowing_data(ROOT). Stdout holds only its lines, one finding each; stderr says what
-    was not read, and after a finding holds NESTED_DATA_NOTE. Exit 1 when there is a finding, whatever else could
-    not be read; 2 when there is none and the check is not complete, or ROOT is not a directory; 0 for a complete
-    check with no finding. A caller that reads the exit status alone tells an answer from a failure to answer: an
-    older apply-suites.py without this command exits 2 with its usage line."""
+    was not read, and after a finding holds NESTED_DATA_NOTE. Exit 1 when a finding is printed, whatever else could
+    not be read; 2 when none is printed and something was not read, or ROOT is not a directory; 0 when none is
+    printed and nothing is known to be unread.
+    Known exceptions, where the lines or the exit say less than is there. A `.chezmoiroot` file with no read
+    permission, or one that names no folder, gives 2 and hides every finding. A folder whose name starts with
+    `.chezmoi`, inside a `.chezmoidata/` folder, is left to the lines of its files, so it has no line when none of them
+    can be read: 2 if there is no other finding. A link into a worktree or clone can go unlisted beside a finding in a
+    folder there that cannot be entered (still 1). A `.chezmoiroot` that is a dangling link, or a folder, is taken for
+    none, and gives 0 when nothing else is found, though chezmoi fails on it (measured, v2.74.2).
+    A caller that reads the exit status alone tells an answer from a failure to answer: an older apply-suites.py
+    without this command exits 2 with its usage line."""
     if not os.path.isdir(root):
         print(f"apply-suites: nested-data: {quoted(root)} is not a directory", file=sys.stderr)
         return 2

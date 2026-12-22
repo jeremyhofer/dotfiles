@@ -820,9 +820,17 @@ A name is printed in quotes, with every character outside printable ASCII escape
 > the data aside and does not delete it.
 
 The exit status is 1 whenever a finding is printed. That holds when something else could not be read, and stderr
-then says what. It is 2 when no finding is printed and the check is not complete. It is 0 only for a complete
-check with no finding. A `.chezmoiroot` file with no read permission, or one that names no folder, gives 2 with none printed,
-whatever nested data the tree holds.
+then says what. It is 2 when no finding is printed and the check is not complete. It is 0 when no finding is
+printed and nothing is known to be unread. One exception: a `.chezmoiroot` that is a dangling link, or a folder,
+is taken for none. It gives 0 when nothing else is found, though chezmoi 2.74.2 fails on it.
+
+Two cases give 2 though the tree holds a finding. A `.chezmoiroot` file with no read permission, or one that
+names no folder, gives 2 with none printed, whatever nested data the tree holds. The other case is a folder
+inside a `.chezmoidata/` folder, whose own name starts with `.chezmoi`. It gets no line when none of its files
+can be read, so the exit is 2 when nothing else is found.
+
+Each thing that could not be read has one stderr line that names it. For one below a linked data folder, the line
+names the link and the path in the folder: "'a.yaml' below it cannot be read".
 
 That now holds before Python 3.14 too. There, a folder that can be listed and not entered (mode 444) had
 hidden every finding. Such a folder now counts as not read, whatever it holds. So does a `.chezmoiroot` that is a
@@ -868,9 +876,8 @@ The forms:
   target exits 2. So does a dangling link, a mode-000 file or a mode-000 folder inside a
   `.chezmoidata/` folder, real or linked. So does a mode-000 plain folder. Chezmoi fails on each.
 
-  The
-  message for one below a linked folder names the link, never a path through it. A `.chezmoidata.<format>` that is a folder, or links to one, is a finding too (chezmoi
-  fails: "is a directory"). A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked
+  The message for one below a linked folder names the link and the path in the folder, never a path through the
+  link. A `.chezmoidata.<format>` that is a folder, or links to one, is a finding too (chezmoi fails: "is a directory"). A symlinked subfolder inside a real `.chezmoidata/`, and a plain symlinked
   folder holding data, are not read, so the guard leaves them.
 
 What else changed:

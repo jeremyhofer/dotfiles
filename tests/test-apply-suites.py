@@ -1436,7 +1436,7 @@ def test_pre_prints_a_finding_beside_a_file_it_cannot_read(rig):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
-def test_pre_error_for_a_file_below_a_linked_folder_names_the_link_not_the_file(rig):
+def test_pre_error_for_a_file_below_a_linked_folder_names_the_link_and_no_path_through_it(rig):
     root_data(rig)
     store = rig.src.parent / "outside-store"
     store.mkdir()
@@ -1452,7 +1452,8 @@ def test_pre_error_for_a_file_below_a_linked_folder_names_the_link_not_the_file(
     assert out.returncode == 1 and rig.nx_calls() == []
     assert "cannot read the source tree" in out.stderr and "'sub/.chezmoidata' -> " in out.stderr
     assert "unlink" not in out.stderr
-    assert "real.yaml" not in out.stderr and "sub/.chezmoidata/" not in out.stderr, out.stderr
+    assert " is a link to a folder, and 'real.yaml' below it cannot be read" in out.stderr, out.stderr
+    assert "/real.yaml" not in out.stderr and "sub/.chezmoidata/" not in out.stderr, out.stderr
 
 
 def test_pre_does_not_look_inside_git_or_a_dot_folder_an_apply_never_enters(rig):

@@ -19,8 +19,10 @@ below a data folder or any plain folder exits 2 (chezmoi fails there). No output
 stdout holds one line for each finding and each link that reaches one, names quoted and escaped, and stderr holds
 one fixed text for the session that works out the step. Shapes that once got a step that lost content, and random
 setups, are run. A same-bytes line says what an apply does with that kind of file (read, ignored, or fails), and says when `.chezmoiignore` naming the folder changes that,
-checked against `chezmoi cat`; a `.chezmoidata.<format>` that is a folder is a finding. Exit 1 with any finding,
-also beside something unread; 2 with none and an incomplete check; 0 only for a complete check with none. The cases with
+checked against `chezmoi cat`; a `.chezmoidata.<format>` that is a folder is a finding. Exit 1 when a finding
+is printed, also beside something unread; 2 when none is printed and something was not read; else 0. The known
+exceptions, a finding that is not printed or a 0 where chezmoi fails, are in the docstring of `nested_data` in
+apply-suites.py, and are not held here. Each unread thing has one stderr line, which names it. The cases with
 something unread run twice, once with the answers `pathlib` gives before Python 3.14. APPLY_SUITES_UNDER_TEST=<file>
 tests a copy instead of this source tree's (how the old tool is shown to fail)."""
 import collections
@@ -687,7 +689,8 @@ def test_an_unreadable_file_below_a_linked_folder_names_the_link_and_prints_no_c
     finally:
         f.chmod(0o644)
     assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout)
-    assert "real.yaml" not in r.stderr, "the error names the target's file"
+    assert " is a link to a folder, and real.yaml below it cannot be read" in r.stderr, r.stderr
+    assert "/real.yaml" not in r.stderr, "the error joins the file's name to a path"
     assert f"{folder}/.chezmoidata/" not in r.stderr, "the error names a path through the link"
     assert f"{folder}/.chezmoidata -> " in r.stderr and "Permission denied" in r.stderr
     no_command(r.stderr)
@@ -700,7 +703,8 @@ def test_a_dangling_link_below_a_linked_folder_names_the_link_and_prints_no_comm
     (out / "sub" / ".chezmoidata").symlink_to(store, target_is_directory=True)
     r = nested(out)
     assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout)
-    assert "a.yaml" not in r.stderr and "sub/.chezmoidata/" not in r.stderr, r.stderr
+    assert " is a link to a folder, and a.yaml below it cannot be read" in r.stderr, r.stderr
+    assert "/a.yaml" not in r.stderr and "sub/.chezmoidata/" not in r.stderr, r.stderr
     assert "sub/.chezmoidata -> " in r.stderr
     no_command(r.stderr)
 
@@ -729,7 +733,8 @@ def test_an_unreadable_folder_exits_2_whether_real_linked_or_plain(out: Path, wh
     assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout, r.stderr)
     assert "Permission denied" in r.stderr
     if where == "linked":
-        assert "deep" not in r.stderr and "sub/.chezmoidata/" not in r.stderr, r.stderr
+        assert " is a link to a folder, and deep below it cannot be read" in r.stderr, r.stderr
+        assert "/deep" not in r.stderr and "sub/.chezmoidata/" not in r.stderr, r.stderr
 
 
 # --- a `.chezmoidata.<format>` that is a folder, or a link to one: chezmoi fails on it -------------
@@ -1699,8 +1704,7 @@ INCOMPLETE = {
         "other/.chezmoidata/in: Permission denied"),
     "a linked data folder that cannot be entered": (
         [("source/real", None), ("source/other/.chezmoidata", "-> $S/../store")], {"store": 0o444},
-        "other/.chezmoidata -> $T/store is a link to a folder, and something below it cannot be read"
-        " (Permission denied)"),
+        "other/.chezmoidata -> $T/store is a link to a folder that cannot be read (Permission denied)"),
     "a dangling link at a data name": (
         [("source/other/.chezmoidata.yaml", "-> gone")], {},
         "other/.chezmoidata.yaml: No such file or directory"),
@@ -1805,12 +1809,35 @@ def test_a_pipe_keeps_its_line_when_the_roots_copy_cannot_be_looked_at(
 
 @NOT_ROOT
 @PYTHONS
-def test_a_stderr_line_is_printed_once(tmp_path: Path, older: bool) -> None:
-    s = build(tmp_path, [("source/sub/.chezmoidata", "-> ../r"), ("source/r/a/b", None)])
-    r = run_with(s, older, {s / "r" / "a": 0o444})
-    lines = not_read(r)
-    assert any(" is a link to a folder, and something below it cannot be read" in ln for ln in lines), r.stderr
-    assert len(lines) == len(set(lines)), r.stderr
+def test_each_unread_thing_below_a_linked_folder_has_a_line_of_its_own(tmp_path: Path, older: bool) -> None:
+    """A person who fixes the one thing a line names must not be refused again for a second it did not name."""
+    s = build(tmp_path, [("source/sub/.chezmoidata", "-> ../r"), ("source/r/a.yaml", "k"), ("source/r/b.yaml", "k")])
+    r = run_with(s, older, {s / "r" / "a.yaml": 0, s / "r" / "b.yaml": 0})
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    link = f"sub/.chezmoidata -> {s.resolve()}/r is a link to a folder, and "
+    assert not_read(r) == [f"{link}{n} below it cannot be read (Permission denied)" for n in ("a.yaml", "b.yaml")]
+
+
+@NOT_ROOT
+@PYTHONS
+def test_each_unread_folder_below_a_linked_folder_has_a_line_of_its_own(tmp_path: Path, older: bool) -> None:
+    s = build(tmp_path, [("source/sub/.chezmoidata", "-> $S/../store"), ("store/a/in", None), ("store/b", None)])
+    r = run_with(s, older, {tmp_path / "store" / "a": 0o444, tmp_path / "store" / "b": 0o444})
+    assert (r.returncode, r.stdout) == (2, ""), (r.stdout, r.stderr)
+    link = f"sub/.chezmoidata -> {tmp_path.resolve()}/store is a link to a folder, and "
+    assert sorted(not_read(r)) == [f"{link}{n} below it cannot be read (Permission denied)" for n in ("a", "a/in", "b")]
+
+
+@NOT_ROOT
+@PYTHONS
+def test_an_unread_thing_met_twice_is_printed_once(src: Path, older: bool) -> None:
+    """The root's copy is looked at for each nested file of its name."""
+    for d in ("one", "two"):
+        (src / d / ".chezmoidata").mkdir(parents=True)
+        (src / d / ".chezmoidata" / "grants.yaml").write_text("grants: [a]\n")
+    r = run_with(src, older, {src / ".chezmoidata": 0o444})
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert sorted(not_read(r)) == [".chezmoidata/grants.yaml: Permission denied", ".chezmoidata: Permission denied"]
 
 
 @NOT_ROOT

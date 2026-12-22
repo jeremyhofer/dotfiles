@@ -504,9 +504,9 @@ What it costs:
      a folder, because an apply reads the data under such a link. It lists the link on one line, with
      its target. A link whose target is missing
      makes chezmoi fail, and the check reports it as not read. It does the same for an unreadable file or
-     folder in or below a `.chezmoidata/` folder or a plain folder. It names the link when the path passes
-     through one. A `.chezmoidata.<format>` name that links to a file is read, and so is a link to a file
-     inside a `.chezmoidata/` folder. Each is listed with its target. A
+     folder in or below a `.chezmoidata/` folder or a plain folder. When the path passes through a link, it
+     names the link and the path in the linked folder. A `.chezmoidata.<format>` name that links to a file is
+     read, and so is a link to a file inside a `.chezmoidata/` folder. Each is listed with its target. A
      `.chezmoidata.<format>` that is a folder, or links to one, fails in chezmoi and is listed. The
      name is exactly `.chezmoidata.<format>`: `.chezmoidata.foo.yaml` reads as nothing (measured).
 
@@ -534,9 +534,18 @@ What it costs:
      and a folder it cannot list. A link from outside the checkout is not seen, and neither is a path written in a file. A root
      data link that reaches no nested data is a valid setup.
 
-     Something the check cannot read below the source root does not hide a finding. It exits 1 with any finding
-     it prints, and says what it did not read. It exits 2 with no finding printed and an incomplete check. A
-     `.chezmoiroot` file with no read permission, or one that names no folder, gives 2 with no finding printed.
+     The check goes on past what it cannot read, and names each such thing on a line of its own. It exits 1 when
+     it prints a finding, 2 when it prints none and something was not read, and else 0.
+
+     Four known cases say less than is there:
+     - A `.chezmoiroot` file with no read permission, or one that names no folder, hides every finding. The
+       exit is 2.
+     - A folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder, has no line when none of its
+       files can be read. The exit is 2 when nothing else is found.
+     - A link into a worktree or clone can go unlisted, when the finding there is in a folder the check cannot
+       enter. The exit is still 1.
+     - A `.chezmoiroot` that is a dangling link, or a folder, is taken for none. The exit is 0 when nothing else is
+       found, though chezmoi fails on it (measured).
 
      Inside a `.chezmoidata/` folder, a folder whose first dot-led name
      starts with `.chezmoi` makes chezmoi fail (measured). The check lists an empty one, or a link
