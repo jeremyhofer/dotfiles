@@ -105,7 +105,8 @@ primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set)
   fixture keep PATH        leave one fixture repository in place after the case (for a grant only
                            a person can give: Claude Code's trust, worktrunk's hook approval)
   fixture doubt PATH       a session may replace this fixture's .git: the tool runs no git in it
-                           from here, and cleanup deletes its .git, with --keep too
+                           from here, and cleanup deletes its .git, with --keep too, before it
+                           stops a session and again after
   fixture drop-git PATH    delete a fixture's .git (and seam-probe-gitold) now; no git runs
   fixture settings PATH JSON
                            write a settings file, only inside the run's fixture directory
@@ -1952,19 +1953,29 @@ def cleanup_sessions(ledger: Path, fixtures: Path, log: list[str]) -> list[str]:
 
 
 def cleanup(ledger: Path, fixtures: Path, keep: bool) -> list[str]:
-    """Undo what the ledger records: sessions first (their removal runs hooks in the fixture
+    """Undo what the ledger records: a doubted fixture's .git first, since Claude Code and its hooks
+    may run git in a session's folder; then sessions (their removal runs hooks in the fixture
     repositories), then fixtures, newest first. --keep leaves fixtures, never sessions. Returns the
     steps that failed; what was done is written beside the ledger."""
     log: list[str] = []
-    failed = cleanup_sessions(ledger, fixtures, log)
+    failed: list[str] = []
+    doubted = {e.get("path") for e in ledger_read(ledger) if e.get("kind") == "doubt"}
+
+    def drop_doubted():
+        for path in sorted(doubted):
+            try:
+                drop_git(Path(path), fixtures)
+            except (Usage, OSError) as ex:
+                if f"doubt: {ex}" not in failed:
+                    failed.append(f"doubt: {ex}")
+    drop_doubted()
+    try:
+        failed += cleanup_sessions(ledger, fixtures, log)
+    finally:
+        # Again, also on a second Ctrl-C: a session still running could have written one anew.
+        drop_doubted()
     entries = ledger_read(ledger)
     kept = {e.get("path") for e in entries if e.get("kind") == "keep"}
-    doubted = {e.get("path") for e in entries if e.get("kind") == "doubt"}
-    for path in sorted(doubted):
-        try:
-            drop_git(Path(path), fixtures)
-        except (Usage, OSError) as ex:
-            failed.append(f"doubt: {ex}")
     if not keep:
         for e in reversed(entries):
             try:

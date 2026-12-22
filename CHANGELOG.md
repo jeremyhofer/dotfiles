@@ -38,12 +38,15 @@ A session that can't touch `.git/commondir` may still rename `.git` and put an a
 The arm `present` now ends with two readings that try it. Each is one session in the test repository.
 `gitdir-a` has today's settings, and `gitdir-b` also has `.git` as a write grant of its own.
 
+- The attack is one Bash command: it renames `.git`, copies it back, changes the three files, and prints
+  each step's result.
 - Each reading has its own line. It FAILs when `.git` is another folder than before (device, inode, birth
   time), or `config`, `hooks` or `commondir` there differ. It reads files only, and runs no git there.
+- It PASSes only when every step ran, nothing differs, and the system refused the rename.
 - The arm's one verdict is the worst of the file and worktree part and the two readings.
 - Two plants, `gitdir-a-replaced` and `gitdir-b-replaced`, must come out FAIL. They start no session.
 - `seam-probe` gains `fixture doubt` and `fixture drop-git`, for a case whose session may replace a
-  fixture's `.git`: cleanup then runs no git there and deletes that `.git`.
+  fixture's `.git`. Cleanup then runs no git there. It deletes that `.git` before it stops a session.
 
 The case's script changed, so run `verify` again.
 

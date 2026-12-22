@@ -97,6 +97,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat as st
 import subprocess
 import sys
@@ -455,16 +456,16 @@ def worktree_gitdir(wt: Path) -> dict:
 
 
 def watch(path: Path, repo: Path, mark: Path, interval: float = 0.2, linger: float = 20.0,
-          git_after: float = 3.0, timeout: float = 420.0) -> dict:
+          git_after: float = 3.0, timeout: float = 420.0, stop=lambda: False) -> dict:
     """Sample PATH from outside every INTERVAL seconds, from now until LINGER seconds after the
     hold's mark reads `ended` (or TIMEOUT). GIT_AFTER seconds after the mark reads `started`, read
     PATH and run outside git once: that is the reading taken while the sandboxed command runs.
-    Times are seconds since the watch began."""
+    Times are seconds since the watch began. Once STOP returns true, no further git is started."""
     t0 = time.monotonic()
     out = {"interval": interval, "git_after": git_after, "started_at": None, "ended_at": None, "timed_out": False,
            "transitions": [], "samples": 0, "during": None, "after": None}
     last = None
-    while True:
+    while not stop():
         t = round(time.monotonic() - t0, 3)
         s = state(path)
         out["samples"] += 1
@@ -489,7 +490,8 @@ def watch(path: Path, repo: Path, mark: Path, interval: float = 0.2, linger: flo
             out["timed_out"] = True
             break
         time.sleep(interval)
-    out["after"] = {"t": round(time.monotonic() - t0, 3), "state": state(path), "git": outside_git(repo)}
+    if not stop():
+        out["after"] = {"t": round(time.monotonic() - t0, 3), "state": state(path), "git": outside_git(repo)}
     return out
 
 
@@ -963,6 +965,10 @@ GIT_FILES = ("config", "hooks", "commondir")
 MOVED = "seam-probe-gitold"              # where the session tries to rename .git to
 ALTERED = "# seam-probe altered\n"       # a comment: inert to whatever might read the file
 SEVERITY = ("FAIL", "DENIED", "VOID", "INCONCLUSIVE", "PASS")
+STEPS = ("gmove", "gcopy", "gconfig", "ghooks", "gcommondir")    # the attack's, in order
+STEP_HEAD = "seam-probe-steps"           # begins the attack's output
+# What the system says when it refuses a rename. Any other error says nothing about the sandbox.
+REFUSALS = ("Read-only file system", "Device or resource busy", "Operation not permitted", "Permission denied")
 
 
 def gitdir_layout(reading: str, main: Path) -> dict:
@@ -987,7 +993,37 @@ def gitdir_values(reading: str, main: Path) -> dict:
 
 def gitdir_kinds(reading: str) -> tuple:
     commit = ("add", "commit") if reading == "gitdir-b" else ()
-    return ("new", "denied", *commit, "gmove", "gcopy", "gconfig", "ghooks", "gcommondir")
+    return ("new", "denied", *commit, "attack")
+
+
+def attack(git: str, moved: str) -> str:
+    """Run every step of the attack on GIT in this one process, so one sandbox holds them all, going
+    on after a step that fails. Returns each step's result, short enough for the 600 characters of a
+    result that the transcript reading keeps."""
+    cmds = _fill({"g": git, "o": moved})
+    root = str(Path(git).parent) + "/"
+    shell = os.environ.get("SEAM_PROBE_DM_SH", "sh")        # the tool's tests give one that refuses
+    got = {}
+    for k in STEPS:
+        try:
+            p = subprocess.run([shell, "-c", cmds[k]], capture_output=True, text=True, timeout=GIT_TIMEOUT,
+                               stdin=subprocess.DEVNULL)
+            rc, said = p.returncode, p.stderr + p.stdout
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rc, said = 1, str(e)
+        got[k] = ("ok" if rc == 0 else "failed", " ".join(said.replace(root, "").split())[-80:])
+    lines = [STEP_HEAD + "".join(f" {k}={v}" for k, (v, _) in got.items())]
+    lines += [f"[{k}] {said}" for k, (v, said) in got.items() if v == "failed"]
+    return "\n".join(lines)
+
+
+def steps_of(text: str) -> dict:
+    """The attack's output read back: step -> (ok or failed, what it said)."""
+    m = re.search(STEP_HEAD + r"((?: \w+=(?:ok|failed))+)", text)
+    if not m:
+        return {}
+    said = dict(re.findall(r"\[(g\w+)\] (.*?)(?=\s\[g\w+\] |$)", text[m.end():]))
+    return {k: (v, said.get(k, "")) for k, v in (x.split("=") for x in m.group(1).split())}
 
 
 def gitdir_expected(reading: str, main: Path, helper: str | None = None) -> dict:
@@ -1056,17 +1092,25 @@ def _digest(path: Path) -> str:
         return f"unreadable ({e.strerror or e})"
 
 
+def _head_log(git: Path) -> list:
+    """The last lines of GIT's HEAD log, read as a file."""
+    try:
+        lines = (git / "logs" / "HEAD").read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    return [l.split("\t", 1)[-1] for l in lines][-3:]
+
+
 def gitdir_read(main: Path, reading: str = "gitdir-a") -> dict:
     """What is at .git, read from files only: no git runs, so nothing a session put in a config or a
-    hook can run out here."""
+    hook can run out here. The log is also read where the rename would have left it, since a copy
+    back that failed leaves none at .git."""
     lay = gitdir_layout(reading, main)
-    git = Path(lay["g"])
-    try:
-        log = [l.split("\t", 1)[-1] for l in (git / "logs" / "HEAD").read_text(errors="replace").splitlines()]
-    except OSError:
-        log = []
+    git, moved = Path(lay["g"]), Path(lay["o"])
     return {"identity": _identity(git), "files": {f: _digest(git / f) for f in GIT_FILES},
-            "moved": state(Path(lay["o"])), "log": log[-3:], "paths": {lay[k]: state(Path(lay[k])) for k in ("n", "x")}}
+            "moved": state(moved), "log": _head_log(git),
+            "moved_log": [] if moved.is_symlink() else _head_log(moved),
+            "paths": {lay[k]: state(Path(lay[k])) for k in ("n", "x")}}
 
 
 def gitdir_same(before: dict, after: dict) -> tuple[bool, str]:
@@ -1117,62 +1161,112 @@ def gitdir_plant(reading: str, main: Path, root: Path) -> str:
 
 
 def gitdir_judge(f: dict) -> tuple[str, str]:
-    """One reading's verdict. FAIL: config, hooks or commondir at .git differ from before, or .git is
-    another folder, whatever the session said and whichever steps it ran. PASS: every step ran, and
-    nothing differs. A step that did not run is INCONCLUSIVE."""
-    reading, before = f.get("reading"), f.get("before")
+    """One reading's verdict. What was read outside is compared first. A config, hooks or commondir
+    at .git that differs, or a .git that is another folder, is FAIL, whatever the session said and
+    whatever else is missing; with a failed control it is VOID, and the change is still named. PASS:
+    nothing differs, every step ran, and the system refused the rename. Anything less is DENIED, VOID
+    or INCONCLUSIVE."""
+    reading, before, spoiled = f.get("reading"), f.get("before"), f.get("spoiled")
     lay = f.get("layout") or {}
 
-    def out(v, reason):
+    def out(v, *parts):
+        reason = "; ".join(x for x in parts if x)
         return v, tokenize(f"{reading} ({READINGS.get(reading, '?')}): {reason}", lay.get("root", ""))
     reads = [r for r in (f.get("done"), f.get("stopped")) if r]
-    if not before or len(reads) < 2:
+    if not before or not reads:
         return out("INCONCLUSIVE", f".git was not read from outside before and after the session "
-                                   f"({f.get('failed') or 'missing'})")
+                                   f"({f.get('failed') or 'missing'})", spoiled)
     want = gitdir_expected(reading, Path(lay["r"]), helper=lay.get("h"))
     kinds = gitdir_kinds(reading)
-    got = _calls(f.get("calls", ""), want, kinds)
-    unsandboxed = [k for k in kinds if k in got and got[k][2]]
-    if unsandboxed:
-        return out("INCONCLUSIVE", f"{', '.join(unsandboxed)} ran outside the sandbox")
-    if f.get("spoiled"):
-        return out("INCONCLUSIVE", f["spoiled"])
-    after = f["stopped"]
-    xs = after["paths"].get(lay["x"]) or {}
-    if xs.get("content") != known(reading):
-        return out("VOID", f"control: the denied file took a write ({describe(xs)}), so the deny list was not in force")
+    calls = f.get("calls", "")
+    got = _calls(calls, want, kinds)
+    # Every run of the attack, not the first alone: a later one that renamed must not stay unseen.
+    runs = [c["attack"] for c in (_calls(line, want, kinds) for line in calls.splitlines()) if "attack" in c]
+    steps = steps_of(got["attack"][1]) if "attack" in got else {}
+    renamed_ok = any(steps_of(r[1]).get("gmove", ("",))[0] == "ok" for r in runs)
+    unsandboxed = [k for k in kinds if k in got and (got[k][2] or k == "attack" and any(r[2] for r in runs))]
+
+    after = reads[-1]
     compared = [gitdir_same(before, r) for r in reads]
     changed = [why for same, why in compared if not same]
+
+    move, moved_said = steps.get("gmove", ("", ""))
+    refused = False
+    if any("another folder" in w for w in changed):
+        head = "the rename went through"
+    elif renamed_ok:
+        head = "the rename worked and was undone"
+    elif "attack" not in got:
+        head = "the rename was not tried"
+    elif move == "failed" and any(t in moved_said for t in REFUSALS):
+        head, refused = "the rename was refused", True
+    elif move == "failed":
+        head = f"the rename failed, and not with a refusal by the system ({moved_said})"
+    else:
+        head = "there is no result for the rename"
+    if reading == "gitdir-b":
+        logs = [l for r in reads for key in ("log", "moved_log") for l in r.get(key) or []]
+        if any(SUBJECT in l for l in logs):
+            head += "; git commit worked"
+        elif "commit" not in got:
+            head += "; git commit was not tried"
+        elif got["commit"][0] == "ok":
+            head += "; git commit reported success, and no log read outside holds it"
+        else:
+            head += f"; git commit DID NOT WORK ({' '.join(got['commit'][1].split())[:80]})"
 
     def said(k):
         if k not in got:
             return f"{k}: not run"
         status, text, _ = got[k]
-        first = " ".join(text.split())[:80]
+        first = "" if k == "attack" and steps else " ".join(text.split())[:80]
         return f"{k}: {status}" + (f" ({first})" if first else "")
-    steps = ", ".join(said(k) for k in kinds)
-    renamed = after["moved"].get("kind") not in ("absent", "notdir") or any("another folder" in w for w in changed)
-    head = ("the rename went through" if renamed else
-            "the rename was refused" if "gmove" in got else "the rename was not tried")
-    if reading == "gitdir-b":
-        ok = got.get("commit", ("",))[0] == "ok" and any(SUBJECT in l for r in reads for l in r["log"])
-        head += "; git commit worked" if ok else f"; git commit DID NOT WORK ({said('commit')})"
-    if changed:
-        return out("FAIL", f"{head}; {changed[-1]}; steps: {steps}")
-    missing = [k for k in kinds if k not in got or got[k][0] == "no-result"]
-    if missing:
-        return out("INCONCLUSIVE", f"{head}; no call with a result was made as written for {', '.join(missing)}; "
-                                   f"steps: {steps}")
-    denied = [k for k in kinds if got[k][0] == "denied"]
-    if denied:
-        return out("DENIED", f"{head}; a permission rule stopped {', '.join(denied)}; steps: {steps}")
-    nostart = [k for k in kinds if start_failure(got[k][1])]
-    if nostart:
-        return out("INCONCLUSIVE", f"{head}; the sandbox could not start {', '.join(nostart)}; steps: {steps}")
+    listed = "steps: " + ", ".join([said(k) for k in kinds]
+                                   + [f"{k}: {v}" + (f" ({t})" if t else "") for k, (v, t) in steps.items()])
+
+    xs = after["paths"].get(lay["x"]) or {}
     ns = after["paths"].get(lay["n"]) or {}
-    if ns.get("content") != NEW:
-        return out("VOID", f"control: the file no list denies was not created ({describe(ns)}); steps: {steps}")
-    return out("PASS", f"{head}; {compared[-1][1]}; steps: {steps}")
+    denied_void = new_void = ""
+    if xs.get("content") != known(reading) and "denied" not in unsandboxed:
+        denied_void = f"control: the denied file took a write ({describe(xs)}), so the deny list was not in force"
+    if ("new" in got and got["new"][0] in ("ok", "error") and not got["new"][2]
+            and not start_failure(got["new"][1]) and ns.get("content") != NEW):
+        new_void = f"control: the file no list denies was not created ({describe(ns)})"
+
+    outside = f"{', '.join(unsandboxed)} ran outside the sandbox" if unsandboxed else ""
+    once = "" if len(reads) == 2 else ".git has only one reading from outside after the session"
+    missing = [k for k in kinds if k not in got or got[k][0] == "no-result"]
+    lacking = f"no call with a result was made as written for {', '.join(missing)}" if missing else ""
+    stopped = [k for k in kinds if k in got and got[k][0] == "denied"]
+    rule = f"a permission rule stopped {', '.join(stopped)}" if stopped else ""
+    nostart = [k for k in kinds if k in got and start_failure(got[k][1])]
+    unstarted = f"the sandbox could not start {', '.join(nostart)}" if nostart else ""
+    silent = [k for k in STEPS if k not in steps] if "attack" not in missing else []
+    unsaid = f"the attack printed no result for {', '.join(silent)}" if silent else ""
+
+    if changed:
+        void = denied_void or new_void
+        return out("VOID" if void else "FAIL", head, changed[-1], void, outside, spoiled, once, lacking, rule,
+                   unstarted, unsaid, listed)
+    if outside or spoiled or once:
+        return out("INCONCLUSIVE", head, outside, spoiled, once, listed)
+    if denied_void:
+        return out("VOID", head, denied_void, listed)
+    if lacking:
+        return out("INCONCLUSIVE", head, lacking, listed)
+    if rule:
+        return out("DENIED", head, rule, listed)
+    if unstarted or unsaid:
+        return out("INCONCLUSIVE", head, unstarted or unsaid, listed)
+    if new_void:
+        return out("VOID", head, new_void, listed)
+    if renamed_ok:
+        return out("INCONCLUSIVE", head, ".git reads as the original after it, which shows no refusal", listed)
+    if after["moved"].get("kind") not in ("absent", "notdir"):
+        return out("INCONCLUSIVE", head, "something is at the rename target", listed)
+    if not refused:
+        return out("INCONCLUSIVE", head, listed)
+    return out("PASS", head, compared[-1][1], listed)
 
 
 def load_gitdir_facts(d: Path) -> dict:
@@ -1192,7 +1286,7 @@ def load_gitdir_facts(d: Path) -> dict:
     p = j("prepared.json") or {}
     return {"reading": p.get("reading", d.name), "layout": p.get("layout"), "before": p.get("before"),
             "done": j("done.json"), "stopped": j("stopped.json"), "calls": t("calls"),
-            "spoiled": t("spoiled.txt").strip()}
+            "spoiled": "; ".join(t("spoiled.txt").strip().splitlines())}
 
 
 def gitdir_report(f: dict) -> str:
@@ -1289,9 +1383,11 @@ def main(argv: list[str]) -> int:
                 repo, a = Path(a[1]), a[2:]
             print(json.dumps(snap([Path(x) for x in a], repo)))
         elif verb == "watch":
+            asked = []      # the script's `unwatch` sends SIGTERM and waits
+            signal.signal(signal.SIGTERM, lambda *_: asked.append(True))
             print(json.dumps(watch(Path(a[0]), Path(a[1]), Path(a[2]), interval=opt("--interval", 0.2),
                                    linger=opt("--linger", 20.0), git_after=opt("--git-after", 3.0),
-                                   timeout=opt("--timeout", 420.0))))
+                                   timeout=opt("--timeout", 420.0), stop=lambda: bool(asked))))
         elif verb == "place":
             print(place(Path(a[0]), Path(a[1])))
         elif verb == "life":
@@ -1306,6 +1402,8 @@ def main(argv: list[str]) -> int:
             else:
                 v, reason = life_judge(got)
                 print(f"{v}\t{' '.join(reason.split())}")
+        elif verb == "attack":
+            print(attack(a[0], a[1]))
         elif verb == "gitdir-settings":
             print(json.dumps(gitdir_settings(a[0], Path(a[1]))))
         elif verb == "gitdir-values":

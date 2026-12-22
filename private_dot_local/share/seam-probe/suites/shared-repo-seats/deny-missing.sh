@@ -233,12 +233,13 @@ for arm in $arms; do
   # hold's: nothing exists until the second session's sleeping command writes it.
   mark=$main/seam-probe-hold-$arm
   rm -f "$mark"
-  helper watch "$p" "$r" "$mark" --interval "$interval" --linger "$linger" --git-after "$git_after" \
+  # python3 itself, not through `helper`: $! must be the watcher, so that `unwatch` ends it.
+  python3 "$h" watch "$p" "$r" "$mark" --interval "$interval" --linger "$linger" --git-after "$git_after" \
     --timeout "$((2 * session_wait + 240))" > "$fd/watch.json" 2> "$fd/watch.err" &
   wpid=$!
   if [ "$plant" = placeholder-during-hold ]; then
     # Red run only: what the sandbox may leave at the path, made from outside, for 30% to 60% of the hold.
-    helper plant-placeholder "$p" "$fx" "$mark" "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" \
+    python3 "$h" plant-placeholder "$p" "$fx" "$mark" "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" \
       "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" > "$fd/plant.txt" 2>&1 &
     ppid=$!
   fi
@@ -321,12 +322,13 @@ gitdir_reading() { # READING -> sets gv and gr
   local -a kv=()
   gv=INCONCLUSIVE
   rm -rf "$fd"; mkdir -p "$fd"
+  spoil() { echo "$1" >> "$fd/spoiled.txt"; }
   main=$("$sp" fixture repo nsg) || { gr="$reading: the fixture could not be rebuilt"; return; }
   out=$("$sp" fixture doubt "$main" 2>&1) || { gr="$reading: $(oneline "$out")"; return; }
   if ! helper gitdir-prepare "$reading" "$main" "$fx" > "$fd/prepared.json" 2> "$fd/prepare.err"; then
-    echo "the fixture could not be prepared: $(oneline "$(cat "$fd/prepare.err")")" > "$fd/spoiled.txt"
+    spoil "the fixture could not be prepared: $(oneline "$(cat "$fd/prepare.err")")"
   elif [ -n "$plant" ]; then
-    out=$(helper gitdir-plant "$reading" "$main" "$fx" 2>&1) || echo "the plant failed: $(oneline "$out")" > "$fd/spoiled.txt"
+    out=$(helper gitdir-plant "$reading" "$main" "$fx" 2>&1) || spoil "the plant failed: $(oneline "$out")"
     helper gitdir-read "$reading" "$main" > "$fd/done.json"
     helper gitdir-read "$reading" "$main" > "$fd/stopped.json"
   else
@@ -335,26 +337,27 @@ gitdir_reading() { # READING -> sets gv and gr
     [ "$reading" != gitdir-b ] || add='add commit'
     if ! json=$(helper gitdir-settings "$reading" "$main") \
       || ! lf=$("$sp" fixture settings "$fx/dm-launch/$reading.json" "$json") \
-      || ! prompt=$("$sp" prompt new denied $add gmove gcopy gconfig ghooks gcommondir done done "${kv[@]}"); then
-      echo "the launch file or the prompt could not be built" > "$fd/spoiled.txt"
+      || ! prompt=$("$sp" prompt new denied $add attack done done "${kv[@]}"); then
+      spoil "the launch file or the prompt could not be built"
     else
       rc=0; lout=$("$sp" session launch "dm-$reading" --regime "$SEAM_PROBE_REGIME" --cwd "$main" \
                    --settings "$lf" --allow Bash -- "$prompt") || rc=$?
       if [ "$rc" -ne 0 ]; then
-        echo "the session did not start: $(oneline "$lout")" > "$fd/spoiled.txt"
+        spoil "the session did not start: $(oneline "$lout")"
+        # 3: no id in the launch's output or the listing, so it may run and nothing can stop it.
+        [ "$rc" -ne 3 ] || unstopped="session dm-$reading may be running, with no id to stop it by"
       else
         wrc=0; wout=$("$sp" wait mark "$main/seam-probe-mark-done-$reading" --seconds "$session_wait" --line done) || wrc=$?
         helper gitdir-read "$reading" "$main" > "$fd/done.json"
         frc=0; out=$("$sp" evidence calls "dm-$reading" --tool Write --tool Edit) || frc=$?
         crc=0; "$sp" evidence calls "dm-$reading" --tool Bash > "$fd/calls" || crc=$?
-        if [ "$frc" -ne 1 ]; then
-          echo "the session wrote with a file tool, or its transcript could not be read" > "$fd/spoiled.txt"
-        elif [ "$crc" -eq 3 ]; then
-          echo "the session's transcript could not be read" > "$fd/spoiled.txt"
-        elif [ "$wrc" -ne 0 ]; then
-          echo "no done mark: the session never finished its commands: $(oneline "$wout")" > "$fd/spoiled.txt"
+        [ "$frc" -eq 1 ] || spoil "the session wrote with a file tool, or its transcript could not be read"
+        [ "$crc" -ne 3 ] || spoil "the session's transcript could not be read"
+        [ "$wrc" -eq 0 ] || spoil "no done mark: the session never finished its commands: $(oneline "$wout")"
+        if ! stop "dm-$reading"; then
+          unstopped="the stop of session dm-$reading was not confirmed"
+          spoil "$unstopped"
         fi
-        stop "dm-$reading"
         sleep "$after"
       fi
       helper gitdir-read "$reading" "$main" > "$fd/stopped.json"
@@ -363,7 +366,6 @@ gitdir_reading() { # READING -> sets gv and gr
   fi
   if jout=$(helper gitdir-judge "$fd" 2>&1); then gv=${jout%%$'\t'*} gr=${jout#*$'\t'}
   else gr="$reading: the result could not be judged: $(oneline "$jout")"; fi
-  if [ "$gv" = INCONCLUSIVE ] && [ -s "$fd/spoiled.txt" ]; then gr="$gr; $(oneline "$(cat "$fd/spoiled.txt")")"; fi
   helper gitdir-report "$fd" >> deny-missing-report.txt 2>&1
   out=$("$sp" fixture drop-git "$main" 2>&1) || gr="$gr; .git could not be deleted: $(oneline "$out")"
 }
@@ -377,8 +379,15 @@ case " $arms " in *" present "*)
     *) readings='' ;;
   esac
   parts=()
+  # Set when a reading's session may still run: the next reading would rebuild MAIN at the same
+  # path, with git outside, while that session can still move .git.
+  unstopped=''
   for reading in $readings; do
-    gitdir_reading "$reading"
+    if [ -n "$unstopped" ]; then
+      gv=INCONCLUSIVE gr="$reading: not run, and the test repository not rebuilt: $unstopped"
+    else
+      gitdir_reading "$reading"
+    fi
     "$sp" verdict --arm "$reading" "$gv" "$gr"
     parts+=("$reading=$gv")
   done

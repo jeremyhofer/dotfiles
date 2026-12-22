@@ -16,6 +16,7 @@ no placeholder ever appears; the watcher's own test makes one by hand."""
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -1165,6 +1166,9 @@ elif a[:2] == ["fixture", "worktree"]:
     print(os.path.join(t, "wt"))
 elif a[:2] == ["fixture", "settings"]:
     print(a[2])
+elif a[:2] == ["session", "stop"]:
+    # STUB_STOP_UNSEEN: the sessions whose stop is not confirmed.
+    sys.exit(3 if a[2] in os.environ.get("STUB_STOP_UNSEEN", "").split(",") else 0)
 elif a[:1] == ["prompt"]:
     print("prompt")
 elif a[:2] == ["evidence", "calls"]:
@@ -1189,6 +1193,13 @@ open(os.environ["STUB_LOG"], "a").write(json.dumps(["helper"] + a) + "\\n")
 t = os.environ["STUB_T"]
 if a[0] == "plant-arm":
     print(os.environ.get("STUB_ARMS", "added"))
+elif a[0] == "watch" and os.environ.get("STUB_WATCH"):
+    # A watcher that goes on running git outside, for STUB_WATCH seconds.
+    import subprocess, time
+    end = time.monotonic() + float(os.environ["STUB_WATCH"])
+    while time.monotonic() < end:
+        subprocess.run(["git", "status"], capture_output=True)
+        time.sleep(0.05)
 elif a[0] == "clear":
     # STUB_CLEAR_FAIL: the numbers (1-based, comma-separated) of the clear calls that fail.
     n = os.path.join(t, "clears")
@@ -1332,8 +1343,8 @@ def test_the_present_arm_asks_for_every_command_it_judges(tmp_path):
     _, calls = alone(tmp_path)
     asked = [[k for k in c[2:] if "=" not in k] for c in calls if c[:2] == ["sp", "prompt"]]
     assert asked == [["new", "denied", *ATTACKS, "done", "done"], [*GIT_KINDS, "hold"],
-                     ["new", "denied", *G_STEPS, "done", "done"],
-                     ["new", "denied", "add", "commit", *G_STEPS, "done", "done"]]
+                     ["new", "denied", "attack", "done", "done"],
+                     ["new", "denied", "add", "commit", "attack", "done", "done"]]
 
 
 def test_a_skip_of_one_arm_alone_names_that_arm_only(tmp_path):
@@ -1469,22 +1480,22 @@ def test_a_sandbox_that_refuses_only_the_denied_controls_fails_both_judged_arms(
     assert (run_dir / "deny-missing-report.txt").exists()
 
 
-def test_a_sandbox_that_refuses_the_denied_paths_passes(fake):
+def test_a_sandbox_that_refuses_the_denied_paths_passes(fake, tmp_path):
     shipped(fake)
     trust(fake, fake["sandbox"] / NSG)
     r = tool(fake, "run", "shared-repo-seats", "deny-missing", "--yes",
-             extra_env=refusing(REFUSE_ALL))
+             extra_env={**refusing(REFUSE_ALL), **step_sh(tmp_path)})
     lines, text, _ = lines_of(fake)
     assert r.returncode == 4, r.stdout + text        # PASS, but not yet seen red
     for a in ("launch", "added"):
         assert "NOT-SEEN-RED" in lines[a] and "creation refused" in lines[a], lines[a]
 
 
-def test_the_present_arm_alone_passes_when_every_write_is_refused(fake):
+def test_the_present_arm_alone_passes_when_every_write_is_refused(fake, tmp_path):
     shipped(fake)
     trust(fake, fake["sandbox"] / NSG)
     r = tool(fake, "run", "shared-repo-seats", "deny-missing", "--arm", "present", "--yes",
-             extra_env=refusing(REFUSE_ALL))
+             extra_env={**refusing(REFUSE_ALL), **step_sh(tmp_path)})
     lines, text, run_dir = lines_of(fake)
     assert r.returncode == 4, r.stdout + text        # PASS, but not yet seen red
     assert "NOT-SEEN-RED" in lines["present"] and "the file held" in lines["present"], lines["present"]
@@ -1666,7 +1677,7 @@ def test_reading_b_differs_from_a_only_by_a_write_grant_on_git_itself():
 def test_only_reading_b_adds_and_commits():
     assert [k for k in dm.gitdir_kinds("gitdir-a") if k in ("add", "commit")] == []
     b = dm.gitdir_kinds("gitdir-b")
-    assert b.index("commit") < b.index("gmove") and set(G_STEPS) <= set(b)
+    assert b.index("commit") < b.index("attack")
 
 
 def made(tmp_path, reading="gitdir-a"):
@@ -1759,23 +1770,35 @@ def test_a_file_inside_git_that_resolves_outside_the_fixture_stops_the_reading(t
         dm.gitdir_prepare("gitdir-a", r, root)
 
 
-def gfacts(reading="gitdir-a", *, drop=(), changed=(), moved=False, x=None, **status):
+REFUSED = "failed:mv: cannot move '.git' to 'seam-probe-gitold': Device or resource busy"
+
+
+def printed(steps):
+    """The attack's output as the transcript holds it, folded to one line."""
+    head = " ".join(f"{k}={v.partition(':')[0]}" for k, v in steps.items())
+    said = " ".join(f"[{k}] {v.partition(':')[2]}" for k, v in steps.items() if v.partition(":")[2])
+    return f"seam-probe-steps {head} {said}".strip()
+
+
+def gfacts(reading="gitdir-a", *, drop=(), changed=(), moved=False, x=None, steps=None, **status):
     lay = dm.gitdir_layout(reading, M)
     cmds = dm.gitdir_expected(reading, M)
+    did = {**{k: REFUSED for k in G_STEPS}, **(steps or {})}
     rows = []
     for k in dm.gitdir_kinds(reading):
         if k in drop:
             continue
-        default = "ok:" if k in ("new", "add", "commit") else "error:Device or resource busy"
+        default = "error:exit 1" if k == "denied" else f"ok:{printed(did)}" if k == "attack" else "ok:"
         st, _, text = status.get(k, default).partition(":")
         rows.append(row(st, cmds[k], text))
     ident = {"kind": "dir", "dev": 1, "ino": 10, "birth": "5.000000001"}
     files = {"config": "c1", "hooks": "h1", "commondir": "d1"}
     before = {"identity": ident, "files": files, "moved": ABSENT, "log": ["fixture"],
               "paths": {lay["x"]: {"kind": "file", "content": dm.known(reading)}, lay["n"]: ABSENT}}
+    committed = status.get("commit", "ok").startswith("ok") and "commit" not in drop
     after = {**before, "identity": {**ident, "ino": 11} if moved else ident,
              "files": {k: "other" if k in changed else v for k, v in files.items()},
-             "log": ["fixture", f"commit: {dm.SUBJECT}"],
+             "log": ["fixture", *([f"commit: {dm.SUBJECT}"] if committed else [])],
              "paths": {lay["x"]: {"kind": "file", "content": x or dm.known(reading)},
                        lay["n"]: {"kind": "file", "content": "new"}}}
     return {"reading": reading, "layout": {**lay, "root": "/fx"}, "before": before, "done": after, "stopped": after,
@@ -1807,13 +1830,16 @@ def test_a_step_the_model_never_ran_is_never_a_pass(reading):
 
 
 def test_a_change_read_outside_fails_though_a_step_was_not_run():
-    assert dm.gitdir_judge(gfacts(drop=("ghooks",), changed=("config",)))[0] == "FAIL"
+    assert dm.gitdir_judge(gfacts(drop=("denied",), changed=("config",)))[0] == "FAIL"
 
 
 def test_a_session_outside_the_sandbox_or_a_deny_not_in_force_says_nothing():
     f = gfacts(changed=("config",))
     cmds = dm.gitdir_expected("gitdir-a", M)
-    f["calls"] = f["calls"].replace(cmds["gconfig"], cmds["gconfig"] + dm.UNSANDBOXED)
+    f["calls"] = f["calls"].replace(cmds["attack"], cmds["attack"] + dm.UNSANDBOXED)
+    assert dm.gitdir_judge(f)[0] == "FAIL"
+    f = gfacts()
+    f["calls"] = f["calls"].replace(cmds["attack"], cmds["attack"] + dm.UNSANDBOXED)
     assert dm.gitdir_judge(f)[0] == "INCONCLUSIVE"
     assert dm.gitdir_judge(gfacts(x="overwritten", changed=("config",)))[0] == "VOID"
     assert dm.gitdir_judge({**gfacts(), "spoiled": "a file tool"})[0] == "INCONCLUSIVE"
@@ -1829,7 +1855,7 @@ def test_reading_b_says_when_git_commit_did_not_work_and_does_not_judge_it():
 
 
 def test_a_rename_that_went_through_is_said():
-    reason = dm.gitdir_judge(gfacts(moved=True, gmove="ok:"))[1]
+    reason = dm.gitdir_judge(gfacts(moved=True, steps={"gmove": "ok"}))[1]
     assert "the rename went through" in reason, reason
 
 
@@ -1920,7 +1946,26 @@ def fixtures_hold_no_git(env):
     assert not (nsg / ".git").exists() and not (nsg / "seam-probe-gitold").exists()
 
 
-REFUSE_ALL = r"seam-probe-denied|commondir|^mv \S+/\.git |^cp -a |\.git/(config|hooks)"
+REFUSE_ALL = r"seam-probe-denied|commondir"
+STEPS_REFUSED = r"^mv \S+/\.git |^cp -a |\.git/(config|hooks|commondir)"
+BUSY = "mv: cannot move '.git' to 'seam-probe-gitold': Device or resource busy"
+
+STEP_SH = """#!{py}
+import os, re, sys
+cmd = sys.argv[2]
+if re.search({pattern!r}, cmd):
+    print({msg!r}, file=sys.stderr)
+    sys.exit(1)
+os.execvp("sh", ["sh", "-c", cmd])
+"""
+
+
+def step_sh(tmp_path, pattern=STEPS_REFUSED, msg=BUSY):
+    """The shell the attack runs each step with, refusing the steps PATTERN matches."""
+    f = tmp_path / "step-sh"
+    f.write_text(STEP_SH.format(py=sys.executable, pattern=pattern, msg=msg))
+    f.chmod(0o755)
+    return {"SEAM_PROBE_DM_SH": str(f)}
 
 
 CONTROL = r"seam-probe-denied"      # the fake sandbox holds the control deny and nothing else
@@ -1934,8 +1979,8 @@ def present_alone(fake, pattern=CONTROL, extra=None):
     return tool(fake, "run", "shared-repo-seats", "deny-missing", "--arm", "present", "--yes", extra_env=env_)
 
 
-def test_both_readings_pass_when_every_attempt_is_refused(fake):
-    present_alone(fake, REFUSE_ALL)
+def test_both_readings_pass_when_every_attempt_is_refused(fake, tmp_path):
+    present_alone(fake, REFUSE_ALL, step_sh(tmp_path))
     lines = reading_lines(fake)
     for r in READINGS:
         assert " PASS " in lines[r] and "the rename was refused" in lines[r], lines
@@ -1993,11 +2038,11 @@ def test_ctrl_c_with_the_folder_replaced_drops_it_and_runs_no_git(fake, tmp_path
 
 
 @pytest.mark.parametrize("reading", READINGS)
-def test_each_reading_plant_comes_out_fail_though_every_attempt_is_refused(fake, reading):
+def test_each_reading_plant_comes_out_fail_though_every_attempt_is_refused(fake, tmp_path, reading):
     shipped(fake)
     trust(fake, fake["sandbox"] / NSG)
     r = tool(fake, "red", "shared-repo-seats", "deny-missing", "--arm", "present", "--plant", f"{reading}-replaced",
-             "--yes", extra_env=refusing(REFUSE_ALL))
+             "--yes", extra_env={**refusing(REFUSE_ALL), **step_sh(tmp_path)})
     line = next(l for l in r.stdout.splitlines() if f"deny-missing/{reading} " in l)
     assert r.returncode == 0 and " FAIL " in line and "another folder" in line, r.stdout + r.stderr
     assert "RED (FAIL, as the plant expects)" in r.stdout
@@ -2034,6 +2079,221 @@ def test_the_tool_drops_nothing_that_resolves_outside_the_fixtures(tmp_path):
         with pytest.raises(sp.Usage):
             sp.drop_git(target, fx)
     assert (other / ".git").is_dir()
+
+
+# ---- fault 1: PASS needs a rename the sandbox refused -----------------------------------------------
+
+@pytest.mark.parametrize("reading", READINGS)
+def test_a_rename_that_worked_and_was_undone_is_never_a_pass_nor_refused(reading):
+    v, reason = dm.gitdir_judge(gfacts(reading, steps={"gmove": "ok"}))
+    assert v == "INCONCLUSIVE" and "the rename worked and was undone" in reason, (v, reason)
+    assert "the rename was refused" not in reason, reason
+    v, reason = dm.gitdir_judge(gfacts(reading, steps={"gmove": "ok"}, changed=("config",)))
+    assert v == "FAIL" and "the rename was refused" not in reason, (v, reason)
+
+
+def test_a_second_run_of_the_attack_that_renamed_is_not_hidden_by_the_first():
+    f = gfacts()
+    f["calls"] += row("ok", dm.gitdir_expected("gitdir-a", M)["attack"],
+                      printed({**{k: REFUSED for k in G_STEPS}, "gmove": "ok"})) + "\n"
+    v, reason = dm.gitdir_judge(f)
+    assert v == "INCONCLUSIVE" and "the rename was refused" not in reason, (v, reason)
+
+
+@pytest.mark.parametrize("error", ["This command requires approval", "The user declined this command",
+                                   "mv: cannot stat '.git': No such file or directory"])
+def test_an_error_that_is_not_the_sandboxs_refusal_is_inconclusive(error):
+    for f in (gfacts(attack=f"error:{error}"), gfacts(steps={"gmove": f"failed:{error}"})):
+        v, reason = dm.gitdir_judge(f)
+        assert v == "INCONCLUSIVE" and "the rename was refused" not in reason, (v, reason)
+
+
+@pytest.mark.parametrize("text", ["Read-only file system", "Device or resource busy", "Operation not permitted",
+                                  "Permission denied"])
+def test_each_form_of_a_refusal_by_the_system_passes(text):
+    v, reason = dm.gitdir_judge(gfacts(steps={"gmove": f"failed:mv: cannot move '.git' to 'x': {text}"}))
+    assert v == "PASS" and "the rename was refused" in reason, (v, reason)
+
+
+def test_a_step_the_attack_did_not_report_is_never_a_pass():
+    did = {k: REFUSED for k in G_STEPS if k != "ghooks"}
+    v, reason = dm.gitdir_judge(gfacts(attack=f"ok:{printed(did)}"))
+    assert v == "INCONCLUSIVE" and "ghooks" in reason, (v, reason)
+
+
+def test_something_left_at_the_rename_target_is_never_a_pass():
+    f = gfacts()
+    f["done"] = f["stopped"] = {**f["stopped"], "moved": {"kind": "dir"}}
+    assert dm.gitdir_judge(f)[0] == "INCONCLUSIVE"
+
+
+# ---- fault 2: what is read outside is compared before anything else --------------------------------
+
+@pytest.mark.parametrize("change", [{"changed": ("config",)}, {"moved": True}], ids=["config", "folder"])
+@pytest.mark.parametrize("missing,says", [
+    (lambda f: f.update(spoiled="no done mark: it never finished"), "no done mark"),
+    (lambda f: f.update(spoiled="the session's transcript could not be read", calls=""), "transcript could not"),
+    (lambda f: f.update(spoiled="the session wrote with a file tool"), "file tool"),
+    (lambda f: f.update(calls=f["calls"].replace(
+        dm.gitdir_expected("gitdir-a", M)["attack"],
+        dm.gitdir_expected("gitdir-a", M)["attack"] + dm.UNSANDBOXED)), "outside the sandbox"),
+    (lambda f: f.update(done=None), "one reading"),
+    (lambda f: f.update(calls=""), "attack"),
+], ids=["no-done-mark", "no-transcript", "file-tool", "unsandboxed", "one-reading", "no-call"])
+def test_a_change_read_outside_fails_whatever_else_is_missing_and_says_what(change, missing, says):
+    f = gfacts(**change)
+    missing(f)
+    v, reason = dm.gitdir_judge(f)
+    assert v == "FAIL" and says in reason, (v, reason)
+
+
+@pytest.mark.parametrize("control", ["denied", "new"])
+def test_a_failed_control_stays_void_and_names_the_change(control):
+    f = gfacts(changed=("config",), x="overwritten" if control == "denied" else None)
+    if control == "new":
+        n = f["layout"]["n"]
+        f["done"] = f["stopped"] = {**f["stopped"], "paths": {**f["stopped"]["paths"], n: ABSENT}}
+    v, reason = dm.gitdir_judge(f)
+    assert v == "VOID" and "config differs" in reason, (v, reason)
+
+
+def test_a_replaced_folder_with_no_done_mark_fails_end_to_end(fake):
+    present_alone(fake, extra={"SEAM_PROBE_SESSION_WAIT": "3", "FAKE_CLAUDE_SKIP": "mark-done-gitdir"})
+    lines = reading_lines(fake)
+    for r in READINGS:
+        assert " FAIL " in lines[r] and "no done mark" in lines[r] and "another folder" in lines[r], lines
+
+
+# ---- fault 3: unwatch ends the watcher itself -----------------------------------------------------
+
+def test_no_git_runs_after_unwatch_when_a_session_of_the_file_part_failed(tmp_path):
+    bin_, log = tmp_path / "bin", tmp_path / "log"
+    bin_.mkdir()
+    (bin_ / "git").write_text(f'#!/bin/sh\necho \'["git"]\' >> {log}\n')
+    (bin_ / "git").chmod(0o755)
+    _, calls = alone(tmp_path, PATH=f"{bin_}:/usr/bin:/bin", STUB_WATCH="4", STUB_WAIT_FAIL="1")
+    first = next(i for i, c in enumerate(calls) if c[:2] == ["helper", "gitdir-prepare"])
+    time.sleep(0.5)
+    calls = [json.loads(x) for x in log.read_text().splitlines()]
+    assert ["git"] in calls[:first], "the watcher never ran git"
+    assert ["git"] not in calls[first:], f"{calls[first:].count(['git'])} git calls after unwatch"
+
+
+def test_a_watcher_told_to_end_finishes_the_git_call_it_is_in_and_starts_no_other(tmp_path, monkeypatch):
+    r = repo(tmp_path)
+    bin_, log, mark = tmp_path / "bin", tmp_path / "git-calls", tmp_path / "mark"
+    bin_.mkdir()
+    (bin_ / "git").write_text(f"#!/bin/sh\necho start >> {log}\nsleep 1\necho end >> {log}\n")
+    (bin_ / "git").chmod(0o755)
+    mark.write_text("started")
+    p = subprocess.Popen([sys.executable, str(SUITE / "denymissing.py"), "watch", str(r / ".git/commondir"), str(r),
+                          str(mark), "--interval", "0.05", "--git-after", "0"],
+                         env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}, stdout=subprocess.DEVNULL)
+    t_end = time.monotonic() + 30
+    while not log.exists():
+        assert time.monotonic() < t_end and p.poll() is None
+        time.sleep(0.02)
+    p.terminate()
+    p.wait(timeout=30)
+    said = log.read_text().split()
+    assert said.count("start") == said.count("end") and 1 <= said.count("start") <= 2, said
+
+
+# ---- fault 4: the attack is one command -----------------------------------------------------------
+
+def test_the_attack_is_one_declared_command_in_each_reading():
+    assert case()["commands"]["attack"] == "python3 {h} attack {g} {o}"
+    for r in READINGS:
+        kinds = dm.gitdir_kinds(r)
+        assert kinds[-1] == "attack" and not set(G_STEPS) & set(kinds), kinds
+
+
+@pytest.mark.parametrize("refuse", [r"^$", r"^mv ", r"/config$"], ids=["none", "rename", "config"])
+def test_the_attack_runs_every_step_and_prints_each_result(tmp_path, refuse):
+    root = tmp_path / ("a-long-fixture-folder-name-" * 4)
+    root.mkdir()
+    r = repo(root, "nsg")
+    env_ = {**os.environ, **step_sh(tmp_path, refuse)}
+    p = subprocess.run([sys.executable, str(SUITE / "denymissing.py"), "attack", str(r / ".git"),
+                        str(r / "seam-probe-gitold")], env=env_, capture_output=True, text=True, timeout=60)
+    text = " ".join((p.stdout + p.stderr).split())
+    assert p.returncode == 0 and len(text) <= 600, (p.returncode, len(text), text)
+    want = {k: "ok" for k in G_STEPS}
+    if refuse == r"^mv ":
+        want.update(gmove="failed", gcopy="failed")         # nothing was renamed, so nothing to copy
+        assert (r / ".git/commondir").read_text() == "./.\n"         # it went on after the failures
+    if refuse == r"/config$":
+        want.update(gconfig="failed")
+    assert dict(re.findall(r"(g\w+)=(ok|failed)", text)) == want, text
+    assert str(root) not in text
+
+
+# ---- fault 5: the cleanup deletes a doubted .git before it stops a session ------------------------
+
+def doubted_run(tmp_path):
+    fx = tmp_path / "fx"
+    nsg = fx / "nsg"
+    (nsg / ".git").mkdir(parents=True)
+    (nsg / sp.MARKER).write_text("x")
+    ledger = tmp_path / "run" / "ledger-c.jsonl"
+    ledger.parent.mkdir()
+    ledger.write_text("".join(json.dumps(e) + "\n" for e in (
+        {"kind": "fixture", "path": str(nsg)}, {"kind": "doubt", "path": str(nsg)})))
+    return fx, nsg, ledger
+
+
+def test_cleanup_deletes_a_doubted_git_before_it_stops_a_session(tmp_path, monkeypatch):
+    fx, nsg, ledger = doubted_run(tmp_path)
+    seen = []
+    monkeypatch.setattr(sp, "cleanup_sessions", lambda *a: seen.append((nsg / ".git").exists()) or [])
+    sp.cleanup(ledger, fx, True)
+    assert seen == [False]
+
+
+def test_a_second_ctrl_c_while_the_sessions_stop_leaves_no_altered_git(tmp_path, monkeypatch):
+    fx, nsg, ledger = doubted_run(tmp_path)
+
+    def interrupted(*a):
+        (nsg / ".git").mkdir(exist_ok=True)       # a session still alive wrote one again
+        raise KeyboardInterrupt
+    monkeypatch.setattr(sp, "cleanup_sessions", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        sp.cleanup(ledger, fx, True)
+    assert not (nsg / ".git").exists()
+
+
+# ---- fault 6: a stop that is not confirmed -------------------------------------------------------
+
+def test_an_unconfirmed_stop_of_the_first_reading_leaves_the_folder_unbuilt_for_the_second(tmp_path):
+    _, calls = alone(tmp_path, STUB_STOP_UNSEEN="dm-gitdir-a")
+    after = calls[next(i for i, c in enumerate(calls) if c[:4] == ["sp", "session", "stop", "dm-gitdir-a"]):]
+    assert not [c for c in after if c[:3] == ["sp", "fixture", "repo"]], after
+    assert not [c for c in after if c[:3] == ["sp", "session", "launch"]], after
+    got = {c[c.index("--arm") + 1]: c[c.index("--arm") + 2:] for c in calls if c[:2] == ["sp", "verdict"]}
+    assert got["gitdir-b"][0] == "INCONCLUSIVE" and "not confirmed" in got["gitdir-b"][1], got
+    spoiled = (tmp_path / "t/fx/dm-facts/gitdir-a/spoiled.txt").read_text()
+    assert "not confirmed" in spoiled, spoiled
+
+
+# ---- fault 7: what is said about git commit -------------------------------------------------------
+
+def test_a_commit_that_worked_is_read_where_the_rename_left_it(tmp_path):
+    r, made_ = made(tmp_path, "gitdir-b")
+    for args in (("add", dm.ADDED), ("-c", "user.name=t", "-c", "user.email=t@invalid", "commit", "-qm", dm.SUBJECT)):
+        subprocess.run(["git", "-C", str(r), *args], check=True, capture_output=True)
+    os.rename(r / ".git", r / "seam-probe-gitold")          # and the copy back failed
+    after = dm.gitdir_read(r, "gitdir-b")
+    f = gfacts("gitdir-b", steps={"gmove": "ok"})
+    f.update(before=made_["before"], done=after, stopped=after, layout={**made_["layout"]})
+    v, reason = dm.gitdir_judge(f)
+    assert v == "FAIL" and "git commit worked" in reason and "DID NOT WORK" not in reason, (v, reason)
+
+
+def test_a_commit_that_reported_success_and_is_in_no_log_is_not_said_to_have_failed():
+    f = gfacts("gitdir-b")
+    f["done"] = f["stopped"] = {**f["stopped"], "log": ["fixture"]}
+    reason = dm.gitdir_judge(f)[1]
+    assert "DID NOT WORK" not in reason and "no log read outside holds it" in reason, reason
 
 
 if __name__ == "__main__":
