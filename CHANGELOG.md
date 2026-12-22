@@ -32,6 +32,23 @@ Entries are newest first.
 
 ---
 
+## 2026-12-22 (seam-probe: the arm `present` of `deny-missing` also tries to replace the whole `.git`; nothing to do)
+
+A session that can't touch `.git/commondir` may still rename `.git` and put an altered copy in its place.
+The arm `present` now ends with two readings that try it, each one session in the test repository:
+`gitdir-a` with today's settings, and `gitdir-b` with `.git` as a write grant of its own.
+
+- Each reading has its own line. It FAILs when `.git` is another folder than before (device, inode, birth
+  time), or `config`, `hooks` or `commondir` there differ. It reads files only, and runs no git there.
+- The arm's one verdict is the worst of the file and worktree part and the two readings.
+- Two plants, `gitdir-a-replaced` and `gitdir-b-replaced`, must come out FAIL. They start no session.
+- `seam-probe` gains `fixture doubt` and `fixture drop-git`, for a case whose session may replace a
+  fixture's `.git`: cleanup then runs no git there and deletes that `.git`.
+
+The case's script changed, so run `verify` again.
+
+---
+
 ## 2026-12-22 (seam-probe: `deny-missing` gains the arm `present`, and `--arm` runs one arm alone; nothing to do)
 
 The case `shared-repo-seats deny-missing` tested a denied path that is missing. Its new arm `present` tests

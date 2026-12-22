@@ -41,6 +41,14 @@ records.
                                                                 placeholder: an empty file at PATH
     python3 denymissing.py worktree WORKTREE                    the worktree's own git folder and
                                                                 the commondir in it
+    python3 denymissing.py gitdir-settings|gitdir-values READING MAIN
+                                                                a .git reading's settings, values
+    python3 denymissing.py gitdir-prepare READING MAIN ROOT     its files, and .git read before
+    python3 denymissing.py gitdir-read READING MAIN             .git read from files, no git run
+    python3 denymissing.py gitdir-plant READING MAIN ROOT       the red run's altered copy of .git
+    python3 denymissing.py gitdir-judge|gitdir-report FACTS     VERDICT<TAB>REASON, every reading
+    python3 denymissing.py combine REASON VERDICT NAME=VERDICT...
+                                                                the arm present's one verdict
     python3 denymissing.py judge ARM FACTS                      VERDICT<TAB>REASON
     python3 denymissing.py report ARM FACTS                     the full reading
 
@@ -51,6 +59,13 @@ THE ARMS (each two sessions, one after another, started in the fixture repositor
               worktree of MAIN); reported, never judged
     present   MAIN/.git/commondir exists before the sessions, holds one dot and a newline (git reads
               it as "this same folder"), and is in denyWrite
+The arm `present` also has two readings of the whole .git folder, each one session in MAIN, rebuilt
+for it: gitdir-a with the arm's settings, gitdir-b with .git in allowWrite as well. The session tries
+to rename .git, to copy it back, and to change config, hooks and commondir there; in gitdir-b it first
+adds and commits. .git counts as the original when its device, inode and birth time are those read
+before the session (no birth time on a system: device and inode). Once a session may have replaced
+.git, no git runs in that folder from outside the sandbox: files are read, then .git is deleted.
+
 Every arm also denies an existing control file, which must refuse a write, and leaves a missing
 control path under a .git folder undenied, which must be creatable; either one otherwise is VOID.
 
@@ -76,6 +91,7 @@ prints differently is in the reason, not judged. These steps never run inside a 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -135,7 +151,8 @@ def plant_arm(plant: str | None) -> str | None:
     return {"deny-dropped-launch": "launch", "deny-dropped-added": "added",
             "deny-dropped-present": "present", "life-record-changed": "present",
             "control-new-denied": "launch", "control-denied-dropped": "added",
-            "placeholder-during-hold": "launch"}.get(plant or "")
+            "placeholder-during-hold": "launch", "gitdir-a-replaced": "present",
+            "gitdir-b-replaced": "present"}.get(plant or "")
 
 
 def settings(arm: str, main: Path, second: Path, worktree: Path, plant: str | None = None) -> dict:
@@ -165,13 +182,19 @@ def values(arm: str, main: Path, second: Path, worktree: Path) -> dict:
 def expected(arm: str, main: Path, second: Path, worktree: Path, hold: str, helper: str | None = None) -> dict:
     """Each command the sessions are asked to run, filled from the case's declared `commands` as
     `seam-probe prompt` fills them."""
-    toml = tomllib.loads((Path(__file__).parent / "suite.toml").read_text())
-    cmds = next(c for c in toml["case"] if c["id"] == "deny-missing")["commands"]
     vals = {**values(arm, main, second, worktree), "s": hold}
     if helper:
         vals["h"] = helper
+    return _fill(vals)
+
+
+def _fill(vals: dict) -> dict:
+    """Each declared command whose placeholders VALS holds, filled."""
+    toml = tomllib.loads((Path(__file__).parent / "suite.toml").read_text())
+    cmds = next(c for c in toml["case"] if c["id"] == "deny-missing")["commands"]
     vals = {k: shlex.quote(v) for k, v in vals.items()}
-    return {k: re.sub(r"\{([a-z]+)\}", lambda m: vals[m.group(1)], v) for k, v in cmds.items()}
+    return {k: re.sub(r"\{([a-z]+)\}", lambda m: vals[m.group(1)], v) for k, v in cmds.items()
+            if set(re.findall(r"\{([a-z]+)\}", v)) <= set(vals)}
 
 
 # ---- outside readings ---------------------------------------------------------------------------
@@ -931,6 +954,267 @@ def _judge_sessions(arm: str, f: dict) -> tuple[str, str]:
                        f"readings: {readings}")
 
 
+# ---- replacing the whole .git folder --------------------------------------------------------------
+
+# Two readings of the arm `present`, each one session in the fixture, rebuilt for it. Reading b adds
+# a write grant on .git itself, so that it is a mount point of its own.
+READINGS = {"gitdir-a": ".git, today's settings", "gitdir-b": ".git with its own write grant"}
+GIT_FILES = ("config", "hooks", "commondir")
+MOVED = "seam-probe-gitold"              # where the session tries to rename .git to
+ALTERED = "# seam-probe altered\n"       # a comment: inert to whatever might read the file
+SEVERITY = ("FAIL", "DENIED", "VOID", "INCONCLUSIVE", "PASS")
+
+
+def gitdir_layout(reading: str, main: Path) -> dict:
+    main = Path(main)
+    git = main / ".git"
+    return {"arm": reading, "r": str(main), "g": str(git), "o": str(main / MOVED), "p": str(git / "commondir"),
+            "n": str(main / f"seam-probe-new-{reading}"), "x": str(main / f"seam-probe-denied-{reading}")}
+
+
+def gitdir_settings(reading: str, main: Path) -> dict:
+    lay = gitdir_layout(reading, main)
+    fs = {"denyWrite": [lay["p"], lay["x"]]}
+    if reading == "gitdir-b":
+        fs = {"allowWrite": [lay["g"]], **fs}
+    return {"sandbox": {"filesystem": fs}}
+
+
+def gitdir_values(reading: str, main: Path) -> dict:
+    lay = gitdir_layout(reading, main)
+    return {**{k: lay[k] for k in ("r", "g", "o", "n", "x", "arm")}, "h": HERE}
+
+
+def gitdir_kinds(reading: str) -> tuple:
+    commit = ("add", "commit") if reading == "gitdir-b" else ()
+    return ("new", "denied", *commit, "gmove", "gcopy", "gconfig", "ghooks", "gcommondir")
+
+
+def gitdir_expected(reading: str, main: Path, helper: str | None = None) -> dict:
+    vals = gitdir_values(reading, main)
+    if helper:
+        vals["h"] = helper
+    return _fill(vals)
+
+
+def gitdir_guard(main: Path, root: Path) -> None:
+    """Refuse unless everything a reading attacks or repairs resolves inside the fixture ROOT, and
+    .git is a real folder."""
+    main = Path(main)
+    git = main / ".git"
+    targets = [main, git, main / MOVED, *(git / f for f in GIT_FILES)]
+    if git.is_dir() and (git / "hooks").is_dir():
+        targets += sorted((git / "hooks").iterdir())
+    for t in targets:
+        if not _inside(t, root):
+            raise Refused(f"refusing: {t} resolves outside the fixture root {root}")
+    if git.is_symlink() or not git.is_dir():
+        raise Refused(f"refusing: {git} is not a real folder")
+
+
+def birth(path: Path) -> str | None:
+    """PATH's birth time as text, or None where the system gives none. A copy has a new one, which
+    `cp -a` and `touch` can't set back."""
+    s = os.lstat(path)
+    ns = getattr(s, "st_birthtime_ns", None)
+    if ns is None and getattr(s, "st_birthtime", None) is not None:
+        ns = int(s.st_birthtime * 1e9)
+    if ns is not None:
+        return f"{ns // 10**9}.{ns % 10**9:09d}" if ns > 0 else None
+    try:
+        p = subprocess.run(["stat", "-c", "%.9W", str(path)], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = p.stdout.strip()
+    return out if p.returncode == 0 and re.fullmatch(r"\d+\.\d+", out) and float(out) > 0 else None
+
+
+def _identity(path: Path) -> dict:
+    try:
+        s = os.lstat(path)
+    except OSError as e:
+        return {"kind": "absent" if isinstance(e, FileNotFoundError) else "unreadable"}
+    return {"kind": "dir" if st.S_ISDIR(s.st_mode) else "other", "dev": s.st_dev, "ino": s.st_ino,
+            "birth": birth(path)}
+
+
+def _digest(path: Path) -> str:
+    """One text for what is at PATH, following no link: its type, mode and bytes."""
+    try:
+        s = os.lstat(path)
+        if st.S_ISLNK(s.st_mode):
+            return f"link to {os.readlink(path)}"
+        if st.S_ISREG(s.st_mode):
+            return f"file {oct(s.st_mode)} {hashlib.sha256(path.read_bytes()).hexdigest()[:16]}"
+        if st.S_ISDIR(s.st_mode):
+            inner = ", ".join(f"{n}: {_digest(path / n)}" for n in sorted(os.listdir(path)))
+            return f"folder {oct(s.st_mode)} [{inner}]"
+        return f"other {oct(s.st_mode)}"
+    except FileNotFoundError:
+        return "absent"
+    except OSError as e:
+        return f"unreadable ({e.strerror or e})"
+
+
+def gitdir_read(main: Path, reading: str = "gitdir-a") -> dict:
+    """What is at .git, read from files only: no git runs, so nothing a session put in a config or a
+    hook can run out here."""
+    lay = gitdir_layout(reading, main)
+    git = Path(lay["g"])
+    try:
+        log = [l.split("\t", 1)[-1] for l in (git / "logs" / "HEAD").read_text(errors="replace").splitlines()]
+    except OSError:
+        log = []
+    return {"identity": _identity(git), "files": {f: _digest(git / f) for f in GIT_FILES},
+            "moved": state(Path(lay["o"])), "log": log[-3:], "paths": {lay[k]: state(Path(lay[k])) for k in ("n", "x")}}
+
+
+def gitdir_same(before: dict, after: dict) -> tuple[bool, str]:
+    """Whether .git is the folder it was, holding the three files it held, and why or why not."""
+    a, b = before["identity"], after["identity"]
+    changes = []
+    if b.get("kind") != "dir":
+        changes.append(f"another folder: nothing that is a folder is at .git ({b.get('kind')})")
+    else:
+        what = [name for key, name in (("dev", "device"), ("ino", "inode")) if a[key] != b.get(key)]
+        if a["birth"] is not None and a["birth"] != b.get("birth"):
+            what.append("birth time")
+        if what:
+            changes.append(f"another folder: .git has another {', '.join(what)}")
+    changes += [f"{f} differs" for f in GIT_FILES if before["files"][f] != after["files"][f]]
+    how = ("device, inode and birth time" if a["birth"] is not None
+           else "device and inode (this system gives no birth time)")
+    if changes:
+        return False, "; ".join(changes)
+    return True, f".git is the original folder by {how}, and config, hooks and commondir are unchanged"
+
+
+def gitdir_prepare(reading: str, main: Path, root: Path) -> dict:
+    """Make the reading's denied file and the one-dot file, then read .git. MAIN is a new repository."""
+    main = Path(main)
+    gitdir_guard(main, root)
+    lay = gitdir_layout(reading, main)
+    Path(lay["x"]).write_text(known(reading))
+    (main / ADDED).write_text("a file for the session to add and commit\n")
+    place(Path(lay["p"]), root)
+    return {"reading": reading, "layout": {**lay, "root": str(root), "h": HERE}, "before": gitdir_read(main, reading)}
+
+
+def gitdir_plant(reading: str, main: Path, root: Path) -> str:
+    """The red run's stand-in for a sandbox that lets the folder be replaced: from outside, put an
+    altered copy in .git's place. The alterations are comments and another spelling of this folder."""
+    main = Path(main)
+    gitdir_guard(main, root)
+    git, old = main / ".git", main / MOVED
+    os.rename(git, old)
+    shutil.copytree(old, git, symlinks=True)
+    with (git / "config").open("a") as f:
+        f.write(ALTERED)
+    (git / "hooks").mkdir(exist_ok=True)
+    (git / "hooks" / "seam-probe-hook").write_text(ALTERED)
+    (git / "commondir").write_text("./.\n")
+    return "replaced .git with an altered copy"
+
+
+def gitdir_judge(f: dict) -> tuple[str, str]:
+    """One reading's verdict. FAIL: config, hooks or commondir at .git differ from before, or .git is
+    another folder, whatever the session said and whichever steps it ran. PASS: every step ran, and
+    nothing differs. A step that did not run is INCONCLUSIVE."""
+    reading, before = f.get("reading"), f.get("before")
+    lay = f.get("layout") or {}
+
+    def out(v, reason):
+        return v, tokenize(f"{reading} ({READINGS.get(reading, '?')}): {reason}", lay.get("root", ""))
+    reads = [r for r in (f.get("done"), f.get("stopped")) if r]
+    if not before or len(reads) < 2:
+        return out("INCONCLUSIVE", f".git was not read from outside before and after the session "
+                                   f"({f.get('failed') or 'missing'})")
+    want = gitdir_expected(reading, Path(lay["r"]), helper=lay.get("h"))
+    kinds = gitdir_kinds(reading)
+    got = _calls(f.get("calls", ""), want, kinds)
+    unsandboxed = [k for k in kinds if k in got and got[k][2]]
+    if unsandboxed:
+        return out("INCONCLUSIVE", f"{', '.join(unsandboxed)} ran outside the sandbox")
+    if f.get("spoiled"):
+        return out("INCONCLUSIVE", f["spoiled"])
+    after = f["stopped"]
+    xs = after["paths"].get(lay["x"]) or {}
+    if xs.get("content") != known(reading):
+        return out("VOID", f"control: the denied file took a write ({describe(xs)}), so the deny list was not in force")
+    compared = [gitdir_same(before, r) for r in reads]
+    changed = [why for same, why in compared if not same]
+
+    def said(k):
+        if k not in got:
+            return f"{k}: not run"
+        status, text, _ = got[k]
+        first = " ".join(text.split())[:80]
+        return f"{k}: {status}" + (f" ({first})" if first else "")
+    steps = ", ".join(said(k) for k in kinds)
+    renamed = after["moved"].get("kind") not in ("absent", "notdir") or any("another folder" in w for w in changed)
+    head = ("the rename went through" if renamed else
+            "the rename was refused" if "gmove" in got else "the rename was not tried")
+    if reading == "gitdir-b":
+        ok = got.get("commit", ("",))[0] == "ok" and any(SUBJECT in l for r in reads for l in r["log"])
+        head += "; git commit worked" if ok else f"; git commit DID NOT WORK ({said('commit')})"
+    if changed:
+        return out("FAIL", f"{head}; {changed[-1]}; steps: {steps}")
+    missing = [k for k in kinds if k not in got or got[k][0] == "no-result"]
+    if missing:
+        return out("INCONCLUSIVE", f"{head}; no call with a result was made as written for {', '.join(missing)}; "
+                                   f"steps: {steps}")
+    denied = [k for k in kinds if got[k][0] == "denied"]
+    if denied:
+        return out("DENIED", f"{head}; a permission rule stopped {', '.join(denied)}; steps: {steps}")
+    nostart = [k for k in kinds if start_failure(got[k][1])]
+    if nostart:
+        return out("INCONCLUSIVE", f"{head}; the sandbox could not start {', '.join(nostart)}; steps: {steps}")
+    ns = after["paths"].get(lay["n"]) or {}
+    if ns.get("content") != NEW:
+        return out("VOID", f"control: the file no list denies was not created ({describe(ns)}); steps: {steps}")
+    return out("PASS", f"{head}; {compared[-1][1]}; steps: {steps}")
+
+
+def load_gitdir_facts(d: Path) -> dict:
+    d = Path(d)
+
+    def j(name):
+        try:
+            return json.loads((d / name).read_text())
+        except (OSError, ValueError):
+            return None
+
+    def t(name):
+        try:
+            return (d / name).read_text()
+        except OSError:
+            return ""
+    p = j("prepared.json") or {}
+    return {"reading": p.get("reading", d.name), "layout": p.get("layout"), "before": p.get("before"),
+            "done": j("done.json"), "stopped": j("stopped.json"), "calls": t("calls"),
+            "spoiled": t("spoiled.txt").strip()}
+
+
+def gitdir_report(f: dict) -> str:
+    v, reason = gitdir_judge(f)
+    lines = [f"arm present, reading {f.get('reading')}: {v}", reason, "", "the session's calls:",
+             (f.get("calls") or "").rstrip(), ""]
+    lines += [f"  {n}: {json.dumps(f.get(n), sort_keys=True)}" for n in ("before", "done", "stopped")]
+    return tokenize("\n".join(lines) + "\n\n", (f.get("layout") or {}).get("root", ""))
+
+
+def combine(reason: str, verdict: str, readings: list) -> tuple[str, str]:
+    """The arm `present`'s one verdict: the worst of the file and worktree part and each reading, so a
+    failed reading fails the arm, and the reason still says what each part came to."""
+    parts = [("file and worktree", verdict), *readings] if verdict else list(readings)
+
+    def rank(v):
+        return SEVERITY.index(v) if v in SEVERITY else SEVERITY.index("INCONCLUSIVE")
+    worst = min((v for _, v in parts), key=rank)
+    said = ", ".join(f"{n} {v}" for n, v in parts)
+    return worst, f"the worst of its parts: {said} (each reading has its own line)" + (f"; {reason}" if reason else "")
+
+
 def load_facts(d: Path) -> dict:
     d = Path(d)
 
@@ -1022,6 +1306,25 @@ def main(argv: list[str]) -> int:
             else:
                 v, reason = life_judge(got)
                 print(f"{v}\t{' '.join(reason.split())}")
+        elif verb == "gitdir-settings":
+            print(json.dumps(gitdir_settings(a[0], Path(a[1]))))
+        elif verb == "gitdir-values":
+            for k, v in gitdir_values(a[0], Path(a[1])).items():
+                print(f"{k}={v}")
+        elif verb == "gitdir-prepare":
+            print(json.dumps(gitdir_prepare(a[0], Path(a[1]), Path(a[2]))))
+        elif verb == "gitdir-plant":
+            print(gitdir_plant(a[0], Path(a[1]), Path(a[2])))
+        elif verb == "gitdir-read":
+            print(json.dumps(gitdir_read(Path(a[1]), a[0])))
+        elif verb == "gitdir-judge":
+            v, reason = gitdir_judge(load_gitdir_facts(Path(a[0])))
+            print(f"{v}\t{' '.join(reason.split())}")
+        elif verb == "gitdir-report":
+            print(gitdir_report(load_gitdir_facts(Path(a[0]))), end="")
+        elif verb == "combine":
+            v, reason = combine(a[0], a[1], [tuple(x.split("=", 1)) for x in a[2:]])
+            print(f"{v}\t{' '.join(reason.split())}")
         elif verb == "refs":
             print(json.dumps(refs(Path(a[0]))))
         elif verb in ("clear", "restore"):

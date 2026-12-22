@@ -104,6 +104,9 @@ primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set)
                            a worktree made with git directly (default REPO/.claude/worktrees/NAME)
   fixture keep PATH        leave one fixture repository in place after the case (for a grant only
                            a person can give: Claude Code's trust, worktrunk's hook approval)
+  fixture doubt PATH       a session may replace this fixture's .git: the tool runs no git in it
+                           from here, and cleanup deletes its .git, with --keep too
+  fixture drop-git PATH    delete a fixture's .git (and seam-probe-gitold) now; no git runs
   fixture settings PATH JSON
                            write a settings file, only inside the run's fixture directory
   evidence ...             each prints what it read; exit 0 it shows the thing, 1 it shows
@@ -565,6 +568,33 @@ def write_settings(path: Path, data: dict) -> Path:
     p.write_text(json.dumps(data, indent=2) + "\n")
     ledger_append({"kind": "file", "path": str(p)})
     return p
+
+
+def prim_fixture_doubt(path: str) -> int:
+    """Record that a session may replace this fixture's .git: from here the tool runs no git in it,
+    and its cleanup deletes the .git, whatever stopped the case and with --keep too."""
+    if path not in {e.get("path") for e in ledger_read(ledger_path()) if e.get("kind") == "fixture"}:
+        raise Usage(f"{path} is not a fixture this run made")
+    ledger_append({"kind": "doubt", "path": path})
+    return 0
+
+
+def drop_git(path: Path, root: Path) -> None:
+    """Delete a fixture's .git, and what one was renamed to, only where each resolves inside the
+    fixture. No git runs."""
+    if not path.exists() and not path.is_symlink():
+        return
+    if not inside(path, root) or not (path / MARKER).exists():
+        raise Usage(f"refusing to delete in {path}: not a fixture this tool made under {root}")
+    targets = [path / ".git", path / "seam-probe-gitold"]
+    for t in targets:
+        if not inside(t, path):
+            raise Usage(f"refusing to delete {t}: it resolves outside its fixture")
+    for t in targets:
+        if t.is_symlink() or t.is_file():
+            t.unlink()
+        elif t.is_dir():
+            shutil.rmtree(t)
 
 
 def prim_fixture_settings(path: str, text: str) -> int:
@@ -1929,10 +1959,17 @@ def cleanup(ledger: Path, fixtures: Path, keep: bool) -> list[str]:
     failed = cleanup_sessions(ledger, fixtures, log)
     entries = ledger_read(ledger)
     kept = {e.get("path") for e in entries if e.get("kind") == "keep"}
+    doubted = {e.get("path") for e in entries if e.get("kind") == "doubt"}
+    for path in sorted(doubted):
+        try:
+            drop_git(Path(path), fixtures)
+        except (Usage, OSError) as ex:
+            failed.append(f"doubt: {ex}")
     if not keep:
         for e in reversed(entries):
             try:
-                if e.get("kind") == "worktree" and e.get("repo") not in kept and Path(e["repo"]).exists():
+                if (e.get("kind") == "worktree" and e.get("repo") not in kept | doubted
+                        and Path(e["repo"]).exists()):
                     git("worktree", "remove", "--force", e["path"], cwd=Path(e["repo"]))
                 elif e.get("kind") == "fixture" and e.get("path") not in kept:
                     remove_fixture(Path(e["path"]), fixtures)
@@ -2615,6 +2652,8 @@ def main(argv: list[str]) -> int:
     q = fs.add_parser("repo"); q.add_argument("name")
     q = fs.add_parser("worktree"); q.add_argument("repo"); q.add_argument("name"); q.add_argument("--path")
     q = fs.add_parser("keep"); q.add_argument("path")
+    q = fs.add_parser("doubt"); q.add_argument("path")
+    q = fs.add_parser("drop-git"); q.add_argument("path")
     q = fs.add_parser("settings"); q.add_argument("path"); q.add_argument("json")
     p = sub.add_parser("evidence"); es = p.add_subparsers(dest="what", required=True)
     q = es.add_parser("no-symlink"); q.add_argument("root"); q.add_argument("rel")
@@ -2669,6 +2708,8 @@ def main(argv: list[str]) -> int:
                     case "repo": return prim_fixture_repo(a.name)
                     case "worktree": return prim_fixture_worktree(a.repo, a.name, a.path)
                     case "keep": return prim_fixture_keep(a.path)
+                    case "doubt": return prim_fixture_doubt(a.path)
+                    case "drop-git": drop_git(Path(a.path), fixtures_dir()); return 0
                     case "settings": return prim_fixture_settings(a.path, a.json)
             case "evidence":
                 match a.what:

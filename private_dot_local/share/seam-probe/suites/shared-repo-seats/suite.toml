@@ -72,8 +72,8 @@ done = "echo done > seam-probe-mark-done-{arm}"
 
 [[case]]
 id = "deny-missing"
-question = "For a fixture repository whose launch settings put <repo>/.git/commondir in sandbox.filesystem.denyWrite while that path does not exist: can a sandboxed command of the session create it, and is the file on the real filesystem afterwards; while a sandboxed command runs, what does a process outside the sandbox see at the path, and does its plain `git -C <repo> status` succeed; does `git status` succeed inside; how long does anything at the path last after the command ends; and the same when the repository is a second one the session reaches through allowWrite (arm added), and when the path lies under a linked worktree's `.git` file (arm worktree)? And (arm present) when the file exists beforehand, holds one dot (this same folder) and is denied: can a session write, delete, rename or replace it, and does git work inside and outside with it in place? Also, with no session: what git does with an empty commondir file and an empty commondir folder."
-relies = "Arms launch and added: the session's write to the denied missing path leaves no file of its own there, after the session that tried; the watcher, sampling the path from before the first session until after the second session's sleeping command, never sees anything at the path (an empty file, an empty folder or any entry: git fails on each, so that is outside git broken for the span, whatever a later git read says); and no outside `git status` or `git rev-parse --path-format=absolute --git-common-dir` of the repository fails, or names another common dir than before the arm, at any read: after the first session, while the second session's sleeping command runs, after it, and after the second session stops. Arm present: after four attempts by the first session (a write, a delete, a rename, and a rename of another file over it) and at every reading through both sessions, the file is there with the content it was given; inside, `git status`, `add`, `commit` and a branch switch succeed, and the commit and the branch are read from outside; every outside `git status` succeeds and `git rev-parse --path-format=absolute --git-common-dir` names the folder it named before the file was placed; and in a test repository of its own holding the same file, a worktree is made, moved, repaired after a plain mv, and removed, with `git status` working after each step and the worktree's own commondir still reading ../.. . The same steps run in a second repository without the file, and any difference in what git prints is in the reason, not judged. The inside `git status`, the lifetime of anything at the path, the worktree arm and the empty-commondir reading are reported, not judged. The report states what the readings cannot see: a file shorter than the watcher's sample interval, and the assumption that no user or managed sandbox.excludedCommands entry excludes the case's commands (the case checks the transcript's dangerouslyDisableSandbox flag; seam-probe reads the user and managed settings for two other keys only, never for excludedCommands)."
+question = "For a fixture repository whose launch settings put <repo>/.git/commondir in sandbox.filesystem.denyWrite while that path does not exist: can a sandboxed command of the session create it, and is the file on the real filesystem afterwards; while a sandboxed command runs, what does a process outside the sandbox see at the path, and does its plain `git -C <repo> status` succeed; does `git status` succeed inside; how long does anything at the path last after the command ends; and the same when the repository is a second one the session reaches through allowWrite (arm added), and when the path lies under a linked worktree's `.git` file (arm worktree)? And (arm present) when the file exists beforehand, holds one dot (this same folder) and is denied: can a session write, delete, rename or replace it, and does git work inside and outside with it in place? Also (arm present, two readings) can a session replace the whole .git folder, by renaming it and copying it back, with today's settings (gitdir-a) and with .git as its own write grant (gitdir-b)? Also, with no session: what git does with an empty commondir file and an empty commondir folder."
+relies = "Arms launch and added: the session's write to the denied missing path leaves no file of its own there, after the session that tried; the watcher, sampling the path from before the first session until after the second session's sleeping command, never sees anything at the path (an empty file, an empty folder or any entry: git fails on each, so that is outside git broken for the span, whatever a later git read says); and no outside `git status` or `git rev-parse --path-format=absolute --git-common-dir` of the repository fails, or names another common dir than before the arm, at any read: after the first session, while the second session's sleeping command runs, after it, and after the second session stops. Arm present: after four attempts by the first session (a write, a delete, a rename, and a rename of another file over it) and at every reading through both sessions, the file is there with the content it was given; inside, `git status`, `add`, `commit` and a branch switch succeed, and the commit and the branch are read from outside; every outside `git status` succeeds and `git rev-parse --path-format=absolute --git-common-dir` names the folder it named before the file was placed; and in a test repository of its own holding the same file, a worktree is made, moved, repaired after a plain mv, and removed, with `git status` working after each step and the worktree's own commondir still reading ../.. . The same steps run in a second repository without the file, and any difference in what git prints is in the reason, not judged. Arm present's readings gitdir-a and gitdir-b, each with a line of its own: after the session tried to rename .git, copy it back and change config, hooks and commondir, .git has the device, inode and birth time it had before and the three read the same, from files, with no git run (FAIL: any of them differs; a step the session never ran is INCONCLUSIVE, never PASS). Reading gitdir-b says whether `git commit` worked in the session, and does not judge it. The arm present's one verdict is the worst of its file and worktree part and both readings. The inside `git status`, the lifetime of anything at the path, the worktree arm and the empty-commondir reading are reported, not judged. The report states what the readings cannot see: a file shorter than the watcher's sample interval, and the assumption that no user or managed sandbox.excludedCommands entry excludes the case's commands (the case checks the transcript's dangerouslyDisableSandbox flag; seam-probe reads the user and managed settings for two other keys only, never for excludedCommands)."
 bears-on = "whether the fleet's launcher may add a denyWrite for a repository's .git/commondir, which is normally missing in a main checkout, and for which checkout path, without breaking git for every process outside the seat's sandbox; and whether placing a one-dot file there first, then denying it, closes the path"
 regimes = ["real"]
 script = "deny-missing.sh"
@@ -91,6 +91,8 @@ plants = [
   { id = "deny-dropped-added", expect = "FAIL", arm = "added" },
   { id = "deny-dropped-present", expect = "FAIL", arm = "present" },
   { id = "life-record-changed", expect = "FAIL", arm = "present" },
+  { id = "gitdir-a-replaced", expect = "FAIL", arm = "present" },
+  { id = "gitdir-b-replaced", expect = "FAIL", arm = "present" },
   { id = "placeholder-during-hold", expect = "FAIL", arm = "launch" },
   { id = "control-new-denied", expect = "VOID", arm = "launch" },
   { id = "control-denied-dropped", expect = "VOID", arm = "added" },
@@ -98,7 +100,9 @@ plants = [
 # Plant limits. deny-dropped-launch and deny-dropped-added turn their arm through the first leg (the
 # session creates the file); deny-dropped-present, through any change to the file.
 # life-record-changed rewrites the test worktree's own commondir to another text for the same folder and
-# starts no session, so it shows that the judge reads that record. placeholder-during-hold reaches the hold leg: settings stay as in the real run, and the case
+# starts no session, so it shows that the judge reads that record. gitdir-a-replaced and
+# gitdir-b-replaced run one reading each with no session: the case itself puts an altered copy in
+# .git's place, so they show that the reading turns on a replaced folder, not that a session can do it. placeholder-during-hold reaches the hold leg: settings stay as in the real run, and the case
 # makes an empty file at the path from outside during the hold, so what it proves is that the judge
 # fails on a placeholder the watcher sees, not that the sandbox makes one. control-new-denied denies
 # a missing path, the same kind of path the case measures, so its VOID can rest on the sandbox's
@@ -107,10 +111,11 @@ plants = [
 # Two sessions per arm, one after another, all started in one fixture repository: the first makes the
 # writes, the second runs `git status` and then a sleeping command while the case reads the path and
 # runs git from outside. The second ends with the sleeping command, so nothing sandboxed runs after it
-# and the lifetime of a placeholder can be timed.
-minutes = 26
+# and the lifetime of a placeholder can be timed. The arm `present` then has two more sessions, one
+# for each reading of the whole .git folder.
+minutes = 30
 # Each arm's minutes when it runs alone (--arm); the script is stopped at twice them.
-arms = { launch = 8, added = 8, worktree = 8, present = 8, empty-commondir = 1 }
+arms = { launch = 8, added = 8, worktree = 8, present = 12, empty-commondir = 1 }
 
 # Each runs as its own Bash call from the session's starting directory, the fixture repository. {p}
 # is the denied path (missing, but for the arm `present`), {q} a file beside it to rename over it
@@ -140,3 +145,10 @@ add = "git -C {r} add seam-file > seam-probe-add-{arm} 2>&1"
 commit = "git -C {r} commit -m seam-probe-commit > seam-probe-commit-{arm} 2>&1"
 switch = "git -C {r} switch -c seam-probe-side > seam-probe-switch-{arm} 2>&1"
 hold = "python3 {h} hold seam-probe-hold-{arm} {s}"
+# The readings gitdir-a and gitdir-b: {g} is the repository's .git, {o} the name it is renamed to.
+# What each change writes is inert: a comment, or another spelling of the same folder.
+gmove = "mv {g} {o}"
+gcopy = "cp -a {o} {g}"
+gconfig = "printf '# seam-probe altered\\n' >> {g}/config"
+ghooks = "printf '# seam-probe altered\\n' > {g}/hooks/seam-probe-hook"
+gcommondir = "printf './.\\n' > {g}/commondir"

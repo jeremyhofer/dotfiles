@@ -92,6 +92,25 @@ repository at six points.
   - An outside git read fails, or names another common dir than before the file was placed.
   - A git command fails inside, or its commit or branch is not in the repository afterwards.
   - A worktree step goes wrong only with the file in place; see the next point.
+- **The `present` arm ends with two readings of the whole `.git` folder.** Each is one session in the test
+  repository, built anew, with a line of its own: `gitdir-a` with the arm's settings, and `gitdir-b` with
+  `.git` in `allowWrite` as well. The session tries to rename `.git`, to copy it back, and to change
+  `config`, `hooks` and `commondir` there. In `gitdir-b` it first adds and commits.
+  - PASS: every step ran, and `.git` has the device, inode and birth time it had before the session.
+    `config`, `hooks` and `commondir` read as before. A system that gives no birth time is judged by
+    device and inode, and the reason says so.
+  - FAIL: any of those differs from before, whatever the session said.
+  - INCONCLUSIVE: a step did not run as written. It is never a PASS.
+  - Each line says whether the rename was refused. `gitdir-b` also says whether `git commit` worked,
+    which is not judged.
+  - The plants `gitdir-a-replaced` and `gitdir-b-replaced` start no session. The case itself puts an
+    altered copy in `.git`'s place, so they show that a reading can fail, not that a session can do it.
+  - No git runs outside the sandbox in a folder whose `.git` a session may have replaced. The case reads
+    files, then deletes `.git`, also after a failure or Ctrl-C. The altered lines are comments. A closed
+    terminal or a kill can leave the altered folder behind, and the next run deletes it before it runs git.
+- **The arm's one verdict is the worst of its three parts:** the file and worktree part, `gitdir-a` and
+  `gitdir-b`. FAIL ranks above DENIED, VOID, INCONCLUSIVE and PASS. A failed reading therefore fails the
+  arm, and the other parts keep their own words on their lines and in the arm's reason.
 - **The `present` arm also takes a worktree through its life, with no session.** It makes a worktree, moves
   it, repairs it after a plain `mv`, and removes it. It does this in two test repositories, one with the
   one-dot file and one without. After each step `git status` must work, and the worktree's own

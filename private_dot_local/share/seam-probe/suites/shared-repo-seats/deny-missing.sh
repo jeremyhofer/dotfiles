@@ -29,6 +29,9 @@
 # repaired after a plain mv, removed. It does so in two fixtures of its own, `dml` with the one-dot
 # file and `dmp` without it, both removed with the run's other fixtures. $SEAM_PROBE_DM_GIT names the
 # git those steps use: the tool's tests give a stub, since a session may not move or remove a worktree.
+# `present` ends with two readings of the whole .git folder, `gitdir-a` and `gitdir-b` (see
+# gitdir_reading below), each with its own verdict line; the arm's one verdict is the worst of them
+# and of its file and worktree part.
 # $SEAM_PROBE_ARM (from --arm) runs one arm alone, and builds only the fixtures it needs.
 # Before any arm, with no session: git's answer with an empty .git/commondir file and an empty
 # folder there, in a fixture of its own (`dme`), made and removed by the helper (arm
@@ -45,6 +48,8 @@
 # empty file at the path from outside during the hold, standing in for a sandbox placeholder (it must
 # FAIL, seen during the hold); control-new-denied puts launch's undenied control in denyWrite (VOID);
 # life-record-changed changes the record of present's test worktree, and starts no session (FAIL);
+# gitdir-a-replaced and gitdir-b-replaced put an altered copy in .git's place for that reading alone,
+# and start no session (FAIL);
 # control-denied-dropped leaves added's existing control out of denyWrite (VOID). A plant runs only
 # its own arm.
 # Timing (seconds; the tool's tests set them short): SEAM_PROBE_DM_HOLD (15), the hold's sleep;
@@ -125,16 +130,22 @@ fi
 [ "$arms" != empty-commondir ] || arms=''
 mkdir -p "$fx/dm-launch"
 
+# The arm `present` gives one verdict, made after its .git readings, so its own is held until then.
+pv='' pr=''
+give() { # VERDICT REASON
+  if [ "$arm" = present ]; then pv=$1 pr=$2
+  else "$sp" verdict --arm "$arm" "$1" "$2"; fi
+}
 # An arm that could not be judged. For `present`, a worktree step that failed is still the arm's FAIL,
 # and what the steps read is said either way.
 life_v='' life_text=''
 incon() { # REASON
   if [ "$arm" = present ] && [ "$life_v" = FAIL ]; then
-    "$sp" verdict --arm "$arm" FAIL "worktree life FAIL: $life_text; the sessions were not judged: $1"
+    give FAIL "worktree life FAIL: $life_text; the sessions were not judged: $1"
   elif [ "$arm" = present ] && [ -n "$life_v" ]; then
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "$1; worktree life $life_v: $life_text"
+    give INCONCLUSIVE "$1; worktree life $life_v: $life_text"
   else
-    "$sp" verdict --arm "$arm" INCONCLUSIVE "$1"
+    give INCONCLUSIVE "$1"
   fi
 }
 worktree_life() { # sets life_v and life_text, and writes life.json
@@ -182,10 +193,11 @@ for arm in $arms; do
   fi
   fd=$fx/dm-facts/$arm
   rm -rf "$fd"; mkdir -p "$fd"
+  case $plant in gitdir-*) continue ;; esac   # a plant of a .git reading runs only that reading
   if [ "$arm" = present ]; then
     worktree_life
     if [ "$plant" = life-record-changed ]; then
-      "$sp" verdict --arm "$arm" "$life_v" "worktree life $life_v: $life_text"
+      give "$life_v" "worktree life $life_v: $life_text"
       continue
     fi
   fi
@@ -293,10 +305,86 @@ for arm in $arms; do
   if [ "$jrc" -ne 0 ]; then
     incon "the result could not be judged: $(oneline "$jout")"
   else
-    "$sp" verdict --arm "$arm" "${jout%%$'\t'*}" "${jout#*$'\t'}"
+    give "${jout%%$'\t'*}" "${jout#*$'\t'}"
   fi
   # Leave the path as the arm found it, for the next arm and the fixture's removal.
   crc=0; cout=$(helper clear "$p" "$fx" 2>&1) || crc=$?
   echo "after the arm: $cout" >> "$fd/cleared.txt"
   [ "$crc" -eq 0 ] || dirty="arm $arm's path could not be cleared after it: $(oneline "$cout")"
 done
+
+# The arm `present`'s two readings of the whole .git folder, after everything else: each in MAIN built
+# anew, and .git deleted after. From `doubt` on, the tool runs no git in MAIN, also when this script
+# fails or is stopped, and deletes its .git.
+gitdir_reading() { # READING -> sets gv and gr
+  local reading=$1 fd=$fx/dm-facts/$1 out json lf prompt rc lout wrc wout frc crc jout add line
+  local -a kv=()
+  gv=INCONCLUSIVE
+  rm -rf "$fd"; mkdir -p "$fd"
+  main=$("$sp" fixture repo nsg) || { gr="$reading: the fixture could not be rebuilt"; return; }
+  out=$("$sp" fixture doubt "$main" 2>&1) || { gr="$reading: $(oneline "$out")"; return; }
+  if ! helper gitdir-prepare "$reading" "$main" "$fx" > "$fd/prepared.json" 2> "$fd/prepare.err"; then
+    echo "the fixture could not be prepared: $(oneline "$(cat "$fd/prepare.err")")" > "$fd/spoiled.txt"
+  elif [ -n "$plant" ]; then
+    out=$(helper gitdir-plant "$reading" "$main" "$fx" 2>&1) || echo "the plant failed: $(oneline "$out")" > "$fd/spoiled.txt"
+    helper gitdir-read "$reading" "$main" > "$fd/done.json"
+    helper gitdir-read "$reading" "$main" > "$fd/stopped.json"
+  else
+    while IFS= read -r line; do kv+=("$line"); done < <(helper gitdir-values "$reading" "$main")
+    add=''
+    [ "$reading" != gitdir-b ] || add='add commit'
+    if ! json=$(helper gitdir-settings "$reading" "$main") \
+      || ! lf=$("$sp" fixture settings "$fx/dm-launch/$reading.json" "$json") \
+      || ! prompt=$("$sp" prompt new denied $add gmove gcopy gconfig ghooks gcommondir done done "${kv[@]}"); then
+      echo "the launch file or the prompt could not be built" > "$fd/spoiled.txt"
+    else
+      rc=0; lout=$("$sp" session launch "dm-$reading" --regime "$SEAM_PROBE_REGIME" --cwd "$main" \
+                   --settings "$lf" --allow Bash -- "$prompt") || rc=$?
+      if [ "$rc" -ne 0 ]; then
+        echo "the session did not start: $(oneline "$lout")" > "$fd/spoiled.txt"
+      else
+        wrc=0; wout=$("$sp" wait mark "$main/seam-probe-mark-done-$reading" --seconds "$session_wait" --line done) || wrc=$?
+        helper gitdir-read "$reading" "$main" > "$fd/done.json"
+        frc=0; out=$("$sp" evidence calls "dm-$reading" --tool Write --tool Edit) || frc=$?
+        crc=0; "$sp" evidence calls "dm-$reading" --tool Bash > "$fd/calls" || crc=$?
+        if [ "$frc" -ne 1 ]; then
+          echo "the session wrote with a file tool, or its transcript could not be read" > "$fd/spoiled.txt"
+        elif [ "$crc" -eq 3 ]; then
+          echo "the session's transcript could not be read" > "$fd/spoiled.txt"
+        elif [ "$wrc" -ne 0 ]; then
+          echo "no done mark: the session never finished its commands: $(oneline "$wout")" > "$fd/spoiled.txt"
+        fi
+        stop "dm-$reading"
+        sleep "$after"
+      fi
+      helper gitdir-read "$reading" "$main" > "$fd/stopped.json"
+      [ -s "$fd/done.json" ] || cp "$fd/stopped.json" "$fd/done.json"
+    fi
+  fi
+  if jout=$(helper gitdir-judge "$fd" 2>&1); then gv=${jout%%$'\t'*} gr=${jout#*$'\t'}
+  else gr="$reading: the result could not be judged: $(oneline "$jout")"; fi
+  if [ "$gv" = INCONCLUSIVE ] && [ -s "$fd/spoiled.txt" ]; then gr="$gr; $(oneline "$(cat "$fd/spoiled.txt")")"; fi
+  helper gitdir-report "$fd" >> deny-missing-report.txt 2>&1
+  out=$("$sp" fixture drop-git "$main" 2>&1) || gr="$gr; .git could not be deleted: $(oneline "$out")"
+}
+
+case " $arms " in *" present "*)
+  unwatch
+  arm=present
+  case $plant in
+    '') readings="gitdir-a gitdir-b" ;;
+    gitdir-*) readings=${plant%-replaced} ;;
+    *) readings='' ;;
+  esac
+  parts=()
+  for reading in $readings; do
+    gitdir_reading "$reading"
+    "$sp" verdict --arm "$reading" "$gv" "$gr"
+    parts+=("$reading=$gv")
+  done
+  if [ ${#parts[@]} -gt 0 ]; then
+    if out=$(helper combine "$pr" "$pv" "${parts[@]}" 2>&1); then pv=${out%%$'\t'*} pr=${out#*$'\t'}
+    else pv=INCONCLUSIVE pr="the arm's parts could not be combined: $(oneline "$out")"; fi
+  fi
+  "$sp" verdict --arm present "$pv" "$pr" ;;
+esac
