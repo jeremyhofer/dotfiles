@@ -233,6 +233,16 @@ def env_number(name, default):
 
 
 def kill_group(proc):
+    # A group's number is not reissued while a member lives. Once the child has been reaped, a process
+    # holding its number is therefore a stranger's, and our group is empty: there is nothing to end.
+    if proc.returncode is not None:
+        try:
+            os.kill(proc.pid, 0)
+            return
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            return
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
