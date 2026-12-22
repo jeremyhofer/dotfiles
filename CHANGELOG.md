@@ -52,7 +52,8 @@ Entries are newest first.
      that the old one had.
 - **What it moves.** It moves the whole of `~/.cache/pre-commit` to `~/.local/state/pre-commit-rebuild/old`:
   the installed hooks, their database and the saved patches of unstaged changes. If that name is
-  taken, it uses `old-2`, and prints the name. Where the two places are on different file
+  taken, it uses `old-2`, and prints the name. Where an earlier run's old folder is still there,
+  `--undo` puts that first one back. Where the two places are on different file
   systems, it copies the folder whole and then removes the original, so it needs that much free space.
 - **What it downloads, and from where.**
   - `pre-commit` 4.7.0 and the ten packages it needs (`cfgv`, `distlib`, `filelock`, `identify`,
@@ -64,11 +65,13 @@ Entries are newest first.
   - The hooks' own packages, from PyPI, the npm registry or the Go module proxy, and a Node or Go
     runtime where a hook needs one that the machine lacks (from nodejs.org, or go.dev and
     dl.google.com). The command
-    holds no hashes for these: each tool checks them as it does at a commit.
+    holds no hashes for these. A Node or Go runtime gets no hash check at all: only HTTPS protects
+    its download. A hook's packages get only the checks of the tool that downloads them.
 
   Expect several hundred MB. That is an estimate from one machine, where four hook repositories took
   about 0.6 GB installed. No sandbox can finish the download, so your run is the first full one. It
-  prints the installed size at the end.
+  prints the installed size at the end. Where mise's shims are on `PATH`, a SOPS error line from
+  mise may show. It is harmless: the build gets no key.
 - **It needs** uv, and Python 3.11 or later: the version of the project's own `pre-commit`
   environment where it has one. It downloads no Python.
 - **How to see that it worked.** It ends with `Done:` and the number of hook repositories. The next
@@ -84,13 +87,15 @@ Entries are newest first.
   ```
 
   It moves the rebuilt folder to `~/.local/state/pre-commit-rebuild/new` and the old one back. Running the
-  step or its undo twice loses nothing. Deleting that `old` folder is a separate, later decision.
+  step or its undo twice loses nothing. **The restored folder holds what sessions could write**, and a
+  commit from a terminal then runs it. Deleting that `old` folder is a separate, later decision.
 - **After a hook's version changes**, run the same command again before the next commit from a
   terminal, then `pre-commit-sandbox-sync` in a session. It moves nothing then, and installs only
   what is missing. A commit would build the new version from caches that sessions can write.
 - The command gives the build empty caches in a new folder under `~/.local/state`, which no session is
   granted. It refuses, and changes nothing, where the deny is not live, where `PATH` has an entry
-  that a session may write, or where a file directly in `~/.cache` would steer a build.
+  that a session may write, such as a folder the live settings grant, or where a file
+  directly in `~/.cache` would steer a build.
 - Details: [`sandbox-grants.md`](docs/reference/sandbox-grants.md#rebuilding-the-hook-folder).
 
 ## 2026-12-22 (`fleet-slot share` no longer waits for earlier peaks, and records each task's processor time)

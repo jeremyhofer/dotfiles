@@ -22,19 +22,24 @@ WHAT A RUN DOES.
      project's own copy of `pre-commit` is not used: it sits in the project, where a session may write.
   3. It moves ~/.cache/pre-commit to ~/.local/state/pre-commit-rebuild/old, or to the next free name
      (old-2). On another file system it copies the folder whole first, then removes the original.
+     Where an earlier run's old folder is still there, --undo puts that first one back, and the one
+     moved now is kept beside it.
   4. It runs `pre-commit install-hooks` once for each project.
-  5. It deletes its work folder, which held the caches, and prints what is installed.
+  5. It deletes its work folder, which held the caches, and prints what is installed. A work folder
+     that an earlier run left is named with its size, and not deleted.
 A later run finds its own mark in the hook folder, moves nothing and installs only what is missing.
 So the same command goes on after a failed download, and installs a hook's new version.
 
 --undo moves the new folder to ~/.local/state/pre-commit-rebuild/new, or the next free name, and the old one
-back. It deletes no hook. A second --undo finds nothing to do.
+back. It deletes no hook. A second --undo finds nothing to do. The restored folder holds what
+sessions could write, and a commit from a terminal then runs it.
 
 WHAT IT CHECKS. The live Claude Code settings deny writes into the hook folder, and grant none into
 the folders used here. The terminal uses the default hook folder. PATH has no entry that a session
-is known to be able to write. No file directly in ~/.cache would steer a build: rustup, mise, Go and
+is known to be able to write, or that the settings grant. No file directly in ~/.cache would steer a build: rustup, mise, Go and
 others look for configuration in each folder above the one they work in. Of the terminal's variables
 a build gets only those in KEEP.
+A mise shim on PATH may print a SOPS error during a run. It is harmless: a build gets no key.
 
 WHAT IT TRUSTS. Each PROJECT's .pre-commit-config.yaml as it stands, as a commit there does. Read the
 `repo:` lines first. Also the person's own configuration files, and the programs on PATH.
@@ -184,6 +189,9 @@ NEW = os.path.join(OWN, "new")
 RECORD = os.path.join(OWN, "record.json")
 
 # The variables of the terminal a build gets: who and where, the network, and where packages are.
+# SOPS_AGE_KEY_FILE stays out: it names a private key, and a build runs other people's code. build_env
+# sets MISE_SOPS_STRICT=false instead, so that a mise shim goes on where the home's mise settings hold
+# a SOPS file that it then can't decrypt.
 KEEP = ("HOME USER LOGNAME LANG LANGUAGE LC_ALL LC_CTYPE TERM PATH SSH_AUTH_SOCK XDG_CONFIG_HOME XDG_DATA_HOME"
         " XDG_STATE_HOME MISE_DATA_DIR MISE_CONFIG_DIR http_proxy https_proxy no_proxy all_proxy HTTP_PROXY"
         " HTTPS_PROXY NO_PROXY ALL_PROXY SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE CURL_CA_BUNDLE"
@@ -229,7 +237,9 @@ def caches(work):
 def build_env(work):
     env = {name: os.environ[name] for name in KEEP if name in os.environ}
     env.update(caches(work))
-    env.update(TMPDIR=os.path.join(work, "tmp"), PRE_COMMIT_HOME=HOOKS)
+    # virtualenv would otherwise download into its cache in the background, after it has returned.
+    env.update(TMPDIR=os.path.join(work, "tmp"), PRE_COMMIT_HOME=HOOKS, MISE_SOPS_STRICT="false",
+               VIRTUALENV_NO_PERIODIC_UPDATE="1")
     return env
 
 
@@ -270,9 +280,10 @@ def check_settings():
             if inside(used, folder) or inside(folder, used):
                 raise Refused("%s grants every session writes into %s (sandbox.filesystem.allowWrite, %s)"
                               % (name, used, entry))
+    return [folder for folder in map(granted_folder, granted) if os.path.isabs(folder)]
 
 
-def session_writable(entry):
+def session_writable(entry, granted=()):
     """Why a session may be able to write the PATH entry, or None."""
     if not os.path.isabs(entry):
         return "it is not an absolute path"
@@ -281,6 +292,9 @@ def session_writable(entry):
                    os.path.join(HOME, "Library/Caches"), "/tmp", os.environ.get("TMPDIR") or "/tmp"):
         if inside(entry, folder) or inside(real, os.path.realpath(folder)):
             return "it is in %s" % folder
+    for folder in granted:
+        if inside(entry, folder) or inside(real, os.path.realpath(folder)):
+            return "it is in %s, which sandbox.filesystem.allowWrite grants every session" % folder
     for start in (entry, real):
         while inside(start, HOME) and start != HOME:
             if os.path.lexists(os.path.join(start, ".git")):
@@ -289,9 +303,9 @@ def session_writable(entry):
     return None
 
 
-def check_path():
+def check_path(granted):
     for entry in os.environ.get("PATH", "").split(os.pathsep):
-        why = session_writable(entry)
+        why = session_writable(entry, granted)
         if why:
             raise Refused("a session may be able to write the PATH entry '%s': %s. Run this from a new terminal, "
                           "outside any project's environment" % (entry, why))
@@ -354,6 +368,26 @@ def relocate(source, target):
     remove(holder)
 
 
+def discard(work):
+    """Remove a run's work folder. Where that fails, say so and name it; return whether it is gone."""
+    try:
+        remove(work)
+        return True
+    except OSError as error:
+        warn("the work folder %s could not be removed (%s). It holds this run's downloads and caches; no hook "
+             "needs it" % (work, error))
+        return False
+
+
+def name_leftovers():
+    """Say which work folders earlier runs left. The caller holds the lock, so no run is using one."""
+    for name in sorted(os.listdir(OWN)):
+        folder = os.path.join(OWN, name)
+        if name.startswith("work-") and os.path.isdir(folder):
+            print("An earlier run left its work folder %s (%s). It holds downloads and caches, and this command "
+                  "does not delete it." % (folder, size(folder)))
+
+
 def free(name):
     """name, or the first of name-2, name-3... that nothing has."""
     found, number = name, 1
@@ -371,10 +405,11 @@ def read_record():
         return {"old": None, "mark": None}
 
 
-def write_record(old, mark):
+def write_record(old, mark, later):
+    """old is the folder --undo restores, and later those that runs moved after it."""
     partial = RECORD + ".partial"
     with open(partial, "w", encoding="utf-8") as handle:
-        json.dump({"old": old, "mark": mark}, handle)
+        json.dump({"old": old, "mark": mark, "later": later}, handle)
     os.replace(partial, RECORD)
 
 
@@ -408,41 +443,63 @@ def hooks_lock():
 
 
 def start_folder():
-    """Leave a hook folder that this tool made, and return where the old one is, or None."""
+    """Leave a hook folder that this tool made, and return where the old one is, or None. The old one is
+    the first that was moved and is still there; a run never puts a later folder in its place."""
     record = read_record()
     old = record["old"] if record["old"] and os.path.isdir(record["old"]) else None
+    later = [folder for folder in record.get("later", []) if os.path.isdir(folder)]
     if is_marked(record["mark"]):
         print("%s was made by this command, so it is not moved again. What is missing is added." % HOOKS)
         return old
-    if os.path.isdir(HOOKS) and os.listdir(HOOKS):
-        old = free(OLD)
+    if old and record["mark"] is None:
+        print("An earlier run stopped after it moved the old folder to %s and before it marked the new one." % old)
+    if os.path.isdir(HOOKS) and set(os.listdir(HOOKS)) - {MARK}:
+        target = free(OLD)
+        if old:
+            later.append(target)
+            print("`%s --undo` still puts back %s. What is in %s now is kept apart from it." % (NAME, old, HOOKS))
         with hooks_lock():
-            write_record(old, None)
-            print("Moving %s to %s" % (HOOKS, old), flush=True)
-            relocate(HOOKS, old)
+            write_record(old or target, None, later)
+            print("Moving %s to %s" % (HOOKS, target), flush=True)
+            relocate(HOOKS, target)
+        old = old or target
     os.makedirs(HOOKS, exist_ok=True)
     mark = uuid.uuid4().hex
     with open(os.path.join(HOOKS, MARK), "w", encoding="utf-8") as handle:
         handle.write(mark)
-    write_record(old, mark)
+    write_record(old, mark, later)
     return old
 
 
 def undo():
-    old = read_record()["old"]
+    record = read_record()
+    old = record["old"]
     if not old or not os.path.isdir(old):
         print("There is nothing to undo: no folder that this command moved is left. Nothing changed.")
         return 0
-    with hooks_lock():
-        if os.path.isdir(HOOKS) and os.listdir(HOOKS):
-            new = free(NEW)
-            relocate(HOOKS, new)
-            print("The rebuilt hooks are now in %s" % new)
-        elif os.path.isdir(HOOKS):
-            os.rmdir(HOOKS)
-        relocate(old, HOOKS)
-    os.unlink(RECORD)
+    try:
+        with hooks_lock():
+            if os.path.isdir(HOOKS) and os.listdir(HOOKS):
+                new = free(NEW)
+                relocate(HOOKS, new)
+                print("The rebuilt hooks are now in %s" % new)
+            elif os.path.isdir(HOOKS):
+                os.rmdir(HOOKS)
+            relocate(old, HOOKS)
+        os.unlink(RECORD)
+    except (OSError, shutil.Error, KeyboardInterrupt) as error:
+        warn("the undo stopped: %s" % (str(error) or "interrupted"))
+        if os.path.isdir(old):
+            warn("the old folder is whole in %s. Run `%s --undo` again to put it back. Until then, make no commit "
+                 "from a terminal in a project that uses pre-commit" % (old, NAME))
+        else:
+            warn("the old folder is back at %s" % HOOKS)
+        return 1
     print("The old folder is put back at %s" % HOOKS)
+    print("It holds what sessions could write before the deny, and a commit from a terminal now runs it.")
+    for folder in record.get("later", []):
+        if os.path.isdir(folder):
+            print("A folder that a later run moved is still at %s" % folder)
     return 0
 
 
@@ -523,6 +580,7 @@ def others(folder, projects):
 def rebuild(projects):
     print("This downloads %s and what it needs, and each hook repository below with its packages.\n"
           "A hook in Node or Go may bring its own runtime or compiler. Expect several hundred MB." % PRE_COMMIT)
+    print("A SOPS error line from mise may show below. It is harmless: the build gets no key.")
     for project in projects:
         with open(os.path.join(project, CONFIG), encoding="utf-8", errors="replace") as handle:
             for repo in re.findall(r"^[\s-]*repo:\s*(\S+)", handle.read(), re.M):
@@ -540,7 +598,18 @@ def rebuild(projects):
             warn("the hook folder was not moved, and nothing in it changed. Run the same command again to go on. "
                  "Until it ends with `Done:`, make no commit from a terminal in a project that uses pre-commit")
             return 1
-        old = start_folder()
+        try:
+            old = start_folder()
+        except failures as error:
+            warn("the move stopped: %s" % (str(error) or "interrupted"))
+            old = read_record()["old"]
+            if old and os.path.isdir(old):
+                warn("the old folder is whole in %s. Run the same command again to go on, or `%s --undo` to put it "
+                     "back" % (old, NAME))
+            else:
+                warn("the old folder is still at %s, not moved. Run the same command again to go on" % HOOKS)
+            warn("until then, make no commit from a terminal in a project that uses pre-commit")
+            return 1
         try:
             for project, (repository, python) in zip(projects, fetched):
                 install(project, repository, python, work)
@@ -556,11 +625,12 @@ def rebuild(projects):
             return 1
         used = size(work)
     finally:
-        remove(work)
+        gone = discard(work)
     built = [where for where in rows(HOOKS, "SELECT path FROM repos")
              if any("env-" in name for name in os.listdir(where))]
-    print("\nDone: %d hook %s installed in %s, %s. The work folder reached %s and is deleted."
-          % (len(built), "repository is" if len(built) == 1 else "repositories are", HOOKS, size(HOOKS), used))
+    print("\nDone: %d hook %s installed in %s, %s. The work folder reached %s and %s."
+          % (len(built), "repository is" if len(built) == 1 else "repositories are", HOOKS, size(HOOKS), used,
+             "is deleted" if gone else "is left at " + work))
     print("To see that it worked: the next commit from a terminal prints no 'Installing environment'.")
     if old:
         print("The old hooks are in %s. `%s --undo` puts them back." % (old, NAME))
@@ -584,11 +654,11 @@ def main(argv):
         check_hook_folder()
         if not undoing:
             projects = check_projects(argv)
-            check_settings()
-            check_path()
+            check_path(check_settings())
             check_steering()
         os.makedirs(OWN, mode=0o700, exist_ok=True)
         with lock(os.path.join(OWN, "lock"), "another run of this command is not done yet", "ab"):
+            name_leftovers()
             return undo() if undoing else rebuild(projects)
     except Refused as why:
         warn("%s. Nothing changed." % why)

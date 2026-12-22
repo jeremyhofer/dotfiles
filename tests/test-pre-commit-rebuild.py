@@ -618,7 +618,8 @@ def test_a_mark_that_a_session_left_in_the_folder_does_not_stop_the_move(at):
     assert (at.old / ".rebuilt").read_text() == "planted"
 
 
-@pytest.mark.parametrize("name", ["PIP_CONFIG_FILE", "GOFLAGS", "PYTHONPATH", "NODE_OPTIONS", "VIRTUALENV_SEEDER"])
+@pytest.mark.parametrize("name", ["PIP_CONFIG_FILE", "GOFLAGS", "PYTHONPATH", "NODE_OPTIONS", "VIRTUALENV_SEEDER",
+                                  "SOPS_AGE_KEY_FILE"])
 def test_a_variable_of_the_terminal_that_steers_a_build_does_not_reach_it(at, name):
     done = at.rebuild(**{name: "/nowhere"}, tool=copy_of(
         at, ("    env.update(caches(work))\n", "    env.update(caches(work))\n    print('ENV', sorted(env))\n")))
@@ -704,6 +705,112 @@ def test_it_says_which_other_projects_the_old_folder_served(at):
             db.execute("INSERT INTO configs VALUES (?)", (str(path),))
     done = at.rebuild()
     assert str(other) in done.stdout and "gone" not in done.stdout
+
+
+# --- what the first read of the tool found ------------------------------------------------------
+
+# A fixture's own folders are under /tmp, which the tool refuses on PATH.
+TMP_OK = (', "/tmp", os.environ.get("TMPDIR") or "/tmp"):', '):')
+
+
+def test_a_mise_shim_on_path_does_not_stop_the_build(at):
+    """A shim loads the home's mise settings, which decrypt a file with a key the build does not get."""
+    shims = at.tmp / "shims"
+    shims.mkdir()
+    for program in ("uv", "git"):
+        real = shutil.which(program, path=PATH)
+        (shims / program).write_text('#!/bin/sh\n[ "$MISE_SOPS_STRICT" = false ] || { echo "no SOPS key" >&2; exit 1; }\n'
+                                     'exec "%s" "$@"\n' % real)
+        (shims / program).chmod(0o755)
+    done = at.rebuild(tool=copy_of(at, TMP_OK), PATH=str(shims) + os.pathsep + PATH)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert at.output() == "clean-py\n"
+
+
+def test_virtualenv_starts_no_update_in_the_background(at):
+    done = at.rebuild(tool=copy_of(at, (
+        "    env.update(caches(work))\n",
+        "    env.update(caches(work))\n    import atexit\n"
+        "    atexit.register(lambda: print('UPDATE', env.get('VIRTUALENV_NO_PERIODIC_UPDATE')))\n")))
+    assert done.returncode == 0 and "UPDATE 1" in done.stdout, done.stdout + done.stderr
+
+
+def test_a_work_folder_that_cannot_be_removed_does_not_fail_a_good_install(at):
+    done = at.rebuild(tool=copy_of(at, ("    shutil.rmtree(folder)\n",
+                                        "    raise OSError(errno.ENOTEMPTY, 'still writing')\n")))
+    assert done.returncode == 0 and "Done:" in done.stdout, done.stdout + done.stderr
+    work, = at.own.glob("work-*")
+    assert str(work) in done.stderr and "is deleted" not in done.stdout, done.stdout + done.stderr
+
+
+COPY = "        shutil.copytree(source, copy, symlinks=True)\n"
+SET_ASIDE = '    os.rename(source, os.path.join(holder, "original"))\n'
+STOPS = {"interrupt": "raise KeyboardInterrupt", "full-disk": "raise OSError(errno.ENOSPC, 'No space left on device')"}
+
+
+@pytest.mark.parametrize("stop", STOPS)
+def test_a_run_stopped_while_it_copies_says_where_the_old_folder_is(at, stop):
+    at.used()
+    before = tree(at.hooks)
+    done = at.rebuild(tool=copy_of(at, OTHER_DISK, (COPY, "        %s\n" % STOPS[stop])))
+    assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr
+    assert "still at %s," % at.hooks in done.stderr and "Run the same command again" in done.stderr, done.stderr
+    assert tree(at.hooks) == before and not at.old.exists()
+
+
+@pytest.mark.parametrize("stop", STOPS)
+def test_a_run_stopped_after_the_copy_says_where_the_old_folder_is(at, stop):
+    at.used()
+    before = tree(at.hooks)
+    done = at.rebuild(tool=copy_of(at, OTHER_DISK, (SET_ASIDE, "    %s\n" % STOPS[stop])))
+    assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr
+    assert "whole in %s" % at.old in done.stderr and "--undo" in done.stderr, done.stderr
+    assert tree(at.old) == before
+    assert at.rebuild().returncode == 0 and at.run("--undo").returncode == 0
+    assert tree(at.hooks) == before
+
+
+@pytest.mark.parametrize("stop", STOPS)
+def test_an_undo_stopped_while_it_moves_says_where_the_old_folder_is(at, stop):
+    at.used()
+    before = tree(at.hooks)
+    assert at.rebuild().returncode == 0
+    done = at.run("--undo", tool=copy_of(at, OTHER_DISK, (COPY, "        %s\n" % STOPS[stop])))
+    assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr
+    assert "whole in %s" % at.old in done.stderr and "--undo` again" in done.stderr, done.stderr
+    assert at.run("--undo").returncode == 0 and tree(at.hooks) == before
+
+
+def test_after_a_run_that_died_before_its_mark_the_undo_restores_the_first_old_folder(at):
+    at.used()
+    before = tree(at.hooks)
+    stop = ("    os.makedirs(HOOKS, exist_ok=True)\n", "    os._exit(9)\n")
+    assert at.rebuild(tool=copy_of(at, stop)).returncode == 9
+    at.hooks.mkdir()
+    (at.hooks / "later").write_text("what a commit built since")
+    done = at.rebuild()
+    assert done.returncode == 0 and "An earlier run stopped" in done.stdout, done.stdout + done.stderr
+    assert tree(at.old) == before and (at.own / "old-2/later").exists()
+    done = at.run("--undo")
+    assert done.returncode == 0 and str(at.own / "old-2") in done.stdout, done.stdout + done.stderr
+    assert tree(at.hooks) == before
+
+
+def test_it_refuses_a_path_entry_that_only_the_live_list_grants(at):
+    at.used()
+    at.settings(deny=[DENY], write=["//nonexistent-granted/**"])
+    done = at.rebuild(PATH=PATH + os.pathsep + "/nonexistent-granted/bin")
+    assert done.returncode == 2 and "allowWrite" in done.stderr, done.stdout + done.stderr
+    assert "/nonexistent-granted/bin" in done.stderr and (at.hooks / "patch1").exists()
+
+
+def test_a_later_run_names_a_work_folder_that_was_left_and_keeps_it(at):
+    left = at.own / "work-left"
+    left.mkdir(parents=True)
+    (left / "big").write_bytes(b"x" * 3_000_000)
+    done = at.rebuild()
+    assert done.returncode == 0 and "%s (3 MB)" % left in done.stdout, done.stdout + done.stderr
+    assert (left / "big").exists()
 
 
 if __name__ == "__main__":

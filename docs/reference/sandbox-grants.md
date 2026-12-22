@@ -171,7 +171,12 @@ A build has three ways in for a program that a session wrote. The command closes
   before the old folder moves. A change of version makes that list again, as the comment above it says.
 
 It trusts the project's `.pre-commit-config.yaml`, your own configuration files and the programs on
-`PATH`. A commit from a terminal still runs the project's own `pre-commit`.
+`PATH`, and refuses a `PATH` entry that a session may write, the live `allowWrite` folders among them.
+A commit from a terminal still runs the project's own `pre-commit`.
+
+A build gets no SOPS key path. It runs with `MISE_SOPS_STRICT=false`, so that a mise shim goes on where
+mise's settings hold a file it can't decrypt. The command holds no hashes for what the hooks download,
+and a Node or Go runtime gets no hash check at all.
 
 ## A domain's own grants
 
