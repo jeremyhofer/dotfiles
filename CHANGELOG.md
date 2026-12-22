@@ -51,6 +51,17 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (`stage`, `handoff --set` and `place` refuse planted links; nothing to do)
+
+Nothing to do, unless you link something inside the `fleet-canonicals` state folder yourself. A state
+folder that is a link, or that sits under one, still works, and so does a linked handoffs directory.
+
+These three commands now refuse a symbolic link at a path they write or read below the state folder.
+They refuse one at a handoff's name in the handoffs tree and at the draft, too. They also refuse a hard link at a pointer
+or at a staged or stub handoff. The refusal names the path, and nothing is written. Before, a link
+that another session left there could carry a write, or publish a file, outside the folder.
+`fleet-canonicals --help`, under `place`, has the rule.
+
 ## 2026-12-22 (a launch text no longer sets the presence mark; nothing to do)
 
 Nothing to do. `fleet-canonicals` no longer counts two texts as typed by a person, in the presence

@@ -362,6 +362,14 @@ than the launch directory and its repository root.
    before and after placing, and refuses when it changed. `stage` waits 60 s for the lock, then
    refuses with nothing staged. A lock file that is a symlink, has two links or is not a regular
    file refuses both. `request refresh` and a `place` run by hand take no lock.
+
+   **`stage`, `handoff --set` and `place` follow no planted link.** Every seat can write
+   `$FLEET_STATE`, so any of them can leave a symbolic link there. The three commands refuse one
+   below `$FLEET_STATE`, at a handoff's name in the handoffs tree, and at the draft. They also refuse
+   a hard link at a pointer or at a staged or stub handoff. The refusal names the path, writes
+   nothing and exits non-zero. Each file is written under a temporary name and renamed into place.
+   Links at or above `$FLEET_STATE` and the handoffs directory are your own setup, and are followed.
+   `place` reads every seat's pointer, so a link at one pointer stops it, under `--seat` too.
 4. The human runs `fleet-canonicals refresh <name>`. The successor reads the staged copy: placing
    is not a prerequisite for continuity.
 5. Later, on **the same machine**, the hub runs `fleet-canonicals place --dry-run`, then `place`.

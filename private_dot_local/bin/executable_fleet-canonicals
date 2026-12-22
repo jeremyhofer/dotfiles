@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import calendar
 import datetime
+import errno
 import fnmatch
 import hashlib
 import importlib.machinery
@@ -352,6 +353,13 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     --seat NAME places, reports and prunes only that declared canonical's
                     dated handoffs (not one of a canonical whose name extends NAME);
                     `request refresh` runs it before it writes the request.
+                    LINKS. `stage`, `handoff --set` and `place` follow no symbolic link below the
+                    state folder, at a handoff's name in the handoffs tree, or at the draft. Each
+                    refuses such a link, names the path, writes nothing and exits non-zero. They
+                    also refuse a hard link at a pointer or a staged or stub handoff. Links at or
+                    above the state folder and the handoffs directory are followed: they are your
+                    setup. `place` reads every seat's pointer, so a link at one stops it, under
+                    --seat too.
   dedupe [--dry-run] [<name>]
                     enforce one session per canonical name, keeping the newest: stop the
                     older process(es), then delete their rows (transcripts are kept).
@@ -1583,21 +1591,121 @@ def write_text(path: str, text: str) -> bool:
     return True
 
 
-def cp_file(src: str, dst: str) -> bool:
-    """`cp SRC DST`: the content, through a link at DST; a new file takes the source's mode less the
-    umask, an existing one keeps its own."""
-    import shutil
-    import stat as stat_mod
-    existed = os.path.lexists(dst)
+# ---- no link followed where `stage`, `handoff --set` and `place` write and read --------------------
+# Every seat can write the state folder, and whoever writes a handoff tree can leave a link in it. A link
+# followed there writes over, or publishes, a file outside the folder meant. THE LINE: FLEET_STATE, the
+# handoffs directory and everything above them are the human's own setup, and a link among them is
+# followed. Below FLEET_STATE (its two folders, the pointers, the lock, the staged files), at a handoff's
+# own name in the handoffs tree, and at the draft, none is. `refuse_planted` looks at every such path
+# before anything is written; each read and write then opens without following, so a link planted after
+# that look is not followed either.
+
+def planted(path: str, hard: bool = True) -> str:
+    """What makes PATH unsafe to follow: it is a symbolic link or, with HARD, a file with a second name.
+    "" for neither, a missing PATH included."""
     try:
-        shutil.copyfile(src, dst)
-        if not existed:
-            um = os.umask(0)
-            os.umask(um)
-            os.chmod(dst, stat_mod.S_IMODE(os.stat(src).st_mode) & ~um)
-    except (OSError, shutil.Error):
-        return False
-    return True
+        st = os.lstat(path)
+    except OSError:
+        return ""
+    if stat_mod.S_ISLNK(st.st_mode):
+        return "is a symbolic link"
+    if hard and stat_mod.S_ISREG(st.st_mode) and st.st_nlink > 1:
+        return "has %d links (a hard link to another file)" % st.st_nlink
+    return ""
+
+
+def link_below(root: str, path: str) -> str:
+    """The first symbolic link below ROOT on the way to PATH, PATH included; "" for none, or when PATH is
+    not below ROOT."""
+    root = os.path.normpath(root)
+    if not os.path.normpath(path).startswith(root + "/"):
+        return ""
+    at = root
+    for part in os.path.normpath(path)[len(root) + 1:].split("/"):
+        at = "%s/%s" % (at, part)
+        if os.path.islink(at):
+            return at
+    return ""
+
+
+def die_planted(verb: str, path: str, why: str) -> None:
+    die("%s: %s %s, and it is not followed. Nothing was written.\n  Look at it (`ls -li`), remove it if "
+        "nobody meant it, then run this again." % (verb, path, why))
+
+
+def refuse_planted(verb: str, own: list, linked: list = ()) -> None:
+    """End VERB at the first path of OWN that is a symbolic or hard link, or of LINKED that is a symbolic
+    link."""
+    for paths, hard in ((own, True), (linked, False)):
+        for path in paths:
+            why = planted(path, hard)
+            if why:
+                die_planted(verb, path, why)
+
+
+def why_of(exc: OSError) -> str:
+    return "is a symbolic link" if exc.errno == errno.ELOOP else "(%s)" % exc.strerror
+
+
+def open_folder(path: str, follow: bool = True) -> int:
+    """PATH's folder as a descriptor, so that what is then opened by name stays in that folder."""
+    return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | (0 if follow else os.O_NOFOLLOW))
+
+
+def read_nofollow(dfd, name: str, hard: bool = True) -> tuple:
+    """(bytes, mode) of the plain file NAME in the folder DFD (None: NAME is a path), opened without
+    following a link at NAME and without blocking. OSError for anything else, and with HARD for a file
+    with a second name."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+    try:
+        st = os.fstat(fd)
+        if not stat_mod.S_ISREG(st.st_mode):
+            raise OSError(errno.EPERM, "not a plain file", name)
+        if hard and st.st_nlink > 1:
+            raise OSError(errno.EPERM, "%d links: a hard link to another file" % st.st_nlink, name)
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            return fh.read(), stat_mod.S_IMODE(st.st_mode)
+    finally:
+        os.close(fd)
+
+
+def write_new(dfd: int, name: str, data: bytes, mode: int, exact=None) -> None:
+    """Make NAME in the folder DFD with DATA; OSError when anything, a link included, is there already.
+    MODE is cut by the umask; EXACT, when given, is set as it is."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode, dir_fd=dfd)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            if exact is not None:
+                os.fchmod(fh.fileno(), exact)
+            fh.write(data)
+    except OSError:
+        os.unlink(name, dir_fd=dfd)
+        raise
+
+
+def temporary_name(name: str) -> str:
+    return ".%s.%s.tmp" % (name, os.urandom(8).hex())
+
+
+def write_replace(dfd: int, name: str, data: bytes, mode: int) -> None:
+    """NAME in the folder DFD holds DATA: written under a temporary name and renamed over it, so nothing
+    is ever written through what NAME is. A symbolic link at NAME is refused. A file already there keeps
+    its mode."""
+    try:
+        old = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        old = None
+    if old is not None and stat_mod.S_ISLNK(old.st_mode):
+        raise OSError(errno.ELOOP, "a symbolic link", name)
+    if old is not None and not stat_mod.S_ISREG(old.st_mode):
+        raise OSError(errno.EPERM, "not a plain file", name)
+    temp = temporary_name(name)
+    write_new(dfd, temp, data, mode, None if old is None else stat_mod.S_IMODE(old.st_mode))
+    try:
+        os.replace(temp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+    except OSError:
+        os.unlink(temp, dir_fd=dfd)
+        raise
 
 
 # ---- a directory tree, searched as `find TREE -name NAME -not -path '*/.git/*' -print -quit` --------
@@ -1671,13 +1779,35 @@ def pointer_path(name: str) -> str:
     return "%s/%s.handoff" % (FLEET_STATE, name)
 
 
-def read_pointer(name: str) -> str:
-    """The first line of the pointer that holds anything once `#` comments and surrounding space are
-    gone; "" when there is no readable pointer or nothing in it."""
+def pointer_text(name: str, own: bool):
+    """The pointer file's text, None when it cannot be read. With OWN, a pointer that is a link is not
+    read."""
     ptr = pointer_path(name)
-    if not os.access(ptr, os.R_OK):
-        return ""
-    text = read_text(ptr)
+    if not own:
+        return read_text(ptr) if os.access(ptr, os.R_OK) else None
+    try:
+        return read_nofollow(None, ptr)[0].decode("utf-8", "surrogateescape")
+    except OSError:
+        return None
+
+
+def write_pointer(name: str, text: str) -> str:
+    """Write the seat's pointer: "", or the path that stopped it and why."""
+    try:
+        dfd = open_folder(FLEET_STATE)
+        try:
+            write_replace(dfd, name + ".handoff", text.encode("utf-8", "surrogateescape"), 0o666)
+        finally:
+            os.close(dfd)
+    except OSError as e:
+        return "%s %s" % (os.path.join(FLEET_STATE, e.filename or ""), why_of(e))
+    return ""
+
+
+def read_pointer(name: str, own: bool = False) -> str:
+    """The first line of the pointer that holds anything once `#` comments and surrounding space are
+    gone; "" when there is no readable pointer or nothing in it. OWN as in pointer_text."""
+    text = pointer_text(name, own)
     if text is None:
         return ""
     for line in text.split("\n"):
@@ -1694,12 +1824,13 @@ def file_mtime(path: str):
         return None
 
 
-def handoff_set_at(name: str):
-    """The `# set-at` stamp of the pointer, else the pointer file's mtime; None for neither."""
+def handoff_set_at(name: str, own: bool = False):
+    """The `# set-at` stamp of the pointer, else the pointer file's mtime; None for neither. OWN as in
+    pointer_text."""
     ptr = pointer_path(name)
     if not os.access(ptr, os.R_OK):
         return None
-    text = read_text(ptr)
+    text = pointer_text(name, own)
     for line in (text or "").split("\n"):
         m = re.match(r"^#[ \t\r\f\v]*set-at[ \t\r\f\v]+([0-9]+)", line)
         if m:
@@ -1742,16 +1873,17 @@ def is_canonical_handoff(base: str, names: list) -> bool:
     return False
 
 
-def predecessors(path: str) -> list:
+def predecessors(path: str, data: bytes = None) -> list:
     """The `*.md` names in backticks on a "Supersedes" line among a file's first 15 lines, as bare
-    names, sorted and without repeats. Prose that merely uses the word is not such a line."""
+    names, sorted and without repeats. Prose that merely uses the word is not such a line. DATA, when
+    given, is the file's content; else PATH is read, and not through a link."""
     found = set()
-    try:
-        with open(path, "rb") as fh:
-            lines = [fh.readline() for _ in range(15)]
-    except OSError:
-        return []
-    for raw in lines:
+    if data is None:
+        try:
+            data = read_nofollow(None, path)[0]
+        except OSError:
+            return []
+    for raw in data.split(b"\n")[:15]:
         line = raw.decode("utf-8", "surrogateescape").rstrip("\n")
         # A Supersedes line, not prose that uses the word: "supersedes" opens the line (after list or
         # emphasis marks) or a sentence (`**Parked.** Supersedes `x.md`.`), and a backticked name
@@ -1858,8 +1990,7 @@ PLACED_RE = re.compile(rb"^>[ \t\r\f\v]*\*\*(PLACED|SUPERSEDED)")
 def declares_placed(path: str) -> bool:
     """A staged file declares it was placed or superseded in a blockquote of its first 20 lines."""
     try:
-        with open(path, "rb") as fh:
-            head = fh.read(64 * 1024).split(b"\n")[:20]
+        head = read_nofollow(None, path)[0][:64 * 1024].split(b"\n")[:20]
     except OSError:
         return False
     return any(PLACED_RE.match(line) for line in head)
@@ -2110,7 +2241,7 @@ def edited_after_placement(names: list) -> list:
     cands = []
     for base in staged_files():
         f = staging + "/" + base
-        if not is_canonical_handoff(base, names) or declares_placed(f):
+        if os.path.islink(f) or not is_canonical_handoff(base, names) or declares_placed(f):
             continue
         placed = tree.first(base)
         if placed is None:
@@ -2150,7 +2281,7 @@ def prune_staging(dry: int, seat: str = "", names: list = ()) -> None:
         return
     named = set()
     for ptr in pointer_files():
-        t = read_pointer(basename(ptr)[:-len(".handoff")])
+        t = read_pointer(basename(ptr)[:-len(".handoff")], own=True)
         if t:
             named.add(basename(t))
     _hdir, search = handoff_config()
@@ -2175,10 +2306,13 @@ def prune_staging(dry: int, seat: str = "", names: list = ()) -> None:
             out("would remove    %s  (committed in %s)\n" % (base, placed))
             continue
         try:
+            sfd = open_folder(staging, follow=False)
             try:
-                os.remove(f)
+                os.unlink(base, dir_fd=sfd)
             except FileNotFoundError:
                 pass
+            finally:
+                os.close(sfd)
             out("removed         %s  (committed in %s)\n" % (base, placed))
         except OSError:
             err("note            could not remove %s\n" % f)
@@ -2188,7 +2322,14 @@ def prune_staging(dry: int, seat: str = "", names: list = ()) -> None:
 
 
 def handoff_set(name: str, set_to: str) -> str:
-    """`handoff NAME --set PATH`: record the pointer, return the absolute path it names."""
+    """`handoff NAME --set PATH`: record the pointer, return the absolute path it names. No link is
+    followed at the pointer, at PATH itself, or below FLEET_STATE on the way to PATH."""
+    ptr = pointer_path(name)
+    refuse_planted("handoff --set", [ptr])
+    full = set_to if set_to.startswith("/") else logical_cwd().rstrip("/") + "/" + set_to
+    link = link_below(FLEET_STATE, full) or (set_to if os.path.islink(set_to) else "")
+    if link:
+        refuse_planted("handoff --set", [], [link])
     if not os.path.exists(set_to):
         die("handoff --set: no such file: %s" % set_to)
     d = cd_pwd(dirname(set_to))
@@ -2201,9 +2342,9 @@ def handoff_set(name: str, set_to: str) -> str:
         die("handoff --set: cannot create %s" % FLEET_STATE)
     # The set-at stamp is what the freshness gate compares against a session's startedAt, written as a
     # #-comment because the pointer reader strips those.
-    ptr = pointer_path(name)
-    if not write_text(ptr, "%s\n# set-at %d\n" % (absp, int(time.time()))):
-        die("handoff --set: cannot write %s" % ptr)
+    problem = write_pointer(name, "%s\n# set-at %d\n" % (absp, int(time.time())))
+    if problem:
+        die("handoff --set: cannot write %s: %s. Nothing was written." % (ptr, problem))
     return absp
 
 
@@ -2306,18 +2447,17 @@ def git_locked_retry(args: list):
     return rc, lock
 
 
-def place_rollback(saved: dict, repo: str, paths: list) -> None:
+def place_rollback(saved: dict, repo: str, paths: list, dfd: int) -> None:
     """Take back what this run's copies did: unstage them, then put each file back as it was (the bytes
     it held before, or gone where this run made it). A file this run did not touch is never in SAVED."""
     if repo and paths:
         git_locked_retry(["-C", repo, "reset", "-q", "--"] + paths)
     for path, before in saved.items():
         try:
-            if before is None:
-                os.unlink(path)
-            else:
-                with open(path, "wb") as fh:
-                    fh.write(before)
+            if before is None or os.path.islink(path):
+                os.unlink(basename(path), dir_fd=dfd)
+            if before is not None:
+                write_replace(dfd, basename(path), before, 0o666)
         except OSError:
             pass
     tree_changed()
@@ -2364,6 +2504,36 @@ def is_seat_handoff(base: str, seat: str, names: list) -> bool:
     if not is_canonical_handoff(base, [seat]):
         return False
     return not any(n != seat and n.startswith(seat + "-") and is_canonical_handoff(base, [n]) for n in names)
+
+
+def place_paths(seat: str, names: list, dest: str, search: str) -> tuple:
+    """(own, linked) for refuse_planted: every path `place` reads or writes. Every seat's pointer is one,
+    under --seat too; of the staged files, under --seat, only that seat's."""
+    staging = staging_dir()
+    own, linked = [staging, stub_dir()], []
+    try:
+        own += ["%s/%s" % (FLEET_STATE, n) for n in sorted(os.listdir(FLEET_STATE))
+                if n.endswith(".handoff") and not n.startswith(".")]
+    except OSError:
+        pass
+    try:      # a stub is a predecessor by being there
+        if not os.path.islink(stub_dir()):
+            own += ["%s/%s" % (stub_dir(), n) for n in sorted(os.listdir(stub_dir())) if n.endswith(".md")]
+    except OSError:
+        pass
+    try:
+        bases = [] if os.path.islink(staging) else sorted(os.listdir(staging))
+    except OSError:
+        bases = []
+    for base in bases:
+        if not base.endswith(".md") or base.startswith(".") or (seat and not is_seat_handoff(base, seat, names)):
+            continue
+        own.append("%s/%s" % (staging, base))
+        linked.append("%s/%s" % (dest, base))
+        found = tree_of(search).first(base)
+        if found is not None:
+            linked.append(found)
+    return own, linked
 
 
 def cmd_place(args: list) -> int:
@@ -2428,6 +2598,7 @@ def cmd_place(args: list) -> int:
     names = text.split("\n")
     if seat and seat not in names:
         die("place: --seat %s names no declared canonical; nothing was placed" % seat)
+    refuse_planted("place", *place_paths(seat, names, dest, prog))
 
     cands, judgment, left = [], [], 0
     for base in unplaced_handoffs(prog):
@@ -2529,6 +2700,14 @@ def cmd_place(args: list) -> int:
     done: list = []      # placed (and committed, where place-commit is on)
     refused: list = []   # left in staging this run
     lock_msg = ""
+    folders = []
+    for folder, follow in ((staging, False), (dest, True)):
+        try:
+            folders.append(open_folder(folder, follow))
+        except OSError as e:
+            die("place: cannot open %s: %s. Nothing was written."
+                % (folder, "it is a symbolic link" if os.path.islink(folder) else e.strerror))
+    sfd, dfd = folders
     for base in sorted(placing):
         gone = [p for p in preds.get(base, []) if p in refused]
         if gone:
@@ -2539,19 +2718,23 @@ def cmd_place(args: list) -> int:
             continue
         target = "%s/%s" % (dest, base)
         before = None    # what the target held before this run (None: it did not exist)
-        if os.path.isfile(target) and not os.path.islink(target):
+        reading = target
+        try:
             try:
-                with open(target, "rb") as fh:
-                    before = fh.read()
-            except OSError:
-                before = None
-        saved = {target: before}
-        if not cp_file("%s/%s" % (staging, base), target):
-            place_rollback(saved, "", [])
-            out("NOT-PLACED      %s  (could not copy it into %s; it stays in staging)\n" % (base, dest))
+                before = read_nofollow(dfd, base, hard=False)[0]
+            except FileNotFoundError:
+                pass
+            reading = "%s/%s" % (staging, base)
+            data, mode = read_nofollow(sfd, base)
+            reading = target
+            write_replace(dfd, base, data, mode)
+        except OSError as e:
+            out("NOT-PLACED      %s  (could not copy it into %s: %s %s; it stays in staging)\n"
+                % (base, dest, os.path.join(dirname(reading), e.filename or base), why_of(e)))
             refused.append(base)
             left = 1
             continue
+        saved = {target: before}
         tree_changed()
         again = base in replacing
         if commit == 1:
@@ -2561,13 +2744,13 @@ def cmd_place(args: list) -> int:
                 # The path on the commit line: only this file is committed, whatever else is in the index.
                 rc, lock = git_locked_retry(["-C", repo, "commit", "-q", "-m", message, "--", target])
             if lock:
-                place_rollback(saved, repo, [target])
+                place_rollback(saved, repo, [target], dfd)
                 lock_msg = ("place: %s is held by another git process, after %d tries; %s and every handoff "
                             "after it were not placed (this run's copy is removed and unstaged, so a later "
                             "`place` places them)" % (lock, LOCK_TRIES, base))
                 break
             if rc != 0:
-                place_rollback(saved, repo, [target])
+                place_rollback(saved, repo, [target], dfd)
                 out("NOT-PLACED      %s  (git refused its add or commit, its message above; the copy is "
                     "taken back and it stays in staging, so a later `place` tries it again)\n" % base)
                 refused.append(base)
@@ -2587,7 +2770,7 @@ def cmd_place(args: list) -> int:
 
     for ptr in pointer_files():
         pname = basename(ptr)[:-len(".handoff")]
-        target = read_pointer(pname)
+        target = read_pointer(pname, own=True)
         if not target:
             continue
         base = basename(target)
@@ -2595,11 +2778,11 @@ def cmd_place(args: list) -> int:
             continue
         if cd_pwd_p(dirname(target)) != staging_abs:
             continue
-        stamp = handoff_set_at(pname) or ""
+        stamp = handoff_set_at(pname, own=True) or ""
         # The write's status is that of its last command, so an empty stamp fails it, as it did.
-        ok = write_text(ptr, "%s/%s\n%s" % (dest, base, "# set-at %s\n" % stamp if stamp else ""))
-        if not ok or not stamp:
-            die("place: could not rewrite the pointer %s" % ptr)
+        problem = write_pointer(pname, "%s/%s\n%s" % (dest, base, "# set-at %s\n" % stamp if stamp else ""))
+        if problem or not stamp:
+            die("place: could not rewrite the pointer %s%s" % (ptr, ": " + problem if problem else ""))
         out("repointed       %s -> %s/%s (set-at kept)\n" % (pname, dest, base))
     if lock_msg:
         die(lock_msg)
@@ -2736,7 +2919,7 @@ def lock_stage(name: str) -> None:
         wait = mod.STAGE_LOCK_WAIT
     fd, why = mod.stage_lock(name, wait)
     if fd < 0:
-        die("stage: %s.\n  Nothing was staged and no pointer moved. A `follow` of this seat holds it while it "
+        die("stage: %s.\n  Nothing was staged, no pointer moved and nothing was written. A `follow` of this seat holds it while it "
             "places and queues. Once it has ended, tell the hub the handoff changed, then stage again." % why)
 
 
@@ -2769,17 +2952,22 @@ def cmd_stage(args: list) -> int:
         die("stage: the canonical names could not be read")
     if name not in text.split("\n"):
         die("stage: %s is not a declared canonical" % name)
+    stamp = os.environ.get("FLEET_STAGE_STAMP") or time.strftime("%Y-%m-%d-%H%M")
+    staging = staging_dir()
+    dest = "%s/%s-%s-%s.md" % (staging, stamp, name, kind)
+    refuse_planted("stage", [pointer_path(name), staging, dest], [src])      # the lock: lock_stage
     if not os.path.isfile(src):
         die("stage: no such file: %s" % src)
     lock_stage(name)
 
     # THE FORM, so the session that wrote the draft hears what it lacks while it can still fix it.
     parts, limit = load_handoff_form()
+    # Read once, so what is checked here is what is staged.
     try:
-        with open(src, encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().split("\n")
+        data, mode = read_nofollow(None, src, hard=False)
     except OSError as e:
-        die("stage: cannot read %s: %s" % (src, e.strerror))
+        die("stage: cannot read %s: it %s. Nothing was written." % (src, why_of(e)))
+    lines = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     problems = handoff_form_problems(lines, parts, limit)
     follow_note = ""
     if kind == "park":
@@ -2801,9 +2989,9 @@ def cmd_stage(args: list) -> int:
             "moved. Fix the draft and stage again."
             % (src, "\n".join("  - " + p for p in problems), ", ".join(parts), follow_note))
 
-    prev = read_pointer(name)
+    prev = read_pointer(name, own=True)
     if prev:
-        if basename(prev) not in predecessors(src):
+        if basename(prev) not in predecessors(src, data):
             die("stage: %s does not supersede %s's current handoff.\n  Add this line near the top of it:  "
                 "Supersedes `%s`." % (src, name, basename(prev)))
 
@@ -2823,18 +3011,30 @@ def cmd_stage(args: list) -> int:
             die("stage: the handoffs repository's check refused %s (exit %d from %s).\n  Nothing was staged "
                 "and no pointer moved. Fix the draft as reported above and stage again." % (src, crc, check))
 
-    staging = staging_dir()
     try:
         os.makedirs(staging, exist_ok=True)
     except OSError:
         die("stage: cannot create %s" % staging)
-    stamp = os.environ.get("FLEET_STAGE_STAMP") or time.strftime("%Y-%m-%d-%H%M")
-    dest = "%s/%s-%s-%s.md" % (staging, stamp, name, kind)
-    if os.path.exists(dest):
-        die("stage: %s already exists; refusing to overwrite a staged handoff" % dest)
-    if not cp_file(src, dest):
+    try:
+        sfd = open_folder(staging, follow=False)
+    except OSError as e:
+        die("stage: cannot open %s: %s. Nothing was written."
+            % (staging, "it is a symbolic link" if os.path.islink(staging) else e.strerror))
+    exists = "stage: %s already exists; refusing to overwrite a staged handoff" % dest
+    if os.path.lexists(dest):
+        die(exists)
+    try:
+        write_new(sfd, basename(dest), data, mode)
+    except FileExistsError:
+        die(exists)
+    except OSError:
         die("stage: could not write %s" % dest)
-    handoff_set(name, dest)
+    try:
+        handoff_set(name, dest)
+    except SystemExit:
+        os.unlink(basename(dest), dir_fd=sfd)      # so that "nothing was written" holds
+        raise
+    os.close(sfd)
     hub = config_value("FLEET_HUB", "hub")
     out("staged          %s\npointer         %s -> it\nplace it with   fleet-canonicals place%s\n"
         % (dest, name, " (run by %s)" % hub if hub else ""))
