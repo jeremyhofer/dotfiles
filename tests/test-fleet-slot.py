@@ -1485,7 +1485,10 @@ def test_task_results_written_to_a_holds_stdin_reach_the_ledger_with_its_ticket(
          "start": 3, "end": 5, "cpu_seconds": None, "cpu_seconds_reason": UNSEEN}]
     (e,) = ends(isolated)
     assert e["ticket"] == ticket and e["hold"] is True and e["rc"] is None
-    assert isinstance(e["mean_cores"], float)   # measured from the writer, here this process
+    if MEASURED:
+        assert isinstance(e["mean_cores"], float)   # measured from the writer, here this process
+    else:
+        assert (e["mean_cores"], e["mean_cores_reason"]) == (None, "not measured")
     assert list((isolated / "slot" / "shares").iterdir()) == []
 
 
@@ -1745,9 +1748,10 @@ def test_a_hold_is_admitted_and_ends_at_once_while_earlier_peaks_are_slow_to_rea
 # A fake Nx: the writer of a hold, which burns processor time itself and in task processes that carry
 # the variables Nx gives a task. Each process reports what it used, from its own os.times().
 
-CACHED = "cached: no process ran"
-UNSEEN = "no process seen"
-linux_only = pytest.mark.skipif(sys.platform != "linux", reason="the figures are read from /proc")
+MEASURED = sys.platform == "linux"
+CACHED = "cached: no process ran" if MEASURED else "not measured"   # elsewhere the tool gives one reason
+UNSEEN = "no process seen" if MEASURED else "not measured"
+linux_only = pytest.mark.skipif(not MEASURED, reason="the figures are read from /proc")
 
 BURN = """
 import json, os, subprocess, sys, time
@@ -1936,8 +1940,9 @@ sys.exit(mod.main(argv))
 
 
 @pytest.mark.parametrize("change,reason", [("darwin", "not measured"),
-                                           ("broken", "not measured: the reader failed (RuntimeError)"),
-                                           ("stuck", "not measured: ")])
+                                           pytest.param("broken", "not measured: the reader failed (RuntimeError)",
+                                                        marks=linux_only),
+                                           pytest.param("stuck", "not measured: ", marks=linux_only)])
 def test_a_figure_that_cannot_be_measured_is_empty_and_the_run_ends_as_before(isolated, change, reason):
     tool = [sys.executable, "-c", PATCHED, change, str(TOOL), "share"]
     env = dict(os.environ, **budget(isolated))
