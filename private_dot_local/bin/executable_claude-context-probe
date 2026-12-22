@@ -328,6 +328,21 @@ def proc_state(pid: int) -> str:
     return res.stdout.decode("utf-8", "replace").rstrip("\n")
 
 
+def proc_start(pid: int, proc: str = "/proc") -> str:
+    """When the process now holding PID started, or '' when that cannot be read: field 22 of
+    /proc/<pid>/stat, else (macOS) `ps -o lstart=`, to the second, in one time zone."""
+    if os.path.isdir(proc):
+        fields = (read_text("%s/%d/stat" % (proc, pid)) or "").rpartition(")")[2].split()
+        return fields[19] if len(fields) > 19 else ""
+    try:
+        res = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env=dict(os.environ, LC_ALL="C", TZ="UTC0"))
+    except OSError:
+        return ""
+    return res.stdout.decode("utf-8", "replace").strip() if res.returncode == 0 else ""
+
+
 def alive(pid_text: str) -> bool:
     """A pid that exists and is not a zombie."""
     if not re.fullmatch(r"[0-9]+", pid_text):
@@ -760,7 +775,7 @@ class Probe:
         say_err("%s: --fleet starting real background sessions (a few minutes)..." % PROG)
         settings = '{"env":{"CCPROBE_ENV":"%s","CLAUDE_CODE_TMPDIR":"%s"}}' % (nonce, self.td)
         r_bg = r_ag = r_apid = r_ast = r_env = r_tmp = r_tr = r_att = r_res = r_rm = r_resp = inc
-        pid2 = ""
+        pid2 = pid2_start = ""
 
         # 1. bg-launch. --allowedTools takes several values, so the prompt follows a `--`.
         # stdout is discarded; stderr is kept so a failed launch can say why.
@@ -838,6 +853,8 @@ class Probe:
             if rc == 0 and wait_for(wait, lambda: self.row_up(name + "-r")):
                 r_res = "yes"
                 pid2 = self.r_pid
+                if re.fullmatch(r"[0-9]+", pid2) and 0 < int(pid2) < 2 ** 31:
+                    pid2_start = proc_start(int(pid2))
                 self.created_sids.append(self.r_sid)
             else:
                 r_res = "no"
@@ -852,8 +869,12 @@ class Probe:
             elif r_res == "yes":
                 oldpid = pid2
                 if re.fullmatch(r"[0-9]+", oldpid) and 0 < int(oldpid) < 2 ** 31:
+                    # A start time that changed means the session's process has ended and another holds
+                    # its pid: no signal. Where either read fails, TERM is sent.
+                    now = proc_start(int(oldpid)) if pid2_start else ""
                     try:
-                        os.kill(int(oldpid), signal.SIGTERM)
+                        if not now or now == pid2_start:
+                            os.kill(int(oldpid), signal.SIGTERM)
                     except OSError:
                         pass
 

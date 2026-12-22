@@ -2333,7 +2333,7 @@ def live_adhoc_names(ctx: Pass) -> set[str] | None:
     names = {str(r["name"]) for r in live if isinstance(r, dict) and str(r.get("name") or "").startswith(ADHOC_PREFIX)}
     for _f, d in read_pid_records():
         if (isinstance(d, dict) and str(d.get("name") or "").startswith(ADHOC_PREFIX) and isinstance(d.get("pid"), int)
-                and pid_alive(d["pid"], str(d.get("procStart") or ""))):
+                and pid_owner(d["pid"], d) == OWN):
             names.add(str(d["name"]))
     names |= {str(a.get("name")) for a in ctx.audit
               if a.get("verb") == "adhoc" and a.get("outcome") == "done" and a.get("at", 0) >= ctx.t}
@@ -2722,8 +2722,8 @@ def pid_alive(pid: int, proc_start: str) -> bool:
     """Is this pid a running process, and the same one the record was written for? On Linux the
     record's procStart is compared with field 22 of /proc/<pid>/stat (the start time in clock
     ticks since boot), so a reused pid or a record left from an earlier boot reads as dead. Where
-    /proc is absent (macOS) only existence is checked, so a reused pid reads as alive: a false
-    refusal, the safe direction."""
+    /proc is absent (macOS) only existence is checked, so a reused pid reads as alive: pid_owner,
+    which asks this, then judges whose it is."""
     if pid < 2:
         return False        # no session is pid 0 (whose signal would reach our own group) or init
     stat = PROC / str(pid) / "stat"
@@ -2741,6 +2741,55 @@ def pid_alive(pid: int, proc_start: str) -> bool:
     except PermissionError:
         return True
     return True
+
+
+# What pid_owner answers about a pid.
+GONE = "gone"       # no such process
+OWN = "own"         # the session's process
+OTHER = "other"     # another's: the start time is not the record's procStart, which is exact
+DOUBT = "doubt"     # another's by the estimate from startedAt only, which a clock can mislead
+
+# `ps` gives whole seconds, and a clock correction can move a start time it reports.
+STARTED_SLACK = 5
+
+
+def started_epoch(pid: int) -> int | None:
+    """When the process now holding PID started, in epoch seconds from `ps -o lstart=` read in the C
+    locale and UTC, or None when ps cannot say."""
+    try:
+        p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=10, env=dict(os.environ, LC_ALL="C", TZ="UTC0"))
+        return calendar.timegm(time.strptime(p.stdout.strip(), "%a %b %d %H:%M:%S %Y"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def pid_owner(pid: int, record: object) -> str:
+    """Whose process PID is, for the session RECORD describes (a pid record, or a listed row): GONE,
+    OWN, OTHER or DOUBT. With a procStart and a /proc the two start times are compared. Without
+    them, a session's process starts before startedAt (epoch milliseconds) is written, so one that
+    started more than STARTED_SLACK seconds later is DOUBT. With no startedAt, or no answer from ps,
+    a running pid is taken as the session's."""
+    doc = record if isinstance(record, dict) else {}
+    if not pid_alive(pid, ""):
+        return GONE
+    start = str(doc.get("procStart") or "")
+    if start and PROC.is_dir():
+        return OWN if pid_alive(pid, start) else OTHER
+    started = doc.get("startedAt")
+    if isinstance(started, (int, float)) and not isinstance(started, bool):
+        born = started_epoch(pid)
+        if born is not None and born > started / 1000 + STARTED_SLACK:
+            return DOUBT
+    return OWN
+
+
+def may_run(record: dict, listed: tuple | set | None = ()) -> bool:
+    """Does the process of this pid record count as its session's? OWN does. DOUBT does where the
+    sessions list shows that session (LISTED holds its id; None counts every DOUBT), since the two
+    then disagree and it may still run. With no listed row beside it, it is a leftover record."""
+    owner = pid_owner(record["pid"], record)
+    return owner == OWN or (owner == DOUBT and (listed is None or str(record.get("sessionId") or "") in listed))
 
 
 def read_pid_records_checked() -> tuple[list[tuple[Path, object]], bool]:
@@ -2769,9 +2818,10 @@ def read_pid_records() -> list[tuple[Path, object]]:
     return read_pid_records_checked()[0]
 
 
-def live_pid_entries(name: str, records: list[tuple[Path, object]] | None = None) -> list[tuple[int, str, str]]:
+def live_pid_entries(name: str, records: list[tuple[Path, object]] | None = None,
+                     listed: tuple | set | None = ()) -> list[tuple[int, str, str]]:
     """(pid, session id, description) for each pid record under ~/.claude/sessions that names this
-    canonical and whose process is alive. These are Claude Code's own per-process files
+    canonical and whose process counts as its own (may_run, which LISTED is passed to). These are Claude Code's own per-process files
     (undocumented, read as the transcripts are: a field missing or renamed finds nothing, which is
     today's behavior without this check). The session id is empty when the record carries none.
     RECORDS, from read_pid_records(), lets a caller asking about every seat read the files once."""
@@ -2779,14 +2829,14 @@ def live_pid_entries(name: str, records: list[tuple[Path, object]] | None = None
     for f, d in read_pid_records() if records is None else records:
         if not isinstance(d, dict) or d.get("name") != name or not isinstance(d.get("pid"), int):
             continue
-        if pid_alive(d["pid"], str(d.get("procStart") or "")):
+        if may_run(d, listed):
             found.append((d["pid"], str(d.get("sessionId") or ""), f"pid {d['pid']} ({f})"))
     return found
 
 
-def live_pid_records(name: str) -> list[str]:
+def live_pid_records(name: str, listed: tuple | set | None = ()) -> list[str]:
     """A description of each live process whose pid record names this canonical."""
-    return [desc for _pid, _sid, desc in live_pid_entries(name)]
+    return [desc for _pid, _sid, desc in live_pid_entries(name, listed=listed)]
 
 
 def check_live_process(req: dict, ctx: Pass, path: Path) -> str | None:
@@ -2882,7 +2932,7 @@ def pid_record_statuses(name: str, session_id: str) -> list[str]:
             continue
         if session_id and d.get("sessionId") not in (None, session_id):
             continue
-        if pid_alive(d["pid"], str(d.get("procStart") or "")):
+        if may_run(d, (session_id,) if session_id else ()):
             out.append(str(d.get("status") or ""))
     return out
 
@@ -3166,7 +3216,7 @@ def process_gone(name: str, session_id: str, need_session: bool = True) -> str |
     it, cannot rule a worker out, so it never reads as gone. Nor does a pid record that cannot be
     read: it could be the one that holds the name."""
     complete = read_pid_records_checked()[1]
-    holders = live_pid_records(name)
+    holders = live_pid_records(name, listed=(session_id,) if session_id else ())
     if holders:
         return f"a live process still holds the name ({holders[0]})"
     if not complete:
@@ -4253,7 +4303,9 @@ def take_snapshot(host: str, seat_list: list[str], models: dict[str, str]) -> di
     by_pid = {d["pid"]: d for _f, d in records if isinstance(d, dict) and isinstance(d.get("pid"), int)}
     for name in seat_list:
         row = newest_row(live, name) if live is not None else None
-        entries = live_pid_entries(name, records)
+        # With the listing unread, a doubtful process counts: nothing says it has no row.
+        listed = None if live is None else {str(r.get("sessionId") or "") for r in live if r.get("name") == name}
+        entries = live_pid_entries(name, records, listed)
         sids = {sid for _p, sid, _d in entries if sid}
         if row and row.get("sessionId"):
             sids.add(str(row["sessionId"]))

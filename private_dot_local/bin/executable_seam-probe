@@ -27,6 +27,7 @@ declares (`helpers`), so that a change to one retires the reds of every case tha
 """
 from __future__ import annotations
 
+import calendar
 import argparse
 import json
 import os
@@ -1469,6 +1470,47 @@ def record_pid_alive(pid: int, proc_start: str) -> bool:
     return not ps_zombie(pid)
 
 
+def process_start(pid: int, proc: Path = Path("/proc")) -> str:
+    """When the process now holding PID started, or "" when that cannot be read. Field 22 of
+    /proc/<pid>/stat where there is a /proc, the value a pid record's procStart holds; else
+    `ps -o lstart=` (macOS, to the second), read in one time zone so a clock change does not alter it."""
+    if proc.is_dir():
+        try:
+            return (proc / str(pid) / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()[19]
+        except (OSError, IndexError):
+            return ""
+    try:
+        p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                           env=dict(os.environ, LC_ALL="C", TZ="UTC0"))
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+# `ps` gives whole seconds, and a clock correction can move a start time it reports.
+STARTED_SLACK = 5
+
+
+def started_after(pid: int, record: dict, proc: Path = Path("/proc")) -> bool:
+    """Is the process now holding PID a stranger to RECORD, the pid record naming it? Asked where the
+    record's procStart cannot be checked (no /proc, as on macOS, or a record without one). A
+    session's process starts before it writes the record's startedAt (epoch milliseconds), so one that
+    started more than STARTED_SLACK seconds after that is taken not to be it, by estimate only. False, so the pid is taken as the session's, when the record has no startedAt or ps cannot
+    give a start time."""
+    started = record.get("startedAt")
+    if isinstance(started, bool) or not isinstance(started, (int, float)):
+        return False
+    if record.get("procStart") and proc.is_dir():
+        return False
+    # A directory that is not there makes process_start ask ps, whose answer is a date.
+    text = process_start(pid, Path("/nonexistent"))
+    try:
+        born = calendar.timegm(time.strptime(text, "%a %b %d %H:%M:%S %Y"))
+    except ValueError:
+        return False
+    return born > started / 1000 + STARTED_SLACK
+
+
 def ps_zombie(pid: int) -> bool:
     """Does `ps` report this pid as a zombie (state Z)? False when ps cannot say, so a process is
     never wrongly read as gone."""
@@ -1502,6 +1544,12 @@ def live_pid_records(uuid: str) -> tuple[list[dict], int, list[str]]:
     held = [d for d in records if isinstance(d, dict) and d.get("sessionId") == uuid
             and isinstance(d.get("pid"), int) and not isinstance(d.get("pid"), bool)
             and record_pid_alive(d["pid"], str(d.get("procStart") or ""))]
+    # The estimate alone does not rule a process out: the session may still run. So it is not signaled,
+    # and it reads as a source that could not settle the question.
+    doubted = [d for d in held if started_after(d["pid"], d)]
+    unreadable += [f"pid {d['pid']} started after its record says the session did, so it may be another program "
+                   f"or the session may still run; look with `ps -p {d['pid']}`" for d in doubted]
+    held = [d for d in held if d not in doubted]
     return held, len(records), unreadable
 
 
@@ -1613,7 +1661,9 @@ def prim_session_term(name: str) -> int:
     SEAM_PROBE_TERM_WAIT seconds (default 5) polling for it to end, SIGKILL and as long again if it
     has not, then
     `claude rm`. The pid is read from the session's pid record, so a session with no live record
-    cannot be stopped this way. Exit 0 the process is gone and `claude rm` succeeded; 1 it is gone
+    cannot be stopped this way. The process's start time is read right before each signal: a pid
+    whose start time changed is another process's and gets none, and where it cannot be read SIGTERM
+    is sent and SIGKILL is not. Exit 0 the process is gone and `claude rm` succeeded; 1 it is gone
     and `claude rm` failed; 3 no live pid record, or the process outlived SIGKILL."""
     e = known_session(name)
     uuid = e.get("uuid") or (find_row(e.get("display"), e.get("id")) or {}).get("sessionId") or ""
@@ -1630,9 +1680,15 @@ def prim_session_term(name: str) -> int:
         print(f"INCONCLUSIVE: no live pid record for session {name}, so there is no process to stop ({why})")
         return EV_UNREAD
     pid, start = held[0]["pid"], str(held[0].get("procStart") or "")
+    # A pid is reused once its process ends, so the start time is read again right before each signal.
+    # On Linux the record holds it; elsewhere it is the one read here, with the record.
+    seen = (start if Path("/proc").is_dir() else "") or process_start(pid)
 
     def gone() -> bool:
-        return not record_pid_alive(pid, start)
+        if not record_pid_alive(pid, start):
+            return True
+        current = process_start(pid) if seen else ""
+        return bool(current) and current != seen
 
     def wait_gone(seconds: float) -> bool:
         poll, t0 = min(1.0, env_seconds("SEAM_PROBE_POLL", 1.0)), time.monotonic()
@@ -1641,25 +1697,36 @@ def prim_session_term(name: str) -> int:
                 return False
             time.sleep(poll)
         return True
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
+    signaled = not gone()
+    if signaled:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    else:
+        print(f"pid {pid} has ended, or now belongs to another process: no signal was sent")
     killed = False
     wait = env_seconds("SEAM_PROBE_TERM_WAIT", 5)
     if not wait_gone(wait):
-        killed = True
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        if not wait_gone(wait):
+        if seen and process_start(pid) == seen:
+            killed = True
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        elif not gone():    # asked again: it can end between the last look and the read above
+            ledger_append({"kind": "session-term", "name": name, "id": sid, "pid": pid, "killed": False, "gone": False})
+            print(f"INCONCLUSIVE: pid {pid} was still present after SIGTERM; SIGKILL not sent: its start time cannot "
+                  "be read, so it is not shown to be the process that got SIGTERM")
+            return EV_UNREAD
+        if killed and not wait_gone(wait):
             ledger_append({"kind": "session-term", "name": name, "id": sid, "pid": pid, "killed": True, "gone": False})
             print(f"INCONCLUSIVE: pid {pid} was still present after SIGTERM and SIGKILL")
             return EV_UNREAD
     rc, out = remove_row(name, sid)
     ledger_append({"kind": "session-term", "name": name, "id": sid, "pid": pid, "killed": killed, "gone": True, "rm_rc": rc})
-    print(f"pid {pid} gone, {'SIGKILL was needed' if killed else 'SIGTERM was enough'}; claude rm {sid} exit {rc}: "
+    how = "SIGKILL was needed" if killed else "SIGTERM was enough" if signaled else "no signal sent"
+    print(f"pid {pid} gone, {how}; claude rm {sid} exit {rc}: "
           f"{' '.join(out.split())[:200] or '(no output)'}")
     return 0 if rc == 0 else 1
 
@@ -2033,6 +2100,24 @@ def script_timeout(case: dict, people: bool) -> float:
     return t * attended_factor() if people else t
 
 
+def kill_group(proc):
+    """SIGKILL a case script's process group. A group's number is not reissued while a member lives:
+    once the script has been reaped (communicate can do that before Ctrl-C is raised), a process
+    holding its number is a stranger's and the group is empty, so nothing is signaled."""
+    if proc.returncode is not None:
+        try:
+            os.kill(proc.pid, 0)
+            return
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir: Path,
             fixtures: Path, keep: bool, caller_pwd: str, people: bool = False, arm: str | None = None) -> dict:
     """Run one case script once. Returns its result record (without the seen-red reading).
@@ -2071,11 +2156,11 @@ def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir
         out, _ = proc.communicate(timeout=timeout)
         rc = proc.returncode
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
+        kill_group(proc)
         out, _ = proc.communicate()
         note = f"the case script ran past {timeout:g}s and was stopped"
     except KeyboardInterrupt:
-        os.killpg(proc.pid, signal.SIGKILL)
+        kill_group(proc)
         proc.communicate()
         cleanup(ledger, fixtures, keep)
         raise Interrupted()

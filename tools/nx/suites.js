@@ -173,7 +173,8 @@ const SHELLS = ['sh', 'bash', 'zsh'];
 // deadline passes, kills the whole group with SIGKILL: a suite's orphaned children can hold Nx's
 // output pipe open, so killing only the top process would leave Nx waiting on them. The failure
 // prints `suite <name>: exceeded its deadline of <n>s, killed its process group` and exits 124.
-// A signal to the wrapper (Nx stopping the task) kills the group too. perl rather than GNU
+// A signal to the wrapper (Nx stopping the task) kills the group too, until the suite is reaped:
+// after that the group's number may be another's. perl rather than GNU
 // `timeout`: macOS has no `timeout` and no `setsid`, but ships perl (the same reason as
 // run_bounded in private_dot_local/bin/executable_fleet-canonicals). The code holds no single quote,
 // so the shell can single-quote it.
@@ -197,12 +198,12 @@ const DEADLINE_PERL = [
   'my($n,$s)=splice(@ARGV,0,2);',
   '$s=~/^[1-9][0-9]*$/ or do{print STDERR "suite $n: SUITE_DEADLINE_SECONDS must be a positive integer, not $s\\n";exit 2};',
   'my $c=$ENV{SUITE_CPU_DIR};my $t0=$c?do{require Time::HiRes;Time::HiRes::time()}:0;',
-  'my $p=fork;defined $p or die "fork: $!";',
+  'my $r;my $p=fork;defined $p or die "fork: $!";',
   '$p or do{setpgrp(0,0);exec{$ARGV[0]}@ARGV;exit 127};',
   'setpgrp($p,$p);',
-  '$SIG{ALRM}=sub{kill 9,-$p;print STDERR "suite $n: exceeded its deadline of ${s}s, killed its process group\\n";waitpid $p,0;exit 124};',
-  'for my $g(qw(INT TERM HUP)){$SIG{$g}=sub{kill 9,-$p;exit 130}}',
-  'alarm $s;waitpid $p,0;my $r=$?;alarm 0;',
+  '$SIG{ALRM}=sub{defined $r and return;kill 9,-$p;print STDERR "suite $n: exceeded its deadline of ${s}s, killed its process group\\n";waitpid $p,0;$r=$?;exit 124};',
+  'for my $g(qw(INT TERM HUP)){$SIG{$g}=sub{defined $r or kill 9,-$p;exit 130}}',
+  'alarm $s;waitpid $p,0;$r=$?;alarm 0;',
   'if($c){my @t=times;if(open my $f,">","$c/$n"){printf $f "%.2f %.2f %.2f\\n",Time::HiRes::time()-$t0,$t[2],$t[3];close $f}}',
   'exit($r&127?128+($r&127):$r>>8)',
 ].join('');

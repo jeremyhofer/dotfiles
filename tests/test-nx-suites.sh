@@ -284,6 +284,42 @@ rm -f "$ws/tests/test-zz-hang.sh" "$ws/tests/test-zz-quick.sh" "$ws/tests/child.
 grep -vE '^(test-zz-hang.sh|test-zz-quick.sh) ' "$ws/tests/coverage.map" > "$tmp/map.ws" && cp "$tmp/map.ws" "$ws/tests/coverage.map"
 git -C "$ws" add -A
 
+echo "== a signal that arrives after the suite has ended kills nothing"
+# The CPU file is a FIFO nobody reads, so the wrapper stays in its write after it has reaped the suite.
+# A pid cannot be made to be reused on demand: the suite's straggler stands for whatever holds the
+# group's number then. Both processes are this check's own.
+d="$tmp/late"; mkdir -p "$d/cpu"; mkfifo "$d/cpu/s"
+SUITE_CPU_DIR="$d/cpu" perl -e "$dlperl" s 60 sh -c 'sleep 30 >/dev/null 2>&1 & echo $! > "$1/straggler"; echo $$ > "$1/leader"' _ "$d" &
+wrapper=$!
+n=0
+while { [ ! -s "$d/leader" ] || kill -0 "$(cat "$d/leader")" 2>/dev/null; } && [ "$n" -lt 30 ]; do sleep 1; n=$((n + 1)); done
+sleep 1
+kill -TERM "$wrapper" 2>/dev/null
+wait "$wrapper"; rc=$?
+straggler=$(cat "$d/straggler" 2>/dev/null)
+sleep 1
+if [ -n "$straggler" ] && kill -0 "$straggler" 2>/dev/null && [ "$rc" -eq 130 ]; then
+  ok "the wrapper signals no group once its suite is reaped"; kill "$straggler"
+else bad "a signal after the suite ended" "rc=$rc, the process in its group (${straggler:-none}) is gone or the status changed"; fi
+
+echo "== an ALRM that arrives after the suite has ended kills nothing"
+# As above, held in the CPU write; opening the FIFO read-write then lets the wrapper go on.
+d="$tmp/late-alrm"; mkdir -p "$d/cpu"; mkfifo "$d/cpu/s"
+SUITE_CPU_DIR="$d/cpu" perl -e "$dlperl" s 60 sh -c 'sleep 30 >/dev/null 2>&1 & echo $! > "$1/straggler"; echo $$ > "$1/leader"' _ "$d" 2>"$d/err" &
+wrapper=$!
+n=0
+while { [ ! -s "$d/leader" ] || kill -0 "$(cat "$d/leader")" 2>/dev/null; } && [ "$n" -lt 30 ]; do sleep 1; n=$((n + 1)); done
+sleep 1
+kill -ALRM "$wrapper" 2>/dev/null
+sleep 1
+exec 3<>"$d/cpu/s"
+wait "$wrapper"; rc=$?
+exec 3>&-
+straggler=$(cat "$d/straggler" 2>/dev/null)
+if [ -n "$straggler" ] && kill -0 "$straggler" 2>/dev/null && [ "$rc" -eq 0 ] && ! grep -q 'exceeded its deadline' "$d/err"; then
+  ok "no deadline is reported and no group signaled once the suite is reaped"; kill "$straggler"
+else bad "an ALRM after the suite ended" "rc=$rc, process in its group: ${straggler:-none}, $(cat "$d/err")"; fi
+
 echo "== a suite's wall and CPU seconds are written where SUITE_CPU_DIR names, and are not in its hash"
 # The CPU is spent in a grandchild, so the figure is shown to include what the suite waited for. A
 # second run naming another directory replays from the cache, so it writes nothing there: the

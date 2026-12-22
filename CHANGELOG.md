@@ -51,6 +51,22 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (`fleet-canonicals` leaves a session in doubt alone, and `down`, `refresh` and `resume` fail; nothing to do)
+
+Nothing to do. A process id is reused once its process has ended, so `fleet-canonicals` now asks
+whose process it is before it signals one. Where `/proc` holds the start time a pid record names, the
+two are compared. Elsewhere (macOS, or a record with none), a process that started more than 5 s
+after the session did is taken not to be it.
+
+- **A session in doubt** is one the sessions list shows while only that estimate disowns its process.
+  Nothing is signaled, its row and temp root stay, and one line names `ps -p <pid>` and `claude rm <id>`.
+  `down` exits 1 (it still stops the other rows), and `refresh` and `resume` change nothing and fail.
+  A queued request for it therefore reads as failed.
+- **A leftover record** whose pid another process now holds, with no listed row, no longer holds the
+  name: `down` exits 0, and `up` and `refresh` start the seat.
+- **`down` exits 1** when a session may still run. It exits 0, and says so, when the session stopped
+  and only `claude rm` failed.
+
 ## 2026-12-22 (a stale Nx project graph: delete three files, do not reset, `working-with-nx`; ACTION)
 
 ACTION, for a repository whose own script or CI entrypoint runs `nx reset --onlyWorkspaceData`:

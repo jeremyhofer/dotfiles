@@ -259,6 +259,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     Ending the session that HOLDS a name requires a handoff recorded after
                     that session started (see the gate below), except an ad hoc session the
                     request queue's audit records launching, which has no successor to read one.
+                    Exit 1: a session was found and may still run (its process is not shown to have
+                    ended, or started after the session did, and then nothing is signaled); its temp
+                    root is kept. A stopped session whose row `claude rm` cannot delete is reported
+                    and exits 0.
   refresh [--dry-run] [--stub [reason] | --force [reason]] <name>
                     stop that canonical and start it again as the fleet record declares it,
                     verifying BETWEEN the halves that its row really went away. Pre-flights
@@ -2949,11 +2953,56 @@ def signal_pid(pid: str, sig: int) -> bool:
     return True
 
 
-def pids_for_session(session_id, live: bool = True) -> list:
+def proc_start(pid: str) -> str:
+    """When the process now holding PID started, or "" when that cannot be read (no such process, a pid
+    below 2, or a sandbox that hides it). Field 22 of /proc/<pid>/stat where there is a /proc, the value
+    a pid record's procStart holds; else `ps -o lstart=` (macOS, to the second), read in one time zone
+    so that a clock change does not alter it."""
+    if not re.fullmatch(r"[0-9]+", pid or "") or int(pid) < 2:
+        return ""
+    root = os.environ.get("FLEET_PROC_ROOT") or "/proc"
+    if os.path.isdir(root):
+        try:
+            with open(os.path.join(root, str(int(pid)), "stat"), "rb") as fh:
+                return fh.read().decode("utf-8", "replace").rsplit(")", 1)[1].split()[19]
+        except (OSError, IndexError):
+            return ""
+    return ps_lstart(pid)
+
+
+def ps_lstart(pid: str) -> str:
+    """`ps -o lstart=` of PID in the C locale and UTC, or "" when ps cannot say."""
+    try:
+        p = subprocess.run([exe_path("ps"), "-o", "lstart=", "-p", pid], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           env=dict(os.environ, LC_ALL="C", TZ="UTC0"))
+    except OSError:
+        return ""
+    return p.stdout.decode("utf-8", "replace").strip() if p.returncode == 0 else ""
+
+
+# The start time of each process as it was when its pid was first looked up, which close_one compares
+# with the start time at each signal: handoff checks and earlier closes run between the two.
+SEEN_STARTS: dict = {}
+
+
+def remember_start(pid: str) -> None:
+    if pid not in SEEN_STARTS:
+        start = proc_start(pid)
+        if start:
+            SEEN_STARTS[pid] = start
+
+
+# By row id, the pid row_pid judged another's by the startedAt estimate only (the queue's DOUBT):
+# the listing and the process disagree, so the session may still run, and close_one leaves it alone.
+DOUBTED: dict = {}
+
+
+def pids_for_session(session_id, live: bool = True, doubted: list = None) -> list:
     """The pids (strings) of the pid records whose sessionId is SESSION_ID, in file-name order: the
     process behind a listed session, which the sessions list's rows no longer name. With LIVE, only a
     record whose process is running and is the one the record was written for (its procStart against
-    /proc, the queue's own test), so a stale record, or a pid another process now holds, never reads as
+    /proc, the queue's pid_owner; DOUBTED, when given, collects the pids it answers DOUBT for), so a stale record, or a pid another process now holds, never reads as
     the session; without it, every record's pid, which is what asking "is this me?" wants. Empty for
     an empty or non-string id."""
     if not isinstance(session_id, str) or not session_id:
@@ -2968,21 +3017,50 @@ def pids_for_session(session_id, live: bool = True) -> list:
         if isinstance(pid, bool) or not isinstance(pid, int) or pid < 2:
             continue
         if live:
-            ok = q.pid_alive(pid, str(d.get("procStart") or "")) if q is not None else signal_pid(str(pid), 0)
-            if not ok:
-                continue
+            if q is None:
+                if not signal_pid(str(pid), 0):
+                    continue
+            else:
+                owner = q.pid_owner(pid, d)
+                if owner == q.DOUBT and doubted is not None:
+                    doubted.append(str(pid))
+                if owner != q.OWN:
+                    continue
+            remember_start(str(pid))
         found.append(str(pid))
     return found
 
 
 def row_pid(r, live: bool = True) -> str:
     """The process behind one listed row ("" for none): a `pid` the row carries (Claude Code before
-    2.1.330 listed one), else the first pid record for the row's session id (pids_for_session)."""
+    2.1.330 listed one), else the first pid record for the row's session id (pids_for_session). With
+    LIVE, a pid that is another's is none, and where only the estimate says so it is kept in DOUBTED."""
     if not isinstance(r, dict):
         return ""
+    ident = jq_str(r.get("id"))
+    if live:
+        DOUBTED.pop(ident, None)
     if jq_present(r.get("pid")):
-        return jq_str(r.get("pid"))
-    ps = pids_for_session(r.get("sessionId"), live)
+        pid = jq_str(r.get("pid"))
+        q = queue_module() if live else None
+        if q is not None and re.fullmatch(r"[0-9]+", pid):
+            records = [x.qdoc for x in pid_records() if x.is_file and isinstance(x.qdoc, dict)
+                       and jq_str(x.qdoc.get("pid")) == pid]
+            if r.get("sessionId"):
+                records = [d for d in records if d.get("sessionId") == r.get("sessionId")]
+            # With no record of this session, the row's own startedAt is what there is to judge by.
+            owners = {q.pid_owner(int(pid), d) for d in records or [r]}
+            # GONE passes the pid on as listed: there is no process for a signal to reach.
+            if not owners & {q.OWN, q.GONE}:
+                if q.DOUBT in owners:
+                    DOUBTED[ident] = pid
+                return ""
+        remember_start(pid)
+        return pid
+    doubted: list = []
+    ps = pids_for_session(r.get("sessionId"), live, doubted)
+    if not ps and doubted:
+        DOUBTED[ident] = doubted[0]
     return ps[0] if ps else ""
 
 
@@ -3027,12 +3105,60 @@ def self_row_ids(rows) -> set:
             if isinstance(r, dict) and r.get("sessionId") == sid and isinstance(r.get("id"), str) and r.get("id")}
 
 
-def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing") -> bool:
+# By name, the (pid, start time) of each process close_one could not show to have ended: rm_tmproot
+# keeps that name's temp root while one of them still runs.
+NOT_ENDED: dict = {}
+
+
+def doubted_now(ident: str) -> str:
+    """The pid DOUBTED for this row id that still runs, or ""."""
+    pid = DOUBTED.get(ident, "")
+    return pid if signal_pid(pid, 0) else ""
+
+
+def is_zombie(pid: str) -> bool:
+    """Has this process exited, and only awaits its parent's wait? False when that cannot be read."""
+    root = os.environ.get("FLEET_PROC_ROOT") or "/proc"
+    try:
+        if os.path.isdir(root):
+            with open(os.path.join(root, str(int(pid)), "stat"), "rb") as fh:
+                return fh.read().rsplit(b")", 1)[1].split()[0] == b"Z"
+        p = subprocess.run([exe_path("ps"), "-o", "stat=", "-p", pid], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return p.stdout.strip().startswith(b"Z")
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def has_ended(pid: str, start: str) -> bool:
+    """Is the process that held PID, and started at START ("" when not known), gone? A pid that now
+    has another start time is another process's."""
+    if not signal_pid(pid, 0) or is_zombie(pid):
+        return True
+    current = proc_start(pid) if start else ""
+    return bool(current) and current != start
+
+
+def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing"):
     """Stop a session's process (TERM, five one-second polls, then KILL), then delete its row.
     BOTH halves are required: a TERMed session leaves the default listing but stays in `--all` as a
     `done` row, which is the clutter closing exists to remove. `claude rm` deletes the row and keeps
-    the transcript, so the session stays resumable. True when the row was deleted (a dry run closes
-    nothing and answers True: it is not a failure to close)."""
+    the transcript, so the session stays resumable. True when the process has ended and the row was
+    deleted (a dry run closes nothing and answers True: it is not a failure to close). None when the
+    process has ended and `claude rm` failed. False when the session may still run: a process not
+    shown to have ended, or one DOUBTED, which gets no signal and keeps its row.
+
+    A pid is reused once its process has ended, so the start time is read right before each signal. A
+    pid whose start time changed is another process's: the session's has ended. Where the start time
+    cannot be read before TERM, TERM is sent all the same, and KILL only to a process whose start time
+    is the one seen when the pid was looked up: never to one not shown to be the one that got TERM."""
+    doubt = "" if pid else doubted_now(ident)
+    if doubt:
+        out("  not %s %s: pid %s started after the session did, so it may be another program or the session may "
+            "still run; no signal, row and temp root kept. Look with `ps -p %s`; if it is not the session, "
+            "`claude rm %s`\n" % (ving, name, doubt, doubt, ident))
+        NOT_ENDED.setdefault(name, []).append((doubt, proc_start(doubt)))
+        return False
     if dry == 1:
         out("would %s %-21s pid %s (id %s)\n" % (verb, name, pid, ident))
         return True
@@ -3042,15 +3168,32 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
             "which is not a session's process; no signal was sent\n" % pid)
     # An exited session has a row but no live process: signaling is a no-op there, and an absent pid
     # must not skip the row's deletion below.
-    if pid:
+    seen, now = SEEN_STARTS.get(pid, ""), proc_start(pid)
+    start = seen or now
+
+    def ended() -> bool:
+        return has_ended(pid, start)
+
+    if seen and now and seen != now:
+        out("  not signaling pid %s: it now belongs to another process; the session's own has ended\n" % pid)
+    elif pid:
         signal_pid(pid, signal.SIGTERM)
     for _ in range(5):
-        if not signal_pid(pid, 0):
+        if ended():
             break
         time.sleep(1)
-    if signal_pid(pid, 0):
-        out("  did not exit on TERM after 5s; sending KILL\n")
-        signal_pid(pid, signal.SIGKILL)
+    if not ended():
+        if start and proc_start(pid) == start:
+            out("  did not exit on TERM after 5s; sending KILL\n")
+            signal_pid(pid, signal.SIGKILL)
+            for _ in range(50):     # a large process takes a moment to die
+                if ended():
+                    break
+                time.sleep(0.1)
+        else:
+            out("  did not exit on TERM after 5s; not sending KILL: its start time cannot be read, so it is "
+                "not shown to be the process that got TERM\n")
+    removed = True
     if ident:
         try:
             rc = subprocess.run([exe_path(os.environ.get("FLEET_CLAUDE_CMD") or "claude"), "rm", ident],
@@ -3060,8 +3203,11 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
             rc = 127
         if rc != 0:
             out("  could not delete row %s; it will still be listed under --all\n" % ident)
-            return False
-    return not signal_pid(pid, 0)
+            removed = False
+    if not ended():
+        NOT_ENDED.setdefault(name, []).append((pid, start))
+        return False
+    return True if removed else None
 
 
 def tmproot_path(name: str) -> str:
@@ -3085,6 +3231,10 @@ def rm_tmproot(name: str) -> None:
     PREFIX/c-<name>-*), and only if that path exists, is a directory and is not a link. Anything
     else is left alone, the record included, so a mismatch stays visible. Callers decide WHEN it is
     safe to call this; this decides only WHETHER the delete itself is safe once called."""
+    # Asked again here: a process can end after close_one last looked, as in refresh's wait.
+    if any(not has_ended(pid, start) for pid, start in NOT_ENDED.get(name, ())):
+        out("  keeping %s's temp root: its process is not shown to have ended\n" % name)
+        return
     rp = tmproot_path(name)
     if not os.access(rp, os.R_OK):
         return
@@ -3181,7 +3331,7 @@ def cmd_dedupe(args: list) -> int:
                 continue        # the id, not the pid, is the guard: an exited row has no pid
             if pid == "-":
                 pid = ""
-            if (self_pid and pid == self_pid) or ident in self_ids:
+            if (self_pid and (pid or DOUBTED.get(ident)) == self_pid) or ident in self_ids:
                 out("skip     %-24s pid %s is this session\n" % (name, pid or "unknown"))
                 stayed += 1
                 continue
@@ -3290,7 +3440,8 @@ def live_process_names(names: str):
         return None
     records = [(q.Path(r.path), r.qdoc) for r in pid_records() if r.qdoc is not UNSET and r.is_file]
     try:
-        return set(n for n in names.split() if q.live_pid_entries(n, records))
+        # A doubtful process counts: the answer decides whether a temp root is deleted.
+        return set(n for n in names.split() if q.live_pid_entries(n, records, None))
     except Exception:
         return None
 
@@ -4440,6 +4591,7 @@ def live_holder_ids(name: str) -> str:
         return ""
     if not found or not found[0][1]:
         return ""
+    remember_start(str(found[0][0]))
     return "%s %s" % (found[0][0], found[0][1][:8])
 
 
@@ -4603,10 +4755,15 @@ def cmd_down(args: list) -> int:
                     gate_rows = all_rows
             if (self_pid and holder_pid == self_pid) or (holder_id and holder_id in self_ids):
                 continue
+            mine = [r for r in rows if isinstance(r, dict) and r.get("name") == name]
+            if mine and all(not row_pid(r) and doubted_now(jq_str(r.get("id"))) for r in mine):
+                continue        # close_one stops none of them, so nothing is gated and no stub is written
             handoff_gate(name, gate_rows, stub_set, stub_text, "down", force_set, force_text, dry)
             warn_if_worktree(name, gate_rows)
 
     targets = 0
+    stayed = 0      # found and not stopped: the session may still run
+    rows_left = 0   # stopped, and `claude rm` failed
     for name in names:
         bad = jq_index_error(rows, "name")
         if bad:
@@ -4635,16 +4792,27 @@ def cmd_down(args: list) -> int:
             ident = parts[1].strip(" ") if len(parts) > 1 else ""
             if not pid and not ident:
                 continue
-            if (self_pid and pid == self_pid) or (ident and ident in self_ids) or (unl == 1 and is_self_pid(pid)):
+            if ((self_pid and (pid or DOUBTED.get(ident)) == self_pid) or (ident and ident in self_ids)
+                    or (unl == 1 and is_self_pid(pid))):
                 out("skip     %-24s pid %s is this session\n" % (name, pid or "unknown"))
                 continue
             targets += 1
-            close_one(name, pid, ident, dry, "stop", "stopping")
+            closed = close_one(name, pid, ident, dry, "stop", "stopping")
+            if closed is False:
+                stayed += 1
+            elif closed is None:
+                rows_left += 1
         # `down` is the verb that can legitimately empty a name entirely, so this is where
         # cleanup_tmproot_if_gone's zero-rows check actually fires in the ordinary case.
         if dry != 1:
             cleanup_tmproot_if_gone(name)
     out("%d target(s)\n" % targets)
+    if rows_left:
+        # Exit 0: the session is stopped, which is what a caller of `down` asked for.
+        out("%d session(s) stopped, but their row was not deleted\n" % rows_left)
+    if stayed:
+        out("%d session(s) found and not stopped\n" % stayed)
+        return 1
     return 0
 
 
@@ -7487,7 +7655,7 @@ def cmd_refresh(args: list) -> int:
     if self_pid or self_ids:
         for line in rows_text.split("\n"):
             pid, _ident = pid_id(line)
-            if not ((self_pid and pid == self_pid) or (_ident and _ident in self_ids)):
+            if not ((self_pid and (pid or DOUBTED.get(_ident)) == self_pid) or (_ident and _ident in self_ids)):
                 continue
             die("refresh: '%s' is the session this is running inside (pid %s).\n"
                 "  Refusing: stopping it would kill the process that has to launch its successor -- MEASURED\n"
@@ -7495,6 +7663,16 @@ def cmd_refresh(args: list) -> int:
                 "  killed worker with --resume, so the SAME session returns with its startedAt rewritten and\n"
                 "  reports OK. Nothing looks wrong, and nothing was refreshed.\n"
                 "  Run it from another session, from the agents view, or from a plain terminal." % (name, pid or "unknown"))
+
+    # BEFORE ANYTHING CHANGES, the gate's --stub included: one session in doubt refuses the whole refresh,
+    # since stopping the others and then not launching would leave the seat down.
+    doubts = [(ident, doubted_now(ident)) for pid, ident in map(pid_id, rows_text.split("\n")) if not pid]
+    doubts = ["pid %s (id %s): look with `ps -p %s`; if it is not the session, `claude rm %s`" % (d, i, d, i)
+              for i, d in doubts if d]
+    if doubts:
+        die("refresh: '%s' may still be running: a process started after its session did, so it may be another "
+            "program or the session itself. Nothing was stopped, changed or started.\n  %s"
+            % (name, "\n  ".join(doubts)))
 
     handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
     warn_if_worktree(name, gate_rows)
@@ -7770,10 +7948,13 @@ def cmd_resume(args: list) -> int:
     # closes afterwards. The empty exclude set keeps a row whose id is not a string out of it.
     old_id = newest_id(json_rows, name, ())
     old_pid = first_pid_of(json_rows, old_id) if old_id else ""
+    doubt = doubted_now(old_id) if old_id and not old_pid else ""
     self_pid = self_pid_from_rows(json_rows)
     # The live check comes first, so a seat whose newest row with a string id is running is named as running
     # whatever else is listed for it. A running row whose id is not a string is refused below like any such row.
     # self_row_ids, first_pid_of and self_pid_from_rows take a listing that holds a row whose id is not a string.
+    if doubt and doubt == self_pid:
+        old_pid, doubt = doubt, ""
     if old_id and ((old_pid and signal_pid(old_pid, 0)) or old_id in self_row_ids(json_rows)):
         # REFUSED UNCONDITIONALLY, including under --fork, and for the wake too: a resume of a live session
         # starts a COPY (measured), and a fork of one is seeded from a transcript still being written, so
@@ -7791,6 +7972,12 @@ def cmd_resume(args: list) -> int:
             out("  then `resume %s --fork`.\n" % name)
             return 1
         return 0
+    if doubt:
+        err("REFUSED %-24s it may still be running: pid %s started after the session did, so it may be another "
+            "program or the session itself. Nothing is woken or copied, and no message was delivered. Look with "
+            "`ps -p %s`; if it is not the session, `claude rm %s`, then `fleet-canonicals up %s`\n"
+            % (name, doubt, doubt, old_id, name))
+        return 1
     # A row for the name whose id is not a string is refused next, before anything is woken, forked or
     # closed, a dry run included. Such an id cannot be told from another row's, would be globbed for a
     # transcript (a glob can match another seat's), and cannot be closed by id. A row with no id or a null
@@ -7971,7 +8158,7 @@ def cmd_resume(args: list) -> int:
                 pid, ident = pid_id("%s %s" % (row_pid(r) or "-", jq_str(r.get("id"))))
                 if not ident:
                     continue
-                if (self_pid and pid == self_pid) or ident in fork_self_ids:
+                if (self_pid and (pid or DOUBTED.get(ident)) == self_pid) or ident in fork_self_ids:
                     out("skip     %-24s pid %s is this session\n" % (name, pid or "unknown"))
                     continue
                 close_one(name, pid, ident, 0, "close", "closing")
@@ -8024,6 +8211,15 @@ def fresh_pid_records(name: str) -> list:
     NAME, read afresh: the list rows carry no pid, so a process is seen here."""
     del _PIDS[:]
     return [r.qdoc for r in pid_records() if r.is_file and isinstance(r.qdoc, dict) and r.qdoc.get("name") == name]
+
+
+def holds_own_process(doc: dict) -> bool:
+    """Does this pid record's pid run, and not as another's process (the queue's pid_owner)?"""
+    pid = jq_str(doc.get("pid"))
+    if not signal_pid(pid, 0):
+        return False
+    q = queue_module()
+    return q is None or q.pid_owner(int(pid), doc) not in (q.OTHER, q.DOUBT)
 
 
 def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, prompt: str, dry: int,
@@ -8082,7 +8278,7 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
         # proves nothing). A record for the name under another session id is a copy, as is a new row id.
         recs = fresh_pid_records(name)
         mine = [d for d in recs if d.get("sessionId") == sid
-                and (signal_pid(jq_str(d.get("pid")), 0) or (is_number(d.get("startedAt")) and d["startedAt"] >= since_ms))]
+                and (holds_own_process(d) or (is_number(d.get("startedAt")) and d["startedAt"] >= since_ms))]
         if mine:
             out("up       %-24s id %s pid %s (woken in place, same id)\n" % (name, row_id, jq_str(mine[0].get("pid"))))
             for done in blocks_done:     # the wake is confirmed: only now were the answers seen

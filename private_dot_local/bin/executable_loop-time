@@ -1010,13 +1010,15 @@ if pid == 0:
         os.write(2, f"loop-time: cannot run {argv[0]}: {e}\n".encode())
         os._exit(127)
 def forward(sig, _frame):
+    if code is not None:    # the command is reaped: its pid may be another process's by now
+        return
     try:
         os.kill(pid, sig)
     except ProcessLookupError:
         pass
+code, ended, deadline = None, None, None
 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(s, forward)
-code, ended, deadline = None, None, None
 while True:
     try:
         p, st = os.waitpid(-1, 0 if code is None else os.WNOHANG)

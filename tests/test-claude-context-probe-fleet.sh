@@ -355,6 +355,50 @@ row "$out" 'model opus\[1m\]' no && row "$out" 'model opus' yes && ok "only the 
 out=$(run noworkflow)
 row "$out" 'tool Workflow' absent && row "$out" 'tool Agent' present && ok "an absent tool reads absent" || bad "noworkflow" "$out"
 
+printf '\n== the respawn kill reads the process start time again ==\n'
+# A pid cannot be made to change hands on demand: the probe runs in this process with a stand-in for its
+# start-time read, and a recorder notes the SIGTERM its own code sends (to the stub's `sleep`).
+terms() { # terms MODE: the SIGTERMs the probe sent, with a start time that is the same or differs each read
+  reap_stub; rm -rf "$STATE" "$FHOME"; mkdir -p "$FHOME"
+  FAKE_PID=1 FAKE_MODE=normal HOME="$FHOME" python3 - "$PROBE" "$1" 2>/dev/null <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, itertools, os, signal, sys
+loader = importlib.machinery.SourceFileLoader("probe", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("probe", loader))
+sys.modules["probe"] = mod
+loader.exec_module(mod)
+sent = []
+class Recorder:
+    def __getattr__(self, name):
+        return getattr(os, name)
+    def kill(self, pid, sig):
+        if sig == signal.SIGTERM:
+            sent.append(pid)
+        os.kill(pid, sig)
+mod.os = Recorder()
+count = itertools.count()
+mod.proc_start = (lambda pid: "1") if sys.argv[2] == "same" else (lambda pid: str(next(count)))
+with contextlib.redirect_stdout(io.StringIO()):
+    mod.main(["--fleet"])
+print(len(sent))
+PY
+}
+n=$(terms same); [ "$n" = 1 ] && ok "the same process is sent the TERM" || bad "no TERM to an unchanged process" "sent: $n"
+n=$(terms changed); [ "$n" = 0 ] && ok "a pid whose start time changed gets no signal" || bad "a changed pid was signaled" "sent: $n"
+# The `ps` reading, which macOS takes, reached here by naming a proc directory that is not there.
+read_ps=$(python3 - "$PROBE" "$TMP/no-proc" 2>&1 <<'PY'
+import importlib.machinery, importlib.util, os, re, sys
+loader = importlib.machinery.SourceFileLoader("probe", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("probe", loader))
+sys.modules["probe"] = mod
+loader.exec_module(mod)
+first = mod.proc_start(os.getpid(), sys.argv[2])
+dated = bool(re.fullmatch(r"\w{3} \w{3} +\d+ \d\d:\d\d:\d\d \d{4}", first))
+print("ok" if dated and first == mod.proc_start(os.getpid(), sys.argv[2]) else "got %r" % first)
+PY
+)
+[ "$read_ps" = ok ] && ok "ps gives one start time for one process where there is no proc" || bad "the ps reading of a start time" "$read_ps"
+reap_stub
+
 printf '\n== --help and --keep ==\n'
 out=$("$PROBE" --help 2>&1)
 has "$out" "fleet" && ok "--help documents --fleet" || bad "help" "$out"
