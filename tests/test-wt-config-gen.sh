@@ -23,8 +23,13 @@ command -v wt >/dev/null 2>&1 || { echo "wt-config-gen tests: wt absent, cannot 
 command -v chezmoi >/dev/null 2>&1 || { echo "wt-config-gen tests: chezmoi absent, cannot run"; exit 1; }
 
 tmp=$(mktemp -d "$_TMP/test-wt-config-gen.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
-# chezmoi lists a placeholder-free copy of the tracked files, not the live checkout (tests/source_copy.py)
-python3 "$here/source_copy.py" "$src" "$tmp/source" || { echo "FAIL: cannot copy the source"; exit 1; }
+# chezmoi's source holds only what the renderings below need, so this suite's inputs are those files
+# (its line in tests/coverage.map): the data, the one partial, and the two files the regeneration
+# trigger includes. It is not the live checkout, where a sandbox placeholder can vanish under chezmoi.
+(cd "$src" && for f in .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/worktrunk.worktree-dir \
+  dot_config/worktrunk/base.toml.tmpl private_dot_local/bin/executable_wt-config-gen; do
+  mkdir -p "$tmp/source/$(dirname "$f")" && cp "$src/$f" "$tmp/source/$f" || { echo "FAIL: cannot copy $f"; exit 1; }
+done) || exit 1
 mkdir -p "$tmp/bin"; cp "$decl" "$tmp/bin/fleet-decl"; chmod +x "$tmp/bin/fleet-decl"
 # `wt config show` (text output) runs `claude plugin list --json`, which starts Claude Code and contacts
 # Anthropic's API and a telemetry intake. A stub that fails keeps this suite off the network; worktrunk
@@ -254,12 +259,7 @@ t_off=$(render "$OFF" "$trig" 2>&1); t_on=$(render "$ON" "$trig" 2>&1); t_unset=
 [ -n "$t_off" ] && [ "$t_off" != "$t_on" ] && ok "the regeneration trigger's text changes when the flag flips, so the apply re-runs wt-config-gen" \
   || bad "trigger differs on a flag flip" "$(printf '%s\n' "$t_off" | head -12)"
 [ "$t_off" = "$t_unset" ] && ok "the trigger renders the same with the flag off and with no flag" || bad "trigger unset == off" "$t_unset"
-# The flag has one reader: no template other than the partial (and the config template that declares
-# it) reads claudeWorktrees, so the mapping from the flag to a directory exists once.
-readers=$(cd "$src" && git ls-files --cached --others --exclude-standard -- '*.tmpl' '.chezmoitemplates/*' | while IFS= read -r f; do
-  grep -lE '\.claudeWorktrees|"claudeWorktrees"' "$f"; done | LC_ALL=C sort | tr '\n' ' ')
-[ "$readers" = ".chezmoi.toml.tmpl .chezmoitemplates/worktrunk.worktree-dir " ] \
-  && ok "only the partial reads the flag (and the config template declares it)" || bad "the flag's readers" "$readers"
+# That the flag has one reader is held by tests/test-claude-worktrees-flag-readers.py.
 # chezmoi init carries the flag forward: a value set by hand in the generated config survives.
 for v in true false; do
   printf '[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n    claudeWorktrees = %s\n' "$v" > "$tmp/old.toml"

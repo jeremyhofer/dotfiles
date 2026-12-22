@@ -125,11 +125,11 @@ tree test-no-new-shell.py       private_dot_local/bin/** tests/**
 tree test-mutant-text-check.py  tests/*.py tests/*.sh
 # chezmoi run against the whole source (a scratch copy of it, or the checkout itself) reads every
 # file it does not ignore, so these verdicts can change with any of them (verify-task-io, nightly,
-# measured 376, 376 and 306 of 383 tracked files read on 2026-11-17). All three run in about 6 s
-# together, so re-running them on every commit is cheap.
+# measured 376, 376 and 306 of 383 tracked files read on 2026-11-17).
 tree test-sops-key-loader.py    **
 tree test-mise-base.py          **
-tree test-mise-path.py          **
+# Its search for the two literals reads every file, and it holds that there is one ignore file.
+tree test-mise-literals.py      **
 
 # --- the map, and the runs of the suites ---------------------------------------------------------
 test-coverage-map.py   tests/coverage.map tools/nx/suites.js
@@ -285,10 +285,11 @@ test-python39-lint.py               private_dot_local/bin/** tests/apply-suites.
 test-us-spelling-lint.sh            private_dot_local/bin/executable_us-spelling-lint private_dot_local/bin/executable_fleet-decl
 test-bootstrap-mac.py               bootstrap-mac.sh
 test-wt-bootstrap.sh                private_dot_local/bin/executable_wt-bootstrap
-test-wt-config-gen.sh               private_dot_local/bin/executable_wt-config-gen private_dot_local/bin/executable_fleet-decl dot_config/worktrunk/base.toml.tmpl dot_config/worktrunk/worktree-dir.tmpl .chezmoitemplates/worktrunk.worktree-dir .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* run_onchange_after_generate-worktrunk-config.sh.tmpl tests/source_copy.py
-# Its flag-readers arm reads every template in the source, wherever it is, so any edit re-runs it
-# (about 10 s; a template-only glob would need ** mid-pattern, which the plugin refuses).
-tree test-wt-config-gen.sh          **
+test-wt-config-gen.sh               private_dot_local/bin/executable_wt-config-gen private_dot_local/bin/executable_fleet-decl dot_config/worktrunk/base.toml.tmpl dot_config/worktrunk/worktree-dir.tmpl .chezmoitemplates/worktrunk.worktree-dir .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* run_onchange_after_generate-worktrunk-config.sh.tmpl
+# It reads every template in the source, wherever it is, so any edit re-runs it (a template-only glob
+# would need ** mid-pattern, which the plugin refuses).
+test-claude-worktrees-flag-readers.py  .chezmoi.toml.tmpl .chezmoitemplates/worktrunk.worktree-dir
+tree test-claude-worktrees-flag-readers.py  **
 test-worktrees-subvolume.py         private_dot_local/bin/executable_worktrees-subvolume dot_config/worktrunk/base.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/git-isolated.gitconfig tests/source_copy.py
 test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-base private_dot_local/bin/executable_wt-config-gen dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/* .chezmoidata.yaml .chezmoidata/* tests/source_copy.py
 # The Vale rules of the writing standard, and the generator of the American-spelling rule, which
@@ -339,7 +340,8 @@ test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_c
 test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl tests/source_copy.py
 test-update-refusal.py             .chezmoi.toml.tmpl tests/source_copy.py overlay-skeleton/dot-chezmoi.toml.tmpl.example docs/reference/private-layer.md
-test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/* tests/source_copy.py
+test-mise-literals.py               .chezmoidata.yaml .chezmoiignore
+test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* .chezmoiignore .chezmoitemplates/zprofile.linux .chezmoitemplates/zshrc.* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/*
 test-zshrc-omz-cache.py             .chezmoidata.yaml .chezmoidata/* dot_zshrc.tmpl .chezmoitemplates/zshrc.* tests/source_copy.py
 test-spell-tier-name.sh             dot_config/nvim/lua/config/spell.lua
 test-tuicr-config.py                dot_config/tuicr/config.toml
