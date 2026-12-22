@@ -6,7 +6,7 @@ Where one long-running session owns a repository, and subagents or a person work
 
 - **The owning session works in the checkout itself.** It does not move into a worktree to do its own
   work.
-- **Parallel work goes to subagents in their own worktrees**, each launched with
+- **Parallel work that writes goes to subagents in their own worktrees**, each launched with
   `isolation: "worktree"`.
 - **A session may enter a worktree with the EnterWorktree tool**, by name to create one or by path
   to enter one that exists, and leaves it with ExitWorktree. No hook here refuses either tool. What
@@ -58,7 +58,8 @@ Where one long-running session owns a repository, and subagents or a person work
   the whole checkout, its directory being one the session was launched with). Which of platform,
   build, managed settings and launch directories makes the difference is not yet separated: try the
   commit, and on `index.lock` use the fixes above. Never clone the repository a second time to get around it: a clone is a full copy with
-  nothing tracking it. (A shared clone pinned at one commit, only to gate or measure it and never to
+  nothing tracking it. A worktree that an earlier session made is the exception to these fixes: never
+  write in it (SKILL.md, A stream across sessions). (A shared clone pinned at one commit, only to gate or measure it and never to
   commit in, is a different tool: skill `scratch-copies`.)
 - **It pushes before it dispatches.** A subagent's worktree starts from the base as fetched from the
   remote, so commits only in the checkout are not in it. A hook warns at dispatch when the checkout

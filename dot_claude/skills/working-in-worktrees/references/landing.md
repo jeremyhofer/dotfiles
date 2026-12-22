@@ -51,5 +51,5 @@ takes `--no-remove`: the worktree hook refuses it without that flag, since the r
 - **Refresh the target checkout's dependencies** when the landing changed a lockfile: the checkout
   someone runs the app from keeps the old packages otherwise.
 
-To keep working in the same stream, go back into the same worktree and bring it level with the
+To keep working in the same stream and session, go back into the same worktree and bring it level with the
 target (`git merge --ff-only <target>` inside it).

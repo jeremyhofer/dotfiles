@@ -1,6 +1,6 @@
 ---
 name: working-in-worktrees
-description: Use when deciding whether to work in a git worktree, and whenever creating, entering, landing, cleaning up or removing one — `wt switch --create`, `git worktree add`, the EnterWorktree or ExitWorktree tools, giving a subagent worktree isolation, merging, cherry-picking or opening a pull request for a finished branch, deleting it on the remotes, or a worktree left behind. Also fires on the failure signatures — "is already used by worktree", "contains modified or untracked files", "Read-only file system" after leaving a worktree, a new worktree that starts weeks behind, tests that pass in one worktree and fail in another, a port already in use by another worktree, a cherry-picked branch that still reads as unmerged, a hook refusing a raw `git worktree` command, and a commit refused with "Read-only file system" on `index.lock` in a worktree the session did not create. Covers when a worktree is warranted, one per stream of work, a named fresh base, a frozen install before any gate, landing into the branch it was cut from, by a local merge or a pull request as the repository, the domain or the host of `origin` decides, removing only what is provably elsewhere, and how this differs inside a sandboxed Claude Code session from a plain shell with no hooks.
+description: Use when deciding whether to work in a git worktree, and whenever creating, entering, landing, cleaning up or removing one — `wt switch --create`, `git worktree add`, the EnterWorktree or ExitWorktree tools, giving a subagent worktree isolation, merging, cherry-picking or opening a pull request for a finished branch, deleting it on the remotes, or a worktree left behind. Also fires on the failure signatures — "is already used by worktree", "contains modified or untracked files", "Read-only file system" after leaving a worktree, a new worktree that starts weeks behind, tests that pass in one worktree and fail in another, a port already in use by another worktree, a cherry-picked branch that still reads as unmerged, a hook refusing a raw `git worktree` command, and a commit refused with "Read-only file system" on `index.lock` in a worktree the session did not create. Covers when a worktree is warranted, one per stream of work, going on with a stream in a new session, a named fresh base, a frozen install before any gate, landing into the branch it was cut from, by a local merge or a pull request as the repository, the domain or the host of `origin` decides, removing only what is provably elsewhere, and how this differs inside a sandboxed Claude Code session from a plain shell with no hooks.
 ---
 
 # Working in worktrees
@@ -45,8 +45,8 @@ never at a bare container's root, which has no working tree. Side by side: `refe
 
 Where one long-running session owns a repository, and subagents or a person work beside it:
 
-- **The owning session works in the checkout itself.** Parallel work goes to subagents, each
-  launched with `isolation: "worktree"`.
+- **The owning session works in the checkout itself.** Parallel work that writes goes to
+  subagents, each launched with `isolation: "worktree"`.
 - **A session may enter a worktree with the EnterWorktree tool** (by name to create, by path to enter
   one that exists) and leaves it with ExitWorktree. While it is inside, its write set is that
   worktree, so the checkout it left is read-only to it and to its subagents until ExitWorktree. Land
@@ -65,7 +65,8 @@ Where one long-running session owns a repository, and subagents or a person work
   <worktree> …`; a bare `cd` moves the session). When a COMMIT there fails with `index.lock:
   Read-only file system`, enter that worktree with EnterWorktree by path. The other fixes and the
   measurements: `references/entered-worktrees.md`. Never clone the repository a second time to get
-  around it.
+  around it. A worktree that an earlier session made is the exception: never write in it (A stream
+  across sessions).
 - **It pushes before it dispatches.** A subagent's worktree starts from the base as fetched from the
   remote, so commits only in the checkout are not in it. A hook warns at dispatch when the checkout
   has commits on no remote.
@@ -85,11 +86,32 @@ Otherwise work in the checkout directly (background or interactive is not the te
 **One worktree per stream of work, not one per change.** A stream is one tracked item or one thing
 asked for. Land from it as often as the work needs and remove it once, when the stream is finished.
 Many short-lived worktrees each leave a removal behind, often a person's job. A stream that never
-ends, such as a daily log, keeps one standing worktree, and says so.
+ends, such as a daily log, keeps one standing worktree, and says so. A new session does not write
+in an earlier session's worktree (A stream across sessions).
 
 **Reading or comparing code is not a stream.** Review a branch with `git diff <base>...<branch>`,
 `git log -p` or `git show`. A worktree made only to run or compare an older commit is removed in the
 sitting that made it.
+
+## A stream across sessions
+
+A session can't write a worktree that an earlier session made. A stream that outlasts a session goes
+on by its branch:
+
+1. A stream has one branch name on `origin`, and keeps it until it lands. Rule 4 has the one
+   exception.
+2. Before a park, each builder (a subagent that writes) commits what it has. The owning session
+   pushes each unfinished branch under the stream's name, where the repository's push policy allows.
+3. The handoff names the branch and its commit. It does not name the worktree as the place to go on.
+4. The next session never writes in the old worktree. One new builder starts from the stream's
+   branch, and pushes back to the same name: `git push origin HEAD:<stream>`.
+   - When that push is refused after a rebase, push to `<stream>-2`, and name `<stream>` in the
+     report.
+   - Delete `<stream>` only with the human's yes, or once Git reads it as merged.
+5. One builder does all the rounds of one stream in one session. Continue it by message.
+6. Where the repository has a `land` gate, a builder runs `land check` in its own worktree before it
+   hands back. The next session runs it again only when the target branch has moved.
+7. An old worktree goes on the removal list when its work is on the target branch (Removing it).
 
 ## Creating one
 
