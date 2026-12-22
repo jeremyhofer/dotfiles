@@ -56,5 +56,6 @@ measured on one self-refresh (2026-12-07).
   - `up` or `resume` in an untrusted workspace;
   - `up` or `resume` for a name a live process holds while the sessions list shows no live row for
     it (check `live-process`: the list cannot be trusted for that canonical, so the human acts). A
-    `down` or `refresh` waits instead, until the process reads idle;
+    `down` or `refresh` waits instead, until the process reads idle and its last turn has ended. It
+    is refused if the transcript cannot be read;
   - anything while `requests/PAUSED` exists.

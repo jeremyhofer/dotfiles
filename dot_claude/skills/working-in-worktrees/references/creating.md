@@ -12,8 +12,8 @@ This page holds the section 'Creating one' of the skill, whole: the five steps w
    (`git config fetch-base.enabled true`), creation fetches the base from `origin`, falls back to the
    remotes named by `git config fetch-base.fallback`, starts the new branch at the fetched commit,
    and refuses to create anything when none of those can be reached. With no `origin` and no listed
-   fallback, it goes on with no fetch and no refusal, so the base can be stale. Elsewhere, fetch
-   first: `git fetch --all`.
+   fallback, it goes on with no fetch and no refusal, so the base can be stale. There, and where it
+   is not enabled, fetch first: `git fetch --all`.
 3. **Create it from a named base.**
 
    *A subagent* gets one by being launched with `isolation: "worktree"`, and *a sandboxed session*

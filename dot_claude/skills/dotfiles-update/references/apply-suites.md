@@ -7,12 +7,12 @@ post-apply hook runs the other slow suites after it, uncached, in the background
 a suite whose inputs did not change since it
   last passed on this machine, in the same context (a terminal, or a Claude Code sandbox), replays
   from Nx's cache, so an apply waits only on the suites the change reaches; the first apply after a
-  tool upgrade runs them all. It needs the Node the repository pins (`[tools] node` in `mise.toml`;
-  a `.nvmrc` beside it must agree), and refuses the apply without it, naming
+  tool upgrade runs every one of those. It needs the Node the repository pins (`[tools] node` in
+  `mise.toml`; a `.nvmrc` beside it must agree), and refuses the apply without it, naming
   the install: `mise install node@<version>` where mise is active (`DOTFILES_MISE_SHIMS` set) and
   `mise` is on `PATH`, else `fnm install <version>`. A failing suite
-  aborts the apply before anything is written and names the suite, its log and the re-run command:
-  fix the source, or stop and report, rather than look for a way past it. The report is kept in
+  before the apply aborts it before anything is written and names the suite, its log and the re-run
+  command: fix the source, or stop and report, rather than look for a way past it. The report is kept in
   `~/.local/state/dotfiles/pre-apply-<time>.log` and the alert hook is called. The pre-apply and
   post-apply hooks also append to the machine's apply ledger, `~/.local/state/dotfiles/apply.log`: `apply-status` shows
   the latest apply per instance (and whether this machine's source checkout is ahead of the deployed

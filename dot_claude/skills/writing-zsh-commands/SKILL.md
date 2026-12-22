@@ -204,7 +204,7 @@ in their own way (§11). Anything longer than a phrase goes in a quoted heredoc
 Bound `grep -o`, `rg`, `strings` or `cat` over a large or binary file (`rg -m 20 --max-columns 200
 …`, `… | head -50`, `wc -c` first). Full text: `references/aliases-quotes-and-bounds.md`.
 
-## 17. SILENT — waiting: a bare `wait` never returns in the sandbox, and a leading `sleep` is refused
+## 17. SILENT — waiting: a bare `wait` never returns in the sandbox, and a long leading `sleep` is refused
 
 Run `wait $p1 $p2` on the ids you started, never a bare `wait`. Instead of a long leading `sleep N`
 (`Blocked: sleep …`), run a command with `run_in_background: true`, and wait for a condition with a

@@ -119,9 +119,9 @@ fact about your probe. Both read as "fine".
   `127.0.0.1`, even unsandboxed. Also: `pkill -f 'pattern'` matches its own command line and kills
   the calling shell; use the bracket trick, `pkill -f '[h]ttp.server 8765'`.
 - **Untracked config paths in a clean tree are the sandbox's masks** (character devices or empty
-  read-only files, such as `.bashrc` and `.gitconfig`), and `git add -A` fails on them with rc=128.
-  Stage explicit paths, check a dirty tree with `-uno`, and do not "clean them up" from inside a
-  session.
+  read-only files, such as `.bashrc` and `.gitconfig`). `git add -A` fails on a device with rc=128,
+  and stages an empty file. Stage explicit paths, check a dirty tree with `-uno`, and do not "clean
+  them up" from inside a session.
 - **`fatal: Unable to create '.../index.lock': Read-only file system` is not the signing lock.** The
   git directory is outside what this session may write. Do not reach for an `allowWrite` grant.
 - **A command listed in `sandbox.excludedCommands` (for example `nx serve`) runs in the host

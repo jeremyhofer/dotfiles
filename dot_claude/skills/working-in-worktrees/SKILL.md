@@ -99,8 +99,8 @@ sitting that made it.
    never fetches. Where `wt-fetch-base` is enabled (`git config fetch-base.enabled true`), creation
    fetches from `origin`, falling back to the remotes listed in `git config fetch-base.fallback`, and
    refuses when none of those can be reached. With no `origin` and no listed fallback it neither
-   fetches nor refuses, so the base can be stale (`references/creating.md`). Elsewhere run
-   `git fetch --all` first.
+   fetches nor refuses, so the base can be stale (`references/creating.md`). There, and where it
+   is not enabled, run `git fetch --all` first.
 3. **Create it from a named base.** *A subagent*: `isolation: "worktree"`. *A sandboxed session*: the
    EnterWorktree tool, by name (for an existing branch, enter by name, then `git switch <branch>`).
    *A person or an unsandboxed script*:

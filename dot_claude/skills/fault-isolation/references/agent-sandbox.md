@@ -1,11 +1,12 @@
 # Agent-sandbox facts, in full
 
-This page holds the facts about the agent sandbox that SKILL.md gives in short form, moved from SKILL.md without rewording. A pointer such as "rung 0" or a section name in the text means SKILL.md.
+This page holds the facts about the agent sandbox that SKILL.md gives in short form. A pointer such as "rung 0" or a section name in the text means SKILL.md.
 
 - **The sandbox bind-mounts `/dev/null` over masked config paths in a repo** (`.bashrc`,
   `.gitconfig`, `.claude/agents`, and about twenty more), so `git status --porcelain` lists them as
-  untracked on a clean tree. They are character devices (`ls -l` shows `c`), not files. `git add -A`
-  fails on them with rc=128, so stage explicit paths; a dirty-tree check must use `-uno`. Do not
+  untracked on a clean tree. Each reads as a character device (`ls -l` shows `c`) or an empty
+  read-only file. `git add -A` fails on a device with rc=128 and stages an empty file, so stage
+  explicit paths; a dirty-tree check must use `-uno`. Do not
   "clean them up" from inside a session: on disk each is an empty read-only placeholder that the
   sandbox creates for one command and deletes after it, and removing one another session is using
   breaks that session's next command. A session killed mid-command leaves its placeholders behind
