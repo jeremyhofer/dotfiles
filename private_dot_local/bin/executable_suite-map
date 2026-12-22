@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""suite-map -- read a repository's tests/coverage.map: is it sound, and which suites do paths affect.
+
+    suite-map check [ROOT]
+    suite-map suites-for [--root ROOT] -- PATH...
+
+  check       every tracked file is claimed or exempt (a tests/test-* file that is no suite
+              included), every suite has a line, every suite a line names exists, every glob matches
+              a tracked file, and no suite's text names a tracked path its lines do not claim.
+              LIMIT: that last check reads only paths below a folder other than tests/. A suite that
+              reads a file at the root or in tests/ and claims it nowhere is not found.
+  suites-for  the suites those paths affect, one file name on each line (tests/test-x.py). Each PATH
+              is a file, relative to ROOT, as `git ... -z` prints it: not a directory, not git's
+              quoted form. A tracked path that no line claims is a finding. A path that is not
+              tracked and that no line matches affects nothing, and exits 0; a deleted path that a
+              line still matches prints that line's suites. A line that names only a deleted file
+              matches no tracked file, so the map is refused.
+
+  SUITES are the tests/test-*.sh and .py files git's index lists. An untracked one changes nothing;
+  a line that names it is refused until it is added.
+
+  ROOT        the repository's top; default: the one the current directory is in.
+
+  exit  0 fine; 1 a finding; 2 the map is refused, or the tool could not answer; 3 no Node could be
+        found.
+
+A COMMIT GATE runs `check` first, then `suites-for`, and RUNS EVERY SUITE ON ANY STATUS BUT 0 from
+either: no failure ever looks like "no suites". Its map should claim itself in a `core` line
+(`core tests/coverage.map`), so that a change to the map runs every suite: a commit that deletes a
+file together with its line cannot be judged otherwise, since nothing is left that matches the path.
+
+THE COMMIT'S INDEX. With TEST_GATE_INDEX_FILE set (install-test-gate's hook sets it for
+tests/commit-gate), the tracked files are read from that index; one it cannot read is exit 2.
+
+ONE PARSER. The map's rules and dialect are in the header of the base's tools/nx/suites.js, which
+reads it for Nx. This tool runs that same file, deployed beside it as
+~/.local/libexec/dotfiles/suites.cjs; it needs only Node's own modules. A repository needs no Nx, no
+node_modules and no checkout of the base. How a suite is run is the repository's own business, so the
+Nx plugin's rules for that (the interpreter line, one project name for each suite) are not applied.
+
+WHICH NODE. The `node` on PATH, run in ROOT, so a version manager picks the repository's version. If
+that will not start, the same one run in /, then the first `node` outside mise's shim directory, then
+fnm's default. Any that starts will do. Nothing is installed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import posixpath
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PROBE = "require('node:fs');require('node:child_process')"
+# Run with `node -e`: the parser, the root, the command, then the paths.
+SCRIPT = """
+const [lib, root, command, ...paths] = process.argv.slice(1);
+try {
+  const map = require(lib);
+  const out = command === 'check' ? map.coverageFindings(root, map.indexSuites)
+    : { ...map.unplacedPaths(root, paths, map.indexSuites),
+        suites: map.suiteFilesFor(root, paths, map.indexSuites) };
+  process.stdout.write(JSON.stringify(out));
+} catch (e) {
+  process.stderr.write(e.message + '\\n');
+  process.exitCode = 2;
+}
+"""
+
+
+class Failed(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def parser_file() -> Path:
+    here = Path(__file__).resolve()
+    deployed = here.parent.parent / "libexec" / "dotfiles" / "suites.cjs"
+    # In the base's own source tree, where the tool's name carries chezmoi's prefix.
+    if not deployed.is_file() and here.name.startswith("executable_"):
+        return here.parents[2] / "tools" / "nx" / "suites.js"
+    if not deployed.is_file():
+        raise Failed(2, f"the map's parser is missing at {deployed}; apply the dotfiles base")
+    return deployed
+
+
+def node_env() -> dict:
+    env = dict(os.environ)
+    env.pop("NX_SUITES_MAP_FOR_TESTS", None)  # the parser's test override
+    # Never install a Node, or reach the network, to read a file.
+    env.update(MISE_AUTO_INSTALL="false", MISE_NOT_FOUND_AUTO_INSTALL="false",
+               MISE_EXEC_AUTO_INSTALL="false", MISE_OFFLINE="1")
+    index = env.pop("TEST_GATE_INDEX_FILE", None)
+    if index is not None:  # git reads a missing index as an empty one, so look first
+        if not (os.path.isfile(index) and os.access(index, os.R_OK)):
+            raise Failed(2, f"cannot read the index TEST_GATE_INDEX_FILE names: {index!r}")
+        env["GIT_INDEX_FILE"] = os.path.abspath(index)
+    return env
+
+
+def candidates(root: str):
+    """(command, directory to run it in), best first."""
+    path = os.environ.get("PATH", os.defpath)
+    node = shutil.which("node", path=path)
+    if node:
+        yield [node], root
+        yield [node], "/"
+    shims = os.environ.get("DOTFILES_MISE_SHIMS")
+    if shims:
+        rest = os.pathsep.join(d for d in path.split(os.pathsep)
+                               if os.path.normpath(d) != os.path.normpath(shims))
+        node = shutil.which("node", path=rest)
+        if node:
+            yield [node], "/"
+    fnm = shutil.which("fnm", path=path)
+    if fnm:
+        yield [fnm, "exec", "--using=default", "--", "node"], "/"
+
+
+def find_node(root: str, env: dict):
+    for command, cwd in candidates(root):
+        try:
+            probe = subprocess.run([*command, "-e", PROBE], cwd=cwd, env=env, timeout=60,
+                                   stdin=subprocess.DEVNULL, capture_output=True)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if probe.returncode == 0:
+            return command, cwd
+    raise Failed(3, "no Node could be found (tried PATH, then mise's and fnm's)")
+
+
+def ask(root: str, command: str, paths: list) -> dict:
+    lib = parser_file()
+    env = node_env()
+    node, cwd = find_node(root, env)
+    done = subprocess.run([*node, "-e", SCRIPT, "--", str(lib), root, command, *paths], cwd=cwd,
+                          env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          timeout=120)
+    if done.returncode != 0:
+        raise Failed(2, done.stderr.strip() or f"Node exited {done.returncode}")
+    return json.loads(done.stdout)
+
+
+def repository(root: str | None) -> str:
+    if root is None:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        if top.returncode != 0:
+            raise Failed(2, "not inside a git repository; name ROOT")
+        root = top.stdout.rstrip("\n")
+    if not os.path.isdir(root):
+        raise Failed(2, f"no such directory: {root}")
+    return os.path.abspath(root)
+
+
+def relative(path: str) -> str:
+    """The path as git names it. One written another way would match no line and print no suite."""
+    if len(path) > 1 and path[0] == path[-1] == '"':
+        raise Failed(2, f"{path} is git's quoted form of a path; take the paths from git with -z")
+    clean = posixpath.normpath(path) if path else "."
+    if posixpath.isabs(clean) or clean == "." or clean.split("/")[0] == "..":
+        raise Failed(2, f"not a path inside the repository, relative to its top: {path!r}")
+    return clean
+
+
+def run(argv: list) -> int:
+    parser = argparse.ArgumentParser(prog="suite-map", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check").add_argument("root", nargs="?", metavar="ROOT")
+    suites = commands.add_parser("suites-for")
+    suites.add_argument("--root", metavar="ROOT")
+    suites.add_argument("paths", nargs="+", metavar="PATH")
+    args = parser.parse_args(argv)
+
+    root = repository(args.root)
+    if args.command == "suites-for":
+        answer = ask(root, args.command, [relative(p) for p in args.paths])
+        if answer["directories"]:
+            raise Failed(2, "a directory, not a file: " + ", ".join(answer["directories"]))
+        if answer["unclaimed"]:
+            raise Failed(1, "tracked, and no line of tests/coverage.map claims it: "
+                         + ", ".join(answer["unclaimed"]))
+        for suite in answer["suites"]:
+            print("tests/" + suite)
+        return 0
+    result = ask(root, args.command, [])
+    for finding in result["findings"]:
+        print("  " + finding)
+    if result["findings"]:
+        print(f"suite-map: {len(result['findings'])} finding(s) in tests/coverage.map")
+        return 1
+    print(f"suite-map: tests/coverage.map covers all {result['tracked']} tracked files")
+    return 0
+
+
+def main() -> int:
+    try:
+        return run(sys.argv[1:])
+    except Failed as e:
+        print(f"suite-map: {e}", file=sys.stderr)
+        return e.status
+    except Exception as e:  # an uncaught error would exit 1, which means a finding
+        print(f"suite-map: could not answer: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1040,7 +1040,40 @@ applied and nothing downstream moves. `overlay-doctor` (Tier T) checks each row 
 | `Devel/mani.yaml.tmpl`, declaring `claudeLocalSettings:` or `claudeDirSettings:`, and the files they point at | `run_onchange_after_apply-project-claude-settings.sh.tmpl`, hashing the manifest and every project file, and calling the base's `claude-project-settings` | `overlay-skeleton/opt-in/` | opt-in |
 | `dot_dotlocal/skill-externals.yaml` | `run_onchange_after_sync-skill-externals.sh.tmpl`, hashing it | `overlay-skeleton/` | required |
 | `Devel/mani.yaml.tmpl` declaring `miseTrust:`, or `dot_dotlocal/mise/miserc.extra.toml` | `run_onchange_after_trust-mise-configs.sh.tmpl`, hashing both and calling the base's `mise-fleet-trust`, rendered empty until the layer's own `miseActive` is true (chezmoi data is per instance, so set it with the base's) | `overlay-skeleton/opt-in/` | opt-in |
-| `tests/run-all.sh`, or an `nx.json` with `tests/apply-suites.py` to run the suites through Nx | `run_onchange_install-test-gate.sh.tmpl`, calling the base's `install-test-gate` | `overlay-skeleton/opt-in/` | opt-in |
+| `tests/commit-gate`, or `tests/run-all.sh`, or an `nx.json` with `tests/apply-suites.py` to run the suites through Nx | `run_onchange_install-test-gate.sh.tmpl`, calling the base's `install-test-gate` | `overlay-skeleton/opt-in/` | opt-in |
+
+**What the commit gate runs.** An executable `tests/commit-gate`, run alone when the layer has one,
+may run less than every suite; keep the full run in the layer's land gate. A `commit-gate` that cannot
+run is said in one line and the full run takes its place; with no full run, the commit is refused.
+The gate can keep its own `tests/coverage.map` (the form is in the base's). It runs `suite-map check`
+first, then `suite-map suites-for -- <path>...` for the changed paths, and runs every suite on any
+status but 0, from either command. The map should claim itself in a `core` line
+(`core tests/coverage.map`), so that a change to it runs every suite: a commit that deletes a file
+together with its line cannot be judged otherwise. Its suites are those git's index lists, so add a
+new one before its line passes. `check` does not find a suite that reads a file at
+the root or in `tests/` without claiming it. Without `commit-gate`, the hook runs the suites as the
+table says.
+
+**The paths a commit gate reads.** The hook clears git's variables, so a plain `git diff --cached`
+shows the repository's index, which is not what `git commit -a` or `git commit <path>` commits. The
+hook names the commit's index in `TEST_GATE_INDEX_FILE`, and the reading line is
+`GIT_INDEX_FILE="$TEST_GATE_INDEX_FILE" git diff --cached --name-only --no-renames -z`. Unset (a run
+by hand), the gate reads the normal index. Set to a file it cannot read, the gate runs every suite;
+git reads a missing index as an empty one, so the gate checks the file first. `suite-map` reads the
+variable itself. The gate's suites inherit it, so a gate unsets it for a suite that runs `suite-map`
+on another repository. This does all three:
+
+```python
+import os, subprocess
+def staged_paths():  # the commit's paths; None means run every suite
+    env = dict(os.environ)
+    index = env.pop("TEST_GATE_INDEX_FILE", None)
+    if index is not None:
+        if not (os.path.isfile(index) and os.access(index, os.R_OK)): return None
+        env["GIT_INDEX_FILE"] = index
+    done = subprocess.run("git diff --cached --name-only --no-renames -z".split(), env=env, capture_output=True)
+    return None if done.returncode else [os.fsdecode(p) for p in done.stdout.split(b"\0") if p]
+```
 
 **Opt-in means the layer adds the trigger itself.** `setup/scaffold-overlay` copies the skeleton but
 not `opt-in/`, because a plugin installer and a commit gate (which writes a custom git hook into the

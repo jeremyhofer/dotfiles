@@ -51,6 +51,26 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (a repository's own commit gate, and `suite-map`; ACTION only to use `tests/commit-gate`)
+
+`suite-map` is new (`~/.local/bin/suite-map`, with its parser at
+`~/.local/libexec/dotfiles/suites.cjs`). It reads a repository's `tests/coverage.map`: `check [ROOT]`,
+and `suites-for [--root ROOT] PATH...`. It needs Node, and no Nx.
+
+The commit hook `install-test-gate` writes now runs a repository's `tests/commit-gate` when that is an
+executable file, and otherwise what it ran before. Nothing changes for a repository without one. One
+that cannot run is said in one line, or refuses the commit where there is nothing else to run. The
+gate reads the commit's paths through `TEST_GATE_INDEX_FILE`
+(`docs/reference/private-layer.md` has the form).
+
+**An installed hook gets this only when it is written again.** The base's own hook is rewritten by
+the next `chezmoi apply`. A private layer's `run_onchange_install-test-gate.sh.tmpl` runs again only
+when its own text changes.
+
+**ACTION, only for a private layer that adds `tests/commit-gate`:** apply the base first. Then change
+a line of that trigger, a comment will do, and run `chezmoi-overlay apply`. Until then its hook runs
+every suite, as before.
+
 ## 2026-12-22 (`fleet-canonicals` leaves a session in doubt alone, and `down`, `refresh` and `resume` fail; nothing to do)
 
 Nothing to do. A process id is reused once its process has ended, so `fleet-canonicals` now asks

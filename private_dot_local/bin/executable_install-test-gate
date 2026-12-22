@@ -2,7 +2,14 @@
 # install-test-gate -- install a commit gate into a chezmoi source repository: a .git/hooks/pre-commit
 # that runs the repository's suites when a staged change could break what it ships. Which runner,
 # decided each time the hook runs:
-#   * a repository with an nx.json runs `python3 tests/apply-suites.py check`: the fast tier of the
+#   * a repository with an executable tests/commit-gate runs that and nothing else. It may run less
+#     than every suite (`suite-map suites-for` names the ones some paths affect), so the repository's
+#     full run belongs in its land gate. It alone is told which index the commit is made from, in
+#     TEST_GATE_INDEX_FILE (an absolute path; unset where git named none, as in a run by hand);
+#   * a tests/commit-gate that git's index or the disk has but that cannot run (not an executable
+#     file, or gone from disk) is said in one line, and the runner below takes its place; with no
+#     runner below, the commit is refused;
+#   * else a repository with an nx.json runs `python3 tests/apply-suites.py check`: the fast tier of the
 #     suites (those not declared `slow` in tests/coverage.map) through Nx, each replayed from Nx's cache when its inputs did not change, so a commit waits on what it
 #     can break (that script's header has the rules: the Node it runs under, and why a stale
 #     node_modules refuses the commit, naming the `npm ci` to run, rather than installing). An
@@ -87,6 +94,11 @@ q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 # Git exports GIT_DIR, GIT_INDEX_FILE and friends into a hook, and everything the hook runs inherits
 # them: a suite that shells out to git then sees the wrong repository, and GIT_DIR makes any
 # directory look like one. Measured: a suite failed during a real commit while passing standalone.
+# The commit's index is kept first: `git commit -a` and `git commit <path>` build a temporary one that
+# only GIT_INDEX_FILE names. tests/commit-gate is told it, absolute, since git may hand a relative one.
+index=${GIT_INDEX_FILE-}
+case $index in ''|/*) ;; *) index=$PWD/$index ;; esac
+unset TEST_GATE_INDEX_FILE
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
       GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES 2>/dev/null || true
 root=$(git rev-parse --show-toplevel)
@@ -96,7 +108,24 @@ if [ -n "$GATE_PATHS" ]; then
 else
   printf '%s\n' "$staged" | grep -qvE '^(docs/|[^/]+\.md$)' || exit 0
 fi
-[ -f "$root/nx.json" ] || [ -f "$root/tests/run-all.sh" ] || exit 0
+gate="$root/tests/commit-gate"
+gate_fault=""
+if [ ! -f "$gate" ] || [ ! -x "$gate" ]; then
+  if [ -e "$gate" ] || [ -L "$gate" ]; then
+    gate_fault="is not an executable file"
+  elif [ -n "$(git -C "$root" ls-files -- tests/commit-gate)" ] ||
+       { [ -n "$index" ] && [ -n "$(GIT_INDEX_FILE="$index" git -C "$root" ls-files -- tests/commit-gate)" ]; }; then
+    gate_fault="is in git's index but not on disk"
+  fi
+  gate=""
+fi
+if [ -z "$gate" ] && [ ! -f "$root/nx.json" ] && [ ! -f "$root/tests/run-all.sh" ]; then
+  [ -n "$gate_fault" ] || exit 0
+  printf '%s pre-commit: tests/commit-gate %s, and there is no nx.json or tests/run-all.sh\n' "$GATE_LABEL" "$gate_fault" >&2
+  printf '  to run in its place; refused rather than skipped. Commit with %s=1 to bypass.\n' "$GATE_SKIP_VAR" >&2
+  exit 1
+fi
+[ -z "$gate_fault" ] || printf '%s pre-commit: tests/commit-gate %s, so the full run goes ahead.\n' "$GATE_LABEL" "$gate_fault" >&2
 # The suite judges what is staged, not the working tree (git-staged-run; this tool's header).
 staged_run=$(command -v git-staged-run 2>/dev/null || true)
 if [ -z "$staged_run" ]; then
@@ -126,6 +155,16 @@ if command -v fleet-slot >/dev/null 2>&1; then
       printf '%s pre-commit: warning: the timing slot is still held after %s min; the suites run anyway (fleet-slot status)\n' "$GATE_LABEL" "$cap" >&2
     fi
   fi
+fi
+# A repository's own commit gate, where it has one (this tool's header). It prints what it chooses
+# to, as it runs.
+if [ -n "$gate" ]; then
+  if ! (cd "$root" && { [ -z "$index" ] || export TEST_GATE_INDEX_FILE="$index"; } && "$staged_run" "$gate"); then
+    printf '\n%s pre-commit: commit refused (tests/commit-gate failed).\n' "$GATE_LABEL" >&2
+    printf '  re-run with: tests/commit-gate\n  deliberate WIP commit: %s=1 git commit ...\n' "$GATE_SKIP_VAR" >&2
+    exit 1
+  fi
+  exit 0
 fi
 # A repository with an nx.json runs its suites through Nx (this tool's header). The script prints
 # what it is doing as it starts, one summary line on a pass, and each failing suite on a failure.

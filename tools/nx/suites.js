@@ -60,6 +60,10 @@
 // globToRegExp below, the one dialect, and judges the paths as given, so a deleted file or the old
 // side of a rename maps like any other.
 //
+// ONE PARSER, ALSO DEPLOYED. `suite-map` (private_dot_local/bin) reads any repository's map through
+// this file, which private_dot_local/libexec/dotfiles/suites.cjs.tmpl deploys beside it. So what it
+// calls here needs Node's own modules alone: no Nx, no node_modules, no other file of this tree.
+//
 // MAP_ENV exists for tests/test-nx-suites.sh and tests/test-coverage-map.py alone: it points the
 // plugin at a scratch map so a broken map can be tried without touching the real one.
 
@@ -271,7 +275,7 @@ function fail(msg) {
 
 // Parse the map: `#` starts a comment anywhere on a line, fields split on blanks and tabs, a
 // leading keyword (or else a suite file name) picks the line form.
-function parseMap(mapPath, suites) {
+function parseMap(mapPath, suites, hint) {
   const known = new Set(suites);
   const entries = [];
   const hasLine = new Set();
@@ -288,7 +292,7 @@ function parseMap(mapPath, suites) {
     if (kind === 'slow' || kind === 'critical') {
       if (f.length < 2) fail(where + ': a ' + kind + ' line naming no suite');
       for (const name of f.slice(1)) {
-        if (!known.has(name)) fail(where + ': ' + kind + ' names no suite in tests/: ' + name);
+        if (!known.has(name)) fail(where + ': ' + kind + ' names no suite in tests/: ' + name + hint);
         (kind === 'slow' ? slow : critical).add(name);
       }
       return;
@@ -300,7 +304,7 @@ function parseMap(mapPath, suites) {
       owner = f[0];
       kind = 'suite';
     }
-    if (owner !== '' && !known.has(owner)) fail(where + ': names no suite in tests/: ' + owner);
+    if (owner !== '' && !known.has(owner)) fail(where + ': names no suite in tests/: ' + owner + hint);
     if (f.length < first + 1) fail(where + ': a line with no globs');
     if (owner !== '') hasLine.add(owner);
     for (const glob of f.slice(first)) entries.push({ kind, owner, glob, where, re: globToRegExp(glob) });
@@ -329,6 +333,15 @@ function listSuites(root) {
     .sort();
 }
 
+// The suites git's index lists, for `suite-map`: an untracked file is no suite of the commit, and one
+// that another session left in the checkout must not fail it. Regular files only, as listSuites takes
+// them. The plugin lists the disk, so a suite not added yet can still be run by name.
+function indexSuites(root) {
+  const out = execFileSync('git', ['ls-files', '-s', '-z', '--', 'tests'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 });
+  const found = out.split('\0').map((e) => /^100\d+ \S+ \d\ttests\/(test-[^/]*\.(?:sh|py))$/.exec(e)).filter(Boolean);
+  return Array.from(new Set(found.map((m) => m[1]))).sort();
+}
+
 // Tracked files, as git's index lists them, so under the commit hook the map is judged against
 // what is staged.
 function trackedFiles(root) {
@@ -338,10 +351,11 @@ function trackedFiles(root) {
 
 // The map, read and held to the rules that throw. Returns what both the graph and the coverage
 // check need.
-function readMap(root) {
+function readMap(root, suitesOf = listSuites) {
   const mapPath = process.env[MAP_ENV] || path.join(root, MAP_FILE);
-  const suites = listSuites(root);
-  const { entries, hasLine, slow, critical } = parseMap(mapPath, suites);
+  const suites = suitesOf(root);
+  const hint = suitesOf === indexSuites ? " (git's index has no such suite: `git add` it, or take the name out)" : '';
+  const { entries, hasLine, slow, critical } = parseMap(mapPath, suites, hint);
   const tracked = trackedFiles(root);
   for (const e of entries) {
     // Translate first: a glob Nx would read differently is refused whether or not it matches a file.
@@ -435,13 +449,36 @@ function namesWhole(text, word) {
   }
 }
 
-function coverageFindings(root) {
-  const { suites, entries, tracked } = readMap(root);
+// Is `p` claimed: a suite itself, or a path a `core`, suite or `exempt` line matches. Any other file
+// under tests/, a `test-*` name that is no suite among them, needs a line like every file.
+function claimed(suites, entries, p) {
+  return suites.some((s) => p === 'tests/' + s)
+    || entries.some((e) => (e.kind === 'core' || e.kind === 'suite' || e.kind === 'exempt') && e.re.test(p));
+}
+
+function isDirectory(p) {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// The paths `suiteFilesFor` cannot answer for: a directory, and a tracked file that nothing claims.
+function unplacedPaths(root, paths, suitesOf) {
+  const { suites, entries, tracked } = readMap(root, suitesOf);
+  const files = new Set(tracked);
+  const directories = paths.filter((p) => !files.has(p)
+    && (tracked.some((t) => t.startsWith(p + '/')) || isDirectory(path.join(root, p))));
+  const unclaimed = paths.filter((p) => files.has(p) && !claimed(suites, entries, p));
+  return { directories, unclaimed };
+}
+
+function coverageFindings(root, suitesOf) {
+  const { suites, entries, tracked } = readMap(root, suitesOf);
   const findings = [];
-  const claims = entries.filter((e) => e.kind === 'core' || e.kind === 'suite' || e.kind === 'exempt');
   for (const p of tracked) {
-    if (/^tests\/test-[^/]*$/.test(p)) continue;
-    if (!claims.some((e) => e.re.test(p))) findings.push('unclaimed: ' + p + ' -- no suite claims it and no exemption names it');
+    if (!claimed(suites, entries, p)) findings.push('unclaimed: ' + p + ' -- no suite claims it and no exemption names it');
   }
   const named = tracked.filter((p) => p.includes('/') && !p.startsWith('tests/'));
   for (const s of suites) {
@@ -458,13 +495,17 @@ function coverageFindings(root) {
   return { findings, tracked: tracked.length };
 }
 
-// The projects the map assigns to `paths` (see SUITES FOR PATHS in the header).
-function suitesFor(root, paths) {
-  const { suites, entries } = readMap(root);
+// The suite files the map assigns to `paths` (see SUITES FOR PATHS in the header).
+function suiteFilesFor(root, paths, suitesOf) {
+  const { suites, entries } = readMap(root, suitesOf);
   const everySuite = paths.some((p) => entries.some((e) => e.kind === 'core' && e.re.test(p)));
   const chosen = suites.filter((s) => everySuite || paths.some((p) => p === 'tests/' + s
     || entries.some((e) => (e.kind === 'suite' || e.kind === 'tree') && e.owner === s && e.re.test(p))));
-  return chosen.map(projectName);
+  return chosen;
+}
+
+function suitesFor(root, paths) {
+  return suiteFilesFor(root, paths).map(projectName);
 }
 
 const createNodes = [
@@ -472,7 +513,7 @@ const createNodes = [
   (_files, _options, context) => [[MAP_FILE, { projects: buildProjects(context.workspaceRoot) }]],
 ];
 
-module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, suitesFor, projectName, SLOW_TAG, CRITICAL_TAG, POST_TAG, MISE_INPUT, DEADLINE_PERL, DEADLINE_VAR, DEADLINE_DEFAULT };
+module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, suitesFor, suiteFilesFor, unplacedPaths, indexSuites, projectName, SLOW_TAG, CRITICAL_TAG, POST_TAG, MISE_INPUT, DEADLINE_PERL, DEADLINE_VAR, DEADLINE_DEFAULT };
 
 // `node tools/nx/suites.js --check [<workspace root>]`: the coverage check, run by
 // tests/test-coverage-map.py. Exit 0 the map covers the tree; 1 a finding (each printed); 2 the map

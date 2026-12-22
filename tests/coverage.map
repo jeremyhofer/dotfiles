@@ -316,6 +316,9 @@ test-sandbox-lock.py              private_dot_local/bin/executable_sandbox-lock 
 test-statusline-dir.sh              dot_claude/statusline-command.sh
 test-statusline-context-window.py   dot_claude/statusline-command.sh
 test-statusline-usage.sh            dot_claude/statusline-command.sh private_dot_local/bin/executable_claude-usage-override mise.toml package.json
+test-suite-map.py                   private_dot_local/bin/executable_suite-map private_dot_local/libexec/dotfiles/suites.cjs.tmpl tools/nx/suites.js docs/reference/private-layer.md
+# The parity notes of three ported suites: their names start test-, and they are no suite.
+exempt tests/test-*.parity.md
 test-tooling-inventory.sh           dot_claude/tooling.md dot_claude/tooling-reference.md
 test-mani-config.sh                 dot_zshenv.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-mise-fleet-trust.py            private_dot_local/bin/executable_mise-fleet-trust private_dot_local/bin/executable_fleet-decl run_onchange_after_trust-mise-configs.sh.tmpl .chezmoiignore .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** mise.toml tests/source_copy.py
