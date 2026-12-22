@@ -791,8 +791,8 @@ refuses them all. This replaces the rule of the 2026-12-02 entry, which let an i
 
 A worktree below `.claude/worktrees/` or `.worktrees/` still passes, as before, because an apply never
 reads it. The refusal line for a copy with the same bytes says "same bytes as the checkout's X". It then says what
-an apply does with that kind of file, as `chezmoi cat` shows it. The three endings are "still read by an
-apply", "an apply ignores it" and "chezmoi fails: <its words>".
+an apply does with that kind of file, as `chezmoi cat` shows it. The three endings are "of a kind an apply
+reads", "an apply ignores it" and "chezmoi fails: <its words>".
 
 An apply ignores `.chezmoidata.txt`. It
 also ignores a path in `.chezmoidata/` with a dot-led part such as `.hid/`. The first dot-led part must
@@ -822,6 +822,17 @@ A name is printed in quotes, with every character outside printable ASCII escape
 The exit status is 1 whenever there is a finding. That holds when something else could not be read, and stderr
 then says what. It is 2 only when there is no finding and the check is not complete. It is 0 only for a complete
 check with no finding.
+
+That now holds before Python 3.14 too. There, a folder that can be listed and not entered (mode 444) had
+hidden every finding. Such a folder now counts as not read, whatever it holds. So does a `.chezmoiroot` that is a
+loop, or that holds a NUL or names a loop.
+
+A line that says an apply reads or fails on data now ends "unless .chezmoiignore names its folder". For a
+same-bytes file that is read, the words are "of a kind an apply reads unless .chezmoiignore names its folder".
+They replace "still read by an apply", which was false for `chezmoi cat` in a named folder.
+
+The three `.chezmoi<name>/` folders at the root that refuse data keep their words, since `cat` fails there even
+when the folder is named. The guard refuses the same trees as before.
 
 Why: each version that worked out steps printed one that lost content in some shape of tree. A refusal with no
 step cannot.

@@ -1322,11 +1322,11 @@ KIND_TAIL = {
     "sub/.chezmoidata.yaml.bak": "an apply ignores it",
     "sub/.chezmoidata/.hidden.yaml": "an apply ignores it",
     "sub/.chezmoidata/.hid/a.yaml": "an apply ignores it",
-    "sub/.chezmoidata.yaml": "still read by an apply",
+    "sub/.chezmoidata.yaml": "of a kind an apply reads unless .chezmoiignore names its folder",
     ".chezmoitemplates/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoitemplates directory",
     ".chezmoiscripts/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoiscripts directory",
     ".chezmoiexternals/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoiexternals directory",
-    "sub/.chezmoidata/README.md": "chezmoi fails: unknown format",
+    "sub/.chezmoidata/README.md": "chezmoi fails: unknown format unless .chezmoiignore names its folder",
 }
 
 
@@ -1340,8 +1340,8 @@ def test_pre_says_of_a_same_bytes_copy_of_every_kind_only_what_an_apply_does_wit
     assert out.returncode == 1 and rig.nx_calls() == []
     line = next(ln.strip() for ln in out.stderr.splitlines() if ln.strip().startswith(f"'{rel}' ("))
     assert line == f"'{rel}' (same bytes as the checkout's '{twin_rel}', {KIND_TAIL[rel]})", line
-    if "still read" not in KIND_TAIL[rel]:
-        assert "still read by an apply" not in line
+    if "an apply reads" not in KIND_TAIL[rel]:
+        assert "an apply reads" not in line
 
 
 def test_pre_says_of_a_same_bytes_copy_beside_a_single_root_file_only_that_it_is_chezmoi_data(rig):

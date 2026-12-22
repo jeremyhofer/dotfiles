@@ -1092,11 +1092,14 @@ def chezmoi_source_root(src: Path) -> Path:
     (measured: `chezmoi source-path` and the data read follow it, a dot folder included, and data
     outside it is not read). OSError when the file cannot be read or names no folder inside `src`."""
     f = src / ".chezmoiroot"
-    if not f.is_file():
+    if not os.path.isfile(f):
         return src
     name = f.read_text(errors="replace").strip()
-    target = (src / name).resolve()
-    if not name or not target.is_dir() or not (target == src or target.is_relative_to(src)):
+    try:
+        target = (src / name).resolve()
+    except (ValueError, RuntimeError):  # a NUL in the name, or, before Python 3.13, a loop on its path
+        target = None
+    if not name or target is None or not os.path.isdir(target) or not (target == src or target.is_relative_to(src)):
         raise OSError(f".chezmoiroot names {quoted(name)}, which is no folder inside {quoted(src)}")
     return target
 
@@ -1154,6 +1157,18 @@ def chezmoi_reading(rel: Path) -> str:
     return "read" if is_data_format_name(parts[-1]) else "ignored"
 
 
+# `chezmoi cat` neither reads nor fails on data in a folder that `.chezmoiignore` names, but the three folders that
+# refuse data fail it all the same (measured, v2.74.2). `execute-template` reads or fails on both. The guard does
+# not read `.chezmoiignore`, which can be a template and differ by machine, so it refuses either way and a line that
+# says an apply reads or fails says on what condition. Another repository copies these words.
+UNLESS_IGNORED = " unless .chezmoiignore names its folder"
+
+
+def unless_ignored(rel: Path) -> str:
+    """UNLESS_IGNORED when naming a folder above `rel`, a path below the source root, can keep it from `cat`."""
+    return "" if rel.parts[0] in NOT_ALLOWED_IN else UNLESS_IGNORED
+
+
 def quoted(name) -> str:
     """`name`, a file name or a path, as printed: quoted, with every character outside printable ASCII escaped. So a
     name stays on its line, none looks like another, and one that is not UTF-8 cannot end the run."""
@@ -1166,11 +1181,13 @@ def checkout_of(src: Path, rel: Path) -> Path | None:
     return next((p for p in rel.parents if p != Path(".") and os.path.lexists(src / p / ".git")), None)
 
 
-def lstat_or_none(path: Path) -> os.stat_result | None:
-    """What is at `path` itself, or None when nothing is. Any other error (no permission) is raised: it says
-    nothing about what is there."""
+# The guard asks what is at a path with this or with `os.path.islink` and its kind, never with `Path.is_symlink()`
+# and its kind: on "Permission denied" those raise before Python 3.14 and answer False from it.
+def lstat_or_none(path: Path, follow: bool = False) -> os.stat_result | None:
+    """What is at `path` itself, or with `follow` at the end of its links, or None when nothing is. Any other error
+    (no permission) is raised: it says nothing about what is there."""
     try:
-        return os.lstat(path)
+        return os.stat(path) if follow else os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         return None
 
@@ -1215,7 +1232,7 @@ class Finding:
 
 def tree_links(root: Path) -> tuple:
     """(links, unlisted): every symlink below `root`, dot folders, `.git` and other checkouts included, with none
-    followed, and every folder that could not be listed."""
+    followed, and (folder, error) for each folder that could not be listed."""
     links, unlisted, todo = [], [], [str(root)]
     while todo:
         here = todo.pop()
@@ -1226,9 +1243,9 @@ def tree_links(root: Path) -> tuple:
                         links.append(Path(e.path))
                     elif e.is_dir(follow_symlinks=False):
                         todo.append(e.path)
-        except OSError:
-            unlisted.append(Path(here))
-    return sorted(links), sorted(unlisted)
+        except OSError as e:
+            unlisted.append((Path(here), e))
+    return sorted(links), sorted(unlisted, key=lambda u: u[0])
 
 
 def link_lines(root: Path, src: Path, found: list, unread: list) -> list:
@@ -1247,7 +1264,9 @@ def link_lines(root: Path, src: Path, found: list, unread: list) -> list:
     ids: dict = {}
 
     def not_read(path: Path, e: OSError) -> None:
-        unread.append(f"{quoted(os.path.relpath(path, src))}: {e.strerror}")
+        what = f"{quoted(os.path.relpath(path, src))}: {e.strerror}"
+        if what not in unread:  # the walk for data may have met it first
+            unread.append(what)
 
     def own(path: Path) -> set:
         """The identity of the entry at `path`, not followed; empty when nothing is there."""
@@ -1283,6 +1302,8 @@ def link_lines(root: Path, src: Path, found: list, unread: list) -> list:
             not_read(f.at, e)
 
     links, unlisted = tree_links(root)
+    for folder, error in unlisted:
+        not_read(folder, error)
     out, clear = {}, []
     for link in links:
         name = quoted(os.path.relpath(link, src))
@@ -1295,7 +1316,7 @@ def link_lines(root: Path, src: Path, found: list, unread: list) -> list:
             above = folders(link.parent)
             if ends & held or (through | above) & whole or through & (checkouts - above):
                 out[link] = f"{name} -> {quoted(chain[-1])} (a link that reaches the nested data)"
-            elif chain[-1].is_dir() and not chain[-1].is_relative_to(root):
+            elif os.path.isdir(chain[-1]) and not chain[-1].is_relative_to(root):
                 out[link] = (f"{name} -> {quoted(chain[-1])} (a link to a folder outside the checkout: the guard cannot"
                              " tell whether it leads back to the nested data)")
             else:
@@ -1318,7 +1339,7 @@ def link_lines(root: Path, src: Path, found: list, unread: list) -> list:
             todo.append(item[0])
     return [out[k] for k in sorted(out)] + [
         f"{quoted(os.path.relpath(d, src))} (a folder the guard cannot list, so a link in it may reach the nested data)"
-        for d in unlisted]
+        for d, _ in unlisted]
 
 
 def shadowing_data(root: Path) -> tuple:
@@ -1329,8 +1350,11 @@ def shadowing_data(root: Path) -> tuple:
     Every name is printed by `quoted`.
 
     chezmoi reads a `.chezmoidata.<format>` file and every file at any depth in a `.chezmoidata/`
-    directory not only at the source root but in every directory it walks below it, .chezmoiignore
-    notwithstanding, and a file read later replaces an earlier one's lists. A finding is by name: some are
+    directory not only at the source root but in every directory it walks below it, and a file read later
+    replaces an earlier one's lists. `.chezmoiignore` does not keep `chezmoi execute-template` from it. It does keep
+    `chezmoi cat` from a plain folder that it names, though not from the three folders that refuse data (measured
+    on v2.74.2 with those two commands; `apply` was not measured). The guard refuses either way (UNLESS_IGNORED).
+    A finding is by name: some are
     ignored by chezmoi (`.chezmoidata.txt`, a dot file in `.chezmoidata/` whose first dot-led part does not start with `.chezmoi`; one that does makes chezmoi fail), some make it fail first (a
     `README.md` in `.chezmoidata/`, a data file in `.chezmoitemplates/`), some leave the render as it
     was (an empty file); the guard refuses all, and claims no effect in the part of a line that
@@ -1352,8 +1376,9 @@ def shadowing_data(root: Path) -> tuple:
     (the root's `.chezmoidata.yaml` against its `.chezmoidata/` folder, and two files inside the
     root's `.chezmoidata/`), so the root's own copy gives no reason to pass it. The reason in each line says whether
     the root has the file, has it with other bytes, or has it with the same bytes; for the same bytes
-    it adds what an apply does with that kind of file (chezmoi_reading): "still read by an apply",
-    "an apply ignores it", or that chezmoi fails on it, with its words.
+    it adds what an apply does with that kind of file (chezmoi_reading): "of a kind an apply reads",
+    "an apply ignores it", or that chezmoi fails on it, with its words; where `.chezmoiignore` naming the folder
+    changes the first or the last, the line says so (unless_ignored).
     `node_modules` is read as source like any other plain folder (measured: an apply reads data under
     `node_modules/`, `sub/node_modules/` and `node_modules/pkg/`, in both forms), and is walked at any
     depth, and there only a `.chezmoidata.<format>` file or a file in
@@ -1388,7 +1413,8 @@ def shadowing_data(root: Path) -> tuple:
     file or directory"), so it goes into `unread`, as does an unreadable data file or folder (mode 000, in a
     real or a linked `.chezmoidata/`, or below any plain folder an apply walks: chezmoi fails on each,
     measured): a dangling link or a mode-000 file inside a `.chezmoidata/` folder, with or without a copy at
-    the root (the file is read before the root's copy is looked for). The walk goes on past each, so that
+    the root (the file is read before the root's copy is looked for). A folder that can be listed and not
+    entered (mode 444) goes into `unread` too, whatever it holds. The walk goes on past each, so that
     nothing unread hides a finding. A `.chezmoidata.<format>` name that is a folder, or links to one, is a
     finding that says chezmoi fails on it ("is a directory", measured). A second link to a folder already
     followed is listed too, on its own line. Every folder below a `.chezmoidata/` folder, a dot folder
@@ -1398,14 +1424,34 @@ def shadowing_data(root: Path) -> tuple:
     found: list = []  # of Finding
 
     unread: list = []
+    try:
+        lstat_or_none(root / ".chezmoiroot", follow=True)
+    except OSError as e:  # a loop: `src` is then `root`, and the check is not complete
+        unread.append(f"{quoted('.chezmoiroot')}: {e.strerror}")
 
     def not_listed(e: OSError) -> None:
         unread.append(f"{quoted(os.path.relpath(e.filename, src))}: {e.strerror}")
 
     def not_read_below(link: Path, target: Path, e: OSError) -> None:
         """An error below a linked folder names the link, never a path through it."""
-        unread.append(f"{quoted(link.relative_to(src))} -> {quoted(target)} is a link to a folder, and something"
-                      f" below it cannot be read ({e.strerror})")
+        unread.append(below_text(link, target, e))
+
+    def below_text(link: Path, target: Path, e: OSError) -> str:
+        return (f"{quoted(link.relative_to(src))} -> {quoted(target)} is a link to a folder, and something"
+                f" below it cannot be read ({e.strerror})")
+
+    def data_link(here: Path, via: tuple | None = None) -> bool:
+        """Whether `here`, a folder the walk has listed, holds a link named `.chezmoidata`. A folder can be listed and
+        not entered (mode 444). Nothing in it can then be looked at, so it goes into `unread`: by its link when it is
+        below a linked folder (`via`), else by its own name."""
+        try:
+            info = lstat_or_none(here / ".chezmoidata")
+        except OSError as e:
+            what = below_text(*via, e) if via else f"{quoted(here.relative_to(src))}: {e.strerror}"
+            if what not in unread:
+                unread.append(what)
+            return False
+        return info is not None and stat.S_ISLNK(info.st_mode)
 
     def chezmoi_named_dirs(here: Path, dirnames: list) -> list:
         """The folders in `here`, a folder inside a `.chezmoidata/` folder, that chezmoi refuses by name:
@@ -1417,7 +1463,7 @@ def shadowing_data(root: Path) -> tuple:
         if any(p.startswith(".") for p in parts[parts.index(".chezmoidata") + 1:]):
             return []
         return [d for d in sorted(dirnames) if d.startswith(".chezmoi")
-                and ((here / d).is_symlink() or not any(f for _, _, f in os.walk(here / d)))]
+                and (os.path.islink(here / d) or not any(f for _, _, f in os.walk(here / d)))]
 
     def walk():
         for dirpath, dirnames, filenames in os.walk(src, onerror=not_listed):
@@ -1430,16 +1476,17 @@ def shadowing_data(root: Path) -> tuple:
             dirnames[:] = sorted(d for d in dirnames
                                  if inside or not d.startswith(".") or d in APPLY_DOT_FOLDERS)
             yield dirpath, filenames, None, folders, chezmoi_dirs
+            linked_here = data_link(here)
             if inside or here == src:
                 continue
             link = here / ".chezmoidata"
-            if link.is_symlink():
+            if linked_here:
                 # os.walk lists a link to a folder but does not enter it; chezmoi reads the data
                 # under it. A dangling or looping link is no folder to os.walk, so it is listed
                 # among the files and is caught here too.
                 try:
                     target = link.resolve(strict=True)
-                    followed = target.is_dir()
+                    followed = os.path.isdir(target)
                 except (OSError, RuntimeError) as e:
                     unread.append(f"{quoted(link.relative_to(src))} is a symlink chezmoi cannot follow:"
                                   f" {getattr(e, 'strerror', None) or type(e).__name__}")
@@ -1448,6 +1495,7 @@ def shadowing_data(root: Path) -> tuple:
                     continue
                 for sub, subdirs, names in os.walk(link, onerror=lambda e, l=link, t=target: not_read_below(l, t, e)):
                     yield sub, names, (link, target), [], chezmoi_named_dirs(Path(sub), subdirs)
+                    data_link(Path(sub), (link, target))
 
     real_src = src.resolve()
 
@@ -1486,8 +1534,8 @@ def shadowing_data(root: Path) -> tuple:
         for d in sorted(folders):
             p = here / d
             rel = p.relative_to(src)
-            fails = 'chezmoi fails on it, "is a directory"'
-            if p.is_symlink():
+            fails = 'chezmoi fails on it, "is a directory"' + unless_ignored(rel)
+            if os.path.islink(p):
                 found.append(Finding(p, f"{quoted(rel)} -> {quoted(p.resolve())} (a link to a folder named like a data file;"
                                      f" {fails}", ends=(p.resolve(),)))
             else:
@@ -1496,10 +1544,10 @@ def shadowing_data(root: Path) -> tuple:
             p = here / d
             rel = p.relative_to(src)
             why = ('a folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder; chezmoi fails on it,'
-                   ' "not allowed in .chezmoidata directory"')
+                   ' "not allowed in .chezmoidata directory"' + unless_ignored(rel))
             if via is not None:
                 linked_line(via, p, why)
-            elif p.is_symlink():
+            elif os.path.islink(p):
                 found.append(Finding(p, f"{quoted(rel)} -> {quoted(p.resolve())} (a link to {why}", ends=(p.resolve(),)))
             else:
                 found.append(Finding(p, f"{quoted(rel)} ({why}", tree=True))
@@ -1522,22 +1570,31 @@ def shadowing_data(root: Path) -> tuple:
                 continue
             name = quoted(twin.relative_to(src))
             try:
+                try:
+                    at = lstat_or_none(twin, follow=True)
+                except OSError as e:
+                    if e.errno != errno.ELOOP:  # a loop is no file: the root has none, as `is_file` had answered
+                        raise
+                    at = None
                 if data is None:
                     why = NOT_REGULAR
-                elif not twin.is_file():
+                elif at is None or not stat.S_ISREG(at.st_mode):
                     why = f"the checkout has no {name}"
                 elif data != twin.read_bytes():
                     why = f"differs from the checkout's {name}"
                 else:
                     what = chezmoi_reading(rel)
-                    tail = {"read": "still read by an apply", "ignored": "an apply ignores it"}.get(what, f"chezmoi {what}")
+                    if what == "ignored":
+                        tail = "an apply ignores it"
+                    else:
+                        tail = ("of a kind an apply reads" if what == "read" else f"chezmoi {what}") + unless_ignored(rel)
                     why = f"same bytes as the checkout's {name}, {tail}"
             except OSError as e:
                 unread.append(f"{name}: {e.strerror}")
                 why = f"the checkout's {name} cannot be read"
             if via is not None:
                 linked_line(via, f, why)
-            elif f.is_symlink():
+            elif os.path.islink(f):
                 found.append(Finding(f, f"{quoted(rel)} -> {quoted(f.resolve())} (a link to a file: {why}", ends=(f.resolve(),)))
             else:
                 found.append(Finding(f, f"{quoted(rel)} ({why}"))
@@ -1558,7 +1615,7 @@ def nested_data(root: Path) -> int:
     not be read; 2 when there is none and the check is not complete, or ROOT is not a directory; 0 for a complete
     check with no finding. A caller that reads the exit status alone tells an answer from a failure to answer: an
     older apply-suites.py without this command exits 2 with its usage line."""
-    if not root.is_dir():
+    if not os.path.isdir(root):
         print(f"apply-suites: nested-data: {quoted(root)} is not a directory", file=sys.stderr)
         return 2
     try:

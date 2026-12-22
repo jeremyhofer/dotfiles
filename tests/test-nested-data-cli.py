@@ -18,9 +18,10 @@ line, which names the link and no path through it. A dangling link, a mode-000 f
 below a data folder or any plain folder exits 2 (chezmoi fails there). No output holds a step or a command, whatever the finding:
 stdout holds one line for each finding and each link that reaches one, names quoted and escaped, and stderr holds
 one fixed text for the session that works out the step. Shapes that once got a step that lost content, and random
-setups, are run. A same-bytes line says what an apply does with that kind of file (read, ignored, or fails),
+setups, are run. A same-bytes line says what an apply does with that kind of file (read, ignored, or fails), and says when `.chezmoiignore` naming the folder changes that,
 checked against `chezmoi cat`; a `.chezmoidata.<format>` that is a folder is a finding. Exit 1 with any finding,
-also beside something unread; 2 with none and an incomplete check; 0 only for a complete check with none. APPLY_SUITES_UNDER_TEST=<file>
+also beside something unread; 2 with none and an incomplete check; 0 only for a complete check with none. The cases with
+something unread run twice, once with the answers `pathlib` gives before Python 3.14. APPLY_SUITES_UNDER_TEST=<file>
 tests a copy instead of this source tree's (how the old tool is shown to fail)."""
 import collections
 import importlib.util
@@ -72,6 +73,8 @@ def refused(root: Path, *starts: str) -> list:
     return lines
 
 
+UNLESS = " unless .chezmoiignore names its folder"
+READ = "of a kind an apply reads" + UNLESS
 DEADLINE = 20  # seconds: a run that needs longer is a hang, and fails the test instead of stalling it
 
 
@@ -135,9 +138,9 @@ def test_a_byte_identical_nested_file_is_refused(src: Path) -> None:
     r = nested(src)
     assert r.returncode == 1, r.stderr
     assert r.stdout.splitlines() == [
-        "nested/same/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, still read by an apply)",
+        "nested/same/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, of a kind an apply reads unless .chezmoiignore names its folder)",
         "nested/same/.chezmoidata/grants.yaml"
-        " (same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
+        " (same bytes as the checkout's .chezmoidata/grants.yaml, of a kind an apply reads unless .chezmoiignore names its folder)"]
 
 
 def test_no_nested_data_passes(src: Path) -> None:
@@ -211,9 +214,9 @@ def test_a_byte_identical_data_file_under_node_modules_is_refused(src: Path) -> 
     r = nested(src)
     assert r.returncode == 1, r.stderr
     assert r.stdout.splitlines() == [
-        "node_modules/n/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, still read by an apply)",
+        "node_modules/n/.chezmoidata.toml (same bytes as the checkout's .chezmoidata.toml, of a kind an apply reads unless .chezmoiignore names its folder)",
         "node_modules/n/.chezmoidata/grants.yaml"
-        " (same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
+        " (same bytes as the checkout's .chezmoidata/grants.yaml, of a kind an apply reads unless .chezmoiignore names its folder)"]
 
 
 def test_node_modules_is_read_for_data_names_only(src: Path) -> None:
@@ -257,7 +260,7 @@ def test_a_deep_data_file_is_named_with_its_roots_file_at_the_same_relative_path
     (same / "a.yaml").write_text("y: 1\n")
     r = nested(src)
     assert r.returncode == 1 and r.stdout.splitlines() == [
-        "sub/.chezmoidata/deep/a.yaml (same bytes as the checkout's .chezmoidata/deep/a.yaml, still read by an apply)"]
+        "sub/.chezmoidata/deep/a.yaml (same bytes as the checkout's .chezmoidata/deep/a.yaml, of a kind an apply reads unless .chezmoiignore names its folder)"]
     (same / "a.yaml").write_text("y: 2\n")
     r = nested(src)
     assert r.returncode == 1 and r.stdout.splitlines() == [
@@ -345,7 +348,7 @@ def test_with_a_chezmoiroot_the_roots_own_data_is_the_comparison(tmp_path: Path)
     r = nested(tmp_path)
     assert r.returncode == 1, r.stderr
     assert r.stdout.splitlines() == [
-        "sub/.chezmoidata/grants.yaml (same bytes as the checkout's .chezmoidata/grants.yaml, still read by an apply)"]
+        "sub/.chezmoidata/grants.yaml (same bytes as the checkout's .chezmoidata/grants.yaml, of a kind an apply reads unless .chezmoiignore names its folder)"]
 
 
 @pytest.mark.parametrize("text", [".missing", "../outside", "/etc"])
@@ -525,7 +528,11 @@ class Rig:
     def cat(self) -> tuple:
         return self.cat_full()[:2]
 
-    def cat_full(self, timeout: int = 60) -> tuple:
+    def template(self) -> tuple:
+        """(exit status, stdout) of `chezmoi execute-template` of the probe's own text."""
+        return self.cat_full(command=("execute-template", (self.src / "dot_probe.tmpl").read_text()))[:2]
+
+    def cat_full(self, timeout: int = 60, command: tuple = ()) -> tuple:
         """(exit status, stdout, stderr); the status is None when chezmoi did not finish in `timeout` s."""
         env = {k: v for k, v in os.environ.items() if not k.startswith("CHEZMOI")}
         env.update(HOME=str(self.root / "home"), XDG_CONFIG_HOME=str(self.root / "xc"),
@@ -535,7 +542,7 @@ class Rig:
             r = subprocess.run(
                 [CHEZMOI, "--config", str(self.root / "c.toml"), "--source", str(self.src), "--destination",
                  str(self.root / "home"), "--persistent-state", str(self.root / "s.db"), "--cache",
-                 str(self.root / "cache"), "--no-tty", "cat", str(self.root / "home" / ".probe")],
+                 str(self.root / "cache"), "--no-tty", *(command or ("cat", str(self.root / "home" / ".probe")))],
                 env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
         except subprocess.TimeoutExpired:
             return None, "", "timeout"
@@ -731,7 +738,7 @@ def test_a_data_named_folder_is_a_finding(out: Path) -> None:
     (out / "sub" / ".chezmoidata.yaml").mkdir(parents=True)
     r = nested(out)
     assert (r.returncode, r.stdout.splitlines()) == (1, [
-        'sub/.chezmoidata.yaml (a folder named like a data file; chezmoi fails on it, "is a directory")']), r.stderr
+        f'sub/.chezmoidata.yaml (a folder named like a data file; chezmoi fails on it, "is a directory"{UNLESS})']), r.stderr
 
 
 def test_a_link_to_a_folder_named_like_a_data_file_is_a_finding(out: Path) -> None:
@@ -807,13 +814,13 @@ def test_the_reason_of_a_same_bytes_line_is_what_chezmoi_does_with_that_kind(tmp
     line = next(ln for ln in r.stdout.splitlines() if ln.startswith(rel + " ("))
     assert f"same bytes as the checkout's {twin_rel}," in line, line
     if truth == "read":
-        assert line.endswith("still read by an apply)"), line
+        assert line.endswith(f", {READ})"), line
     elif truth == "ignored":
-        assert "an apply ignores it" in line and "still read" not in line, line
+        assert line.endswith(", an apply ignores it)"), line
     else:
-        said = line.split(", chezmoi fails: ")[1].rstrip(")")
+        said = line.split(", chezmoi fails: ")[1].rstrip(")").removesuffix(UNLESS)
         assert said in err, (said, err)
-        assert "still read" not in line and "ignores" not in line, line
+        assert "an apply reads" not in line and "ignores" not in line, line
 
 
 @needs_chezmoi
@@ -864,6 +871,79 @@ def test_chezmoi_fails_on_a_data_named_folder_and_the_guard_refuses_it(crig: Rig
     assert code != 0 and "is a directory" in err, err
     r = nested(crig.src)
     assert r.returncode == 1 and '"is a directory"' in r.stdout, (r.stdout, r.stderr)
+
+
+# --- a folder that .chezmoiignore names, against the real chezmoi ----------------------------------
+# Measured on v2.74.2: `chezmoi cat` neither reads nor fails on data in a plain folder that `.chezmoiignore`
+# names, whatever its kind, and `chezmoi execute-template` does both. Naming the data file alone, or a
+# `.chezmoidata/` folder, changes nothing. In the three `.chezmoi<name>/` folders that refuse data, `cat`
+# fails even when the folder is named. A line that says an apply reads or fails on data says so.
+
+def lay(src: Path, rel: str, make: str) -> None:
+    p = src / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if make == "folder":
+        p.mkdir()
+    elif make == "link":
+        (src.parent / "store").mkdir(exist_ok=True)
+        p.symlink_to(src.parent / "store", target_is_directory=True)
+    else:
+        p.write_text('{"extra": "x"}\n' if rel.endswith(".json") else
+                     'extra = "x"\n' if rel.endswith(".toml") else "extra: x\n")
+
+
+def ignored_line(src: Path, rel: str) -> str:
+    """The guard's line for `rel`; the exit is 1 whatever `.chezmoiignore` names."""
+    r = nested(src)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    return next(ln for ln in r.stdout.splitlines() if ln.startswith((rel + " (", rel + " -> ")))
+
+
+IGNORED = [(rel, "file") for rel in KIND_NAMES] + [
+    ("sub/deep/.chezmoidata.yaml", "file"),
+    (".chezmoiscripts/x/.chezmoidata.yaml", "file"),
+    ("sub/.chezmoidata.yaml", "folder"), ("sub/.chezmoidata.yaml", "link"),
+    (".chezmoiscripts/.chezmoidata.yaml", "folder"), (".chezmoiscripts/.chezmoidata.yaml", "link"),
+    ("sub/.chezmoidata/.chezmoifoo", "folder"), ("sub/.chezmoidata/.chezmoifoo", "link"),
+    ("sub/.chezmoidata/a/.chezmoidata.yaml", "folder"),
+    (".chezmoitemplates/.chezmoidata/.chezmoifoo", "folder"),
+]
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("rel,make", IGNORED)
+def test_a_line_about_data_in_a_folder_chezmoiignore_names_claims_only_what_cat_does(
+        crig: Rig, rel: str, make: str) -> None:
+    lay(crig.src, rel, make)
+    before = crig.cat()
+    (crig.src / ".chezmoiignore").write_text(rel.split("/")[0] + "\n")
+    after = crig.cat()
+    # The guard says what an apply does with a file only of one with the checkout's bytes, so it runs on a tree of
+    # its own with that twin.
+    d = crig.root / "g"
+    d.mkdir()
+    parts = Path(rel).parts
+    twin = "/".join(parts[parts.index(".chezmoidata"):]) if make == "file" and ".chezmoidata" in parts else parts[-1]
+    for target in ([twin] if make == "file" else []) + [rel]:
+        lay(d, target, make)
+    (d / ".chezmoiignore").write_text(parts[0] + "\n")
+    line = ignored_line(d, rel)
+    if before == (0, "root"):  # chezmoi ignores the kind wherever it is
+        assert UNLESS not in line, line
+    elif after == (0, "root"):
+        assert UNLESS in line, (line, before)
+    else:  # the folder being named changes nothing
+        assert after[0] != 0 and UNLESS not in line, (line, after)
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("name,read", [("sub", False), ("sub/**", False), ("sub/.chezmoidata.yaml", True)])
+def test_cat_skips_a_named_folder_and_execute_template_does_not(crig: Rig, name: str, read: bool) -> None:
+    lay(crig.src, "sub/.chezmoidata.yaml", "file")
+    (crig.src / ".chezmoiignore").write_text(name + "\n")
+    assert crig.cat() == (0, "root+x" if read else "root")
+    assert crig.template() == (0, "root+x")
+    assert ignored_line(crig.src, "sub/.chezmoidata.yaml").endswith("(differs from the checkout's .chezmoidata.yaml)")
 
 
 # --- a file that is not a regular file is listed, never opened -------------------------------------
@@ -1042,7 +1122,7 @@ def test_a_finding_in_a_checkout_gets_the_same_line_as_any_other(out: Path, git_
     checkout(out / "sub" / ".chezmoidata.yaml" / "deep", git_entry)
     r = nested(out)
     assert (r.returncode, r.stdout.splitlines()) == (1, [
-        'sub/.chezmoidata.yaml (a folder named like a data file; chezmoi fails on it, "is a directory")',
+        f'sub/.chezmoidata.yaml (a folder named like a data file; chezmoi fails on it, "is a directory"{UNLESS})',
         "wt/.chezmoidata.yaml (the checkout has no .chezmoidata.yaml)"]), r.stderr
     assert r.stderr.splitlines() == [NOTE]
 
@@ -1499,6 +1579,16 @@ def test_the_fixed_text_holds_nothing_a_shell_would_run() -> None:
 BESIDE = {
     "a link in a folder that lists and cannot be entered": (
         [("source/.d/l", "-> ../keep"), ("source/keep", "k")], {"source/.d": 0o444}, ".d/l"),
+    "a folder of mode 444 that holds a file and a subfolder": (
+        [("source/.chezmoidata.yaml", "k: 0\n"), ("source/other/x", "k"), ("source/other/in", None)],
+        {"source/other": 0o444}, "other"),
+    "a dangling link at a data name": ([("source/other/.chezmoidata.yaml", "-> gone")], {},
+                                       "other/.chezmoidata.yaml"),
+    "a data subfolder that cannot be entered and holds a chezmoi folder": (
+        [("source/other/.chezmoidata/zz/.chezmoix", None)], {"source/other/.chezmoidata/zz": 0o444},
+        "other/.chezmoidata/zz"),
+    "a .chezmoiroot that links into a folder of mode 000": (
+        [("source/.chezmoiroot", "-> shut/r"), ("source/shut/r", "home\n")], {"source/shut": 0}, ".chezmoiroot"),
     "a data-named folder in a folder that lists and cannot be entered": (
         [("source/other/.chezmoidata.yaml", None)], {"source/other": 0o444}, "other/.chezmoidata.yaml"),
     "a data file that cannot be read": ([("source/other/.chezmoidata.yaml", "k")],
@@ -1510,22 +1600,177 @@ BESIDE = {
 }
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads anything")
-@pytest.mark.parametrize("case", sorted(BESIDE))
-def test_a_finding_beside_something_unread_is_printed_and_exits_1(tmp_path: Path, case: str) -> None:
-    entries, modes, unread = BESIDE[case]
-    s = build(tmp_path, [DATA] + entries)
-    for p, mode in modes.items():
-        (tmp_path / p).chmod(mode)
+# Before Python 3.14, `Path.is_symlink()` and its kind raise on "Permission denied"; from 3.14 they answer False.
+# Before 3.13, `Path.resolve()` raises RuntimeError on a loop. This starts the tool with the older answers, so that
+# the suite sees both whatever Python runs it.
+OLDER = """
+import errno, os, pathlib, runpy, stat, sys
+def asks(call, kind):
+    def ask(self, **kw):
+        try:
+            return kind(call(self).st_mode)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP):
+                raise
+        except ValueError:
+            pass
+        return False
+    return ask
+P, resolve = pathlib.Path, pathlib.Path.resolve
+P.is_symlink = asks(os.lstat, stat.S_ISLNK)
+P.is_dir, P.is_file = asks(os.stat, stat.S_ISDIR), asks(os.stat, stat.S_ISREG)
+P.exists = asks(os.stat, lambda mode: True)
+def older_resolve(self, strict=False):
     try:
-        r = nested(s)
+        os.stat(self)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise RuntimeError("Symlink loop from " + repr(str(self)))
+    return resolve(self, strict)
+P.resolve = older_resolve
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+PYTHONS = pytest.mark.parametrize("older", [False, True], ids=["this Python", "an older one's answers"])
+NOT_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root reads anything")
+
+
+def run_with(root: Path, older: bool, modes: dict = {}) -> subprocess.CompletedProcess:
+    """`nested(root)`, with an older Python's answers when `older`, and with `modes` ({path: mode}) while it runs."""
+    for p, mode in modes.items():
+        p.chmod(mode)
+    try:
+        if not older:
+            return nested(root)
+        r = subprocess.run([sys.executable, "-c", OLDER, str(TOOL), "nested-data", str(root)], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, timeout=DEADLINE)
     finally:
         for p in modes:
-            (tmp_path / p).chmod(0o755)
+            p.chmod(0o755)
+    r.stdout, r.stderr = bare(r.stdout), bare(r.stderr)
+    return r
+
+
+def not_read(r: subprocess.CompletedProcess) -> list:
+    """What stderr says was not read. No other line than these and the fixed text is there: no traceback."""
+    head = "apply-suites: nested-data: cannot read the source tree: "
+    lines = [ln for ln in r.stderr.splitlines() if ln != NOTE]
+    assert all(ln.startswith(head) for ln in lines), r.stderr
+    return [ln[len(head):] for ln in lines]
+
+
+@NOT_ROOT
+@PYTHONS
+@pytest.mark.parametrize("case", sorted(BESIDE))
+def test_a_finding_beside_something_unread_is_printed_and_exits_1(tmp_path: Path, case: str, older: bool) -> None:
+    entries, modes, unread = BESIDE[case]
+    s = build(tmp_path, [DATA] + entries)
+    r = run_with(s, older, {tmp_path / p: mode for p, mode in modes.items()})
+    not_read(r)
     assert r.returncode == 1, (r.stdout, r.stderr)
-    assert any(ln.startswith("sub/.chezmoidata.yaml (the checkout has no ") for ln in r.stdout.splitlines()), r.stdout
+    assert any(ln.startswith(("sub/.chezmoidata.yaml (the checkout has no ", "sub/.chezmoidata.yaml (differs from "))
+               for ln in r.stdout.splitlines()), r.stdout
     assert unread in r.stderr and NOTE in r.stderr.splitlines(), r.stderr
     no_command(r.stdout + r.stderr)
+
+
+# {case: (entries, {path: mode}, the line stderr has)}. No case has a finding of its own.
+INCOMPLETE = {
+    "a data folder link in a folder that cannot be entered": (
+        [("source/other/.chezmoidata", "-> ../real"), ("source/real/a.yaml", "k")], {"source/other": 0o444},
+        "other: Permission denied"),
+    "a plain file in a folder that cannot be entered": (
+        [("source/other/x", "k")], {"source/other": 0o444}, "other: Permission denied"),
+    "an empty folder that cannot be entered": (
+        [("source/other", None)], {"source/other": 0o444}, "other: Permission denied"),
+    "a folder that cannot be entered, in a data folder": (
+        [("source/other/.chezmoidata/in", None)], {"source/other/.chezmoidata/in": 0o444},
+        "other/.chezmoidata/in: Permission denied"),
+    "a linked data folder that cannot be entered": (
+        [("source/real", None), ("source/other/.chezmoidata", "-> $S/../store")], {"store": 0o444},
+        "other/.chezmoidata -> $T/store is a link to a folder, and something below it cannot be read"
+        " (Permission denied)"),
+    "a dangling link at a data name": (
+        [("source/other/.chezmoidata.yaml", "-> gone")], {},
+        "other/.chezmoidata.yaml: No such file or directory"),
+    "a source root that cannot be entered": ([("source/x", "k")], {"source": 0o444}, ".: Permission denied"),
+    "a .chezmoiroot that is a loop": ([("source/.chezmoiroot", "-> .chezmoiroot")], {},
+                                      ".chezmoiroot: Too many levels of symbolic links"),
+}
+
+
+@NOT_ROOT
+@PYTHONS
+@pytest.mark.parametrize("case", sorted(INCOMPLETE))
+def test_an_incomplete_check_exits_2_with_no_finding_and_1_beside_one(tmp_path: Path, case: str, older: bool) -> None:
+    entries, modes, unread = INCOMPLETE[case]
+    s = build(tmp_path, entries)
+    modes = {tmp_path / p: mode for p, mode in modes.items()}
+    unread = unread.replace("$T", str(tmp_path))
+    r = run_with(s, older, modes)
+    assert (r.returncode, r.stdout) == (2, ""), (r.stdout, r.stderr)
+    assert unread in not_read(r), r.stderr
+    assert len(not_read(r)) == len(set(not_read(r))), r.stderr
+    if s in modes:
+        return  # nothing below it can be read, so no finding can be
+    (s / "sub").mkdir()
+    (s / "sub" / ".chezmoidata.yaml").write_text("k: 1\n")
+    r = run_with(s, older, modes)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert any(ln.startswith(DATA_LINE) for ln in r.stdout.splitlines()), r.stdout
+    assert unread in not_read(r) and NOTE in r.stderr.splitlines(), r.stderr
+
+
+@PYTHONS
+@pytest.mark.parametrize("text", ["a\0b", "loop", "loop/in"])
+def test_a_chezmoiroot_that_names_no_path_is_not_read(tmp_path: Path, text: str, older: bool) -> None:
+    s = build(tmp_path, [DATA, ("source/loop", "-> loop"), ("source/.chezmoiroot", text + "\n")])
+    r = run_with(s, older)
+    assert (r.returncode, r.stdout) == (2, ""), (r.stdout, r.stderr)
+    [line] = not_read(r)
+    assert line.startswith(".chezmoiroot names "), line
+
+
+@NOT_ROOT
+@PYTHONS
+def test_a_folder_that_cannot_be_listed_for_links_is_named_on_stderr_too(tmp_path: Path, older: bool) -> None:
+    s = build(tmp_path, [DATA, ("source/.shut", None), ("source/other", None)])
+    r = run_with(s, older, {s / ".shut": 0, s / "other": 0})
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert [ln.split(" (")[0] for ln in r.stdout.splitlines()] == ["sub/.chezmoidata.yaml", ".shut", "other"]
+    assert sorted(not_read(r)) == [".shut: Permission denied", "other: Permission denied"]
+
+
+@NOT_ROOT
+@PYTHONS
+def test_a_root_twin_in_a_folder_that_cannot_be_entered_is_not_called_absent(src: Path, older: bool) -> None:
+    (src / "sub" / ".chezmoidata").mkdir(parents=True)
+    (src / "sub" / ".chezmoidata" / "grants.yaml").write_text("grants: [a]\n")
+    r = run_with(src, older, {src / ".chezmoidata": 0o444})
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert r.stdout.splitlines() == [
+        "sub/.chezmoidata/grants.yaml (the checkout's .chezmoidata/grants.yaml cannot be read)"]
+    assert ".chezmoidata/grants.yaml: Permission denied" in not_read(r)
+
+
+@PYTHONS
+def test_a_root_twin_that_is_a_loop_is_still_called_absent(tmp_path: Path, older: bool) -> None:
+    s = build(tmp_path, [DATA, ("source/.chezmoidata.yaml", "-> .chezmoidata.yaml")])
+    r = run_with(s, older)
+    loop = "Too many levels of symbolic links"
+    assert (r.returncode, r.stdout.splitlines()) == (1, [
+        DATA_LINE + ".chezmoidata.yaml)",  # the loop itself is a link, so it has a line of its own
+        f".chezmoidata.yaml (a link: the guard cannot tell whether it reaches the nested data: {loop})"]), r.stderr
+    assert not_read(r) == [f".chezmoidata.yaml: {loop}"], r.stderr
+
+
+@NOT_ROOT
+@PYTHONS
+def test_a_root_below_a_folder_that_cannot_be_entered_exits_2(tmp_path: Path, older: bool) -> None:
+    s = build(tmp_path, [DATA])
+    r = run_with(s, older, {tmp_path: 0o444})
+    assert (r.returncode, r.stdout) == (2, ""), (r.stdout, r.stderr)
+    assert "Traceback" not in r.stderr and "is not a directory" in r.stderr, r.stderr
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
