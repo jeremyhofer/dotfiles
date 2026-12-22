@@ -26,6 +26,7 @@ apply-suites.py, and are not held here. Each unread thing has one stderr line, w
 something unread run twice, once with the answers `pathlib` gives before Python 3.14. APPLY_SUITES_UNDER_TEST=<file>
 tests a copy instead of this source tree's (how the old tool is shown to fail)."""
 import collections
+import errno
 import importlib.util
 import os
 import random
@@ -1575,7 +1576,14 @@ SHAPES = {
 @pytest.mark.parametrize("case", sorted(SHAPES))
 def test_a_shape_that_got_a_wrong_step_gets_its_lines_and_no_command(tmp_path: Path, case: str, locale: dict) -> None:
     entries, names = SHAPES[case]
-    r = nested_raw(build(tmp_path, entries), **locale)
+    try:
+        source = build(tmp_path, entries)
+    except OSError as e:
+        # A Mac's file system refuses a name that is not UTF-8, so no such name can reach the guard there.
+        if sys.platform == "darwin" and e.errno == errno.EILSEQ and "not UTF-8" in case:
+            pytest.skip(f"{case}, {locale['LC_ALL']}: the file system refuses the name")
+        raise
+    r = nested_raw(source, **locale)
     assert r.returncode == 1, (r.stdout, r.stderr)
     assert r.stderr.splitlines() == [NOTE]
     no_command(r.stdout)
@@ -1917,4 +1925,4 @@ def test_no_sentence_in_the_nested_data_guard_entry_runs_over_25_words() -> None
 
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q"]))
+    sys.exit(pytest.main(["-rs", __file__, "-q"]))
