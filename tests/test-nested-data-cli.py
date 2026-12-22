@@ -1784,6 +1784,46 @@ def test_a_root_below_a_folder_that_cannot_be_entered_exits_2(tmp_path: Path, ol
     assert "Traceback" not in r.stderr and "is not a directory" in r.stderr, r.stderr
 
 
+@NOT_ROOT
+@PYTHONS
+@pytest.mark.parametrize("mode", [0o444, 0], ids=["444", "000"])
+@pytest.mark.parametrize("what", ["a pipe", "a link to a pipe"])
+def test_a_pipe_keeps_its_line_when_the_roots_copy_cannot_be_looked_at(
+        src: Path, what: str, mode: int, older: bool) -> None:
+    """The line says the guard did not open it: a caller that opens one instead waits for a writer."""
+    f = src / "sub" / ".chezmoidata" / "grants.yaml"
+    if what == "a pipe":
+        fifo(f)
+    else:
+        f.parent.mkdir(parents=True)
+        f.symlink_to(fifo(src / "store" / "p"))
+    r = run_with(src, older, {src / ".chezmoidata": mode})
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    [line] = [ln for ln in r.stdout.splitlines() if ln.startswith("sub/.chezmoidata/grants.yaml ")]
+    assert "not a regular file, so the guard did not open it" in line, line
+
+
+@NOT_ROOT
+@PYTHONS
+def test_a_stderr_line_is_printed_once(tmp_path: Path, older: bool) -> None:
+    s = build(tmp_path, [("source/sub/.chezmoidata", "-> ../r"), ("source/r/a/b", None)])
+    r = run_with(s, older, {s / "r" / "a": 0o444})
+    lines = not_read(r)
+    assert any(" is a link to a folder, and something below it cannot be read" in ln for ln in lines), r.stderr
+    assert len(lines) == len(set(lines)), r.stderr
+
+
+@NOT_ROOT
+@PYTHONS
+@pytest.mark.parametrize("mode", [0o444, 0], ids=["444", "000"])
+def test_a_chezmoiroot_naming_a_folder_that_cannot_be_looked_at_is_named(tmp_path: Path, mode: int, older: bool) -> None:
+    s = build(tmp_path, [("source/.chezmoiroot", "shut/home\n"), ("source/shut/home", None)])
+    r = run_with(s, older, {s / "shut": mode})
+    assert (r.returncode, r.stdout) == (2, ""), (r.stdout, r.stderr)
+    [line] = not_read(r)
+    assert line.startswith(".chezmoiroot names shut/home, which is no folder inside "), line
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_a_finding_whose_root_twin_cannot_be_read_is_printed(src: Path) -> None:
     (src / "sub").mkdir()

@@ -534,8 +534,9 @@ What it costs:
      and a folder it cannot list. A link from outside the checkout is not seen, and neither is a path written in a file. A root
      data link that reaches no nested data is a valid setup.
 
-     Something the check cannot read does not hide a finding. It exits 1 with any finding and says what it did
-     not read. It exits 2 only with no finding and an incomplete check.
+     Something the check cannot read below the source root does not hide a finding. It exits 1 with any finding
+     it prints, and says what it did not read. It exits 2 with no finding printed and an incomplete check. A
+     `.chezmoiroot` file with no read permission, or one that names no folder, gives 2 with no finding printed.
 
      Inside a `.chezmoidata/` folder, a folder whose first dot-led name
      starts with `.chezmoi` makes chezmoi fail (measured). The check lists an empty one, or a link

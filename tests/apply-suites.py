@@ -1157,15 +1157,21 @@ def chezmoi_reading(rel: Path) -> str:
     return "read" if is_data_format_name(parts[-1]) else "ignored"
 
 
-# `chezmoi cat` neither reads nor fails on data in a folder that `.chezmoiignore` names, but the three folders that
-# refuse data fail it all the same (measured, v2.74.2). `execute-template` reads or fails on both. The guard does
+# `chezmoi cat` neither reads nor fails on data below a plain folder that `.chezmoiignore` names, but the three folders
+# that refuse data, at the root, fail it all the same (measured, v2.74.2). `execute-template` reads or fails on both. The guard does
 # not read `.chezmoiignore`, which can be a template and differ by machine, so it refuses either way and a line that
 # says an apply reads or fails says on what condition. Another repository copies these words.
 UNLESS_IGNORED = " unless .chezmoiignore names a plain folder above it"
 
 
 def unless_ignored(rel: Path) -> str:
-    """UNLESS_IGNORED when naming a folder above `rel`, a path below the source root, can keep it from `cat`."""
+    """UNLESS_IGNORED when naming a folder above `rel`, a path below the source root, can keep it from `cat`.
+
+    The words hold for a plain folder that stands above the outermost `.chezmoi…` folder on the path (a
+    `.chezmoidata/`, `.chezmoiscripts/`, `.chezmoitemplates/` or `.chezmoiexternals/`): naming a folder inside one of
+    those does not keep `cat` from the data. `.chezmoiignore` takes the folder's target name (`.cfg`, not `dot_cfg`).
+    For a linked data folder the link's side counts: a plain folder above the link, not one that holds its target.
+    Measured with `chezmoi cat`, v2.74.2."""
     return "" if rel.parts[0] in NOT_ALLOWED_IN else UNLESS_IGNORED
 
 
@@ -1377,7 +1383,7 @@ def shadowing_data(root: Path) -> tuple:
     root's `.chezmoidata/`), so the root's own copy gives no reason to pass it. The reason in each line says whether
     the root has the file, has it with other bytes, or has it with the same bytes; for the same bytes
     it adds what an apply does with that kind of file (chezmoi_reading): "of a kind an apply reads",
-    "an apply ignores it", or that chezmoi fails on it, with its words; where `.chezmoiignore` naming the folder
+    "an apply ignores it", or that chezmoi fails on it, with its words; where `.chezmoiignore` naming a plain folder
     changes the first or the last, the line says so (unless_ignored).
     `node_modules` is read as source like any other plain folder (measured: an apply reads data under
     `node_modules/`, `sub/node_modules/` and `node_modules/pkg/`, in both forms), and is walked at any
@@ -1570,12 +1576,13 @@ def shadowing_data(root: Path) -> tuple:
                 continue
             name = quoted(twin.relative_to(src))
             try:
-                try:
-                    at = lstat_or_none(twin, follow=True)
-                except OSError as e:
-                    if e.errno != errno.ELOOP:  # a loop is no file: the root has none, as `is_file` had answered
-                        raise
-                    at = None
+                at = None
+                if data is not None:  # one that was not opened is not compared, so the root's copy is not looked at
+                    try:
+                        at = lstat_or_none(twin, follow=True)
+                    except OSError as e:
+                        if e.errno != errno.ELOOP:  # a loop is no file: the root has none, as `is_file` had answered
+                            raise
                 if data is None:
                     why = NOT_REGULAR
                 elif at is None or not stat.S_ISREG(at.st_mode):
@@ -1600,13 +1607,13 @@ def shadowing_data(root: Path) -> tuple:
                 found.append(Finding(f, f"{quoted(rel)} ({why}"))
 
     if not found:
-        return [], unread
+        return [], list(dict.fromkeys(unread))  # two walks can meet the same thing
     links = link_lines(root, src, found, unread)  # walks the whole checkout, so only when there is a finding
     lines = []
     for f in found:
         line = f"{f.text})"
         lines.append(line if f.entries is None else f"{line} holds: {'; '.join(f.entries) or 'no file that was read'}")
-    return lines + links, unread
+    return lines + links, list(dict.fromkeys(unread))
 
 
 def nested_data(root: Path) -> int:

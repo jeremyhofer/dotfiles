@@ -819,9 +819,10 @@ A name is printed in quotes, with every character outside printable ASCII escape
 > or out of it? Does that folder hold files that exist nowhere else? Until each of these is answered, it moves
 > the data aside and does not delete it.
 
-The exit status is 1 whenever there is a finding. That holds when something else could not be read, and stderr
-then says what. It is 2 only when there is no finding and the check is not complete. It is 0 only for a complete
-check with no finding.
+The exit status is 1 whenever a finding is printed. That holds when something else could not be read, and stderr
+then says what. It is 2 when no finding is printed and the check is not complete. It is 0 only for a complete
+check with no finding. A `.chezmoiroot` file with no read permission, or one that names no folder, gives 2 with none printed,
+whatever nested data the tree holds.
 
 That now holds before Python 3.14 too. There, a folder that can be listed and not entered (mode 444) had
 hidden every finding. Such a folder now counts as not read, whatever it holds. So does a `.chezmoiroot` that is a
