@@ -70,7 +70,7 @@ Two gotchas when checking a model value: the CLI's `--model` help lists only the
 context-qualified forms such as `opus[1m]` are accepted — and **the CLI exits 0 even for an
 unrecognized model**, so exit status is not a usable check. The rejection appears only in the output.
 
-## The committed project file
+## The two project files
 
 - **`.claude/settings.json`** — committed. Deliberate, project-wide, structural: hooks the project
   needs, a `worktree` policy, permissions that are a property of the project rather than of your

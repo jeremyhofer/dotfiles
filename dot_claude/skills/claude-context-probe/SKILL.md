@@ -156,9 +156,9 @@ and `opus[1m]`), so it costs a few model calls, billed wherever that machine's u
 Run it in an ordinary terminal, not inside an agent session, and run it at home first as the
 baseline to compare other machines against.
 
-A row reads `yes`, `no`, or `INCONCLUSIVE (reason)`. But the `tool` rows read `present` or `absent`, and
-the `append-` rows can read `INVALID (...)`. The summary carries no paths, names or
-values, so it can be retyped. Every session it started is removed, even on failure.
+A row reads `yes`, `no`, or `INCONCLUSIVE (reason)`. But the `tool` rows read `present`, `absent` or
+`INCONCLUSIVE (session failed)`, and the `append-` rows can read `INVALID (...)`. The summary
+carries no paths, names or values, so it can be retyped. Every session it started is removed, even on failure.
 Read `references/fleet-checks.md` when you read what a row means: it has one row for each check.
 
 **A background session refuses an untrusted workspace** ("Workspace not trusted"), and the temp

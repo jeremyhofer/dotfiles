@@ -94,7 +94,7 @@ Read `references/inputs-and-gates.md` when `affected` selects too little or too 
 
 **One file has one writer.** No task writes or edits another task's output. When two tasks
 contribute to one file, each writes a fragment and a third task joins them.
-Read `references/inputs-and-gates.md` before you let two tasks touch one file.
+Read `references/inputs-and-gates.md` when two tasks contribute to one file.
 
 **A committed file that a cached task writes is that task's output, never another target's plain
 input.** Leave the file out of the reader's plain globs and depend on the writer, so
@@ -181,9 +181,9 @@ Read `references/measuring-and-plugins.md` when a coverage run or a lane's timin
 ## 5. Plugins and atomizers
 
 A *plugin* adds targets by inferring them from config files. An *atomizer* splits one target (all
-tests of a project) into one task per file, so a change reruns only the affected atoms. Every atom
-hashes the whole project root (read in 24.0.2): an edit inside the project reruns them all. Atomize only the critical
-path. The Vitest atomizer has no coverage merge.
+tests of a project) into one task per file. Every atom hashes the whole project root (read in
+24.0.2): an edit inside the project reruns them all. Atomize only the critical path. The Vitest
+atomizer has no coverage merge.
 
 - Nx 24: the export is `createNodes`; `createNodesV2` is deprecated.
 - A `{workspaceRoot}` token is refused inside a `run-commands` command string.

@@ -1,7 +1,8 @@
 #!/bin/sh
 # post-apply -- the base's chezmoi `hooks.apply.post` (.chezmoi.toml.tmpl): after an apply, run
-# every suite through Nx, uncached, in the background, and alert on a failure. The work, and its
-# rules, are in tests/apply-suites.py; this file keeps the path already-generated configs name.
+# the slow suites that tests/coverage.map does not declare `critical` through Nx, uncached, in the
+# background, and alert on a failure. The work, and its rules, are in tests/apply-suites.py; this
+# file keeps the path already-generated configs name.
 # Also runnable by hand: `sh tests/post-apply.sh` (detaches), `sh tests/post-apply.sh --run`
 # (in the foreground).
 #

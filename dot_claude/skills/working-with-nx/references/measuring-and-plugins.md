@@ -55,7 +55,7 @@ make it faster.
 ## Plugins and atomizers
 
 A *plugin* adds targets by inferring them from config files. An *atomizer* splits one target (all
-tests of a project) into one task per file, so a change reruns only the affected atoms.
+tests of a project) into one task per file.
 
 **Plugin and graph API (Nx 24).**
 

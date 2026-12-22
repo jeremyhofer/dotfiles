@@ -89,4 +89,5 @@ worktree, so a sandboxed run without the variable writes an entry the terminal a
 
 ## A registry round trip
 
-The scratch consumer fetches third-party dependencies from the public registry.
+A round trip publishes the package to a local registry and installs it back into a scratch consumer,
+a throwaway project. That project fetches its third-party dependencies from the public registry.

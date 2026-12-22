@@ -10,11 +10,15 @@ behavior: one checkout ran 23.1.1 under a lockfile at 24.0.0 and kept a per-chec
 
 ## One cache for every worktree
 
-A second worktree of the same repository therefore starts warm: Nx 24 keeps one cache per workspace,
-at `~/.nx/<workspace id>/`.
+Nx 24 keeps one cache per workspace, at `~/.nx/<workspace id>/`, so a second worktree of the same
+repository starts warm.
 
 A `cacheDirectory` override switches the sharing off. Do not set one; the shared default is the
 point.
+
+A `~/.nx` that Nx cannot write switches it off too: Nx falls back to a per-checkout `.nx/cache`
+(`nx/dist/src/utils/cache-directory.js`, read in 24.0.6). In an agent sandbox, grant write access
+to `~/.nx`.
 
 ## The cache cap
 

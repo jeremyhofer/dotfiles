@@ -11,7 +11,7 @@ description: 'Use when changing ANY Claude Code setting, permission, hook, plugi
 | --- | --- | --- |
 | **Managed** (root) | `/etc/claude-code/managed-settings.json` | machine-wide **enforcement**: safety hooks, the enforced model default. |
 | **CLI flag** | `--model`, `--settings` | one session, deliberately different. Does **not** write anything back. |
-| **Project local** | `<repo>/.claude/settings.local.json` | per-machine, gitignored. Shared: §5a. |
+| **Project local** | `<repo>/.claude/settings.local.json` | permission grants, per machine, gitignored. Shared: §5a. |
 | **Project shared** | `<repo>/.claude/settings.json` | committed, structural, project-wide. |
 | **User** | `~/.claude/settings.json` | personal preferences across all projects. |
 
@@ -19,7 +19,7 @@ Two consequences: **a `deny` rule at any layer wins** and cannot be loosened by 
 lower one, and **`CLAUDE.md` is context, not enforcement** — anything that must be *obeyed* rather
 than merely known belongs in settings, a hook, or a managed rule, never in prose.
 
-## 2. The rule that has actually caused damage: never blind-overwrite
+## 2. Never blind-overwrite
 
 **Always `jq`-merge a settings file. Never `printf >` or `cat >` over one.**
 

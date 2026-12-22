@@ -1,8 +1,8 @@
 # `claude-context-probe --fleet`: each row, and what a background session needs
 
-A row reads `yes`, `no`, or `INCONCLUSIVE (reason)`. But the `tool` rows read `present` or `absent`, and
-the `append-` rows can read `INVALID (...)`. The summary carries no paths, names or
-values, so it can be retyped. Every session it started is removed, even on failure, along with its
+A row reads `yes`, `no`, or `INCONCLUSIVE (reason)`. But the `tool` rows read `present`, `absent` or
+`INCONCLUSIVE (session failed)`, and the `append-` rows can read `INVALID (...)`. The summary
+carries no paths, names or values, so it can be retyped. Every session it started is removed, even on failure, along with its
 transcripts and temp dir (`--keep` keeps only the temp dir).
 
 | Row | `yes` means |
@@ -20,7 +20,7 @@ transcripts and temp dir (`--keep` keeps only the temp dir).
 | `model <alias>` | `claude -p --model <alias>` answered, for `haiku`, `sonnet`, `opus`, `opus[1m]` |
 | `append-launch` | a session launched with `--append-system-prompt-file` reported the file's codeword. Positive control: the working directory's `CLAUDE.md`; negative: a file nothing references (`INVALID` if seen) |
 | `append-resume` | a session launched with the file, after one turn, then continued with `--bg --resume` WITHOUT passing it again, still reported the codeword: the file is part of the session, not only of its first launch |
-| `tool <name>` | `present` or `absent` from the session's own list of tool names, for `Agent`, `Workflow`, `EnterWorktree`, `SendMessage`, `ListAgents`; `Bash` is reported present only, since `run_in_background` is a parameter of it that a name list cannot show |
+| `tool <name>` | `present` or `absent` from the session's own list of tool names, for `Agent`, `Workflow`, `EnterWorktree`, `SendMessage`, `ListAgents`; `Bash` is reported present only, since `run_in_background` is a parameter of it that a name list cannot show. Each reads `INCONCLUSIVE (session failed)` when that session exits non-zero |
 
 **A background session refuses an untrusted workspace** ("Workspace not trusted", seen on 2.1.322),
 and the temp directory is never trusted, so there `bg-launch` reads `no` and a note names the way
