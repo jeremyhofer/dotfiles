@@ -268,6 +268,7 @@ case $1 in
          [ "$SLOT_CHECK_RC" = 1 ] && { echo "held by other-session since 13:00 for 20 min: timed run"; exit 1; }
          echo broken >&2; exit "$SLOT_CHECK_RC" ;;
   wait)  shift; echo "$*" >> "$SLOT_LOG"; exit "${SLOT_WAIT_RC:-0}" ;;
+  share) echo "${SLOT_LIMIT:-none}"; exit 0 ;;   # share --hold --print-timeout
 esac
 exit 2
 STUB
@@ -294,6 +295,46 @@ check "slot free: no wait, no message" '[ "$rc" = 0 ] && [ ! -s "$SLOT_LOG" ] &&
 SLOT_CHECK_RC=2
 commit_one "$tmp/slot" bin/tool; rc=$?
 check "fleet-slot check failing: no wait, no message, and the commit is not refused" '[ "$rc" = 0 ] && [ ! -s "$SLOT_LOG" ] && ! grep -q "timing slot" "$tmp/out"'
+# One wait, not two: a repository whose apply-suites.py says its check claims its cores leaves the
+# waiting to that claim where shares are enforced. Every other repository keeps the slot wait.
+SLOT_CHECK_RC=1 SLOT_WAIT_RC=0
+for marked in yes no; do
+  mkrepo "$tmp/claim-$marked" 1
+  echo '{}' > "$tmp/claim-$marked/nx.json"
+  if [ "$marked" = yes ]; then echo '# fleet-slot: check claims its cores'; fi > "$tmp/claim-$marked/tests/apply-suites.py"
+  cat >> "$tmp/claim-$marked/tests/apply-suites.py" <<'EOF'
+import os, sys
+if sys.argv[1] == "claim":
+    print("suites: stand-in claim", file=sys.stderr, flush=True)
+    os.execvp(sys.argv[2], sys.argv[2:])
+print("suites: stand-in check", file=sys.stderr)
+EOF
+  git -C "$tmp/claim-$marked" add -A; git -C "$tmp/claim-$marked" commit -qm nx --no-verify
+  sh "$tool" "$tmp/claim-$marked" --label c --skip-var SKIP_C > /dev/null 2>&1
+done
+: > "$SLOT_LOG"
+( SLOT_LIMIT=3600; export SLOT_LIMIT; commit_one "$tmp/claim-yes" bin/tool ); rc=$?
+check "enforced, suites that claim: claimed first, no slot wait in the hook" '[ "$rc" = 0 ] && [ ! -s "$SLOT_LOG" ] && ! grep -q "timing slot" "$tmp/out" && grep -q "stand-in claim" "$tmp/out" && grep -q "stand-in check" "$tmp/out"'
+: > "$SLOT_LOG"
+commit_one "$tmp/claim-yes" bin/tool; rc=$?
+check "recorded only, suites that claim: the hook still waits for the slot and claims nothing first" '[ "$rc" = 0 ] && grep -q -- "--timeout 2700" "$SLOT_LOG" && ! grep -q "stand-in claim" "$tmp/out"'
+: > "$SLOT_LOG"
+( SLOT_LIMIT=3600; export SLOT_LIMIT; commit_one "$tmp/claim-no" bin/tool ); rc=$?
+check "enforced, suites that take no claim: the hook still waits for the slot" '[ "$rc" = 0 ] && grep -q -- "--timeout 2700" "$SLOT_LOG"'
+# A tests/commit-gate follows the same rule: beside suites that claim it runs inside the claim, taken
+# before git-staged-run, since a gate may run their check; beside suites that take none, the slot
+# wait stays.
+for marked in yes no; do
+  printf '#!/bin/sh\necho "commit-gate index=${TEST_GATE_INDEX_FILE-unset}"\n' > "$tmp/claim-$marked/tests/commit-gate"
+  chmod +x "$tmp/claim-$marked/tests/commit-gate"
+  git -C "$tmp/claim-$marked" add -A; git -C "$tmp/claim-$marked" commit -qm gate --no-verify
+done
+: > "$SLOT_LOG"
+( SLOT_LIMIT=3600; export SLOT_LIMIT; commit_one "$tmp/claim-yes" bin/tool ); rc=$?
+check "enforced, a commit gate beside suites that claim: run inside the claim, told the index, no slot wait" '[ "$rc" = 0 ] && [ ! -s "$SLOT_LOG" ] && grep -q "stand-in claim" "$tmp/out" && grep -q "^commit-gate index=/" "$tmp/out"'
+: > "$SLOT_LOG"
+( SLOT_LIMIT=3600; export SLOT_LIMIT; commit_one "$tmp/claim-no" bin/tool ); rc=$?
+check "enforced, a commit gate beside suites that take no claim: the hook still waits for the slot" '[ "$rc" = 0 ] && grep -q -- "--timeout 2700" "$SLOT_LOG" && ! grep -q "stand-in claim" "$tmp/out" && grep -q "^commit-gate index=/" "$tmp/out"'
 unset SLOT_CHECK_RC SLOT_WAIT_RC SLOT_LOG
 rm -f "$tmp/bin/fleet-slot"
 

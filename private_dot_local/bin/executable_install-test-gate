@@ -48,6 +48,13 @@
 # while a slot is held runs the commit in the background, since a foreground tool call times out
 # first.
 #
+# ONE WAIT, NOT TWO, AND BEFORE ANY EDIT MOVES. Where tests/apply-suites.py carries the line
+# `# fleet-slot: check claims its cores` and `fleet-slot` enforces its shares, the hook runs
+# git-staged-run inside `apply-suites.py claim`. That claim waits for the slot and for the cores, so
+# the hook does not wait itself, and the unstaged edits stay on disk until the claim is had. A
+# tests/commit-gate in such a repository runs inside that claim too, since it may run the check. Every
+# other repository keeps the wait above.
+#
 # The base's own source repository gets its gate from this tool too (run_onchange_install-git-hooks),
 # so the one hook it generates, and the rule above, serve both.
 #
@@ -139,10 +146,18 @@ if [ -z "$staged_run" ]; then
 fi
 # Heavy work defers while another session's timing measurement holds the slot (this tool's header):
 # wait for it, bounded, then run. Never a refusal.
+# Where the suites claim their cores and shares are enforced, the claim comes first (ONE WAIT).
+claim_first=
+if [ -f "$root/nx.json" ] && command -v fleet-slot >/dev/null 2>&1 &&
+  grep -x '# fleet-slot: check claims its cores' "$root/tests/apply-suites.py" >/dev/null 2>&1; then
+  case "$(fleet-slot share --hold --print-timeout --job gate 2>/dev/null || true)" in
+    [0-9]*) claim_first='python3 tests/apply-suites.py claim' ;;
+  esac
+fi
 if command -v fleet-slot >/dev/null 2>&1; then
   slot_rc=0
   slot_msg=$(fleet-slot check 2>/dev/null) || slot_rc=$?
-  if [ "$slot_rc" -eq 1 ]; then
+  if [ "$slot_rc" -eq 1 ] && [ -z "$claim_first" ]; then
     cap=${FLEET_SLOT_COMMIT_WAIT_MIN:-45}
     case "$cap" in ''|*[!0-9]*) cap=45 ;; esac
     wait_rc=1
@@ -159,7 +174,7 @@ fi
 # A repository's own commit gate, where it has one (this tool's header). It prints what it chooses
 # to, as it runs.
 if [ -n "$gate" ]; then
-  if ! (cd "$root" && { [ -z "$index" ] || export TEST_GATE_INDEX_FILE="$index"; } && "$staged_run" "$gate"); then
+  if ! (cd "$root" && { [ -z "$index" ] || export TEST_GATE_INDEX_FILE="$index"; } && $claim_first "$staged_run" "$gate"); then
     printf '\n%s pre-commit: commit refused (tests/commit-gate failed).\n' "$GATE_LABEL" >&2
     printf '  re-run with: tests/commit-gate\n  deliberate WIP commit: %s=1 git commit ...\n' "$GATE_SKIP_VAR" >&2
     exit 1
@@ -174,7 +189,7 @@ if [ -f "$root/nx.json" ]; then
     printf '  through Nx, is not; refused rather than skipped. Commit with %s=1 to bypass.\n' "$GATE_SKIP_VAR" >&2
     exit 1
   fi
-  if ! (cd "$root" && "$staged_run" python3 tests/apply-suites.py check); then
+  if ! (cd "$root" && $claim_first "$staged_run" python3 tests/apply-suites.py check); then
     printf '\n%s pre-commit: commit refused (the suites failed, or could not run).\n' "$GATE_LABEL" >&2
     printf '  re-run with: python3 tests/apply-suites.py check\n  deliberate WIP commit: %s=1 git commit ...\n' "$GATE_SKIP_VAR" >&2
     exit 1

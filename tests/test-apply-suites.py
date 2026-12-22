@@ -35,16 +35,24 @@ Where the machine's nightly-busy hook answers busy, `nightly` waits for it, boun
 what it names before and during the run is in the status line and the alert, and a hook that cannot
 tell never holds the run.
 
+`check`, `run` and `land` hold a `fleet-slot share` claim around their Nx call where that tool is on
+PATH (`share --hold`, its cores and job name from the run), and run as without it, saying so, when
+the claim cannot be had; where the tool enforces they queue, and stop without running a suite when
+the tool gives up; inside another claim they take none, and `pre`, `post` and `audit` take none. The
+suites' own environment (tools/nx/suites.js) holds no claim of the run's.
+
 Everything runs in a scratch copy: the script beside a stand-in `node_modules/.bin/nx` that records
 how it was called and prints a canned Nx log, and a PATH of stand-ins for fnm, node, npm and the
 tools the suites need (and, where a test adds it, for mise), so no suite, no install and no apply
 runs, and the machine's own mise and fnm are never reached. Each refusal has a control beside
 it that the same rig passes.
 """
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -302,6 +310,56 @@ sys.exit(int(os.environ.get("UV_STUB_RC", "0")))
         return subprocess.run([sys.executable, str(self.src / "tests" / "apply-suites.py"), *args],
                               env=self.env(**extra), capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=60)
+
+    def add_fleet_slot(self) -> None:
+        """A stand-in `fleet-slot` for `share --hold`: it records its argv, whether Nx had run when it
+        admitted, then holds until standard input closes and records that too. SLOT_STUB picks a way of
+        being unusable: `old` (no `share`), `broken` (an unwritable state directory), `refused`,
+        `protocol` (an admitting line of another version), `waiting` (no admission until its input
+        closes), `silent` (no answer) and `stuck` (it admits,
+        then never releases)."""
+        rec = str(self.rec)
+        stub(self.bin / "fleet-slot", f"""
+rec = {rec!r}
+def note(name, value):
+    with open(os.path.join(rec, name), "a") as f:
+        f.write(json.dumps(value) + "\\n")
+ran = lambda: os.path.exists(os.path.join(rec, "nx.calls"))
+if "--print-timeout" in sys.argv and os.environ.get("SLOT_STUB", "") != "old":
+    print("none")   # record mode
+    sys.exit(0)
+note("slot.calls", {{"argv": sys.argv[1:], "nx_ran": ran()}})
+how = os.environ.get("SLOT_STUB", "")
+if how == "old":
+    sys.stderr.write("fleet-slot: unknown command 'share'\\n")
+    sys.exit(2)
+if how == "broken":
+    sys.stderr.write("fleet-slot: [Errno 13] Permission denied\\n")
+    sys.exit(2)
+if how == "refused":
+    print("refused gave up after 1s", flush=True)
+    sys.exit(3)
+if how == "waiting":   # never admits, and ends when its input closes, as a queued claim does
+    sys.stdin.read()
+    note("slot.released", {{"nx_ran": ran()}})
+    sys.exit(0)
+if how == "silent":
+    time.sleep(120)
+    sys.exit(0)
+print(("admitted v2" if how == "protocol" else "admitted v1") + " ticket-1", flush=True)
+sys.stdin.read()
+note("slot.released", {{"nx_ran": ran()}})
+if how == "stuck":
+    time.sleep(120)
+""")
+
+    def slot_calls(self) -> list:
+        f = self.rec / "slot.calls"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+    def slot_releases(self) -> list:
+        f = self.rec / "slot.released"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
 
     def nx_calls(self) -> list:
         f = self.rec / "nx.calls"
@@ -2666,6 +2724,7 @@ def run_on(rig: Rig, platform: str, *args: str, **extra: str) -> subprocess.Comp
 
 def test_audit_on_macos_runs_every_suite_uncached_and_says_the_input_audit_is_linux_only(rig):
     land_rig(rig)
+    rig.add_fleet_slot()
     (rig.bin / "inotifywait").unlink()   # a Mac has none, and needs none
     alert = rig.alert_stub()
     out = run_on(rig, "darwin", "audit", RUN_MUTANTS="0")
@@ -2678,6 +2737,7 @@ def test_audit_on_macos_runs_every_suite_uncached_and_says_the_input_audit_is_li
     last = (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
     assert " pass " in last and "verify-task-io skipped (Linux only)" in last, last
     assert not alert.exists()
+    assert rig.slot_calls() == [], "the nightly's runs claim nothing"
 
 
 def test_audit_on_macos_alerts_a_failing_suite_naming_the_log_file(rig):
@@ -3017,3 +3077,381 @@ def test_post_reads_the_option_without_tomllib(rig):
     call = post_with_config(rig, '[data]\n    domain = "personal"\n    postApplySkip = ["seam-probe"]\n',
                             PYTHONPATH=str(shadow))
     assert "--exclude=suite-seam-probe" in call["argv"]
+
+
+# --- the claim on the machine's cores (`fleet-slot share`) --------------------------------------------
+
+BUDGET = {"NX_PARALLEL": "2", "DOTFILES_SUITE_WORKERS": "3"}
+
+
+def claimed(cores: int) -> str:
+    return str(min(os.cpu_count() or 4, cores))
+
+
+def assert_one_claim(rig: Rig, job: str, cores: int) -> None:
+    """One claim of `cores` named `job`, taken before Nx ran and released after it."""
+    [call] = rig.slot_calls()
+    assert call["argv"] == ["share", "--hold", "--cores", claimed(cores), "--job", job]
+    assert call["nx_ran"] is False, "claimed before Nx ran"
+    assert rig.slot_releases() == [{"nx_ran": True}], "held until Nx had run, then released"
+    assert run_many_calls(rig)[0]["env"].get("FLEET_SLOT_SHARE") == "ticket-1"
+
+
+@pytest.mark.parametrize("args,job,cores", [
+    (("check",), "dotfiles suites: check, fast tier", 6),
+    (("check", "--all"), "dotfiles suites: check --all", 6),
+    (("run", "good"), "dotfiles suites: run suite-good", 3),
+    (("run", "good", "broken", "slow"), "dotfiles suites: run suite-good,suite-broken,suite-slow", 6),
+])
+def test_a_run_holds_a_claim_named_for_its_kind_around_nx(rig, args, job, cores):
+    rig.add_fleet_slot()
+    out = rig.run(*args, **BUDGET)
+    assert out.returncode == 0, out.stderr
+    assert_one_claim(rig, job, cores)
+
+
+def test_the_commit_hook_s_run_claims_for_the_suites_its_files_map_to(rig):
+    rig.add_fleet_slot()
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # a\n")
+    out = rig.run("check", NODE_STUB_MAP_OUT="suite-good\n", **BUDGET)
+    assert out.returncode == 0, out.stderr
+    assert_one_claim(rig, "dotfiles suites: check, the commit's suites", 3)
+
+
+def test_land_holds_a_claim(rig):
+    land_rig(rig)
+    rig.add_fleet_slot()
+    out = rig.run("land", **BUDGET)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert_one_claim(rig, "dotfiles suites: land", 6)
+
+
+def test_a_failing_run_releases_its_claim_and_keeps_its_exit_status(rig):
+    rig.add_fleet_slot()
+    out = rig.run("run", "good", NX_STUB_RC="7")
+    assert out.returncode == 7, out.stderr
+    assert rig.slot_releases() == [{"nx_ran": True}]
+
+
+NO_CLAIM = "no claim on the machine's cores"
+
+
+def comparable(text: str) -> str:
+    """A run's output without what differs between any two runs, and without the line that says it
+    holds no claim."""
+    kept = "".join(ln for ln in text.splitlines(True) if NO_CLAIM not in ln)
+    return re.sub(r"dotfiles-suites\.\S+", "dotfiles-suites.X", kept)
+
+
+@pytest.mark.parametrize("how", ["old", "broken", "refused", "protocol", "silent", "unrunnable"])
+@pytest.mark.parametrize("args,rc", [(("check",), "0"), (("run", "good"), "7"), (("check",), "1")])
+def test_a_claim_that_cannot_be_had_changes_nothing(rig, how, args, rc):
+    if how in ("silent", "unrunnable") and rc != "0":
+        pytest.skip("once is enough for the slow and the fileless case")
+    without = rig.run(*args, NX_STUB_RC=rc)
+    rig.add_fleet_slot()
+    if how == "unrunnable":
+        (rig.bin / "fleet-slot").write_text("#!/nonexistent/interpreter\n")
+    out = rig.run(*args, NX_STUB_RC=rc, SLOT_STUB=how)
+    assert out.returncode == without.returncode, out.stderr
+    assert comparable(out.stderr) == comparable(without.stderr)
+    assert out.stderr.count(NO_CLAIM) == without.stderr.count(NO_CLAIM) == 1, out.stderr
+    assert out.stdout == without.stdout
+    before, after = run_many_calls(rig)
+    assert after["argv"] == before["argv"]
+    assert "FLEET_SLOT_SHARE" not in after["env"]
+
+
+def test_a_claim_not_admitted_in_time_is_given_up_before_nx_runs(rig):
+    rig.add_fleet_slot()
+    out = rig.run("check", SLOT_STUB="waiting")
+    assert out.returncode == 0, out.stderr
+    assert rig.slot_releases() == [{"nx_ran": False}], "abandoned before the run, not after it"
+    assert "FLEET_SLOT_SHARE" not in run_many_calls(rig)[0]["env"]
+
+
+def test_a_holder_that_never_releases_does_not_hold_up_the_run(rig):
+    rig.add_fleet_slot()
+    out = rig.run("check", SLOT_STUB="stuck")
+    assert out.returncode == 0, out.stderr
+
+
+def test_a_run_without_fleet_slot_claims_nothing(rig):
+    out = rig.run("check")
+    assert out.returncode == 0, out.stderr
+    assert "FLEET_SLOT_SHARE" not in run_many_calls(rig)[0]["env"]
+    assert out.stderr.count(NO_CLAIM) == 1 and "not on PATH" in out.stderr, out.stderr
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGKILL])
+def test_a_signal_ends_a_claimed_run_as_it_ends_an_unclaimed_one_and_releases(rig, sig):
+    def interrupted() -> int:
+        calls = len(rig.nx_calls())
+        proc = subprocess.Popen([sys.executable, str(rig.src / "tests" / "apply-suites.py"), "check"],
+                                env=rig.env(NX_STUB_HOLD="1"), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        end = time.monotonic() + 20
+        while len(rig.nx_calls()) == calls and time.monotonic() < end:
+            time.sleep(0.05)
+        assert len(rig.nx_calls()) == calls + 1
+        # SIGINT as a terminal sends it, to the whole group; the others to the run alone.
+        if sig == signal.SIGINT:
+            os.killpg(proc.pid, sig)
+        else:
+            proc.send_signal(sig)
+        rc = proc.wait(timeout=30)
+        (rig.root / "release").touch()   # an Nx the signal left running ends here
+        return rc
+
+    without = interrupted()
+    (rig.root / "release").unlink()
+    rig.add_fleet_slot()
+    if sig == signal.SIGINT:
+        # The real holder ignores SIGINT and ends on its closed input; so does the stand-in here.
+        body = (rig.bin / "fleet-slot").read_text().replace(
+            "rec = ", "import signal\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\nrec = ", 1)
+        (rig.bin / "fleet-slot").write_text(body)
+    assert interrupted() == without
+    assert rig.wait_for(rig.rec / "slot.released"), "the claim was not released"
+
+
+def test_a_run_inside_another_claim_uses_its_parent_s(rig):
+    rig.add_fleet_slot()
+    out = rig.run("check", FLEET_SLOT_SHARE="parent-ticket")
+    assert out.returncode == 0, out.stderr
+    assert rig.slot_calls() == []
+    assert run_many_calls(rig)[0]["env"]["FLEET_SLOT_SHARE"] == "parent-ticket"
+
+
+@pytest.mark.parametrize("args", [("pre",), ("post", "--run")])
+def test_an_apply_claims_nothing(rig, args):
+    rig.add_fleet_slot()
+    out = rig.run(*args)
+    assert out.returncode == 0, out.stderr
+    assert run_many_calls(rig), "the run happened"
+    assert rig.slot_calls() == []
+
+
+# --- an enforcing queue: the real `fleet-slot`, its state and configuration in the fixture -----------
+
+REAL_SLOT = SRC / "private_dot_local" / "bin" / "executable_fleet-slot"
+
+
+class Queue:
+    """The real tool behind a shim on the rig's PATH. The shim records what it was asked, then gives a
+    claim a limit of SHIM_LIMIT seconds; the runner itself passes none."""
+
+    def __init__(self, rig: Rig, mode: str = "enforce"):
+        self.rig = rig
+        self.state = rig.root / "slot"
+        config = rig.root / "slot.config"
+        config.write_text(f"share-mode = {mode}\n")
+        self.env = {"FLEET_SLOT_STATE": str(self.state), "FLEET_CANONICALS_CONFIG": str(config),
+                    "FLEET_SLOT_AS": "suite-run", "FLEET_SLOT_CPUS": "8"}
+        stub(rig.bin / "fleet-slot", f"""
+with open({str(rig.rec / "slot.argv")!r}, "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+args = sys.argv[1:]
+if args[:2] == ["share", "--hold"] and "--print-timeout" not in args:
+    args += ["--timeout", os.environ.get("SHIM_LIMIT", "2"), "--interval", "0.1"]
+os.execv(sys.executable, [sys.executable, {str(REAL_SLOT)!r}] + args)
+""")
+        self.other = None
+
+    def fill(self) -> None:
+        """Another session's claim on every core."""
+        self.other = subprocess.Popen(
+            [sys.executable, str(REAL_SLOT), "share", "--hold", "--cores", "999", "--job", "other suites",
+             "--as", "other-session"], env=self.rig.env(**self.env), stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        assert self.other.stdout.readline().startswith("admitted v1 ")
+
+    def close(self) -> None:
+        if self.other:
+            self.other.communicate(timeout=30)
+
+    def claims(self) -> list:
+        jobs = []
+        for p in sorted((self.state / "shares").glob("*.json")):
+            with contextlib.suppress(OSError, ValueError):   # one being written, or just released
+                jobs.append(json.loads(p.read_text())["job"])
+        return jobs
+
+    def asked(self) -> list:
+        f = self.rig.rec / "slot.argv"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+
+@pytest.fixture
+def queue(rig):
+    q = Queue(rig)
+    yield q
+    q.close()
+
+
+@pytest.mark.parametrize("args,tag", [(("check",), "suites"), (("run", "good"), "suites"),
+                                      (("land",), "land")])
+def test_an_enforced_queue_that_gives_up_runs_no_suite(rig, queue, args, tag):
+    if args == ("land",):
+        land_rig(rig)
+    queue.fill()
+    out = rig.run(*args, **queue.env)
+    assert out.returncode != 0, out.stderr
+    assert run_many_calls(rig) == [], "no suite ran"
+    said = out.stderr.splitlines()
+    [waiting] = [ln for ln in said if "waiting for the cores" in ln]
+    assert waiting.startswith(f"dotfiles {tag}: ") and "other-session" in waiting, out.stderr
+    [gave_up] = [ln for ln in said if "gave up after" in ln]
+    assert "other-session other suites" in gave_up and "run the same command again" in gave_up
+    assert "passed: every suite" not in out.stderr and "Successfully ran" not in out.stderr
+    assert not (rig.root / "state" / "dotfiles" / "apply.log").exists()
+    assert queue.claims() == ["other suites"]
+    holds = [a for a in queue.asked() if a[:2] == ["share", "--hold"] and "--print-timeout" not in a]
+    assert len(holds) == 1 and "--timeout" not in holds[0], "the tool's own limit counts"
+
+
+def test_the_commit_hook_s_run_is_refused_by_a_queue_that_gives_up(rig, queue):
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # a\n")
+    queue.fill()
+    out = rig.run("check", NODE_STUB_MAP_OUT="suite-good\n", **queue.env)
+    assert out.returncode != 0 and run_many_calls(rig) == [], out.stderr
+
+
+def test_inside_a_claim_an_enforced_run_neither_claims_nor_waits(rig, queue):
+    queue.fill()
+    out = rig.run("check", FLEET_SLOT_SHARE="parent-ticket", **queue.env)
+    assert out.returncode == 0, out.stderr
+    assert queue.asked() == [] and "waiting" not in out.stderr
+
+
+def test_a_recording_tool_admits_a_run_beside_a_full_machine(rig):
+    q = Queue(rig, "record")
+    q.fill()
+    try:
+        out = rig.run("check", **q.env)
+    finally:
+        q.close()
+    assert out.returncode == 0, out.stderr
+    assert "waiting" not in out.stderr and NO_CLAIM not in out.stderr, out.stderr
+    assert run_many_calls(rig)[0]["env"]["FLEET_SLOT_SHARE"]
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGKILL])
+def test_a_run_ended_while_it_waits_leaves_nothing_in_the_queue(rig, queue, sig):
+    queue.fill()
+    proc = subprocess.Popen([sys.executable, str(rig.src / "tests" / "apply-suites.py"), "check"],
+                            env=rig.env(SHIM_LIMIT="60", **queue.env), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    end = time.monotonic() + 20
+    while len(queue.claims()) < 2 and time.monotonic() < end:
+        time.sleep(0.05)
+    assert len(queue.claims()) == 2, "the run never queued"
+    if sig == signal.SIGINT:
+        os.killpg(proc.pid, sig)
+    else:
+        proc.send_signal(sig)
+    proc.wait(timeout=30)
+    while len(queue.claims()) > 1 and time.monotonic() < end:
+        time.sleep(0.05)
+    assert queue.claims() == ["other suites"]
+    assert run_many_calls(rig) == []
+
+
+# --- `claim COMMAND...`, and the commit hook that runs git-staged-run inside it ---------------------
+
+SHARE_OF_THE_COMMAND = "import os, sys; print(os.environ['FLEET_SLOT_SHARE']); sys.exit(7)"
+
+
+def test_claim_runs_its_command_inside_the_claim_and_keeps_its_exit_status(rig):
+    rig.add_fleet_slot()
+    out = rig.run("claim", sys.executable, "-c", SHARE_OF_THE_COMMAND)
+    assert out.returncode == 7 and out.stdout == "ticket-1\n", out.stderr
+    [call] = rig.slot_calls()
+    assert call["argv"][-1] == "dotfiles suites: check, commit hook"
+    assert len(rig.slot_releases()) == 1
+
+
+def test_claim_without_a_claim_still_keeps_its_command_from_taking_one(rig):
+    rig.add_fleet_slot()
+    out = rig.run("claim", sys.executable, "-c", SHARE_OF_THE_COMMAND, SLOT_STUB="broken")
+    assert out.returncode == 7 and out.stdout == "unclaimed\n", out.stderr
+    assert out.stderr.count(NO_CLAIM) == 1, out.stderr
+
+
+def test_claim_runs_nothing_when_an_enforced_queue_gives_up(rig, queue):
+    queue.fill()
+    ran = rig.root / "ran"
+    out = rig.run("claim", sys.executable, "-c", f"open({str(ran)!r}, 'w')", **queue.env)
+    assert out.returncode != 0 and not ran.exists(), out.stderr
+    assert "run the same command again" in out.stderr
+
+
+def hooked_repository(rig: Rig) -> dict:
+    """The rig's source as a repository with the commit hook install-test-gate writes, `bin/tool`
+    staged and edited again on top. Returns the environment a commit there runs in."""
+    path = f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    bin_dir = SRC / "private_dot_local" / "bin"
+    shutil.copy(bin_dir / "executable_git-staged-run", rig.bin / "git-staged-run")
+    (rig.bin / "git-staged-run").chmod(0o755)
+    (rig.src / "nx.json").write_text("{}\n")
+    (rig.src / "bin").mkdir(exist_ok=True)
+    (rig.src / "bin" / "tool").write_text("committed\n")
+    rig.git("add", "-A")
+    rig.git("commit", "-qm", "base", "--no-verify")
+    subprocess.run(["/bin/sh", str(bin_dir / "executable_install-test-gate"), str(rig.src), "--label", "h",
+                    "--skip-var", "SKIP_H"], env=rig.env(PATH=path), check=True, capture_output=True)
+    rig.stage("bin/tool", "staged\n")
+    (rig.src / "bin" / "tool").write_text("unstaged\n")
+    return {"PATH": path, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def commit_there(rig: Rig, env: dict) -> subprocess.Popen:
+    return subprocess.Popen(["git", "-C", str(rig.src), "-c", "commit.gpgsign=false", "commit", "-qm", "c"],
+                            env=rig.env(**env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, start_new_session=True)
+
+
+@pytest.mark.parametrize("end", ["refused", "interrupted"])
+def test_a_queued_commit_leaves_the_unstaged_edits_on_disk(rig, queue, end):
+    env = hooked_repository(rig)
+    head = rig.git("rev-parse", "HEAD")
+    queue.fill()
+    proc = commit_there(rig, dict(env, SHIM_LIMIT="4" if end == "refused" else "60", **queue.env))
+    stop = time.monotonic() + 30
+    while len(queue.claims()) < 2 and proc.poll() is None and time.monotonic() < stop:
+        time.sleep(0.05)
+    assert len(queue.claims()) == 2, "the commit never queued"
+    assert (rig.src / "bin" / "tool").read_text() == "unstaged\n", "moved aside during the wait"
+    if end == "interrupted":
+        os.killpg(proc.pid, signal.SIGINT)
+    out = proc.communicate(timeout=60)[0]
+    assert proc.returncode != 0, out
+    if end == "refused":
+        assert "run the same command again" in out, out
+    assert (rig.src / "bin" / "tool").read_text() == "unstaged\n"
+    assert rig.git("rev-parse", "HEAD") == head and run_many_calls(rig) == []
+    assert rig.git("for-each-ref", "refs/git-staged-run") == "", "git-staged-run never started"
+
+
+def test_an_enforced_commit_claims_once_and_commits(rig, queue):
+    env = hooked_repository(rig)
+    proc = commit_there(rig, dict(env, **queue.env))
+    out = proc.communicate(timeout=60)[0]
+    assert proc.returncode == 0, out
+    assert len(run_many_calls(rig)) == 1
+    holds = [a for a in queue.asked() if a[:2] == ["share", "--hold"] and "--print-timeout" not in a]
+    assert [a[-1] for a in holds] == ["dotfiles suites: check, commit hook"]
+    assert (rig.src / "bin" / "tool").read_text() == "unstaged\n"
+
+
+def test_the_suites_own_environment_holds_no_claim():
+    """Nx runs inside the run's claim, but a suite must not: `fleet-slot share` inside a claim runs
+    its command unclaimed, which would change what a suite of `share` sees. Empty reads as unset.
+    Neither variable is a cache input."""
+    text = (SRC / "tools" / "nx" / "suites.js").read_text()
+    suite_env = re.search(r"const SUITE_ENV = \{(.*?)\n\};", text, re.S).group(1)
+    for name in ("FLEET_SLOT_SHARE", "FLEET_SLOT_SHARE_TASKS"):
+        assert re.search(rf"^\s*{name}: '',$", suite_env, re.M), name
+    assert "FLEET_SLOT" not in re.search(r"const ENV_INPUTS = \[.*?\];", text).group(0)

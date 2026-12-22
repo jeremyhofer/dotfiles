@@ -51,6 +51,17 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (the suite runs claim their cores with `fleet-slot share`; nothing to do)
+
+Nothing to do. `check`, the commit hook, `run` and `land` hold a `fleet-slot share` claim where the
+tool is on `PATH`, and say so in one line where they cannot. With `share-mode = enforce` in the fleet
+configuration they queue behind other claims and a held timing slot. After the tool's limit of an
+hour they stop without running a suite.
+
+One hook changes too: the one `install-test-gate` writes, where `tests/apply-suites.py` says its check
+claims its cores. In enforce mode it takes that claim before it sets any unstaged edit aside, in place
+of its own slot wait. A `tests/commit-gate` there runs inside that claim too.
+
 ## 2026-12-22 (a repository's own commit gate, and `suite-map`; ACTION only to use `tests/commit-gate`)
 
 `suite-map` is new (`~/.local/bin/suite-map`, with its parser at

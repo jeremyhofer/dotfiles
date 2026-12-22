@@ -18,6 +18,10 @@
                                                clone of main (the user timer dotfiles-nightly-audit,
                                                or the LaunchAgent local.dotfiles.nightly-audit)
     python3 tests/apply-suites.py audit        those two runs in this tree; what `nightly` runs in its clone
+    python3 tests/apply-suites.py claim COMMAND...
+                                               COMMAND inside the claim a full `check` takes (THE
+                                               CLAIM ON THE CORES, below): the commit hook's order where
+                                               shares are enforced
     python3 tests/apply-suites.py run SUITE... the named suites, uncached, their whole output here: the
                                                way to run one by hand (`test-x.sh`, `suite-x` or `x`)
     python3 tests/apply-suites.py nested-data [ROOT]
@@ -87,6 +91,22 @@ did not change since it last passed is replayed from Nx's cache, and every suite
 runs. So the apply, or the commit, waits on exactly what the change can break. The working tree is
 what Nx hashes, dirty edits and untracked files included, which is also what an apply deploys; under
 the commit hook, git-staged-run has set the unstaged edits aside first.
+
+THE CLAIM ON THE CORES. Where `fleet-slot` is on PATH, `check`, `run` and `land` hold one of its
+shares around their Nx call, so `fleet-slot status` lists what is using the machine: the job
+`dotfiles suites: <kind of run>`, its cores the slots the run has (NX_PARALLEL, or the suites it
+names where fewer) times DOTFILES_SUITE_WORKERS, at most the CPU count. It is `share --hold`: Nx
+runs as this script's own child, as without a claim, and the claim ends when its pipe closes.
+In the tool's `enforce` mode the run queues: the runner passes no limit of its own, prints for whom
+it waits, and after the tool's limit stops with the tool's line, having run no suite. In `record`
+mode, and whenever the claim fails for any other reason, the suites run without one and one line
+says so; an admission not had within CLAIM_WAIT seconds is given up before Nx starts. Inside another
+claim (FLEET_SLOT_SHARE set) the parent's covers the run. `pre`, `post` and `nightly` claim nothing.
+The suites themselves get an empty FLEET_SLOT_SHARE (tools/nx/suites.js). The commit hook
+(install-test-gate) reads the `fleet-slot:` line above SHARE_VAR. Where it finds that line and the
+tool enforces, it runs git-staged-run and the check inside `claim`, so a queued or refused commit has
+not yet set any unstaged edit aside. `claim` marks its command as inside a claim even when it got
+none, so the check never starts a second wait with the edits gone.
 
 THE SANDBOX IS PART OF THE KEY. A suite can pass inside a Claude Code session's sandbox and fail in a
 terminal (one did: the sandbox could not write /tmp, so the leak the suite checks for could not
@@ -338,10 +358,12 @@ hook may meet it first on PATH (tests/test-python39-syntax.sh checks this file).
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -372,6 +394,14 @@ NIGHTLY_BUSY_POLL = 60     # seconds between its asks, before and during the run
 NIGHTLY_BUSY_TIMEOUT = 60  # seconds one ask may take (DOTFILES_NIGHTLY_BUSY_TIMEOUT)
 LEDGER_TOOL = SRC / "private_dot_local" / "bin" / "executable_apply-status"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# The line below is read by the commit hook (install-test-gate).
+# fleet-slot: check claims its cores
+SHARE_VAR = "FLEET_SLOT_SHARE"   # the claim a run is inside, as `fleet-slot share` names it
+CLAIM_JOB = "dotfiles suites: "
+CLAIM_WAIT = 5        # seconds a recording holder has to admit the run, and any holder to release it
+CLAIM_QUERY_WAIT = 30  # seconds `fleet-slot` has to say its limit; long, so a loaded machine still enforces
+CLAIM_GRACE = 60      # seconds past the tool's limit an enforcing holder has to say it gave up
+CLAIM_WAITING = "share --hold: waiting: "   # the tool's line when an enforcing claim queues
 
 
 class Refused(Exception):
@@ -723,13 +753,155 @@ def suite_workers(cpus: int, parallel: int) -> int:
     return min(8, max(2, -(-2 * cpus // max(1, parallel))))
 
 
+def claim_cores(env: dict, extra: list) -> int:
+    """The cores this Nx run may use: its slots (NX_PARALLEL, or the suites `extra` names where
+    there are fewer) times the workers a suite may start, at most the CPU count."""
+    cpus = os.cpu_count() or 4
+    try:
+        slots, workers = int(env["NX_PARALLEL"]), int(env["DOTFILES_SUITE_WORKERS"])
+    except (KeyError, ValueError):
+        return cpus
+    for arg in extra:
+        if arg.startswith("--projects=") and not arg.startswith("--projects=tag:"):
+            slots = min(slots, len(arg.split("=", 1)[1].split(",")))
+    return max(1, min(cpus, slots * workers))
+
+
+def claim_limit(tool: str, env: dict):
+    """The seconds an enforcing `share` waits before it gives up, as the tool itself says; None in
+    record mode, which never waits, and when the tool cannot say."""
+    try:
+        said = subprocess.run([tool, "share", "--hold", "--print-timeout", "--job", CLAIM_JOB], env=env,
+                              cwd=str(SRC), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              errors="replace", timeout=CLAIM_QUERY_WAIT).stdout
+        return float(said)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def written(fd: int) -> list:
+    """The lines so far in a file a child is writing, leaving the offset they share where it is."""
+    return [ln for ln in os.pread(fd, 65536, 0).decode(errors="replace").splitlines() if ln.strip()]
+
+
+def holder_answer(holder: subprocess.Popen, err: int, seconds: float, waiting) -> str:
+    """The holder's first line on standard output; "" after `seconds`, or when it ends without one.
+    `waiting` is told once why it queues, from the tool's own line in `err`."""
+    fd = holder.stdout.fileno()
+    end = time.monotonic() + seconds
+    got, told = b"", False
+    while True:
+        if not told:
+            for line in written(err):
+                if CLAIM_WAITING in line:
+                    waiting(line.split(CLAIM_WAITING, 1)[1])
+                    told = True
+                    break
+        if b"\n" in got:
+            return got.split(b"\n", 1)[0].decode(errors="replace")
+        left = end - time.monotonic()
+        if left <= 0:
+            return ""
+        if select.select([fd], [], [], min(left, 0.2))[0]:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                return ""
+            got += chunk
+
+
+def end_holder(holder: subprocess.Popen, seconds: float) -> None:
+    """Close the holder's standard input, which releases its claim or abandons its wait for one, and
+    kill a holder that has not ended `seconds` later."""
+    holder.stdin.close()
+    try:
+        holder.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        holder.kill()
+        holder.wait()
+    holder.stdout.close()
+
+
+@contextlib.contextmanager
+def share_claim(env: dict, job: str, extra: list, who: str = "suites"):
+    """Hold a `fleet-slot share --hold` claim named `job` around one Nx run, yielding the
+    environment to run Nx with. With no `job` or inside another claim, that is `env` unchanged.
+    Refused when an enforcing queue gives up; a claim that fails in any other way is said in one
+    line, and `env` is yielded unchanged."""
+    if not job or env.get(SHARE_VAR):
+        yield env
+        return
+
+    def unclaimed(why: str) -> None:
+        say(who, f"no claim on the machine's cores ({why}); the suites run without one")
+
+    tool = shutil.which("fleet-slot", path=env.get("PATH", ""))
+    if tool is None:
+        unclaimed("fleet-slot is not on PATH")
+        yield env
+        return
+    limit = claim_limit(tool, env)
+    with tempfile.TemporaryFile() as err:
+        try:
+            holder = subprocess.Popen(
+                [tool, "share", "--hold", "--cores", str(claim_cores(env, extra)), "--job", CLAIM_JOB + job],
+                env=env, cwd=str(SRC), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+        except OSError as e:
+            unclaimed(f"fleet-slot did not start: {e.strerror}")
+            yield env
+            return
+        ticket = ""
+        try:
+            line = holder_answer(holder, err.fileno(), CLAIM_WAIT if limit is None else limit + CLAIM_GRACE,
+                                 lambda why: say(who, "waiting for the cores: " + why))
+            words = line.split()
+            if len(words) == 3 and words[:2] == ["admitted", "v1"]:
+                ticket = words[2]
+            elif limit is not None and words[:1] == ["refused"]:
+                raise Refused(f"fleet-slot: {line}. No suite ran: run the same command again")
+            else:
+                # Before the run: a holder left waiting would take its turn while Nx runs.
+                end_holder(holder, 1)
+                said = written(err.fileno())
+                said = [ln for ln in said if ln.startswith("fleet-slot:")] or said
+                unclaimed(said[-1] if said else line or "fleet-slot gave no answer")
+            yield dict(env, **{SHARE_VAR: ticket}) if ticket else env
+        finally:
+            if not holder.stdout.closed:
+                end_holder(holder, CLAIM_WAIT)
+
+
+def claimed_run(command: list) -> int:
+    """`claim COMMAND...`: run COMMAND inside the claim a full `check` takes, waiting for it first.
+    COMMAND is git-staged-run, which puts the unstaged edits back before it ends, so from its start
+    this process outlives a signal and never kills it."""
+    child = []
+
+    def forward(sig, _frame) -> None:
+        if child:
+            child[0].send_signal(sig)
+
+    try:
+        with share_claim(dict(os.environ), "check, commit hook", []) as env:
+            # SIGINT reaches the command from the terminal itself.
+            signal.signal(signal.SIGINT, lambda _sig, _frame: None)
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                signal.signal(sig, forward)
+            child.append(subprocess.Popen(command, env=dict(env, **{SHARE_VAR: env.get(SHARE_VAR) or "unclaimed"})))
+            rc = child[0].wait()
+    except Refused as e:
+        say("suites", f"{e}.")
+        return 1
+    return rc if rc >= 0 else 128 - rc
+
+
 def profile_file(env: dict, mode: str) -> Path:
     """Where this mode's run writes its Nx profile. Nx joins NX_PROFILE to the workspace root even
     when it is absolute, so the file is read the same way."""
     return SRC / (env.get("NX_PROFILE") or f"{PROFILE_DIR}/profile-{mode}.json").lstrip("/")
 
 
-def run_nx(prefix: list, env: dict, extra: list, log, mode: str, width: int | None = None) -> int:
+def run_nx(prefix: list, env: dict, extra: list, log, mode: str, width: int | None = None,
+           job: str = "") -> int:
     nx = SRC / "node_modules" / ".bin" / "nx"
     if not nx.exists():
         raise Refused(f"{nx} is missing after the install, so Nx cannot run")
@@ -749,8 +921,9 @@ def run_nx(prefix: list, env: dict, extra: list, log, mode: str, width: int | No
     if own_cpu_dir:
         nenv["SUITE_CPU_DIR"] = tempfile.mkdtemp(prefix="suite-cpu-")
     try:
-        rc = subprocess.run(cmd, env=nenv, cwd=str(SRC), stdin=subprocess.DEVNULL,
-                            stdout=log, stderr=subprocess.STDOUT).returncode
+        with share_claim(nenv, job, extra) as claimed:
+            rc = subprocess.run(cmd, env=claimed, cwd=str(SRC), stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT).returncode
         cpu = read_cpu(Path(nenv["SUITE_CPU_DIR"]))
     finally:
         if own_cpu_dir:
@@ -1010,7 +1183,8 @@ def run_named(names: list) -> int:
         require_install(prefix)
         say("suites", f"running {projects} through Nx ({node}), uncached...")
         sys.stdout.flush()
-        rc = run_nx(prefix, env, ["--projects=" + projects, "--skip-nx-cache"], sys.stdout, "run")
+        rc = run_nx(prefix, env, ["--projects=" + projects, "--skip-nx-cache"], sys.stdout, "run",
+                    job="run " + projects)
     except Refused as e:
         say("suites", f"{e}.")
         return 1
@@ -1856,6 +2030,7 @@ def check(both_tiers: bool = False) -> int:
             prefix, node, env = select_node(env)
             require_install(prefix)
             which = "every suite" if both_tiers else "the fast tier"
+            job = "check --all" if both_tiers else "check, fast tier"
             extra = [] if both_tiers else [SLOW_EXCLUDE]
             if staged is None and not both_tiers:
                 say("suites", "git could not list the staged files; running the whole fast tier")
@@ -1871,6 +2046,7 @@ def check(both_tiers: bool = False) -> int:
                     return 0
                 else:
                     which = f"the {len(mapped)} suite(s) the commit's files map to"
+                    job = "check, the commit's suites"
                     extra = ["--projects=" + ",".join(mapped), SLOW_EXCLUDE]
                     own = own_suites(staged)
                     if own:
@@ -1887,7 +2063,7 @@ def check(both_tiers: bool = False) -> int:
                                     " changes: " + ", ".join(suite_file(p) for p in ran))
             say("suites", f"running {which} through Nx ({node}); a suite whose inputs are"
                 " unchanged replays from Nx's cache, and output shows only if one fails...")
-            rc = run_nx(prefix, env, extra, log, "check")
+            rc = run_nx(prefix, env, extra, log, "check", job=job)
             slow = None if both_tiers or rc != 0 else slow_projects(prefix, env)
         except Refused as e:
             say("suites", f"{e}.")
@@ -1931,7 +2107,7 @@ AUDIT = SRC / "private_dot_local" / "bin" / "executable_verify-task-io"
 
 
 def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
-               profile: str = "") -> int:
+               profile: str = "", job: str = "") -> int:
     """`nx run-many -t test` over every suite, Nx's output shown as it goes and kept, so a cache miss
     can be named after it. `cached` False adds --skip-nx-cache (no suite replayed); `mutants` sets
     RUN_MUTANTS=1 (the suites that ship mutant tests run them), else it is removed, so the run
@@ -1949,15 +2125,16 @@ def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
     nx = SRC / "node_modules" / ".bin" / "nx"
     cmd = prefix + [str(nx), "run-many", "-t", TARGET] + ([] if cached else ["--skip-nx-cache"]) \
         + ["--outputStyle=static"]
-    proc = subprocess.Popen(cmd, env=run_env, cwd=str(SRC), stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
-                            errors="replace")
     lines = []
-    for ln in proc.stdout:
-        sys.stdout.write(ln)
-        sys.stdout.flush()
-        lines.append(ANSI.sub("", ln).rstrip())
-    rc = proc.wait()
+    with share_claim(run_env, job, [], who) as claimed:
+        proc = subprocess.Popen(cmd, env=claimed, cwd=str(SRC), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                universal_newlines=True, errors="replace")
+        for ln in proc.stdout:
+            sys.stdout.write(ln)
+            sys.stdout.flush()
+            lines.append(ANSI.sub("", ln).rstrip())
+        rc = proc.wait()
     if rc != 0:
         for hint in cache_misses(lines, failures(lines)).values():
             say(who, hint)
@@ -2045,7 +2222,11 @@ def land() -> int:
         return 1
     say("land", f"every suite through Nx, replaying from its cache what the commit hook already"
         f" passed, without the mutant tests ({node})")
-    rc = run_suites(prefix, env, "land", cached=True, mutants=False)
+    try:
+        rc = run_suites(prefix, env, "land", cached=True, mutants=False, job="land")
+    except Refused as e:
+        say("land", f"{e}.")
+        return 1
     if rc != 0:
         say("land", f"the suites failed (nx exit {rc}).")
         return 1
@@ -2609,11 +2790,13 @@ def main(argv: list) -> int:
         return nightly()
     if argv == ["audit"]:
         return audit()
+    if argv[:1] == ["claim"] and len(argv) > 1:
+        return claimed_run(argv[1:])
     if argv[:1] == ["run"] and len(argv) > 1:
         return run_named(argv[1:])
     if argv[:1] == ["nested-data"] and len(argv) <= 2:
         return nested_data(Path(argv[1]) if len(argv) == 2 else SRC)
-    print("usage: apply-suites.py pre | post [--run] | check [--all] | land | nightly | audit"
+    print("usage: apply-suites.py pre | post [--run] | check [--all] | claim COMMAND... | land | nightly | audit"
           " | run SUITE... | nested-data [ROOT]", file=sys.stderr)
     return 2
 

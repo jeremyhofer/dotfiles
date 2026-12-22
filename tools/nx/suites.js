@@ -160,7 +160,10 @@ const ENV_INPUTS = ['SANDBOX_RUNTIME', 'RUN_MUTANTS', 'DOTFILES_SUITE_SESSION'];
 //     directory named here does not exist and cannot be created without root: a check reads it as
 //     a free slot, and a suite that writes the slot without setting its own fails loudly instead
 //     of leaving a held slot for the next suite to wait on. A suite that tests the slot sets
-//     FLEET_SLOT_STATE itself.
+//     FLEET_SLOT_STATE itself;
+//   * no claim on the machine's cores. apply-suites.py runs Nx inside a `fleet-slot share` claim,
+//     and `share` inside a claim runs its command unclaimed, so a suite of `share` would see a
+//     different tool. Both of the claim's variables are empty, which reads as unset.
 const SUITE_ENV = {
   GIT_CONFIG_NOSYSTEM: '1',
   TEST_GIT_ISOLATED: '1',
@@ -169,6 +172,8 @@ const SUITE_ENV = {
   NO_COLOR: '1',
   PY_COLORS: '0',
   FLEET_SLOT_STATE: '/nonexistent/fleet-slot-for-suites',
+  FLEET_SLOT_SHARE: '',
+  FLEET_SLOT_SHARE_TASKS: '',
 };
 const SHELLS = ['sh', 'bash', 'zsh'];
 

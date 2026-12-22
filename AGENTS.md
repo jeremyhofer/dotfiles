@@ -38,6 +38,9 @@ No task runner beyond Nx; the commands are plain.
     `land` merges only a tree that passed. It first runs publish-check's changelog check, so an
     unnamed file is refused before `main` moves; set `dotfiles.publishRemote` and fetch it once. With
     `DOTFILES_SUITE_SESSION` set, a job testing for a landing elsewhere, `land` skips it.
+  - Where `fleet-slot` is on `PATH`, `check`, `run` and `land` claim their cores with it (job
+    `dotfiles suites: <kind>`, listed by `fleet-slot status`); an apply claims nothing. Where the
+    tool enforces shares they queue, and after its limit run nothing: run the command again.
   - Every run of the suites is uv-offline: `apply-suites.py` gives Nx `UV_OFFLINE=1` unless the
     caller set it, so a `uv run --script` suite takes its pinned packages from uv's cache and a
     sandbox without network passes. `python3 tests/seed-uv-cache.py` fills that cache (the one step
