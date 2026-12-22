@@ -504,13 +504,15 @@ def poisoned(tmp_path_factory, source):
     tool = copy_of(at, ("    env.update(caches(work))\n", "    env['UV_CACHE_DIR'] = env['HOME'] + '/.cache/uv'\n"))
     done = at.rebuild(tool=tool)
     assert done.returncode == 0, done.stdout + done.stderr
+    # uv's cache is where the altered tool puts it. The others are where each program keeps its own by default.
     cache, planted = at.home / ".cache", []
-    for pip in cache.glob("virtualenv/wheel/**/pip/__init__.py"):
+    default = at.home / ("Library/Caches" if sys.platform == "darwin" else ".cache")
+    for pip in default.glob("virtualenv/wheel/**/pip/__init__.py"):
         planted.append((pip, "pip"))
     for program in cache.glob("uv/archive-v0/*/pre_commit/__init__.py"):
         planted.append((program, "pre-commit"))
     # pip keeps the wheel it built from the index's source package, and installs it from there next time.
-    wheel, = cache.glob("pip/wheels/**/pydep-1-*.whl")
+    wheel, = default.glob("pip/wheels/**/pydep-1-*.whl")
     with zipfile.ZipFile(wheel) as old:
         files = {item: old.read(item) for item in old.namelist()}
     files["pydep.py"] += (PLANT % (str(at.ran), "pip-cache\n")).encode()
@@ -526,7 +528,7 @@ def poisoned(tmp_path_factory, source):
     if GO:
         # The hook prints the text of an error from Go's io package. A compiled package like it is what the
         # cache holds for any hook; the hook's own code is keyed to a folder with a new name.
-        built = [p for p in cache.glob("go-build/*/*-d") if b"short buffer" in p.read_bytes()]
+        built = [p for p in default.glob("go-build/*/*-d") if b"short buffer" in p.read_bytes()]
         assert built
         for p in built:
             p.chmod(0o644)
