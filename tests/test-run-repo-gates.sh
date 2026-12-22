@@ -157,15 +157,15 @@ snaprun
   || bad "nothing unstaged" "rc=$rc out=$(cat "$tmp/out")"
 
 # A gate that rewrites a file the unstaged edits also touch: the edits come back, the gate's rewrite
-# is undone and kept in a patch the message names.
+# is undone and kept under the ref the message names.
 cp "$sp/.githooks/pre-commit" "$tmp/gate.keep"
 # Staged, because the gate is a tracked file too: an unstaged edit to it is set aside like any other.
 printf '#!/bin/sh\nprintf "rewritten by the gate\\n" > f.txt\nexit 0\n' > "$sp/.githooks/pre-commit"
 printf 'staged\n' > "$sp/f.txt"; git -C "$sp" add f.txt .githooks/pre-commit; printf 'my unstaged edit\n' > "$sp/f.txt"
 snaprun
-kept=$(sed -n 's/.*It is kept in \(.*\)$/\1/p' "$tmp/out")
-{ [ $rc = 0 ] && [ "$(cat "$sp/f.txt")" = "my unstaged edit" ] && [ -n "$kept" ] && grep -q 'rewritten by the gate' "$kept"; } \
-  && ok "a gate rewriting an edited file: the edit is back, the rewrite kept in the named patch" \
+kept=$(sed -n 's/.*A copy is kept at \(.*\)$/\1/p' "$tmp/out")
+{ [ $rc = 0 ] && [ "$(cat "$sp/f.txt")" = "my unstaged edit" ] && [ -n "$kept" ] && git -C "$sp" show "$kept:rewrite.patch" | grep -q 'rewritten by the gate'; } \
+  && ok "a gate rewriting an edited file: the edit is back, the rewrite kept under the named ref" \
   || bad "gate rewrite conflict" "rc=$rc f=$(cat "$sp/f.txt") out=$(cat "$tmp/out")"
 cp "$tmp/gate.keep" "$sp/.githooks/pre-commit"; git -C "$sp" reset -q; git -C "$sp" checkout -q -- .
 

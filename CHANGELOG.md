@@ -59,6 +59,19 @@ prints the figures in total and by seat, with `--against FROM TO` for a second w
 `Sittings`, against the 7 days before its window. The section for registers in the new form is now the
 ninth. Weekly readout data saved before this change has no `sittings` section, so `lint` refuses it.
 
+## 2026-12-22 (an edit made during a commit is kept, `git-staged-run`)
+
+- **A conflict undoes less.** When a file changes while a commit's checks run and conflicts with your
+  unstaged edits, only that file is undone, not every file that changed. The message names it, says
+  to tell the other session if one made the edit, and prints the commands that show the copy, put the
+  change back and delete the ref.
+- **A copy is kept in the repository.** Before anything changes, the unstaged edits are committed
+  under `refs/git-staged-run/`, in place of patch files under `$TMPDIR`. A clean run removes the ref.
+  A conflict or a killed run leaves it, and nothing removes it later:
+  `git for-each-ref refs/git-staged-run`. The copy can hold text nobody reviewed. A plain push does
+  not send it; `git push --mirror` does.
+- If the copy can't be written, the commit is refused and nothing is changed.
+
 ## 2026-12-22 (the sandbox lock and its way back, `sandbox-lock`; ACTION)
 
 ACTION, for a domain whose fragment declares `sandbox.filesystem.denyRead` or `permissions.deny`: list
