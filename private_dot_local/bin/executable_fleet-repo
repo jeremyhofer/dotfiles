@@ -1468,7 +1468,12 @@ def do_clone():
                 stdin_text="".join("delete %s\n" % g for g in gone))
             # A declared branch gets here when the remote no longer has it: warned above, and never
             # called undeclared, or its local branch offered for deletion.
-            gone = [g for g in gone if g[len("refs/remotes/origin/"):] not in desired]
+            names = [g[len("refs/remotes/origin/"):] for g in gone]
+            lost = [n for n in names if n in desired]
+            if lost:
+                say("dropped the remote-tracking ref(s) of declared branch(es) the remote no longer has: %s"
+                    % " ".join(lost))
+            gone = [g for g, n in zip(gone, names) if n not in desired]
             if gone:
                 say("dropped %d remote-tracking ref(s) no longer declared" % len(gone))
             # Never delete what may hold work: say what survives, and how to remove it.

@@ -1484,6 +1484,8 @@ for form in default '[main]'; do
     git --git-dir="$TMP/$o.git" update-ref -d refs/heads/fresh
     FR clone $o > "$TMP/out" 2>&1; rc=$?
     check "clone $o (branches $form): a declared branch gone from the remote warns, exit 1, no offer to delete it" warns_gone
+    check "clone $o: ...and says which tracking ref it dropped" \
+      'grep -q "dropped the remote-tracking ref(s) of declared branch(es) the remote no longer has: fresh\$" "$TMP/out"'
     FR clone $o > "$TMP/out" 2>&1; rc=$?
     check "clone $o: ...and so does the next run" warns_gone
     check "clone $o: ...the local branch and its commit are kept" '[ "$(git -C $w rev-parse HEAD)" = "$kept" ]'
