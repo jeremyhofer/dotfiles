@@ -151,6 +151,9 @@ what makes them safe to move off it.
 
 ## Things that will bite
 
+- **`chezmoi update` is refused**, after its pull, because its apply runs no `apply` hook. Run
+  `chezmoi update --apply=false`, then `chezmoi apply`. A machine whose config predates the refusal
+  needs `chezmoi init` once.
 - **`chezmoi apply` does not apply the overlay.** Two instances, two commands. A clean `chezmoi diff`
   says nothing about the overlay.
 - **The base's apply runs test suites through Nx, before and after.** The pre-apply hook

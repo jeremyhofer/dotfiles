@@ -231,6 +231,27 @@ cask "slack"
 them with a number prefix (`20-mount.sh`, `60-services.sh`). Each runs under `sh`; the base prints
 "core only" when the directory is absent.
 
+## Refusing `chezmoi-overlay update`
+
+`update` pulls and applies in one command, and runs no `apply` hook. The base refuses `chezmoi update`
+through a hook in its own generated config, which the private layer's instance does not read. Add this
+to the layer's `.chezmoi.toml.tmpl`, then run `chezmoi-overlay init`:
+
+```toml
+[hooks.read-source-state.pre]
+    command = "/bin/sh"
+    args = ["-c", '''
+[ "${CHEZMOI_COMMAND-}" = update ] || exit 0
+echo 'chezmoi-overlay update is refused: its apply skips the apply hooks. Nothing was applied. Run these two:' >&2
+echo '  chezmoi-overlay update --apply=false' >&2
+echo '  chezmoi-overlay apply' >&2
+exit 1
+''']
+```
+
+The hook runs at every command that reads the source state, `diff` and `cat` included. Keep it
+inline. A checkout older than the config may lack a script, and a failing hook stops the command.
+
 ## Claude Code
 
 ### Instructions: `~/.dotlocal/claude/CLAUDE.md`

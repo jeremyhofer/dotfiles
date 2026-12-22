@@ -114,6 +114,11 @@ Both hooks also append to the machine's apply ledger (`~/.local/state/dotfiles/a
 session that cannot watch the terminal can read whether an apply started, was refused, deployed and
 how the after-apply run ended; a private layer's own apply hooks may append to the same file.
 
+`chezmoi update` applies without either hook, so the config also carries a
+`hooks.read-source-state.pre` that refuses it and names the two steps: `chezmoi update --apply=false`,
+then `chezmoi apply`. It runs at every command that reads the source state and acts only on `update`
+(`CHEZMOI_COMMAND`).
+
 The private layer is applied separately, with `chezmoi-overlay apply`. When a change moves a file
 from one layer to the other, the `CHANGELOG.md` entry says which to apply first.
 

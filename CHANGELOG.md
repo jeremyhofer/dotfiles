@@ -32,6 +32,19 @@ Entries are newest first.
 
 ---
 
+## 2026-12-22 (`chezmoi update` is refused; ACTION for a private layer, which needs the same hook)
+
+- **What you see:** `chezmoi update` pulls, then stops with exit 1 before it writes anything, and prints
+  two steps to run instead: `chezmoi update --apply=false`, then `chezmoi apply`. Its one-step apply ran
+  no `apply` hook, so it skipped the nested-data guard and the apply ledger.
+- The refusal is a `hooks.read-source-state.pre` entry in the generated config. The template changed, so
+  chezmoi warns "config file template has changed, run chezmoi init to regenerate config file". Run
+  `chezmoi init` once: until then `update` still applies in one step.
+- **ACTION for a private layer:** its chezmoi instance has its own config, which this hook does not
+  reach. Add the same table to the layer's `.chezmoi.toml.tmpl`, naming `chezmoi-overlay` in the two
+  steps (the table is in [docs/reference/private-layer.md](docs/reference/private-layer.md#refusing-chezmoi-overlay-update)),
+  then run `chezmoi-overlay init`.
+
 ## 2026-12-22 (the nested-data guard no longer hides a finding or passes a dangling `.chezmoiroot`; ACTION if a private layer keeps a copy of the guard)
 
 Nothing to do after the apply, unless `pre` now refuses one. **ACTION if a private layer keeps a copy of

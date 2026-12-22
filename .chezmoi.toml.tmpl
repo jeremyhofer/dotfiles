@@ -115,3 +115,20 @@
 [hooks.apply.post]
     command = "sh"
     args = [{{ printf "%s/tests/post-apply.sh" .chezmoi.sourceDir | quote }}]
+
+{{- /* `chezmoi update` pulls and applies in one command and runs no `apply` hook, so the apply it
+       makes skips the nested-data guard and the apply ledger. It reads the source state after the
+       pull, so this hook refuses it there; `update --apply=false` never reads it. The hook runs at
+       every command that reads the source, so it is inline, under /bin/sh: no file of the checkout,
+       which may be older than this config, and no PATH lookup. A config generated before it existed
+       gets it at the next `chezmoi init`. */}}
+
+[hooks.read-source-state.pre]
+    command = "/bin/sh"
+    args = ["-c", '''
+[ "${CHEZMOI_COMMAND-}" = update ] || exit 0
+echo 'chezmoi update is refused: its apply skips the apply hooks. Nothing was applied. Run these two:' >&2
+echo '  chezmoi update --apply=false' >&2
+echo '  chezmoi apply' >&2
+exit 1
+''']
