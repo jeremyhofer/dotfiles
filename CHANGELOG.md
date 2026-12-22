@@ -41,9 +41,10 @@ Entries are newest first.
   chezmoi warns "config file template has changed, run chezmoi init to regenerate config file". Run
   `chezmoi init` once: until then `update` still applies in one step.
 - **ACTION for a private layer:** its chezmoi instance has its own config, which this hook does not
-  reach. Add the same table to the layer's `.chezmoi.toml.tmpl`, naming `chezmoi-overlay` in the two
-  steps (the table is in [docs/reference/private-layer.md](docs/reference/private-layer.md#refusing-chezmoi-overlay-update)),
-  then run `chezmoi-overlay init`.
+  reach. A newly scaffolded layer has the hook, from the skeleton's example config. To an existing
+  layer's `.chezmoi.toml.tmpl`, add the same table, naming `chezmoi-overlay` in the two steps. Then
+  run `chezmoi-overlay init`. The table is in
+  [docs/reference/private-layer.md](docs/reference/private-layer.md#refusing-chezmoi-overlay-update).
 
 ## 2026-12-22 (the nested-data guard no longer hides a finding or passes a dangling `.chezmoiroot`; ACTION if a private layer keeps a copy of the guard)
 

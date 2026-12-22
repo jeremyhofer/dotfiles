@@ -327,7 +327,7 @@ tree test-chezmoiremove.py          **
 test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_claude/CLAUDE.md.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl tests/source_copy.py
-test-update-refusal.py             .chezmoi.toml.tmpl tests/source_copy.py
+test-update-refusal.py             .chezmoi.toml.tmpl tests/source_copy.py overlay-skeleton/dot-chezmoi.toml.tmpl.example docs/reference/private-layer.md
 test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/* tests/source_copy.py
 test-zshrc-omz-cache.py             .chezmoidata.yaml .chezmoidata/* dot_zshrc.tmpl .chezmoitemplates/zshrc.* tests/source_copy.py
 test-spell-tier-name.sh             dot_config/nvim/lua/config/spell.lua

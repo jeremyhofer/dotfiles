@@ -21,6 +21,8 @@ What is held:
 * chezmoi does run the hook at a read: the same hook, matching `diff` in place of `update`, stops it.
 * The hook needs no file of the checkout and nothing from PATH, so neither a checkout older than the
   config nor a bare PATH blocks a command.
+* A scaffolded private layer's config holds the table docs/reference/private-layer.md gives, as the
+  same text, and refuses `update` with that layer's two steps.
 """
 import os
 import shutil
@@ -38,21 +40,34 @@ ROOT = Path(__file__).resolve().parent.parent
 CHEZMOI = shutil.which("chezmoi")
 HEADER = "[hooks.read-source-state.pre]\n"
 STEPS = ("chezmoi update --apply=false", "chezmoi apply")
+LAYER_STEPS = ("chezmoi-overlay update --apply=false", "chezmoi-overlay apply")
+LAYER_EXAMPLE = ROOT / "overlay-skeleton" / "dot-chezmoi.toml.tmpl.example"
+LAYER_DOC = ROOT / "docs" / "reference" / "private-layer.md"
 
 pytestmark = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi is not installed")
 
 
-@pytest.fixture(scope="module")
-def rendered(tmp_path_factory) -> str:
-    """The config `chezmoi init` would write from the checkout's template."""
-    tmp = tmp_path_factory.mktemp("render")
+def render(template_path: Path, tmp: Path) -> str:
+    """The config `chezmoi init` would write from TEMPLATE_PATH."""
     old = tmp / "old.toml"
     old.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n')
-    with open(ROOT / ".chezmoi.toml.tmpl") as template:
+    with open(template_path) as template:
         return subprocess.run([CHEZMOI, "--config", str(old), "--source", str(chezmoi_source(ROOT)),
                                "--persistent-state", str(tmp / "state.db"), "execute-template",
                                "--init", "--no-tty"], stdin=template, capture_output=True, text=True,
                               check=True).stdout
+
+
+@pytest.fixture(scope="module")
+def rendered(tmp_path_factory) -> str:
+    """The base's config, from the checkout's template."""
+    return render(ROOT / ".chezmoi.toml.tmpl", tmp_path_factory.mktemp("render"))
+
+
+@pytest.fixture(scope="module")
+def layer_rendered(tmp_path_factory) -> str:
+    """A newly scaffolded private layer's config, from the skeleton's example."""
+    return render(LAYER_EXAMPLE, tmp_path_factory.mktemp("render-layer"))
 
 
 def hook_of(config: str) -> list[str]:
@@ -144,6 +159,27 @@ def test_no_file_of_the_checkout_and_nothing_on_path_is_needed(rendered, tree):
     assert not (tree.tmp / "source" / "tests").exists()
     out = tree.chezmoi(rendered, "diff", PATH=str(tree.tmp / "bin"))
     assert out.returncode == 0 and "from the source" in out.stdout, out.stderr
+
+
+def test_a_scaffolded_layer_refuses_update_and_names_its_two_steps(layer_rendered):
+    out = run_hook(layer_rendered, "update")
+    assert out.returncode == 1
+    lines = [line.strip() for line in out.stderr.splitlines()]
+    assert [line for line in lines if line in LAYER_STEPS] == list(LAYER_STEPS), out.stderr
+
+
+def test_a_scaffolded_layer_is_silent_for_diff(layer_rendered):
+    out = run_hook(layer_rendered, "diff")
+    assert (out.returncode, out.stdout, out.stderr) == (0, "", "")
+
+
+def test_the_skeleton_holds_the_documented_table_as_the_same_text():
+    section = LAYER_DOC.read_text().split("\n## Refusing `chezmoi-overlay update`\n")[1]
+    section = section.split("\n## ")[0]
+    assert section.count("```toml\n") == 1, section
+    table = section.split("```toml\n")[1].split("```\n")[0]
+    assert table.startswith(HEADER), table
+    assert table in LAYER_EXAMPLE.read_text()
 
 
 if __name__ == "__main__":

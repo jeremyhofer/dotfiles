@@ -234,8 +234,9 @@ them with a number prefix (`20-mount.sh`, `60-services.sh`). Each runs under `sh
 ## Refusing `chezmoi-overlay update`
 
 `update` pulls and applies in one command, and runs no `apply` hook. The base refuses `chezmoi update`
-through a hook in its own generated config, which the private layer's instance does not read. Add this
-to the layer's `.chezmoi.toml.tmpl`, then run `chezmoi-overlay init`:
+through a hook in its own generated config, which the private layer's instance does not read. A newly
+scaffolded layer's `.chezmoi.toml.tmpl` has the table below already. Add it to an older layer's
+`.chezmoi.toml.tmpl`, then run `chezmoi-overlay init`:
 
 ```toml
 [hooks.read-source-state.pre]

@@ -21,4 +21,19 @@
 */ -}}
 sourceDir = {{ .chezmoi.sourceDir | quote }}
 destDir   = {{ .chezmoi.homeDir | quote }}
+
+{{- /* `chezmoi-overlay update` applies in one command and runs no `apply` hook, so this refuses it
+       and names two steps. Keep it inline, and above [data]. See the base's
+       docs/reference/private-layer.md, "Refusing `chezmoi-overlay update`". */}}
+
+[hooks.read-source-state.pre]
+    command = "/bin/sh"
+    args = ["-c", '''
+[ "${CHEZMOI_COMMAND-}" = update ] || exit 0
+echo 'chezmoi-overlay update is refused: its apply skips the apply hooks. Nothing was applied. Run these two:' >&2
+echo '  chezmoi-overlay update --apply=false' >&2
+echo '  chezmoi-overlay apply' >&2
+exit 1
+''']
+
 [data]
