@@ -1793,6 +1793,24 @@ def join_doc(rows, gained=36, dispatches=7):
                              "projects": rows, "total": {"project": "TOTAL", "dispatches": dispatches}}}
 
 
+def sittings_stats(n=2, no_park=0, scale=1, sign=1):
+    """One row of claude-usage-report --phases --json; scale None is a row with nothing to count."""
+    v = (lambda x: None) if scale is None else (lambda x: sign * x * scale)
+    return {"sittings": n, "no_park": no_park,
+            "median_tokens": {"start": v(30000), "resume": v(20000), "work": v(70000), "park": v(10000)},
+            "share_pct": {"start": v(23.0), "resume": v(15.4), "work": v(53.8), "park": v(7.8)},
+            "median_minutes": v(35), "median_output": v(60000),
+            "subagent_input_share_pct": v(36.5), "subagent_output_share_pct": v(52.0)}
+
+
+def sittings_doc():
+    left = [{"seat": "a-seat", "session": "aaaaaaaa", "start_epoch": 1, "start_utc": "x", "reason": "running"}]
+    part = lambda **kw: {"total": sittings_stats(**kw), "seats": [dict(seat="a-seat", **sittings_stats(**kw))]}
+    return dict(part(), schema="claude-usage-report.phases/1", seats_from="fleet-decl", left_out=left,
+                against=dict(part(n=1, scale=None), left_out=[]),
+                difference=part(n=1, scale=None))
+
+
 class WeekFleet(FFleet):
     def __init__(self, tmp):
         super().__init__(tmp)
@@ -1805,12 +1823,15 @@ class WeekFleet(FFleet):
         write_script(self.bin, "claude-usage-report",
                      'echo "$*" >> "$FAKE/calls.txt"\n'
                      'case " $* " in\n'
+                     '  *" --phases "*) if [ -f "$FAKE/phases.rc" ]; then echo boom >&2; exit 3; fi; '
+                     'cat "$FAKE/phases.json";;\n'
                      '  *" --join "*) if [ -f "$FAKE/join.rc" ]; then echo boom >&2; exit 3; fi; '
                      'cat "$FAKE/join.json";;\n'
                      '  *" --read "*) if [ -f "$FAKE/read.rc" ]; then echo boom >&2; exit 3; fi; '
                      'cat "$FAKE/read.json";;\n'
                      'esac\n')
         self.put_json("read.json", read_doc())
+        self.put_json("phases.json", sittings_doc())
         (self.fake / "calls.txt").write_text("")
 
     def write_manifest(self):
@@ -1940,12 +1961,14 @@ BOUGHT_COLUMNS = ["project", "points", "commits", "feat+fix", "tooling", "docs",
 
 
 @needs_yq
-def test_week_makes_exactly_two_usage_reads_with_the_usage_window(wk):
+def test_week_reads_usage_twice_and_the_sittings_once_with_the_usage_window(wk):
     wk.wdata()
     calls = (wk.fake / "calls.txt").read_text().splitlines()
     t1 = W_EPOCH + 2 * 86400
     assert calls == ["--read --from %d --to %d --weekly-reset %d --json" % (W_EPOCH, t1, W_EPOCH),
-                     "--join --detail --json --from %d --to %d --weekly-reset %d" % (W_EPOCH, t1, W_EPOCH)]
+                     "--join --detail --json --from %d --to %d --weekly-reset %d" % (W_EPOCH, t1, W_EPOCH),
+                     "--phases --from %d --to %d --against %d %d --json"
+                     % (W_EPOCH, t1, W_EPOCH - 7 * 86400, W_EPOCH)]
     d = wk.wdata()
     assert d["window"] == {"start": "2026-12-05T09:00:00Z", "end": "2026-12-07T09:00:00Z"}
     assert d["generated"] == "2026-12-07T09:00:00Z" and d["verb"] == "week"
@@ -2249,6 +2272,55 @@ def test_week_a_failing_join_degrades_sections_2_and_3_and_4_tail_only(wk, how):
     assert d["sections"][4]["blocks"][-1]["kind"] == "slot"
     if how == "schema":
         assert "claude-usage-report.join/1" in unreadable(sec(d, "bought"))[0]
+
+
+@needs_yq
+def test_week_sittings_is_the_total_and_each_seat_against_the_week_before(wk):
+    blocks = sec(wk.wdata(), "sittings")
+    table = [b for b in blocks if b["kind"] == "table"][0]
+    assert table["columns"] == ["seat", "week", "sittings", "no park", "start (k)", "resume (k)", "work (k)",
+                                "park (k)", "start share", "resume share", "work share", "park share",
+                                "minutes", "output (k)", "subagent input", "subagent output"]
+    assert [r[:2] for r in table["rows"]] == [
+        ["total", "this"], ["total", "before"], ["total", "change"],
+        ["a-seat", "this"], ["a-seat", "before"], ["a-seat", "change"]]
+    assert table["rows"][0][2:] == ["2", "0", "30.0", "20.0", "70.0", "10.0", "23.0%", "15.4%", "53.8%",
+                                    "7.8%", "35", "60.0", "36.5%", "52.0%"]
+    assert table["rows"][1][2:] == ["1", "0"] + ["-"] * 12
+    assert table["rows"][2][2:4] == ["+1", "+0"]
+    said = " ".join(b["text"] for b in blocks if b["kind"] == "text")
+    assert "not whether an answer was good" in said and "fleet-decl --canonicals" in said
+    assert "Left out: 1 this week, 0 the week before" in said
+
+
+@needs_yq
+def test_week_sittings_change_is_signed(wk):
+    doc = sittings_doc()
+    doc["difference"]["total"] = sittings_stats(n=-1, scale=1, sign=-1)
+    wk.put_json("phases.json", doc)
+    row = [b for b in sec(wk.wdata(), "sittings") if b["kind"] == "table"][0]["rows"][2]
+    assert row[2:5] == ["-1", "+0", "-30.0"] and row[8] == "-23.0%"
+
+
+@needs_yq
+@pytest.mark.parametrize("how", ["rc", "junk", "schema", "shape", "missing"])
+def test_week_a_failing_sittings_read_is_one_unreadable_block(wk, how):
+    if how == "rc":
+        (wk.fake / "phases.rc").write_text("1")
+    elif how == "junk":
+        wk.put("phases.json", "not json")
+    elif how == "schema":
+        wk.put_json("phases.json", dict(sittings_doc(), schema="claude-usage-report.phases/2"))
+    elif how == "shape":
+        wk.put_json("phases.json", {"schema": "claude-usage-report.phases/1"})
+    d = wk.wdata(drop=["claude-usage-report"] if how == "missing" else ())
+    blocks = sec(d, "sittings")
+    assert len(blocks) == 1 and blocks[0]["text"].startswith("unreadable: sittings: ")
+
+
+def test_week_help_covers_the_sittings():
+    text = " ".join(run("--help").stdout.split())
+    assert "--phases" in text and "claude-usage-report.phases/1" in text and "Sittings" in text
 
 
 @needs_yq
@@ -2937,7 +3009,7 @@ def test_nf_the_section_keeps_a_slot_for_the_reasons_and_the_readout_lints_once_
     nf_commit(nfw.repo, NF_START)
     p = nfw.wrun()
     assert p.returncode == 0, p.stderr
-    assert "## 8. Registers in the new form" in p.stdout
+    assert "## 9. Registers in the new form" in p.stdout
     assert sec(json.loads(nfw.wrun("--json").stdout), "newform")[-1]["kind"] == "slot"
     assert lint(tmp_path, fill(p.stdout)) == (0, "", "")
     assert lint(tmp_path, p.stdout)[0] == 1
@@ -2955,10 +3027,10 @@ def test_nf_a_title_that_looks_like_a_slot_cannot_break_the_rules(nfw):
 
 
 @needs_yq
-def test_nf_a_register_in_todays_form_prints_the_seven_sections_it_always_did(wk):
+def test_nf_a_register_in_todays_form_prints_the_eight_sections_and_no_ninth(wk):
     d = wk.wdata()
     assert [s["id"] for s in d["sections"]] == ["share", "bought", "projects", "drivers", "waits",
-                                                "provisional", "friction"]
+                                                "provisional", "friction", "sittings"]
     assert "Registers in the new form" not in wk.wrun().stdout
 
 

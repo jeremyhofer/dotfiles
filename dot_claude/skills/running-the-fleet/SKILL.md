@@ -215,7 +215,8 @@ report. A seat or tool that the stop does not reach keeps working.
   judged value is a slot, `[judge: <what to write>]`, that you fill. `fleet-readout lint READOUT.md` checks the finished
   readout against its form. Run the verb, fill every slot, then lint.
 
-`fleet-readout week` adds an eighth section for each register in the new form (an entry as a folder with `state.md`). It
+`fleet-readout week` has a `Sittings` section: how each seat's sittings split into start, resume, work and park, against
+the week before (`claude-usage-report --phases`). It adds a ninth section for each register in the new form (an entry as a folder with `state.md`). It
 compares the register at two commits: the last dated at or before the window's end, and the last dated before its start. It
 prints the entries closed and opened, each with its title, and the parts finished, by id. It prints the started entries and
 parts that no commit has changed in 14 days, by name only. It prints each entry outside the Now group of `INTENT.md`, not

@@ -51,6 +51,14 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (`claude-usage-report --phases`, and a Sittings section in the weekly readout; nothing to do)
+
+Nothing to do. `claude-usage-report --phases` splits each session into start, resume, work and park, and
+prints the figures in total and by seat, with `--against FROM TO` for a second window. Seats are the names
+`fleet-decl --canonicals` prints, else every named session. `fleet-readout week` gains an eighth section,
+`Sittings`, against the 7 days before its window. The section for registers in the new form is now the
+ninth. Weekly readout data saved before this change has no `sittings` section, so `lint` refuses it.
+
 ## 2026-12-22 (the sandbox lock and its way back, `sandbox-lock`; ACTION)
 
 ACTION, for a domain whose fragment declares `sandbox.filesystem.denyRead` or `permissions.deny`: list

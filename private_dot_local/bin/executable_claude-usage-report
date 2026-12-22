@@ -13,6 +13,7 @@ no message text, no file contents, no subagent descriptions. It only reads; it w
     claude-usage-report --sessions [--seat PATTERN]... [window flags] [--json]
     claude-usage-report --read --from TIME --to TIME [--weekly-reset TIME] [--starts-after TIME] [--json]
     claude-usage-report --join --from TIME --to TIME [--weekly-reset TIME] [--detail] [--json]
+    claude-usage-report --phases [--from TIME] [--to TIME] [--against FROM TO] [--seat PATTERN]... [--json]
 
 The window is the last 7 days by default, judged by each record's own timestamp. `--since` starts
 at local midnight of that date; `--until` ends at the close of that local date. `--json` prints the
@@ -203,6 +204,63 @@ the same data as one JSON object (schema "claude-usage-report.join/1": a `days` 
               also costs one line. Git runs with core.fsmonitor=false and a 30 second timeout; its
               date filter is widened by a day and the author-time cut is made here.
 
+PHASES OF A SITTING (--phases). How much of each sitting goes to getting ready and how much to
+work. A sitting is one main-session transcript. --from and --to take TIME as --read does; the default
+window is the last 7 days, up to now. A sitting belongs to the window its FIRST request falls in
+([--from, --to)), and is counted whole, once, however long it ran. `--against FROM TO` computes a
+second window and prints both side by side with the difference (window minus against), in total and
+by seat.
+
+  Seats       With --seat, the named sessions matching a pattern. Without it, the names
+              `fleet-decl --canonicals` prints, when that tool runs; else every named session. The
+              output says which. A session with no name is never a sitting.
+  Phases      A request's context is its input + cache-read + cache-write tokens. A phase is the
+              context it adds, so the four add up to the context of the last request:
+                start   the context of the first request.
+                resume  from there to the context of the first work request.
+                work    from there to the context of the first park request.
+                park    from there to the context of the last request.
+  Work starts at the first request after #1 that makes a call which is not orientation. Orientation
+              is: reading or searching handoffs, registers, initiatives, plans, decision records,
+              tool results, skills and the context files; a shell command that names one of those,
+              or asks for status, a list, a wait or help, and writes nothing; loading a skill; tool
+              search, task-list and monitor calls; and a broadcast (3 or more messages in one
+              request). Anything else is work.
+  Park starts  after work has started. The seat's own first draft of its park handoff (a file or a
+              redirect named `*park.md`, unless the name is dated for another seat), `fleet-canonicals
+              stage`, `fleet-canonicals handoff --set` or commit of that handoff marks the park. The
+              first later load of the parking skill before that mark starts it (the LAST load before
+              the mark, if several); with no load, the mark does. A load with no mark after it, or
+              before work started, is ignored.
+  Figures     In total and for each seat: the number of sittings; how many had no park; the median
+              tokens of start, resume, work and park; each phase's share (the phase's tokens summed
+              over the sittings, over their summed end context); median length in minutes (first to
+              last request); median output tokens of the main session; and the subagents' share of
+              all input and of all output. Subagents run in their own contexts, so their tokens are
+              in none of the four phases. A sitting with no park stays in: its context after resume
+              is all work, it is counted as `no park`, and the park median is over parked sittings
+              only.
+  Left out    Listed after the numbers: seat, short session id, start and reason. `running` (its
+              process is alive, or cannot be seen from here and its last request is under 60 minutes
+              old, and it has not parked); `one request`; `compacted` (the context fell, so the
+              phases do not add up); `no work found`.
+  Hand check  14 sittings of five seats, read blind; the rule was tuned on nine and tested on five
+              it had not seen. Work's start: the same request as the reader's in 7 of 14; median
+              miss 1k tokens, largest 25k, with no lean to one side. In the five fresh ones: the same
+              in 1, one request off in 3, and at the reader's second choice in 1. Park's start: the
+              same in 11 of the 13 that parked, all four fresh ones included. The two misses are 23k
+              and 58k early: the parking skill was loaded, and work in hand went on. So work finished
+              after the parking skill loads counts as park, and one sitting's figures are rough while
+              a median over several is steady.
+  Limits      Read the figures knowing that it measures the process, not whether an answer was good.
+              A resumed or forked session
+              that writes a new transcript repeats earlier requests there.
+
+`--json` prints schema "claude-usage-report.phases/1": `seats_from`, `window`, `total`, `seats` and
+`left_out`, and, with --against, `against` (the same keys for the second window) and `difference`
+(`total` and `seats`); each is null without it. Only seat names and session ids come from the
+transcripts as text.
+
 DATA SOURCE. Transcripts under $CLAUDE_PROJECTS_DIR (default ~/.claude/projects):
 
     <project-key>/<session-id>.jsonl                          the main session
@@ -270,6 +328,7 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -569,11 +628,12 @@ def parked(info, seat, end):
     return any(ts >= end - PARK_WINDOW and is_park(cmd, seat) for ts, cmd in info["park_calls"])
 
 
-def read_requests(path, main):
+def read_requests(path, main, calls=False):
     """One transcript's requests in order, merged by message.id (each field's maximum).
 
     With main=True, sidechain records (subagent turns written into the main file by older Claude
-    Code builds) are left out, and the seat name, compactions and park are collected too."""
+    Code builds) are left out, and the seat name, compactions and park are collected too. With
+    calls=True each request also carries "calls": its tool_use blocks, each once."""
     reqs, anon = {}, 0
     info = {"title": None, "agent_name": None, "compactions": 0, "park_calls": [], "cwd": None}
     try:
@@ -617,6 +677,11 @@ def read_requests(path, main):
                 for k, v in vals.items():
                     cur[k] = max(cur[k], v)
                 cur["ts"] = min(cur["ts"], ts)
+            if calls:
+                seen = reqs[mid].setdefault("calls", {})
+                for c in m.get("content") or ():
+                    if isinstance(c, dict) and c.get("type") == "tool_use":
+                        seen[c.get("id") or len(seen)] = c
     return sorted(reqs.values(), key=lambda q: q["ts"]), info
 
 
@@ -771,6 +836,348 @@ def human_sessions(rows, window):
     if not body:
         return "\n".join(o + ["No sessions in the window."])
     return "\n".join(o + table(head, body))
+
+
+# ---- PHASES OF A SITTING (--phases) ----
+
+PHASES_SCHEMA = "claude-usage-report.phases/1"
+PHASES = ("start", "resume", "work", "park")
+RUNNING_UNSEEN = 60 * 60    # a process that cannot be seen counts as running this long
+BROADCAST = 3               # this many messages in one request are a notice, not work
+
+# The patterns that tell orientation from work and mark a park, all here. They are the rule that was
+# checked against a reader (see PHASES OF A SITTING in --help), so a change to one needs that check again.
+
+# What a session reads to find out where it stands: the places a handoff, a plan or a rule lives.
+ORIENT_PLACES = (r"handoffs?/|handoff-staging|docs/register|docs/initiatives|/plans/|/adr/"
+                 r"|fleet-exchange|/tool-results/|\.claude/skills|AGENTS\.md|CLAUDE\.md")
+# Git commands that only look (the write pattern below still catches a commit beside one).
+ORIENT_GIT = r"\bgit\b[^|;&\n]*\b(status|log|worktree|branch)\b"
+# Fleet tools asked for state or help.
+ORIENT_STATE = (r"\b(fleet-canonicals|ci-trigger|fleet-slot|land|apply-status)\s+"
+                r"(status|list|wait|--help|handoff|head)\b")
+# Fleet tools that only report or wait, whatever their arguments.
+ORIENT_REPORT = (r"\b(fleet-wait|hc-status|machine-snapshot|sandbox-route-scan"
+                 r"|register\s+(show|next|list|health))\b")
+ORIENT_HELP = r"--help\b"    # reading how a tool is used
+ORIENT_RE = re.compile("|".join((ORIENT_PLACES, ORIENT_GIT, ORIENT_STATE, ORIENT_REPORT, ORIENT_HELP)))
+
+WRITE_GIT = r"\bgit\b[^|;&\n]*\b(commit|push|merge|rebase|cherry-pick)\b"    # changes history
+WRITE_SED = r"\bsed -i"                                                     # edits a file in place
+WRITE_REGISTER = r"\bregister\s+(log|new|set|close)\b"                      # changes the register
+WRITE_CI = r"\bci-trigger\s+(ci|publish|deploy|validate|baseline)\b"        # starts a CI run
+WRITE_FLEET = r"\bfleet-canonicals\s+(follow|up|down|refresh|request)\b"    # acts on a seat
+WRITE_LAND = r"\bland\s+(check|merge)?\b(?!\s*status)(?=$|\s*$)"            # lands a branch
+# A redirect into a home, docs or variable path.
+WRITE_REDIRECT = r">\s*[\"']?(/home|~|\$HOME|docs/|\$[A-Z]\b/)"
+WRITE_PYTHON = r"write_text|open\([^)\n]*['\"][wa]['\"]"                    # a script that writes
+WRITE_RE = re.compile("|".join((WRITE_GIT, WRITE_SED, WRITE_REGISTER, WRITE_CI, WRITE_FLEET,
+                                WRITE_LAND, WRITE_REDIRECT, WRITE_PYTHON)))
+
+# Tools that look around or manage the session, never work by themselves.
+LOOK_TOOLS = frozenset(("ToolSearch", "Skill", "ListAgents", "TaskList", "TaskGet", "TaskCreate",
+                        "TaskUpdate", "TaskOutput", "Monitor", "TaskStop", "CronList"))
+PARK_SKILL = "parking-and-handoff"
+PARK_FILE_RE = re.compile(r"park\.md$")                      # a park handoff being written
+PARK_REDIRECT_RE = re.compile(r">\s*(\S*park\.md)")          # the same, from a shell redirect
+PARK_DATED_RE = re.compile(r"\d{4}-\d\d-\d\d(?:-\d{4})?-([^/]+?)-park\.md")   # names its seat
+
+
+def own_park_file(name, seat):
+    """False when a park handoff's dated name says it is another seat's."""
+    m = PARK_DATED_RE.search(name)
+    return not m or m.group(1) == seat
+
+
+def call_parts(c):
+    """(tool name, its input as a dict) of a tool_use block."""
+    inp = c.get("input")
+    return str(c.get("name")), inp if isinstance(inp, dict) else {}
+
+
+def marks_park(c, seat):
+    """Whether a call drafts, stages, records or commits `seat`'s own park handoff."""
+    name, inp = call_parts(c)
+    if name == "Bash":
+        cmd = str(inp.get("command") or "")
+        m = PARK_REDIRECT_RE.search(cmd)
+        return is_park(cmd, seat) or bool(m and own_park_file(m.group(1), seat))
+    if name in ("Write", "Edit"):
+        f = str(inp.get("file_path") or "")
+        return bool(PARK_FILE_RE.search(f)) and own_park_file(f, seat)
+    return False
+
+
+def is_work(c, broadcast):
+    """Whether a call is more than orientation."""
+    name, inp = call_parts(c)
+    if name == "Bash":
+        cmd = str(inp.get("command") or "")
+        return bool(WRITE_RE.search(cmd)) or not ORIENT_RE.search(cmd)
+    if name == "SendMessage":
+        return not broadcast
+    if name in ("Read", "Grep", "Glob"):
+        return not ORIENT_RE.search(json.dumps(inp))
+    return name not in LOOK_TOOLS
+
+
+def phase_starts(reqs, seat):
+    """(index of the first work request or None, index of the first park request or None)."""
+    work = mark = None
+    loads = []
+    for i, q in enumerate(reqs):
+        calls = list(q.get("calls", {}).values())
+        broadcast = sum(call_parts(c)[0] == "SendMessage" for c in calls) >= BROADCAST
+        working = False
+        for c in calls:
+            name, inp = call_parts(c)
+            if name == "Skill" and PARK_SKILL in str(inp.get("skill")):
+                loads.append(i)
+            if work is not None and mark is None and marks_park(c, seat):
+                mark = i
+            working = is_work(c, broadcast) or working
+        if working and work is None and i:
+            work = i
+    if mark is None:
+        return work, None
+    between = [i for i in loads if work < i <= mark]
+    return work, max(between) if between else mark
+
+
+def canonical_seats():
+    """The names `fleet-decl --canonicals` prints, or None when the tool does not run."""
+    tool = shutil.which("fleet-decl")
+    if not tool:
+        return None
+    try:
+        p = subprocess.run([tool, "--canonicals"], capture_output=True, text=True, errors="replace",
+                           timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    names = {x.strip() for x in p.stdout.splitlines() if x.strip()}
+    return names if p.returncode == 0 and names else None
+
+
+class TranscriptError(Exception):
+    """A transcript could not be read. Carries the session id and the error's type, never its text."""
+
+
+def one_sitting(kdir, name, seat_ok, alive):
+    """One main transcript as a sitting: counted (with its figures) or left out (with why); None when
+    it is not a seat's sitting."""
+    reqs, info = read_requests(os.path.join(kdir, name), True, calls=True)
+    seat = info["title"] or info["agent_name"]
+    if not reqs or not seat or not seat_ok(seat):
+        return None
+    sid = name[:-6]
+    out = {"seat": seat, "session": sid[:8], "start": reqs[0]["ts"], "reason": None}
+    live = alive.get(sid, False)
+    end = reqs[-1]["ts"]
+    if (live or (live is None and now_epoch() - end < RUNNING_UNSEEN)) and not parked(info, seat, end):
+        out["reason"] = "running"
+    elif len(reqs) == 1:
+        out["reason"] = "one request"
+    elif info["compactions"]:
+        out["reason"] = "compacted"
+    else:
+        work, park = phase_starts(reqs, seat)
+        if work is None:
+            out["reason"] = "no work found"
+            return out
+        at = [ctx(reqs[0]), ctx(reqs[work]), ctx(reqs[park if park is not None else -1]), ctx(reqs[-1])]
+        added = [at[0], at[1] - at[0], at[2] - at[1], at[3] - at[2]]
+        if min(added) < 0:
+            out["reason"] = "compacted"
+            return out
+        if park is None:
+            added[3] = None
+        sub_in = sub_out = 0
+        sub = os.path.join(kdir, sid, "subagents")
+        if os.path.isdir(sub):
+            for f in sorted(os.listdir(sub)):
+                if f.startswith("agent-") and f.endswith(".jsonl"):
+                    sr, _ = read_requests(os.path.join(sub, f), False)
+                    sub_in += sum(ctx(q) for q in sr)
+                    sub_out += sum(q["output"] for q in sr)
+        out.update(phases=dict(zip(PHASES, added)), end_context=at[3], minutes=(end - reqs[0]["ts"]) / 60,
+                   input=sum(ctx(q) for q in reqs), output=sum(q["output"] for q in reqs),
+                   sub_input=sub_in, sub_output=sub_out)
+    return out
+
+
+def read_sittings(root, sdir, windows, seat_ok):
+    """Every sitting of a seat whose first request falls in one of the windows, each file read once."""
+    alive = liveness(sdir)
+    oldest = min(t0 for t0, _ in windows)
+    found = []
+    try:
+        keys = sorted(os.listdir(root))
+    except OSError:
+        return found
+    for key in keys:
+        kdir = os.path.join(root, key)
+        if not os.path.isdir(kdir):
+            continue
+        for name in sorted(os.listdir(kdir)):
+            path = os.path.join(kdir, name)
+            try:
+                if not name.endswith(".jsonl") or not os.path.isfile(path) or os.path.getmtime(path) < oldest:
+                    continue  # it cannot hold a first request newer than the file
+                s = one_sitting(kdir, name, seat_ok, alive)
+            except Exception as e:  # whatever it is, its message may quote the transcript
+                raise TranscriptError("cannot read session %s (%s)" % (name[:8], type(e).__name__)) from None
+            if s and any(t0 <= s["start"] < t1 for t0, t1 in windows):
+                found.append(s)
+    return found
+
+
+def phase_stats(rows):
+    """The figures of a set of counted sittings; a figure with nothing behind it is None."""
+    def med(xs):
+        return median(xs) if xs else None
+
+    def share(part, whole):
+        return 100 * part / whole if whole else None
+
+    ends = sum(r["end_context"] for r in rows)
+    return {
+        "sittings": len(rows),
+        "no_park": sum(r["phases"]["park"] is None for r in rows),
+        "median_tokens": {p: med([r["phases"][p] for r in rows if r["phases"][p] is not None]) for p in PHASES},
+        "share_pct": {p: share(sum(r["phases"][p] or 0 for r in rows), ends) for p in PHASES},
+        "median_minutes": med([r["minutes"] for r in rows]),
+        "median_output": med([r["output"] for r in rows]),
+        "subagent_input_share_pct": share(sum(r["sub_input"] for r in rows),
+                                          sum(r["input"] + r["sub_input"] for r in rows)),
+        "subagent_output_share_pct": share(sum(r["sub_output"] for r in rows),
+                                           sum(r["output"] + r["sub_output"] for r in rows))}
+
+
+def difference(a, b):
+    """a - b, figure by figure; None where either has none."""
+    if isinstance(a, dict):
+        return {k: difference(a[k], b[k]) for k in a}
+    return None if a is None or b is None else a - b
+
+
+def phase_window(sittings, seats, t0, t1):
+    mine = sorted((s for s in sittings if t0 <= s["start"] < t1), key=lambda s: (s["start"], s["session"]))
+    counted = [s for s in mine if not s["reason"]]
+    return {"window": {"from_epoch": int(t0), "to_epoch": int(t1), "from_utc": iso(t0), "to_utc": iso(t1)},
+            "total": phase_stats(counted),
+            "seats": [dict(seat=n, **phase_stats([s for s in counted if s["seat"] == n])) for n in seats],
+            "left_out": [{"seat": s["seat"], "session": s["session"], "start_epoch": int(s["start"]),
+                          "start_utc": iso(s["start"]), "reason": s["reason"]} for s in mine if s["reason"]]}
+
+
+def build_phases(root, sdir, window, against, patterns):
+    """The data of the --phases output."""
+    if patterns:
+        source, seat_ok = "--seat", lambda n: any(fnmatch.fnmatchcase(n, p) for p in patterns)
+    else:
+        names = canonical_seats()
+        if names is None:
+            source, seat_ok = "named sessions", lambda n: True
+        else:
+            source, seat_ok = "fleet-decl", names.__contains__
+    windows = [window] + ([against] if against else [])
+    sittings = read_sittings(root, sdir, windows, seat_ok)
+    seats = sorted({s["seat"] for s in sittings if not s["reason"]})
+    d = {"schema": PHASES_SCHEMA, "seats_from": source}
+    d.update(phase_window(sittings, seats, *window))
+    d["against"] = d["difference"] = None
+    if against:
+        d["against"] = phase_window(sittings, seats, *against)
+        d["difference"] = {
+            "total": difference(d["total"], d["against"]["total"]),
+            "seats": [dict(seat=x["seat"], **difference({k: v for k, v in x.items() if k != "seat"}, y))
+                      for x, y in zip(d["seats"], d["against"]["seats"])]}
+    return d
+
+
+SEATS_FROM = {"fleet-decl": "the names `fleet-decl --canonicals` prints.",
+              "named sessions": "every named session (`fleet-decl --canonicals` gave none).",
+              "--seat": "the named sessions matching --seat."}
+PHASE_HEAD = ["sittings", "no park", "start", "resume", "work", "park", "start%", "resume%", "work%",
+              "park%", "minutes", "output", "sub in%", "sub out%"]
+
+
+def phase_cells(x, signed=False):
+    sign = "+" if signed else ""
+
+    def num(v, f):
+        return "-" if v is None else f % v
+
+    def tokens(v):
+        if v is None:
+            return "-"
+        return ("-" if v < 0 else sign) + short(int(round(abs(v))))
+
+    return ([num(x["sittings"], "%" + sign + "d"), num(x["no_park"], "%" + sign + "d")]
+            + [tokens(x["median_tokens"][p]) for p in PHASES]
+            + [num(x["share_pct"][p], "%" + sign + ".1f") for p in PHASES]
+            + [num(x["median_minutes"], "%" + sign + ".0f"), tokens(x["median_output"]),
+               num(x["subagent_input_share_pct"], "%" + sign + ".1f"),
+               num(x["subagent_output_share_pct"], "%" + sign + ".1f")])
+
+
+def shown(seat):
+    return "".join(c for c in seat if c.isprintable())
+
+
+def render_phases(d):
+    def span(w):
+        return "%s to %s" % (clock(w["from_epoch"]), clock(w["to_epoch"]))
+
+    a = d["against"]
+    o = ["claude-usage-report --phases: window " + span(d["window"])]
+    if a:
+        o.append("against " + span(a["window"]) + "; difference is window minus against")
+    o += ["Seats: " + SEATS_FROM[d["seats_from"]],
+          "start, resume, work, park and output are median tokens; `claude-usage-report --help` defines "
+          "each.", "It measures the process, not whether an answer was good.", ""]
+    rows = []
+    names = ["TOTAL"] + [shown(s["seat"]) for s in d["seats"]]
+    for i, name in enumerate(names):
+        pick = lambda w: w["total"] if i == 0 else w["seats"][i - 1]
+        if not a:
+            rows.append([name] + phase_cells(pick(d)))
+            continue
+        rows += [[name, "window"] + phase_cells(pick(d)), ["", "against"] + phase_cells(pick(a)),
+                 ["", "difference"] + phase_cells(pick(d["difference"]), signed=True)]
+    o += table(["seat"] + (["row"] if a else []) + PHASE_HEAD, rows)
+    for label, w in [("", d)] + ([(" (against)", a)] if a else []):
+        o += ["", "Left out%s: %d" % (label, len(w["left_out"]))]
+        o += ["  %s  %s  %s  %s" % (shown(x["seat"]), x["session"],
+                                    time.strftime("%Y-%m-%d %H:%M", time.localtime(x["start_epoch"])),
+                                    x["reason"]) for x in w["left_out"]]
+    return "\n".join(o)
+
+
+def phases_main(ap, a):
+    if a.sessions or a.read or a.join or a.days is not None or a.since or a.until or a.weekly_reset \
+            or a.starts_after:
+        ap.error("--phases takes only --from, --to, --against, --seat and --json")
+
+    def window(f, t, ff, tf):
+        t1 = parse_when(ap, tf, t) if t else int(now_epoch())
+        t0 = parse_when(ap, ff, f) if f else t1 - 7 * 86400
+        if t1 <= t0:
+            ap.error("%s must be after %s" % (tf, ff))
+        return t0, t1
+
+    w = window(a.from_, a.to, "--from", "--to")
+    against = window(a.against[0], a.against[1], "--against FROM", "--against TO") if a.against else None
+    home = os.path.expanduser("~")
+    root = os.environ.get("CLAUDE_PROJECTS_DIR") or os.path.join(home, ".claude", "projects")
+    sdir = os.environ.get("CLAUDE_SESSIONS_DIR") or os.path.join(home, ".claude", "sessions")
+    try:
+        d = build_phases(root, sdir, w, against, a.seat)
+    except TranscriptError as e:
+        print("claude-usage-report: %s" % e, file=sys.stderr)
+        return 1
+    print(json.dumps(d, indent=1) if a.json else render_phases(d))
+    return 0
 
 
 def read_history(path, cutoff, end=float("inf")):
@@ -1722,25 +2129,31 @@ def main(argv):
     ap.add_argument("--until", help="window: through the end of local date YYYY-MM-DD")
     ap.add_argument("--sessions", action="store_true", help="one row per session (see PER-SESSION VIEW)")
     ap.add_argument("--seat", action="append", default=[], metavar="PATTERN",
-                    help="with --sessions: only seats matching this shell-style pattern; repeatable")
+                    help="with --sessions or --phases: only seats matching this shell-style pattern; repeatable")
     ap.add_argument("--json", action="store_true", help="emit one JSON object (also with --read or --join: the same data as the text)")
     ap.add_argument("--read", action="store_true", help="a window read of where usage went (see WINDOW READ)")
+    ap.add_argument("--phases", action="store_true", help="start, resume, work and park per sitting (see PHASES OF A SITTING)")
+    ap.add_argument("--against", nargs=2, metavar=("FROM", "TO"), help="with --phases: a second window to compare with")
     ap.add_argument("--join", action="store_true", help="per local day, usage joined to the work done (see JOIN)")
     ap.add_argument("--detail", action="store_true", help="with --join: list each commit, register entry and work note")
-    ap.add_argument("--from", dest="from_", metavar="TIME", help="with --read or --join: window start, local 'YYYY-MM-DD HH:MM[:SS]' or epoch")
-    ap.add_argument("--to", metavar="TIME", help="with --read or --join: window end (exclusive)")
+    ap.add_argument("--from", dest="from_", metavar="TIME", help="with --read, --join or --phases: window start, local 'YYYY-MM-DD HH:MM[:SS]' or epoch")
+    ap.add_argument("--to", metavar="TIME", help="with --read, --join or --phases: window end (exclusive)")
     ap.add_argument("--weekly-reset", metavar="TIME", help="with --read or --join: when the weekly limit reset (default --from)")
     ap.add_argument("--starts-after", metavar="TIME", help="with --read: add section 5, sessions first seen at or after TIME")
     ap.add_argument("--minutes", action="store_true", help="with --json: add per-minute rows (see PER-MINUTE ROWS)")
     a = ap.parse_args(argv)
-    if a.minutes and (a.read or a.join or a.sessions or not a.json):
+    if a.minutes and (a.read or a.join or a.sessions or a.phases or not a.json):
         ap.error("--minutes applies only to the default report with --json")
     if a.read and a.join:
         ap.error("--read and --join are separate modes")
     if a.detail and not a.join:
         ap.error("--detail needs --join")
+    if a.against and not a.phases:
+        ap.error("--against needs --phases")
+    if a.phases:
+        return phases_main(ap, a)
     if not (a.read or a.join) and (a.from_ or a.to or a.weekly_reset or a.starts_after):
-        ap.error("--from, --to, --weekly-reset and --starts-after need --read or --join")
+        ap.error("--from, --to, --weekly-reset and --starts-after need --read or --join (--from and --to: or --phases)")
     if a.join:
         if not (a.from_ and a.to):
             ap.error("--join needs --from and --to")
@@ -1778,7 +2191,7 @@ def main(argv):
             print("\n".join(window_read(root, home, sdir, hist, t0, t1, wr, sa)))
         return 0
     if a.seat and not a.sessions:
-        ap.error("--seat needs --sessions")
+        ap.error("--seat needs --sessions or --phases")
     now = now_epoch()
     if a.since:
         cutoff = local_midnight(ap, "--since", a.since)

@@ -70,7 +70,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   other entry, that HEAD may hold some or all of the tool's text. It gives no step on the file.
 - `apply-status`: the dotfiles apply ledger (`wait --since T`). `launchagent-status`: on macOS, agents
   not loaded or stale (`reload`). `chezmoi-overlay`: runs the private chezmoi instance.
-- Claude Code: `claude-usage-report` (where tokens went; `--sessions` per session) ·
+- Claude Code: `claude-usage-report` (where tokens went; `--sessions` per session, `--phases` per sitting's phases) ·
   `claude-usage-override` (one temporary override of usage throttles) · `context-footprint` (bytes
   of always-on context against a budget) · `memory-doctor` (auto-memory store health) ·
   `claude-context-probe` (what Claude Code loads) · `sandbox-grants` (the base tools' sandbox

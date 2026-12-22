@@ -87,7 +87,7 @@ the one --to falls in, --from defaults to its start, a --from before it, a --fro
 time that is not ISO 8601 exits 2), and --human as `closure` does. The sources, each read once:
 `claude-usage-report --read ... --json` (as `usage`); `claude-usage-report --join --detail --json
 --from E --to E --weekly-reset E` (bare epochs, the same window and week start; its `schema` must be
-`claude-usage-report.join/1`); `apply-status --json` (as `fleet`); `fleet-decl --values path` and
+`claude-usage-report.join/1`); `claude-usage-report --phases` (see sittings below); `apply-status --json` (as `fleet`); `fleet-decl --values path` and
 `--values commitConvention` and `--values readoutKind` for the manifest; and `register --root DIR
 list --open --json` for each manifest repository with a `docs/register` (as `closure`). Only a window error (exit 2, as `usage`)
 stops the readout: every source failure, a tool missing from PATH included (`fleet-decl` makes the manifest
@@ -158,9 +158,19 @@ need it, which print `unreadable: <what>: <why>`. --apply FILE (repeatable) is a
               lines `<n>. [ ] text` and `<n>. [x] text` of each `friction.md` in an entry folder.
               Where entry files in today's form sit beside the folders, both are read. The entry
               folders are found by `register --root DIR list --json`.
-  newform     Section 8, `Registers in the new form`. It prints only when a register is in the new
+  sittings    Section 8, `Sittings`: how much of each sitting went to getting ready and how much to
+              work, from one `claude-usage-report --phases --from E --to E --against E E --json` call
+              (bare epochs; the second window is the 7 days before --from; its `schema` must be
+              `claude-usage-report.phases/1`, and `claude-usage-report --help` defines the phases).
+              Text blocks say what the figures are, where the seat names came from and how many
+              sittings were left out; one table gives the total and each seat, each as three rows:
+              `this` week, the week `before`, and the `change` (this minus before; shares in points).
+              Phase and output figures are median tokens in thousands. A missing or failing tool,
+              unparsable JSON, another schema or an unexpected shape makes the section one
+              `unreadable: sittings: <why>` block.
+  newform     Section 9, `Registers in the new form`. It prints only when a register is in the new
               form at its end commit (it holds one entry folder or more); with
-              none, the seven sections print exactly as they did before it existed. Rule 18 of the
+              none, the eight sections print exactly as they did before it existed. Rule 18 of the
               spec of how work is tracked asks for these, and the tool prints all of it but the
               reasons. Each such register has a line `Register: <project>`, then its notes, then:
                 Entries closed: n      closed (`done` or `dropped`) at the end commit and open or
@@ -424,9 +434,9 @@ VERBS = {
                      ("projects", "3. Each project in a few lines"),
                      ("drivers", "4. What drives the usage"), ("waits", "5. What waits on Jeremy"),
                      ("provisional", "6. Provisional decisions, to confirm or reverse"),
-                     ("friction", "7. Friction")],
-        # A register in the new form adds an eighth section; with none, the seven print as ever.
-        "optional": [("newform", "8. Registers in the new form")],
+                     ("friction", "7. Friction"), ("sittings", "8. Sittings")],
+        # A register in the new form adds a ninth section; with none, the eight print as ever.
+        "optional": [("newform", "9. Registers in the new form")],
         "slots": ["projects", "waits", "provisional", "friction", "newform"],
     },
     "usage": {
@@ -2244,7 +2254,7 @@ def _friction_blocks(src):
 # Nothing uncommitted and no date inside a file is read.
 
 NEWFORM_ID = "newform"
-NEWFORM_TITLE = "8. Registers in the new form"
+NEWFORM_TITLE = "9. Registers in the new form"
 NEWFORM_SLOT = {"kind": "slot", "prompt": "why each entry named as ahead of his order went ahead, "
                 "or none"}
 IDLE_SECONDS = 14 * 24 * 3600       # rule 18's two weeks, as 336 hours; never printed
@@ -2517,7 +2527,7 @@ def _newform_register(proj, repo, reg_dir, t0, t1):
 
 
 def _newform_blocks(src, t0, t1):
-    """The eighth section's blocks: one group per register in the new form, or [] when no register is."""
+    """The ninth section's blocks: one group per register in the new form, or [] when no register is."""
     if src.repos_err is not None:
         return []
     blocks = []
@@ -2542,8 +2552,52 @@ def _newform_blocks(src, t0, t1):
     return blocks + [dict(NEWFORM_SLOT)] if blocks else []
 
 
+PHASES_SCHEMA = "claude-usage-report.phases/1"
+SITTING_PHASES = ("start", "resume", "work", "park")
+SITTING_COLUMNS = ["seat", "week", "sittings", "no park", "start (k)", "resume (k)", "work (k)", "park (k)",
+                   "start share", "resume share", "work share", "park share", "minutes", "output (k)",
+                   "subagent input", "subagent output"]
+SEATS_FROM = {"fleet-decl": "the names `fleet-decl --canonicals` prints",
+              "named sessions": "every named session", "--seat": "a seat pattern"}
+
+
+def _sitting_cells(x, sign=""):
+    def num(v, f, scale=1):
+        return "-" if v is None else f % (v / scale)
+
+    return ([num(x["sittings"], "%" + sign + "d"), num(x["no_park"], "%" + sign + "d")]
+            + [num(x["median_tokens"][p], "%" + sign + ".1f", 1000) for p in SITTING_PHASES]
+            + [num(x["share_pct"][p], "%" + sign + ".1f%%") for p in SITTING_PHASES]
+            + [num(x["median_minutes"], "%" + sign + ".0f"), num(x["median_output"], "%" + sign + ".1f", 1000),
+               num(x["subagent_input_share_pct"], "%" + sign + ".1f%%"),
+               num(x["subagent_output_share_pct"], "%" + sign + ".1f%%")])
+
+
+def _sittings_blocks(t0, t1):
+    """The Sittings section: the window's phases per sitting against the 7 days before it."""
+    d = _json_out(["claude-usage-report", "--phases", "--from", str(t0), "--to", str(t1),
+                   "--against", str(t0 - WEEK), str(t0), "--json"], "claude-usage-report --phases")
+    if not isinstance(d, dict) or d.get("schema") != PHASES_SCHEMA:
+        raise CollectError("claude-usage-report --phases printed schema %r, not %s"
+                           % (d.get("schema") if isinstance(d, dict) else None, PHASES_SCHEMA))
+    before, change = d["against"], d["difference"]
+    rows = []
+    seats = zip(d["seats"], before["seats"], change["seats"])
+    for name, three in [("total", (d["total"], before["total"], change["total"]))] + [
+            (_clean(str(x[0]["seat"])) or "-", x) for x in seats]:
+        for week, x, sign in zip(("this", "before", "change"), three, ("", "", "+")):
+            rows.append([name, week] + _sitting_cells(x, sign))
+    return [{"kind": "text", "text": "Each sitting's context split into start, resume, work and park: median "
+             "tokens and each phase's share, against the 7 days before the window. It measures the process, "
+             "not whether an answer was good."},
+            {"kind": "text", "text": _clean("Seats: %s." % SEATS_FROM.get(d["seats_from"], d["seats_from"]))},
+            {"kind": "table", "columns": SITTING_COLUMNS, "rows": rows},
+            {"kind": "text", "text": "Left out: %d this week, %d the week before (`claude-usage-report "
+             "--phases` lists them with why)." % (len(d["left_out"]), len(before["left_out"]))}]
+
+
 def collect_week(frm, to, now_dt, humans, apply_files=()):
-    """The week readout's data: the usage read, the usage join, the apply ledger and the registers."""
+    """The week readout's data: the usage read, the usage join, the sittings, the apply ledger and the registers."""
     frm, to, t0, t1, week = _resolve_window(frm, to, now_dt)
     wr = int(week) if week is not None else t0
     try:
@@ -2574,7 +2628,8 @@ def collect_week(frm, to, now_dt, humans, apply_files=()):
               "waits": _guard("registers", lambda: _waits_blocks(src)) + [dict(WAITS_SLOT)],
               "provisional": _guard("provisional decisions", lambda: _provisional_blocks(src))
               + [dict(PROVISIONAL_SLOT)],
-              "friction": _guard("friction", lambda: _friction_blocks(src)) + [dict(FRICTION_SLOT)]}
+              "friction": _guard("friction", lambda: _friction_blocks(src)) + [dict(FRICTION_SLOT)],
+              "sittings": _guard("sittings", lambda: _sittings_blocks(t0, t1))}
     named = list(VERBS["week"]["sections"])
     newform = _newform_blocks(src, t0, t1)
     if newform:
