@@ -51,6 +51,58 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (one handoff file for each seat, `fleet-stop`, and the handing-over skills; ACTION where a handoff gate or private skill text names Supersedes)
+
+`place` now writes a seat's handoff to `<handoffs>/<seat>.md`, replacing the one before, and commits it. Git history is the
+chain, so no handoff names the one it replaces. The pointer file keeps its `set-at` stamp and names that path.
+
+- `stage` no longer asks for a `Supersedes` line, and `place` no longer reports `BROKEN-CHAIN`; `place --accept-broken-chain` is
+  removed. A later handoff of a seat whose earlier one was refused stays in staging (`NOT-PLACED`), so an older park never
+  replaces a newer one. `status` marks an unplaced handoff `SUPERSEDED` when a later one of the same seat is staged too.
+  Every other check of `stage` stays, and `place --seat` still places one seat's.
+- Handoffs placed earlier keep their dated names, and a pointer that names one still resolves. Nothing is renamed or deleted.
+- The freshness gate (`up`, `down`, `refresh`, `follow`) dates `<seat>.md` by the staged name in its placement commit, else
+  by a staged copy with the same content, else by its latest commit, never by the commit that first added the file.
+  A newer handoff placed as `<seat>.md` refuses a pointer at an older one. With `place-commit` off, `place` no longer
+  places an older staged handoff over a newer one.
+- `place` and the follows record never write through a link: `place` leaves such a `<seat>.md` or pointer as it is and says
+  so, and `status` reads no follows record that is a link or a special file.
+- `stage` records a park's "What follows this park" line in `$FLEET_STATE/<seat>.follows`. `fleet-canonicals status` adds
+  `[follows: back at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]` to a stopped seat. A refresh shows nothing.
+- **ACTION, where the handoffs repository gates its commits:** the gate now sees a changed file where it saw a new one. A check that
+  refuses a handoff for a `Supersedes` line, or only reads files that were added, needs the new shape. `place --dry-run` in a copy
+  of the repository shows it before the first real run. Private skill text that tells a seat to write a `Supersedes` line or a
+  dated handoff name is out of date.
+
+A new tool, `fleet-stop`, deploys to `~/.local/bin`. It keeps the record of the holds, and of the stops a tool can obey (`start`,
+`end`, `hold`, `list`, `check`), in each seat's own `stops.jsonl` under the request queue's folder, and reads the queue's
+`PAUSED` file as a stop on everything without touching it. A seat's start text lists the stops and holds that are on.
+Under a stop on everything, or while the record of stops can't be read, the request runner serves `down` and refuses every
+other verb. `down` only ends work, so its result says which of the two it passed. Its handoff check stays, and a `PAUSED`
+file still refuses it.
+The CI trigger doesn't check the record yet. `fleet-stop` reads and appends only a regular file with one link, of at most 16 MiB, and follows no link.
+A stop started with `--asked-by <seat>` may be ended by that seat too.
+`start` and `hold` print the seats that run, for whoever starts the stop to send its message to.
+
+Each stop is now written in one place only, and both places hold above any order. `fleet-stop` holds a stop that a tool can
+obey: on everything, one repository or one tool. `standing-stops.md` holds the precautions, and a stop that no tool can
+check, such as a stop on one seat. On a machine with a director, take out of that file what `fleet-stop` holds; a line that
+has to mention such a stop names it and no more. The fleet tools' help, the start text, skill `running-the-fleet` and
+`fleet-sessions.md` say so.
+
+Skills `fleet-messaging` and `parking-and-handoff` carry the accepted text on handing work over:
+
+- `fleet-messaging` gains "Giving a seat an order" and "Messages between seats", with four new pages in its `references/`.
+  "If the seat isn't running, send your message to the director" is gone.
+- `parking-and-handoff`: a park stops what it leaves running and doesn't ask first; the handoff is written in `$TMPDIR` and
+  staged; a start reads the order, then the messages left, then the handoff.
+- The hub arms `fleet-wait` first and reads `fleet-canonicals status` after it: a park staged between two waits wakes
+  neither. Skill `running-the-fleet` says so too, in `fleet-messaging`'s `hub-side.md` words.
+- `fleet-canonicals leave <seat> (--message TEXT | --message-file PATH)` leaves a message, at most 40 lines, for a seat
+  that isn't running. Its next `up`, `refresh` or `resume` shows it once, under "Messages left for you". It refuses a seat
+  the fleet record doesn't declare for this machine, and warns about one that runs. Records are in each sender's
+  `left.jsonl` under the request queue's folder.
+
 ## 2026-12-22 (a session launch skips a project with no url, and `fleet-repo clone` makes a worktree whose branch is not on the remote; nothing to do)
 
 No private-layer change.

@@ -1,7 +1,8 @@
 # No-messaging mode
 
 Open this when you are in no-messaging mode (section 0 of the `fleet-messaging` page): neither
-`ListAgents` nor `SendMessage` exists. Path: `~/.claude/skills/fleet-messaging/references/no-messaging.md`.
+`ListAgents` nor `SendMessage` exists (an older Claude Code build, a managed machine, a restricted session).
+There is no channel to a peer or hub. Nothing can be "sent". Path: `~/.claude/skills/fleet-messaging/references/no-messaging.md`.
 
 | Messaging mode would send... | No-messaging mode does |
 | --- | --- |

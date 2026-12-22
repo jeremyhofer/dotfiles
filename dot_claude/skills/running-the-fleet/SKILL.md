@@ -21,7 +21,7 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   `user-active Nm ago`, the age of the last prompt a human typed to it. The seat the human is in ends its line with `present Nm`, the
   presence mark's age in whole minutes (section 2). It exits 0 only when every seat is `OK` or off.
 - `status` prints `handoff UNPLACED` for each staged handoff not yet placed. It prints `handoff SUPERSEDED` for one
-  that a newer staged handoff names as its predecessor. That one is no second handoff to act on: `place` places
+  that a later staged handoff of the same seat will replace. That one is no second handoff to act on: `place` places
   both, oldest first.
 - `fleet-canonicals list` prints every seat the fleet record declares, with what it owns and where it runs.
 - From inside a sandbox the line is only as good as the session list Claude Code returns. Where it disagrees with a
@@ -132,10 +132,23 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 
 ## 4. Stop work, and end a stop
 
-There is no stop tool yet. Today a stop is a message to each running seat that the stop reaches. Name what to stop
-(one repository, one tool or everything), why, and who may end it. A seat that starts later was not told, so tell it
-when you start it. Tell the human at once, except for the smaller stop that line 6 of your seat's lines leaves for the weekly
-report. A seat or tool that the stop does not reach keeps working.
+Write each stop in one place only. Both places hold above any order.
+
+- `fleet-stop` holds a stop that a tool can obey: on everything, one repository or one tool. It has no cover for
+  one seat.
+- `standing-stops.md`, the coordinating session's file that opens every first prompt, holds the precautions, and a
+  stop that no tool can check, such as a stop on one seat.
+- Don't repeat in `standing-stops.md` what `fleet-stop` holds. Where you have to mention such a stop, name it and
+  no more.
+
+`fleet-stop start` records a stop, and `fleet-stop hold` a hold on a tool until a set time. Its help has the rules.
+
+Name what to stop (one repository, one tool or everything) and why. Where a seat asked you for the stop, pass
+`--asked-by <seat>`, so that it may end it too. Both verbs print the seats that run. The tool sends nothing: send the
+message to each running seat that the stop reaches. A seat that starts during the stop is shown it.
+
+Tell the human at once, except for the smaller stop that line 6 of your seat's lines leaves for the weekly report.
+A seat or tool that the stop does not reach keeps working.
 
 ## 5. Wait, and be woken
 
@@ -148,6 +161,8 @@ report. A seat or tool that the stop does not reach keeps working.
 
   Run it with `run_in_background: true`. The heartbeat is 55 minutes at most, because a wake after Claude Code's
   one-hour prompt cache has expired rewrites the whole context.
+- At each arm, start `fleet-wait` first. When its first line is out, run `fleet-canonicals status`, and act on each
+  `handoff UNPLACED` line. `fleet-wait` takes the files present at its start as known, so it never reports them.
 - It exits at the earliest of the deadline or a change in the fleet, one line for each reason: a request result, a timing-slot
   request waiting on a free slot, a staged handoff, a seat that was live and is gone, a seat that passed the high or the critical context level, new
   alerts, an alerts copy that stopped or can't be read, a snapshot gone stale, and with `--ci` a CI run.

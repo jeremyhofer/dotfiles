@@ -66,7 +66,7 @@ The `HHMM` in the file name sorts chronologically, unlike adjective suffixes.
 
 A reference makes the successor read a chain of files, each written against an older state, and a
 copied list grows at every park until nobody reads it. Measured over one domain's 858 placed handoffs:
-118 named another handoff's file outside the `Supersedes` line, and 403 pointed at "the HH:MM handoff"
+118 named another handoff's file, and 403 pointed at "the HH:MM handoff"
 or "the predecessor". The 60 newest, which copied instead, ran to 31 KB in the middle.
 
 Work with several phases needs its state most, and it is the most often omitted.
@@ -90,10 +90,9 @@ each skipping the repository's commit gate, before a person caught it.
 - Measured: a seat idle between its human's messages parked at the hub's word with "(1) refresh now" and
   a prose note that the human was working with it, and was refreshed mid-session with them. The hub
   follows the line, which is why the held form is on the line.
-- The hub runs `follow` on the handoff staged when the park message arrives. A seat staged again
-  after its park message. The hub's `follow` had already run on the superseded handoff. The successor
-  started from it and needed a message to catch up. The park message is the hub's cue to read the
-  staged handoff, so a change after it must reach the hub first.
+- `stage` is the hub's cue to read the staged handoff and run `follow`. A seat once staged again after
+  the hub's `follow` had run on the first handoff. The successor started from it and needed a message
+  to catch up. So a seat stages after its last work.
 
 A seat restages before it reports "parked" because the hub acts on the report. A successor once
 started on an old handoff while its seat was still writing the newer one. `follow` refuses while a

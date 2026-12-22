@@ -309,7 +309,7 @@ def test_the_order_is_in_the_request_result_and_audit_line(fleet):
 
 
 # ================================================================= the standing stops
-# The coordinating seat keeps one file of the stops that hold for every seat, and every first prompt the
+# The coordinating seat keeps one file of the precautions and of the stops no tool can check, and every first prompt the
 # launcher makes shows it, read at that launch, above everything else (executable_fleet-canonicals,
 # standing_stops).
 

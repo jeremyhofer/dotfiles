@@ -67,6 +67,13 @@ reason = "The request queue behind `fleet-canonicals request`, one folder per re
 inSession = false
 
 [[sandboxGrants]]
+tool = "fleet-stop"
+kind = "write"
+value = "~/.local/state/fleet-requests"
+reason = "The record of stops and holds: each writer appends only to its own folder's stops.jsonl, under the same root as the request queue (the fleet-canonicals-queue row). No session is granted it here: each seat's own folder is granted at launch, and the tool reads every folder. A stop on everything counts only from the director, from jeremy, or with --told-jeremy."
+inSession = false
+
+[[sandboxGrants]]
 tool = "fleet-canonicals"
 kind = "write"
 value = "~/.local/state/claude-context-window"
