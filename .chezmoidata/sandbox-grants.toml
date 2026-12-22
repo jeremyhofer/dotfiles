@@ -277,6 +277,14 @@ reason = "`run` is a user service that keeps the inbox current; a session reads 
 inSession = false
 
 [[sandboxGrants]]
+tool = "pre-commit-rebuild"
+kind = "write"
+value = "~/.local/state/pre-commit-rebuild"
+reason = "Its record, the hook folder it moved away and the empty caches it builds hooks from, outside every sandbox: a session that could write them could run code there. A person runs it from a terminal, and it refuses in a sandbox. No session is granted it."
+inSession = false
+keptOut = true
+
+[[sandboxGrants]]
 tool = "skill-externals-sync"
 kind = "write"
 value = "~/.local/state/skill-externals"

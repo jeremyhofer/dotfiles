@@ -10,7 +10,7 @@ outside every sandbox. pre-commit writes to its folder on most commits, so ~/.zs
 sandboxed command's PRE_COMMIT_HOME at another one, ~/.cache/pre-commit-sandbox. Installing a hook
 there downloads packages from hosts a sandbox may refuse. This copies the installed hooks instead.
 Run it in a session when a commit fails while pre-commit installs a hook, and again after a hook's
-version changed and a terminal has installed it.
+version changed and pre-commit-rebuild has installed it from a terminal.
 
 WHAT IT DOES. For each hook repository in the shared folder's db.db it copies the environments the
 session's folder does not have, and records the copy in that folder's own db.db. Every text file and
@@ -143,8 +143,8 @@ def main(argv):
         warn("PRE_COMMIT_HOME is %s itself, the folder to copy from" % shared)
         return 2
     if not os.path.isfile(os.path.join(shared, "db.db")):
-        warn("no hook is installed in %s; a commit from a terminal, or `pre-commit install-hooks` "
-             "there, installs them" % shared)
+        warn("no hook is installed in %s; a person installs them from a terminal with "
+             "`pre-commit-rebuild PROJECT`" % shared)
         return 1
     try:
         os.makedirs(own, exist_ok=True)

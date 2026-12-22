@@ -32,6 +32,67 @@ Entries are newest first.
 
 ---
 
+## 2026-12-22 (`pre-commit-rebuild` replaces the `pre-commit` hook folder; ACTION once where `pre-commit` is used)
+
+- **ACTION, once on each machine where `pre-commit` is used.** This is the step that the entry on the
+  `~/.cache/pre-commit` deny, below, waited for. No private-layer change. Do the steps in this order:
+
+  1. Apply.
+  2. In a session, run `pre-commit-sandbox-sync`. Sessions can then commit until step 6.
+  3. Close every Claude Code session.
+  4. Open a new terminal. Read the `repo:` lines in the project's `.pre-commit-config.yaml`: the
+     next step runs what they name, as a commit there does.
+  5. Run this, with the path of each project that uses `pre-commit`:
+
+     ```sh
+     pre-commit-rebuild ~/path/to/project
+     ```
+
+  6. In a session, run `pre-commit-sandbox-sync` again. The new folder can hold hooks under names
+     that the old one had.
+- **What it moves.** It moves the whole of `~/.cache/pre-commit` to `~/.local/state/pre-commit-rebuild/old`:
+  the installed hooks, their database and the saved patches of unstaged changes. If that name is
+  taken, it uses `old-2`, and prints the name. Where the two places are on different file
+  systems, it copies the folder whole and then removes the original, so it needs that much free space.
+- **What it downloads, and from where.**
+  - `pre-commit` 4.7.0 and the ten packages it needs (`cfgv`, `distlib`, `filelock`, `identify`,
+    `nodeenv`, `packaging`, `platformdirs`, `python-discovery`, `pyyaml`, `virtualenv`), from
+    pypi.org and files.pythonhosted.org, or from the index your uv is set to. The command holds the
+    version and hash of each, and takes wheels only. A download that doesn't match, or a package the
+    list lacks, stops it before any of them runs.
+  - Each hook repository, from the address on its `repo:` line.
+  - The hooks' own packages, from PyPI, the npm registry or the Go module proxy, and a Node or Go
+    runtime where a hook needs one that the machine lacks (from nodejs.org, or go.dev and
+    dl.google.com). The command
+    holds no hashes for these: each tool checks them as it does at a commit.
+
+  Expect several hundred MB. That is an estimate from one machine, where four hook repositories took
+  about 0.6 GB installed. No sandbox can finish the download, so your run is the first full one. It
+  prints the installed size at the end.
+- **It needs** uv, and Python 3.11 or later: the version of the project's own `pre-commit`
+  environment where it has one. It downloads no Python.
+- **How to see that it worked.** It ends with `Done:` and the number of hook repositories. The next
+  commit from a terminal prints no `Installing environment`.
+- **If the download of `pre-commit` fails**, nothing has moved. **If a later download fails**, the old
+  folder is whole where the command says. Run the same command again to go on, or undo. Either way,
+  make no commit from a terminal in such a project until the command has ended with `Done:`, or you
+  have undone it and accept what the old folder holds.
+- **To undo it**, from a terminal:
+
+  ```sh
+  pre-commit-rebuild --undo
+  ```
+
+  It moves the rebuilt folder to `~/.local/state/pre-commit-rebuild/new` and the old one back. Running the
+  step or its undo twice loses nothing. Deleting that `old` folder is a separate, later decision.
+- **After a hook's version changes**, run the same command again before the next commit from a
+  terminal, then `pre-commit-sandbox-sync` in a session. It moves nothing then, and installs only
+  what is missing. A commit would build the new version from caches that sessions can write.
+- The command gives the build empty caches in a new folder under `~/.local/state`, which no session is
+  granted. It refuses, and changes nothing, where the deny is not live, where `PATH` has an entry
+  that a session may write, or where a file directly in `~/.cache` would steer a build.
+- Details: [`sandbox-grants.md`](docs/reference/sandbox-grants.md#rebuilding-the-hook-folder).
+
 ## 2026-12-22 (`fleet-slot share` no longer waits for earlier peaks, and records each task's processor time)
 
 - No action. `share` and `share --hold` are admitted without first running `machine-snapshot peak`,
@@ -483,52 +544,12 @@ decided. To undo it, revert this entry's commit, then apply, and change your hoo
 
   It is a new tool. It copies every installed hook into a hook folder that sessions own,
   `~/.cache/pre-commit-sandbox`, without the network. One run covers every project on the machine.
-  Run it again after a hook's version changed and a terminal has installed the new one. No
+  Run it again after a hook's version changed and `pre-commit-rebuild` has installed the new one. No
   private-layer change.
-- **ACTION, once, after the apply, on each machine where `pre-commit` is used. Don't run the move
-  below yet.** Sessions could write `~/.cache/pre-commit` until now, and the deny keeps what it holds,
-  so the folder has to be replaced. The next commit from a terminal then installs the hooks again,
-  and that rebuild also takes programs from other caches that sessions can write:
-  - `~/.cache/virtualenv`, shown: `pre-commit` takes pip from it to build a Python hook, and an
-    altered copy there ran in a test;
-  - pip's cache and Go's build cache, likely.
-
-  A later entry gives the step for those caches. Wait for it.
-
-  The order is then:
-  1. apply;
-  2. run `pre-commit-sandbox-sync` in a session, as above;
-  3. close the running sessions;
-  4. run the move from a terminal.
-
-  Where the apply said that the path is a symlink, look at the link first. The move:
-
-  ```sh
-  mv ~/.cache/pre-commit ~/.local/state/pre-commit-old && mkdir ~/.cache/pre-commit
-  ```
-
-  It moves the whole folder to `~/.local/state/pre-commit-old`: the installed hooks, their database
-  and the saved patches of unstaged changes. It makes an empty folder in the same line, so the deny
-  always finds one. It touches those two paths and deletes nothing. If
-  `~/.local/state/pre-commit-old` already exists, use another name, or `mv` puts the folder inside
-  it. To undo it:
-
-  ```sh
-  mv ~/.cache/pre-commit ~/.local/state/pre-commit-new && mv ~/.local/state/pre-commit-old ~/.cache/pre-commit
-  ```
-
-  Run the undo only once. A second run moves the restored folder into
-  `~/.local/state/pre-commit-new` and leaves no `~/.cache/pre-commit`. This puts it back:
-
-  ```sh
-  mv ~/.local/state/pre-commit-new/pre-commit ~/.cache/pre-commit
-  ```
-
-  Don't use `pre-commit clean` in place of the move. It deletes the folder, and with it the saved
-  patches of unstaged changes. Deleting the moved folder is a separate, later decision.
-
-  After the move, `pre-commit-sandbox-sync` has no hook to copy until a commit from a terminal has
-  installed the hooks again, over the network.
+- **ACTION, once: replace the hook folder.** Sessions could write it until now, and the deny keeps
+  what it holds. The `pre-commit-rebuild` entry above gives the step, with its order and its
+  undo. Don't move the folder by hand: the next commit would rebuild the hooks from caches that
+  sessions can write.
 - The base's `permissions.deny` now denies every session writes into `~/.cache/pre-commit`, by a
   command or a file tool. A commit from a terminal runs the hooks in it, outside every sandbox. The
   apply makes the folder on Linux. Sessions may still write other folders under `~/.cache` with such

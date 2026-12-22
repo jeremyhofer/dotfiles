@@ -148,8 +148,30 @@ rewritten. It needs no network. The copy can be large, about 1.8 GB on one machi
 hook version installed there, and the tool removes none. Run it in a session:
 
 - when a commit fails while pre-commit installs a hook;
-- after a hook's version changed, once a commit or `pre-commit install-hooks` in a terminal has
-  installed the new one.
+- after a hook's version changed, once `pre-commit-rebuild` in a terminal has installed the new one.
+
+### Rebuilding the hook folder
+
+A person runs `pre-commit-rebuild PROJECT...` from a terminal, with every session closed. Use it once
+after the deny arrives, because sessions could write the folder until then. Use it again when a
+hook's version changes. A commit or `pre-commit install-hooks` would build the hook from caches that
+sessions can write, and run programs from them outside every sandbox.
+
+A build has three ways in for a program that a session wrote. The command closes each:
+
+- **Caches.** The build reads virtualenv's (pip comes from it), Go's, npm's and mise's. Where it
+  downloads, it reads uv's and pip's too. Each gets an empty folder under `~/.local/state/pre-commit-rebuild`, deleted at
+  the end. `XDG_CACHE_HOME` alone would do on Linux for all but npm's. The command also sets each
+  tool's own variable, for macOS.
+- **Configuration above the hook folder.** pip asks `rustc` for its version, and rustup then reads a
+  `rust-toolchain.toml` in any folder above the build, `~/.cache` among them. Such a file can name a
+  program to run. mise and Go look for theirs in the same way. The command refuses while one is there.
+- **The project's own `pre-commit`.** It sits in the project's environment, where a session may write.
+  The command downloads its own copy with uv: the versions and hashes it holds, wheels only, checked
+  before the old folder moves. A change of version makes that list again, as the comment above it says.
+
+It trusts the project's `.pre-commit-config.yaml`, your own configuration files and the programs on
+`PATH`. A commit from a terminal still runs the project's own `pre-commit`.
 
 ## A domain's own grants
 

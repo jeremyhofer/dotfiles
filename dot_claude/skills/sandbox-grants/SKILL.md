@@ -23,7 +23,8 @@ while you wait.
 
 **A commit that fails while `pre-commit` installs a hook** (`Installing environment for …`, then a host
 refused) needs no grant: run `pre-commit-sandbox-sync`, then commit again. It copies the installed hooks
-into the session's own folder. If the hook's version is new, a terminal has to install it first.
+into the session's own folder. If the hook's version is new, a person first runs `pre-commit-rebuild
+PROJECT` from a terminal.
 
 ## 2. The smallest grant that does the job
 
