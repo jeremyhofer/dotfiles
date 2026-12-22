@@ -13,6 +13,8 @@
 #   unnamed file is refused before it reaches main. It fetches nothing: the range starts at the
 #   publish remote's main as last pushed or fetched here, and with none known it exits 2.
 #
+# It warns, without failing, when CHANGELOG.md is over 400 KB, in --changelog-only mode too.
+#
 # Exit: 0 every check passed (or nothing to publish); 1 a check failed; 2 a check could not be made,
 # in which case no line printed before it should be believed.
 #
@@ -45,7 +47,7 @@ while [ $# -gt 0 ]; do
     --remote) [ $# -ge 2 ] || cannot "--remote needs a name"; remote=$2; shift 2 ;;
     --skip-tests) skip_tests=1; shift ;;
     --changelog-only) changelog_only=1; shift ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *) printf 'publish-check: unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
@@ -69,6 +71,12 @@ work=$(mktemp -d "$t/publish-check.XXXXXX") || cannot "cannot make a scratch dir
 trap 'rm -rf "$work"' EXIT
 
 echo "publish-check: $root -> $remote"
+
+# A warning, never a failure: the commit hook refuses a file over 500 KB (git-large-files, in KB of
+# 1024 bytes), and the cut has to come before that. It runs here so the landing gate prints it too.
+if size=$(git cat-file -s HEAD:CHANGELOG.md 2>/dev/null) && [ "$size" -gt $((400 * 1024)) ]; then
+  printf '  warn  changelog: CHANGELOG.md is over 400 KB (%s bytes). Move its oldest entries out, as its head says.\n' "$size"
+fi
 
 # Checks 1, 2, the fetch and the fast-forward belong to publishing itself, not to a landing.
 if [ "$changelog_only" -eq 0 ]; then
@@ -122,6 +130,7 @@ note "$(git rev-list --count "$range") commit(s) to publish"
 
 # 4. Changelog coverage: every added, deleted or renamed deployed path is NAMED in the lines the
 # range adds to CHANGELOG.md. A date rule would let one recent heading "cover" older work.
+# The CHANGELOG-<month>.md archives are not read: moved text would count as newly added.
 git show HEAD:.chezmoiignore > "$work/ignore.raw" 2>/dev/null || cannot ".chezmoiignore is not in HEAD"
 awk '/^[[:space:]]*\{\{/ {exit} /^[[:space:]]*(#|$)/ {next} {print}' "$work/ignore.raw" > "$work/ignore"
 

@@ -1,0 +1,4 @@
+# typo-lint judges added lines, and a cut moves old changelog entries into an archive as added lines.
+# An entry records a released change as it was written, so the archives are not checked.
+[codespell]
+skip = CHANGELOG-*.md

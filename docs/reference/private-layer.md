@@ -925,9 +925,10 @@ Code ignores every write, command and host grant (`allowWrite`, `excludedCommand
 Code's sandboxing page, "Repository settings under an admin-required sandbox", v2.1.285 and later).
 On such a machine a seat's grants go in its launch file (`canonicalLaunchSettings`, passed with
 `--settings`) and grants every seat needs in the user settings fragment; `claudeLocalSettings` and
-`claudeDirSettings` remain for deny and permission rules. The changelog entry of 2026-11-30
-("sandbox grants on a machine with a managed policy") has the steps. [`sandbox-grants.md`](sandbox-grants.md) has
-the layers in full, and `sandbox-grants check` reports each such grant as `INERT` on a machine whose
+`claudeDirSettings` remain for deny and permission rules. The 2026-11-30 entry
+("sandbox grants on a machine with a managed policy") in
+[`CHANGELOG-2026-11.md`](../../CHANGELOG-2026-11.md) has the steps.
+[`sandbox-grants.md`](sandbox-grants.md) has the layers in full, and `sandbox-grants check` reports each such grant as `INERT` on a machine whose
 sandbox is admin-required.
 
 **The root's `settings.local.json` is shared.** Claude Code reads it for every session in the

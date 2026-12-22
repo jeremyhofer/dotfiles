@@ -303,7 +303,7 @@ test-brew-inventory.sh              setup/brew-inventory
 test-check-required-brew-tools.sh   setup/check-required-brew-tools
 test-overlay-doctor.sh              setup/overlay-doctor overlay-skeleton/dot_gitignore_global.example private_dot_local/bin/executable_fleet-decl
 test-preserve-claude-md.sh          setup/preserve-claude-md
-test-publish-check.sh               setup/publish-check
+test-publish-check.sh               setup/publish-check .chezmoiignore
 test-publish-pre-push.sh           .githooks/pre-push setup/publish-check
 test-scaffold-overlay.sh            setup/scaffold-overlay overlay-skeleton/**
 
@@ -363,7 +363,7 @@ exempt setup/chezmoi-safe-apply Brewfile
 exempt run_*.sh run_*.sh.tmpl
 # chezmoi metadata and fragments no suite reads.
 exempt .chezmoitemplates/zprofile.linux
-exempt .gitignore .us-spelling-lint
+exempt .gitignore .us-spelling-lint .codespellrc
 # The nightly audit's register (verify-task-io reads it; no suite does).
 exempt .verify-task-io.toml
 # Configuration and content deployed as is.

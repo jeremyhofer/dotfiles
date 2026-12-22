@@ -4,6 +4,7 @@ AGENTS.md
 CLAUDE.md
 CLAUDE.local.md
 CHANGELOG.md
+CHANGELOG-*.md
 docs/
 
 # Test harness for in-repo helper scripts — source-only, never deployed.

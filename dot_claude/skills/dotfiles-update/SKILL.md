@@ -23,11 +23,13 @@ That is what this walk is for.
 git -C ~/.local/share/chezmoi log -1 --format='%h %ad' --date=short
 
 # 2. Pull both layers
-git -C ~/.local/share/chezmoi pull --ff-only    # refused? the history was rewritten 2026-10-01: see the changelog's top entry
+git -C ~/.local/share/chezmoi pull --ff-only    # refused? history rewritten: see 2026-10-01 in CHANGELOG-2026-10.md at origin/main
 git -C ~/.local/share/chezmoi-overlay pull --ff-only     # if this machine has an overlay
 
 # 3. Read what changed FOR YOU
 #    CHANGELOG.md in the base — only the entries dated after your last apply.
+#    It starts at the date its head gives. If your last apply is older, read the
+#    CHANGELOG-<month>.md files beside it too, back to the month of that apply.
 #    Entries marked ACTION need something done, usually in the overlay.
 
 # 3b. If a diff or apply warns "config file template has changed", regenerate that instance's
@@ -69,9 +71,10 @@ A machine weeks behind has several changelog entries to act on at once, and one 
 apply itself refuse. Take it in this order:
 
 ```sh
-git -C ~/.local/share/chezmoi log -1 --format='%h %ad' --date=short    # note it: the changelog starts here
+git -C ~/.local/share/chezmoi log -1 --format='%h %ad' --date=short    # note it: read the changelog back to here
 git -C ~/.local/share/chezmoi pull --ff-only
 # Read CHANGELOG.md from the top down to that date. List every ACTION before touching anything.
+# If that date is before the start date in its head, read the CHANGELOG-<month>.md files too.
 chezmoi init                                          # regenerate the generated config from the pulled templates
 brew bundle --file ~/.local/share/chezmoi/Brewfile    # macOS: install what the Brewfile now requires
 exec zsh -l                                           # a new login shell, so PATH changes take effect
@@ -85,9 +88,9 @@ chezmoi-overlay diff && chezmoi-overlay apply         # if the machine has a pri
 sh ~/.local/share/chezmoi/setup/overlay-doctor        # overlay compliance, then the assessment again
 ```
 
-**When the changelog has a "Catching up from <date> in one pass" section** whose starting date is
-LATER than the date of the commit you noted, follow it rather than assembling the ACTION list
-yourself: it is written for a machine whose base predates that date, and orders the steps of every
+**When the changelog or an archive has a "Catching up from <date> in one pass" section** whose
+starting date is LATER than the date of the commit you noted, follow it rather than assembling the
+ACTION list yourself: it is written for a machine whose base predates that date, and orders the steps of every
 entry from that date on, private-layer edits before the apply and the terminal steps after it.
 Entries between your commit and that date are not in it, so read those first; an entry newer than
 the section is still yours to read too. If your commit is at or after its starting date, your
@@ -195,6 +198,13 @@ If **you** make a change that will require action on another machine — a renam
 required overlay piece — add an entry to `CHANGELOG.md` in the base, marked **ACTION**, in the same
 commit. It is the only channel another machine has; a machine cannot infer from a diff what it was
 supposed to do about it.
+
+Keep `CHANGELOG.md` small:
+
+- When it passes 400 KB, move the oldest whole months into their `CHANGELOG-<year>-<month>.md` files.
+- When only the present month and the last month are left, move the oldest whole days into their
+  month's archive.
+- When you move entries, change the start date and the list of archives in its head.
 
 ## Machine-specific detail
 

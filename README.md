@@ -123,7 +123,8 @@ chezmoi-overlay diff && chezmoi-overlay apply
 
 Before applying, read [`CHANGELOG.md`](CHANGELOG.md) from the top down to your last update. It
 lists only what an adopted machine has to know, and marks **ACTION** where a private layer has to
-change too, because the base propagates on its own and a private layer does not.
+change too, because the base propagates on its own and a private layer does not. Its head gives the
+date it starts at. If your last update is older, read the monthly archive files it lists too.
 
 If an apply is refused, nothing was written: the report is in
 `~/.local/state/dotfiles/pre-apply-<time>.log`, and `apply-status` shows the refusal. To roll back
