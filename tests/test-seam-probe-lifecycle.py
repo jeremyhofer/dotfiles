@@ -22,9 +22,12 @@ from pathlib import Path
 
 import pytest
 
+from own_process import bystander, signal_if_ours, survives
+
 # The shared fixtures and helpers (seam_probe_lib.py). Registered first, so its asserts report
 # their values as a test's own do.
 pytest.register_assert_rewrite("seam_probe_lib")
+import seam_probe_lib  # noqa: E402
 from seam_probe_lib import (  # noqa: E402
     EMPTY_ROSTER, LIVE, PLAIN, SHIPPED, UUID_A, calls, create_hook, env, fake, install_plugin,
     make_suite, process_env, python_shebang, rows, shipped, sp, summary, tool, trust,
@@ -1144,9 +1147,49 @@ def end_recorded_sessions(recs):
     """SIGTERM every process a pid record in RECS names, as a session's own stop would."""
     for f in recs.glob("*.json"):
         try:
-            os.kill(int(json.loads(f.read_text())["pid"]), signal.SIGTERM)
+            # The session's command line holds its record's path; any other process is left alone.
+            signal_if_ours(int(json.loads(f.read_text())["pid"]), str(f), signal.SIGTERM)
         except (OSError, ValueError, KeyError):
             pass
+
+
+def test_a_pid_record_that_names_another_process_is_not_signalled_at_the_tests_end(tmp_path):
+    with bystander() as other:
+        (tmp_path / "s1.json").write_text(json.dumps({"pid": other.pid, "sessionId": UUID_A}))
+        end_recorded_sessions(tmp_path)
+        assert survives(other)
+
+
+def test_the_fake_stop_signals_no_process_a_stale_record_names(fake, tmp_path):
+    recs, state = tmp_path / "pidrecs", tmp_path / "fake-state"
+    recs.mkdir()
+    state.mkdir()
+    fake["rows"].write_text(json.dumps([{"id": "r1", "sessionId": UUID_A, "state": "working"}]))
+    with bystander() as other:
+        (recs / "r1.json").write_text(json.dumps({"pid": other.pid, "sessionId": UUID_A}))
+        r = subprocess.run([str(tmp_path / "fakebin/claude"), "stop", "r1"], capture_output=True, text=True,
+                           cwd=tmp_path, env={**fake["env"], "FAKE_CLAUDE_SPAWN": "1", "SEAM_PROBE_PID_RECORDS": str(recs)})
+        assert r.returncode == 0 and survives(other), r.stdout + r.stderr
+
+
+def test_the_leak_check_signals_only_a_process_of_its_own_test(tmp_path, monkeypatch):
+    monkeypatch.setattr(seam_probe_lib, "SPAWNED_GRACE", 0.2)
+    listed = tmp_path / "fake-state/spawned.pids"
+    listed.parent.mkdir()
+    with bystander() as other:
+        listed.write_text("%d\n" % other.pid)
+        assert seam_probe_lib.outliving(listed) == []
+        assert survives(other)
+    # The control: one whose command line names the test's directory, as every process the fake starts does.
+    mine = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", str(tmp_path / "x")],
+                            start_new_session=True)
+    try:
+        listed.write_text("%d\n" % mine.pid)
+        assert seam_probe_lib.outliving(listed) == ["%d (a process)" % mine.pid]
+        assert mine.wait(timeout=30) == -signal.SIGKILL
+    finally:
+        mine.kill()
+        mine.wait()
 
 
 def test_attached_stop_a_session_that_needs_kill_is_still_stopped_and_read(fake, tmp_path):

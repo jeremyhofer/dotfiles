@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from own_process import bystander, command_of, survives
+
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-slot"
 # How long a case waits for something it expects to HAPPEN (a process exiting, a line arriving, a
@@ -1582,18 +1584,49 @@ sys.exit(mod.main(argv))
 
 @contextmanager
 def signalled_in_the_window(number, *args, env):
-    """`share` with `args`, sent signal `number` in the window. Its stdin stays open throughout."""
+    """`share` with `args`, sent signal `number` in the window. Its stdin stays open throughout. A caller
+    waits for it with `exit_unreaped`, which leaves it unreaped, so its group can still be signaled after."""
     p = subprocess.Popen([sys.executable, "-c", IN_THE_WINDOW, str(TOOL), str(int(number)), "share", *args],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          env=dict(os.environ, **env), start_new_session=True)
     try:
         yield p
     finally:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)   # a command `share` started and never signalled
-        except ProcessLookupError:
-            pass
+        if p.returncode is None:   # once it is reaped, its pid and group may be another process's
+            try:
+                os.killpg(p.pid, signal.SIGKILL)   # a command `share` started and never signaled
+            except (ProcessLookupError, PermissionError):   # macOS: PermissionError, when only P is left
+                pass
         p.communicate()
+
+
+def exit_unreaped(p):
+    """P's exit status as `Popen.wait` gives it, P left unreaped: until it is reaped, its pid and its
+    group are its own."""
+    seen = []
+    def look():
+        seen.append(os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT))
+        return seen[-1]
+    assert wait_for(look), "it did not end"
+    return seen[-1].si_status if seen[-1].si_code == os.CLD_EXITED else -seen[-1].si_status
+
+
+def test_the_window_runner_signals_no_group_once_its_leader_is_reaped(isolated, monkeypatch):
+    sent = []
+    monkeypatch.setattr(os, "killpg", lambda group, sig: sent.append(group))
+    with signalled_in_the_window(signal.SIGTERM, "--hold", "--cores", "1", "--as", "alpha", *HOLD_ARGV,
+                                 env=budget(isolated)) as p:
+        assert p.wait(timeout=WAIT_BOUND) == 0
+    assert sent == [], "its pid is free for another process by now"
+
+
+def test_the_window_runner_signals_the_group_of_a_leader_that_has_ended_but_is_unreaped(isolated, monkeypatch):
+    sent = []
+    monkeypatch.setattr(os, "killpg", lambda group, sig: sent.append(group))
+    with signalled_in_the_window(signal.SIGTERM, "--hold", "--cores", "1", "--as", "alpha", *HOLD_ARGV,
+                                 env=budget(isolated)) as p:
+        assert exit_unreaped(p) == 0 and p.returncode is None
+    assert sent == [p.pid] and p.returncode == 0
 
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP], ids=["sigterm", "sighup"])
@@ -1601,7 +1634,7 @@ def test_a_signal_just_before_an_admitted_hold_blocks_still_releases_it(isolated
     env = budget(isolated)
     with signalled_in_the_window(number, "--hold", "--cores", "4", "--as", "alpha", *HOLD_ARGV, env=env) as p:
         assert (first_line(p) or "").startswith("admitted ")
-        assert p.wait(timeout=WAIT_BOUND) == 0
+        assert exit_unreaped(p) == 0
         assert "placed" in p.stderr.read()
     assert claim_files(isolated) == [] and len(ends(isolated)) == 1
 
@@ -1613,7 +1646,7 @@ def test_a_signal_just_before_a_waiting_hold_blocks_still_ends_it(isolated):
     # An interval longer than the bound: the wake-up has to come from the signal.
     with signalled_in_the_window(signal.SIGTERM, "--hold", "--cores", "2", "--as", "beta",
                                  "--interval", "600", "--timeout", "900", *HOLD_ARGV, env=env) as b:
-        assert b.wait(timeout=WAIT_BOUND) == 0
+        assert exit_unreaped(b) == 0
         assert "placed" in b.stderr.read() and b.stdout.read() == ""
         assert len(claim_files(isolated)) == 1, "only alpha's claim should be left"
     a.stdin.close()
@@ -1625,7 +1658,7 @@ def test_a_signal_just_before_share_waits_for_its_command_is_still_passed_on(iso
     env = budget(isolated)
     command = [sys.executable, "-c", "import time; time.sleep(600)"]
     with signalled_in_the_window(number, "--cores", "1", "--as", "alpha", "--", *command, env=env) as p:
-        assert p.wait(timeout=WAIT_BOUND) == 128 + number
+        assert exit_unreaped(p) == 128 + number
         assert "placed" in p.stderr.read()
     assert claim_files(isolated) == [] and len(ends(isolated)) == 1
 
@@ -1703,17 +1736,40 @@ AT_ONCE = 10   # a bound well under SLOW and well over a loaded machine's start 
 def slow_snapshot(tmp_path):
     """A machine-snapshot that takes SLOW seconds to answer. Whoever called it is stopped afterwards."""
     stub = tmp_path / "machine-snapshot-slow"
-    stub.write_text(f'#!/bin/sh\necho "$PPID" >> "{tmp_path}/slow.pids"\nexec sleep {SLOW}\n')
+    # Its own pid and its caller's; it sleeps under a name that holds the test's directory.
+    stub.write_text(f'#!/usr/bin/env bash\necho "$$ $PPID" >> "{tmp_path}/slow.pids"\n'
+                    f'exec -a "{tmp_path}/slow-snapshot" sleep {SLOW}\n')
     stub.chmod(0o755)
     try:
         yield {"FLEET_SLOT_SNAPSHOT_CMD": str(stub)}
     finally:
         pids = tmp_path / "slow.pids"
-        for pid in pids.read_text().split() if pids.exists() else []:
-            try:
-                os.killpg(int(pid), signal.SIGKILL)   # the measurer leads its own process group
-            except ProcessLookupError:
-                pass
+        for line in pids.read_text().splitlines() if pids.exists() else []:
+            stub_pid, group = map(int, line.split())
+            # The measurer leads its own process group, and nobody here holds its pid. A stub still
+            # running in that group keeps the group's number from reuse; a stub that has ended leaves
+            # a measurer that ends by itself.
+            if str(tmp_path) + os.sep in command_of(stub_pid):
+                try:
+                    if os.getpgid(stub_pid) == group:
+                        os.killpg(group, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+
+def test_the_slow_snapshot_leaves_a_recorded_pid_that_is_another_process_now(tmp_path):
+    with bystander() as other:
+        with slow_snapshot(tmp_path):
+            (tmp_path / "slow.pids").write_text(f"{other.pid} {other.pid}\n")
+        assert survives(other)
+
+
+def test_the_slow_snapshot_stops_the_group_of_a_stub_that_is_still_running(tmp_path):
+    with slow_snapshot(tmp_path) as slow:
+        # The shell stands in for the measurer: it leads a group of its own and runs the stub.
+        p = subprocess.Popen(["sh", "-c", '"$0"; true', slow["FLEET_SLOT_SNAPSHOT_CMD"]], start_new_session=True)
+        assert wait_for(lambda: (tmp_path / "slow.pids").exists())
+    assert p.wait(timeout=WAIT_BOUND) == -signal.SIGKILL
 
 
 def test_share_is_admitted_and_ends_at_once_while_earlier_peaks_are_slow_to_read(isolated):

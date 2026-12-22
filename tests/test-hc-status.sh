@@ -23,7 +23,20 @@ lacks() { if printf '%s\n' "$2" | grep -qF -- "$3"; then no "$1 ('$3' present)";
 command -v python3 >/dev/null 2>&1 || { echo "FAIL: python3 is required"; exit 1; }
 [ -f "$TOOL" ] || { echo "FAIL: no tool at $TOOL"; exit 1; }
 
-w=$(mktemp -d "$_TMP/test-hc-status.XXXXXX"); trap 'kill "${spid:-0}" 2>/dev/null; rm -rf "$w"' EXIT
+w=$(mktemp -d "$_TMP/test-hc-status.XXXXXX"); trap 'stop_stub; rm -rf "$w"' EXIT
+# Signals the stub only while it is a running job of this shell, so still its own child: once it has
+# ended, or with no stub yet, nothing is signaled.
+stop_stub() {
+  local p
+  for p in $(jobs -pr); do [ "$p" = "${spid:-}" ] && kill "$p" 2>/dev/null; done
+}
+# A stub that has died leaves $spid naming whatever process the system has given that pid since. The
+# stand-in for that process is started in a subshell, so it is no job of this shell.
+other=$(sleep 10 >/dev/null 2>&1 & echo $!)
+spid=$other; stop_stub; sleep 0.5
+if kill -0 "$other" 2>/dev/null; then ok "a recorded pid that is no running stub is left alone"; kill "$other"
+else no "a process that is no running stub was signaled"; fi
+spid=
 fx="$w/fx"; mkdir -p "$fx" "$w/cfg/hc-status"
 export XDG_CONFIG_HOME="$w/cfg" HOME="$w/home" TZ=UTC HC_STATUS_NOW=1793534400
 mkdir -p "$HOME"

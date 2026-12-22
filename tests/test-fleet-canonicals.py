@@ -718,7 +718,9 @@ def test_resume_at_does_not_launch_before_the_reset(fx, leak):
         if select.select([p.stdout], [], [], 60)[0]:
             first = p.stdout.readline()
         time.sleep(3)
-        waiting = p.poll() is None
+        # Looked at without reaping: an ended `p` keeps its pid until `communicate`, so the group
+        # signaled below is its own.
+        waiting = os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None
         launched = leak.args_log()
     finally:
         with contextlib.suppress(OSError):
@@ -727,6 +729,30 @@ def test_resume_at_does_not_launch_before_the_reset(fx, leak):
     chk(waiting and launched == "" and "in 61m" in said and "launching" not in said,
         "resume-at waits for the reset before it launches anything",
         "resume-at did not wait (still running=%s, launched=%r): %s" % (waiting, launched, said))
+
+
+def test_resume_at_wait_check_signals_only_an_unreaped_tool(fx, leak, monkeypatch, tmp_path):
+    # The case above ends with a signal to the group `p` leads. A tool that has ended must still be
+    # unreaped then, or its pid could be a stranger's. A stand-in that ends at once shows it.
+    stub = tmp_path / "ends-at-once"
+    stub.write_text("#!/bin/sh\n")
+    stub.chmod(0o755)
+    monkeypatch.setitem(globals(), "TOOL", stub)
+    real_killpg, unreaped = os.killpg, []
+
+    def killpg(pid, sig):
+        try:
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            unreaped.append(False)  # reaped: send nothing
+            return
+        unreaped.append(True)
+        real_killpg(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    with pytest.raises(AssertionError, match="resume-at did not wait"):
+        test_resume_at_does_not_launch_before_the_reset(fx, leak)
+    chk(unreaped == [True], "the wait check signals the group only while the tool is unreaped", unreaped)
 
 
 # ============================================================================== the handoff pointer

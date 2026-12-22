@@ -236,16 +236,16 @@ test-lint-tasknames-allowances.py  private_dot_local/bin/executable_lint-tasknam
 test-lint-tasknames-walk.py        private_dot_local/bin/executable_lint-tasknames
 test-lint-tasknames-mise.py        private_dot_local/bin/executable_lint-tasknames
 test-lint-tasknames-staged.py      private_dot_local/bin/executable_lint-tasknames
-test-loop-time.py                   private_dot_local/bin/executable_loop-time private_dot_local/bin/executable_fleet-slot
+test-loop-time.py                   private_dot_local/bin/executable_loop-time private_dot_local/bin/executable_fleet-slot tests/own_process.py
 test-loop-declarations.py           private_dot_local/bin/executable_loop-time loops/*.toml tests/test-* tools/nx/suites.js
 test-machine-log.py                private_dot_local/bin/executable_machine-log .chezmoidata/sandbox-grants.toml dot_claude/tooling-reference.md
-test-seam-probe.py                  private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
-test-seam-probe-lifecycle.py        private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
-test-seam-probe-takeover.py         private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
+test-seam-probe.py                  private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
+test-seam-probe-lifecycle.py        private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
+test-seam-probe-takeover.py         private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
 test-seam-probe-classify.py         private_dot_local/share/seam-probe/suites/session-lifecycle/classify.py
-test-seam-probe-overlap.py          private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
-test-seam-probe-deny-missing.py     private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py
-test-fleet-slot.py                  private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_fleet-decl
+test-seam-probe-overlap.py          private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
+test-seam-probe-deny-missing.py     private_dot_local/bin/executable_seam-probe private_dot_local/share/seam-probe/** tests/seam_probe_lib.py tests/own_process.py
+test-fleet-slot.py                  private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_fleet-decl tests/own_process.py
 # disk-audit reads the repository's own fleet-manifest rule only through its documentation, and its daily timer unit is a deployed file the suite does not render.
 test-disk-audit.py                  private_dot_local/bin/executable_disk-audit
 test-fleet-wait.py                  private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox

@@ -34,17 +34,39 @@ bad() { printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; fail=$((fail+1)); }
 
 TMP=$(mktemp -d "$_TMP/test-claude-context-probe-fleet.XXXXXX") || exit 1
 STATE="$TMP/state"; FHOME="$TMP/home"
+# The stand-ins are children of stubs that have ended, so no shell holds their pids, and the system may
+# give a recorded pid to another process. Each stand-in is a `sleep` under a name only this run has, as
+# argv[0]; a pid is signaled only while it still carries that name, and not when `ps` cannot say.
+export FAKE_STANDIN="ccprobe-standin:$TMP" FAKE_STANDIN_LIB="$TMP/standin.sh"
+cat > "$FAKE_STANDIN_LIB" <<'EOF'
+kill_standin() { case $(ps -ww -o command= -p "$1" 2>/dev/null) in "$FAKE_STANDIN "*) kill "$1" 2>/dev/null ;; esac; }
+# Waits until the process just started has taken the name: until then kill_standin would pass it over.
+settle() {
+  local i=0 c
+  while c=$(ps -ww -o command= -p "$1" 2>/dev/null) && [ "$i" -lt 500 ]; do
+    case $c in "$FAKE_STANDIN "*) return ;; esac
+    sleep 0.01; i=$((i+1))
+  done
+}
+EOF
+. "$FAKE_STANDIN_LIB"
 # A zombie's parent (the zombie mode's stand-in for a process that never reaped its child) is killed too.
-reap_stub() { local p; [ -f "$STATE/rows" ] && while IFS='|' read -r _ _ pid _; do kill "$pid" 2>/dev/null; done < "$STATE/rows"
-  [ -f "$STATE/zparents" ] && while read -r p; do kill "$p" 2>/dev/null; done < "$STATE/zparents"; return 0; }
+# The files are removed once read: their pids are not to be signaled twice.
+reap_stub() { local p; [ -f "$STATE/rows" ] && while IFS='|' read -r _ _ pid _; do kill_standin "$pid"; done < "$STATE/rows"
+  [ -f "$STATE/zparents" ] && while read -r p; do kill_standin "$p"; done < "$STATE/zparents"
+  rm -f "$STATE/rows" "$STATE/zparents"; return 0; }
 cleanup_stub() { reap_stub; rm -rf "$TMP"; }
 trap cleanup_stub EXIT
+# A trapped signal waits for the command in front to end, so the probe that is running starts no
+# stand-in after the cleanup has read the files.
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 # The stub's shebang names bash by its path, found once here: `#!/usr/bin/env bash` made each of the
 # suite's ~1,000 stub calls two launches (env, then bash) plus a PATH search by execve.
 _bash=$(command -v bash) || { echo "FAIL: no bash on PATH"; exit 1; }
 { printf '#!%s\n' "$_bash"; cat <<'EOF'
 S=$FAKE_STATE; mode=${FAKE_MODE:-normal}
+. "$FAKE_STANDIN_LIB"
 # Builtins wherever one does the job: this stub runs about 900 times a suite, and on a managed Mac
 # each launch from a system path costs about 8 ms of security policy (/bin/mkdir, /usr/bin/touch,
 # mv, wc, ps, 2026-12-05), which made the suite's launches most of its 194 s there.
@@ -66,7 +88,8 @@ spawn() {
   if [ "$mode" = zombie ]; then
     # a child that has exited, under a parent that never waits for it: the child stays a zombie
     local f; f=$(mktemp "$S/z.XXXXXX")
-    bash -c 'true & echo $! > "$1"; echo $$ >> "$2"; exec sleep 60' _ "$f" "$S/zparents" </dev/null >/dev/null 2>&1 &
+    bash -c 'true & echo $! > "$1"; echo $$ >> "$2"; exec -a "$3" sleep 60' _ "$f" "$S/zparents" "$FAKE_STANDIN" </dev/null >/dev/null 2>&1 &
+    settle $!
     while [ ! -s "$f" ]; do sleep 0.01; done
     # Reported once the child has exited, not after a fixed 0.2 s: zombie mode makes one per
     # listing, so the fixed sleep was most of the suite's zombie section (14 s, 2026-12-05). Exited
@@ -75,7 +98,10 @@ spawn() {
     local zp st i=0; read -r zp < "$f"
     while pstate "$zp"; case $st in Z*|'') false ;; *) [ $i -lt 200 ] ;; esac; do sleep 0.01; i=$((i+1)); done
     echo "$zp"
-  else sleep 300 </dev/null >/dev/null 2>&1 & echo $!; fi
+  else
+    ( exec -a "$FAKE_STANDIN" sleep 300 ) </dev/null >/dev/null 2>&1 &
+    settle $!; echo $!
+  fi
 }
 list_rows() {
   local out="" first=1 id name pid sid cwd new="" changed=0
@@ -103,7 +129,7 @@ case "${1:-}" in
     printf 'rm %s\n' "$2" >> "$S/log"
     while IFS='|' read -r id name pid sid cwd; do
       if [ "$id" = "$2" ] || [ "$name" = "$2" ]; then
-        kill "$pid" 2>/dev/null
+        kill_standin "$pid"
         [ "$mode" = rmkeeps ] && printf '%s|%s|%s|%s|%s\n' "$id" "$name" "$pid" "$sid" "$cwd" >> "$S/rows.new"
         [ "$mode" = rmeats ] && rm -f "$FAKE_HOME/.claude/projects/proj/$sid.jsonl"
       else
@@ -338,6 +364,51 @@ kept=$(sed -n 's/^kept: //p' <<< "$out")
 [ -n "$kept" ] && [ -d "$kept" ] && ok "--fleet --keep leaves the temp dir and prints it" || bad "keep" "$out"
 rm -rf "$kept"
 cleaned && ok "sessions are still removed with --keep" || bad "cleanup with --keep" "$(cat "$STATE/log")"
+
+printf '\n== a recorded pid that now names another process is left alone ==\n'
+# The pids in the stub's files outlive the stand-ins, so the system may give one to any process. Each
+# case records a process this shell started, which is no stand-in, and cleans up.
+running_job() { local p; for p in $(jobs -pr); do [ "$p" = "$1" ] && return 0; done; return 1; }
+# Ends the process $1, a job of this shell; true when nothing but this KILL had signaled it.
+spared() { running_job "$1" && kill -9 "$1" 2>/dev/null; wait "$1" 2>/dev/null; [ $? -eq 137 ]; }
+# Starts that process, in $other, and waits until it is `sleep`: before the exec it is still a copy of
+# this shell, whose own handlers would take a TERM.
+unrelated() {
+  local i=0
+  sleep 30 </dev/null >/dev/null 2>&1 & other=$!
+  while [ "$i" -lt 500 ]; do
+    case $(ps -ww -o command= -p "$other" 2>/dev/null) in sleep\ *) return ;; esac
+    sleep 0.01; i=$((i+1))
+  done
+}
+rm -rf "$STATE" "$FHOME"; mkdir -p "$STATE" "$FHOME"
+unrelated
+printf 'idx|n|%s|s|d\n' "$other" > "$STATE/rows"
+FAKE_MODE=normal "$TMP/claude" rm idx
+spared "$other" && ok "the stub's rm leaves it running" || bad "the stub's rm signaled a process it did not start"
+unrelated
+printf 'idx|n|%s|s|d\n' "$other" > "$STATE/rows"
+reap_stub
+spared "$other" && ok "the cleanup leaves a row's pid running" || bad "the cleanup signaled a row's pid it did not start"
+unrelated
+echo "$other" > "$STATE/zparents"
+reap_stub
+spared "$other" && ok "the cleanup leaves a zombie parent's pid running" || bad "the cleanup signaled a parent it did not start"
+# The control: a stand-in the stub did start is stopped.
+rm -rf "$STATE" "$FHOME"; mkdir -p "$STATE" "$FHOME"
+FAKE_MODE=normal HOME="$FHOME" "$TMP/claude" --bg -n ccprobe-fleet-x -- hi
+IFS='|' read -r _ _ standin _ < "$STATE/rows"
+kill -0 "$standin" 2>/dev/null; up=$?
+reap_stub
+i=0; while kill -0 "$standin" 2>/dev/null && [ "$i" -lt 500 ]; do sleep 0.01; i=$((i+1)); done
+[ "$up" -eq 0 ] && ! kill -0 "$standin" 2>/dev/null && ok "the cleanup stops a stand-in the stub started" || bad "a stand-in survived the cleanup" "up=$up pid=$standin"
+
+printf '\n== no stand-in outlives the suite ==\n'
+reap_stub
+# A stand-in's line starts with the name; awk's own line only carries it in an argument.
+left() { ps -ww -A -o command= | awk -v n="$FAKE_STANDIN " 'index($0, n) == 1 { c++ } END { print c + 0 }'; }
+i=0; while [ "$(left)" != 0 ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+[ "$(left)" = 0 ] && ok "every stand-in was stopped" || bad "stand-ins left running" "$(left)"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

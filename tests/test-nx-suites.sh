@@ -225,10 +225,29 @@ echo "== a suite past its deadline is killed with its whole process group"
 # suite and the deadline, and leave neither process alive. The control is a quick suite under the same
 # deadline: it passes. The deadline and the bounds are generous because the elapsed time includes Nx's
 # own start, which load stretches (a 3 s deadline failed under load on the work machine).
+# Kills PID only while its command line holds MARK. The hanging suite's two processes carry this run's
+# scratch directory as an argument.
+kill_if_ours() { case $(ps -ww -o command= -p "$1" 2>/dev/null) in *"$2"*) kill -9 "$1" 2>/dev/null ;; esac; }
+mark=${tmp##*/}/
+# A pid read from a file may be another process's by the time it is killed: one without the mark is
+# left (a TERM then ends it, 143), and one with it is killed (137).
+sleep 30 & other=$!
+perl -e 'sleep 30' "$tmp/own" & own=$!
+n=0
+while [ "$n" -lt 100 ]; do
+  case "$(ps -ww -o command= -p "$other" 2>/dev/null)|$(ps -ww -o command= -p "$own" 2>/dev/null)" in
+    sleep*"|perl"*) break ;; esac
+  sleep 0.05; n=$((n + 1))
+done
+kill_if_ours "$other" "$mark"; kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
+[ $? -eq 143 ] && ok "the cleanup leaves a pid that is another process now" || bad "the cleanup killed a process it did not start" "$other"
+kill_if_ours "$own" "$mark"; wait "$own" 2>/dev/null
+[ $? -eq 137 ] && ok "...and kills one of this run" || bad "the cleanup left a process of this run" "$own"
 cat > "$ws/tests/test-zz-hang.sh" <<'EOF'
 #!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)
-sleep 3000 &
+[ "$#" -gt 0 ] || exec sh "$0" "$here/leader-mark"
+perl -e 'sleep 3000' "$here/child-mark" &
 echo $! > "$here/child.pid"
 echo $$ > "$here/leader.pid"
 while :; do sleep 1000; done
@@ -260,7 +279,7 @@ for f in child leader; do
 done
 [ -s "$ws/tests/child.pid" ] || alive="$alive (the suite never started)"
 [ -z "$alive" ] && ok "neither the suite nor its background child survives" \
-  || { bad "no process of the suite survives" "alive:$alive"; for f in child leader; do kill -9 "$(cat "$ws/tests/$f.pid" 2>/dev/null)" 2>/dev/null; done; }
+  || { bad "no process of the suite survives" "alive:$alive"; for f in child leader; do kill_if_ours "$(cat "$ws/tests/$f.pid" 2>/dev/null)" "$mark"; done; }
 rm -f "$ws/tests/test-zz-hang.sh" "$ws/tests/test-zz-quick.sh" "$ws/tests/child.pid" "$ws/tests/leader.pid"
 grep -vE '^(test-zz-hang.sh|test-zz-quick.sh) ' "$ws/tests/coverage.map" > "$tmp/map.ws" && cp "$tmp/map.ws" "$ws/tests/coverage.map"
 git -C "$ws" add -A
