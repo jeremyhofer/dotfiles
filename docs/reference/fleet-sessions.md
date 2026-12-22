@@ -105,6 +105,34 @@ launches every seat as it always did. In a record with roles, `fleet-canonicals 
 seat's role, its program manager and the repositories it may write. A builder seat's line ends with
 "Ask `<program manager>` for changes here". Setting up a seat: [`setting-up-a-seat.md`](setting-up-a-seat.md).
 
+## The standing stops
+
+A stop is something the director has told every seat not to do until further word. A message that
+carries one is no proof that a seat has it, so the launch carries it. The director keeps the stops in
+one file, `standing-stops.md`, in its own request folder (`$FLEET_REQUESTS/<director>/`). The director
+is the seat whose `canonicalRole` is `director`.
+
+`fleet-canonicals` reads the file at every start, refresh, resume and ad hoc launch, so a change needs
+no apply. Its text opens the first prompt, above any order, handoff or task. It stands as written,
+between a BEGIN and an END line. Both carry a code drawn for that launch, so no line of the file can
+end the block early. A running session does not reread it: send it a new stop by message.
+
+With no stop on, the file says so. The prompt says that the stops could not be read, and to ask the
+director before any work, when the file is:
+
+- missing, empty or unreadable;
+- not a plain file (a symbolic link, a FIFO, a folder);
+- over 16,000 bytes, not UTF-8, or holding a NUL byte.
+
+The launch goes on in each case. The same notice appears when the record names two directors, or
+cannot be read. A record with no `canonicalRole`, or only `independent` ones, has no director, and its
+launches carry nothing.
+
+The cap keeps the whole prompt, one argument of `claude`, well under Linux's 128 KiB limit for one.
+Another seat cannot write the file. Its sandbox may write only its own request folder, and its
+settings deny its file tools the director's ("Requesting a lifecycle action"). A command that the
+sandbox excludes runs outside that bound.
+
 ## Where every file lives
 
 | Path | Written by | Holds | Backed up |
@@ -116,6 +144,7 @@ seat's role, its program manager and the repositories it may write. A builder se
 | `$FLEET_REQUESTS/<requester>/<id>.request.json` (default `~/.local/state/fleet-requests`) | `request` (written to a temp file, then renamed) | a queued lifecycle request: `id`, `time` (epoch seconds), `verb`, `name`, `reason`, `requester`. The folder is the requester: a seat may write only its own (its `--settings`, at launch), and a `requester` field naming anyone else is refused as forged | no |
 | `$FLEET_REQUESTS/<requester>/<id>.running.json`, `<id>.served.json`, `<id>.cancelled.json` | `serve-requests`; `request cancel` | the same request, while its verb runs, once it is done with, or once withdrawn; removed after seven days | no |
 | `$FLEET_REQUESTS/<requester>/<id>.result.json` | `serve-requests`; `request cancel` | the outcome (`done`, `failed`, `refused` or `cancelled`), the check that refused it, the verb's output; or `waiting`, with the time the wait began, while a request for a working session stays queued; removed after seven days | no |
+| `$FLEET_REQUESTS/<director>/standing-stops.md` | the director | the stops every launch's first prompt shows ("The standing stops") | no |
 | `$FLEET_REQUESTS/PAUSED` | the human | while it exists, the runner refuses every request | no |
 | `$FLEET_REQUESTS/audit.jsonl` | `serve-requests` | one line per served or withdrawn request; the rate limits are counted from it. A line holds the id, verb, name and requester, never the reason (the request and its result keep that). Its id and name are never cut, and its other free-text fields are cut to 128 characters. Intake refuses an id or a name over 128. That refusal's line holds the first 128, and so does the line of a withdrawn file with such an id, or with such a name (a short-id request a seat wrote by hand). Each is marked `id_cut` or `name_cut`, with the whole text's sha256. In the root, which no seat may write, so a grant to write a request is not one to rewrite the history. Until 2026-12-05 it was `$FLEET_STATE/requests-audit.jsonl`, which the first pass copies here | no |
 | `$FLEET_STATE/seat-lines/<name>.md` | each launch of a seat that has role lines or duties | the one file handed to `claude` as `--append-system-prompt-file`: role lines, then duties | no |

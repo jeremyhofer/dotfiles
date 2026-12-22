@@ -32,6 +32,17 @@ Entries are newest first.
 
 ---
 
+## 2026-12-21 (every first prompt of a launch shows the standing stops file; ACTION on a machine whose fleet record names a director: write the file)
+
+- `fleet-canonicals` opens the first prompt of every start, refresh, resume and ad hoc launch with
+  `standing-stops.md`. It comes from the request folder of the seat whose `canonicalRole` is `director`
+  (`~/.local/state/fleet-requests/<that seat>/`). It is read at each launch, so a change needs no apply.
+- **ACTION, on each such machine, after the apply.** The director writes the file. With no stop on, it
+  says so. Until it exists, every launch's prompt says that the stops could not be read, and to ask the
+  director before any work. The director's own launch says to write the file and to ask the human.
+  The launch still goes on.
+- A record with no `canonicalRole`, or only `independent` ones, is unaffected.
+
 ## 2026-12-21 (sessions are denied writes into `~/.cache/pre-commit`; ACTION where `pre-commit` is used)
 
 - **ACTION, after the apply: a session's commit fails in a project that uses `pre-commit`, until

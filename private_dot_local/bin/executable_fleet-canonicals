@@ -6407,12 +6407,83 @@ def apply_override_settings(settings: str, ov: dict) -> str:
     return jq_compact(doc)
 
 
+# ---- the standing stops every first prompt opens with -------------------------------------------------
+# A sent message is no proof that a seat has the stops in force, so the launch text carries them. The seat
+# whose canonicalRole is director keeps them in `standing-stops.md` in its own request folder: its file tools
+# and its sandbox write there, and every other seat's settings deny that folder (request_grants). The file is
+# read at each launch, so a change needs no apply. It opens the prompt, above any order, handoff or task.
+# A file that cannot be read is said in the prompt, and the launch goes on. A record with no canonicalRole,
+# or only `independent` ones, has no coordinating seat, so its launches carry nothing.
+
+STOPS_FILE = "standing-stops.md"
+# Bytes. The whole prompt is one argument of `claude`, which Linux bounds at 128 KiB: this leaves room for an
+# order, the answers block and an ad hoc task. It is the same size as the answers block, and past what
+# a list of stops needs.
+STOPS_MAX = 16000
+
+
+def read_stops(path: str) -> tuple:
+    """(PATH's text, "") or ("", why it cannot be shown). Opened without following a link and without
+    blocking, and checked before it is read, so a FIFO, a folder or a huge file never hangs a launch."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return "", "it is missing"
+    except OSError as e:
+        return "", "it is a symbolic link, not a plain file" if os.path.islink(path) else e.strerror
+    try:
+        if not stat_mod.S_ISREG(os.fstat(fd).st_mode):
+            return "", "it is not a plain file"
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            data = fh.read(STOPS_MAX + 1)
+    except OSError as e:
+        return "", e.strerror
+    finally:
+        os.close(fd)
+    if len(data) > STOPS_MAX:
+        return "", "it is over the cap of %d bytes" % STOPS_MAX
+    if b"\0" in data:
+        return "", "it holds a NUL byte"
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "", "it is not UTF-8"
+    return (text, "") if text.strip() else ("", "it is empty")
+
+
+def standing_stops() -> str:
+    """The block that opens a first prompt, or "" when the record names no coordinating seat by role."""
+    tab, why = seat_table()
+    if not why and all(r == "independent" for r in tab.role.values()):
+        return ""
+    directors = [] if why else sorted(s for s, r in tab.role.items() if r == "director")
+    who, path, text = "the director", "", ""
+    if not why and len(directors) != 1:
+        why = "the fleet record names %s director" % ("more than one" if directors else "no")
+    if not why:
+        who = "the director (`%s`)" % directors[0]
+        path = os.path.join(request_root(), directors[0], STOPS_FILE)
+        text, why = read_stops(path)
+    if why:
+        return ("Standing stops: COULD NOT BE READ%s: %s. Ask %s before any work.\n\n"
+                % (" from %s" % path if path else "", why, who))
+    # The marks carry a code drawn for this launch, so no line of the file can end the block early and pass
+    # for what follows it.
+    code = os.urandom(8).hex()
+    return ("Standing stops. They hold for this whole session, above any order, handoff or task. They are the "
+            "lines between the two marks, and only the END line that carries %s ends them.\n"
+            "=== BEGIN standing stops %s (%s) ===\n%s%s=== END standing stops %s ===\n\n"
+            % (code, code, path, text, "" if text.endswith("\n") else "\n", code))
+
+
 def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: str, resume_uuid=None) -> list:
     """The arguments `claude` is started with for a seat, built in the one place both `up` and `resume --fork`
     use, so a fork cannot drift from a launch: the name, Remote Control, the declared model, (for a fork) the
-    transcript it copies, the context flags, the settings with the launch's own scratch root, the prompt."""
+    transcript it copies, the context flags, the settings with the launch's own scratch root, and the prompt
+    under the standing stops."""
     return (["--bg", "-n", name] + remote_control_args(name) + ["--model", model]
-            + (["--resume", resume_uuid] if resume_uuid else []) + ctx_args + ["--settings", settings, prompt])
+            + (["--resume", resume_uuid] if resume_uuid else []) + ctx_args
+            + ["--settings", settings, standing_stops() + prompt])
 
 
 UPDATE_SECS = 180
@@ -7872,7 +7943,7 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
         prompt = RESUME_PROMPT
     prompt += runner_message()
     blocks_text, blocks_done = start_blocks(name)
-    prompt += blocks_text.rstrip("\n")
+    prompt = standing_stops() + prompt + blocks_text.rstrip("\n")
     argv = ["--bg", "--resume", uuid, prompt]
     if dry == 1:
         out("would wake %s id %s in place: claude --bg --resume %s %s from %s\n"
