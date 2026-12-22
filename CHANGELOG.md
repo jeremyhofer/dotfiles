@@ -58,7 +58,9 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
 A new tool, `fleet-stop`, deploys to `~/.local/bin`. It keeps one record of the stops and holds that are on (`start`,
 `end`, `hold`, `list`, `check`), in each seat's own `stops.jsonl` under the request queue's folder, and reads the queue's
 `PAUSED` file as a stop on everything without touching it. A seat's start text lists the stops and holds that are on.
-The request runner refuses every request under a stop on everything. It does the same while the record can't be read.
+Under a stop on everything, or while the record of stops can't be read, the request runner serves `down` and refuses every
+other verb. `down` only ends work, so its result says which of the two it passed. Its handoff check stays, and a `PAUSED`
+file still refuses it.
 The CI trigger doesn't check the record yet. `fleet-stop` reads and appends only a regular file with one link, of at most 16 MiB, and follows no link.
 A stop started with `--asked-by <seat>` may be ended by that seat too.
 `start` and `hold` print the seats that run, for whoever starts the stop to send its message to.

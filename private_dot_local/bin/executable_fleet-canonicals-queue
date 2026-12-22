@@ -53,8 +53,8 @@ directory $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals) that every sea
   <requester>/presence.jsonl      the writer's `set` and `clear` records of the presence mark, appended and
                                   never rewritten; opened without following a link (the section "the
                                   presence mark", above CHECKS, has the rules)
-  <requester>/stops.jsonl         `fleet-stop`'s records; the runner refuses every request under a stop on
-                                  everything, or while the record cannot be read
+  <requester>/stops.jsonl         `fleet-stop`'s records; under a stop on everything, or while the record
+                                  cannot be read, the runner serves `down` and refuses every other verb
   <requester>/left.jsonl          `leave`'s messages, and which of them a seat was shown (the section
                                   "messages left for a seat", above CHECKS)
   PAUSED                          while it exists, every request is refused
@@ -2330,15 +2330,22 @@ def check_paused(req: dict, ctx: Pass, path: Path) -> str | None:
 
 
 def check_stops(req: dict, ctx: Pass, path: Path) -> str | None:
-    """A stop on everything refuses every request. One that covers less refuses none here: the queue
-    does not know what a seat will change. A record that cannot be read refuses too, as `fleet-stop
-    check` never reads one as clear."""
+    """A stop on everything refuses every verb but `down`. One that covers less refuses none here: the
+    queue does not know what a seat will change. A record that cannot be read refuses too, as `fleet-stop
+    check` never reads one as clear. `down` only ends work, so it passes both, and its result says which
+    (serve_one): one broken record must not keep a seat running. PAUSED is check_paused's, which lets no
+    verb through."""
     try:
         hits = [line for e, line in stops_on() if e["covers"] == "all"]
     except (Exception, SystemExit):     # fleet-stop's own die has said why on stderr
-        return ("the record of stops could not be read (`fleet-stop list` says why), and an unread "
-                "record is never taken as clear")
-    return f"a stop on everything is on: {hits[0]}" if hits else None
+        why = "the record of stops could not be read (`fleet-stop list` says why)"
+        refusal = why + ", and an unread record is never taken as clear"
+    else:
+        why = refusal = f"a stop on everything is on: {hits[0]}" if hits else None
+    if why and req["verb"] == "down":
+        req["_stops"] = why
+        return None
+    return refusal
 
 
 def check_age(req: dict, ctx: Pass, path: Path) -> str | None:
@@ -4019,6 +4026,9 @@ def serve_one(path: Path, ctx: Pass) -> None:
     if not check:
         outcome, detail = execute(req, ctx)
         os.replace(claimed, served)
+        if req.get("_stops"):
+            # Last, so that `follow`, which prints a done result's last lines, shows it.
+            detail = f"{detail.rstrip()}\nThe queue lets `down` through: {req['_stops']}"
     result = {"id": rid, "at": now(), "verb": req.get("verb"), "name": req.get("name"),
               "requester": req.get("requester"), "reason": req.get("reason"),
               "outcome": outcome, "check": check or None}

@@ -615,8 +615,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     acting on another (unless the requester is on request-any), one asking
                     for itself a verb request-own-verbs leaves out, a self-refresh
                     (unless allow-self-refresh), over the rate limits (3 per canonical, 10 for
-                    the fleet, per hour), while $FLEET_REQUESTS/PAUSED exists, while a stop on everything that
-                    `fleet-stop` holds is on or its record cannot be read, a request whose
+                    the fleet, per hour), while $FLEET_REQUESTS/PAUSED exists, a verb other than
+                    `down` while a stop on everything that `fleet-stop` holds is on or its
+                    record cannot be read (a `down` is served then, and its result says which;
+                    PAUSED refuses a `down` too), a request whose
                     requester field is not its folder (forged), up/refresh/resume at 85%
                     of the 7-day window (unless exempt, or while `claude-usage-override status`
                     reports an override active), up/resume in an untrusted workspace,

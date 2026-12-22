@@ -17,8 +17,8 @@ What it must do:
     for this machine, warns about a running one, and takes at most 40 lines a message;
   * the launcher shows each message once, under "Messages left for you", after any order and before the
     handoff, and records it as shown only when the start worked;
-  * the launcher shows the stops that are on, and the runner refuses every request under a stop on
-    everything, or when the record of stops cannot be read.
+  * the launcher shows the stops that are on, and under a stop on everything, or when the record of
+    stops cannot be read, the runner serves `down` and refuses every other verb.
 """
 import importlib.util
 import json
@@ -242,17 +242,6 @@ def test_a_record_of_stops_that_cannot_be_read_is_said_and_the_seat_starts(fleet
     assert STOPS in p and "could not be read" in p
 
 
-@pytest.mark.parametrize("verb", ["up", "down", "refresh"])
-def test_the_runner_refuses_every_request_under_a_stop_on_everything(fleet, verb):
-    sid = stop(fleet, "director-canonical", "start", "--covers", "all", "--why", "everything is wrong")
-    fleet.plant("r1", verb, SEAT, SENDER)
-    fleet.serve()
-    doc = fleet.result_doc("r1")
-    assert (doc["outcome"], doc["check"]) == ("refused", "stops"), doc
-    assert sid in doc["detail"] and "everything is wrong" in doc["detail"]
-    assert "--bg" not in fleet.log.read_text()
-
-
 def test_the_runner_serves_under_a_stop_that_covers_less_or_does_not_count(fleet):
     stop(fleet, SENDER, "start", "--covers", "repo:alpha", "--why", "x")
     stop(fleet, SENDER, "hold", "--tool", "ci", "--until", "+1h", "--why", "x")
@@ -264,13 +253,90 @@ def test_the_runner_serves_under_a_stop_that_covers_less_or_does_not_count(fleet
     assert fleet.result_doc("r1")["outcome"] == "done", fleet.result_doc("r1")
 
 
-def test_the_runner_refuses_when_the_record_of_stops_cannot_be_read(fleet):
+# ---- `down` under a stop on everything, or with a record that cannot be read --------------------
+
+VERBS = ("up", "down", "refresh", "resume", "init", "adhoc")
+ASKER = "director-canonical"    # may act on another seat, so only the stops stand in a verb's way
+THROUGH = "The queue lets `down` through: "
+CASES = ["stop on everything", "unread record"]
+
+
+def block(fleet, case):
+    """Put CASE in place; return what a result must say of it."""
+    if case == "stop on everything":
+        sid = stop(fleet, ASKER, "start", "--covers", "all", "--why", "everything is wrong")
+        return ["a stop on everything is on", sid, "everything is wrong"]
     (fleet.Q / "beta-canonical").mkdir(parents=True)
     os.mkfifo(fleet.Q / "beta-canonical" / "stops.jsonl")
-    fleet.plant("r1", "up", SEAT, SENDER)
+    return ["the record of stops could not be read"]
+
+
+def running_seat(fleet):
+    fleet.live_row("cccc3333", SEAT, "done", "s-gamma")
+    fleet.transcript("s-gamma", "ended")
+
+
+def ask(fleet, verb, name=SEAT):
+    """Plant a well-formed request for VERB and serve it; return its result."""
+    fleet.plant("r1", verb, name, ASKER)
+    if verb == "adhoc":
+        req = fleet.qp("r1", "request")
+        doc = json.loads(req.read_text())
+        doc.update(name="adhoc-x", dir=str(fleet.T), model="sonnet", prompt="look")
+        req.write_text(json.dumps(doc))
     fleet.serve()
-    doc = fleet.result_doc("r1")
-    assert (doc["outcome"], doc["check"]) == ("refused", "stops") and "could not be read" in doc["detail"], doc
+    return fleet.result_doc("r1")
+
+
+def test_the_cases_send_every_verb_the_queue_takes(fleet):
+    assert VERBS == fleet.q.VERBS
+
+
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("verb", [v for v in VERBS if v != "down"])
+def test_the_runner_refuses_every_verb_but_down(fleet, verb, case):
+    said = block(fleet, case)
+    doc = ask(fleet, verb)
+    assert (doc["outcome"], doc["check"]) == ("refused", "stops"), doc
+    assert all(x in doc["detail"] for x in said) and THROUGH not in doc["detail"], doc
+    assert "--bg" not in fleet.log.read_text()
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_the_runner_serves_down_and_its_result_says_why_it_might_not_have(fleet, case):
+    running_seat(fleet)
+    said = block(fleet, case)
+    doc = ask(fleet, "down")
+    assert doc["outcome"] == "done", doc
+    assert "rm cccc3333" in fleet.log.read_text(), fleet.log.read_text()
+    last = doc["output"].splitlines()[-1]
+    assert last.startswith(THROUGH) and all(x in last for x in said), doc["output"]
+    read = fleet.call(fleet.q.follow_wait, "down", SEAT, "3", 1.0, fleet.qp("r1", "result"))
+    assert read.status == 0 and last in read.out, read
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_down_keeps_its_handoff_check(fleet, case):
+    running_seat(fleet)
+    fcq._pointer_set_at(fleet, SEAT, fcq.TRANSCRIPT_START - 3600)
+    said = block(fleet, case)
+    doc = ask(fleet, "down")
+    assert doc["outcome"] == "failed" and "PREDATES the session" in doc["output"], doc
+    assert "cccc3333" not in fleet.log.read_text(), fleet.log.read_text()
+    assert all(x in doc["output"].splitlines()[-1] for x in said), doc["output"]
+
+
+def test_a_down_with_no_stop_says_nothing_of_one(fleet):
+    running_seat(fleet)
+    doc = ask(fleet, "down")
+    assert doc["outcome"] == "done" and THROUGH not in doc["output"], doc
+
+
+def test_a_paused_queue_still_refuses_down(fleet):
+    fleet.Q.mkdir(parents=True)
+    (fleet.Q / "PAUSED").write_text("")
+    doc = ask(fleet, "down")
+    assert (doc["outcome"], doc["check"]) == ("refused", "paused"), doc
 
 
 if __name__ == "__main__":

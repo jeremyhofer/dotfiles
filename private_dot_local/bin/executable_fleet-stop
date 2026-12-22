@@ -4,7 +4,7 @@
 A stop keeps every seat away from what it names: a repository, a tool, or everything. A hold is a
 stop on one tool that ends by itself at a set time. A stop is one message to each running seat; a seat
 that starts while it is on is shown it by `fleet-canonicals`, and under a stop on everything the request
-queue refuses every request. No CI trigger checks the record yet.
+queue refuses every verb but `down`. No CI trigger checks the record yet.
 
 FILES. Under $FLEET_REQUESTS (default ~/.local/state/fleet-requests), the same root the request
 queue uses. Each writer appends only to its own folder, <writer>/stops.jsonl: JSON Lines, one record a
@@ -76,6 +76,8 @@ usage: fleet-stop <verb> [options]
         Record a stop. A stop on `all` is refused unless you are the director or `jeremy`,
         or pass --told-jeremy (once Jeremy has been told). Where a seat asked you for the stop,
         name it with --asked-by, so that it may end it.
+        Under a stop on `all`, or while this record cannot be read, the request queue serves `down`
+        and refuses every other verb. A PAUSED file refuses `down` too.
   end <id> [--as <seat>]
         End a stop or hold, as a record in your own folder. Only its starter (the director, for a
         stop the director started), the seat named by --asked-by, or Jeremy may; only Jeremy ends a
