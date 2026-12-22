@@ -4,7 +4,8 @@
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
 """Tests that `stage`, `handoff --set` and `place` of `fleet-canonicals` follow no symbolic link that
-another session could have planted under the state folder or at a handoff's name.
+another session could have planted under the state folder or at a handoff's name. Also what
+`place` says of one, and the record of launch texts under two launches at once.
 
 Run: python3 tests/apply-suites.py run test-fleet-canonicals-links.py
  or: uv run --script tests/test-fleet-canonicals-links.py [-k <pattern>]
@@ -13,6 +14,8 @@ Every link, its target and everything a case writes is inside one folder under $
 case ends. The tool runs as a process; the cases that plant a link after the tool's first look at a path
 load it and run `main` in this process instead. FLEET_CANONICALS_TOOL points the suite at a modified copy.
 """
+import fcntl
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -21,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -290,6 +294,30 @@ def test_a_link_that_is_no_handoff_is_passed_over(world, where):
     assert rc == 1 and (world.dest / NEW).is_file() and str(link) in o and world.outside() == before, o
 
 
+def test_a_stopped_seats_line_allows_for_the_pruning_of_a_committed_copy(world):
+    committed = world.staging / OLD                     # the same content as the committed placed copy
+    committed.write_text((world.dest / OLD).read_text())
+    (world.staging / NEW).symlink_to(world.victim(text=document(OLD)))
+    rc, o = world.fc("place")
+    assert rc == 1 and not committed.exists() and "removed" in o, "control: the committed copy goes: %s" % o
+    line = [x for x in o.split("\n") if x.startswith("NOT-PLACED")]
+    assert len(line) == 1 and "placed or pruned" not in line[0], o
+    assert "None of its handoffs is placed" in line[0] and "already committed can still be removed" in line[0], o
+
+
+def test_a_link_in_the_stub_folder_says_that_it_holds_the_staged_handoff_back(world):
+    staged = world.staged()
+    world.stubs.mkdir()
+    link = world.stubs / NEW
+    link.symlink_to(world.victim())
+    before, n = world.outside(), world.commits()
+    rc, o = world.fc("place")
+    assert rc == 1 and staged.is_file() and world.outside() == before, o
+    nothing_placed(world, n)
+    line = [x for x in o.split("\n") if str(link) in x]
+    assert len(line) == 1 and str(staged) in line[0] and "not placed" in line[0], o
+
+
 @pytest.mark.parametrize("name", ["handoff-staging", "stub-handoffs"])
 def test_place_refuses_a_linked_folder_of_the_state(world, name):
     world.staged()
@@ -551,6 +579,50 @@ def test_a_link_planted_at_the_temporary_name_of_a_staged_copy_is_refused(world,
     rc, o = run(mod, capfd, "stage", "alpha-canonical", "draft.md")
     assert rc != 0 and str(temp) in o and "Nothing was written" in o, o
     assert victim.read_text() == SECRET and not (world.staging / STAGED_AS).exists() and not world.pointer().exists()
+
+
+# ---- the record of launch texts -----------------------------------------------------------------------
+
+def launch_record(world, seat="alpha-canonical"):
+    return world.state / (seat + ".launches")
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_two_launches_at_once_both_keep_their_digest(world, monkeypatch):
+    mod = load(world, monkeypatch)
+    real = mod.read_nofollow
+    second = []
+
+    def read_then_launch_again(dfd, name, *a, **kw):
+        """A second launch starts between the first one's read and its write."""
+        try:
+            return real(dfd, name, *a, **kw)
+        finally:
+            if str(name).endswith(".launches") and not second:
+                second.append(threading.Thread(target=mod.record_launch, args=("alpha-canonical", "second")))
+                second[0].start()
+                second[0].join(1)
+
+    monkeypatch.setattr(mod, "read_nofollow", read_then_launch_again)
+    mod.record_launch("alpha-canonical", "first")
+    second[0].join(30)
+    assert sorted(launch_record(world).read_text().split()) == sorted([digest("first"), digest("second")])
+
+
+def test_a_held_lock_on_the_state_folder_stops_no_launch(world, monkeypatch):
+    mod = load(world, monkeypatch)
+    monkeypatch.setattr(mod, "LAUNCH_LOCK_WAIT", 0.2, raising=False)
+    world.state.mkdir(exist_ok=True)
+    held = os.open(world.state, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        mod.record_launch("alpha-canonical", "first")
+    finally:
+        os.close(held)
+    assert launch_record(world).read_text().split() == [digest("first")]
 
 
 if __name__ == "__main__":

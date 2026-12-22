@@ -681,6 +681,19 @@ def test_a_launch_text_with_no_record_counts_as_typed(roles):
     assert _as_prompted(roles.q, prompt) == prompt.strip(), prompt
 
 
+def test_a_huge_planted_launch_record_ends_no_launch(roles):
+    record = _record(roles)
+    roles.state.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(record, "wb") as fh:
+            fh.truncate(1 << 40)                        # sparse: no block is written
+        prompt = _up(roles)
+        assert record.stat().st_size <= 65536, record.stat().st_size
+        assert _as_prompted(roles.q, prompt) == "", "the new digest is where the reader looks: %r" % prompt
+    finally:
+        record.unlink(missing_ok=True)
+
+
 @pytest.mark.parametrize("what", ["a-folder", "a-link"])
 def test_a_launch_record_that_cannot_be_written_stops_no_launch(roles, what):
     victim = roles.T / "victim"

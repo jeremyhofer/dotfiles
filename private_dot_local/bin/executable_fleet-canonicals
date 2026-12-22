@@ -360,7 +360,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     path, write nothing and exit non-zero. `place` stops only the seat whose
                     pointer, staged handoff or placed name is the link (NOT-PLACED), passes over a
                     link that is no seat's handoff, and exits 1. Under --seat, another seat's link
-                    does not stop it. A linked staging or stub folder stops the run. Links at or
+                    does not stop it. A link in the stub folder with a staged file's name holds that
+                    file back, and the line says so. A linked staging or stub folder stops the run. Links at or
                     above the state folder and the handoffs directory are followed: they are your
                     setup.
   dedupe [--dry-run] [<name>]
@@ -1659,10 +1660,10 @@ def open_folder(path: str, follow: bool = True) -> int:
     return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | (0 if follow else os.O_NOFOLLOW))
 
 
-def read_nofollow(dfd, name: str, hard: bool = True) -> tuple:
+def read_nofollow(dfd, name: str, hard: bool = True, cap: int = -1) -> tuple:
     """(bytes, mode) of the plain file NAME in the folder DFD (None: NAME is a path), opened without
     following a link at NAME and without blocking. OSError for anything else, and with HARD for a file
-    with a second name."""
+    with a second name. CAP reads no more than that many bytes."""
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
     try:
         st = os.fstat(fd)
@@ -1671,7 +1672,7 @@ def read_nofollow(dfd, name: str, hard: bool = True) -> tuple:
         if hard and st.st_nlink > 1:
             raise OSError(errno.EPERM, "%d links: a hard link to another file" % st.st_nlink, name)
         with os.fdopen(fd, "rb", closefd=False) as fh:
-            return fh.read(), stat_mod.S_IMODE(st.st_mode)
+            return fh.read(cap), stat_mod.S_IMODE(st.st_mode)
     finally:
         os.close(fd)
 
@@ -2653,12 +2654,18 @@ def cmd_place(args: list) -> int:
 
     cands, judgment, left = [], [], 0
     for who in sorted(stuck):
-        out("NOT-PLACED      %s  (%s. None of its handoffs is placed or pruned)\n" % (who, stuck[who]))
+        out("NOT-PLACED      %s  (%s. None of its handoffs is placed; a staged copy that is "
+            "already committed can still be removed)\n" % (who, stuck[who]))
         left = 1
+    unplaced = unplaced_handoffs(prog)
     for base in sorted(passed):
-        out("NEEDS-JUDGMENT  %s  (%s; it is passed over)\n" % (base, passed[base]))
+        # A link in the stub folder under a staged file's name holds that good file back too.
+        staged = "%s/%s" % (staging, base)
+        held = "" if base not in unplaced or planted(staged) else (
+            ". %s has the same name, so it is not placed either; move the link to place it" % staged)
+        out("NEEDS-JUDGMENT  %s  (%s; it is passed over%s)\n" % (base, passed[base], held))
         left = 1
-    for base in unplaced_handoffs(prog):
+    for base in unplaced:
         if base in passed or seat_of(base, names) in stuck:
             continue
         if seat:
@@ -7287,6 +7294,27 @@ def launch_canonical(name: str) -> int:
 # typed. The reader is recorded_launch in the queue.
 LAUNCHES_KEPT = 5
 ADHOC_LAUNCHES_KEPT = 20      # they share one file
+LAUNCH_RECORD_READ = 64 * 1024      # recorded_launch reads no more, and any seat can write the file
+LAUNCH_LOCK_WAIT = 5.0
+
+
+def lock_launch_record(dfd: int) -> None:
+    """Hold off another launch's write of a record until DFD, the state folder, is closed, so that two
+    launches at once both keep their digest. A lock still held after LAUNCH_LOCK_WAIT (any session that
+    can read the folder can take it) or one the system refuses is given up: the launch goes on, and at
+    worst one of the two digests is lost, so that launch text counts as typed."""
+    import fcntl
+    end = time.monotonic() + LAUNCH_LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(dfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                return
+            time.sleep(0.05)
+        except OSError:
+            return
 
 
 def record_launch(name: str, prompt: str) -> None:
@@ -7298,13 +7326,16 @@ def record_launch(name: str, prompt: str) -> None:
     digest = hashlib.sha256(prompt.strip().encode("utf-8", "surrogatepass")).hexdigest()
     try:
         os.makedirs(FLEET_STATE, exist_ok=True)
-        try:
-            kept = read_nofollow(None, path)[0].decode("ascii", "replace").split()
-        except FileNotFoundError:
-            kept = []
-        kept = (kept + [digest])[-(ADHOC_LAUNCHES_KEPT if adhoc else LAUNCHES_KEPT):]
         dfd = open_folder(FLEET_STATE)
         try:
+            lock_launch_record(dfd)
+            try:
+                held = read_nofollow(dfd, base, cap=LAUNCH_RECORD_READ)[0]
+            except FileNotFoundError:
+                held = b""
+            # Only digests are carried over: anything longer could push the new one past what is read.
+            kept = [w for w in held.decode("ascii", "replace").split() if re.fullmatch(r"[0-9a-f]{64}", w)]
+            kept = (kept + [digest])[-(ADHOC_LAUNCHES_KEPT if adhoc else LAUNCHES_KEPT):]
             write_replace(dfd, base, "".join(d + "\n" for d in kept).encode("ascii", "replace"), 0o600, 0o600)
         finally:
             os.close(dfd)

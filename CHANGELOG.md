@@ -86,6 +86,9 @@ stops only the seat that the link belongs to, passes over a link that is no hand
 Before, a link that another session left there could carry a write, or publish a file, outside the
 folder.
 
+A link in the stub folder with a staged file's name holds that file back, and its line says so. The
+NOT-PLACED line of a stopped seat says that a staged copy already committed can still be removed.
+
 The `stage-check` now gets a private copy of the draft, under the draft's file name. A check
 that reads files beside the draft no longer finds them.
 
@@ -97,7 +100,8 @@ Nothing to do. `fleet-canonicals` no longer counts two texts as typed by a perso
 mark, in the 5-minute hold or in `status`:
 
 - the first prompt that `up`, `start`, `init`, `refresh`, `adhoc` or `resume --fork` passes, known by
-  a SHA-256 recorded in the state folder before the launch;
+  a SHA-256 recorded in the state folder before the launch. At most 64 KiB of that record are read.
+  A lock on the folder keeps two launches at once from losing a digest;
 - the line Claude Code writes for an interrupted turn, `[Request interrupted by user]`.
 
 So a seat newly launched or interrupted no longer refuses `follow` for 15 minutes on that

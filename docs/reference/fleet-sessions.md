@@ -376,6 +376,7 @@ than the launch directory and its repository root.
    `place` stops one seat at a link at its pointer, its staged handoff or its name in the handoffs
    tree. It prints NOT-PLACED for that seat, places the others and exits 1. It passes over a link
    that is no seat's handoff, also with exit 1. Under `--seat`, another seat's link does not stop it.
+   A link in the stub folder with a staged file's name holds that file back, and its line says so.
    A linked staging or stub folder stops the whole run. The `stage-check` runs on a private copy of
    the bytes that get staged.
 4. The human runs `fleet-canonicals refresh <name>`. The successor reads the staged copy: placing
@@ -778,7 +779,14 @@ no record:
 
 One rule is older and stays. A launch prompt or an ad hoc opening with no stops above it is skipped by
 its opening, whatever follows it. Any seat can write `$FLEET_STATE`, so the record is read only for a
-text that opens as a launch text does. The line Claude Code writes for an interrupted turn
+text that opens as a launch text does. A session that can write `$FLEET_STATE` can still hide a typed
+message that opens like a launch text, by recording that message's digest.
+
+The record is read and written under a lock on `$FLEET_STATE`, so two launches at once both keep their
+digest. After 5 seconds the launch writes without the lock, and one of the two digests can then be
+lost: that launch text counts as typed. Only the first 64 KiB of a record are read.
+
+The line Claude Code writes for an interrupted turn
 (`[Request interrupted by user]`) is not a prompt either, unless typed text stands beside it.
 
 A compaction's resume turn is not a prompt. Claude Code writes it as a `user` entry marked
