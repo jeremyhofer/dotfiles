@@ -1,6 +1,6 @@
 ---
 name: cross-platform-tooling
-description: Use when writing or editing any script, CLI or test harness that is deployed to more than one machine — anything in the dotfiles `bin/`, a hook, a bootstrap stage, a CI wrapper — and whenever reaching for `date`, `stat`, `sed -i`, `readlink -f`, `timeout`, `base64`, `mktemp`, `find -printf`, `grep -P` or `ps`. Also fires on the failure signatures: "illegal option -- c", "illegal option -- d", "unknown option -- r", "command not found: timeout", a value that is silently empty on one machine only, or a test suite that is green on the workstation and red on the Mac. Covers why GNU-only spellings ERROR rather than degrade, the two-spelling helper idiom, and the one case that is not a spelling problem at all.
+description: 'Use when writing or editing any script, CLI or test harness that is deployed to more than one machine — anything in the dotfiles `bin/`, a hook, a bootstrap stage, a CI wrapper — and whenever reaching for `date`, `stat`, `sed -i`, `readlink -f`, `timeout`, `base64`, `mktemp`, `find -printf`, `grep -P` or `ps`. Also fires on the failure signatures: "illegal option -- c", "illegal option -- d", "unknown option -- r", "command not found: timeout", a value that is silently empty on one machine only, or a test suite that is green on the workstation and red on the Mac. Covers why GNU-only spellings ERROR rather than degrade, the two-spelling helper idiom, and the one case that is not a spelling problem at all.'
 ---
 
 # Writing tooling that is solid on Linux and darwin

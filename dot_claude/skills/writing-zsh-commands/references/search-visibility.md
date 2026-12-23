@@ -14,3 +14,9 @@ Measured from a repo root, one string living only inside a gitignored `node_modu
 **"Prefer `rg`" is not a mitigation for this** — that is the trap. `rg` is preferred here for speed,
 and its gitignore-awareness is genuinely useful when searching *source*; but the two tools share
 this blind spot exactly, so swapping one for the other changes nothing and feels like it should.
+
+## Why a clean result is only a claim
+
+This is the §1 failure in a different costume — the command
+succeeded, the conclusion is wrong, and an audit that concludes "absent" from it is an audit
+conducted with a tool blind to its own subject.

@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pytest
 
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+
 ROOT = Path(__file__).resolve().parent.parent
 CHEZMOI = shutil.which("chezmoi")
 LAST = 33
@@ -58,7 +60,7 @@ def chezmoi(tmp, data, *args, stdin=None):
     config = tmp / "chezmoi.toml"
     lines = [f"    {key} = {value}" for key, value in data.items()]
     config.write_text("\n".join(["[data]", *lines, ""]))
-    command = [CHEZMOI, "--config", str(config), "--source", str(ROOT),
+    command = [CHEZMOI, "--config", str(config), "--source", str(chezmoi_source(ROOT, __file__)),
                "--persistent-state", str(tmp / "state.db"), *args]
     return subprocess.run(command, input=stdin, capture_output=True, text=True)
 
@@ -192,6 +194,36 @@ def test_nothing_imports_the_retired_standards_or_the_tool_lists():
     for text in (TARGET.read_text(), (ROOT / ".chezmoitemplates" / "claude-start-file.md").read_text()):
         for found in import_line.findall(text):
             assert found.endswith(".dotlocal/claude/CLAUDE.md"), found
+
+
+LEAST_ACCESS = "Give a session, a seat, a service or a tool only the access its work needs."
+LISTENS = "He sometimes listens to replies read aloud, in the Claude app on his phone."
+
+
+def flat(rule):
+    """A rule's text on one line, its wrapping undone."""
+    return " ".join(rule.split())
+
+
+def test_line_15_states_least_access_before_its_bullets(tmp_path):
+    rule = flat(rules(render(tmp_path, FULL))[15])
+    assert LEAST_ACCESS in rule and rule.index(LEAST_ACCESS) < rule.index("- A session can run"), rule
+
+
+def test_line_30_says_he_sometimes_listens_before_the_tables_rule(tmp_path):
+    rule = flat(rules(render(tmp_path, FULL))[30])
+    assert LISTENS in rule and rule.index(LISTENS) < rule.index("Don't use tables"), rule
+
+
+DECISION = "Put it to him in the decision form of skill `handing-over-work`."
+ONE_TOPIC = ("Put one topic in a message, and give a plan's specifics in full. "
+             "A choice, a goals page and a register review take the decision form.")
+
+
+@pytest.mark.parametrize("number, words", [(5, DECISION), (30, ONE_TOPIC)])
+def test_a_line_sends_a_decision_to_its_form(tmp_path, number, words):
+    rule = flat(rules(render(tmp_path, FULL))[number])
+    assert words in rule, rule
 
 
 def over(text, limit=LIMIT):

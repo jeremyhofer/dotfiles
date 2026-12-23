@@ -28,7 +28,6 @@ Skips where chezmoi is not installed.
 import json
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tarfile
@@ -36,32 +35,26 @@ from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_copy  # noqa: E402  (git's list of the source, without ignored files or placeholders)
+
 ROOT = Path(__file__).resolve().parent.parent
 CHEZMOI = shutil.which("chezmoi")
 # The switches that deploy something when on. Those left out deploy when absent (docs/reference/private-layer.md).
 DATA = {key: True for key in ("miseActive", "miseStrict", "devTls", "toolchainFloor", "machineSnapshot",
                               "nightlyAudit")} | {"dpi": "120"}
 EXTERNALS = ".chezmoiexternal.toml.tmpl"
-HEAVY = {".git", ".nx", ".claude", "node_modules", "tests", "docs"}  # never deployed, and large
+HEAVY = {".git", ".nx", ".claude", ".worktrees", "node_modules", "tests", "docs"}  # never deployed, and large
 
 pytestmark = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
-
-
-def placeholder(path):
-    """A device file: what the Claude Code sandbox mounts at a protected name the checkout lacks. A
-    source tree never holds one, and it cannot be read, so a copy leaves it out."""
-    return stat.S_ISCHR(path.lstat().st_mode)
-
-
-def skip_in_copy(folder, names):
-    heavy = HEAVY & set(names) if Path(folder) == ROOT else set()
-    return heavy | {n for n in names if placeholder(Path(folder) / n)}
 
 
 def copy_source(tmp):
     """A copy of this source whose downloads are one local archive."""
     tree = tmp / "source"
-    shutil.copytree(ROOT, tree, symlinks=True, ignore=skip_in_copy)
+    source_copy.copy_source(ROOT, tree, source_copy.declared(ROOT, __file__))
+    for name in HEAVY:
+        shutil.rmtree(tree / name, ignore_errors=True)
     archive = tmp / "stand-in.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         (tmp / "stand-in").mkdir()
@@ -139,6 +132,11 @@ def test_a_line_that_removes_only_what_is_gone_passes(tmp_path, line):
     with open(tree / ".chezmoiremove", "a") as file:
         file.write(f"\n{line}\n")
     assert refusal(tmp_path, tree, "linux") == ""
+
+
+def test_the_copy_leaves_out_both_worktree_folders():
+    """`.claude/worktrees/` and `.worktrees/` hold other branches' trees; an apply never reads either."""
+    assert {".claude", ".worktrees"} <= HEAVY
 
 
 def test_every_switch_of_the_ignore_list_is_set_or_deploys_when_absent():

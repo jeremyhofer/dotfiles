@@ -852,4 +852,45 @@ out=$(PATH="$_fs:$PATH" gate "$r" pre-commit 2>&1) && { echo "FAIL: 28j: a crash
 case "$out" in *"fleet record is unusable"*) : ;;
   *) echo "FAIL: 28j: a crashing fleet-decl refused for another reason: $out"; exit 1 ;; esac
 
+# 36) range <base> <head>: every commit in base..head, whole diff and message, as a push would be.
+#     A marker in a middle commit is caught though a later commit removes it; a clean range passes.
+r=$(newrepo rangerepo); b=$(mkpush "$r" "base commit" "clean base")
+m=$(mkpush "$r" "middle" "see ZZP-4242 here"); h=$(mkpush "$r" "later" "clean again")
+out=$(gate "$r" range "$b" "$h" 2>&1) && { echo "FAIL: 36: range let a marker through that a later commit removed"; exit 1; }
+case "$out" in *ZZP-4242*) : ;; *) echo "FAIL: 36: range did not name the marker: $out"; exit 1 ;; esac
+gate "$r" range "$m" "$h" >/dev/null 2>&1 || { echo "FAIL: 36: a clean range was refused"; exit 1; }
+r=$(newrepo rangemsg); b=$(mkpush "$r" "base commit" "clean base"); h=$(mkpush "$r" "note ZZQ-77" "clean")
+if gate "$r" range "$b" "$h" >/dev/null 2>&1; then echo "FAIL: 36: range let a marker in a message through"; exit 1; fi
+
+# 37) A PERSON'S NAME the domain lists as a sensitive term is refused in every place a publish reads:
+#     an added line at commit, the message, and both again at the push to a public destination. The
+#     commit's author line is not scanned, nor is a line that already holds the name. The name is
+#     made up. The domain lists it as one more alternative on the sensitive file's one regex line.
+nh="$tmp/namehome"; mkdir -p "$nh/.dotlocal"
+cp "$tmp/.dotlocal/git-leak-markers" "$tmp/.dotlocal/git-leak-policy" "$nh/.dotlocal/"
+ngate() { _r=$1; shift; HOME="$nh" sh -c "cd '$_r' && '$guard' \"\$@\"" guard "$@"; }
+npush() { printf 'refs/heads/main %s refs/heads/main %s\n' "$2" "$3" | ngate "$1" pre-push origin https://public.example/x/y; }
+r=$(newrepo names); b=$(mkpush "$r" "base" "written by Quillon Vastergard")
+stage "$r" "ask Quillon Vastergard's team"; printf 'per Quillon Vastergard\n' > "$tmp/name.msg"
+a=$(mkpush "$r" "per Quillon Vastergard" "ask Quillon Vastergard's team")
+stage "$r" "quillon vastergard again"
+# The control: a list without the name refuses none of it.
+printf 'hush-term\n' > "$nh/.dotlocal/git-leak-sensitive"
+ngate "$r" pre-commit >/dev/null 2>&1 && ngate "$r" commit-msg "$tmp/name.msg" >/dev/null 2>&1 \
+  && npush "$r" "$a" "$b" >/dev/null 2>&1 || { echo "FAIL: 37: refused a name no list holds"; exit 1; }
+printf 'hush-term|\\bQuillon Vastergard\\b\n' > "$nh/.dotlocal/git-leak-sensitive"
+out=$(ngate "$r" pre-commit 2>&1) && { echo "FAIL: 37: a listed name in an added line was committed"; exit 1; }
+case "$out" in *"f.txt:1:"*"quillon vastergard"*) : ;; *) echo "FAIL: 37: pre-commit did not name the line: $out"; exit 1 ;; esac
+ngate "$r" commit-msg "$tmp/name.msg" >/dev/null 2>&1 && { echo "FAIL: 37: a listed name in a message was committed"; exit 1; }
+out=$(npush "$r" "$a" "$b" 2>&1) && { echo "FAIL: 37: a listed name was pushed to a public destination"; exit 1; }
+case "$out" in *"pushed p.txt"*"pushed message"*) : ;; *) echo "FAIL: 37: push did not report the line and the message: $out"; exit 1 ;; esac
+# The author line, and a line that already held the name, are not findings.
+# Set in the environment: inside a commit hook git exports GIT_AUTHOR_NAME, which outranks config.
+r=$(newrepo nameauthor)
+b=$(GIT_AUTHOR_NAME="Quillon Vastergard" mkpush "$r" "base" "written by Quillon Vastergard")
+printf 'clean\n' > "$r/other.txt"; git -C "$r" add other.txt
+a=$(GIT_AUTHOR_NAME="Quillon Vastergard" mkpush "$r" "clean message" "written by Quillon Vastergard")
+[ "$(git -C "$r" log -1 --format=%an)" = "Quillon Vastergard" ] || { echo "FAIL: 37: the fixture's author is not the name"; exit 1; }
+npush "$r" "$a" "$b" >/dev/null 2>&1 || { echo "FAIL: 37: the author line or an old line was a finding"; exit 1; }
+
 echo PASS

@@ -22,9 +22,12 @@ from pathlib import Path
 
 import pytest
 
+from own_process import bystander, signal_if_ours, survives
+
 # The shared fixtures and helpers (seam_probe_lib.py). Registered first, so its asserts report
 # their values as a test's own do.
 pytest.register_assert_rewrite("seam_probe_lib")
+import seam_probe_lib  # noqa: E402
 from seam_probe_lib import (  # noqa: E402
     EMPTY_ROSTER, LIVE, PLAIN, SHIPPED, UUID_A, calls, create_hook, env, fake, install_plugin,
     make_suite, process_env, python_shebang, rows, shipped, sp, summary, tool, trust,
@@ -175,6 +178,135 @@ def term(fake):
 
 def ledger_kinds(fake, kind):
     return [json.loads(x) for x in Path(fake["env"]["SEAM_PROBE_RUN"]).read_text().splitlines() if json.loads(x).get("kind") == kind]
+
+
+# A pid cannot be made to change hands on demand, so these cases run `session term` in process with a
+# stand-in for the start-time read, against a real process the case started.
+IDENTITY_WAIT = "0.2"
+
+
+def identity_term(fake, tmp_path, monkeypatch, code, start):
+    pr = term_env(fake, tmp_path, code)
+    for k, v in fake["env"].items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("SEAM_PROBE_TERM_WAIT", IDENTITY_WAIT)
+    sent, real = [], os.kill
+
+    def kill(pid, sig):
+        if pid == pr.pid and sig:
+            sent.append(sig)
+        return real(pid, sig)
+    monkeypatch.setattr(os, "kill", kill)
+    monkeypatch.setattr(sp, "process_start", lambda pid, *a: start(sent), raising=False)
+    monkeypatch.setattr(sp, "known_session", lambda name: {"id": "abc123", "uuid": UUID_A})
+    monkeypatch.setattr(sp, "ledger_append", lambda entry: None)
+    monkeypatch.setattr(sp, "remove_row", lambda name, sid: (0, ""))
+    return pr, sent, sp.prim_session_term("own")
+
+
+def test_session_term_sends_nothing_to_a_pid_that_changed_hands(fake, tmp_path, monkeypatch, capsys):
+    reads = []
+    pr, sent, rc = identity_term(fake, tmp_path, monkeypatch, SLEEPER,
+                                 lambda sent: reads.append(1) or str(min(len(reads), 2)))
+    assert sent == [] and rc == 0 and pr.poll() is None, (sent, rc, capsys.readouterr().out)
+    assert "no signal was sent" in capsys.readouterr().out
+
+
+def test_session_term_sends_no_kill_to_a_pid_that_changed_hands(fake, tmp_path, monkeypatch, capsys):
+    pr, sent, rc = identity_term(fake, tmp_path, monkeypatch, DEAF, lambda sent: "2" if sent else "1")
+    assert sent == [signal.SIGTERM] and rc == 0 and pr.poll() is None, (sent, rc, capsys.readouterr().out)
+
+
+def test_session_term_sends_no_kill_where_the_start_time_cannot_be_read(fake, tmp_path, monkeypatch, capsys):
+    pr, sent, rc = identity_term(fake, tmp_path, monkeypatch, DEAF, lambda sent: "")
+    out = capsys.readouterr().out
+    assert sent == [signal.SIGTERM] and rc == 3 and pr.poll() is None, (sent, rc, out)
+    assert "SIGKILL not sent" in out, out
+
+
+def test_session_term_sends_no_kill_where_the_start_time_stops_being_readable(fake, tmp_path, monkeypatch, capsys):
+    pr, sent, rc = identity_term(fake, tmp_path, monkeypatch, DEAF, lambda sent: "" if sent else "1")
+    assert sent == [signal.SIGTERM] and rc == 3 and pr.poll() is None, (sent, rc, capsys.readouterr().out)
+
+
+def test_session_term_reads_a_process_that_ends_during_the_last_read_as_gone(fake, tmp_path, monkeypatch, capsys):
+    # After TERM, the first read is the wait's last look and the second the one before KILL: the process
+    # ends during that one.
+    reads, procs, real_kill = [], [], os.kill
+
+    def start(sent):
+        if not sent:
+            return "1"
+        reads.append(1)
+        if len(reads) < 2:
+            return "1"
+        real_kill(procs[0].pid, signal.SIGKILL)     # the case's os.kill records sends
+        procs[0].wait()
+        return ""
+    real = term_env
+    monkeypatch.setitem(globals(), "term_env", lambda *a: procs.append(real(*a)) or procs[-1])
+    monkeypatch.setitem(globals(), "IDENTITY_WAIT", "0.000001")
+    pr, sent, rc = identity_term(fake, tmp_path, monkeypatch, DEAF, start)
+    out = capsys.readouterr().out
+    assert sent == [signal.SIGTERM] and rc == 0 and "gone" in out, (sent, rc, out)
+
+
+def stale_record(fake, tmp_path, started_ms):
+    """A real process and a record naming it for session `own`, with no procStart and STARTED_MS as the
+    session's start."""
+    pr = subprocess.Popen([sys.executable, "-c", SLEEPER])
+    PROCS.append(pr)
+    record = {"pid": pr.pid, "sessionId": UUID_A, "status": "idle", "startedAt": started_ms}
+    fake["env"].update(process_env(fake, tmp_path, {"1.json": record}, EMPTY_ROSTER))
+    return pr
+
+
+def test_session_term_signals_no_process_that_started_after_its_record(fake, tmp_path):
+    pr = stale_record(fake, tmp_path, 1000)
+    r = term(fake)
+    assert r.returncode == 3 and "no live pid record" in r.stdout and pr.poll() is None, r.stdout + r.stderr
+
+
+def test_session_term_stops_a_process_older_than_its_record(fake, tmp_path):
+    pr = stale_record(fake, tmp_path, int(time.time() * 1000) + 1000)
+    r = term(fake)
+    assert pr.wait(timeout=5) == -signal.SIGTERM and r.returncode == 0, r.stdout + r.stderr
+
+
+# communicate can reap the case script before Ctrl-C is raised. A number cannot be made to be reused on
+# demand: a stand-in Popen carries the number of a group this test started, or of an empty one.
+@pytest.mark.parametrize("held", [True, False])
+def test_ctrl_c_after_the_case_script_is_reaped_signals_no_stranger_and_still_cleans_up(tmp_path, monkeypatch, held):
+    other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    PROCS.append(other)
+    if not held:
+        other.kill()
+        other.wait()
+
+    class Reaped:
+        pid, returncode = other.pid, None
+
+        def communicate(self, timeout=None):
+            if self.returncode is None:
+                self.returncode = -2
+                raise KeyboardInterrupt
+            return "", None
+    cleaned = []
+    monkeypatch.setattr(sp.subprocess, "Popen", lambda *a, **k: Reaped())
+    monkeypatch.setattr(sp, "person_terminal", lambda: None)
+    monkeypatch.setattr(sp, "cleanup", lambda *a: cleaned.append(a) or [])
+    with pytest.raises(sp.Interrupted):
+        sp.run_one(tmp_path, {"id": "c", "script": "c.sh", "minutes": 1}, "none", None, tmp_path, tmp_path, False, "")
+    assert cleaned
+    if held:
+        with pytest.raises(subprocess.TimeoutExpired):
+            other.wait(timeout=1)
+
+
+def test_a_start_time_is_read_with_and_without_proc(tmp_path):
+    for proc in (Path("/proc"), tmp_path / "no-proc"):
+        first = sp.process_start(os.getpid(), proc)
+        assert first and first == sp.process_start(os.getpid(), proc), (proc, first)
 
 
 def test_session_term_sigterm_is_enough_then_rm_runs(fake, tmp_path):
@@ -1144,9 +1276,49 @@ def end_recorded_sessions(recs):
     """SIGTERM every process a pid record in RECS names, as a session's own stop would."""
     for f in recs.glob("*.json"):
         try:
-            os.kill(int(json.loads(f.read_text())["pid"]), signal.SIGTERM)
+            # The session's command line holds its record's path; any other process is left alone.
+            signal_if_ours(int(json.loads(f.read_text())["pid"]), str(f), signal.SIGTERM)
         except (OSError, ValueError, KeyError):
             pass
+
+
+def test_a_pid_record_that_names_another_process_is_not_signalled_at_the_tests_end(tmp_path):
+    with bystander() as other:
+        (tmp_path / "s1.json").write_text(json.dumps({"pid": other.pid, "sessionId": UUID_A}))
+        end_recorded_sessions(tmp_path)
+        assert survives(other)
+
+
+def test_the_fake_stop_signals_no_process_a_stale_record_names(fake, tmp_path):
+    recs, state = tmp_path / "pidrecs", tmp_path / "fake-state"
+    recs.mkdir()
+    state.mkdir()
+    fake["rows"].write_text(json.dumps([{"id": "r1", "sessionId": UUID_A, "state": "working"}]))
+    with bystander() as other:
+        (recs / "r1.json").write_text(json.dumps({"pid": other.pid, "sessionId": UUID_A}))
+        r = subprocess.run([str(tmp_path / "fakebin/claude"), "stop", "r1"], capture_output=True, text=True,
+                           cwd=tmp_path, env={**fake["env"], "FAKE_CLAUDE_SPAWN": "1", "SEAM_PROBE_PID_RECORDS": str(recs)})
+        assert r.returncode == 0 and survives(other), r.stdout + r.stderr
+
+
+def test_the_leak_check_signals_only_a_process_of_its_own_test(tmp_path, monkeypatch):
+    monkeypatch.setattr(seam_probe_lib, "SPAWNED_GRACE", 0.2)
+    listed = tmp_path / "fake-state/spawned.pids"
+    listed.parent.mkdir()
+    with bystander() as other:
+        listed.write_text("%d\n" % other.pid)
+        assert seam_probe_lib.outliving(listed) == []
+        assert survives(other)
+    # The control: one whose command line names the test's directory, as every process the fake starts does.
+    mine = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", str(tmp_path / "x")],
+                            start_new_session=True)
+    try:
+        listed.write_text("%d\n" % mine.pid)
+        assert seam_probe_lib.outliving(listed) == ["%d (a process)" % mine.pid]
+        assert mine.wait(timeout=30) == -signal.SIGKILL
+    finally:
+        mine.kill()
+        mine.wait()
 
 
 def test_attached_stop_a_session_that_needs_kill_is_still_stopped_and_read(fake, tmp_path):
@@ -1205,3 +1377,38 @@ if __name__ == "__main__":
     workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", "-n", workers, "--maxschedchunk", "1",
                           *sys.argv[1:]]))
+
+
+@pytest.mark.parametrize("tz", ["XXX-5", "XXX+5"], ids=["east", "west"])
+def test_the_start_estimate_has_a_small_slack_and_ignores_the_time_zone(tmp_path, monkeypatch, tz):
+    # A stand-in `ps`, in the time zone it is given, and no /proc: as on macOS.
+    born = int(time.time())
+    stub = tmp_path / "ps"
+    stub.write_text("#!%s\nimport time\nprint(time.strftime('%%a %%b %%d %%H:%%M:%%S %%Y', time.localtime(%d)))\n"
+                    % (sys.executable, born))
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", "%s%s%s" % (tmp_path, os.pathsep, os.environ["PATH"]))
+    monkeypatch.setenv("TZ", tz)
+    no_proc = tmp_path / "no-proc"
+    assert sp.process_start(os.getpid(), no_proc) == time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(born))
+    assert not sp.started_after(os.getpid(), {"startedAt": (born - 3) * 1000}, no_proc)
+    assert sp.started_after(os.getpid(), {"startedAt": (born - 20) * 1000}, no_proc)
+
+
+def test_a_doubted_record_leaves_the_reading_unsettled_and_says_what_to_do(fake, tmp_path, monkeypatch):
+    pr = stale_record(fake, tmp_path, 1000)
+    for k, v in fake["env"].items():
+        monkeypatch.setenv(k, v)
+    code, text = sp.process_reading(UUID_A)
+    assert code == sp.EV_UNREAD and "may still run" in text and "ps -p %d" % pr.pid in text, (code, text)
+
+
+def test_ctrl_c_signals_no_group_whose_number_another_user_holds(monkeypatch):
+    sent = []
+
+    def refused(pid, sig):
+        raise PermissionError
+    monkeypatch.setattr(os, "kill", refused)
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: sent.append(pid))
+    sp.kill_group(type("Reaped", (), {"pid": 4999999, "returncode": -2})())
+    assert sent == []

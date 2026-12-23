@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -479,6 +480,42 @@ def test_a_project_with_no_path_does_not_borrow_its_neighbors(box):
 
 # ---- the build file's name ---------------------------------------------------------------------
 
+def tool_module():
+    loader = importlib.machinery.SourceFileLoader("lint_tasknames", str(TOOL))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("lint_tasknames", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def test_kill_group_leaves_a_group_whose_number_another_process_now_holds():
+    # A number cannot be made to be reused on demand: the stand-in is an already-reaped child whose
+    # number is that of a process this test started, leading a group of its own.
+    other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        tool_module().kill_group(type("Reaped", (), {"pid": other.pid, "returncode": 0})())
+        with pytest.raises(subprocess.TimeoutExpired):
+            other.wait(timeout=1)
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_kill_group_still_ends_the_stragglers_of_a_reaped_child():
+    proc = subprocess.Popen(["sh", "-c", "sleep 30 >/dev/null 2>&1 & echo $!"], stdout=subprocess.PIPE,
+                            text=True, start_new_session=True)
+    straggler = int(proc.stdout.readline())
+    proc.wait()
+    proc.stdout.close()
+    tool_module().kill_group(proc)
+    state = "?"
+    for _ in range(200):
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(straggler)], capture_output=True, text=True).stdout.strip()
+        if not state or state.startswith("Z"):
+            break
+        time.sleep(0.05)
+    assert not state or state.startswith("Z"), state
+
+
 def test_the_build_file_name_comes_from_a_directory_listing(box, monkeypatch):
     loader = importlib.machinery.SourceFileLoader("lt_under_test", str(TOOL))
     spec = importlib.util.spec_from_loader("lt_under_test", loader)
@@ -499,8 +536,8 @@ def test_the_nx_build_file_is_nx_json(box):
     (alpha / "nx.json").write_text("{}")
     (box / "bin").mkdir(exist_ok=True)
     npx = box / "bin" / "npx"
-    npx.write_text(f"#!{sys.executable}\nimport sys\n"
-                   "print('[\"app\"]' if 'projects' in sys.argv else '{\"targets\": {\"foo\": {}}}')\n")
+    npx.write_text(f"#!{sys.executable}\n"
+                   "print('{\"graph\": {\"nodes\": {\"app\": {\"data\": {\"targets\": {\"foo\": {}}}}}}}')\n")
     npx.chmod(0o755)
     r = lint(box, allow=allowance(path="nx.json"))
     assert "INFO  [nx:app] foo: allowed" in r.stdout, out(r)

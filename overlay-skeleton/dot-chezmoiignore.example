@@ -1,5 +1,6 @@
 # The new overlay's own .chezmoiignore — things present in the overlay repo but NOT deployed to $HOME.
 README.md
 CLAUDE.md
+CLAUDE.local.md
 tests/
 **/__pycache__/

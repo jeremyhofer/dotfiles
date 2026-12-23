@@ -63,9 +63,9 @@ warning naming the command and its error; `add` and `answer` then refuse (exit 2
 are unknown, and `list`, `show` and the launcher go on with that default.
 
 A DISPUTED ID (provisional rule): `add` never makes an id that is already in use, so a question id held in two
-or more folders was written by hand. Every verb warns naming both files. The earlier question is used for its
-id, entry and time; `list` and `show` name every folder that holds it, and `show` prints each copy's writer and
-text. No `spoke-to-me` answer counts for a disputed id, from any folder, a later-dated copy voiding one that
+or more folders was written by hand. Every verb warns naming both files. The earliest copy gives the text, entry
+and time shown for the question, though it may be the hand-written one; `list` and `show` name every folder that
+holds it, and `show` prints each copy's writer and text. No `spoke-to-me` answer counts for a disputed id, from any folder, a later-dated copy voiding one that
 counted before it; `answer --spoke-to-me` refuses one (exit 1, naming each folder), since the question's writer
 cannot be told. The director's answer counts as for any other question. Every copy counts for who is involved:
 a seat that wrote any copy, or that any copy names with --seat, sees it under `list --mine` and is shown the
@@ -89,6 +89,10 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+# No bytecode beside the modules loaded from this folder: run from a checkout it would be an ignored
+# file in the source tree, which later suite runs read and no cache key holds.
+sys.dont_write_bytecode = True
 
 REQUESTS = Path(os.environ.get("FLEET_REQUESTS") or
                 Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "fleet-requests")
@@ -509,8 +513,9 @@ def held_note(q):
 
 def involves(q, seat):
     """Whether SEAT wrote question Q, or Q names it with --seat. For a disputed id, any copy counts: the copy
-    used first may be a back-dated plant, and the real asker must still see its question and its answer."""
-    return any(c["by"] == seat or seat in c["seats"] for c in q.get("copies") or [q])
+    used first may be a back-dated plant, and the real asker must still see its question and its answer. A
+    second line in the one folder that holds an id is no dispute, and only the line used counts."""
+    return any(c["by"] == seat or seat in c["seats"] for c in (q["copies"] if disputed(q) else [q]))
 
 
 def asked_by(q):

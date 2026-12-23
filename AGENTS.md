@@ -18,15 +18,22 @@ No task runner beyond Nx; the commands are plain.
   - `python3 tests/apply-suites.py check`: the fast tier, every suite not declared `slow` in
     `tests/coverage.map` (those that took over 60 s on the workstation), each replayed from Nx's
     cache when its inputs did not change. The pre-commit hook runs this on what is staged; the slow
-    tier waits for `land`. `check --all` runs both tiers, as `setup/publish-check` does.
+    tier waits for `land`, except a slow suite whose own file is staged. `check --all` runs both tiers, as `setup/publish-check` does.
+  - Each suite starts in a small environment (`tests/small_env.py`): a named list of the caller's
+    variables, a new `HOME` removed afterwards, and none of mise's configured variables. It gets
+    another only by an `env <suite file> NAME...` line in `tests/coverage.map`, with the reason in its
+    code. A name that stands for one path under the home is set for it (`PATHS` in `small_env.py`).
+    So a hand override (`..._TOOL=`, `..._REGEN=1`) reaches a suite only when its file is run
+    directly, not through the runner.
   - `python3 tests/apply-suites.py run <suite>...` (`test-x.sh`, `suite-x` or `x`): one suite or a
-    few, uncached, with their whole output. Not `npx nx run` or a bare `sh tests/test-x.sh`: both
+    few, uncached, with their whole output. A name that is no suite's refuses the whole run.
+    Not `npx nx run` or a bare `sh tests/test-x.sh`: both
     take the caller's `PATH`, and where mise's shims come first (every Claude Code session on a
     machine with `miseActive`), a suite that links a tool from `PATH` into its fixture reaches the
     shim, which fails under the fixture's `HOME`. A suite asserting on CPU time or a wall-clock bound
     declares `# run-all: serial` among its first lines and runs alone.
-  - Around `chezmoi apply`: every suite before it, cached (`tests/pre-apply.sh`), and uncached after
-    it (`tests/post-apply.sh`). Both also append to the apply ledger through `apply-status`
+  - Around `chezmoi apply`: the fast tier and the `critical` slow suites before it, cached
+    (`tests/pre-apply.sh`), and the other slow suites after it, uncached (`tests/post-apply.sh`). Both also append to the apply ledger through `apply-status`
     (`~/.local/state/dotfiles/apply.log`), which a session reads instead of the terminal.
   - The landing lane, `python3 tests/apply-suites.py land`: every suite, cached and without the slow
     mutant tests, so a tree whose commit hook passed replays in seconds; Linux only. The uncached run
@@ -35,7 +42,12 @@ No task runner beyond Nx; the commands are plain.
     nightly instead (`apply-suites.py nightly`, the user timer `dotfiles-nightly-audit`, alerting on
     a failure of either), so a fault only they show surfaces in the next nightly alert. Set the gate once per clone, from a terminal:
     `git config land.gate 'python3 tests/apply-suites.py land'`; then `land check` runs it and
-    `land` merges only a tree that passed.
+    `land` merges only a tree that passed. It first runs publish-check's changelog check, so an
+    unnamed file is refused before `main` moves; set `dotfiles.publishRemote` and fetch it once. With
+    `DOTFILES_SUITE_SESSION` set, a job testing for a landing elsewhere, `land` skips it.
+  - Where `fleet-slot` is on `PATH`, `check`, `run` and `land` claim their cores with it (job
+    `dotfiles suites: <kind>`, listed by `fleet-slot status`); an apply claims nothing. Where the
+    tool enforces shares they queue, and after its limit run nothing: run the command again.
   - Every run of the suites is uv-offline: `apply-suites.py` gives Nx `UV_OFFLINE=1` unless the
     caller set it, so a `uv run --script` suite takes its pinned packages from uv's cache and a
     sandbox without network passes. `python3 tests/seed-uv-cache.py` fills that cache (the one step
@@ -43,6 +55,8 @@ No task runner beyond Nx; the commands are plain.
     hooks run it first); a uv suite that fails for a missing package gets a line naming it.
   - A new file needs a line in `tests/coverage.map` (a suite's input, or `exempt`): a path no line
     claims re-runs nothing when it changes, so `test-coverage-map.py` refuses it.
+  - A suite's line says every file it reads. A copy of the checkout from `tests/source_copy.py`
+    holds only those files, so one it needs and does not declare is missing.
 - `chezmoi diff`, then `chezmoi apply`: deploy this source to the machine. The private layer is a
   second instance: `chezmoi-overlay diff`, `chezmoi-overlay apply`.
 - `sh setup/overlay-doctor`: is this machine's private layer complete and disjoint from the base;
@@ -72,9 +86,9 @@ No task runner beyond Nx; the commands are plain.
 - `docs/reference/fleet-sessions.md`: read before setting up, changing or debugging the session
   fleet's handoffs or its sandbox entries.
 - `docs/reference/replacing-your-own-tooling.md`: read before migrating a machine that has its own
-  clone, worktree, skill or context tooling; it links `knowledge-base.md` and `repository-layouts.md`.
+  clone, worktree, skill or context tooling; it links `repository-layouts.md`.
 - `CHANGELOG.md`: read before a change an adopted machine must act on. Its head explains the ACTION
-  convention.
+  convention and lists the monthly archives of older entries.
 - `setup/README.md`: read before bringing a new or already-configured machine into this setup.
 - Skills: `dotfiles-layout-and-bootstrap` (which layer a file belongs in), `dotfiles-update`
   (catching a machine up; after a pull, read it from this checkout at
@@ -84,6 +98,9 @@ No task runner beyond Nx; the commands are plain.
 
 ## Rules
 
+- **Work in a worktree; keep each source checkout on `main`, clean.** `chezmoi apply` deploys the working tree as it
+  stands, so a branch or an uncommitted edit in the base's or the private layer's checkout ships half-done. A
+  private layer's apply wrapper may refuse such a checkout, and one behind `origin/main`.
 - **Describe the general case.** A domain's leak guard refuses only the terms that domain lists, so
   write every comment, document and commit message as if read by a stranger: what the thing does and
   why, with no machine, person, project or private document named.

@@ -127,6 +127,135 @@ git -C "$tmp/nx" rm -q tests/apply-suites.py; echo 0 > "$NX_RC"
 commit_one "$tmp/nx" bin/tool; rc=$?
 check "an nx.json without tests/apply-suites.py is refused, not skipped" '[ "$rc" != 0 ] && grep -q "tests/apply-suites.py, which runs the suites" "$tmp/out"'
 
+# A repository with an executable tests/commit-gate: the hook runs it and nothing else (run-all.sh
+# here always fails, and so does the nx.json branch, which has no apply-suites.py). Not executable,
+# or not a file, the hook does what it does without one.
+mkrepo "$tmp/cg" 1
+cat > "$tmp/cg/tests/commit-gate" <<'EOF'
+#!/bin/sh
+echo "commit-gate $(cat bin/tool)"
+exit "$(cat "$CG_RC")"
+EOF
+chmod +x "$tmp/cg/tests/commit-gate"
+echo keep > "$tmp/cg/bin/tool"; git -C "$tmp/cg" add -A; git -C "$tmp/cg" commit -qm cg --no-verify
+sh "$tool" "$tmp/cg" --label cg --skip-var SKIP_CG > /dev/null 2>&1
+export CG_RC="$tmp/cg.rc"; echo 0 > "$CG_RC"
+commit_one "$tmp/cg" bin/tool; rc=$?
+check "with tests/commit-gate: it runs, its output is shown, and run-all.sh is not run" '[ "$rc" = 0 ] && grep -q "^commit-gate keep" "$tmp/out" && ! grep -q suite-ran "$tmp/out"'
+echo staged-version > "$tmp/cg/bin/tool"; git -C "$tmp/cg" add bin/tool; echo on-disk > "$tmp/cg/bin/tool"
+git -C "$tmp/cg" commit -qm staged > "$tmp/out" 2>&1
+check "with tests/commit-gate: it judges what is staged" 'grep -qx "commit-gate staged-version" "$tmp/out" && [ "$(cat "$tmp/cg/bin/tool")" = on-disk ]'
+git -C "$tmp/cg" checkout -q -- bin/tool
+echo 1 > "$CG_RC"
+commit_one "$tmp/cg" bin/tool; rc=$?
+check "with tests/commit-gate: its failure refuses the commit and names how to re-run" '[ "$rc" != 0 ] && grep -q "cg pre-commit: commit refused" "$tmp/out" && grep -q "re-run with: tests/commit-gate" "$tmp/out" && grep -q SKIP_CG "$tmp/out"'
+git -C "$tmp/cg" reset -q
+commit_one "$tmp/cg" docs/page.md; rc=$?
+check "with tests/commit-gate: a documentation-only commit still skips it" '[ "$rc" = 0 ] && ! grep -q commit-gate "$tmp/out"'
+git -C "$tmp/cg" reset -q; echo '{}' > "$tmp/cg/nx.json"; git -C "$tmp/cg" add nx.json; echo 0 > "$CG_RC"
+commit_one "$tmp/cg" bin/tool; rc=$?
+check "tests/commit-gate comes before nx.json" '[ "$rc" = 0 ] && grep -q "^commit-gate" "$tmp/out"'
+git -C "$tmp/cg" rm -q nx.json tests/run-all.sh; echo 1 > "$CG_RC"
+commit_one "$tmp/cg" bin/tool; rc=$?
+check "a repository with only tests/commit-gate is gated by it" '[ "$rc" != 0 ] && grep -q "^commit-gate" "$tmp/out"'
+mkrepo "$tmp/nox" 1
+printf '#!/bin/sh\necho commit-gate\n' > "$tmp/nox/tests/commit-gate"
+git -C "$tmp/nox" add -A; git -C "$tmp/nox" commit -qm nox --no-verify
+sh "$tool" "$tmp/nox" --label n --skip-var SKIP_N > /dev/null 2>&1
+commit_one "$tmp/nox" bin/tool; rc=$?
+check "a tests/commit-gate that is not executable: one line says so, and run-all.sh runs" '[ "$rc" != 0 ] && grep -q suite-ran "$tmp/out" && grep -q "commit-gate is not an executable file, so the full run goes ahead" "$tmp/out" && ! grep -q "^commit-gate" "$tmp/out"'
+mkrepo "$tmp/dir" 1
+mkdir "$tmp/dir/tests/commit-gate"
+sh "$tool" "$tmp/dir" --label d --skip-var SKIP_D > /dev/null 2>&1
+commit_one "$tmp/dir" bin/tool; rc=$?
+check "a directory named tests/commit-gate: one line says so, and run-all.sh runs" '[ "$rc" != 0 ] && grep -q suite-ran "$tmp/out" && grep -q "not an executable file, so the full run" "$tmp/out"'
+# A gate that cannot run, where nothing else can: refused, never skipped. $1 is what is done to it.
+gone_case() { # gone_case <name> <how to break it> <words of the refusal> [run-all.sh kept]
+  mkrepo "$tmp/gone" 0
+  printf '#!/bin/sh\nexit 0\n' > "$tmp/gone/tests/commit-gate"; chmod +x "$tmp/gone/tests/commit-gate"
+  [ -n "${4:-}" ] || rm "$tmp/gone/tests/run-all.sh"
+  git -C "$tmp/gone" add -A; git -C "$tmp/gone" commit -qm gone --no-verify
+  sh "$tool" "$tmp/gone" --label g --skip-var SKIP_G > /dev/null 2>&1
+  ( cd "$tmp/gone" && eval "$2" )
+  commit_one "$tmp/gone" bin/tool; rc=$?
+  want=$3
+  if [ -n "${4:-}" ]; then
+    check "$1, with run-all.sh: one line says so and the full run goes ahead" '[ "$rc" = 0 ] && grep -q "$want, so the full run goes ahead" "$tmp/out" && grep -q "running the test suite" "$tmp/out"'
+  else
+    check "$1, with nothing else to run: refused" '[ "$rc" != 0 ] && grep -q "$want" "$tmp/out" && grep -q "refused rather than skipped" "$tmp/out" && grep -q SKIP_G "$tmp/out"'
+  fi
+}
+for keep in "" keep; do
+  gone_case "a gate not executable" "chmod -x tests/commit-gate" "is not an executable file" $keep
+  gone_case "a gate deleted on disk and not staged" "rm tests/commit-gate" "is in git.s index but not on disk" $keep
+done
+gone_case "a gate that is a dangling link" "rm tests/commit-gate && ln -s nowhere tests/commit-gate" "is not an executable file"
+
+# A gate that is killed, or cannot start, refuses the commit.
+for body in '#!/bin/sh\nkill -9 $$\n' '#!/nonexistent/interpreter\n'; do
+  mkrepo "$tmp/die" 0
+  printf "$body" > "$tmp/die/tests/commit-gate"; chmod +x "$tmp/die/tests/commit-gate"
+  git -C "$tmp/die" add -A; git -C "$tmp/die" commit -qm die --no-verify
+  sh "$tool" "$tmp/die" --label d --skip-var SKIP_D > /dev/null 2>&1
+  commit_one "$tmp/die" bin/tool; rc=$?
+  check "a gate that is killed or cannot start refuses the commit ($body)" '[ "$rc" != 0 ] && grep -q "commit refused (tests/commit-gate failed)" "$tmp/out"'
+done
+unset CG_RC
+
+# The index tests/commit-gate reads. Each kind of commit has bin/other staged earlier; the gate
+# records the exact list it read through TEST_GATE_INDEX_FILE.
+mkrepo "$tmp/ix" 0
+cat > "$tmp/ix/tests/commit-gate" <<'EOF'
+#!/bin/sh
+if [ -z "${TEST_GATE_INDEX_FILE+set}" ]; then echo unset > "$CG_SEEN"; exit 0; fi
+printf '%s\n' "$TEST_GATE_INDEX_FILE" "${GIT_INDEX_FILE-unset}" > "$CG_SEEN"
+GIT_INDEX_FILE="$TEST_GATE_INDEX_FILE" git diff --cached --name-only > "$CG_LIST"
+EOF
+chmod +x "$tmp/ix/tests/commit-gate"
+echo a > "$tmp/ix/bin/a"; echo other > "$tmp/ix/bin/other"
+git -C "$tmp/ix" add -A; git -C "$tmp/ix" commit -qm ix --no-verify
+sh "$tool" "$tmp/ix" --label ix --skip-var SKIP_IX > /dev/null 2>&1
+export CG_LIST="$tmp/ix.list" CG_SEEN="$tmp/ix.seen"
+ix_case() { # ix_case <name> <expected list> <git commit arguments...>
+  name=$1; want=$2; shift 2
+  git -C "$tmp/ix" reset -q --hard; rm -f "$CG_LIST" "$CG_SEEN"
+  echo "$name" >> "$tmp/ix/bin/other"; git -C "$tmp/ix" add bin/other
+  echo "$name" >> "$tmp/ix/bin/a"
+  [ "$name" != plain ] || git -C "$tmp/ix" add bin/a
+  git -C "$tmp/ix" commit -qm "$name" "$@" > "$tmp/out" 2>&1; rc=$?
+  check "$name: the gate reads exactly the commit's paths" '[ "$rc" = 0 ] && [ "$(cat "$CG_LIST")" = "$(printf "$want")" ]'
+  check "$name: TEST_GATE_INDEX_FILE is absolute, and GIT_INDEX_FILE stays unset" 'sed -n 1p "$CG_SEEN" | grep -q "^/" && [ "$(sed -n 2p "$CG_SEEN")" = unset ]'
+}
+ix_case plain 'bin/a\nbin/other'
+ix_case 'commit -a' 'bin/a\nbin/other' -a
+ix_case 'commit <path>' 'bin/a' bin/a
+git -C "$tmp/ix" reset -q --hard; rm -f "$CG_SEEN"
+( cd "$tmp/ix" && echo x >> bin/a && git add bin/a && TEST_GATE_INDEX_FILE=/stale .git/hooks/pre-commit ) > "$tmp/out" 2>&1; rc=$?
+check "a run by hand: TEST_GATE_INDEX_FILE is unset, an inherited one too" '[ "$rc" = 0 ] && [ "$(cat "$CG_SEEN")" = unset ]'
+printf '#!/bin/sh\necho "index=${TEST_GATE_INDEX_FILE-unset}"\nexit 1\n' > "$tmp/ix/tests/run-all.sh"
+git -C "$tmp/ix" rm -qf tests/commit-gate; git -C "$tmp/ix" add tests/run-all.sh
+commit_one "$tmp/ix" bin/a; rc=$?
+check "without tests/commit-gate, the suite is not given TEST_GATE_INDEX_FILE" '[ "$rc" != 0 ] && grep -qx "index=unset" "$tmp/out"'
+
+# In a linked worktree the index is under the main repository's .git/worktrees; the hook is shared.
+git -C "$tmp/ix" reset -q --hard
+export CG_LIST="$tmp/ix.list" CG_SEEN="$tmp/ix.seen"
+linked="$tmp/ix-linked"
+git -C "$tmp/ix" worktree add -q "$linked" -b linked > "$tmp/out" 2>&1
+check "a linked worktree of the fixture was made" '[ -d "$linked" ]'
+for kind in plain all path; do
+  [ -d "$linked" ] || break
+  git -C "$linked" reset -q --hard; rm -f "$CG_LIST"
+  echo "$kind" >> "$linked/bin/other"; git -C "$linked" add bin/other; echo "$kind" >> "$linked/bin/a"
+  case $kind in
+    plain) git -C "$linked" add bin/a; git -C "$linked" commit -qm "$kind" > "$tmp/out" 2>&1; rc=$?; want='bin/a\nbin/other' ;;
+    all) git -C "$linked" commit -qam "$kind" > "$tmp/out" 2>&1; rc=$?; want='bin/a\nbin/other' ;;
+    path) git -C "$linked" commit -qm "$kind" bin/a > "$tmp/out" 2>&1; rc=$?; want='bin/a' ;;
+  esac
+  check "linked worktree, $kind: the gate reads exactly the commit's paths" '[ "$rc" = 0 ] && [ "$(cat "$CG_LIST")" = "$(printf "$want")" ] && sed -n 1p "$CG_SEEN" | grep -q "/worktrees/"'
+done
+unset CG_LIST CG_SEEN
+
 # The timing slot (fleet-slot, stubbed on PATH). Held by another session, the hook waits for it
 # through `fleet-slot wait`, bounded, then runs; it never refuses the commit. The stub answers
 # `check` with $SLOT_CHECK_RC and `wait` with $SLOT_WAIT_RC, and logs each wait's arguments.
@@ -139,6 +268,7 @@ case $1 in
          [ "$SLOT_CHECK_RC" = 1 ] && { echo "held by other-session since 13:00 for 20 min: timed run"; exit 1; }
          echo broken >&2; exit "$SLOT_CHECK_RC" ;;
   wait)  shift; echo "$*" >> "$SLOT_LOG"; exit "${SLOT_WAIT_RC:-0}" ;;
+  share) echo "${SLOT_LIMIT:-none}"; exit 0 ;;   # share --hold --print-timeout
 esac
 exit 2
 STUB
@@ -165,6 +295,46 @@ check "slot free: no wait, no message" '[ "$rc" = 0 ] && [ ! -s "$SLOT_LOG" ] &&
 SLOT_CHECK_RC=2
 commit_one "$tmp/slot" bin/tool; rc=$?
 check "fleet-slot check failing: no wait, no message, and the commit is not refused" '[ "$rc" = 0 ] && [ ! -s "$SLOT_LOG" ] && ! grep -q "timing slot" "$tmp/out"'
+# One wait, not two: a repository whose apply-suites.py says its check claims its cores leaves the
+# waiting to that claim where shares are enforced. Every other repository keeps the slot wait.
+SLOT_CHECK_RC=1 SLOT_WAIT_RC=0
+for marked in yes no; do
+  mkrepo "$tmp/claim-$marked" 1
+  echo '{}' > "$tmp/claim-$marked/nx.json"
+  if [ "$marked" = yes ]; then echo '# fleet-slot: check claims its cores'; fi > "$tmp/claim-$marked/tests/apply-suites.py"
+  cat >> "$tmp/claim-$marked/tests/apply-suites.py" <<'EOF'
+import os, sys
+if sys.argv[1] == "claim":
+    print("suites: stand-in claim", file=sys.stderr, flush=True)
+    os.execvp(sys.argv[2], sys.argv[2:])
+print("suites: stand-in check", file=sys.stderr)
+EOF
+  git -C "$tmp/claim-$marked" add -A; git -C "$tmp/claim-$marked" commit -qm nx --no-verify
+  sh "$tool" "$tmp/claim-$marked" --label c --skip-var SKIP_C > /dev/null 2>&1
+done
+: > "$SLOT_LOG"
+( SLOT_LIMIT=3600; export SLOT_LIMIT; commit_one "$tmp/claim-yes" bin/tool ); rc=$?
+check "enforced, suites that claim: claimed first, no slot wait in the hook" '[ "$rc" = 0 ] && [ ! -s "$SLOT_LOG" ] && ! grep -q "timing slot" "$tmp/out" && grep -q "stand-in claim" "$tmp/out" && grep -q "stand-in check" "$tmp/out"'
+: > "$SLOT_LOG"
+commit_one "$tmp/claim-yes" bin/tool; rc=$?
+check "recorded only, suites that claim: the hook still waits for the slot and claims nothing first" '[ "$rc" = 0 ] && grep -q -- "--timeout 2700" "$SLOT_LOG" && ! grep -q "stand-in claim" "$tmp/out"'
+: > "$SLOT_LOG"
+( SLOT_LIMIT=3600; export SLOT_LIMIT; commit_one "$tmp/claim-no" bin/tool ); rc=$?
+check "enforced, suites that take no claim: the hook still waits for the slot" '[ "$rc" = 0 ] && grep -q -- "--timeout 2700" "$SLOT_LOG"'
+# A tests/commit-gate follows the same rule: beside suites that claim it runs inside the claim, taken
+# before git-staged-run, since a gate may run their check; beside suites that take none, the slot
+# wait stays.
+for marked in yes no; do
+  printf '#!/bin/sh\necho "commit-gate index=${TEST_GATE_INDEX_FILE-unset}"\n' > "$tmp/claim-$marked/tests/commit-gate"
+  chmod +x "$tmp/claim-$marked/tests/commit-gate"
+  git -C "$tmp/claim-$marked" add -A; git -C "$tmp/claim-$marked" commit -qm gate --no-verify
+done
+: > "$SLOT_LOG"
+( SLOT_LIMIT=3600; export SLOT_LIMIT; commit_one "$tmp/claim-yes" bin/tool ); rc=$?
+check "enforced, a commit gate beside suites that claim: run inside the claim, told the index, no slot wait" '[ "$rc" = 0 ] && [ ! -s "$SLOT_LOG" ] && grep -q "stand-in claim" "$tmp/out" && grep -q "^commit-gate index=/" "$tmp/out"'
+: > "$SLOT_LOG"
+( SLOT_LIMIT=3600; export SLOT_LIMIT; commit_one "$tmp/claim-no" bin/tool ); rc=$?
+check "enforced, a commit gate beside suites that take no claim: the hook still waits for the slot" '[ "$rc" = 0 ] && grep -q -- "--timeout 2700" "$SLOT_LOG" && ! grep -q "stand-in claim" "$tmp/out" && grep -q "^commit-gate index=/" "$tmp/out"'
 unset SLOT_CHECK_RC SLOT_WAIT_RC SLOT_LOG
 rm -f "$tmp/bin/fleet-slot"
 

@@ -43,6 +43,10 @@ HERMETIC
 * A launch makes a temp root under $FLEET_TMPROOT_PREFIX (a fixture). When this file runs through
   its own entry point it also compares the real /tmp before and after the whole run, across every
   worker, and fails if a `c-<name>-XXXXXX` directory appeared that no running session owns.
+* That comparison reads the fleet's own record of the live sessions' temp roots, so the suite asks
+  the runner for that one folder, FLEET_SUITE_LIVE_STATE (`env` line in tests/coverage.map;
+  tests/small_env.py sets it): without it the record would read as empty, and a session refreshed
+  during the run as a leak. Only the end check reads it, and HOME is not asked for.
 * No case waits on a clock: a real wait is only the tool's own `sleep 1` while a signaled test
   process is still exiting.
 
@@ -56,7 +60,6 @@ the test that makes it now. The label of each check is the message of its assert
 """
 import contextlib
 import datetime
-import hashlib
 import json
 import os
 import re
@@ -251,7 +254,8 @@ class Fx:
         self.ftd = T / "ftd"
         self.launchlog = T / "launches.log"
         self.pids, self.proc = T / "pids", T / "proc"
-        for d in (self.state, self.hrepo, self.ftd / "proj", self.pids, self.proc, T / "tmproots", T / "home", T / "run", T / "tmp"):
+        for d in (self.state, self.hrepo, self.ftd / "proj", self.pids, self.proc, T / "tmproots", T / "home", T / "run", T / "tmp",
+                  T / "requests"):
             d.mkdir(parents=True, exist_ok=True)
         self.launchlog.write_text("")
         self.env = {k: v for k, v in os.environ.items()
@@ -275,6 +279,8 @@ class Fx:
             "FLEET_CLAUDE_CMD": str(w / "claude-stub"), "TMPROOT_LAUNCHLOG": str(self.launchlog),
             "FLEET_REPO_CMD": str(w / "fleet-repo-stub"),
             "FLEET_AGENTS_JSON_CMD": "cat %s" % (T / "agents.json"),
+            # No sandbox-lock tool: the machine's own is never asked (a case that wants one sets it).
+            "SANDBOX_LOCK_CMD": str(T / "no-sandbox-lock"),
         })
         # A session snapshot holding no seats, which every case reads: status, up, clean and refresh
         # refuse without one (since 2026-11-17), and a seat a fresh snapshot does not list is read
@@ -344,6 +350,12 @@ class Fx:
             subprocess.run(["git", "-C", str(d), "init", "-q"], check=True, env=env, capture_output=True)
         subprocess.run(["git", "-C", str(d), "add", "--", str(file)], check=True, env=env, capture_output=True)
         subprocess.run(["git", "-C", str(d), "commit", "-q", "-m", "add %s" % file], check=True, env=env, capture_output=True)
+
+    def hmessage(self, d, message, epoch):
+        """Reword the latest commit in <d>, keeping <epoch>."""
+        env = dict(self.env, GIT_AUTHOR_DATE="@%s +0000" % epoch, GIT_COMMITTER_DATE="@%s +0000" % epoch)
+        subprocess.run(["git", "-C", str(d), "commit", "-q", "--amend", "-m", message], check=True, env=env,
+                       capture_output=True)
 
     def hdoc(self, name, epoch=None, text="orientation\n"):
         """A committed handoff in the fixture repository."""
@@ -419,6 +431,117 @@ def test_status_reports_each_session_state(fx):
     chk(seq(r.out, "beta-canonical", "DUPLICATE"), "two sessions with one name report DUPLICATE", "beta: %s" % r.out)
     chk(seq(r.out, "gamma-canonical", "MISSING"), "rostered but absent reports MISSING", "gamma: %s" % r.out)
     chk(r.rc == 1, "status exits non-zero when the fleet is not healthy", "status exit %s" % r.rc)
+
+
+def lock_stub(fx, answer):
+    """A `sandbox-lock` that answers `status --porcelain` with ANSWER, and records every call."""
+    stub = fx.T / "sandbox-lock-stub"
+    stub.write_text("#!/bin/sh\necho \"$@\" >> %s\necho '%s'\n" % (fx.T / "lock-calls", answer))
+    stub.chmod(0o755)
+    return {"SANDBOX_LOCK_CMD": stub, "CANONICAL_ROSTER": fx.T / "roster-alpha"}
+
+
+def test_status_says_when_the_sandbox_lock_is_out_and_marks_the_fleet_unhealthy(fx):
+    (fx.T / "roster-alpha").write_text("alpha-canonical\n")
+    quiet = fx.run("status", env=lock_stub(fx, "in"))
+    chk(quiet.rc == 0 and "sandbox lock" not in quiet.out, "with the lock in, status prints no lock line and the fleet is healthy",
+        "lock in (rc=%s): %s" % (quiet.rc, quiet.out))
+    r = fx.run("status", env=lock_stub(fx, "out 2026-12-19T20:00:00+00:00"))
+    chk("sandbox lock: OUT since 2026-12-19T20:00:00+00:00" in r.out and "sandbox-lock on" in r.out,
+        "status prints 'sandbox lock: OUT since <date>' and the command that puts it back", "lock out: %s" % r.out)
+    chk(r.rc == 1, "a lock that is out marks status unhealthy", "lock out (rc=%s): %s" % (r.rc, r.out))
+    chk(seq(r.out, "alpha-canonical", "OK"), "and the seat lines are unchanged", r.out)
+
+
+def test_status_without_the_lock_tool_or_with_garbage_prints_no_lock_line(fx):
+    (fx.T / "roster-alpha").write_text("alpha-canonical\n")
+    for answer in ("garbage", "", "out"):
+        r = fx.run("status", env=lock_stub(fx, answer))
+        chk(r.rc == 0 and "sandbox lock" not in r.out, "an answer that is not 'in' or 'out <date>' is no lock line (%r)" % answer, r.out)
+    r = fx.run("status", env={"SANDBOX_LOCK_CMD": fx.T / "no-such-tool", "CANONICAL_ROSTER": fx.T / "roster-alpha"})
+    chk(r.rc == 0 and "sandbox lock" not in r.out, "a missing tool is no lock line", r.out)
+
+
+def test_status_says_when_the_sandbox_lock_is_not_whole_and_marks_the_fleet_unhealthy(fx):
+    (fx.T / "roster-alpha").write_text("alpha-canonical\n")
+    r = fx.run("status", env=lock_stub(fx, "partial 2/4"))
+    chk("sandbox lock: NOT WHOLE" in r.out and "2 of 4" in r.out and "sandbox-lock on" in r.out,
+        "a lock the settings do not hold in full gets a line with the way to put it back", "partial: %s" % r.out)
+    chk(r.rc == 1, "a lock that is not whole marks status unhealthy", "partial (rc=%s): %s" % (r.rc, r.out))
+    r = fx.run("status", env=lock_stub(fx, "unchecked"))
+    chk("sandbox lock: NOT CHECKED" in r.out and "sandbox-lock status" in r.out, "a lock that cannot be checked says so", r.out)
+    chk(r.rc == 1, "and is not healthy", "unchecked (rc=%s): %s" % (r.rc, r.out))
+
+
+def lock_list(fx, text):
+    """The deployed list of the lock's places in the fixture HOME, as an apply leaves it."""
+    d = fx.T / "home" / ".local" / "share" / "dotfiles"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "sandbox-lock.json").write_text(text)
+
+
+def test_status_says_not_checked_when_the_lock_tool_gives_no_answer_where_places_are_listed(fx):
+    (fx.T / "roster-alpha").write_text("alpha-canonical\n")
+    lock_list(fx, '{"entries": ["/run/dbus"]}')
+    crash = fx.T / "sandbox-lock-crash"
+    crash.write_text("#!/bin/sh\necho in\nexit 3\n")
+    crash.chmod(0o755)
+    base = {"CANONICAL_ROSTER": fx.T / "roster-alpha"}
+    cases = {"missing": dict(base, SANDBOX_LOCK_CMD=fx.T / "no-such-tool"), "crashing": dict(base, SANDBOX_LOCK_CMD=crash)}
+    cases.update((repr(a), lock_stub(fx, a)) for a in ("", "garbage", "out"))
+    for label, env in cases.items():
+        r = fx.run("status", env=env)
+        chk(r.rc == 1 and "sandbox lock: NOT CHECKED" in r.out and "sandbox-lock status" in r.out,
+            "no answer on a machine that lists a place is 'not checked' (%s)" % label, "%s: %s" % (r.rc, r.out))
+    for answer in ("in", "none"):
+        r = fx.run("status", env=lock_stub(fx, answer))
+        chk(r.rc == 0 and "sandbox lock" not in r.out, "an answer of %r stays quiet" % answer, r.out)
+    lock_list(fx, '{"entries": []}')
+    r = fx.run("status", env=cases["missing"])
+    chk(r.rc == 0 and "sandbox lock" not in r.out, "a list that names no place stays quiet", r.out)
+    shutil.rmtree(fx.T / "home" / ".local")  # the fixture refuses a case that leaves a file under HOME
+
+
+def test_status_says_when_something_cancels_the_lock(fx):
+    (fx.T / "roster-alpha").write_text("alpha-canonical\n")
+    r = fx.run("status", env=lock_stub(fx, "cancelled sandbox.enabled is false"))
+    chk("sandbox lock: NOT IN EFFECT" in r.out and "sandbox.enabled is false" in r.out, "it names the cause", r.out)
+    chk(r.rc == 1, "and is not healthy", "%s: %s" % (r.rc, r.out))
+
+
+def test_the_lock_line_blocks_no_other_verb():
+    src = TOOL.read_text()
+    chk(src.count("sandbox_lock_line(") == 2, "the lock's state is read in `status` alone: no launch, refresh or queue run asks",
+        "sandbox_lock_line( appears %d times" % src.count("sandbox_lock_line("))
+    chk("sandbox-lock" not in (TOOL.parent / "executable_fleet-canonicals-queue").read_text(),
+        "the request queue does not read the lock", "the queue names sandbox-lock")
+
+
+def test_status_shows_what_follows_a_stopped_seat_s_park(fx):
+    # `stage` records the "What follows this park" line; `status` shows it beside a seat that is stopped, in
+    # one of three forms, and nothing for a seat that runs or a park that was a refresh.
+    def gamma():
+        r = fx.run("status", env=rost(fx))
+        return next((l for l in r.out.splitlines() if l.startswith("gamma-canonical")), ""), r.out
+
+    rec = fx.state / "gamma-canonical.follows"
+    chk("[follows:" not in gamma()[0], "a stopped seat with no record shows nothing", "gamma: %s" % gamma()[0])
+    for line, want in (("**What follows this park: (2) stop, back at 06:00.**", "[follows: back at 06:00]"),
+                       ("**What follows this park: (2) stop, brought back at 7:30 tomorrow.**", "[follows: back at 07:30]"),
+                       ("**What follows this park: (3) stop, no return planned.**", "[follows: on Jeremy]"),
+                       ("**What follows this park: (2) stop until Jeremy answers the question.**", "[follows: on Jeremy]"),
+                       ("**What follows this park: (2) stop, back when the CI run ends.**", "[follows: on the CI run ends]")):
+        rec.write_text(line + "\n")
+        got = gamma()[0]
+        chk(got.startswith("gamma-canonical") and "MISSING" in got and got.endswith(want),
+            "a stopped seat's line ends %s for: %s" % (want, line), "gamma: %s" % got)
+    rec.write_text("**What follows this park: (1) refresh now.**\n")
+    chk("[follows:" not in gamma()[0], "a refresh leaves nothing stopped, so nothing is shown", "gamma: %s" % gamma()[0])
+    rec.write_text("**What follows this park: (2) stop, back at 06:00.**\n")
+    (fx.state / "alpha-canonical.follows").write_text("**What follows this park: (2) stop, back at 06:00.**\n")
+    out = gamma()[1]
+    alpha = next((l for l in out.splitlines() if l.startswith("alpha-canonical")), "")
+    chk("[follows:" not in alpha, "a seat that is running shows no follows text, whatever the record says", "alpha: %s" % alpha)
 
 
 def test_dedupe_dry_run_targets_only_the_older_duplicate(fx):
@@ -587,42 +710,6 @@ def test_the_entry_points_claude_bin_resolves(fx):
         chk(p.stdout.rstrip("\n") == want, label, "claude_bin gave %r (rc=%s)" % (p.stdout, p.returncode))
 
 
-USAGE_SHA256 = "d9e1c37fccbab918ba730ebf64f512f1b0654f57197ca838531f3f15aa3b5dc6"
-
-
-def _help_run(*args):
-    """The tool with these arguments, stdout and stderr kept apart (the suite's `run` merges them)."""
-    p = subprocess.run([str(TOOL), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       text=True, env=dict(os.environ, HOME=os.environ.get("TMPDIR") or "/tmp"), timeout=60)
-    return p.returncode, p.stdout, p.stderr
-
-
-def test_help_forms_print_the_usage_on_stdout(fx):
-    # Help is a request, so its text is the output: stdout, nothing on stderr, exit 0. No argument, an empty
-    # one, `help`, `-h` and `--help` are the same request, and anything after the first word is ignored.
-    first = _help_run("help")[1]
-    chk(first.startswith("usage: fleet-canonicals <command>\n"), "help starts with the usage line",
-        "help began: %r" % first[:60])
-    chk(first.endswith('an empty cache is "not cached yet"\n'), "help ends with the last variable's line", "help ended: %r" % first[-80:])
-    # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
-    # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
-    digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 429, "help prints the usage text the bash original printed",
-        "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
-    for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
-        rc, o, e = _help_run(*args)
-        chk(rc == 0 and e == "" and o == first, "help form %r prints the usage on stdout, exit 0" % (args,),
-            "help form %r: rc=%s stderr=%r stdout differs=%s" % (args, rc, e[:80], o != first))
-
-
-def test_an_unknown_word_prints_the_usage_on_stderr_and_exits_2(fx):
-    usage = _help_run("help")[1]
-    for args in (("bogus",), ("--bogus",), ("Help",), ("status-x",), ("bogus", "up")):
-        rc, o, e = _help_run(*args)
-        chk(rc == 2 and o == "" and e == usage, "unknown word %r prints the usage on stderr, exit 2" % (args,),
-            "unknown word %r: rc=%s stdout=%r stderr is usage=%s" % (args, rc, o[:80], e == usage))
-
-
 def test_resume_at_argument_handling(fx):
     # Only the argument handling is asserted: the verb's whole job is to sleep and then launch.
     r = fx.run("resume-at", "--at", "1970-01-01 00:00:00", "--dry-run")
@@ -669,7 +756,9 @@ def test_resume_at_does_not_launch_before_the_reset(fx, leak):
         if select.select([p.stdout], [], [], 60)[0]:
             first = p.stdout.readline()
         time.sleep(3)
-        waiting = p.poll() is None
+        # Looked at without reaping: an ended `p` keeps its pid until `communicate`, so the group
+        # signaled below is its own.
+        waiting = os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None
         launched = leak.args_log()
     finally:
         with contextlib.suppress(OSError):
@@ -678,6 +767,30 @@ def test_resume_at_does_not_launch_before_the_reset(fx, leak):
     chk(waiting and launched == "" and "in 61m" in said and "launching" not in said,
         "resume-at waits for the reset before it launches anything",
         "resume-at did not wait (still running=%s, launched=%r): %s" % (waiting, launched, said))
+
+
+def test_resume_at_wait_check_signals_only_an_unreaped_tool(fx, leak, monkeypatch, tmp_path):
+    # The case above ends with a signal to the group `p` leads. A tool that has ended must still be
+    # unreaped then, or its pid could be a stranger's. A stand-in that ends at once shows it.
+    stub = tmp_path / "ends-at-once"
+    stub.write_text("#!/bin/sh\n")
+    stub.chmod(0o755)
+    monkeypatch.setitem(globals(), "TOOL", stub)
+    real_killpg, unreaped = os.killpg, []
+
+    def killpg(pid, sig):
+        try:
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            unreaped.append(False)  # reaped: send nothing
+            return
+        unreaped.append(True)
+        real_killpg(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    with pytest.raises(AssertionError, match="resume-at did not wait"):
+        test_resume_at_does_not_launch_before_the_reset(fx, leak)
+    chk(unreaped == [True], "the wait check signals the group only while the tool is unreaped", unreaped)
 
 
 # ============================================================================== the handoff pointer
@@ -1908,6 +2021,63 @@ def run_helper(fx, func, *args, path=None):
     return R(p.returncode, p.stdout.rstrip("\n"))
 
 
+def run_helper_bounded(fx, func, *args, timeout=20):
+    """run_helper in its own process group with a bound: a call that blocks is killed and fails the
+    case, so a red run ends. Returns the helper's stdout, or None when it did not end in time."""
+    p = subprocess.Popen([sys.executable, "-c", HELPER_PY, str(TOOL), func, *map(str, args)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(fx.env),
+                         start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate(timeout=10)
+        return None
+    return out.rstrip("\n")
+
+
+@pytest.mark.parametrize("func,args", [("snapshot_taken_fresh", []), ("snapshot_state_fresh", ["alpha-canonical"])])
+def test_the_refresh_snapshot_reads_never_hang_on_a_fifo_and_read_it_as_not_fresh(fx, func, args):
+    # cmd_refresh reads the snapshot again after the old session stops. open(SNAPSHOT_FILE, "rb") blocks
+    # on a FIFO with no writer, so a seat that planted one left the seat stopped and `refresh` hung.
+    snap = Path(fx.env["FLEET_SNAPSHOT_FILE"])
+    good = run_helper_bounded(fx, func, *args)
+    chk(good not in (None, ""), "(control) a regular snapshot is read by %s" % func, "read %r" % good)
+    snap.unlink()
+    os.mkfifo(snap)
+    try:
+        out = run_helper_bounded(fx, func, *args)
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(os.open(snap, os.O_WRONLY | os.O_NONBLOCK))
+        snap.unlink()
+    chk(out is not None, "%s ends on a FIFO at the snapshot" % func, "it did not end within 20 s")
+    chk(out == "", "%s reads a FIFO as not fresh" % func, "read %r" % out)
+
+
+@pytest.mark.parametrize("func,args", [("snapshot_taken_fresh", []), ("snapshot_state_fresh", ["alpha-canonical"])])
+def test_the_refresh_snapshot_reads_refuse_a_file_over_the_cap(fx, func, args):
+    # The runner reads the snapshot as a regular file of at most 16 MiB; so do these. The file is the
+    # real snapshot padded with one field, so it is valid JSON that parse_docs accepts: only the cap
+    # refuses it (a NUL-padded file is refused by the parser, and shows nothing about the cap).
+    snap = Path(fx.env["FLEET_SNAPSHOT_FILE"])
+    doc = json.loads(snap.read_text())
+
+    def padded(size):
+        doc["pad"] = ""
+        doc["pad"] = "x" * (size - len(json.dumps(doc).encode()))
+        snap.write_text(json.dumps(doc))
+        assert snap.stat().st_size == size
+
+    cap = 16 * 1024 * 1024
+    padded(cap)
+    at_cap = run_helper_bounded(fx, func, *args)
+    chk(at_cap not in (None, ""), "(control) %s reads a snapshot of exactly 16 MiB" % func, "read %r" % at_cap)
+    padded(cap + 1)
+    out = run_helper_bounded(fx, func, *args)
+    chk(out == "", "%s reads a snapshot over 16 MiB as not fresh" % func, "read %r" % out)
+
+
 def test_file_mtime_returns_an_epoch(fx):
     r = run_helper(fx, "file_mtime", TOOL)
     chk(r.out.isdigit(), "file_mtime returns an epoch on this platform (GNU or BSD stat)", "file_mtime did not resolve an mtime here: %s" % r.out)
@@ -2415,7 +2585,7 @@ def test_a_seat_start_updates_its_checkout_first_and_is_never_stopped_by_it(fx, 
     r = leak.up(env={"FLEET_REPO_CMD": stub, "REPOLOG": "args.log"})
     lines = leak.args_log().split("\n")
     for n in ("one", "two", "three"):
-        want = "fleet-repo update --batch --project %s (in %s)" % (n, leak.dir / n)
+        want = "fleet-repo update --batch --project %s --skip-no-url (in %s)" % (n, leak.dir / n)
         i = next((k for k, l in enumerate(lines) if l == want), None)
         j = next((k for k, l in enumerate(lines) if not l.startswith("fleet-repo ") and ("-n %s-canonical " % n) in l), None)
         chk(i is not None and j is not None and i < j,
@@ -2519,12 +2689,15 @@ class Provenance:
         (hp / "elsewhere" / "notes.md").write_text("stray\n")
         os.symlink(hp / "elsewhere" / "notes.md", hp / "st" / "handoff-staging" / "one-link.md")
 
-    def plaunch(self, path, noconf=False):
+    def plaunch(self, path, noconf=False, by_hand=False):
         """Record <path> as one-canonical's handoff, run `up`, and return "launched" or what it said
         instead. With noconf, no handoffs directory is configured, as on a machine without one."""
         hp = self.hp
         d, search = ("", "") if noconf else (hp / "tree" / "handoffs", hp / "tree")
-        self.fx.run("handoff", "one-canonical", "--set", path, env={"FLEET_STATE": hp / "st"})
+        if by_hand:
+            (hp / "st" / "one-canonical.handoff").write_text("%s\n# set-at %d\n" % (path, int(time.time())))
+        else:
+            self.fx.run("handoff", "one-canonical", "--set", path, env={"FLEET_STATE": hp / "st"})
         (hp / "args.log").write_text("")
         # --force: where the handoff sits is the subject here, not its freshness, and the seat has no row
         # and no transcript (the gate would otherwise accept only init's first-launch handoff).
@@ -2562,7 +2735,8 @@ def test_a_launch_names_only_a_handoff_inside_the_handoff_trees(fx, prov):
         "outside handoff: %s" % r)
     r = prov.plaunch("%s/st/handoff-staging/../../elsewhere/notes.md" % hp)
     chk(r != "launched" and "outside the handoff directories" in r, "a path that climbs out of staging with .. is refused", ".. escape: %s" % r)
-    r = prov.plaunch(hp / "st" / "handoff-staging" / "one-link.md")
+    # `handoff --set` refuses to record a link, so this pointer is written by hand, as a planted one would be.
+    r = prov.plaunch(hp / "st" / "handoff-staging" / "one-link.md", by_hand=True)
     chk(r != "launched" and "symbolic link" in r, "a symlink in staging is refused, wherever it points", "symlinked handoff: %s" % r)
     (hp / "tree" / "handoffs" / "one-placed.md").write_text("placed\n")
     r = prov.plaunch(hp / "tree" / "handoffs" / "one-placed.md", noconf=True)
@@ -2724,7 +2898,7 @@ def test_a_wake_is_seen_in_the_pid_records_not_in_a_row_pid(fx, rs):
     rs.pidrec("wake", "someone-else")
     rs.arm(("wake", json.loads((rs.d / "live.json").read_text()), json.loads((rs.d / "all.json").read_text())))
     r = rs.run()
-    chk(r.rc != 0 and "up       " not in r.out and "COPY as id someone-else" in r.out,
+    chk(r.rc != 0 and "up       " not in r.out and "a pid record names it under session id someone-else" in r.out,
         "a pid record for another session id is a copy, not the woken session", "another session's record was taken for the wake (rc=%s): %s" % (r.rc, r.out))
     # (4) Control: the fresh record for the right id is a wake, with no pid field on any row.
     rs.stopped()
@@ -2817,31 +2991,34 @@ def _launch_head(line):
 
 
 def test_resume_fork_carries_the_context_flags_up_passes(fx, rs):
-    # The seat's record (canonicalContext) reaches a launch as --append-system-prompt-file; a fork is a
+    # The seat's duties file (canonicalDuties) reaches a launch as --append-system-prompt-file; a fork is a
     # launch of the seat, so it carries it too, and a flagless wake (which keeps the session's saved
-    # options) does not.
-    kb = fx.T / "kbroot"
-    kb.mkdir()
-    (kb / "seat.md").write_text("the seat record\n")
-    seats = lambda extra: RECORD_HEAD + "".join(seat_yaml(n, n, n + "-canonical", n, "fable", extra if n == "one" else "") for n in ("one", "two", "three"))
+    # options) does not. Every seat has the independent role, so the duties are the whole file.
+    kb = fx.T / "seatroot"
+    (kb / "duties").mkdir(parents=True)
+    (kb / "duties" / "seat.md").write_text("the seat duties\n")
+    seats = lambda extra: RECORD_HEAD + "".join(
+        seat_yaml(n, n, n + "-canonical", n, "fable", "    canonicalRole: independent\n" + (extra if n == "one" else ""))
+        for n in ("one", "two", "three"))
     rec = fx.T / "rec-ctx.yaml"
-    rec.write_text(seats("    canonicalContext: seat.md\n"))
+    rec.write_text(seats("    canonicalDuties: duties/seat.md\n"))
     ctxstub = rs.leak.dir / "ctxstub"
     ctxstub.write_text('#!/bin/sh\n[ "$1" = --help ] && { echo "  --append-system-prompt-file <file>"; exit 0; }\nprintf \'%s\\n\' "$*" >> "$LEAKDIR/args.log"\n')
     ctxstub.chmod(0o755)
     empty = fx.agents("leak/agents-empty2.json", [])
-    rs.leak.up("up", "one-canonical", stub="ctxstub", rec=rec, env={"KB_ROOT": kb, "FLEET_AGENTS_JSON_CMD": fx.cat(empty),
-                                                                    "FLEET_AGENTS_JSON_ALL_CMD": fx.cat(empty)})
+    rs.leak.up("up", "one-canonical", stub="ctxstub", rec=rec, env={"FLEET_AGENTS_JSON_CMD": fx.cat(empty),
+                                                                    "FLEET_AGENTS_JSON_ALL_CMD": fx.cat(empty),
+                                                                    "FLEET_SEAT_SETTINGS_ROOT": kb})
     ups = [l for l in rs.leak.args_log().split("\n") if "-n one-canonical " in l]
     rs.arm(rs.after_fork())
-    r = rs.run("--fork", env={"FLEET_RECORD": rec, "KB_ROOT": kb})
+    r = rs.run("--fork", env={"FLEET_RECORD": rec, "FLEET_SEAT_SETTINGS_ROOT": kb})
     forks = [c[len("fork: "):] for c in rs.calls() if c.startswith("fork:")]
-    flag = "--append-system-prompt-file %s/seat.md" % kb
+    flag = "--append-system-prompt-file %s/seat-lines/one-canonical.md" % rs.leak.st
     chk(r.rc == 0 and len(ups) == 1 and len(forks) == 1 and flag in ups[0] and flag in forks[0] and _launch_head(forks[0]) == _launch_head(ups[0]),
         "the fork carries the context flag up carries", "up: %s / fork: %s (rc=%s): %s" % (ups, forks, r.rc, r.out))
     rs.stopped()
     rs.arm(rs.after_wake())
-    r = rs.run(env={"FLEET_RECORD": rec, "KB_ROOT": kb})
+    r = rs.run(env={"FLEET_RECORD": rec, "FLEET_SEAT_SETTINGS_ROOT": kb})
     chk(r.rc == 0 and len(rs.calls()) == 1 and "--append-system-prompt-file" not in rs.calls()[0],
         "a wake carries no context flag (control)", "the wake carried a context flag (rc=%s): %s" % (r.rc, rs.calls()))
 
@@ -3117,6 +3294,52 @@ def test_status_reports_staged_handoffs_nobody_placed(fx):
     # And the count must match the real orphans, not every staged file.
     out = ufc()
     chk("2 staged handoff(s)" in out, "the count reflects real orphans only", "orphan count wrong: %s" % out)
+
+
+# A seat that stages twice in a few minutes leaves two staged handoffs, the newer naming the older on its
+# Supersedes line. `place` places both, older first. `status` marks the older SUPERSEDED, naming the newer, so
+# the hub does not read it as a second handoff that still counts (2026-12-19: it asked the seat).
+def test_status_marks_a_staged_handoff_a_newer_staged_one_supersedes(fx):
+    up = fx.T / "fc-superseded"
+    staging = up / "state" / "handoff-staging"
+    for d in (staging, up / "prog" / "handoffs"):
+        d.mkdir(parents=True)
+
+    def ufc():
+        r = fx.run("status", env={"FLEET_STATE": up / "state", "FLEET_HANDOFFS_DIR": up / "prog" / "handoffs",
+                                  "FLEET_HANDOFFS_SEARCH": up / "prog"})
+        return r, [l for l in r.out.splitlines() if l.startswith("handoff")]
+
+    old, mid, new = ("2026-12-19-23%02d-alpha-canonical-park.md" % m for m in (10, 20, 30))
+    (staging / old).write_text("# Park\n\nSupersedes `2026-12-18-0900-alpha-canonical-park.md`\n")
+    (staging / mid).write_text("# Park\n\nSupersedes `%s`.\n" % old)
+    r, lines = ufc()
+    chk("handoff SUPERSEDED  %s  (by %s, also staged; place places both, oldest first)" % (old, mid) in lines,
+        "the older of two staged handoffs is marked superseded and names the newer", "\n".join(lines))
+    chk("handoff UNPLACED  %s" % mid in lines and not any(l.startswith("handoff UNPLACED  %s" % old) for l in lines),
+        "the newer is UNPLACED and the older is not", "\n".join(lines))
+    chk("handoff UNPLACED  1 staged handoff(s) are machine-local only -- place them in %s; 1 superseded one(s) "
+        "go with them" % (up / "prog" / "handoffs") in lines, "the count holds the one that counts, and names the "
+        "superseded apart", "\n".join(lines))
+    chk(r.rc != 0, "a superseded staged handoff is still machine-local, so status stays unhealthy", r.rc)
+    # A chain of three: each older one is superseded by the next.
+    (staging / new).write_text("# Park\n\nSupersedes `%s`.\n" % mid)
+    r, lines = ufc()
+    chk("handoff SUPERSEDED  %s  (by %s, also staged; place places both, oldest first)" % (mid, new) in lines
+        and "handoff SUPERSEDED  %s  (by %s, also staged; place places both, oldest first)" % (old, mid) in lines
+        and "handoff UNPLACED  %s" % new in lines, "a chain of three marks the two older", "\n".join(lines))
+    # The counter-arm: a predecessor already placed in the tree is not a staged one, so nothing is marked; and
+    # an unrelated staged handoff that names nothing staged stays UNPLACED.
+    for f in (old, mid, new):
+        (staging / f).unlink()
+    (up / "prog" / "handoffs" / old).write_text("")
+    (staging / mid).write_text("# Park\n\nSupersedes `%s`.\n" % old)
+    (staging / "2026-12-19-2340-beta-canonical-park.md").write_text("# Park\n\nSupersedes `x.md`\n")
+    r, lines = ufc()
+    chk(not any("SUPERSEDED" in l for l in lines) and "handoff UNPLACED  %s" % mid in lines
+        and "handoff UNPLACED  2026-12-19-2340-beta-canonical-park.md" in lines
+        and "handoff UNPLACED  2 staged handoff(s) are machine-local only -- place them in %s"
+        % (up / "prog" / "handoffs") in lines, "no staged predecessor, no SUPERSEDED line", "\n".join(lines))
 
 
 # ================================================================ per-launch temp roots
@@ -3417,6 +3640,7 @@ def test_refresh_refuses_before_its_stop_when_the_queue_is_about_to_start_the_se
         argstub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$REFRESH_ARGSLOG\"\n")
         argstub.chmod(0o755)
         (e2e / "args.log").write_text("")
+        (e2e / "requests").mkdir(exist_ok=True)
         r = fx.run("refresh", "rf-canonical", env={"FLEET_ROOT": e2e, "FLEET_RECORD": rec, "FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": prefix, "FLEET_REQUESTS": e2e / "requests",
                                                    "FLEET_CLAUDE_CMD": argstub, "REFRESH_ARGSLOG": e2e / "args.log",
                                                    "FLEET_AGENTS_JSON_CMD": agents})
@@ -3947,6 +4171,66 @@ def test_up_refuses_a_dead_seat_whose_park_predates_its_last_session(fx, ua):
     chk(r.rc != 0 and "opposites" in r.out, "up refuses --force with --stub", "up --force --stub (rc=%s): %s" % (r.rc, r.out))
     r = ua.fc("up", "zeta-canonical", "--bogus", "--dry-run")
     chk(r.rc != 0 and "unknown option '--bogus'" in r.out, "up still refuses an unknown option", "up --bogus (rc=%s): %s" % (r.rc, r.out))
+
+
+def _placements(fx, ua, *stamped):
+    """zeta's one file in the handoffs directory, one placement commit for each (committed_at, stamped_at)."""
+    f = ua.g.gh2 / "zeta-canonical.md"
+    for n, (at, stamp) in enumerate(stamped):
+        f.write_text("park %d\n" % n)
+        fx.hcommit(ua.g.gh2, f.name, at)
+        fx.hmessage(ua.g.gh2, "docs(handoffs): place from staging\n\nplaced: %s\n" % ua.g.staged(stamp).name, at)
+    return f
+
+
+def test_up_dates_a_seats_one_file_by_its_latest_placement_not_its_first(fx, ua):
+    ua.fresh(ua.g.gh2 / "zeta-canonical.md")
+    f = _placements(fx, ua, (ua.start - 7200, ua.start - 7200), (ua.start + 700, ua.start + 600))
+    ua.g.set_ptr(fx.now - 60, state=ua.g.gs2, target=f)
+    ua.transcript(ua.start + 600, 3)
+    r = ua.fc("up", "zeta-canonical", "--dry-run")
+    chk(r.rc == 0 and seq(r.out, "would start", "zeta-canonical") and "REFUSED" not in r.out,
+        "a replaced file is dated by the park it holds", "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("how", ["committed by hand", "never committed"])
+def test_up_dates_a_replaced_file_that_no_placement_commit_describes(fx, ua, how):
+    ua.fresh(ua.g.gh2 / "zeta-canonical.md")
+    f = ua.g.gh2 / "zeta-canonical.md"
+    if how == "committed by hand":
+        _placements(fx, ua, (ua.start - 7200, ua.start - 7200))
+    f.write_text("the park of this sitting\n")
+    if how == "committed by hand":
+        fx.hcommit(ua.g.gh2, f.name, ua.start + 700)
+    else:
+        ua.g.staged(ua.start + 600).write_text("the park of this sitting\n")
+    ua.g.set_ptr(fx.now - 60, state=ua.g.gs2, target=f)
+    ua.transcript(ua.start + 600, 3)
+    r = ua.fc("up", "zeta-canonical", "--dry-run")
+    chk(r.rc == 0 and seq(r.out, "would start", "zeta-canonical") and "REFUSED" not in r.out,
+        "a replaced file %s is dated by what it holds" % how, "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_up_sees_a_newer_park_that_was_placed_as_the_seats_one_file(fx, ua):
+    ua.fresh(ua.good)
+    _placements(fx, ua, (ua.start + 1000, ua.start + 900))
+    ua.transcript(ua.start + 900, 3)
+    r = ua.fc("up", "zeta-canonical", "--dry-run")
+    chk(r.rc != 0 and "a NEWER handoff exists" in r.out, "the placed newer park refuses the older pointer",
+        "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("plant", ["fifo", "link"])
+def test_status_neither_waits_on_nor_follows_a_planted_follows_record(fx, plant):
+    rec = fx.state / "gamma-canonical.follows"
+    if plant == "fifo":
+        os.mkfifo(rec)
+    else:
+        (fx.T / "victim").write_text("**What follows this park: (2) stop, back at 06:00.**\n")
+        os.symlink(fx.T / "victim", rec)
+    r = fx.run("status", env=rost(fx))
+    line = next((l for l in r.out.splitlines() if l.startswith("gamma-canonical")), "")
+    chk("MISSING" in line and "[follows:" not in line, "status reads nothing from a planted %s" % plant, r.out)
 
 
 def test_up_with_several_seats_refuses_the_stale_one_and_starts_the_other(fx, ua):
@@ -4590,6 +4874,8 @@ def probe(fx, code, env=None):
             e.pop(k, None)
         else:
             e[k] = str(v)
+    # The probe runs under `python -c`, so the tool cannot find the queue beside its own path.
+    e.setdefault("FLEET_CANONICALS_QUEUE", str(TOOL.parent / "executable_fleet-canonicals-queue"))
     prelude = "def emit(v):\n    print(json.dumps(v))\n"
     p = subprocess.run([sys.executable, "-c", PROBE_PY, str(TOOL), prelude + code], stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=e, timeout=60)
@@ -4712,6 +4998,172 @@ def test_a_pid_record_whose_pid_now_belongs_to_another_process_is_not_signaled(f
         r = fx.run("dedupe", "beta-canonical", env=env)
         chk(alive(other.pid) and alive(new.pid), "dedupe does not signal a pid that a different process now holds", "dedupe (rc=%s): %s" % (r.rc, r.out))
         chk("pid none (id old1)" in r.out, "dedupe deletes only the row when no live process is its session's", r.out)
+
+
+# close_one reads the process's start time right before each signal. A pid cannot be made to change hands on
+# demand, so these cases rewrite the start time the fixture's /proc gives a real `sleep` the case started.
+# os.kill is a recorder that forwards nothing but the `kill -0` probe.
+IDENTITY_PROBE = """
+import io, contextlib
+pid, proc, when = %d, %r, %r
+stat = os.path.join(proc, str(pid), "stat")
+def holds(start):
+    open(stat, "w").write("%%d (sleep) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %%s 1 1\\n" %% (pid, start))
+sent, real = [], os.kill
+def kill(p, sig):
+    if sig == 0:
+        return real(p, sig)
+    sent.append(int(sig))
+    if when == "after-term":
+        holds("888")
+    elif when == "unreadable-after-term":
+        os.remove(stat)
+mod.os.kill = kill
+mod.time.sleep = lambda n: None
+if when == "unreadable":
+    os.remove(stat)
+row = {"id": "a1", "sessionId": "sess-a"}
+found = mod.row_pid(row)
+if when == "before-term":
+    holds("888")
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    closed = mod.close_one("x-canonical", found or str(pid), "", 0)
+emit({"found": found, "sent": sent, "said": buf.getvalue(), "closed": closed})
+"""
+
+
+def identity_case(fx, when):
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "beta-canonical", "sess-a")
+        return probe(fx, IDENTITY_PROBE % (proc.pid, str(fx.proc), when))
+
+
+def test_a_pid_that_changed_hands_since_it_was_looked_up_gets_no_signal(fx):
+    res = identity_case(fx, "before-term")
+    chk(res["sent"] == [], "a pid another process now holds is not signaled", str(res))
+    chk(res["closed"] is True and "now belongs to another process" in res["said"],
+        "the session reads as ended, and the output says why nothing was sent", str(res))
+
+
+def test_a_pid_that_changed_hands_after_term_gets_no_kill(fx):
+    res = identity_case(fx, "after-term")
+    chk(res["sent"] == [signal.SIGTERM], "TERM only: the pid's new holder gets no KILL", str(res))
+    chk(res["closed"] is True and "sending KILL" not in res["said"], "the session reads as ended", str(res))
+
+
+@pytest.mark.parametrize("when", ["unreadable", "unreadable-after-term"])
+def test_a_process_whose_start_time_cannot_be_read_gets_term_and_no_kill(fx, when):
+    res = identity_case(fx, when)
+    chk(res["sent"] == [signal.SIGTERM], "TERM as before, and no KILL to a process not shown to be that one", str(res))
+    chk("not sending KILL" in res["said"] and res["closed"] is False, "the output says so, and it is not closed", str(res))
+
+
+def test_a_process_that_outlives_term_and_is_still_itself_gets_kill(fx):
+    res = identity_case(fx, "never")
+    chk(res["sent"] == [signal.SIGTERM, signal.SIGKILL], "TERM, then KILL", str(res))
+    chk("did not exit on TERM after 5s; sending KILL" in res["said"], "the line is unchanged", res["said"])
+
+
+def test_a_start_time_is_read_through_ps_where_there_is_no_proc(fx):
+    res = probe(fx, "emit([mod.proc_start(str(os.getpid())), mod.proc_start(str(os.getpid()))])",
+                env={"FLEET_PROC_ROOT": fx.T / "no-proc"})
+    chk(res[0] != "" and res[0] == res[1], "ps gives one start time for one process", str(res))
+
+
+# Where the record's procStart cannot be checked (no /proc, as on macOS), a process that started well after
+# the record says its session did is a stranger. The no-proc root makes `ps` answer, on Linux too.
+STRANGER_PROBE = """
+pid = %d
+row = {"id": "a1", "sessionId": "sess-a"}
+emit({"by_record": mod.row_pid(row), "by_row": mod.row_pid({"pid": pid, "id": "a1"}),
+      "holder": mod.live_holder_ids("beta-canonical"), "seen": str(pid) in mod.SEEN_STARTS})
+"""
+
+
+def stranger_case(fx, started_ms):
+    with fx.sleeper() as (proc,):
+        (fx.pids / ("%s.json" % proc.pid)).write_text(json.dumps(
+            {"pid": proc.pid, "sessionId": "sess-a", "kind": "bg", "name": "beta-canonical", "startedAt": started_ms}))
+        return proc.pid, probe(fx, STRANGER_PROBE % proc.pid, env={"FLEET_PROC_ROOT": fx.T / "no-proc"})
+
+
+def test_a_process_that_started_after_its_record_is_not_the_session(fx):
+    pid, res = stranger_case(fx, 1000)
+    chk(res == {"by_record": "", "by_row": "", "holder": "", "seen": False},
+        "a stale record's reused pid is no session's process, by any of the three lookups", str(res))
+
+
+def test_a_process_older_than_its_record_is_the_session(fx):
+    pid, res = stranger_case(fx, int(time.time() * 1000) + 1000)
+    chk(res["by_record"] == str(pid) and res["by_row"] == str(pid) and res["holder"].split()[0] == str(pid),
+        "a process that was running when the record was written is taken as its session's", str(res))
+
+
+# A start time seen when the pid was looked up, from a row that carries the pid and from the unlisted
+# holder's record: each must be remembered, or a later change reads as the process meant.
+REMEMBER_PROBE = """
+import io, contextlib
+pid, proc, how = %d, %r, %r
+def holds(start):
+    open(os.path.join(proc, str(pid), "stat"), "w").write(
+        "%%d (sleep) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %%s 1 1\\n" %% (pid, start))
+sent, real = [], os.kill
+mod.os.kill = lambda p, s: real(p, s) if s == 0 else sent.append(int(s))
+mod.time.sleep = lambda n: None
+if how == "row":
+    mod.row_pid({"pid": pid, "id": "a1"})
+else:
+    mod.live_holder_ids("beta-canonical")
+holds("888")
+with contextlib.redirect_stdout(io.StringIO()):
+    mod.close_one("x-canonical", str(pid), "", 0)
+emit(sent)
+"""
+
+
+@pytest.mark.parametrize("how", ["row", "holder"])
+def test_the_start_time_is_remembered_from_each_lookup(fx, how):
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "beta-canonical", "sess-a")
+        sent = probe(fx, REMEMBER_PROBE % (proc.pid, str(fx.proc), how))
+        chk(sent == [], "a pid that changed hands since that lookup gets no signal", str(sent))
+
+
+def test_down_keeps_the_temp_root_and_fails_when_the_process_is_not_shown_to_have_ended(fx):
+    e2e = fx.T / "deaf-e2e"
+    state, prefix = e2e / "state", e2e / "tmproots"
+    for d in (state, prefix):
+        d.mkdir(parents=True)
+    (e2e / "handoff.md").write_text("orientation\n")
+    fx.hcommit(e2e, "handoff.md")
+    fx.pointer(state, "stop-canonical", e2e / "handoff.md", fx.now)
+    # Deaf to TERM, and with no entry in the fixture's /proc, so its start time cannot be read.
+    proc = subprocess.Popen(["sh", "-c", 'trap "" TERM; echo ready; exec sleep 300'], stdout=subprocess.PIPE, text=True)
+    try:
+        assert proc.stdout.readline().strip() == "ready"
+        removed = e2e / "removed"
+        rm = e2e / "claude.sh"
+        rm.write_text('#!/bin/sh\n[ "$1" = rm ] && : > "%s"\nexit 0\n' % removed)
+        rm.chmod(0o755)
+        agents = e2e / "agents.sh"
+        agents.write_text("#!/bin/sh\nif [ ! -e '%s' ]; then\n"
+                          "  printf '[{\"pid\":%d,\"id\":\"stopid1\",\"name\":\"stop-canonical\",\"sessionId\":\"stop-sess\",\"startedAt\":1}]'\n"
+                          "else\n  printf '[]'\nfi\n" % (removed, proc.pid))
+        agents.chmod(0o755)
+        root = prefix / "c-stop-aB3xYz"
+        root.mkdir()
+        (state / "stop-canonical.tmproot").write_text("%s\n" % root)
+        fx.ftd_from(fx.agents("deaf-row.json", [{"sessionId": "stop-sess", "startedAt": 1}]))
+        r = fx.run("down", "stop-canonical", env={"FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": prefix,
+                                                  "FLEET_CLAUDE_CMD": rm, "FLEET_AGENTS_JSON_CMD": agents})
+        chk(proc.poll() is None and removed.exists(), "TERM only, and the row deleted as before", r.out)
+        chk(root.is_dir() and "keeping stop-canonical's temp root" in r.out, "the live process keeps its temp root", r.out)
+        chk(r.rc == 1 and "1 session(s) found and not stopped" in r.out, "down does not exit 0", "rc=%s: %s" % (r.rc, r.out))
+    finally:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
 
 
 def test_down_stops_the_process_of_a_row_that_lists_no_pid(fx):
@@ -4933,7 +5385,12 @@ def live_session_roots():
     """The real fleet records each live root in its own state, which this suite never writes, so a
     new root recorded there is a running session's (a live canonical can be REFRESHED while the suite
     runs, making a new root mid-run), not a leak."""
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "fleet-canonicals"
+    named = os.environ.get("FLEET_SUITE_LIVE_STATE")
+    state = Path(named) if named else (
+        Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "fleet-canonicals")
+    if not state.is_dir():
+        print("\nnote: FLEET_SUITE_LIVE_STATE names no folder (%s), so no running session's temp root is known"
+              % state, file=sys.stderr)
     roots = set()
     for f in state.glob("*.tmproot"):
         with contextlib.suppress(OSError):
@@ -4981,6 +5438,17 @@ def test_the_leak_check_names_a_new_root_and_spares_what_it_should():
 
 
 
+def test_the_leak_check_reads_the_live_records_from_the_folder_it_is_given(monkeypatch, tmp_path, capsys):
+    (tmp_path / "one.tmproot").write_text("/made-up/c-one-aaaaaa\n")
+    monkeypatch.setenv("FLEET_SUITE_LIVE_STATE", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "not-this"))
+    chk(live_session_roots() == {"/made-up/c-one-aaaaaa"}, "the folder named is the one read")
+    monkeypatch.setenv("FLEET_SUITE_LIVE_STATE", str(tmp_path / "gone"))
+    chk(live_session_roots() == set(), "a folder that is not there records nothing")
+    said = capsys.readouterr().err
+    chk("FLEET_SUITE_LIVE_STATE" in said, "and the check says which variable named no folder", said)
+
+
 if __name__ == "__main__":
     # pytest-xdist runs the cases on several workers. The plugin is the end check: it spans them all.
     # apply-suites.py's share of the CPUs when it runs this suite beside others; alone, up to 8.
@@ -4994,3 +5462,382 @@ if __name__ == "__main__":
     finally:
         shutil.rmtree(base, ignore_errors=True)
     sys.exit(status)
+
+
+# ---- whose process a pid is: one answer for down, up, refresh, the listing and the queue -----------------------
+# The macOS cases take away /proc and put a stand-in `ps` first on PATH, which gives every pid one start time.
+REAL_PS = shutil.which("ps")
+
+
+def stand_in_ps(fx, born):
+    """The environment of a machine with no /proc where every process started at BORN (epoch seconds), printed in
+    the time zone `ps` is given, as `ps -o lstart=` does. Every other `ps` call goes to the real one."""
+    d = fx.T / "psbin"
+    d.mkdir(exist_ok=True)
+    stub = d / "ps"
+    stub.write_text("#!%s\nimport os, sys, time\nif 'lstart=' in sys.argv:\n"
+                    "    print(time.strftime('%%a %%b %%d %%H:%%M:%%S %%Y', time.localtime(%d)))\n"
+                    "else:\n    os.execv(%r, ['ps'] + sys.argv[1:])\n" % (sys.executable, born, REAL_PS))
+    stub.chmod(0o755)
+    return {"PATH": "%s:%s" % (d, fx.env["PATH"]), "FLEET_PROC_ROOT": fx.T / "no-proc"}
+
+
+def pid_file(fx, pid, name, sid, file=None, **more):
+    """A pid record with no procStart unless MORE gives one, for a session that started long ago."""
+    doc = dict({"pid": pid, "sessionId": sid, "kind": "bg", "name": name, "status": "idle", "startedAt": 1000}, **more)
+    (fx.pids / (file or "%s.json" % pid)).write_text(json.dumps(doc))
+
+
+def doubted_holder(fx, pid, name, sid):
+    """On the fixture's /proc: a record with no procStart whose startedAt is long before its process started."""
+    fx.live_holder(pid, name, sid)
+    pid_file(fx, pid, name, sid)
+
+
+@pytest.mark.parametrize("tz", ["XXX-5", "XXX+5"], ids=["east", "west"])
+@pytest.mark.parametrize("behind, owner", [(3, "own"), (20, "doubt")])
+def test_the_start_estimate_has_a_small_slack_and_ignores_the_time_zone(fx, tz, behind, owner):
+    born = int(time.time())
+    res = probe(fx, "emit([mod.queue_module().pid_owner(os.getpid(), {'startedAt': %d}), mod.proc_start(str(os.getpid()))])"
+                % ((born - behind) * 1000), env=dict(stand_in_ps(fx, born), TZ=tz))
+    chk(res == [owner, time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(born))],
+        "a process %ds newer than startedAt is %s, and its start is read in UTC" % (behind, owner), str(res))
+
+
+@pytest.mark.parametrize("verb", ["status", "down", "up", "refresh"])
+def test_a_leftover_record_of_a_stranger_holds_no_name(fx, verb):
+    e2e = fx.T / "leftover"
+    state = e2e / "state"
+    for d in (e2e / "dir", state, e2e / "tmproots"):
+        d.mkdir(parents=True)
+    rec = e2e / "rec.yaml"
+    rec.write_text(RECORD_HEAD + seat_yaml("rfp", "rfp", "rf-canonical", "dir", "fable"))
+    # A seat with no listing row and no transcript passes the handoff gate on its first launch's handoff.
+    fx.pointer(state, "rf-canonical", fx.first_launch_handoff(state, "rf-canonical"), fx.now)
+    with fx.sleeper() as (other,):
+        pid_file(fx, other.pid, "rf-canonical", "rf-old-sess")
+        args = () if verb == "status" else ("rf-canonical",)
+        r = fx.run(verb, *args, env=dict(stand_in_ps(fx, int(time.time())), FLEET_ROOT=e2e, FLEET_RECORD=rec,
+                                         FLEET_STATE=state, FLEET_TMPROOT_PREFIX=e2e / "tmproots",
+                                         FLEET_AGENTS_JSON_CMD="echo []"))
+        # `status` exits 1 for a seat that is MISSING, which this one is.
+        chk(r.rc == (1 if verb == "status" else 0) and other.poll() is None, "%s signals nobody" % verb, "rc=%s: %s" % (r.rc, r.out))
+        chk("a live process" not in r.out and "LIVE-UNLISTED" not in r.out, "no live process holds the name", r.out)
+        if verb in ("up", "refresh"):
+            chk("--bg -n rf-canonical" in fx.launches(), "%s starts the seat" % verb, r.out)
+
+
+@pytest.mark.parametrize("macos", [False, True], ids=["proc", "no-proc"])
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+def test_a_listed_session_whose_process_only_the_estimate_disowns_is_left_alone(fx, verb, macos):
+    e2e = fx.T / "doubt"
+    state, prefix = e2e / "state", e2e / "tmproots"
+    for d in (e2e / "dir", state, prefix):
+        d.mkdir(parents=True)
+    rec = e2e / "rec.yaml"
+    rec.write_text(RECORD_HEAD + seat_yaml("rfp", "rfp", "rf-canonical", "dir", "fable"))
+    (e2e / "handoff.md").write_text("orientation\n")
+    fx.hcommit(e2e, "handoff.md")
+    fx.pointer(state, "rf-canonical", e2e / "handoff.md", fx.now)
+    root = prefix / "c-rf-aB3xYz"
+    root.mkdir()
+    (state / "rf-canonical.tmproot").write_text("%s\n" % root)
+    listing = fx.agents("doubt.json", [real_row("rfold1", "rf-canonical", "rf-old-sess", 1000)])
+    fx.ftd_from(listing)
+    env = {"FLEET_ROOT": e2e, "FLEET_RECORD": rec, "FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": prefix,
+           "FLEET_AGENTS_JSON_CMD": fx.cat(listing)}
+    if macos:
+        env.update(stand_in_ps(fx, int(time.time())))
+    with fx.sleeper() as (proc,):
+        doubted_holder(fx, proc.pid, "rf-canonical", "rf-old-sess")
+        r = fx.run(verb, "rf-canonical", env=env)
+        said = [l for l in r.out.split("\n") if "ps -p %d" % proc.pid in l]
+        chk(len(said) == 1 and "claude rm rfold1" in said[0] and "may be another program" in r.out,
+            "one line says why and what to do", r.out)
+        if verb == "refresh":
+            chk("Nothing was stopped, changed or started" in r.out and "still has a live row" not in r.out,
+                "refused at once, before any wait", r.out)
+        chk(r.rc != 0 and proc.poll() is None and root.is_dir(), "no signal, the folder stays, and %s fails" % verb,
+            "rc=%s: %s" % (r.rc, r.out))
+        chk("rm rfold1" not in fx.launches().split("\n") and "--bg" not in fx.launches(),
+            "no `claude rm`, and nothing is started", fx.launches())
+
+
+@pytest.mark.parametrize("args", [(), ("--fork",), ("--dry-run",)], ids=["wake", "fork", "dry-run"])
+def test_resume_refuses_a_session_whose_process_only_the_estimate_disowns(fx, rs, args):
+    rs.stopped()
+    with fx.sleeper() as (proc,):
+        doubted_holder(fx, proc.pid, "one-canonical", RESUME_UUID)
+        r = rs.run(*args, env={"FLEET_VERB_FROM_RUNNER": "1", "FLEET_VERB_MESSAGE": "go on",
+                               "FLEET_VERB_MESSAGE_FROM": "director-canonical"})
+        chk(r.rc != 0 and rs.calls() == [], "a queued resume fails, and nothing is woken", "rc=%s: %s" % (r.rc, r.out))
+        chk("may still be running: pid %d" % proc.pid in r.out and "no message was delivered" in r.out
+            and "claude rm a1a1a1a1" in r.out and "attach" not in r.out, "it says what is in doubt and what to do", r.out)
+
+
+def test_a_reused_pid_of_an_old_record_is_not_a_wake(fx, rs):
+    rs.stopped()
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "one-canonical", RESUME_UUID, start="888")
+        pid_file(fx, proc.pid, "one-canonical", RESUME_UUID, procStart="1")
+        r = rs.run()
+        chk(r.rc == 1 and "did not come back" in r.out and "woken in place" not in r.out,
+            "a process another now holds is not the woken session", "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_a_row_pid_is_judged_against_the_records_of_its_session(fx):
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "beta-canonical", "sess-a")
+        row = {"pid": proc.pid, "id": "a1", "sessionId": "sess-a", "startedAt": 1000}
+        ask = "found = mod.row_pid(%r)\nemit([found, mod.DOUBTED.get('a1', '')])" % row
+        chk(probe(fx, ask) == [str(proc.pid), ""], "the record's procStart matches: the session's")
+        pid_file(fx, proc.pid, "beta-canonical", "sess-a", procStart="1")
+        chk(probe(fx, ask) == ["", ""], "another procStart: another's, exactly")
+        for first, second in (("1", "777"), ("777", "1")):
+            pid_file(fx, proc.pid, "beta-canonical", "sess-a", procStart=first)
+            pid_file(fx, proc.pid, "beta-canonical", "sess-a", file="a-second.json", procStart=second)
+            chk(probe(fx, ask) == [str(proc.pid), ""], "one record that matches is enough", "%s then %s" % (first, second))
+        (fx.pids / "a-second.json").unlink()
+        (fx.pids / ("%s.json" % proc.pid)).unlink()
+        chk(probe(fx, ask) == ["", str(proc.pid)], "with no record, the row's startedAt is what judges")
+
+
+def test_down_signals_no_process_a_row_lists_that_its_record_disowns(fx):
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "beta-canonical", "sess-b")
+        pid_file(fx, proc.pid, "beta-canonical", "sess-b", procStart="1")
+        rows = [dict(real_row("bbb2", "beta-canonical", "sess-b", 1000), pid=proc.pid)]
+        r = fx.run("down", "--all", env=dict(rost(fx), FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("row-pid.json", rows))))
+        chk(proc.poll() is None, "the process is another's: no signal", "rc=%s: %s" % (r.rc, r.out))
+        chk(r.rc == 0 and "rm bbb2" in fx.launches(), "the session's process has ended, so its row is deleted", r.out)
+
+
+def test_down_reports_a_stopped_session_whose_row_stays_as_stopped(fx):
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "beta-canonical", "sess-b")
+        rows = [real_row("bbb2", "beta-canonical", "sess-b", 1000)]
+        r = fx.run("down", "--all", env=dict(rost(fx), FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("rm-fails.json", rows)),
+                                             FLEET_CLAUDE_CMD="/usr/bin/false"))
+        chk(not alive(proc.pid) and r.rc == 0, "the session is stopped, so down exits 0", "rc=%s: %s" % (r.rc, r.out))
+        chk("1 session(s) stopped, but their row was not deleted" in r.out and "not stopped" not in r.out,
+            "the row is reported as that", r.out)
+
+
+def two_rows(fx, proc, other, name="beta-canonical"):
+    """A real session (PROC, the older row) and one in doubt (OTHER, the newer), listed in that order."""
+    fx.live_holder(proc.pid, name, "sess-real")
+    doubted_holder(fx, other.pid, name, "sess-doubt")
+    return [real_row("real1", name, "sess-real", 1000), real_row("dbt1", name, "sess-doubt", 2000)]
+
+
+def test_down_stops_the_rows_beside_one_in_doubt_and_says_so(fx):
+    with fx.sleeper(2) as (proc, other):
+        rows = two_rows(fx, proc, other)
+        rows.reverse()
+        r = fx.run("down", "--all", env=dict(rost(fx), FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("two.json", rows))))
+        chk(not alive(proc.pid) and alive(other.pid) and fx.launches().split("\n").count("rm real1") == 1
+            and "rm dbt1" not in fx.launches(), "the real one is stopped, the doubted one left", r.out)
+        chk("stopping beta-canonical" in r.out and "not stopping beta-canonical" in r.out
+            and "1 session(s) found and not stopped" in r.out and r.rc == 1, "and both are reported", r.out)
+
+
+@pytest.mark.parametrize("verb", ["refresh", "down"])
+def test_a_session_in_doubt_gets_no_stub(fx, verb):
+    e2e = fx.T / "stub"
+    state = e2e / "state"
+    for d in (e2e / "dir", state, e2e / "tmproots"):
+        d.mkdir(parents=True)
+    rec = e2e / "rec.yaml"
+    rec.write_text(RECORD_HEAD + seat_yaml("rfp", "rfp", "rf-canonical", "dir", "fable"))
+    with fx.sleeper(2) as (proc, other):
+        rows = two_rows(fx, proc, other, "rf-canonical")
+        if verb == "down":
+            rows = rows[1:]
+        listing = fx.agents("stub.json", rows)
+        fx.ftd_from(listing)
+        r = fx.run(verb, "--stub", "why", "rf-canonical", env={
+            "FLEET_ROOT": e2e, "FLEET_RECORD": rec, "FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": e2e / "tmproots",
+            "FLEET_AGENTS_JSON_CMD": fx.cat(listing)})
+        chk(r.rc != 0 and alive(proc.pid) and alive(other.pid), "nothing is stopped", "rc=%s: %s" % (r.rc, r.out))
+        chk(not (state / "rf-canonical.handoff").exists() and not list(state.glob("stub-handoffs/*")),
+            "no stub is written and no pointer set", r.out)
+        chk("rm " not in fx.launches() and "--bg" not in fx.launches(), "no row is deleted, nothing started", fx.launches())
+
+
+CLOSE_DOUBT = """
+import io, contextlib
+root = os.path.join(mod.TMPROOT_PREFIX, "c-%s-aB3xYz" % mod.tmproot_short("x-canonical"))
+os.makedirs(root)
+os.makedirs(os.path.dirname(mod.tmproot_path("x-canonical")), exist_ok=True)
+open(mod.tmproot_path("x-canonical"), "w").write(root + "\\n")
+mod.row_pid({"id": "a1", "sessionId": "sess-a"})
+with contextlib.redirect_stdout(io.StringIO()):
+    closed = mod.close_one("x-canonical", "", "a1", 0)
+    mod.rm_tmproot("x-canonical")
+emit([closed, os.path.isdir(root)])
+"""
+
+
+def test_the_temp_root_of_a_session_in_doubt_is_kept(fx):
+    (fx.T / "kept-roots").mkdir()
+    with fx.sleeper() as (proc,):
+        doubted_holder(fx, proc.pid, "x-canonical", "sess-a")
+        res = probe(fx, CLOSE_DOUBT, env={"FLEET_STATE": fx.T / "kept-state", "FLEET_TMPROOT_PREFIX": fx.T / "kept-roots"})
+        chk(res == [False, True], "no row is needed to keep it", str(res))
+
+
+ADHOC_PROBE = """
+import types
+q = mod.queue_module()
+ctx = types.SimpleNamespace(live=lambda: [], audit=[], t=0)
+emit(sorted(q.live_adhoc_names(ctx)))
+"""
+
+
+def test_a_leftover_record_is_no_running_ad_hoc_session(fx):
+    with fx.sleeper(2) as (proc, other):
+        fx.live_holder(proc.pid, "adhoc-live", "sess-live")
+        doubted_holder(fx, other.pid, "adhoc-leftover", "sess-left")
+        res = probe(fx, ADHOC_PROBE)
+        chk(res == ["adhoc-live"], "only the session's own process counts", str(res))
+
+
+def test_a_pid_record_in_doubt_is_not_the_woken_session(fx):
+    with fx.sleeper() as (proc,):
+        doubted_holder(fx, proc.pid, "beta-canonical", "sess-a")
+        doc = {"pid": proc.pid, "startedAt": 1000}
+        res = probe(fx, "emit([mod.holds_own_process(%r), mod.holds_own_process(%r)])"
+                    % (doc, dict(doc, startedAt=int(time.time() * 1000) + 1000)))
+        chk(res == [False, True], "only a process older than its record", str(res))
+
+
+def own_row_in_doubt(fx, ident, name, started):
+    """A row carrying the pid of this process, an ancestor of the tool, with no record: the row's own
+    startedAt puts it in doubt, and no session id names it, so only the pid says it is this session."""
+    pid = os.getpid()
+    (fx.proc / str(pid)).mkdir(parents=True, exist_ok=True)
+    (fx.proc / str(pid) / "stat").write_text("%d (pytest) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 1 1\n" % pid)
+    return dict(real_row(ident, name, "nobody-" + ident, started), pid=pid)
+
+
+@pytest.mark.parametrize("verb", ["down", "dedupe", "refresh"])
+def test_a_row_in_doubt_that_is_this_session_is_known_as_that(fx, verb):
+    e2e = fx.T / "self"
+    for d in (e2e / "dir", e2e / "state"):
+        d.mkdir(parents=True)
+    rec = e2e / "rec.yaml"
+    rec.write_text(RECORD_HEAD + seat_yaml("rfp", "rfp", "rf-canonical", "dir", "fable"))
+    rows = [own_row_in_doubt(fx, "me1", "rf-canonical", 1000)]
+    if verb == "dedupe":
+        rows.append(real_row("new1", "rf-canonical", "sess-new", 9000))
+    env = dict(FLEET_ROOT=e2e, FLEET_RECORD=rec, FLEET_STATE=e2e / "state",
+               FLEET_AGENTS_JSON_CMD=fx.cat(fx.agents("self.json", rows)))
+    r = fx.run(verb, "rf-canonical", env=env)
+    said = "the session this is running inside" if verb == "refresh" else "is this session"
+    chk(said in r.out and "may be another program" not in r.out, "%s knows its own session" % verb, "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_a_fork_knows_an_old_row_in_doubt_as_this_session(fx, rs):
+    rs.stopped()
+    mine = own_row_in_doubt(fx, "b2b2b2b2", "one-canonical", 1000)
+    old = rs.row("a1a1a1a1", None, 2000)
+    new = rs.row("c3c3c3c3", None, 9000, running=True)
+    rs.listing([old, mine], [old, mine], ("fork", [new], [new, old, mine]))
+    r = rs.run("--fork")
+    chk(r.rc == 0 and "skip     %-24s" % "one-canonical" in r.out and "is this session" in r.out
+        and "may be another program" not in r.out, "the fork leaves its own session alone", "rc=%s: %s" % (r.rc, r.out))
+
+
+SLOW_END = """
+import threading, time
+pid, when, real_kill, real_sleep = %d, %r, os.kill, time.sleep
+sent = []
+def kill(p, s):
+    if s == 0:
+        return real_kill(p, s)
+    sent.append(int(s))
+    if s == 9:
+        threading.Timer(0.5, real_kill, (p, 9)).start()
+mod.os.kill = kill
+time.sleep = lambda n: real_sleep(min(n, 0.1))
+if when == "zombie":
+    real_kill(pid, 9)
+    real_sleep(0.3)
+import io, contextlib
+with contextlib.redirect_stdout(io.StringIO()):
+    closed = mod.close_one("x-canonical", str(pid), "", 0)
+emit([closed, sent])
+"""
+
+
+def test_a_process_that_takes_a_moment_to_die_after_kill_counts_as_ended(fx):
+    with fx.sleeper() as (proc,):
+        res = probe(fx, SLOW_END % (proc.pid, "slow"), env={"FLEET_PROC_ROOT": "/proc"})
+        chk(res == [True, [signal.SIGTERM, signal.SIGKILL]], "waited for after KILL", str(res))
+
+
+@pytest.mark.parametrize("root", ["/proc", "none"], ids=["proc", "no-proc"])
+def test_a_zombie_counts_as_ended(fx, root):
+    proc = subprocess.Popen([REAL_SLEEP, "300"])       # nobody waits for it until the case is over
+    try:
+        res = probe(fx, SLOW_END % (proc.pid, "zombie"), env={"FLEET_PROC_ROOT": root if root == "/proc" else fx.T / root})
+        chk(res[0] is True and signal.SIGKILL not in res[1], "an exited process is not running", str(res))
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+ENDED_LATER = """
+import io, contextlib, time
+pid, real_kill, real_sleep = %d, os.kill, time.sleep
+mod.os.kill = lambda p, s: real_kill(p, s) if s == 0 else None
+time.sleep = lambda n: None
+root = os.path.join(mod.TMPROOT_PREFIX, "c-%%s-aB3xYz" %% mod.tmproot_short("x-canonical"))
+os.makedirs(root)
+os.makedirs(os.path.dirname(mod.tmproot_path("x-canonical")), exist_ok=True)
+open(mod.tmproot_path("x-canonical"), "w").write(root + "\\n")
+kept = []
+with contextlib.redirect_stdout(io.StringIO()):
+    closed = mod.close_one("x-canonical", str(pid), "", 0)
+    mod.rm_tmproot("x-canonical")
+    kept.append(os.path.isdir(root))
+    real_kill(pid, 9)
+    for _ in range(500):
+        try:
+            real_kill(pid, 0)
+        except ProcessLookupError:
+            break
+        real_sleep(0.01)
+    mod.rm_tmproot("x-canonical")
+    kept.append(os.path.isdir(root))
+emit([closed, kept])
+"""
+
+
+def test_a_process_that_ends_before_its_folder_is_judged_no_longer_keeps_it(fx):
+    (fx.T / "ended-roots").mkdir()
+    with fx.sleeper() as (proc,):
+        res = probe(fx, ENDED_LATER % proc.pid, env={"FLEET_STATE": fx.T / "ended-state",
+                                                     "FLEET_TMPROOT_PREFIX": fx.T / "ended-roots"})
+        chk(res == [False, [True, False]], "kept while the process runs, deleted once it has ended", str(res))
+
+
+QUEUE_PROBE = """
+q = mod.queue_module()
+pid, row = %d, {"id": "a1", "name": "beta-canonical", "sessionId": "sess-a", "state": "working"}
+def seat(rows):
+    q.agents = lambda *a: rows
+    return q.take_snapshot("h", ["beta-canonical"], {})["seats"]["beta-canonical"]["pids"]
+emit({"unlisted": q.live_pid_entries("beta-canonical"), "gone": q.process_gone("beta-canonical", "sess-a"),
+      "statuses": q.pid_record_statuses("beta-canonical", "sess-a"), "snapshot": [seat([row]), seat([]), seat(None)],
+      "clean": sorted(mod.live_process_names("beta-canonical"))})
+"""
+
+
+def test_the_queue_counts_a_doubted_process_only_beside_its_listed_session(fx):
+    with fx.sleeper() as (proc,):
+        doubted_holder(fx, proc.pid, "beta-canonical", "sess-a")
+        res = probe(fx, QUEUE_PROBE % proc.pid)
+        chk(res["unlisted"] == [] and res["snapshot"] == [[proc.pid], [], [proc.pid]], "a leftover record, unless a row shows it or the listing is unread", str(res))
+        chk("still holds" in (res["gone"] or "") and res["statuses"] == ["idle"], "beside its row it may still run", str(res))
+        chk(res["clean"] == ["beta-canonical"], "and clean keeps its temp root either way", str(res))

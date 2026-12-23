@@ -50,6 +50,11 @@ from seam_probe_lib import (  # noqa: E402
     (lambda t: t + 'helpers = ["missing.sh"]\n', "helper 'missing.sh' is not a file"),
     (lambda t: t + 'helpers = ["../c.sh"]\n', "is not a file in the suite directory"),
     (lambda t: t + 'helpers = "c.sh"\n', "`helpers` must be a list"),
+    (lambda t: t + 'arms = ["a"]\n', "`arms` must be a table"),
+    (lambda t: t + 'arms = {}\n', "`arms` must be a table"),
+    (lambda t: t + 'arms = { a = 0 }\n', "`arms` must be a table"),
+    (lambda t: t + 'arms = { "Bad Arm" = 1 }\n', "`arms` must be a table"),
+    (lambda t: t.replace('expect = "FAIL"', 'expect = "FAIL", arm = "b"') + 'arms = { a = 1 }\n', "names no declared arm"),
 ])
 def test_lint_refuses(env, mutate, needle):
     d = make_suite(env, {"c": ("", '"none"')})
@@ -271,6 +276,74 @@ def test_red_plant_unknown_is_refused_before_anything_runs(env):
     assert "p3" in r.stderr and "p1, p2" in r.stderr, r.stderr
     assert not list(marks.iterdir())
     assert not (env["state"] / "s").exists() or not list((env["state"] / "s").iterdir())
+
+
+# ---- one arm alone (--arm) ---------------------------------------------------------------------
+
+def armed_suite(env):
+    """A case with arms a and b, a plant on each and one on none, each script run leaving a marker
+    `<arm asked for or all>-<plant>`."""
+    body = ('touch "$MARKS/${SEAM_PROBE_ARM:-all}-${SEAM_PROBE_PLANT:-run}"\n'
+            'for a in ${SEAM_PROBE_ARM:-a b}; do\n'
+            '  if [ -n "${SEAM_PROBE_PLANT:-}" ]; then "$sp" verdict --arm "$a" FAIL planted\n'
+            '  else "$sp" verdict --arm "$a" PASS fine; fi\ndone\n')
+    d = make_suite(env, {"c": (body, '"none"'), "plain": ('"$sp" verdict PASS fine\n', '"none"')})
+    toml = (d / "suite.toml").read_text().replace(
+        'plants = [{ id = "p1", expect = "FAIL" }]\nminutes = 1',
+        'plants = [{ id = "pa", expect = "FAIL", arm = "a" }, { id = "pb", expect = "FAIL", arm = "b" }, '
+        '{ id = "any", expect = "FAIL" }]\nminutes = 9\narms = { a = 2, b = 3 }', 1)
+    (d / "suite.toml").write_text(toml)
+    marks = env["tmp"] / "marks"
+    marks.mkdir()
+    return {"MARKS": str(marks), **versioned_claude(env, "1.2.3")}, marks
+
+
+def test_verify_of_one_arm_runs_its_plants_and_its_run_and_records_the_arm(env):
+    extra, marks = armed_suite(env)
+    r = tool(env, "verify", "s", "c", "--arm", "a", "--yes", extra_env=extra)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(p.name for p in marks.iterdir()) == ["a-any", "a-pa", "a-run"]
+    assert "c/a" in r.stdout and "c/b" not in r.stdout
+    assert "~2 min each, 3 runs" in r.stdout and "arm a" in r.stdout, r.stdout
+    assert "VERIFIED: arm a only:" in r.stdout, r.stdout
+    (rec,) = verify_results(env)
+    assert rec["arm"] == "a" and rec["exit"] == 0
+
+
+def test_a_verify_of_every_arm_records_no_arm(env):
+    extra, marks = armed_suite(env)
+    r = tool(env, "verify", "s", "c", "--yes", extra_env=extra)
+    assert r.returncode == 0 and "~9 min each, 4 runs" in r.stdout, r.stdout + r.stderr
+    assert sorted(p.name for p in marks.iterdir()) == ["all-any", "all-pa", "all-pb", "all-run"]
+    assert verify_results(env)[0]["arm"] is None and "arm a only" not in r.stdout
+
+
+def test_an_arm_the_caller_exported_does_not_narrow_a_run_that_named_none(env):
+    extra, marks = armed_suite(env)
+    tool(env, "run", "s", "c", "--yes", extra_env={**extra, "SEAM_PROBE_ARM": "a"})
+    assert [p.name for p in marks.iterdir()] == ["all-run"]
+
+
+@pytest.mark.parametrize("args,needle", [
+    (("run", "s", "c", "--arm", "z"), "its arms are a, b"),
+    (("red", "s", "c", "--arm", "z"), "its arms are a, b"),
+    (("verify", "s", "c", "--arm", "z"), "its arms are a, b"),
+    (("run", "s", "plain", "--arm", "a"), "declares no arms"),
+    (("run", "s", "--arm", "a"), "--arm takes one case"),
+    (("run", "s", "c", "plain", "--arm", "a"), "--arm takes one case"),
+    (("red", "s", "c", "--arm", "a", "--plant", "pb"), "no plant of arm a"),
+])
+def test_an_arm_that_cannot_be_run_alone_is_refused_before_anything_runs(env, args, needle):
+    extra, marks = armed_suite(env)
+    r = tool(env, *args, "--yes", extra_env=extra)
+    assert r.returncode == 2 and needle in r.stderr, r.stdout + r.stderr
+    assert not list(marks.iterdir())
+
+
+def test_show_names_the_arms_that_can_be_run_alone(env):
+    armed_suite(env)
+    r = tool(env, "show", "s", "c")
+    assert "arm a: ~2 min alone (--arm a)" in r.stdout, r.stdout
 
 
 def test_plant_that_passes_is_blind(env):
@@ -511,7 +584,7 @@ def test_shipped_cases_declare_their_fixtures():
     data = tomllib.loads((SHIPPED / "worktree-takeover/suite.toml").read_text())
     assert {c["id"]: c["fixtures"] for c in data["case"]} == {
         "no-symlink": ["clean", "planted"], "local-md": ["lmd"], "claude-worktree": ["wtc"],
-        "exempt-remove": ["exr"], "bootstrap-timeout": ["btm"], "enter-name": ["enm"], "enter-path": ["enp"], "rm-and-sweep": ["rms"]}
+        "bootstrap-timeout": ["btm"], "enter-name": ["enm"], "enter-path": ["enp"], "rm-and-sweep": ["rms"]}
 
 
 def test_heavy_case_waits_for_the_slot(env, tmp_path):
@@ -550,13 +623,16 @@ def test_launch_argument_shapes(fake, regime, tmp_path):
     (src / "private_dot_local/bin").mkdir(parents=True)
     (src / sp.CANDIDATE_HOOK).write_text("#!/bin/sh\n")
     body = LAUNCH + (f'"$sp" session launch s1 --regime {regime} --cwd "$repo" --add-dir "$repo" '
-                     f'--allow Bash --candidate-source {src} -- "--not a flag"\n"$sp" verdict FAIL x\n')
+                     f'--allow Bash --allow "Read,Edit" --candidate-source {src} -- "--not a flag"\n"$sp" verdict FAIL x\n')
     make_suite(fake, {"c": (body, f'"{regime}"')})
     tool(fake, "run", "s", "--yes")
     (launch,) = [c for c in calls(fake) if "--bg" in c["argv"]]
     a = launch["argv"]
     assert a[-2:] == ["--", "--not a flag"], a
     assert a[a.index("--model") + 1] == "haiku" and "--add-dir" in a[:a.index("--")]
+    # Claude Code 2.1.333 stops a launch on some lists given as several values: one value, comma-joined.
+    i = a.index("--allowedTools")
+    assert a[i + 1] == "Bash,Read,Edit" and a[i + 2].startswith("--"), a
     if regime == "real":
         assert "--setting-sources" not in a and "--settings" not in a and launch["project_settings"] is None
     else:
@@ -628,8 +704,8 @@ def test_skipped_reason_names_a_copyable_command_for_a_path_with_a_space(fake, t
     sb = tmp_path / "with space"
     sb.mkdir()
     shipped(fake)
-    r = tool(fake, "run", "worktree-takeover", "exempt-remove", "--yes", extra_env={"SEAM_PROBE_SANDBOX": str(sb)})
-    shown = str(sb / "seams/worktree-takeover/exr").replace(" ", "\\ ")
+    r = tool(fake, "run", "worktree-takeover", "claude-worktree", "--yes", extra_env={"SEAM_PROBE_SANDBOX": str(sb)})
+    shown = str(sb / "seams/worktree-takeover/wtc").replace(" ", "\\ ")
     assert r.returncode == 6 and f"cd {shown} && claude" in r.stdout, r.stdout
 
 
@@ -1057,7 +1133,7 @@ def test_claude_worktree_skips_without_its_grants(fake, untrusted, unapproved, n
         assert "<fixtures>" in summary(fake) and str(repo) not in summary(fake)
     r = tool(fake, "trust", "worktree-takeover")
     assert f"left in place: {repo}" in r.stdout
-    for n in ("wtc", "exr", "btm"):
+    for n in ("wtc", "btm"):
         q = fake["sandbox"] / "seams/worktree-takeover" / n
         assert f"  cd {q} && claude\n  wt -C {q} config approvals add\n" in r.stdout, r.stdout
 
@@ -1143,6 +1219,21 @@ def test_evidence_calls_summaries(fake, tmp_path):
     assert got[4][2].startswith('{"a":1,"z":"xxx') and len(got[4][2]) == 200
     # --command still matches the command without the marker.
     r = tool(fake, "evidence", "calls", "own", "--command", "sleep 9000", extra_env=e)
+    assert r.returncode == 0 and r.stdout.count("\n") == 1
+
+
+def test_evidence_calls_marks_a_call_that_left_the_sandbox(fake, tmp_path):
+    """A Bash call whose input set dangerouslyDisableSandbox: true carries " [unsandboxed]" after the
+    command (after " [background]" when both); --command still matches the bare command."""
+    e = transcript_env(fake, tmp_path, [
+        use("t1", "Bash", {"command": "sleep 5", "dangerouslyDisableSandbox": True}), res("t1", "ok"),
+        use("t2", "Bash", {"command": "sleep 6", "dangerouslyDisableSandbox": False}), res("t2", "ok"),
+        use("t3", "Bash", {"command": "sleep 7", "run_in_background": True, "dangerouslyDisableSandbox": True}), res("t3", "ok"),
+    ])
+    r = tool(fake, "evidence", "calls", "own", extra_env=e)
+    got = [x.split("\t")[2] for x in r.stdout.splitlines()]
+    assert got == ["sleep 5 [unsandboxed]", "sleep 6", "sleep 7 [background] [unsandboxed]"], r.stdout
+    r = tool(fake, "evidence", "calls", "own", "--command", "sleep 5", extra_env=e)
     assert r.returncode == 0 and r.stdout.count("\n") == 1
 
 
@@ -1262,52 +1353,9 @@ def test_evidence_hook(fake):
     assert "timeout: 7 (declared)" in r.stdout and "plugin.json" in r.stdout
 
 
-# ---- exempt-remove, end to end against the fakes ------------------------------------------------
-
-EXR = "seams/worktree-takeover/exr"
-
-
-def test_exempt_remove_case(fake):
-    shipped(fake)
-    trust(fake, fake["sandbox"] / EXR)
-    r = tool(fake, "run", "worktree-takeover", "exempt-remove", "--yes")
-    assert r.returncode == 4 and "NOT-SEEN-RED" in r.stdout and "took the worktree off" in r.stdout, r.stdout + r.stderr
-    (launch,) = [c for c in calls(fake) if "--bg" in c["argv"]]
-    prompt = launch["argv"][-1]
-    # The exempt removal is issued bare, its own numbered call; the control's output goes to a mark.
-    assert "\n2. wt remove --no-hooks --foreground sp-remove\n" in prompt, prompt
-    assert "1. wt remove --foreground sp-refuse > seam-probe-mark-refuse 2>&1" in prompt
-    r = tool(fake, "red", "worktree-takeover", "exempt-remove", "--yes")
-    assert r.returncode == 0 and " RED " in r.stdout and "denied, as the deny rule" in r.stdout, r.stdout
-    r = tool(fake, "run", "worktree-takeover", "exempt-remove", "--yes")
-    assert r.returncode == 0, r.stdout
-    assert rows(fake) == [] and not (fake["sandbox"] / EXR).exists()
-
-
-@pytest.mark.parametrize("extra,code,needle", [
-    ({"FAKE_CLAUDE_SKIP": "--no-hooks"}, 3, "never issued"),
-    ({"FAKE_CLAUDE_DENY": "^wt remove --no-hooks"}, 5, "stopped the exempt removal itself"),
-    ({"FAKE_WT_NO_REFUSAL": "1"}, 3, "refusal control"),
-])
-def test_exempt_remove_readings(fake, extra, code, needle):
-    shipped(fake)
-    trust(fake, fake["sandbox"] / EXR)
-    r = tool(fake, "run", "worktree-takeover", "exempt-remove", "--yes", extra_env=extra)
-    assert r.returncode == code and needle in summary(fake), r.stdout
-
-
-def test_exempt_remove_plant_without_the_deny_rule_is_blind(fake):
-    shipped(fake)
-    trust(fake, fake["sandbox"] / EXR)
-    r = tool(fake, "red", "worktree-takeover", "exempt-remove", "--yes", extra_env={"FAKE_CLAUDE_DENY": "^never$"})
-    assert r.returncode == 4 and "BLIND" in r.stdout and "the deny rule did not stop it" in r.stdout, r.stdout
-
-
-def test_exempt_remove_skips_without_trust(fake):
-    shipped(fake)
-    r = tool(fake, "run", "worktree-takeover", "exempt-remove", "--yes")
-    assert r.returncode == 6 and "&& claude" in summary(fake) and not calls(fake, "--bg"), r.stdout
-
+# The case `worktree-takeover exempt-remove` is retired: the base grants no sandbox exclusion for a
+# worktree removal and claude-worktree-hook refuses every one (tests/test-claude-worktree-hook.sh),
+# so there is no exemption left to measure.
 
 # ---- nested-grants, end to end against the fakes ----------------------------------------------
 # The fake grants writes by the documented layer rule (sandbox_writes in FAKE_CLAUDE), so these
@@ -1887,6 +1935,22 @@ def test_builtin_subagent_case(fake):
     assert r.returncode == 0, r.stdout
     r = tool(fake, "run", "builtin-worktrees", "subagent", "--yes")
     assert r.returncode == 4 and bw_summary(fake).count("ran in its own worktree") == 2, r.stdout + bw_summary(fake)
+
+
+@pytest.fixture
+def made_up(monkeypatch):
+    monkeypatch.setenv("ZZ_SEAM_MADE_UP", "made-up-value")
+
+
+def test_the_fixtures_environment_is_the_small_one(made_up, request, tmp_path):
+    """The `env` fixture builds from tests/small_env.py's named list, not from the caller's whole
+    environment. The mapping never reaches an assertion or an argument, so a failure prints no value."""
+    built = request.getfixturevalue("env")["env"]
+    names, home = sorted(built), built.get("HOME")
+    del built
+    assert "ZZ_SEAM_MADE_UP" not in names
+    assert "MISE_NO_ENV" in names
+    assert home == str(tmp_path / "home")
 
 
 if __name__ == "__main__":

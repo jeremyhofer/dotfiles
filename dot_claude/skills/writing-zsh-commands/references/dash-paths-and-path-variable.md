@@ -1,6 +1,6 @@
 # Dash-leading paths, and the `path` variable
 
-This page holds the detail of sections 5 and 5b: a path that begins with `-`, and the real instance of `local path=…`, moved from SKILL.md without rewording. "§N" names the numbered section of SKILL.md of that number.
+This page holds the detail of sections 5 and 5b: a path that begins with `-`, and the real instance of `local path=…`. "§N" names the numbered section of SKILL.md of that number.
 
 **The same trap applies to any command taking a PATH that begins with `-`**, and there it is much
 quieter, because the command runs and reports something plausible rather than erroring:
@@ -21,3 +21,15 @@ failure branch is what records results, they turn into ordinary-looking test fai
 anything that points at `PATH`. Real instance: a test helper took `path` as a parameter name, and
 every case using that helper failed while an adjacent helper taking `fp` passed, which reads as "the
 code under test is broken" rather than "the harness broke itself."
+
+`typeset -h` can hide the tie, but relying on that is worse than renaming the variable: a reader has
+to know the special-cases list to see that the code is safe.
+
+## The code that breaks `PATH`
+
+```zsh
+f() {
+  local expect=$1 path=$2       # <-- just destroyed PATH for this function
+  jq -n '{}' > /dev/null        # zsh: command not found: jq
+}
+```

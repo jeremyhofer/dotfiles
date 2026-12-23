@@ -289,7 +289,8 @@ def pre_start(base: str) -> None:
             return
     if not got:
         die("could not fetch '%s' from any remote (tried: %s). '%s' was created at the unfetched "
-            "'%s' (%s); remove it with `wt remove --no-hooks --foreground %s` and create it again "
+            "'%s' (%s); the user removes it in their own terminal with "
+            "`wt remove --no-hooks --foreground %s` (a session does not run it) and creates it again "
             "once a remote can be reached."
             % (bname, " ".join(order), new_branch, base, short(expected), new_branch))
 

@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -251,6 +252,405 @@ def test_an_unreadable_record_refuses_the_launch(rw):
     chk(r.rc != 0 and s is None, "an unreadable record starts nothing", "up (rc=%s): %s" % (r.rc, r.out))
     a = rw.run("access", "writer-canonical")
     chk(a.rc == 2, "access refuses too", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+# ============================================================================== a write folder over a live-data path
+# A folder that is granted for writing and also denied for reading and writing (a live-data path) is left
+# READABLE by the sandbox, so a launch whose write folder is, or lies inside, a live-data path is refused.
+
+def live_record(fx, live, claims=None, extra_by_seat=None, repo_over=None, vault_extra=""):
+    """The reach record, plus a project `vault` that declares LIVE (record paths, as written) as liveDataPaths.
+    REPO_OVER moves the project `docs` to another path under the devel root, as a git repository."""
+    reach_record(fx, claims, extra_by_seat)
+    text = (fx.T / "rec.yaml").read_text()
+    if live is not None:
+        text += "  vault:\n    path: vault\n    scope: vault\n    liveDataPaths: [%s]\n%s" % (
+            ", ".join('"%s"' % l for l in live), vault_extra)
+    if repo_over:
+        text = text.replace("  docs:\n    path: docs\n", "  docs:\n    path: %s\n" % repo_over)
+        (fx.T / repo_over).mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "-C", str(fx.T / repo_over), "init", "-q"], check=True, env=fx.env, capture_output=True)
+    (fx.T / "rec.yaml").write_text(text)
+    fx.env["FLEET_USER_SETTINGS"] = str(fx.T / "user-settings.json")
+
+
+def refused_over(fx, seat, folder, live, label=None):
+    """The launch of SEAT is refused with the line that names the seat, the write folder and the live-data
+    path (and its LABEL, when given), and starts nothing; `access` prints the same line and exits non-zero."""
+    r, s = launch(fx, seat)
+    line = [l for l in r.out.splitlines() if "live-data path" in l]
+    chk(r.rc != 0 and s is None and not fx.launches().strip(),
+        "the launch of %s is refused and starts nothing" % seat, "up (rc=%s): %s / %s" % (r.rc, r.out, fx.launches()))
+    chk(line and seat in line[0] and str(folder) in line[0] and str(live) in line[0],
+        "the refusal names the seat, the write folder and the live-data path", "up said: %s" % r.out)
+    chk(label is None or (line and label in line[0]), "the refusal says which write folder it is (%s)" % label,
+        "up said: %s" % r.out)
+    a = fx.run("access", seat)
+    said = line[0][line[0].index("refusing to start"):]
+    chk(a.rc != 0 and said in a.out, "access prints the same line and exits non-zero", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def test_a_data_folder_equal_to_a_live_data_path_refuses_the_launch(rw):
+    live = rw.T / "data-k"
+    live_record(rw, [str(live)])
+    refused_over(rw, "keeper-canonical", live, live)
+
+
+def test_a_data_folder_inside_a_live_data_path_refuses_the_launch(rw):
+    live = rw.T / "vault-data"
+    claims = {**CLAIMS, "keeper-canonical": ("keeper", "keeper", ["docs"], ["vault-data/inner"])}
+    live_record(rw, [str(live)], claims)
+    refused_over(rw, "keeper-canonical", live / "inner", live)
+
+
+def test_a_written_repository_inside_a_live_data_path_refuses_the_launch(rw):
+    live = rw.T / "vault-group"
+    live_record(rw, [str(live)], repo_over="vault-group/docs")
+    refused_over(rw, "keeper-canonical", live / "docs", live)
+
+
+@pytest.mark.parametrize("spelling", ["{live}", "{live}/", "{live}/sub/..", "{live}/./inner", "~/{rel}"])
+def test_a_launch_file_write_folder_over_a_live_data_path_refuses_the_launch(rw, spelling):
+    live = rw.T / "vault-data"
+    rel = os.path.relpath(live, rw.T)
+    rw.env["HOME"] = str(rw.T)
+    ss = rw.T / "ss"
+    (ss / "seats").mkdir(parents=True)
+    (ss / "seats" / "k.json").write_text(json.dumps(
+        {"sandbox": {"filesystem": {"allowWrite": [spelling.format(live=live, rel=rel)]}}}))
+    live_record(rw, [str(live)], extra_by_seat={"keeper-canonical": "    canonicalLaunchSettings: seats/k.json\n"})
+    rw.env["FLEET_SEAT_SETTINGS_ROOT"] = str(ss)
+    r, s = launch(rw, "keeper-canonical")
+    chk(r.rc != 0 and s is None and "live-data path" in r.out and str(live) in r.out and "keeper-canonical" in r.out,
+        "a launch-file allowWrite over a live-data path (%s) refuses the launch" % spelling, "up (rc=%s): %s" % (r.rc, r.out))
+    a = rw.run("access", "keeper-canonical")
+    chk(a.rc != 0 and "live-data path" in a.out, "access refuses too", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def test_a_live_data_path_of_another_project_refuses_the_launch(rw):
+    # The live-data path is declared by the project of keeper-canonical; the folder is writer-canonical's.
+    live = rw.T / "data-w"
+    live_record(rw, None, extra_by_seat={"keeper-canonical": '    liveDataPaths: ["%s"]\n' % live})
+    refused_over(rw, "writer-canonical", live, live)
+
+
+def test_a_write_folder_that_contains_a_live_data_path_is_a_note_and_no_refusal(rw):
+    live = rw.T / "data-k" / "db"
+    live_record(rw, [str(live), str(rw.T / "data-k" / "db2")])
+    r, s = launch(rw, "keeper-canonical")
+    chk(r.rc == 0 and s is not None, "the seat starts", "up (rc=%s): %s" % (r.rc, r.out))
+    chk(str(rw.T / "data-k") in lists(s)["write"], "the folder is granted as before", "allowWrite: %s" % lists(s)["write"])
+    a = rw.run("access", "keeper-canonical")
+    notes = [l for l in a.out.splitlines() if l.strip().startswith("note: ") and "live-data path" in l]
+    chk(a.rc == 0 and len(notes) == 2 and str(live) in notes[0] and str(rw.T / "data-k") in notes[0],
+        "access prints one note for each folder and live-data path pair, and exits 0", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def platform_tool(fx, folds):
+    """A wrapper that runs the tool under test with its platform decision (path_case_folds) fixed to FOLDS: True
+    is macOS, whose file system ignores case by default, and False is Linux. sys.argv[0] stays the tool's own
+    path, so it finds the files installed beside it."""
+    w = fx.T / ("tool-folds-%s" % folds)
+    w.write_text("#!%s\nimport importlib.machinery, importlib.util, sys\nsys.dont_write_bytecode = True\n"
+                 "sys.argv[0] = %r\nloader = importlib.machinery.SourceFileLoader('fleet_canonicals_platform', sys.argv[0])\n"
+                 "mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('fleet_canonicals_platform', loader))\n"
+                 "loader.exec_module(mod)\nmod.path_case_folds = lambda: %r\nsys.exit(mod.main(sys.argv[1:]))\n"
+                 % (sys.executable, str(base.TOOL), folds))
+    w.chmod(0o755)
+    return w
+
+
+@pytest.mark.parametrize("verb", ["up", "access"])
+def test_on_macos_a_write_folder_that_differs_only_in_case_from_a_live_data_path_refuses_the_launch(rw, verb):
+    # The data folder data-k exists; the live-data path is the same name in capitals, which macOS reads as the
+    # same folder. Linux does not, so there the seat starts.
+    live = rw.T / "DATA-K"
+    live_record(rw, [str(live)])
+    rw.launchlog.write_text("")
+    r = rw.run(verb, "keeper-canonical", tool=platform_tool(rw, True))
+    line = [l for l in r.out.splitlines() if "live-data path" in l]
+    chk(r.rc != 0 and line and str(rw.T / "data-k") in line[0] and str(live) in line[0] and not rw.launches().strip(),
+        "on macOS, `%s` refuses a data folder that differs only in case from a live-data path" % verb,
+        "%s (rc=%s): %s / %s" % (verb, r.rc, r.out, rw.launches()))
+    r = rw.run(verb, "keeper-canonical", tool=platform_tool(rw, False))
+    chk(r.rc == 0 and "live-data path" not in r.out, "on Linux, `%s` does not" % verb, "%s (rc=%s): %s" % (verb, r.rc, r.out))
+
+
+def test_on_macos_a_write_folder_that_contains_a_case_differing_live_data_path_is_a_note(rw):
+    live = rw.T / "Data-K" / "db"
+    live_record(rw, [str(live)])
+    a = rw.run("access", "keeper-canonical", tool=platform_tool(rw, True))
+    notes = [l for l in a.out.splitlines() if l.strip().startswith("note: ") and "live-data path" in l]
+    chk(a.rc == 0 and len(notes) == 1 and str(live) in notes[0], "on macOS, access notes the case-differing path",
+        "access (rc=%s): %s" % (a.rc, a.out))
+    a = rw.run("access", "keeper-canonical", tool=platform_tool(rw, False))
+    chk(a.rc == 0 and "live-data path" not in a.out, "on Linux, it does not", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def test_the_platform_decision_is_macos_alone():
+    spec = spec_from_file_location("fleet_canonicals_platform_check", base.TOOL,
+                                   loader=SourceFileLoader("fleet_canonicals_platform_check", str(base.TOOL)))
+    mod = module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(mod)
+    chk(mod.path_case_folds() == (sys.platform == "darwin"), "paths fold case on macOS and nowhere else",
+        "path_case_folds() is %s on %s" % (mod.path_case_folds(), sys.platform))
+    real = sys.platform
+    try:
+        for plat, want in (("darwin", True), ("linux", False)):
+            sys.platform = plat
+            chk(mod.path_case_folds() is want, "path_case_folds() on %s is %s" % (plat, want), "it was not")
+            chk(mod.glob_matches(["a", "B*"], ["A", "bc"]) is want, "the matcher folds case on %s: %s" % (plat, want),
+                "it did not")
+    finally:
+        sys.platform = real
+
+
+def test_an_unusable_live_data_declaration_refuses_the_launch(rw):
+    live_record(rw, ["relative/path"])
+    r, s = launch(rw, "keeper-canonical")
+    chk(r.rc != 0 and s is None and not rw.launches().strip(), "an unusable record starts nothing",
+        "up (rc=%s): %s / %s" % (r.rc, r.out, rw.launches()))
+    chk("liveDataPaths" in r.out or "live-data" in r.out, "the refusal says what could not be read", r.out)
+    a = rw.run("access", "keeper-canonical")
+    chk(a.rc == 2, "access refuses too", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+@pytest.mark.parametrize("verb", [["up"], ["up", "--dry-run"], ["refresh", "--dry-run"], ["refresh"],
+                                  ["resume", "--fork"], ["resume", "--fork", "--dry-run"], ["init", "--dry-run"]])
+def test_every_verb_that_starts_a_seat_refuses_the_overlap(rw, verb):
+    live = rw.T / "data-k"
+    live_record(rw, [str(live)])
+    rw.launchlog.write_text("")
+    env = {}
+    if verb[0] == "resume":
+        # A stopped session of the seat with a transcript, so that `resume` has one to start again.
+        uuid = "5e5a1e0f-0000-4000-8000-000000000002"
+        tr = rw.T / "transcripts" / "proj"
+        tr.mkdir(parents=True)
+        (tr / (uuid + ".jsonl")).write_text('{"type":"user","timestamp":"2026-01-01T00:00:00.000Z"}\n')
+        listing = rw.agents("live-agents.json", [{"pid": None, "id": "5e5a1e0f", "name": "keeper-canonical",
+                                                  "sessionId": uuid, "startedAt": 1000, "cwd": str(rw.T / "keeper")}])
+        env = {"FLEET_AGENTS_JSON_CMD": rw.cat(listing), "FLEET_TRANSCRIPT_DIR": str(rw.T / "transcripts")}
+    r = rw.run(verb[0], *verb[1:], "keeper-canonical", env=env)
+    chk(r.rc != 0 and "live-data path" in r.out and "keeper-canonical" in r.out and str(live) in r.out,
+        "`%s` refuses a seat whose write folder is a live-data path" % " ".join(verb), "rc=%s: %s" % (r.rc, r.out))
+    chk(not rw.launches().strip() and "would start" not in r.out, "`%s` starts nothing and plans no start" % " ".join(verb),
+        "launches: %s / %s" % (rw.launches(), r.out))
+
+
+def test_a_record_with_no_overlap_starts_as_before(rw):
+    live_record(rw, [str(rw.T / "elsewhere"), str(rw.T / "data-k-other")])
+    r, s = launch(rw, "keeper-canonical")
+    chk(r.rc == 0 and s is not None, "the seat starts", "up (rc=%s): %s" % (r.rc, r.out))
+    a = rw.run("access", "keeper-canonical")
+    chk(a.rc == 0 and "live-data" not in a.out, "access is clean", "access (rc=%s): %s" % (a.rc, a.out))
+    live_record(rw, None)
+    r2, s2 = launch(rw, "keeper-canonical")
+    chk(r2.rc == 0 and lists(s2) == lists(s), "a record with no live-data path passes the same lists", "%s vs %s" % (s, s2))
+
+
+# ---------------------------------------------------------------------- the launch directory is a write folder
+# The sandbox lets a session write its launch directory with no list entry, so the launch directory is
+# checked as a write folder too, whether or not the record gives the seat any canonicalWrites or canonicalData.
+
+NO_REACH = {"keeper-canonical": ("keeper", "keeper", [], [])}
+INSIDE = {"keeper-canonical": ("keeper", "vault-group/keeper", [], [])}
+
+
+@pytest.mark.parametrize("reach", [True, False], ids=["with-reach", "no-reach"])
+@pytest.mark.parametrize("where", ["equal", "inside"])
+def test_a_launch_directory_over_a_live_data_path_refuses_the_launch(rw, reach, where):
+    if where == "equal":
+        claims, live = (CLAIMS if reach else NO_REACH), rw.T / "keeper"
+    else:
+        claims = {**CLAIMS, "keeper-canonical": ("keeper", "vault-group/keeper", ["docs"], ["data-k"])} if reach else INSIDE
+        live = rw.T / "vault-group"
+    live_record(rw, [str(live)], claims)
+    folder = rw.T / ("keeper" if where == "equal" else "vault-group/keeper")
+    refused_over(rw, "keeper-canonical", folder, live, label="launch directory")
+
+
+def test_a_launch_directory_that_contains_a_live_data_path_is_a_note_and_no_refusal(rw):
+    live = rw.T / "keeper" / "db"
+    live_record(rw, [str(live)])
+    r, s = launch(rw, "keeper-canonical")
+    chk(r.rc == 0 and s is not None, "the seat starts", "up (rc=%s): %s" % (r.rc, r.out))
+    a = rw.run("access", "keeper-canonical")
+    notes = [l for l in a.out.splitlines() if l.strip().startswith("note: ") and "launch directory" in l]
+    chk(a.rc == 0 and len(notes) == 1 and str(live) in notes[0], "access prints one note naming the launch directory",
+        "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def test_a_launch_directory_elsewhere_starts_as_before(rw):
+    live_record(rw, [str(rw.T / "keeper-other"), str(rw.T / "keepe")], NO_REACH)
+    r, s = launch(rw, "keeper-canonical")
+    chk(r.rc == 0 and s is not None, "the seat starts", "up (rc=%s): %s" % (r.rc, r.out))
+    a = rw.run("access", "keeper-canonical")
+    chk(a.rc == 0 and "live-data" not in a.out, "access is clean", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+@pytest.mark.parametrize("verb", [["up", "--dry-run"], ["refresh", "--dry-run"], ["refresh"], ["init", "--dry-run"]])
+def test_every_verb_refuses_a_launch_directory_over_a_live_data_path(rw, verb):
+    live = rw.T / "keeper"
+    live_record(rw, [str(live)], NO_REACH)
+    rw.launchlog.write_text("")
+    r = rw.run(verb[0], *verb[1:], "keeper-canonical")
+    chk(r.rc != 0 and "live-data path" in r.out and "launch directory" in r.out and str(live) in r.out,
+        "`%s` refuses" % " ".join(verb), "rc=%s: %s" % (r.rc, r.out))
+    chk(not rw.launches().strip() and "would start" not in r.out, "`%s` starts nothing" % " ".join(verb),
+        "launches: %s / %s" % (rw.launches(), r.out))
+
+
+# ---------------------------------------------------------------------- symlinks: compared as written and resolved
+
+def link(fx, name, target):
+    """A symlink NAME under the case's folder to TARGET (a folder made here), both fixture paths."""
+    (fx.T / target).mkdir(parents=True, exist_ok=True)
+    (fx.T / name).symlink_to(fx.T / target)
+    return fx.T / name
+
+
+def test_a_data_folder_that_is_a_symlink_to_a_live_data_path_refuses_the_launch(rw):
+    link(rw, "link-k", "real-live")
+    claims = {**CLAIMS, "keeper-canonical": ("keeper", "keeper", ["docs"], ["link-k"])}
+    live_record(rw, [str(rw.T / "real-live")], claims)
+    refused_over(rw, "keeper-canonical", rw.T / "link-k", rw.T / "real-live")
+
+
+def test_a_data_folder_under_a_symlink_to_a_live_data_path_refuses_the_launch(rw):
+    link(rw, "link-k", "real-live")
+    claims = {**CLAIMS, "keeper-canonical": ("keeper", "keeper", ["docs"], ["link-k/inner"])}
+    live_record(rw, [str(rw.T / "real-live")], claims)
+    refused_over(rw, "keeper-canonical", rw.T / "link-k" / "inner", rw.T / "real-live")
+
+
+def test_a_live_data_path_that_is_a_symlink_to_a_data_folder_refuses_the_launch(rw):
+    link(rw, "live-link", "data-k")
+    live_record(rw, [str(rw.T / "live-link")])
+    refused_over(rw, "keeper-canonical", rw.T / "data-k", rw.T / "live-link")
+
+
+def test_a_data_folder_inside_a_target_of_a_live_data_symlink_refuses_the_launch(rw):
+    link(rw, "live-link", "vault-data")
+    claims = {**CLAIMS, "keeper-canonical": ("keeper", "keeper", ["docs"], ["vault-data/inner"])}
+    live_record(rw, [str(rw.T / "live-link")], claims)
+    refused_over(rw, "keeper-canonical", rw.T / "vault-data" / "inner", rw.T / "live-link")
+
+
+def test_a_symlink_that_leads_elsewhere_starts_as_before(rw):
+    link(rw, "link-k", "elsewhere-real")
+    link(rw, "live-link", "other-real")
+    claims = {**CLAIMS, "keeper-canonical": ("keeper", "keeper", ["docs"], ["link-k"])}
+    live_record(rw, [str(rw.T / "live-link")], claims)
+    r, s = launch(rw, "keeper-canonical")
+    chk(r.rc == 0 and s is not None, "the seat starts", "up (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_a_launch_directory_that_is_a_symlink_to_a_live_data_path_refuses_the_launch(rw):
+    (rw.T / "keeper").rmdir()
+    link(rw, "keeper", "real-live")
+    live_record(rw, [str(rw.T / "real-live")], NO_REACH)
+    refused_over(rw, "keeper-canonical", rw.T / "keeper", rw.T / "real-live", label="launch directory")
+
+
+# ---------------------------------------------------------------------- globs: matched as text, never expanded
+
+def glob_launch(rw, entries, live, home=False):
+    """Start keeper-canonical whose launch file lists ENTRIES (as written) in allowWrite, with LIVE (paths)
+    as the live-data paths; no folder of LIVE is made, so a match cannot come from the disk."""
+    ss = rw.T / "ss"
+    (ss / "seats").mkdir(parents=True, exist_ok=True)
+    (ss / "seats" / "k.json").write_text(json.dumps({"sandbox": {"filesystem": {"allowWrite": entries}}}))
+    if home:
+        rw.env["HOME"] = str(rw.T)
+    live_record(rw, [str(l) for l in live],
+                extra_by_seat={"keeper-canonical": "    canonicalLaunchSettings: seats/k.json\n"})
+    rw.env["FLEET_SEAT_SETTINGS_ROOT"] = str(ss)
+    return launch(rw, "keeper-canonical")
+
+
+# (glob under the fixture folder, live-data path under it): the glob can match the path or one inside it.
+# A trailing /** is no glob: Linux reads it as the folder before it (the cases at the end of the list).
+GLOB_REFUSED = [
+    ("vault-d*", "vault-data"), ("vault-dat?", "vault-data"), ("vault-[a-z]ata", "vault-data"),
+    ("vault-{data,other}", "vault-data"), ("vault-data/in*", "vault-data"),
+    ("vault-d*/inner/deep*", "vault-data/inner"), ("**/db", "a/b/db"),
+    ("a/**/db", "a/b/c/db"), ("v*/*", "vault-data"),
+    ("vault-data/**", "vault-data"), ("vault-data/inner/**", "vault-data"), ("vault-data/**/**", "vault-data"),
+]
+
+
+@pytest.mark.parametrize("pat,live", GLOB_REFUSED)
+def test_a_glob_write_folder_that_matches_a_live_data_path_refuses_the_launch(rw, pat, live):
+    folder = "%s/%s" % (rw.T, pat)
+    r, s = glob_launch(rw, [folder], [rw.T / live])
+    chk(r.rc != 0 and s is None and "live-data path" in r.out and folder in r.out and str(rw.T / live) in r.out
+        and "keeper-canonical" in r.out, "the glob %s refuses a launch over %s" % (pat, live), "up (rc=%s): %s" % (r.rc, r.out))
+    a = rw.run("access", "keeper-canonical")
+    chk(a.rc != 0 and "live-data path" in a.out, "access refuses too", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def test_a_home_relative_glob_that_matches_a_live_data_path_refuses_the_launch(rw):
+    r, s = glob_launch(rw, ["~/vault-d*"], [rw.T / "vault-data"], home=True)
+    chk(r.rc != 0 and s is None and "~/vault-d*" in r.out, "a ~/ glob refuses", "up (rc=%s): %s" % (r.rc, r.out))
+
+
+# (glob, live-data path): the glob matches only a folder that CONTAINS the path, so it is a note
+GLOB_NOTED = [("vault-d*a", "vault-data/db"), ("*", "vault-data/db"), ("vault-*", "vault-data/in/db"),
+              ("a/*/b", "a/b/b/c"), ("**", "vault-data"), ("a/**", "a/db"), ("a/**", "a/b/db")]
+
+
+@pytest.mark.parametrize("pat,live", GLOB_NOTED)
+def test_a_glob_write_folder_that_matches_a_folder_holding_a_live_data_path_is_a_note(rw, pat, live):
+    folder = "%s/%s" % (rw.T, pat)
+    r, s = glob_launch(rw, [folder], [rw.T / live])
+    chk(r.rc == 0 and s is not None, "the seat starts", "up (rc=%s): %s" % (r.rc, r.out))
+    a = rw.run("access", "keeper-canonical")
+    notes = [l for l in a.out.splitlines() if l.strip().startswith("note: ") and "live-data path" in l]
+    chk(a.rc == 0 and len(notes) == 1 and folder in notes[0] and str(rw.T / live) in notes[0],
+        "access prints one note for the glob %s" % pat, "access (rc=%s): %s" % (a.rc, a.out))
+
+
+@pytest.mark.parametrize("pat,live", [("other-*", "vault-data"), ("vault-?", "vault-data"), ("vault-[x-z]*", "vault-data"),
+                                      ("a/*/db", "a/b/c/db"), ("vault-{x,y}", "vault-data"), ("v*/inner", "vault-data/db"),
+                                      ("other/**", "vault-data")])
+def test_a_glob_that_matches_nothing_near_a_live_data_path_starts_as_before(rw, pat, live):
+    r, s = glob_launch(rw, ["%s/%s" % (rw.T, pat)], [rw.T / live])
+    chk(r.rc == 0 and s is not None, "the seat starts", "up (rc=%s): %s" % (r.rc, r.out))
+    a = rw.run("access", "keeper-canonical")
+    chk(a.rc == 0 and "live-data" not in a.out, "access is clean", "access (rc=%s): %s" % (a.rc, a.out))
+
+
+def test_a_glob_under_a_symlinked_prefix_that_matches_a_live_data_path_refuses_the_launch(rw):
+    link(rw, "link-dir", "real-dir")
+    (rw.T / "real-dir" / "vault-data").mkdir()
+    folder = "%s/link-dir/vault-d*" % rw.T
+    r, s = glob_launch(rw, [folder], [rw.T / "real-dir" / "vault-data"])
+    chk(r.rc != 0 and s is None and "live-data path" in r.out, "the glob refuses through its symlinked prefix",
+        "up (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_a_trailing_wildcard_folder_through_a_symlink_refuses_the_launch(rw):
+    link(rw, "link-dir", "real-dir")
+    r, s = glob_launch(rw, ["%s/link-dir/**" % rw.T], [rw.T / "real-dir"])
+    chk(r.rc != 0 and s is None and "live-data path" in r.out, "`link/**` is the folder `link`, resolved",
+        "up (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_a_glob_that_matches_a_live_data_symlink_target_refuses_the_launch(rw):
+    link(rw, "live-link", "vault-data")
+    r, s = glob_launch(rw, ["%s/vault-d*" % rw.T], [rw.T / "live-link"])
+    chk(r.rc != 0 and s is None and "live-data path" in r.out, "the glob refuses through the live-data symlink",
+        "up (rc=%s): %s" % (r.rc, r.out))
+
+
+def test_a_glob_is_never_expanded_on_the_disk(rw):
+    # `vault-data` exists as a folder but is no live-data path; the live-data path `vault-data-x` does not exist.
+    (rw.T / "vault-data").mkdir()
+    r, s = glob_launch(rw, ["%s/vault-data*" % rw.T], [rw.T / "vault-data-x"])
+    chk(r.rc != 0 and s is None, "a glob matches the live-data path by its text, though it names no folder",
+        "up (rc=%s): %s" % (r.rc, r.out))
 
 
 def test_the_lists_join_the_launch_file_and_the_queue_grants(rw):

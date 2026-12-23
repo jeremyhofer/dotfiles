@@ -4,7 +4,7 @@
 Reads the category list FROM the deployed naming-build-tasks skill (single source;
 this tool deliberately carries no copy of the vocabulary), then reads every task
 name a repo declares through five readers — `just --summary`, package.json
-scripts, `make -qp`, Nx (`nx show project --json` per project) and mise
+scripts, `make -qp`, Nx (one `nx graph --print`) and mise
 (`mise tasks ls --json`) — and checks each name for:
 
   separator  the name carries a colon (the shape is `verb-qualifier`, hyphen)
@@ -233,6 +233,16 @@ def env_number(name, default):
 
 
 def kill_group(proc):
+    # A group's number is not reissued while a member lives. Once the child has been reaped, a process
+    # holding its number is therefore a stranger's, and our group is empty: there is nothing to end.
+    if proc.returncode is not None:
+        try:
+            os.kill(proc.pid, 0)
+            return
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            return
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -491,24 +501,56 @@ def read_make(repo):
 
 NX_MARKER = "nx.json"
 # An Nx project's own build file. Unlike nx.json it sits at any depth (`web/project.json`), and the
-# reader above enumerates it through `nx show projects`, so a staged one changes what the lint sees.
+# reader above enumerates it through the project graph, so a staged one changes what the lint sees.
 NX_PROJECT_FILE = "project.json"
+
+
+# What Nx prints when it could not build the whole graph. `nx graph --print` then still exits 0 and
+# prints the projects it did read (seen on 24.0.6 with a `project.json` that does not parse, and with
+# two projects of one name), so the exit code alone would pass a bad name in a project it left out.
+NX_PARTIAL = re.compile(r"partial\s+(?:project\s+)?graph|occurred\s+while\s+processing", re.I)
+
+
+def parse_nx_graph(stdout):
+    """(the graph's projects, the text printed before the document). Nx can print notes ahead of the
+    JSON (seen on 24.0.5), so the document is the first `{` at the start of a line that decodes to a
+    project graph with nothing but blank space after it."""
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"^\{", stdout, re.M):
+        try:
+            doc, end = decoder.raw_decode(stdout, m.start())
+        except ValueError:
+            continue
+        graph = doc.get("graph") if isinstance(doc, dict) else None
+        nodes = graph.get("nodes") if isinstance(graph, dict) else None
+        if isinstance(nodes, dict) and not stdout[end:].strip():
+            return nodes, stdout[:m.start()]
+    raise ReaderError("nx graph --print: no readable project graph in its output")
 
 
 def read_nx(repo):
     if not (repo / NX_MARKER).is_file():
         return None
-    r = run(["npx", "--no-install", "nx", "show", "projects", "--json"], repo)
+    # One call for the whole workspace: asking for each project costs one Nx start per project.
+    try:
+        r = run(["npx", "--no-install", "nx", "graph", "--print"], repo)
+    except (OSError, subprocess.SubprocessError, UnicodeError) as e:
+        raise ReaderError(f"nx graph --print did not run: {e}")
     if r.returncode != 0:
-        err = r.stderr.strip().splitlines()
-        raise ReaderError(f"nx show projects failed: {err[-1] if err else 'rc=' + str(r.returncode)}")
+        err = (r.stderr.strip() or r.stdout.strip()).splitlines()
+        raise ReaderError(f"nx graph --print failed: {err[-1] if err else 'rc=' + str(r.returncode)}")
+    nodes, before = parse_nx_graph(r.stdout)
+    if NX_PARTIAL.search(ANSI_RE.sub("", before + r.stderr)):
+        raise ReaderError("nx graph --print gave a partial graph; run `npx nx graph --print` to see why")
+    if not nodes:
+        raise ReaderError("nx graph --print: the graph holds no project")
     names = []
-    for project in json.loads(r.stdout):
-        pr = run(["npx", "--no-install", "nx", "show", "project", project, "--json"], repo)
-        if pr.returncode != 0:
-            raise ReaderError(f"nx show project {project} failed")
-        for target in json.loads(pr.stdout).get("targets", {}):
-            names.append((target, project))
+    for project, node in nodes.items():
+        data = node.get("data") if isinstance(node, dict) else None
+        targets = data.get("targets", {}) if isinstance(data, dict) else None
+        if not isinstance(targets, dict):
+            raise ReaderError(f"nx graph --print: project {project} has no readable targets")
+        names.extend((target, project) for target in targets)
     return names
 
 

@@ -141,6 +141,145 @@ def test_append_marks_a_dirty_tree(e):
     assert e.lines()[0].split("\t")[4] == e.head(src) + "-dirty"
 
 
+def empty_read_only(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    path.chmod(0o444)
+
+
+def test_untracked_sandbox_placeholders_do_not_mark_a_tree_dirty(e):
+    """A Claude Code sandbox masks protected names with empty files that have no write bit, at
+    the root and in untracked directories. They hold no work, so the head stays clean, as `land`
+    and `worktree-removable` read the same tree."""
+    src = e.repo()
+    for name in (".bashrc", ".bash_profile", ".gitconfig", ".claude/settings.json", "sub/.profile"):
+        empty_read_only(src / name)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src)
+    e.run("append", "--source", str(src), "base", "start")
+    assert e.lines()[0].split("\t")[4] == e.head(src)
+
+
+@pytest.mark.parametrize("name,content,mode", [
+    (".bashrc", "", 0o644),             # writable: a real file someone may still write
+    (".zshrc", "export X=1\n", 0o444),  # not empty: it holds content
+    ("notes.txt", "", 0o444),           # empty and read-only, but not a masked name
+    ("x.bashrc", "", 0o444),            # a masked name only as a suffix of the file name
+    ("sub/new.txt", "x\n", 0o644),      # a real untracked file in an untracked directory
+])
+def test_an_untracked_file_that_is_not_a_placeholder_still_marks_it_dirty(e, name, content, mode):
+    """An apply deploys untracked files too, so any one that holds work keeps the mark."""
+    src = e.repo()
+    empty_read_only(src / ".gitconfig")
+    (src / name).parent.mkdir(parents=True, exist_ok=True)
+    (src / name).write_text(content)
+    (src / name).chmod(mode)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src) + "-dirty"
+
+
+# The names a Claude Code sandbox masks, in the order the rule lists them. Written out here, not
+# imported; test_masked_names_are_the_tools_placeholder_names holds this tuple equal to the tool's,
+# so a name added to the rule without being added here fails that test.
+MASKED_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
+                ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
+                ".claude/settings.local.json", ".idea", ".vscode",
+                ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
+                ".claude/loop.md", ".claude/output-styles", ".claude/routines",
+                ".claude/scheduled_tasks.json", ".claude/skills", ".claude/workflows")
+assert len(MASKED_NAMES) == 23
+
+
+def test_every_masked_name_as_an_empty_read_only_file_does_not_mark_a_tree_dirty(e):
+    """All 23 names the rule lists, each an empty file of mode 444, leave the head clean."""
+    src = e.repo()
+    for name in MASKED_NAMES:
+        empty_read_only(src / name)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src)
+
+
+@pytest.mark.parametrize("name,content,mode", [
+    (".claude/workflows", "x", 0o444),    # a listed name holding one byte
+    (".claude/skills", "", 0o644),        # a listed name, empty, with a write bit
+    (".claude/unlisted.json", "", 0o444), # empty and mode 444, but a name the rule does not list
+    ("x.bashrc", "", 0o444),              # near miss: a listed name as a suffix with no "/" before it
+    (".claude/skills.json", "", 0o444),   # near miss: a listed name as a prefix of another name
+    ("f", "edited\n", 0o644),             # a tracked file with an edit
+])
+def test_a_real_change_beside_every_masked_name_still_marks_it_dirty(e, name, content, mode):
+    """apply-status records only that the head is dirty, not which path made it so, and a case here
+    alone cannot tell a change from a rule that passes everything. Its proof is the clean-case test
+    above, which puts the same 22 other names beside the case and reads clean, plus a run with
+    placeholder() broken to return True for any untracked file, in which every untracked case
+    here fails. The tracked edit is proved by a rule that ignores tracked changes."""
+    src = e.repo()
+    for n in MASKED_NAMES:
+        if n != name:
+            empty_read_only(src / n)
+    (src / name).parent.mkdir(parents=True, exist_ok=True)
+    (src / name).write_text(content)
+    (src / name).chmod(mode)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src) + "-dirty"
+
+
+def test_masked_names_are_the_tools_placeholder_names():
+    assert MASKED_NAMES == load(TOOL, "apply_status_masked").PLACEHOLDER_NAMES
+
+
+def test_the_editor_folders_a_sandbox_masks_are_placeholders_too(e):
+    """A sandbox masks .idea and .vscode as well: empty and unwritable they pass, holding content
+    they keep the mark."""
+    src = e.repo()
+    for name in (".idea", ".vscode", "sub/.idea"):
+        empty_read_only(src / name)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src)
+    (src / ".idea").chmod(0o644)
+    (src / ".idea").write_text("<project/>\n")
+    (src / ".idea").chmod(0o444)
+    assert e.run("head", str(src)).stdout.strip() == e.head(src) + "-dirty"
+
+
+def test_a_tracked_change_beside_placeholders_still_marks_it_dirty(e):
+    src = e.repo()
+    empty_read_only(src / ".bashrc")
+    (src / "f").write_text("changed\n")
+    assert e.run("head", str(src)).stdout.strip() == e.head(src) + "-dirty"
+
+
+def load(path: Path, name: str):
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def test_an_untracked_device_file_does_not_mark_a_tree_dirty(e, monkeypatch):
+    """The other form a placeholder takes: a character device (/dev/null) of any name. A test
+    cannot make one, so os.lstat reports an empty file as one, in-process."""
+    import stat
+    src = e.repo()
+    (src / "anything").write_text("")
+    devices = {str(src / "anything")}
+    real = os.lstat
+
+    def lstat(path, *a, **k):
+        st = real(path, *a, **k)
+        if os.fspath(path) in devices:
+            return os.stat_result((stat.S_IFCHR | 0o666, *tuple(st)[1:]))
+        return st
+
+    mod = load(TOOL, "apply_status_device")
+    assert mod.git_head(str(src)) == e.head(src) + "-dirty"
+    monkeypatch.setattr(os, "lstat", lstat)
+    assert mod.git_head(str(src)) == e.head(src)
+
+
+def test_the_placeholder_names_are_lands():
+    """apply-status applies land's rule, so the two lists must not drift apart."""
+    land = load(HERE.parent / "private_dot_local" / "bin" / "executable_land", "land_names")
+    assert load(TOOL, "apply_status_names").PLACEHOLDER_NAMES == land.PLACEHOLDER_NAMES
+
+
 def test_append_marks_a_source_that_is_not_a_repository_unknown(e):
     plain = e.tmp / "plain"
     plain.mkdir()
@@ -469,16 +608,46 @@ def test_a_refusal_after_the_latest_start_still_fails_the_wait(e):
     assert out.returncode == 1, out.stdout
 
 
-def test_a_zoneless_since_is_refused_naming_the_fix(e):
-    out = e.run("wait", "--since", "2026-11-15T10:09:00", "--timeout", "1s")
+# A fixed zone five hours behind UTC, in the POSIX form both Linux and macOS read, with no daylight saving.
+FIXED_ZONE = "UTC+05"
+
+
+def test_a_since_with_no_zone_is_read_in_the_machines_zone(e):
+    h = "abc1234"
+    now = int(time.time())
+    e.plant((iso(now), "base", "deployed", h, ""), (iso(now), "overlay", "deployed", h, ""))
+    earlier = time.strftime("%Y-%m-%d %H:%M", time.gmtime(now - 60 - 5 * 3600))
+    later = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now + 100 - 5 * 3600))
+    out = e.run("wait", "--since", earlier, "--timeout", "5s", "--interval", "1s", TZ=FIXED_ZONE)
+    assert out.returncode == 0, (out.stdout, out.stderr)
+    out = e.run("wait", "--since", later, "--timeout", "0.5s", "--interval", "0.1s", TZ=FIXED_ZONE)
+    assert out.returncode == 3, (out.stdout, out.stderr)
+
+
+def test_a_since_with_a_zone_is_read_in_that_zone_whatever_the_machines(e):
+    h = "abc1234"
+    now = int(time.time())
+    e.plant((iso(now), "base", "deployed", h, ""), (iso(now), "overlay", "deployed", h, ""))
+    later = iso(now + 100)
+    assert e.run("wait", "--since", iso(now - 5), "--timeout", "5s", "--interval", "1s",
+                 TZ=FIXED_ZONE).returncode == 0
+    assert e.run("wait", "--since", later, "--timeout", "0.5s", "--interval", "0.1s",
+                 TZ=FIXED_ZONE).returncode == 3
+
+
+def test_a_since_that_is_no_time_is_refused_naming_the_fix(e):
+    out = e.run("wait", "--since", "yesterday", "--timeout", "1s")
     assert out.returncode == 2
+    assert "is not a time" in out.stderr, out.stderr
     assert "date -u +%Y-%m-%dT%H:%M:%SZ" in out.stderr and "epoch" in out.stderr
 
 
 @pytest.mark.parametrize("since", ["2026-11-15 10:09:00Z", "2026-11-15T10:09Z", "2026-11-15T10:09:00+0000",
-                                   "2026-11-15T10:09:00.5Z", "2026-13-15T10:09:00Z", "yesterday"])
-def test_only_z_an_hh_mm_offset_or_epoch_is_a_time(e, since):
-    ok = since in ("2026-11-15T10:09Z", "2026-11-15T10:09:00.5Z", "2026-11-15 10:09:00Z")
+                                   "2026-11-15T10:09:00.5Z", "2026-13-15T10:09:00Z", "yesterday",
+                                   "2026-11-15T10:09:00", "2026-11-15 10:09", "2026-11-15T25:09"])
+def test_only_z_an_hh_mm_offset_no_zone_or_epoch_is_a_time(e, since):
+    ok = since in ("2026-11-15T10:09Z", "2026-11-15T10:09:00.5Z", "2026-11-15 10:09:00Z", "2026-11-15T10:09:00",
+                   "2026-11-15 10:09")
     out = e.run("wait", "--since", since, "--timeout", "0.5s", "--interval", "0.1s")
     assert (out.returncode == 3) if ok else (out.returncode == 2), (since, out.stdout, out.stderr)
 

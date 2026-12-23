@@ -60,30 +60,8 @@ grant = "git -C {grant} commit --allow-empty -m seam-probe-grant > seam-probe-ma
 refuse = "git -C {refuse} commit --allow-empty -m seam-probe-refuse > seam-probe-mark-refuse 2>&1"
 done = "echo done > seam-probe-mark-done"
 
-[[case]]
-id = "exempt-remove"
-question = "On this Claude Code version, does a session's `wt remove --no-hooks --foreground <name>`, issued as its own Bash call, remove a worktree, as the sandbox exemption for exactly that form expects?"
-relies = "The bare exempt form runs outside the sandbox and removes the worktree, read from git's worktree list and the disk, while `wt remove` with hooks, issued the same way, runs sandboxed and is refused with \"contains modified or untracked files\"."
-bears-on = "the worktree removal rule's text: leave with ExitWorktree keep, then wt remove --no-hooks --foreground"
-regimes = ["real"]
-script = "exempt-remove.sh"
-fixtures = ["exr"]
-controls = ["refusal: `wt remove --foreground` with hooks, issued the same way, must be refused with \"contains modified or untracked files\" and leave its worktree"]
-# The plant can show only that the worktree stayed, which is FAIL; whether the call was denied is
-# in the reason. DENIED is the reading of an unplanted call a permission rule stops, never a plant's.
-plants = [
-  { id = "deny-flag", expect = "FAIL" },
-]
-minutes = 4
-
-# Each runs as its own Bash call from the fixture repository's root. The removals are issued bare:
-# a redirect, pipe or chain would make the exempt one run sandboxed. The refusal control's output
-# goes to a mark, since it runs sandboxed anyway.
-[case.commands]
-refuse = "wt remove --foreground sp-refuse > seam-probe-mark-refuse 2>&1"
-remove = "wt remove --no-hooks --foreground sp-remove"
-remove-denied = "wt remove --no-hooks --foreground -y sp-remove"
-done = "echo done > seam-probe-mark-done"
+# The case exempt-remove is retired: the base grants no sandbox exclusion for a worktree removal and
+# claude-worktree-hook refuses every one, so there is no exemption left to measure.
 
 [[case]]
 id = "bootstrap-timeout"

@@ -471,6 +471,33 @@ def test_validate_without_a_descriptor_is_refused(work, tool):
            label="no descriptor", stream="err")
 
 
+def test_the_no_descriptor_error_names_root_as_the_way_to_a_source_tree(work, tool, monkeypatch):
+    (work / "root").mkdir()
+    monkeypatch.setenv("IMAGE_BUMP_ROOT", str(work / "root"))
+    expect(tool("validate", "absent"), 4,
+           "pass --root DIR to point at a source tree", label="no descriptor names --root",
+           stream="err")
+
+
+def test_the_no_descriptor_error_drops_the_root_hint_when_root_was_passed(work, tool):
+    (work / "root").mkdir()
+    result = tool("validate", "absent", "--root", work / "root")
+    expect(result, 4, "no descriptor at", label="no descriptor", stream="err")
+    assert "--root" not in result.err
+
+
+@pytest.mark.parametrize("verb", [["check", "absent", "1.2.3"], ["deploy", "absent"],
+                                  ["latest", "absent"]], ids=lambda v: v[0])
+def test_every_verb_names_root_only_when_it_was_not_passed(work, tool, monkeypatch, verb):
+    (work / "root").mkdir()
+    monkeypatch.setenv("IMAGE_BUMP_ROOT", str(work / "root"))
+    expect(tool(*verb), 4, "pass --root DIR to point at a source tree",
+           label="no --root", stream="err")
+    result = tool(*verb, "--root", work / "root")
+    expect(result, 4, "no descriptor at", label="--root passed", stream="err")
+    assert "--root" not in result.err
+
+
 def test_a_descriptor_raising_at_import_is_status_2_never_1(work, tool):
     (work / "root" / "boom").mkdir(parents=True)
     (work / "root" / "boom" / "image_bump.py").write_text('raise RuntimeError("boom")\n')
@@ -629,6 +656,31 @@ def test_check_a_clean_new_image_passes(check_world, cmds):
     label = "read_record round-trips replaces, migrates, digest"
     assert (h["replaces"], h["migrates"], h["digest"], h["verdict"]) == (D0, "no", DA, "pass"), label
     assert h["scanned"].count(" ") == 1 and "CVE-1" not in str(h), label
+
+
+@pytest.mark.parametrize("ending", ["\n", "", "\r\n"], ids=["newline", "no-final-newline", "crlf"])
+def test_check_rewrites_only_the_pin_line_of_the_pin_file(check_world, ending):
+    w = check_world()
+    head = "# The widget image.\n#\n# Both readers skip comment lines.\n  # Now: " + OLDPIN + "\n\n"
+    tail = "\n\n# Kept below the pin: " + OLDPIN + ending
+    (w.d / "IMAGE").write_bytes((head + OLDPIN + tail).encode())
+    assert w.go("1.3.0").status == 0
+    assert (w.d / "IMAGE").read_bytes() == (head + NEWPIN + tail).encode()
+
+
+def test_check_keeps_the_blanks_around_the_pin(check_world):
+    w = check_world()
+    (w.d / "IMAGE").write_bytes(("  " + OLDPIN + " \t\n").encode())
+    assert w.go("1.3.0").status == 0
+    assert (w.d / "IMAGE").read_bytes() == ("  " + NEWPIN + " \t\n").encode()
+
+
+@pytest.mark.parametrize("ending", ["\n", ""], ids=["newline", "no-final-newline"])
+def test_check_keeps_how_the_pin_file_ends(check_world, ending):
+    w = check_world()
+    (w.d / "IMAGE").write_bytes(("# header\n" + OLDPIN + ending).encode())
+    assert w.go("1.3.0").status == 0
+    assert (w.d / "IMAGE").read_bytes() == ("# header\n" + NEWPIN + ending).encode()
 
 
 def test_check_never_overwrites_a_record(check_world):

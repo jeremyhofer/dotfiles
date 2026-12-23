@@ -2,7 +2,9 @@
 README.md
 AGENTS.md
 CLAUDE.md
+CLAUDE.local.md
 CHANGELOG.md
+CHANGELOG-*.md
 docs/
 
 # Test harness for in-repo helper scripts — source-only, never deployed.
@@ -149,6 +151,7 @@ load-nightly-audit-agent.sh
 #     The SessionStart hook that puts mise's shims first in a Claude Code session is mise's too. ---
 .config/mise
 .local/bin/claude-mise-path-hook
+.local/libexec/mise-fixture-guard
 create-mise-state-dir.sh
 .local/bin/mise-fleet-trust
 trust-mise-configs.sh

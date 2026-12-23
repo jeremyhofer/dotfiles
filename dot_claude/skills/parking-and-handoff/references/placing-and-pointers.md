@@ -9,33 +9,34 @@ Open this when you are the hub, or you place, repair or re-stamp a pointer. Path
 - **Until a hub runs, or where no `hub` is set,** parking is unchanged and the human places. A domain that
   gives placing to another seat than the director names that seat in its half.
 - **If you are the hub** (your shell can write the handoffs repository), write
-  `<handoffs>/YYYY-MM-DD-HHMM-<name>-park.md` there, commit it, and record it:
+  `<handoffs>/<name>.md` there (it replaces the one before; Git keeps that), commit it, and record it:
   `fleet-canonicals handoff <name> --set <path>`.
-- **Placing** copies staged handoffs into the handoffs directory, and commits them there when
+- **Placing** copies each staged handoff into the handoffs directory as `<name>.md`, replacing the one
+  before, and commits each on its own there when
   `place-commit` is on (it never pushes): `fleet-canonicals place --dry-run`, then `place`, run by the
   hub, or on a machine where no hub runs, by whoever can write the repository there. It reads only
   this machine's staging.
-  - It places a handoff only when its predecessor is in the `handoffs-search` tree or placed in the
-    same run (otherwise `BROKEN-CHAIN`).
+  - `follow` places before it queues a refresh or a stop. `request refresh` runs `place --seat <name>`
+    in the requester's session before it writes the request, so a hub runs no `place` after it.
+  - `--seat <name>` places only that seat's dated handoffs, and reports and prunes only those.
+  - It refuses a handoff whose commit the repository's gates refuse, or whose `<name>.md` has
+    uncommitted changes, and holds back every later handoff of that seat (`NOT-PLACED`). Handoffs
+    placed earlier under dated names stay where they are, and a pointer that names one still resolves.
   - It leaves files that are not a canonical's dated handoff for a judgment call (`NEEDS-JUDGMENT`).
-  - It repoints each pointer that named the staged copy.
+  - It repoints each pointer that named the staged copy at `<name>.md`.
   - It then removes each staging copy whose content is in a commit of its placed copy and that no
     pointer names. It keeps, and counts, any whose content is in no commit.
-  - An edit to a staged handoff after it was placed is placed again at the next `place`, unless the
-    placed copy was changed in the repository since, which leaves it for the hub to merge by hand
-    (`NEEDS-JUDGMENT`). **So prefer not to edit a staged handoff once it is placed;** if you must, tell
-    the hub, and point your pointer at the staging copy only until it is re-placed.
+  - An edit to a staged handoff after it was placed is placed again at the next `place`, as one more
+    commit of `<name>.md`. **So prefer not to edit a staged handoff once it is placed;** if you must,
+    tell the hub, and point your pointer at the staging copy only until it is placed.
 - **Placement is durability, not continuity, so the hub is not a prerequisite for parking.** `--set`
   only checks that the target exists. A canonical parking while the hub is down or busy leaves its
   pointer on the staging copy and parks normally; the successor resolves it and reads it. What lags is
   only the committed copy, and `$FLEET_STATE` is machine-local and backed up nowhere, so the handoff
   says it is still staged. `fleet-canonicals status` lists each one as `handoff UNPLACED` until it is
-  placed.
-- **A stub is a resolved predecessor.** After `init`, or `down` or `refresh` with `--stub`, the pointer
-  names a generated stub under `$FLEET_STATE/stub-handoffs/`, which is never placed. The next handoff
-  names the stub as its predecessor, and `place` finds it there, so it is not a `BROKEN-CHAIN`. A
-  predecessor found nowhere still is; the hub places it with `place --accept-broken-chain <file>.md`
-  (naming only that missing file) once the dry run shows it is the only gap.
+  placed, or as `handoff SUPERSEDED` where a later staged handoff of the same seat will replace it.
+- **A stub is never placed.** After `init`, or `down` or `refresh` with `--stub`, the pointer names a
+  generated stub under `$FLEET_STATE/stub-handoffs/`. The next handoff needs no line naming it.
 - **Do not use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** Those tools
   can reach arbitrary absolute paths, because the sandbox covers only Bash and its children; that is
   exactly why using them to get around it is wrong.

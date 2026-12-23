@@ -3,12 +3,12 @@
 # this and merges "declared" over the live file after the base's defaults; "retiredHooks" names hook
 # scripts to strip from every event, "retiredEnv" env keys to remove once no layer declares them.
 # Read that script's header for the contract (declared arrays REPLACE, except the three sandbox
-# grant arrays and the hook lists, which are joined with the base's; never declare "model" or
-# "permissions.allow"), and keep run_onchange_after_merge-claude-settings.sh.tmpl beside it so a
+# grant arrays, permissions.deny and the hook lists, which are joined with the base's; never declare
+# "model" or "permissions.allow"), and keep run_onchange_after_merge-claude-settings.sh.tmpl beside it so a
 # change here reaches the file.
 #
 # SANDBOX GRANTS. The base grants what its own tools need (.chezmoidata/sandbox-grants.toml there:
-# the session fleet's state, the worktree removals, Nx's and the package caches) and the merge joins
+# the session fleet's state, Nx's and the package caches) and the merge joins
 # this file's grant arrays after the base's, so list only what THIS domain's tools need, below. Grant
 # here, in the user settings, not in a repository's .claude/settings.json or settings.local.json:
 # where managed settings set `allowUnsandboxedCommands: false` (the sandbox is then
@@ -20,6 +20,7 @@ cat <<EOF
 {
   "declared": {
     "sandbox": {
+      "enabled": true,
       "filesystem": {
         "allowWrite": [
           "~/.local/state/example-domain-tool"

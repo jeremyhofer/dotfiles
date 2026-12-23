@@ -28,6 +28,9 @@ from pathlib import Path
 
 import pytest
 
+import small_env
+from own_process import command_of, signal_if_ours
+
 
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_seam-probe"
@@ -143,16 +146,19 @@ def env(tmp_path, monkeypatch):
     # handful of objects and was still about 380 of the suite's launches (launch-count, 2026-12-04).
     empty_git = tmp_path / "empty-gitconfig"
     empty_git.write_text("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
-    e = dict(os.environ, SEAM_PROBE_SUITES=str(suites), SEAM_PROBE_SANDBOX=str(sandbox),
-             SEAM_PROBE_STATE=str(state), HOME=os.environ.get("HOME", str(tmp_path)),
+    # The small environment every suite runs in, built again for the tool and its cases: a run by hand
+    # of one of these files has the whole environment of whoever runs it.
+    home = tmp_path / "home"
+    home.mkdir()
+    e = small_env.build(os.environ, home)
+    e.update(SEAM_PROBE_SUITES=str(suites), SEAM_PROBE_SANDBOX=str(sandbox),
+             SEAM_PROBE_STATE=str(state),
              FLEET_SLOT_STATE=str(tmp_path / "fleet-slot"),
              GIT_CONFIG_GLOBAL=str(empty_git), GIT_CONFIG_NOSYSTEM="1",
              # Never the machine's own managed settings: the preflight reads them, and a test must
              # not pass or fail by what the host's /etc/claude-code holds. A directory that is not
              # there has none; a test that needs some writes them under it.
              SEAM_PROBE_MANAGED_SETTINGS_DIR=str(tmp_path / "managed"))
-    e.pop("CLAUDECODE", None)
-    e.pop("FLEET_SLOT_AS", None)
     return {"suites": suites, "sandbox": sandbox, "state": state, "env": e, "tmp": tmp_path}
 
 
@@ -442,6 +448,12 @@ if argv[:1] == ["stop"]:
                 if not os.environ.get("FAKE_CLAUDE_SPAWN"):
                     f.unlink(); continue
                 pid = int(rec["pid"])
+                # A record can outlive its session, and the system give the pid to another process:
+                # the session's own command line holds the record's path.
+                def ours():
+                    return str(f) in subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)],
+                                                    capture_output=True, text=True).stdout
+                if not ours(): continue
                 os.kill(pid, signal.SIGTERM)
                 t_end = time.time() + 2
                 while time.time() < t_end:
@@ -449,7 +461,7 @@ if argv[:1] == ["stop"]:
                     except ProcessLookupError: break
                     time.sleep(0.02)
                 else:
-                    os.kill(pid, signal.SIGKILL)
+                    if ours(): os.kill(pid, signal.SIGKILL)
                     f.unlink(missing_ok=True)
             except (OSError, ValueError, KeyError): pass
         if how != "listing-stays":
@@ -1009,7 +1021,10 @@ def fake(env, tmp_path):
     env["env"].update({"PATH": f"{bin_}:{os.environ['PATH']}", "SEAM_PROBE_CLAUDE": "claude",
                        "FAKE_CLAUDE_STATE": str(tmp_path / "fake-state"), "CLAUDE_CONFIG_DIR": str(cfg),
                        "SEAM_PROBE_POLL": "0.05", "SEAM_PROBE_LIST_WAIT": "1", "SEAM_PROBE_STOP_WAIT": "1",
-                       "SEAM_PROBE_SESSION_WAIT": "10", "SEAM_PROBE_SETUP_WAIT": "1"})
+                       "SEAM_PROBE_SESSION_WAIT": "10", "SEAM_PROBE_SETUP_WAIT": "1",
+                       # Case deny-missing moves and removes real worktrees, which no suite may do: a
+                       # test gives it a stub here, and one that forgets reaches no git at all.
+                       "SEAM_PROBE_DM_GIT": str(tmp_path / "no-git-for-worktree-steps")})
     env.update({"calls": tmp_path / "fake-state/calls.jsonl", "rows": tmp_path / "fake-state/rows.json", "cfg": cfg})
     yield env
     fault = tmp_path / "fake-clock" / "fault"
@@ -1040,7 +1055,11 @@ def outliving(pid_file):
     """The processes listed in PID_FILE still running after SPAWNED_GRACE, as `<pid> <command>`, each
     then killed with its process group. Each was started with a session of its own, so it leads its
     group, and nothing else (a pytest run, a sibling test) is in that group. These outlive the test
-    unless something ends them: 130 were once found on one Mac, up to a day old."""
+    unless something ends them: 130 were once found on one Mac, up to a day old.
+
+    The pids are read from a file, so one may be another process's by now. Every process the fake
+    starts carries the test's directory (PID_FILE's parent's parent) in its command line, and only
+    such a process is killed."""
     try:
         pids = [int(x) for x in pid_file.read_text().split()]
     except (OSError, ValueError):
@@ -1048,21 +1067,19 @@ def outliving(pid_file):
     t_end = time.time() + SPAWNED_GRACE
     while any(alive(p) for p in pids) and time.time() < t_end:
         time.sleep(0.05)
+    mark = str(pid_file.parent.parent) + os.sep
     leaked = []
     for p in pids:
         if not alive(p):
             continue
-        try:
-            what = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(p)], capture_output=True, text=True).stdout
-        except OSError:
-            what = ""
+        what = command_of(p)
+        if what and mark not in what:
+            continue   # another process has the pid now
         kind = ("a session holder" if "signal.signal(signal.SIGTERM, term)" in what
                 else "a supervisor" if "def stop_at" in what else "a process")
+        if not signal_if_ours(p, mark, signal.SIGKILL, os.killpg):
+            kind += ", not signaled: ps cannot say what it is, or it has just ended"
         leaked.append("%d (%s)" % (p, kind))
-        try:
-            os.killpg(p, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
     return leaked
 
 

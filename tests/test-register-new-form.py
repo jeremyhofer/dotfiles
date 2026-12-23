@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2"]
 # ///
-"""Tests for `register` on a register in the new form (skill register-standard, references/
+"""Tests for `register` on a register in the new form (skill register-standard: SKILL.md, references/
 new-form.md and clean-start.md): entry folders read beside today's single-file entries, `log`,
 `next <id>`, and the archive `old/`.
 
@@ -18,7 +18,8 @@ What is held:
      a dropped task's number is not given again.
   4. `next`, `show` and `list --match` read `old/`, so an archived id is never reused and can be
      found; `show <old id>` prints that id's lines from `old/MAP.md`.
-  5. `list --open`, `list` and `stats` leave the archive out.
+  5. `list --open`, `list` and `stats` leave the archive out; `related` and `health` read it,
+     and `health` reports nothing about an archived entry itself.
   6. `register-lint` and `register` agree on what an entry folder is."""
 import json
 import os
@@ -215,6 +216,36 @@ def test_a_register_of_only_folders_and_an_archive_works(tmp_path):
     assert json.loads(reg(root, "stats", "--json").stdout)["total"] == 1
 
 
+# 7. related and health read the archive
+def test_related_finds_archived_entries(r):
+    out = reg(r, "related", "archived").stdout
+    assert "ABC-0007" in out and "ABC-0009" in out
+
+
+def test_health_reads_the_archive_and_reports_nothing_about_it(tmp_path):
+    (tmp_path / ".git").mkdir()
+    root = tmp_path / "docs" / "register"
+    root.mkdir(parents=True)
+    (root / "ABC-0002-gated.md").write_text(
+        "---\nid: ABC-0002\ntitle: Gated\nstatus: blocked\nowner: x\ngate: ABC-0009\n---\n\n# x\n")
+    folder_entry(root, "ABC-0040")
+    old = root / "old"
+    old_entry(old / "closed", "ABC-0009", "done", "Archived closed")
+    old.joinpath("ABC-0007-slug.md").write_text(
+        "---\nid: ABC-0007\ntitle: Old standing\nstatus: standing\nowner: x\ncadence: weekly\n"
+        "verified: 2026-01-01\n---\n\n# ABC-0007\n\nIts plan is x-plan.md.\n")
+    plans = tmp_path / "docs" / "plans"
+    plans.mkdir()
+    (plans / "x-plan.md").write_text("# x\n")
+    (plans / "y-plan.md").write_text("# y\n")
+    out = reg(root, "health").stdout
+    assert "y-plan.md: named by nothing" in out
+    assert "x-plan.md" not in out
+    assert "[gate-closed] ABC-0002: blocked, gated on ABC-0009, which is done" in out
+    assert "gate-untyped" not in out
+    assert "ABC-0007" not in out
+
+
 # 6. agreement with register-lint
 def test_lint_and_register_agree_on_what_an_entry_folder_is(r):
     (r / "NOTANID").mkdir()
@@ -226,6 +257,52 @@ def test_lint_and_register_agree_on_what_an_entry_folder_is(r):
     assert "1 entry folder(s)" in lint.stdout + lint.stderr
     ids = {e["id"] for e in json.loads(reg(r, "list", "--json").stdout) if e["owner"] == ""}
     assert ids == {"ABC-0040"}
+
+
+# 8. the facts `fleet-readout week` reads: each part's status and each task's state, and the groups
+# of INTENT.md
+def test_list_json_gives_a_folder_entry_its_parts_with_status_and_task_states(r):
+    rows = {e["id"]: e for e in json.loads(reg(r, "list", "--json").stdout)}
+    assert rows["ABC-0040"]["parts"] == [
+        {"file": "part-1.md", "status": "active", "tasks": [
+            {"id": "ABC-0040.1.1", "state": "open"}, {"id": "ABC-0040.1.2", "state": "done"},
+            {"id": "ABC-0040.1.4", "state": "dropped"}]},
+        {"file": "part-2.md", "status": "queued", "tasks": [
+            {"id": "ABC-0040.2.1", "state": "open"}]}]
+
+
+def test_list_json_gives_a_single_file_entry_no_parts_key(r):
+    rows = {e["id"]: e for e in json.loads(reg(r, "list", "--json").stdout)}
+    assert "parts" not in rows["ABC-0002"]
+
+
+def test_a_task_line_inside_a_fence_is_not_a_task(r):
+    part = r / "ABC-0040" / "part-2.md"
+    part.write_text(part.read_text() + "\n```\n- [x] ABC-0040.2.9 shown, not a task\n```\n")
+    rows = {e["id"]: e for e in json.loads(reg(r, "list", "--json").stdout)}
+    assert [t["id"] for t in rows["ABC-0040"]["parts"][1]["tasks"]] == ["ABC-0040.2.1"]
+
+
+def test_intent_json_gives_the_ids_of_each_group_in_order(r):
+    (r / "INTENT.md").write_text(
+        "# Intent\n\n## Now\n\n- ABC-0040: Folder thing\n\n## Next\n\n- ABC-0002: Single\n"
+        "- ABC-0099: no folder\n\n## Later\n\n")
+    p = reg(r, "intent", "--json")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == {"present": True, "now": ["ABC-0040"],
+                                    "next": ["ABC-0002", "ABC-0099"], "later": []}
+
+
+def test_intent_json_without_the_file_says_it_is_absent(r):
+    p = reg(r, "intent", "--json")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout) == {"present": False, "now": [], "next": [], "later": []}
+
+
+def test_intent_text_prints_a_line_for_each_group(r):
+    (r / "INTENT.md").write_text("## Now\n\n- ABC-0040: x\n\n## Next\n\n## Later\n\n- ABC-0002: y\n")
+    out = reg(r, "intent").stdout
+    assert out.splitlines() == ["now: ABC-0040", "next: -", "later: ABC-0002"]
 
 
 if __name__ == "__main__":

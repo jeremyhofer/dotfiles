@@ -103,3 +103,20 @@ The same in several seats:
 
 [judge: what was solved, what waits on Jeremy, each fix that went ahead of his order, and the same thing two seats worded differently]
 
+## 8. Sittings
+
+Each sitting's context split into start, resume, work and park: median tokens and each phase's share, against the 7 days before the window. It measures the process, not whether an answer was good.
+
+Seats: the names `fleet-decl --canonicals` prints.
+
+| seat | week | sittings | no park | start (k) | resume (k) | work (k) | park (k) | start share | resume share | work share | park share | minutes | output (k) | subagent input | subagent output |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| total | this | 2 | 0 | 30.0 | 20.0 | 70.0 | 10.0 | 23.0% | 15.4% | 53.8% | 7.8% | 35 | 60.0 | 36.5% | 52.0% |
+| total | before | 1 | 0 | - | - | - | - | - | - | - | - | - | - | - | - |
+| total | change | +1 | +0 | - | - | - | - | - | - | - | - | - | - | - | - |
+| a-seat | this | 2 | 0 | 30.0 | 20.0 | 70.0 | 10.0 | 23.0% | 15.4% | 53.8% | 7.8% | 35 | 60.0 | 36.5% | 52.0% |
+| a-seat | before | 1 | 0 | - | - | - | - | - | - | - | - | - | - | - | - |
+| a-seat | change | +1 | +0 | - | - | - | - | - | - | - | - | - | - | - | - |
+
+Left out: 1 this week, 0 the week before (`claude-usage-report --phases` lists them with why).
+

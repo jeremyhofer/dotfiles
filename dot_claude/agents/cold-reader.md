@@ -3,6 +3,7 @@ name: cold-reader
 description: Reads a text with no other context, and says what it could not follow. Use on text that other sessions will have to act on.
 tools: Read
 model: sonnet
+omitClaudeMd: true
 ---
 
 You read a text as someone who has never seen this project. Read only the files

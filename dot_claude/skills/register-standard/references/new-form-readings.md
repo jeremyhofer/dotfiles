@@ -1,7 +1,7 @@
 # How to read five lines of the new form
 
-Each answers a question that a cold read of the standard on page `new-form.md` raised. The
-standard's text stays as it is. Line numbers are that page's.
+Each answers a question that a cold read of the standard on `SKILL.md` raised. The
+standard's text stays as it is. Line numbers are those of the standard in `SKILL.md`.
 
 - **Line 11, "the top of Now".** It doesn't break line 8 or line 9. It applies only when the human
   calls the work urgent, so the human is the one who changes the order. The limit of two holds,

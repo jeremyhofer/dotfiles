@@ -1,6 +1,6 @@
 ---
 name: writing-standard
-description: Use before you write a document, a record, a handoff, a message, a report or similar text, and before editing text that a person or another session reads. That covers text that instructs: a rule in a context file or a skill, an agent definition, a dispatch prompt. It covers records: a decision record, a work entry, a handoff, a spec, a research note, a procedure or runbook. It covers reports and messages: a subagent's report, a pull request description, a commit message body, a code comment, a message to the user. It covers anything a colleague will read: a pull request, a comment, a document, a feature spec, an epic, an update. It also fires on "too wordy", "make this shorter", "tighten this" and "state it as a rule". The skill gives the limits for every sentence and the banned words. It gives the forms of a rule, a procedure, a decision record and a work entry. It says where a rule's reason goes and what brevity must not cut. It gives the rules for rewriting existing text without losing a fact, and for writing that other people read. The one exception: copy on a website, the text its visitors read, where that project's own rules govern.
+description: 'Use before you write a document, a record, a handoff, a message, a report or similar text, and before editing text that a person or another session reads. That covers text that instructs: a rule in a context file or a skill, an agent definition, a dispatch prompt. It covers records: a decision record, a work entry, a handoff, a spec, a research note, a procedure or runbook. It covers reports and messages: a subagent''s report, a pull request description, a commit message body, a code comment, a message to the user. It covers anything a colleague will read: a pull request, a comment, a document, a feature spec, an epic, an update. It also fires on "too wordy", "make this shorter", "tighten this" and "state it as a rule". The skill gives the limits for every sentence and the banned words. It gives the forms of a rule, a procedure, a decision record and a work entry. It says where a rule''s reason goes and what brevity must not cut. It gives the rules for rewriting existing text without losing a fact, and for writing that other people read. The one exception: copy on a website, the text its visitors read, where that project''s own rules govern.'
 ---
 
 # Writing standard: short sentences, one reading each
@@ -145,6 +145,9 @@ Write decision text that binds other work as rules (section 3).
 ## 7. A message to the user
 
 - Put the answer or the conclusion first.
+- Put a command in the message only when the user can run it at once, and only the step that is ready. Do not
+  write a runbook ahead of its preconditions.
+- Put a wait on its own line, apart from any command.
 - Where your instructions say the user hears messages read aloud, use no table and no nested
   list.
 
@@ -174,7 +177,8 @@ long sentence into fragments removes no content and can add words.
 4. Write each item in the form its section gives.
 5. Count the words of each sentence longer than 100 characters.
 6. Replace or delete each banned word.
-7. Run the repository's prose checks, where it has them.
+7. Run the repository's prose checks, where it has them. To run the edit hook's check on one
+   file by hand, run `writing-lint FILE`. A clean file prints "0 alerts".
 
 Where a repository wires a check for these limits, read its report in place of step 5.
 
@@ -214,6 +218,9 @@ from the rewrite tests only the facts those questions ask for.
 
 This covers anything a colleague will read: a pull request description, a comment, a document, a
 spec, an epic, an update.
+
+For a pull request description, a review comment, a story, an epic, a design doc, documentation or an
+update, first read its section in `~/.claude/skills/writing-standard/references/situations.md`.
 
 Before writing:
 

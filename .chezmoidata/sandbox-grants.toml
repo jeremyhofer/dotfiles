@@ -19,6 +19,12 @@
 # needs the grant; false when only a hook, a timer, a user service, the apply or a person at a
 # terminal writes there. A false row grants nothing; it records that the tool was classified, so a
 # stateful tool with no row is one nobody has looked at yet.
+# keptOut (optional, true or false; absent is false): true on a write row that no session may hold a
+# write entry over, such as a record a tool keeps for itself. Only a row with inSession = false can
+# carry it. `sandbox-grants check` reports (EXPOSED) a user-settings write entry that equals, lies
+# above or lies inside such a path, unless a literal deny over it clears that entry's source and the
+# entry is not strictly inside the deny (docs/reference/sandbox-grants.md). A row without keptOut is
+# never reported, whatever its inSession. The JSON copy carries the field.
 #
 # WHY HERE AND NOT IN A DOMAIN'S FRAGMENT. A tool shipped by this base must work in a sandboxed
 # session on every machine, whatever its private layer declares. And the user settings are the
@@ -39,6 +45,14 @@ reason = "The record of questions to Jeremy and his answers: each writer appends
 inSession = false
 
 [[sandboxGrants]]
+tool = "local-context-sync"
+kind = "write"
+value = "~/.local/state/local-context-sync"
+reason = "The record of the CLAUDE.local.md files the tool wrote, each with every hash the tool wrote to its path. No session is granted it, on purpose: a session that could write the record could pass its own edit off as the tool's. The tool runs from the apply, outside every sandbox."
+inSession = false
+keptOut = true
+
+[[sandboxGrants]]
 tool = "fleet-canonicals"
 kind = "write"
 value = "~/.local/state/fleet-canonicals"
@@ -50,6 +64,13 @@ tool = "fleet-canonicals-queue"
 kind = "write"
 value = "~/.local/state/fleet-requests"
 reason = "The request queue behind `fleet-canonicals request`, one folder per requester. No session is granted it here: `fleet-canonicals` grants each seat its own folder alone in the seat's --settings at launch, and denies the file tools every other folder, so a seat can request only as itself (the queue file's header, THE REQUESTER IS THE FOLDER IT WROTE TO). The runner, outside every sandbox, writes the rest."
+inSession = false
+
+[[sandboxGrants]]
+tool = "fleet-stop"
+kind = "write"
+value = "~/.local/state/fleet-requests"
+reason = "The record of stops and holds: each writer appends only to its own folder's stops.jsonl, under the same root as the request queue (the fleet-canonicals-queue row). No session is granted it here: each seat's own folder is granted at launch, and the tool reads every folder. A stop on everything counts only from the director, from jeremy, or with --told-jeremy."
 inSession = false
 
 [[sandboxGrants]]
@@ -124,20 +145,6 @@ value = "~/.local/state/context-footprint"
 reason = "The last total, so the next run reports the change; a failed write is ignored, so without the grant only the change is lost."
 inSession = true
 
-[[sandboxGrants]]
-tool = "claude-worktree-hook"
-kind = "command"
-value = "git worktree remove *"
-reason = "A worktree is removed outside the sandbox, which mounts placeholder files over protected paths in every worktree; the hook refuses the other removal forms (skill working-in-worktrees)."
-inSession = true
-
-[[sandboxGrants]]
-tool = "claude-worktree-hook"
-kind = "command"
-value = "wt remove --no-hooks --foreground *"
-reason = "worktrunk's removal, the other form the hook accepts; it too must run outside the sandbox."
-inSession = true
-
 # --- in a session: third-party tools the base's own practice runs ---------------------------------
 
 [[sandboxGrants]]
@@ -158,7 +165,7 @@ inSession = true
 tool = "xdg-cache"
 kind = "write"
 value = "~/.cache"
-reason = "The session scratch tree (claude-scratch-hook, loop-time), uv's cache for `uv run --script` suites, Playwright's browsers for ui-shot, and mise's cache. One grant for the directory they share, which holds nothing a session cannot rebuild."
+reason = "The session scratch tree (claude-scratch-hook, loop-time), uv's cache for `uv run --script` suites, Playwright's browsers for ui-shot, and mise's cache. One grant for the directory they share. The base denies writes under it to three of the folders whose content a program later runs outside the sandbox (dot_claude/modify_settings.json.tmpl, DENY RULES)."
 inSession = true
 
 [[sandboxGrants]]
@@ -166,6 +173,13 @@ tool = "chezmoi-overlay"
 kind = "write"
 value = "~/.cache"
 reason = "The private instance's cache (~/.cache/chezmoi/overlay), written by `chezmoi-overlay diff` and `status` in a session; covered by the cache grant above."
+inSession = true
+
+[[sandboxGrants]]
+tool = "pre-commit-sandbox-sync"
+kind = "write"
+value = "~/.cache"
+reason = "The session's own pre-commit hook folder (~/.cache/pre-commit-sandbox), filled by a session; covered by the cache grant above. It only reads ~/.cache/pre-commit, which no session may write."
 inSession = true
 
 [[sandboxGrants]]
@@ -190,6 +204,14 @@ kind = "write"
 value = "~/.local/state/dotfiles"
 reason = "The apply hooks append to the ledger; a session only reads it (`apply-status`, `apply-status wait`)."
 inSession = false
+
+[[sandboxGrants]]
+tool = "apply-suites"
+kind = "write"
+value = "~/.local/state/dotfiles/nightly-audit"
+reason = "The clone the nightly run of the base's suites makes (tests/apply-suites.py nightly). Its code then runs outside every sandbox, so a session that could write it could run code there. No session is granted it."
+inSession = false
+keptOut = true
 
 [[sandboxGrants]]
 tool = "claude-usage-override"
@@ -262,6 +284,14 @@ reason = "`run` is a user service that keeps the inbox current; a session reads 
 inSession = false
 
 [[sandboxGrants]]
+tool = "pre-commit-rebuild"
+kind = "write"
+value = "~/.local/state/pre-commit-rebuild"
+reason = "Its record, the hook folder it moved away and the empty caches it builds hooks from, outside every sandbox: a session that could write them could run code there. A person runs it from a terminal, and it refuses in a sandbox. No session is granted it."
+inSession = false
+keptOut = true
+
+[[sandboxGrants]]
 tool = "skill-externals-sync"
 kind = "write"
 value = "~/.local/state/skill-externals"
@@ -274,3 +304,35 @@ kind = "write"
 value = "~/.local/state/image-bump"
 reason = "Runs on a service's host, by its operator, not in a session; its signature-verification cache (TUF_ROOT) is that host's grant."
 inSession = false
+
+# --- in a session: reading the machine ---------------------------------------------------------------
+
+[[sandboxGrants]]
+tool = "machine-log"
+kind = "command"
+value = "machine-log *"
+reason = "Shows a session the systemd journal and two status answers (a unit's state, when the timers run). It runs outside the sandbox, because the journal and the user's service manager are out of the sandbox's reach, and that is safe because its input is fixed: four log choices, a window from five words, and a unit name matched whole against the machine's own unit lists. It calls journalctl and systemctl by absolute path under a cleared environment from a fixed folder, and prints only allowlisted fields, so no environment or command-line field; it refuses the units whose lines gather other programs' (slices, scopes, transient run-* units, the user's manager) and drops the lines of the message shapes known to carry a command line, leaving a residual accepted provisionally: a command line inside another message shape. It writes only its own call log, in a folder of its own under the state directory, which is deliberately not granted to any session, so no session can edit it. The base grants it to no session (`inSession = false`): only named seats run it, each by `machine-log *` in its launch settings in the private layer, and a seat is added when its work is shown to need the journal."
+inSession = false
+
+[[sandboxGrants]]
+tool = "machine-log"
+kind = "write"
+value = "~/.local/state/machine-log"
+reason = "Its call log, one line per call. Only the tool writes it, and the tool runs outside the sandbox (the machine-log command row). No session is granted it, so a session cannot edit or empty the record of its own calls."
+inSession = false
+keptOut = true
+
+[[sandboxGrants]]
+tool = "sandbox-route-scan"
+kind = "write"
+value = "~/.local/state/mise"
+reason = "Only reads here: it counts the links in mise's tracked-configs folder and looks for others; it writes nothing, so no grant is needed."
+inSession = false
+
+[[sandboxGrants]]
+tool = "sandbox-lock"
+kind = "write"
+value = "~/.local/state/sandbox-lock"
+reason = "The way back from the sandbox lock keeps its state file and its log here. Only the person's terminal runs it, and no session is granted the folder (nor ~/.claude/settings.json, which the tool edits), so no session can take the lock out or change what the command leaves behind; the base also denies the file tools (Edit, Write) both."
+inSession = false
+keptOut = true

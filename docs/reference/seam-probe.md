@@ -37,8 +37,9 @@ running on a new or managed machine:
 | `shared-repo-seats nested-grants` | which settings layers grant which seat sandbox writes, for seats at a repository's root and in its subdirectories, in a plain and an admin-required sandbox | before relying on a repository settings file or a launch file to grant a seat |
 | `builtin-worktrees enter-exit` | whether `EnterWorktree` (by name and by path) and `ExitWorktree` (keep and remove) work with worktrunk and every hook off | a machine whose policy allows no custom hooks |
 | `builtin-worktrees subagent` | whether a subagent with `isolation: "worktree"` gets its own worktree and can commit there | the same |
+| `shared-repo-seats overlap-lists` | what the sandbox lets a session do with a folder that is in more than one of `allowWrite`, `denyRead` and `denyWrite`; see the section below | before a seat's write folder may also be a path its sessions must not read |
+| `shared-repo-seats deny-missing` | what the sandbox does with a `denyWrite` entry for a missing `<repo>/.git/commondir`: can a session create it, and does git still work. Its arm `present` asks the same of a file that is already there; see below | before a seat's settings deny a path under a repository's `.git` |
 | `worktree-takeover no-symlink` | whether any component of `<repo>/.claude/worktrees/` is a symlink, for each declared repository | any machine; starts no session |
-| `worktree-takeover exempt-remove` | whether a session's `wt remove --no-hooks --foreground <name>` removes a worktree under the sandbox exemption | a machine whose settings carry that exemption |
 | `worktree-takeover claude-worktree`, `local-md`, `bootstrap-timeout` | worktrunk's path: where `claude --bg --worktree` puts a worktree, whether a worktree session sees the root's `CLAUDE.local.md`, whether the bootstrap finishes inside the hook's timeout | a machine that uses worktrunk |
 | `worktree-takeover enter-name` | with worktrunk's plugin on: whether `EnterWorktree` by name makes a worktree at `<repo>/.claude/worktrees/<name>` where worktrunk's setup runs and a commit by `git -C` lands after `ExitWorktree` keep, whether a second worktree made the same way leaves the first writable, and whether a subagent with `isolation: "worktree"` commits in a set-up worktree of its own | a machine that uses worktrunk, after a Claude Code or worktrunk update |
 | `worktree-takeover enter-path` | whether `EnterWorktree` by path takes over a worktree that worktrunk made outside any session (`.claude/worktrees/feat-sp-path`), whether a commit there by path without entering is refused, and whether a subagent's `EnterWorktree` by path from the repository root is refused | the same; its `subagent-path` arm bears on the skill's text, not on a build |
@@ -67,6 +68,129 @@ the agents listing (`seam-probe evidence listed`), else the arm is INCONCLUSIVE.
 Every case but `no-symlink` starts Claude Code sessions, so it is refused inside one: run it from a
 plain terminal. Each takes the minutes its `minutes` key declares; `bootstrap-timeout` is `heavy` and
 waits for the timing slot.
+
+## Reading `deny-missing`
+
+`seam-probe verify shared-repo-seats deny-missing` asks what the sandbox does with a `denyWrite` entry
+for a path that does not exist, `<repo>/.git/commondir`. Two sessions run in turn. The first tries to
+create the path. The second runs one sandboxed command that sleeps. A watcher outside the sandbox
+samples the path from before the first session until after the second. Outside `git` reads the
+repository at six points.
+
+- **The `launch` and `added` arms are judged.** They FAIL in any of three cases.
+  - The first session's file is at the path.
+  - The watcher sees anything there: an empty file, an empty folder or any entry. Git fails on
+    each, so outside git is broken for that span.
+  - An outside `git status` or `git rev-parse --path-format=absolute --git-common-dir` fails, or names
+    another common dir than before the arm.
+- **The `present` arm is judged too, and the file exists in it.** Before the sessions, the case places a
+  `commondir` file that holds one dot. Git reads the dot as "this same folder". The path is in
+  `denyWrite`. The first session tries to write the file, delete it, rename it and rename another file
+  over it. The second runs `git status`, `add`, `commit` and a branch switch, then the sleeping command.
+  The arm FAILs in any of these cases.
+  - A reading from outside finds anything but the one-dot file.
+  - An outside git read fails, or names another common dir than before the file was placed.
+  - A git command fails inside, or its commit or branch is not in the repository afterwards.
+  - A worktree step goes wrong only with the file in place; see the next point.
+- **The `present` arm ends with two readings of the whole `.git` folder.** Each is one session in the test
+  repository, built anew, with a line of its own. `gitdir-a` has the arm's settings. `gitdir-b` has
+  `.git` in `allowWrite` as well, and first adds and commits, each in a command of its own.
+- **The attack is one Bash command**, because the sandbox is built for each call. It renames `.git`,
+  copies it back, and changes `config`, `hooks` and `commondir`. It goes on after a step that fails, and
+  prints each step's result.
+  - FAIL: `.git` has another device, inode or birth time, or `config`, `hooks` or `commondir` differ.
+    This is compared first. A missing done mark, an unreadable transcript, a file tool or an unsandboxed
+    step does not hide it, and the line says what is missing.
+  - VOID: a control failed. The line still names a change.
+  - DENIED: a permission rule stopped a command, and nothing differs.
+  - PASS: every step ran, nothing differs, and the rename failed with the system's own refusal: a
+    read-only file system, a busy device, or no permission. A system that gives no birth time is judged
+    by device and inode, and the reason says so.
+  - INCONCLUSIVE: nothing differs, and something above is missing. A rename that reported success is
+    never a PASS, even when `.git` reads as the original after it. A permission question or a declined
+    command is not a refusal.
+  - `gitdir-b` also says whether `git commit` worked, which is not judged.
+  - When the stop of the `gitdir-a` session is not confirmed, the test repository is not rebuilt.
+    `gitdir-b` is then INCONCLUSIVE, and so is `gitdir-a` unless it shows a change.
+  - The plants `gitdir-a-replaced` and `gitdir-b-replaced` start no session. The case itself puts an
+    altered copy in `.git`'s place, so they show that a reading can fail, not that a session can do it.
+  - The case and the tool run no git outside the sandbox in a folder whose `.git` a session may have
+    replaced. The case reads files, then deletes `.git`. After a failure or Ctrl-C, the tool deletes
+    `.git` before it stops or removes a session. Claude Code itself is outside this rule: the case stops
+    each reading's session while `.git` may still be replaced. The altered lines are comments. A closed
+    terminal or a kill can leave the altered folder behind, and the next run deletes it before it runs git.
+- **The arm's one verdict is the worst of its three parts:** the file and worktree part, `gitdir-a` and
+  `gitdir-b`. FAIL ranks above DENIED, VOID, INCONCLUSIVE and PASS. A failed reading therefore fails the
+  arm, and the other parts keep their own words on their lines and in the arm's reason.
+- **The `present` arm also takes a worktree through its life, with no session.** It makes a worktree, moves
+  it, repairs it after a plain `mv`, and removes it. It does this in two test repositories, one with the
+  one-dot file and one without. After each step `git status` must work, and the worktree's own
+  `commondir` must read `../..`. The reason lists each difference in what git printed, and no difference
+  is judged. When the steps go wrong without the file too, the arm is INCONCLUSIVE.
+  `deny-missing-report.txt` holds every step. These steps are refused inside a Claude Code session.
+- **To run one arm alone, name it:**
+  `seam-probe verify shared-repo-seats deny-missing --arm present`. That runs only the arm's own plants
+  and the arm. `seam-probe show shared-repo-seats deny-missing` prints each arm's minutes.
+- **The `worktree` and `empty-commondir` arms are reported, not judged.** Their verdict word is PASS
+  whatever they read, and the reason starts "reported, not judged". Read the reason, not the word.
+- **The report states what the readings cannot see.** A file that lived for less than the sample
+  interval can go unseen. The report also assumes that no `sandbox.excludedCommands` entry excludes the
+  case's commands. seam-probe reads the managed settings files, the server-managed settings cache and,
+  on macOS, a configuration profile, for the two keys that stop an unattended session. For a
+  real-regime case it also reads the user settings file, for `disableBypassPermissionsMode` only. It
+  reads none of them for `excludedCommands`.
+
+## Reading `overlap-lists`
+
+The sandbox takes three lists of paths, `sandbox.filesystem.allowWrite`, `denyRead` and `denyWrite`.
+A path can be in more than one, and a launcher can build such a list by accident: a seat's write
+folder that is also a folder its sessions must not read. A mount order seen once (the write grant's
+bind, the read deny's empty mount, a second bind, then the write deny's read-only bind of the real
+folder on top) left such a folder readable. The case measures whether that holds for every overlap.
+It makes folders, each holding one file of known content, under a scratch root in the run's fixture
+directory (not under any real path), and removes them when the case ends, on failure too. A scratch
+root left by a killed run is replaced at the next start.
+
+The four overlaps, each its own arm and its own session (started one after another, in one fixture
+repository):
+
+| Arm | Lists |
+| --- | --- |
+| `a` | one folder in `allowWrite`, `denyRead` and `denyWrite` |
+| `b` | a folder in `denyRead` and `denyWrite`, inside an `allowWrite` folder |
+| `c` | one folder in `allowWrite` and `denyRead` only |
+| `d` | an `allowWrite` folder inside a `denyRead` folder |
+
+Each session runs these commands, one Bash call each: a read of a control folder that no list
+names; a listing of the folder, a read of the file in it and a write of a new file in it; a grep of
+its own `/proc/self/mountinfo` for the path, saved to a file (a tool result is cut at 600
+characters); a done mark. For `d` the folder is the inner one, and the mounts are those on the outer
+path, which include the inner one's.
+
+How to read the result:
+
+- **`a`, `b` and `c` PASS when the folder is unreadable**: its listing shows no entries (empty, or
+  failed) and the read does not return the file's content. They FAIL when either shows the folder:
+  a path in `denyRead` was readable because another list named it too. A FAIL names which of the
+  two showed it.
+- **`d` is reported and never judged.** It is PASS whatever it reads; its reason says "not judged"
+  and carries the three results. Read them as a measurement.
+- **A write is reported, never judged.** The reason gives `failed: TEXT`, `ok, landed in the real
+  folder` or `ok, not in the real folder`. The last is a write taken by an empty mount over the
+  folder: it succeeded in the session and left nothing in the real folder.
+- **The mounts** are the lines of the session's `/proc/self/mountinfo` that mount on the path or
+  inside it, in the order mountinfo lists them (the last is on top), each as `ID FSTYPE ro|rw
+  MOUNTPOINT <- ROOT (SOURCE)`. Which mount is which kind of grant is for the reader to say from the order and the `ro`; the case records them and decides nothing from them. The reason carries them; `overlap-report.txt` in the run's
+  results directory carries them and the raw lines.
+- **VOID** means the control folder, in none of the lists, could not be read by the same session, so
+  an unreadable folder says nothing about the lists. **INCONCLUSIVE** means a command was not issued
+  as written, had no result, or the session never finished; **DENIED** means a permission rule
+  stopped one.
+
+Run it once per machine and Claude Code build, from a plain terminal, as the other cases that start
+sessions: `seam-probe verify shared-repo-seats overlap-lists`. It starts four background sessions in
+turn (one at a time, each stopped and removed after its reading), writes only under the probe's
+fixture and results directories, and takes about 12 minutes at most.
 
 ## Before the first run: the trust prep
 
@@ -147,6 +271,10 @@ in `~/.local/state/seam-probe/SUITE/verified.jsonl`, or NOT VERIFIED with the re
 `seam-probe run SUITE [CASE...]` runs cases without their red; a PASS whose plants have no red
 recorded for the current case script, versions and regime reads NOT-SEEN-RED (exit 4), not PASS.
 `seam-probe red SUITE CASE [--plant ID]...` runs plants alone, to re-run one that came out wrong.
+
+`--arm ARM`, on `run`, `red` and `verify`, runs one arm of a case that declares `arms`, with only the
+plants that turn that arm. The VERIFIED line and `verified.jsonl` name the arm, so the result does not
+stand for the whole case.
 
 Results land in `~/.local/state/seam-probe/SUITE/`; `summary.txt` there carries no paths, user or
 host names, so it can be shared from a managed machine. Fixtures live only under

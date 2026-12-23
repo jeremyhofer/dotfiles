@@ -316,7 +316,7 @@ Why:
    14 ms of its CPU each. A shell tool forks for every `grep`, `sed` and subshell. The tools under
    test launched about 161,000 programs across my eleven heaviest suites, and about half came from
    one small shell tool that read my repo manifest. Ported, `fleet-repo check` went from 127
-   launches to 4 and `kb lint` on a 40-record fixture from 1,455 to 2.
+   launches to 4, and `kb lint` (a tool since retired) on a 40-record fixture from 1,455 to 2.
 2. Portability. A GNU-only flag errors on a Mac's BSD tools, and `$(...)` turns the error into an
    empty string. One freshness check of mine refused every input on the Mac while its whole suite
    passed on Linux.
@@ -376,11 +376,13 @@ files that every session also loaded; the start file keeps the rules and leaves 
 skills that need them.
 
 Always-on context costs tokens on every request, so it's on a budget. `context-footprint` measures
-it, and in September a session loaded about 29,400 tokens against a 25,000 budget, so rules moved
-out of the always-on set. A rule only goes always-on if its failure can't be noticed from inside the
-task. Procedures that a situation announces go in skills. A domain's own rules go in one file the start
-file imports last, or in none (`startFileImport = false`). A domain that keeps a knowledge base (`kb`)
-no longer has it generated into a file every session imports.
+it. In September a session loaded about 29,400 tokens, at 4 bytes a token, against a 25,000 budget.
+At the 2.8 the tool now uses, that is about 42,000.
+
+So rules moved out of the always-on set. A rule only goes always-on if its failure can't be noticed
+from inside the task. Procedures that a situation announces go in skills. A domain's own rules go in
+one file the start file imports last, or in none (`startFileImport = false`). A domain's knowledge base (since
+retired) is no longer generated into a file every session imports.
 
 What else I looked at: distributing config as Claude Code plugins (not available on my managed work
 machine), copying config into each project (the drift I was trying to fix), and memory databases
@@ -418,9 +420,12 @@ grant a machine is missing or one that has no effect.
 
 A few details from setting it up:
 
-1. The sandbox needs `enabled`, `failIfUnavailable` and `allowUnsandboxedCommands: false` together.
-   With `socat` missing, `enabled: true` alone let a session write outside its directory without any
-   notice.
+1. The design sets `enabled`, `failIfUnavailable` and `allowUnsandboxedCommands: false` together.
+   `failIfUnavailable` is the one not set yet. I turn it on last, once both machines are validated.
+   It is a hard stop: on a machine with missing dependencies, no sandboxed command runs.
+   With `socat` missing and `enabled: true` alone, a session wrote outside its directory without any
+   notice, before Claude Code 2.1.328. Since 2.1.328, with `failIfUnavailable` unset, the next
+   sandboxed command is refused, and the refusal says that the sandbox is off for the session.
 2. Allow lists merge across settings scopes, so I put the boundary in deny rules.
 3. Each project declares its live data paths in my manifest, and they're denied to every session,
    the owning project's included. Only the application, its scheduled jobs or me at a terminal touch
@@ -449,8 +454,9 @@ starts are refused once weekly usage passes 85%.
 I started by writing a scheduled resume for sessions that hit usage limits. Then I looked at a month
 of data: 105 sessions, none ended by a usage limit, none filled its context, and 81% ended when I
 stopped replying. The cost that mattered was cold cache reloads, where 0.6% of cache-write events
-carried 33% of cache-write tokens. I deleted the scheduled resume. Now sessions park at a natural
-break between 35 and 40% of their context and a fresh one picks up from the handoff.
+carried 33% of cache-write tokens. I deleted the scheduled resume. Now a session begins to park at the
+high context level (25% of its window by default). It finishes its current step first, and a fresh one
+picks up from the handoff (section 15, item 7).
 
 What else I looked at for the queue: a sandbox exclusion for the lifecycle commands, a supervisor
 that keeps sessions up, and me running every start and stop by hand.
@@ -484,10 +490,79 @@ What it costs:
    through `wt remove`, never `rm`.
 2. The worktree directory has to be in the repo's `.gitignore`, or tools that walk the tree meet a
    second copy of the repo. Nx fails to load its plugins.
-3. chezmoi reads `.chezmoidata` in every directory under its source root. In this repo that means a
-   worktree on an older base can replace the checkout's data during an apply. It happened on
-   2026-12-02 and the sandbox grants rendered one row short. The check before an apply now refuses
-   it.
+3. `chezmoi data` and `chezmoi execute-template` read `.chezmoidata` in every directory under the
+   source root, a worktree's included. A worktree on an older base replaced the checkout's data. It
+   happened on 2026-12-02, in a test suite that rendered from the live source root. The sandbox
+   grants rendered one row short.
+   - An apply never reads a worktree. Chezmoi's apply walks no dot folder except `.chezmoidata`,
+     `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`.
+   - So the suites render from a copy of the tracked files. A test that runs on each machine before
+     each apply pins the skip.
+   - The check before an apply refuses every nested data file an apply reads. That means nested data
+     below a plain folder, below `node_modules` at any depth (`.chezmoidata*` names only), and at
+     any depth below a `.chezmoidata/` folder. It also follows a `.chezmoidata` that is a symlink to
+     a folder, because an apply reads the data under such a link. It lists the link on one line, with
+     its target. A link whose target is missing
+     makes chezmoi fail, and the check reports it as not read. It does the same for an unreadable file or
+     folder in or below a `.chezmoidata/` folder or a plain folder. When the path passes through a link, it
+     names the link and the path in the linked folder. A `.chezmoidata.<format>` name that links to a file is
+     read, and so is a link to a file inside a `.chezmoidata/` folder. Each is listed with its target. A
+     `.chezmoidata.<format>` that is a folder, or links to one, fails in chezmoi and is listed. The
+     name is exactly `.chezmoidata.<format>`: `.chezmoidata.foo.yaml` reads as nothing (measured).
+
+     The check prints no step and no command for any finding. It names the data, why chezmoi reads it, and
+     each link that reaches it. It says once that nothing was changed, that a session works out the step, and
+     what that session checks first. Those are a Git repository in the folder, a worktree or clone, a link
+     into or out of it, and files that exist nowhere else. Until each is answered, the data is moved aside and
+     not deleted. Names are printed quoted and escaped.
+
+     The reason is that a wrong step can lose data, and a refusal with no step cannot. The check once printed
+     steps. Every round of tests found new shapes of trees in which a printed step lost content. One run of
+     4,000 random setups found 15. A read of the branch then found a worse case. Removing a data-named folder lost a
+     repository that has no `.git` entry.
+
+     The case is rare, and a session can work out the step when it comes up. Teaching the
+     check each shape was not chosen, since that has no known end.
+
+     The rule for links asks what each link reaches, and keeps no list of names. A template, the ignore list, a
+     deployed file, a shortcut to a folder and the source root's own data link count the same. A link into or
+     through a data-named folder counts. So does a link from outside into a worktree or clone that holds a
+     finding.
+
+     When the check cannot tell whether a link reaches the data, it lists that link too. That is a loop, a path
+     it has no permission for and a path through `/proc`. It is also a link to a folder outside the checkout,
+     and a folder it cannot list. A link from outside the checkout is not seen, and neither is a path written in a file. A root
+     data link that reaches no nested data is a valid setup.
+
+     The check goes on past what it cannot read, and names each such thing on a line of its own. It exits 1 when
+     it prints a finding, 2 when it prints none and something was not read, and else 0.
+
+     A `.chezmoiroot` that cannot be read, or is a dangling link, counts as not read. The check then walks from the
+     checkout and skips the dot folders that every walk skips. It can list the data folder of the intended source
+     root as nested. It finds nothing in a source root below a skipped folder. The exit is 1 with a finding, and
+     else 2.
+
+     Three known cases say less than is there:
+     - A `.chezmoiroot` that names no folder hides every finding. The exit is 2.
+     - A `.chezmoiroot` that is a folder is taken for none. The exit is 0 when nothing else is found, though
+       chezmoi fails on it (measured).
+     - A `.chezmoiroot` that is a named pipe is taken for none in the same way. Chezmoi hangs on it (measured).
+
+     Inside a `.chezmoidata/` folder, a folder whose first dot-led name
+     starts with `.chezmoi` makes chezmoi fail (measured). The check lists a link of that name. It lists a folder
+     through the lines of its files, and on its own line when no file in it gets one. A symlinked subfolder
+     inside a real `.chezmoidata/`, and a plain symlinked folder that holds data, are not read by
+     chezmoi's data walk. Where they reach nested data, they count like any other link.
+   - It refuses by name, not by effect. Some of what it lists chezmoi ignores, fails on, or reads with
+     no change to the render. Its message says only that the file is chezmoi data below the source
+     root, and names each file or folder.
+   - It refuses a nested file with the same bytes as the checkout's file at the same relative
+     path. Such a copy was measured to change an apply's result. One case is the root's
+     `.chezmoidata.yaml` against its `.chezmoidata/` folder. The other is two files inside the
+     root's `.chezmoidata/`. So no copy is passed as safe.
+   - The check walks no dot folder except the four above, and starts from the folder a `.chezmoiroot`
+     names.
+   - All of this was measured on chezmoi 2.74.2.
 4. On btrfs, `.claude/worktrees` is its own subvolume, so snapshots skip worktrees. The trade is
    that uncommitted work in a worktree can't be restored from a snapshot, so I commit early.
 5. worktrunk has one maintainer and isn't 1.0 yet, so the version is pinned and I watch it.
@@ -520,3 +595,30 @@ What it costs: the series is bounded by how long Claude Code keeps transcripts (
 by month shows about three months until the data is stored somewhere. The cost is a list-price
 estimate on a flat-rate plan, so it measures relative effort, not spend.
 
+## 15. A park that looks wrong warns, never refuses
+
+Before a refresh, `follow` and `request refresh` weigh four signals that a seat parked far too early.
+When two agree, they print one `PARK LOOKS WRONG` line. The `CHANGELOG.md` entry of 2026-12-20
+lists them. These calls are provisional, made by the coordinating session on my request for a check:
+
+1. It warns and never refuses. A seat that parks early on purpose is still refreshed, and a false
+   alarm costs one line.
+2. It takes two signals. (c) holds only with (b), and (d) only under the high level. So it prints
+   for (a) with (b), or (a) or (b) with gate text. It also prints for (b) twice running. Each is
+   common alone; together they point at a fault in the measure, not in the seat.
+3. The measure rides in a sidecar file beside the request, never in the request. A runner not yet
+   updated then serves the refresh instead of refusing it as malformed.
+4. (c) compares with the seat's last refresh in the audit, whether or not that one recorded a
+   measure. It counts short sessions, not early parks, so two early parks with nothing else do
+   not warn. A refresh typed in a terminal is not in the audit, so it breaks no pair.
+5. A handoff that `--stub` wrote is not weighed, because that seat wrote no park.
+6. `fleet-wait` takes park lines from the audit, which only the runner writes. It keeps its mark
+   in the reader's own requester folder. A seat can write its own results. Every seat can write
+   the state folder. So a line or a mark in either could be forged.
+
+7. (a) and (d) are read against the high level, where a park starts. They were read against the watch
+   level before 2026-12-21 (`fleet-sessions.md`, "Context use"). On trial. The
+   human decides on 2026-12-28. Until then this holds, and it holds after that day too until he has decided.
+
+What it costs: the first park after an apply has no (c), since no earlier park was recorded. A
+`fleet-wait` whose session has no resolvable name wakes only on a park served during that wait.

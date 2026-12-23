@@ -43,7 +43,7 @@ ENVIRONMENT (tests and tuning). NTFY_INBOX_FIRST_SINCE (default 12h), NTFY_INBOX
 NTFY_INBOX_BACKOFF_MIN / NTFY_INBOX_BACKOFF_MAX (seconds), NTFY_INBOX_MAX_CONNECTS (stop after this
 many connection attempts; unset means run until stopped).
 
-Standard library only: it runs unchanged on Linux and macOS (`status` consults systemctl where it exists).
+Standard library only: it runs unchanged on Linux and macOS (`status` consults systemctl where it exists, and where that cannot answer names `machine-log`).
 """
 import argparse
 import json
@@ -335,7 +335,13 @@ def cmd_status():
             active = r.stdout.strip() or "unknown"
         except Exception:
             active = "unknown"
-        print("user service:      %s is %s" % (UNIT, active))
+        if active == "unknown":
+            # Under the sandbox lock the user's service manager is out of reach for a session.
+            print("user service:      %s state unknown from here; run `machine-log state %s` bare "
+                  "(a session without machine-log asks a seat that holds it, through the coordinator)"
+                  % (UNIT, UNIT))
+        else:
+            print("user service:      %s is %s" % (UNIT, active))
     else:
         print("user service:      no systemctl here")
     return 0 if healthy else 1

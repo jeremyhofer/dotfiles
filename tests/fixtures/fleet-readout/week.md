@@ -58,7 +58,11 @@ none
 
 [judge: what was solved, what waits on Jeremy, each fix that went ahead of his order, and the same thing two seats worded differently]
 
-<!-- fleet-readout-data sha256=1f5558bd46710125cdfbe0851a2417fadfc642b87e793e937dfcf44900365487
+## 8. Sittings
+
+No sittings in either week.
+
+<!-- fleet-readout-data sha256=34b902f845cf4b1d4ae2de2920dae6d44da74cc5acfdd36679e87359218b87d8
 {
  "generated": "2026-01-12T08:30:00Z",
  "schema": "fleet-readout.data/1",
@@ -221,6 +225,16 @@ none
    ],
    "id": "friction",
    "title": "7. Friction"
+  },
+  {
+   "blocks": [
+    {
+     "kind": "text",
+     "text": "No sittings in either week."
+    }
+   ],
+   "id": "sittings",
+   "title": "8. Sittings"
   }
  ],
  "verb": "week",

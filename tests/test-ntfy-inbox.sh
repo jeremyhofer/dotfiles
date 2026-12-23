@@ -21,7 +21,13 @@ lacks() { if printf '%s\n' "$2" | grep -qF -- "$3"; then no "$1 ('$3' present)";
 command -v python3 >/dev/null 2>&1 || { echo "FAIL: python3 is required"; exit 1; }
 [ -f "$TOOL" ] || { echo "FAIL: no tool at $TOOL"; exit 1; }
 
-w=$(mktemp -d "$_TMP/test-ntfy-inbox.XXXXXX"); trap 'kill "${spid:-0}" 2>/dev/null; rm -rf "$w"' EXIT
+w=$(mktemp -d "$_TMP/test-ntfy-inbox.XXXXXX"); trap 'stop_stub; rm -rf "$w"' EXIT
+# Signals the stub only while it is a running job of this shell, so still its own child: once it has
+# ended, or with no stub yet, nothing is signaled.
+stop_stub() {
+  local p
+  for p in $(jobs -pr); do [ "$p" = "${spid:-}" ] && kill "$p" 2>/dev/null; done
+}
 export HOME="$w/home" XDG_CONFIG_HOME="$w/cfg" XDG_STATE_HOME="$w/state" TZ=UTC
 export NTFY_INBOX_BACKOFF_MIN=0.05 NTFY_INBOX_BACKOFF_MAX=0.2 NTFY_INBOX_STALL=1
 mkdir -p "$HOME" "$XDG_CONFIG_HOME/ntfy-inbox"
@@ -37,9 +43,17 @@ M() { # id topic time priority title message
 OPEN='{"id":"o1","time":1,"event":"open","topic":"t1,t2"}'
 KEEP='{"id":"k1","time":2,"event":"keepalive","topic":"t1,t2"}'
 
+# A stub that has died leaves $spid naming whatever process the system has given that pid since. The
+# stand-in for that process is started in a subshell, so it is no job of this shell.
+other=$(sleep 10 >/dev/null 2>&1 & echo $!)
+spid=$other; stop_stub; sleep 0.5
+if kill -0 "$other" 2>/dev/null; then ok "a recorded pid that is no running stub is left alone"; kill "$other"
+else no "a process that is no running stub was signaled"; fi
+spid=
+
 # serve PLAN-JSON: start a fresh stub on the plan and point the tool at it.
 serve() {
-  [ -n "${spid:-}" ] && kill "$spid" 2>/dev/null
+  [ -n "${spid:-}" ] && stop_stub
   rm -f "$w/port" "$w/reqs"; : > "$w/reqs"
   printf '%s' "$1" > "$w/plan.json"
   python3 "$STUB" "$w/port" "$w/plan.json" "$w/reqs" & spid=$!
@@ -225,6 +239,16 @@ rm -f "$state_file"
 run status
 eq "no state at all is exit 1" "$rc" 1
 has "says never" "$out" "never"
+
+# Under the sandbox lock `systemctl --user` cannot reach the user manager, so the line that reports the
+# service's state tells a session to ask `machine-log` itself instead of naming systemctl.
+mkdir -p "$w/stubbin"
+printf '#!/bin/sh\nexit 1\n' > "$w/stubbin/systemctl"; chmod +x "$w/stubbin/systemctl"
+printf '{"last_id":"x","last_connect":1793566000,"last_event":1793566990,"last_message_time":1793565000}' > "$state_file"
+out=$(PATH="$w/stubbin:$PATH" NTFY_INBOX_NOW=1793567000 python3 "$TOOL" status 2>&1)
+has "an unreadable user service names machine-log" "$out" "machine-log state ntfy-inbox.service"
+has "and says who holds it for a session without it" "$out" "a session without machine-log asks a seat that holds it, through the coordinator"
+lacks "and names no systemctl --user" "$out" "systemctl --user"
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && echo PASS

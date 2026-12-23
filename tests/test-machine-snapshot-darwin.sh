@@ -14,7 +14,16 @@ here=$(cd "$(dirname "$0")" && pwd)
 ms=${MACHINE_SNAPSHOT_BIN:-$here/../private_dot_local/bin/executable_machine-snapshot}
 py=${PYTHON:-/usr/bin/python3}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-ms-darwin.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+# Stops, and waits for, those of the pids named that are running jobs of this shell, so still its own
+# children. A pid that has ended may be another process's by now, and is not signaled.
+stop_jobs() {
+  for job in $(jobs -pr); do
+    for named in "$@"; do
+      if [ "$job" = "$named" ]; then kill "$job" 2>/dev/null || true; wait "$job" 2>/dev/null || true; fi
+    done
+  done
+}
+trap 'stop_jobs "${busy:-}" "${parent:-}"; rm -rf "$tmp"' EXIT
 export MACHINE_SNAPSHOT_DIR="$tmp/state"
 pass=0; fail=0
 ok() { pass=$((pass + 1)); echo "  ok    $1"; }
@@ -35,7 +44,9 @@ open('$tmp/busy-done', 'w').close()
 time.sleep(60)") &
 busy=$!
 # Reaped CPU: a parent shell whose child burns 2 s of CPU and ends before the second sample.
-(burn 2.0; : > "$tmp/child-done"; sleep 60) &
+# Its TERM takes its `sleep` with it: killing the shell alone left the `sleep` running.
+(trap '[ -z "${nap:-}" ] || kill "$nap" 2>/dev/null || true; exit 0' TERM
+ burn 2.0; : > "$tmp/child-done"; sleep 60 & nap=$!; wait "$nap") &
 parent=$!
 # The second sample waits for both burns to finish (at least 5 s, at most 45), however loaded the
 # machine is; a burn still running at 45 s is a failure the checks below report.
@@ -92,6 +103,12 @@ if [ -n "$reaped" ] && [ "$reaped" -ge 150 ] && [ "$reaped" -le 260 ]; then
 else bad "tree-cpu: parent's reaped figure about 200 cs (got '${reaped}' in: $tc)"; fi
 [ "$(printf '%s\n' "$tc" | wc -l | tr -d ' ')" -ge 2 ] && ok "tree-cpu: lists the parent's live child" || bad "tree-cpu: no child line in: $tc"
 
-kill "$busy" "$parent" 2>/dev/null || true
+stop_jobs "$busy" "$parent"
+# A pid that has ended may be another process's by now. The stand-in for that process is started in a
+# subshell, so it is no job of this shell.
+other=$(sleep 10 >/dev/null 2>&1 & echo $!)
+stop_jobs "$other"; sleep 0.5
+if kill -0 "$other" 2>/dev/null; then ok "the cleanup leaves a pid that is no job of this shell"; kill "$other"
+else bad "the cleanup signaled a process that is no job of this shell"; fi
 echo "passed $pass, failed $fail"
 [ "$fail" = 0 ]

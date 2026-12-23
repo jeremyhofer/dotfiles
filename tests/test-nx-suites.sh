@@ -2,7 +2,7 @@
 # Tests for tools/nx/suites.js, the Nx plugin that turns each suite into one cached project, the way
 # every run of the suites reaches them (tests/apply-suites.py).
 #
-# Six assertions. (1) THE GRAPH: Nx lists exactly one project per suite file in tests/; each target
+# Seven assertions. (1) THE GRAPH: Nx lists exactly one project per suite file in tests/; each target
 # runs its suite under the interpreter the suite's shebang names, with git isolated; every target is
 # cached and hashes SANDBOX_RUNTIME, RUN_MUTANTS and DOTFILES_SUITE_SESSION; a whole-tree check hashes the tracked file list
 # and a leaf suite does not; a suite marked `# run-all: serial` gets `parallelism: false`, an
@@ -17,7 +17,10 @@
 # each tried against the plugin directly beside a control that passes, and one through Nx to show
 # that Nx fails with it.
 # (6) Every suite's cache key holds the mise binary, and that input is steady across two runs and
-# changed by a stand-in mise, measured by the entries Nx writes to a scratch cache directory.
+# changed by a stand-in mise, measured by the entries Nx writes to a scratch cache directory. (7) A
+# changed file outside the tree that a suite judges (the worktrunk plugin, wt, oh-my-zsh's file) is
+# not replayed from the cache, nor is a pass under another folder that tests/small_env.py works out from
+# an XDG variable, measured the same way.
 #
 # WHY `nx show projects --affected --files=<path>` FOR THE NX SIDE. It asks Nx's own task-input
 # matching which projects a changed file reaches, with no git base to resolve, so it runs on any
@@ -95,9 +98,26 @@ nmise=$(node -e '
 [ "$nmise" = "$nwant" ] && ok "all $nwant suite targets hash the mise binary" \
   || bad "suite targets hashing the mise binary" "$nmise of $nwant"
 
+# Each suite is told its own file globs, which tests/source_copy.py limits its copy of the checkout to.
+ntold=$(node -e '
+  const nodes = require(process.argv[1]).graph.nodes;
+  let n = 0;
+  for (const [name, p] of Object.entries(nodes)) {
+    const t = p.data.targets && p.data.targets.test;
+    if (!name.startsWith("suite-") || !t) continue;
+    const globs = (t.inputs || []).filter((i) => typeof i === "string").map((i) => i.replace("{workspaceRoot}/", ""));
+    const [file, ...told] = ((t.options.env || {}).DOTFILES_SUITE_INPUTS || "").split(" ");
+    if (globs.includes("tests/" + file) && told.join(" ") === globs.join(" ")) n++;
+  }
+  console.log(String(n));' "$tmp/graph.json")
+[ "$ntold" = "$nwant" ] && ok "all $nwant suite targets are told their own file inputs" \
+  || bad "suite targets told their own file inputs" "$ntold of $nwant"
+
 # The interpreter each suite's shebang names, read here independently of the plugin. The deadline
 # wrapper's perl text is the plugin's own (its behavior is held by the hang test below); the default
 # and the variable's name are written here independently.
+# The variables a suite asks for in the map, one a line, in the map's order.
+asked() { awk -v s="$1" '{ sub(/#.*/, "") } $1 == "env" && $2 == s { for (i = 3; i <= NF; i++) print $i }' "$here/coverage.map"; }
 dlperl=$(node -e 'process.stdout.write(require(process.argv[1]).DEADLINE_PERL)' "$plugin")
 nbadcmd=0; ncmd=0
 for t in "$here"/test-*.sh "$here"/test-*.py; do
@@ -109,7 +129,8 @@ for t in "$here"/test-*.sh "$here"/test-*.py; do
   # zsh reads ~/.zshenv even non-interactively, which can put mise's shims back on PATH.
   [ "$interp" = zsh ] && interp="zsh -f"
   ncmd=$((ncmd + 1))
-  expect="GIT_CONFIG_GLOBAL=\"\$PWD/tests/git-isolated.gitconfig\" PYTHONPYCACHEPREFIX=\"\${TMPDIR:-/tmp}/suites-pycache\" exec perl -e '$dlperl' $s \"\${SUITE_DEADLINE_SECONDS:-900}\" $interp tests/$s < /dev/null"
+  asks=$(asked "$s" | sed 's/^/--ask /' | tr '\n' ' ')
+  expect="GIT_CONFIG_GLOBAL=\"\$PWD/tests/git-isolated.gitconfig\" PYTHONPYCACHEPREFIX=\"\${TMPDIR:-/tmp}/suites-pycache\" exec python3 -I tests/small_env.py $asks-- perl -e '$dlperl' $s \"\${SUITE_DEADLINE_SECONDS:-900}\" $interp tests/$s < /dev/null"
   [ "$(field "$(proj "$t")" 2)" = "$expect" ] || { nbadcmd=$((nbadcmd + 1)); printf '        %s: %s\n' "$s" "$(field "$(proj "$t")" 2)"; }
 done
 [ "$nbadcmd" = 0 ] && ok "each of $ncmd targets runs its suite under the shebang's interpreter, git isolated" \
@@ -118,18 +139,28 @@ for i in sh bash "zsh -f" "uv run --script"; do
   grep -qF " $i tests/" "$tmp/targets" && ok "an interpreter in use: $i" || bad "no target runs under $i" "the check above may be running on nothing"
 done
 
-# Every suite is cached but the two no input can describe at all (tools/nx/suites.js, UNCACHED):
-# test-mise-installed.py and test-mise-strict.py check this machine's mise and files under $HOME.
-nenv=$(awk -F '\t' '$5 == "DOTFILES_SUITE_SESSION,RUN_MUTANTS,SANDBOX_RUNTIME"' "$tmp/targets" | wc -l | tr -d ' ')
-[ "$nenv" = "$nwant" ] && ok "all $nwant suite targets hash SANDBOX_RUNTIME, RUN_MUTANTS and DOTFILES_SUITE_SESSION" \
-  || bad "suite targets hashing all three variables" "$nenv of $nwant"
+# Every suite is cached but the three no input can describe at all (tools/nx/suites.js, UNCACHED):
+# test-mise-installed.py and test-mise-strict.py check this machine's mise and files under $HOME, and
+# test-cache-deny-rename.py measures what its kernel and bwrap do.
+# A suite that asks for a variable also hashes it, so a pass recorded without it, a skip among its
+# tests perhaps, never replays where it is set.
+nenv=0
+for t in "$here"/test-*.sh "$here"/test-*.py; do
+  s=$(basename "$t")
+  hashed=$({ printf '%s\n' DOTFILES_SUITE_SESSION RUN_MUTANTS SANDBOX_RUNTIME; asked "$s"; } | LC_ALL=C sort | paste -sd, -)
+  [ "$(field "$(proj "$t")" 5)" = "$hashed" ] && nenv=$((nenv + 1))
+done
+[ "$nenv" = "$nwant" ] && ok "all $nwant suite targets hash SANDBOX_RUNTIME, RUN_MUTANTS, DOTFILES_SUITE_SESSION and what they ask for" \
+  || bad "suite targets hashing those variables" "$nenv of $nwant"
 for s in suite-mise-installed suite-mise-strict; do
   [ "$(field "$s" 3)" = false ] && ok "$s runs every time (cache false)" \
     || bad "$s is cached" "its verdict depends on the machine's mise and files under HOME"
 done
+[ "$(field suite-cache-deny-rename 3)" = false ] && ok "suite-cache-deny-rename runs every time (cache false)" \
+  || bad "suite-cache-deny-rename is cached" "a recorded skip or an older kernel's result would stand in for a run"
 ncached=$(awk -F '\t' '$3 == "true"' "$tmp/targets" | wc -l | tr -d ' ')
-[ "$ncached" = $((nwant - 2)) ] && ok "every other suite target is cached ($ncached)" \
-  || bad "cached suite targets" "$ncached of $((nwant - 2))"
+[ "$ncached" = $((nwant - 3)) ] && ok "every other suite target is cached ($ncached)" \
+  || bad "cached suite targets" "$ncached of $((nwant - 3))"
 niso=$(grep -cF '"GIT_CONFIG_NOSYSTEM":"1","TEST_GIT_ISOLATED":"1","PYTEST_ADDOPTS":"-p no:cacheprovider","FORCE_COLOR":"0","NO_COLOR":"1","PY_COLORS":"0","FLEET_SLOT_STATE":"/nonexistent/fleet-slot-for-suites"' "$tmp/targets")
 [ "$niso" = "$nwant" ] && ok "all $nwant suite targets get the isolating environment" || bad "suite targets with the isolating environment" "$niso of $nwant"
 
@@ -165,7 +196,7 @@ done
 # the core. Every other tracked path is an empty file of the same name, which is all the plugin
 # needs of it (that it is tracked), so this suite reads nothing it does not hash.
 ws="$tmp/ws"; mkdir -p "$ws"
-copied() { case "$1" in tests/test-*|tests/coverage.map|tools/nx/suites.js|nx.json|package.json|package-lock.json|tests/git-isolate.sh|tests/git-isolated.gitconfig) return 0 ;; esac; return 1; }
+copied() { case "$1" in tests/test-*|tests/coverage.map|tools/nx/suites.js|tests/small_env.py|nx.json|package.json|package-lock.json|tests/git-isolate.sh|tests/git-isolated.gitconfig) return 0 ;; esac; return 1; }
 scratch_ok=1
 git -C "$root" ls-files > "$tmp/tracked" || scratch_ok=0
 while IFS= read -r f; do
@@ -191,11 +222,16 @@ cat > "$ws/tests/test-zz-probe.sh" <<'EOF'
 #!/bin/sh
 # Fails, naming why, unless it runs as the plugin promises.
 here=$(cd "$(dirname "$0")" && pwd)
-[ "$GIT_CONFIG_GLOBAL" = "$here/git-isolated.gitconfig" ] || { echo "probe: GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL"; exit 1; }
+# Paths are compared as files, not as spellings: the runner builds its values from the logical $PWD and
+# TMPDIR, while `pwd` here may give the physical path (macOS: /var is /private/var).
+[ "$GIT_CONFIG_GLOBAL" -ef "$here/git-isolated.gitconfig" ] || { echo "probe: GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL"; exit 1; }
 [ "$(git config --global user.email)" = test@example.invalid ] || { echo "probe: the isolated config is not read"; exit 1; }
 [ "$GIT_CONFIG_NOSYSTEM" = 1 ] && [ "$TEST_GIT_ISOLATED" = 1 ] || { echo "probe: git isolation incomplete"; exit 1; }
 [ -z "${PYTHONDONTWRITEBYTECODE:-}" ] || { echo "probe: bytecode is not written, so every suite process compiles its imports again"; exit 1; }
-case "$PYTHONPYCACHEPREFIX" in "$(cd "$here/.." && pwd)"*|'') echo "probe: bytecode is read from the checkout: $PYTHONPYCACHEPREFIX"; exit 1 ;; esac
+[ -n "$PYTHONPYCACHEPREFIX" ] && python3 -c 'import os, sys
+prefix, checkout = map(os.path.realpath, sys.argv[1:])
+sys.exit(os.path.commonpath([prefix, checkout]) == checkout)' "$PYTHONPYCACHEPREFIX" "$here/.." \
+  || { echo "probe: bytecode is read from the checkout: $PYTHONPYCACHEPREFIX"; exit 1; }
 (cd "$here" && python3 -c 'import zz_probe_mod') || { echo "probe: the probe module did not import"; exit 1; }
 [ ! -e "$here/__pycache__" ] || { echo "probe: bytecode was written inside the checkout: $here/__pycache__"; exit 1; }
 # Python places the bytecode by the module's absolute path, which an import from the working
@@ -207,14 +243,25 @@ ls "$PYTHONPYCACHEPREFIX$phys"/zz_probe_mod.*.pyc >/dev/null 2>&1 || { echo "pro
 case "${FLEET_SLOT_STATE:-}" in /nonexistent/*) [ ! -e "$FLEET_SLOT_STATE" ] || { echo "probe: the slot state exists: $FLEET_SLOT_STATE"; exit 1; } ;;
   *) echo "probe: the machine's timing slot is reachable: FLEET_SLOT_STATE=${FLEET_SLOT_STATE:-unset}"; exit 1 ;; esac
 [ ! -t 0 ] && [ -z "$(cat)" ] || { echo "probe: stdin is not empty"; exit 1; }
+[ -z "${ZZ_MADE_UP+x}" ] || { echo "probe: a variable of the caller reached the suite: ZZ_MADE_UP"; exit 1; }
+[ "${ZZ_ASKED:-}" = asked ] || { echo "probe: the variable the map asks for did not reach the suite: ZZ_ASKED"; exit 1; }
+[ "${MISE_NO_ENV:-}" = 1 ] && [ "${TERM:-}" = dumb ] || { echo "probe: MISE_NO_ENV or TERM is not set as promised"; exit 1; }
+printf '%s\n' "$HOME" > "$here/probe-home"
+[ -d "$HOME" ] && touch "$HOME/left-behind" || { echo "probe: HOME is no directory it can write"; exit 1; }
 echo probe-ran
 EOF
 printf 'X = 1\n' > "$ws/tests/zz_probe_mod.py"
-printf 'test-zz-probe.sh tests/git-isolate.sh\n' >> "$ws/tests/coverage.map"
+printf 'test-zz-probe.sh tests/git-isolate.sh\nenv test-zz-probe.sh ZZ_ASKED\n' >> "$ws/tests/coverage.map"
 git -C "$ws" add -A
-if nxin "$ws" run suite-zz-probe:test --outputStyle=static && grep -q probe-ran "$tmp/out"; then
+if ( ZZ_MADE_UP=made-up ZZ_ASKED=asked; export ZZ_MADE_UP ZZ_ASKED
+     nxin "$ws" run suite-zz-probe:test --outputStyle=static ) && grep -q probe-ran "$tmp/out"; then
   ok "a probe suite run through Nx sees isolated git, bytecode outside the checkout, no color, no timing slot, an empty stdin"
 else bad "the probe suite through Nx" "$(grep '^probe:' "$tmp/out") $(grep -v '^$' "$tmp/out" | tail -5) $(errs)"; fi
+# The suite's HOME was one of its own, and it is gone.
+probehome=$(cat "$ws/tests/probe-home" 2>/dev/null)
+[ -n "$probehome" ] && [ "$probehome" != "$HOME" ] && [ ! -e "$probehome" ] \
+  && ok "the suite had a HOME of its own, removed after it passed" || bad "the suite's HOME" "it is the caller's, still there, or never written"
+rm -f "$ws/tests/probe-home"
 
 echo "== a suite past its deadline is killed with its whole process group"
 # A suite that sleeps forever and leaves a background child that sleeps too (which holds Nx's output
@@ -222,12 +269,32 @@ echo "== a suite past its deadline is killed with its whole process group"
 # suite and the deadline, and leave neither process alive. The control is a quick suite under the same
 # deadline: it passes. The deadline and the bounds are generous because the elapsed time includes Nx's
 # own start, which load stretches (a 3 s deadline failed under load on the work machine).
+# Kills PID only while its command line holds MARK. The hanging suite's two processes carry this run's
+# scratch directory as an argument.
+kill_if_ours() { case $(ps -ww -o command= -p "$1" 2>/dev/null) in *"$2"*) kill -9 "$1" 2>/dev/null ;; esac; }
+mark=${tmp##*/}/
+# A pid read from a file may be another process's by the time it is killed: one without the mark is
+# left (a TERM then ends it, 143), and one with it is killed (137).
+sleep 30 & other=$!
+perl -e 'sleep 30' "$tmp/own" & own=$!
+n=0
+while [ "$n" -lt 100 ]; do
+  case "$(ps -ww -o command= -p "$other" 2>/dev/null)|$(ps -ww -o command= -p "$own" 2>/dev/null)" in
+    sleep*"|perl"*) break ;; esac
+  sleep 0.05; n=$((n + 1))
+done
+kill_if_ours "$other" "$mark"; kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
+[ $? -eq 143 ] && ok "the cleanup leaves a pid that is another process now" || bad "the cleanup killed a process it did not start" "$other"
+kill_if_ours "$own" "$mark"; wait "$own" 2>/dev/null
+[ $? -eq 137 ] && ok "...and kills one of this run" || bad "the cleanup left a process of this run" "$own"
 cat > "$ws/tests/test-zz-hang.sh" <<'EOF'
 #!/bin/sh
 here=$(cd "$(dirname "$0")" && pwd)
-sleep 3000 &
+[ "$#" -gt 0 ] || exec sh "$0" "$here/leader-mark"
+perl -e 'sleep 3000' "$here/child-mark" &
 echo $! > "$here/child.pid"
 echo $$ > "$here/leader.pid"
+printf '%s\n' "$HOME" > "$here/hang-home"
 while :; do sleep 1000; done
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$ws/tests/test-zz-quick.sh"
@@ -257,10 +324,49 @@ for f in child leader; do
 done
 [ -s "$ws/tests/child.pid" ] || alive="$alive (the suite never started)"
 [ -z "$alive" ] && ok "neither the suite nor its background child survives" \
-  || { bad "no process of the suite survives" "alive:$alive"; for f in child leader; do kill -9 "$(cat "$ws/tests/$f.pid" 2>/dev/null)" 2>/dev/null; done; }
-rm -f "$ws/tests/test-zz-hang.sh" "$ws/tests/test-zz-quick.sh" "$ws/tests/child.pid" "$ws/tests/leader.pid"
+  || { bad "no process of the suite survives" "alive:$alive"; for f in child leader; do kill_if_ours "$(cat "$ws/tests/$f.pid" 2>/dev/null)" "$mark"; done; }
+hanghome=$(cat "$ws/tests/hang-home" 2>/dev/null)
+[ -n "$hanghome" ] && [ "$hanghome" != "$HOME" ] && [ ! -e "$hanghome" ] \
+  && ok "the HOME of a suite past its deadline is removed" || bad "the HOME of a suite past its deadline" "it is the caller's, still there, or never written"
+rm -f "$ws/tests/hang-home" "$ws/tests/test-zz-hang.sh" "$ws/tests/test-zz-quick.sh" "$ws/tests/child.pid" "$ws/tests/leader.pid"
 grep -vE '^(test-zz-hang.sh|test-zz-quick.sh) ' "$ws/tests/coverage.map" > "$tmp/map.ws" && cp "$tmp/map.ws" "$ws/tests/coverage.map"
 git -C "$ws" add -A
+
+echo "== a signal that arrives after the suite has ended kills nothing"
+# The CPU file is a FIFO nobody reads, so the wrapper stays in its write after it has reaped the suite.
+# A pid cannot be made to be reused on demand: the suite's straggler stands for whatever holds the
+# group's number then. Both processes are this check's own.
+d="$tmp/late"; mkdir -p "$d/cpu"; mkfifo "$d/cpu/s"
+SUITE_CPU_DIR="$d/cpu" perl -e "$dlperl" s 60 sh -c 'sleep 30 >/dev/null 2>&1 & echo $! > "$1/straggler"; echo $$ > "$1/leader"' _ "$d" &
+wrapper=$!
+n=0
+while { [ ! -s "$d/leader" ] || kill -0 "$(cat "$d/leader")" 2>/dev/null; } && [ "$n" -lt 30 ]; do sleep 1; n=$((n + 1)); done
+sleep 1
+kill -TERM "$wrapper" 2>/dev/null
+wait "$wrapper"; rc=$?
+straggler=$(cat "$d/straggler" 2>/dev/null)
+sleep 1
+if [ -n "$straggler" ] && kill -0 "$straggler" 2>/dev/null && [ "$rc" -eq 130 ]; then
+  ok "the wrapper signals no group once its suite is reaped"; kill "$straggler"
+else bad "a signal after the suite ended" "rc=$rc, the process in its group (${straggler:-none}) is gone or the status changed"; fi
+
+echo "== an ALRM that arrives after the suite has ended kills nothing"
+# As above, held in the CPU write; opening the FIFO read-write then lets the wrapper go on.
+d="$tmp/late-alrm"; mkdir -p "$d/cpu"; mkfifo "$d/cpu/s"
+SUITE_CPU_DIR="$d/cpu" perl -e "$dlperl" s 60 sh -c 'sleep 30 >/dev/null 2>&1 & echo $! > "$1/straggler"; echo $$ > "$1/leader"' _ "$d" 2>"$d/err" &
+wrapper=$!
+n=0
+while { [ ! -s "$d/leader" ] || kill -0 "$(cat "$d/leader")" 2>/dev/null; } && [ "$n" -lt 30 ]; do sleep 1; n=$((n + 1)); done
+sleep 1
+kill -ALRM "$wrapper" 2>/dev/null
+sleep 1
+exec 3<>"$d/cpu/s"
+wait "$wrapper"; rc=$?
+exec 3>&-
+straggler=$(cat "$d/straggler" 2>/dev/null)
+if [ -n "$straggler" ] && kill -0 "$straggler" 2>/dev/null && [ "$rc" -eq 0 ] && ! grep -q 'exceeded its deadline' "$d/err"; then
+  ok "no deadline is reported and no group signaled once the suite is reaped"; kill "$straggler"
+else bad "an ALRM after the suite ended" "rc=$rc, process in its group: ${straggler:-none}, $(cat "$d/err")"; fi
 
 echo "== a suite's wall and CPU seconds are written where SUITE_CPU_DIR names, and are not in its hash"
 # The CPU is spent in a grandchild, so the figure is shown to include what the suite waited for. A
@@ -296,7 +402,7 @@ for p in private_dot_local/bin/executable_hc-status \
          tests/git-isolate.sh \
          private_dot_local/bin/executable_git-clone-worktree \
          setup/chezmoi-safe-apply \
-         tests/test-kb.sh \
+         tests/test-fleet-decl.sh \
          .chezmoiignore \
          tests/nested/x.sh; do
   expect=$(node -e '
@@ -316,18 +422,18 @@ for p in private_dot_local/bin/executable_hc-status \
 done
 
 echo "== two suite files naming one project are refused"
-# `test-kb.sh` and `test-kb.py` are both `suite-kb`: the second used to replace the first silently,
+# `test-fleet-decl.sh` and `test-fleet-decl.py` are both `suite-fleet-decl`: the second used to replace the first silently,
 # and a port passes through exactly that state.
 cp "$ws/tests/coverage.map" "$tmp/map.before"
-printf '#!/usr/bin/env -S uv run --script\n' > "$ws/tests/test-kb.py"
-printf 'test-kb.py tests/git-isolate.sh\n' >> "$ws/tests/coverage.map"
+printf '#!/usr/bin/env -S uv run --script\n' > "$ws/tests/test-fleet-decl.py"
+printf 'test-fleet-decl.py tests/git-isolate.sh\n' >> "$ws/tests/coverage.map"
 if node -e 'require(process.argv[1]).buildProjects(process.argv[2])' "$plugin" "$ws" 2> "$tmp/err"; then
-  bad "two suite files naming one project are refused" "the plugin accepted test-kb.sh and test-kb.py"
-elif grep -qF 'test-kb.py and test-kb.sh both name the project suite-kb' "$tmp/err" \
-     || grep -qF 'test-kb.sh and test-kb.py both name the project suite-kb' "$tmp/err"; then
+  bad "two suite files naming one project are refused" "the plugin accepted test-fleet-decl.sh and test-fleet-decl.py"
+elif grep -qF 'test-fleet-decl.py and test-fleet-decl.sh both name the project suite-fleet-decl' "$tmp/err" \
+     || grep -qF 'test-fleet-decl.sh and test-fleet-decl.py both name the project suite-fleet-decl' "$tmp/err"; then
   ok "two suite files naming one project are refused, naming both"
 else bad "two suite files naming one project are refused" "failed, but not naming both: $(errs)"; fi
-rm -f "$ws/tests/test-kb.py"; cp "$tmp/map.before" "$ws/tests/coverage.map"
+rm -f "$ws/tests/test-fleet-decl.py"; cp "$tmp/map.before" "$ws/tests/coverage.map"
 
 echo "== the mise input: steady across runs, changed by another mise"
 # Measured where it acts: Nx's cache directory names each entry by its task's hash, so a run that adds
@@ -362,6 +468,71 @@ rm -f "$ws/tests/test-zz-hash-probe.sh"
 grep -v '^test-zz-hash-probe.sh ' "$ws/tests/coverage.map" > "$tmp/map.ws" && cp "$tmp/map.ws" "$ws/tests/coverage.map"
 git -C "$ws" add -A
 
+echo "== files outside the tree that a suite judges: a changed one is not replayed"
+# Two suites judge files no glob can name (the installed worktrunk plugin and wt; oh-my-zsh's file).
+# Each is stood in here by a suite that only passes, run under a made-up home, so a run that adds no
+# cache entry would have replayed the pass recorded before the file changed.
+ohome="$tmp/outside-home"
+omz="$ohome/.oh-my-zsh/oh-my-zsh.sh"
+hook="$ohome/.claude/plugins/cache/worktrunk/worktrunk/1/hooks/hooks.json"
+mkdir -p "$(dirname "$omz")" "$(dirname "$hook")" "$tmp/wtstub"
+echo one > "$omz"; echo one > "$hook"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/wtstub/wt"; chmod +x "$tmp/wtstub/wt"
+cp "$ws/tests/test-wt-fetch-base.sh" "$tmp/keep.wt"; cp "$ws/tests/test-zshrc-omz-cache.py" "$tmp/keep.omz"
+printf '#!/bin/sh\nexit 0\n' > "$ws/tests/test-wt-fetch-base.sh"
+printf '#!/bin/sh\nexit 0\n' > "$ws/tests/test-zshrc-omz-cache.py"
+git -C "$ws" add -A
+# entries <project>: run it, then count the entries in its own cache directory.
+entries() {
+  (HOME=$ohome PATH="$tmp/wtstub:$PATH"; export HOME PATH; unset ZSHRC_SUITE_OMZ_FILE
+   NX_CACHE_DIRECTORY="$ws/.nx/out-$1" NX_CACHE_PROJECT_GRAPH=false
+   MISE_CONFIG_DIR="$tmp/mise/config" MISE_DATA_DIR="$tmp/mise/data"
+   MISE_STATE_DIR="$tmp/mise/state" MISE_CACHE_DIR="$tmp/mise/cache"
+   export NX_CACHE_DIRECTORY NX_CACHE_PROJECT_GRAPH MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR MISE_CACHE_DIR
+   nxin "$ws" run "$1:test" --outputStyle=static) || return 1
+  ls "$ws/.nx/out-$1" | grep -cE '^[0-9]+$'
+}
+# step <project> <count> <label>
+step() {
+  got=$(entries "$1")
+  if [ "$got" = "$2" ]; then ok "$1: $3"; else bad "$1: $3" "cache entries: ${got:-none}, wanted $2; $(errs)"; fi
+}
+step suite-wt-fetch-base 1 "a first run records its pass"
+step suite-wt-fetch-base 1 "with nothing changed the pass is replayed"
+echo two > "$hook"
+step suite-wt-fetch-base 2 "a changed plugin file is not replayed"
+printf '#!/bin/sh\nexit 0 # another\n' > "$tmp/wtstub/wt"
+step suite-wt-fetch-base 3 "another wt is not replayed"
+# A version folder that is a link: the suite follows it, so the hash has to as well.
+vdir="$ohome/.claude/plugins/cache/worktrunk/worktrunk/1"
+mv "$vdir" "$ohome/plugin-kept" && ln -s "$ohome/plugin-kept" "$vdir"
+echo three > "$hook"
+step suite-wt-fetch-base 4 "a plugin file changed behind a link is not replayed"
+echo four > "$hook"
+step suite-wt-fetch-base 5 "nor is the next change there"
+step suite-zshrc-omz-cache 1 "a first run records its pass"
+step suite-zshrc-omz-cache 1 "with nothing changed the pass is replayed"
+echo two > "$omz"
+step suite-zshrc-omz-cache 2 "a changed oh-my-zsh file is not replayed"
+cp "$tmp/keep.wt" "$ws/tests/test-wt-fetch-base.sh"; cp "$tmp/keep.omz" "$ws/tests/test-zshrc-omz-cache.py"
+# Two suites get a folder that small_env.py works out from an XDG variable, else from the home. The
+# key holds the folder, so another one runs the suite and the default spelled out does not.
+for pair in "worktrees-subvolume XDG_CACHE_HOME .cache" "fleet-canonicals XDG_STATE_HOME .local/state"; do
+  set -- $pair
+  cp "$ws/tests/test-$1.py" "$tmp/keep.xdg"
+  printf '#!/bin/sh\nexit 0\n' > "$ws/tests/test-$1.py"
+  git -C "$ws" add -A
+  unset "$2"
+  step "suite-$1" 1 "a first run records its pass"
+  export "$2=$ohome/$3"
+  step "suite-$1" 1 "$2 naming the default folder replays it"
+  export "$2=$ohome/elsewhere"
+  step "suite-$1" 2 "$2 naming another folder does not"
+  unset "$2"
+  cp "$tmp/keep.xdg" "$ws/tests/test-$1.py"
+done
+git -C "$ws" add -A
+
 echo "== a map the plugin cannot trust makes it throw"
 # The plugin reads NX_SUITES_MAP_FOR_TESTS in place of the real map. The control is the unchanged
 # map through the same override: it must pass, or the failures below prove nothing about the defect.
@@ -377,16 +548,19 @@ trymap() { # $1 label, $2 line appended to a copy of the real map ("" for the co
   else bad "$1" "failed, but without '$3': $(errs)"; fi
 }
 trymap "the unchanged map passes through the override (control)" "" ""
-trymap "a glob that matches no tracked file is refused" "test-kb.sh no/such/file" "matches no tracked file"
+trymap "a glob that matches no tracked file is refused" "test-fleet-decl.sh no/such/file" "matches no tracked file"
 trymap "a line naming no suite is refused" "test-nope.sh tests/git-isolate.sh" "names no suite"
-trymap "a line with no globs is refused" "test-kb.sh" "a line with no globs"
-trymap "a tree line with no globs is refused" "tree test-kb.sh" "a line with no globs"
-trymap "a glob outside the translated subset is refused" "test-kb.sh tests/test-k[b].sh" "outside the subset"
-trymap "** away from the end of a glob is refused" "test-kb.sh private_dot_local/**/executable_kb" "uses **"
+trymap "a line with no globs is refused" "test-fleet-decl.sh" "a line with no globs"
+trymap "a tree line with no globs is refused" "tree test-fleet-decl.sh" "a line with no globs"
+trymap "a glob outside the translated subset is refused" "test-fleet-decl.sh tests/test-fleet-dec[l].sh" "outside the subset"
+trymap "an env line naming no suite is refused" "env test-nope.sh ZZ_ASKED" "names no suite"
+trymap "an env line with no names is refused" "env test-fleet-decl.sh" "an env line with no names"
+trymap "an env line with something that is no variable name is refused" "env test-fleet-decl.sh tests/x" "not a variable name"
+trymap "** away from the end of a glob is refused" "test-fleet-decl.sh private_dot_local/**/executable_fleet-decl" "uses **"
 # And through Nx, in the scratch copy: the plugin's throw fails the Nx command, with its message,
 # rather than leaving a partial graph. Nx's project-graph cache is off so a cached good graph cannot
 # mask the bad map.
-cp "$ws/tests/coverage.map" "$tmp/map"; printf 'test-kb.sh no/such/file\n' >> "$tmp/map"
+cp "$ws/tests/coverage.map" "$tmp/map"; printf 'test-fleet-decl.sh no/such/file\n' >> "$tmp/map"
 if NX_CACHE_PROJECT_GRAPH=false NX_SUITES_MAP_FOR_TESTS="$tmp/map" nxin "$ws" show projects; then
   bad "Nx fails on a map the plugin refuses" "nx show projects succeeded"
 elif grep -qF 'matches no tracked file' "$tmp/err"; then ok "Nx fails on a map the plugin refuses, with the plugin's message"

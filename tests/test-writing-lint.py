@@ -31,6 +31,10 @@ By hand, `writing-lint FILE [--lines]`:
     comment, a blank line and a repeated `copy:` accepted.
 Without Vale (always run; PATH holds no `vale`):
 12. one line says Vale is not installed and the check did not run, exit 0, from the tool and the hook.
+With Vale, after 11: a quotation in emphasis is hidden from the sentence-length rule (12), and a
+config Vale rejects (13) is named by its `Text`, from FILE, `--staged` and the hook, with exit 1
+from the tool and no "0 alerts". The base's `.githooks/pre-commit` refuses that commit, and lets a
+commit with alerts go on (14); without Vale it lets the commit go on (with 12).
 
 Where `vale` is not installed, one `SKIP:` line names it and checks 1 to 11 are skipped.
 
@@ -51,6 +55,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "private_dot_local" / "bin"
 TOOL = BIN / "executable_writing-lint"
 HOOK = BIN / "executable_claude-writing-hook"
+PRECOMMIT = ROOT / ".githooks" / "pre-commit"
 CONFIG = ROOT / "dot_config" / "writing-standard" / "vale.ini"
 
 passed = 0
@@ -302,6 +307,60 @@ def run_checks(env, scratch):
     check(rc == 0 and ctx.startswith("writing-lint hook"),
           "the hook exits 0 and reports a refused .writing-standard in one line", f"{rc} {ctx!r}")
 
+    # 12. a quotation in emphasis is hidden from the sentence-length rule
+    q = work / "quote.md"
+    q.write_text(f'# Q\n\nA note: *"{words(40)}."*\n\nAnother note: **"{words(40, 3)}."**\n', encoding="utf-8")
+    p = env.run(TOOL, str(q), cwd=work)
+    check(p.returncode == 0 and LONG_RULE not in p.stdout,
+          "a long quotation in *\"...\"* and in **\"...\"** raises no sentence-length alert", p.stdout)
+    q.write_text(f'# Q\n\nA note: *"{words(40)}."*\n\nAnother note: **"{words(40, 3)}."**\n\n{LONG}\n',
+                 encoding="utf-8")
+    p = env.run(TOOL, str(q), cwd=work)
+    check(p.stdout.count(LONG_RULE) == 1 and f"quote.md:7: {LONG_RULE}" in p.stdout,
+          "a long sentence outside any quote, on the same page, still raises one alert", p.stdout)
+
+    # 13. a config Vale rejects: the tool names Vale's error and exits nonzero, never "0 alerts"
+    bad_dir = scratch / "bad-config"
+    bad_dir.mkdir()
+    bad_ini = bad_dir / "vale.ini"
+    bad_ini.write_text("StylesPath = nowhere\n[*.md]\nBasedOnStyles = Writing\n", encoding="utf-8")
+    broken = dict(env.env, WRITING_LINT_CONFIG=str(bad_ini))
+    doc = work / "unchecked.md"
+    doc.write_text(f"# U\n\n{SHORT}\n", encoding="utf-8")
+    p = env.run(TOOL, str(doc), cwd=work, env=broken)
+    check(p.returncode == 1 and "Vale failed on" in p.stdout and "doesn't exist" in p.stdout
+          and "0 alerts" not in p.stdout,
+          "a config Vale rejects: its Text is named, exit 1, no \"0 alerts\"",
+          f"{p.returncode} {p.stdout!r}")
+    repo = new_repo(env, scratch, "repo-broken-vale")
+    (repo / "a.md").write_text(f"# A\n\n{SHORT}\n", encoding="utf-8")
+    git(env, repo, "add", "a.md")
+    p = env.run(TOOL, "--staged", cwd=repo, env=broken)
+    check(p.returncode == 1 and "doesn't exist" in p.stdout and "0 alerts" not in p.stdout,
+          "a config Vale rejects: --staged names its Text and exits 1", f"{p.returncode} {p.stdout!r}")
+    p = env.run(HOOK, cwd=work, env=broken, stdin=json.dumps(write_payload(doc, "")))
+    ctx = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else ""
+    check(p.returncode == 0 and "doesn't exist" in ctx,
+          "a config Vale rejects: the hook exits 0 and shows Vale's Text", f"{p.returncode} {ctx!r}")
+
+    # 14. the base's pre-commit refuses a commit Vale could not check, and only that
+    gate_bin = scratch / "gate-bin"
+    gate_bin.mkdir()
+    shim = gate_bin / "writing-lint"
+    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{TOOL}" "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    on_path = f"{gate_bin}{os.pathsep}{env.env['PATH']}"
+    p = subprocess.run(["sh", str(PRECOMMIT)], cwd=repo, capture_output=True, text=True,
+                       env=dict(broken, PATH=on_path))
+    check(p.returncode == 1 and "doesn't exist" in p.stdout and "commit refused" in p.stderr,
+          "pre-commit: a config Vale rejects refuses the commit", f"{p.returncode} {p.stdout!r} {p.stderr!r}")
+    (repo / "a.md").write_text(f"# A\n\n{LONG}\n", encoding="utf-8")
+    git(env, repo, "add", "a.md")
+    p = subprocess.run(["sh", str(PRECOMMIT)], cwd=repo, capture_output=True, text=True,
+                       env=dict(env.env, PATH=on_path))
+    check(p.returncode == 0 and LONG_RULE in p.stdout,
+          "pre-commit: a report of alerts refuses nothing", f"{p.returncode} {p.stdout!r} {p.stderr!r}")
+
 
 def run_without_vale(env, scratch):
     empty = scratch / "empty-path"
@@ -319,6 +378,15 @@ def run_without_vale(env, scratch):
     p = env.run(HOOK, cwd=scratch, env=bare, stdin=json.dumps(write_payload(doc, "")))
     check(p.returncode == 0 and p.stdout.strip() == "", "no Vale: the hook prints nothing, exit 0",
           p.stdout)
+    gate_bin = scratch / "gate-bin-novale"
+    gate_bin.mkdir()
+    shim = gate_bin / "writing-lint"
+    shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{TOOL}" "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    p = subprocess.run(["/bin/sh", str(PRECOMMIT)], cwd=scratch, capture_output=True, text=True,
+                       env=dict(bare, PATH=str(gate_bin)))
+    check(p.returncode == 0 and "Vale is not installed" in p.stdout,
+          "no Vale: the base's pre-commit says so and lets the commit go on", f"{p.returncode} {p.stdout!r}")
 
 
 def main():

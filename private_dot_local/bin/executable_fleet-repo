@@ -43,9 +43,8 @@ USAGE = r"""fleet-repo — make each repository on disk match its entry in the f
 
   fleet-repo clone <project> [--filter=<spec>] [--branches=<all|default|a,b,..>]
   fleet-repo clone --url <url> [target] [--filter=<spec>] [--branches=<all|default|a,b,..>]
-  fleet-repo update [--project <name> | --all] [--batch]
+  fleet-repo update [--project <name> | --all] [--batch] [--skip-no-url]
   fleet-repo check [<project>]
-  fleet-repo link [<project>...]
   fleet-repo -h | --help
 
   exit 0  done / no drift
@@ -53,31 +52,6 @@ USAGE = r"""fleet-repo — make each repository on disk match its entry in the f
           that failed) or, for `check`, drift was found
   exit 2  the invocation or the manifest is unusable: bad usage, no manifest found, or a manifest
           `fleet-decl` cannot read. A caller enforcing anything treats 2 as a refusal.
-
-LINK. A project that declares `kbDomain:` gets a CLAUDE.local.md at its repository root (a bare
-container's default-branch worktree), a symlink to that domain's projection in the knowledge base,
-so every session in the repository, subagents and nested worktrees included, loads the project's
-private knowledge without the repository holding any of it. `fleet-repo link` with no name does
-every project that declares one; a name does just that project. The domain must be listed in the
-kb config ($XDG_CONFIG_HOME/kb/config.toml, else ~/.config/kb/config.toml, the file `kb` reads) and
-the target is <kb root>/index/projections/domains/<domain>/CLAUDE.local.md, the kb root being
-KB_ROOT, else the config's top-level `root`. One idempotent command; it NEVER replaces anything.
-Per project, one line; a report uses the `[tag] project: message` form `check` uses:
-    link P: created <file> -> <target>      a missing link was made, and the name added to the
-                                            clone's .git/info/exclude (shared by its worktrees)
-    link P: already linked                  the right link was there; nothing changed
-    link P: skipped (not cloned ...)        no checkout on this machine; an error only if named
-    [link-foreign-file] P: ...              a regular file is there; left as it was
-    [link-foreign-link] P: ...              a symlink to somewhere else; left as it was
-    [link-dangling] P: ...                  the link is right and its target is missing (no notes
-                                            checkout, or the projection not generated yet)
-    [link-unknown-domain] P: ...            the kb config does not list the domain, or is missing
-    [link-no-kb-root] P: ...                the kb root could not be resolved
-    [link-no-checkout] P: ...               named, but no checkout of its own at the path
-  exit 0 every project fine (linked, already linked, skipped, or nothing declared); exit 1 any
-  report above; exit 2 bad usage or an unreadable manifest. `clone` and `update` run it for the
-  project they act on and print the same lines, but a link problem never fails them: the clone or
-  update is complete without the link, and the report says what to fix.
 
 TWO LAYOUTS, chosen by the DECLARATION (`fleet-decl --layout <project>`), never by what is on disk:
 an entry is a bare container when it declares one (a `container:` block, a `clone:` that runs this
@@ -147,6 +121,20 @@ WHAT EACH VERB DOES, for a STANDARD entry
                     worktrees beside the repository). With no project, every entry that declares
                     `branch:` and reads as standard is examined, besides the bare ones.
 
+A DECLARED WORKTREE WHOSE BRANCH IS NOT ON THE REMOTE, in either layout: `clone` cuts the branch
+from the remote's default branch, at the commit the remote has now, says so in one line naming both,
+and pushes nothing. The branch's upstream is its own name on the remote, which does not exist yet, so
+a plain `git pull` in it stops instead of merging the default branch, and a plain push goes to its own
+name or is refused. It gets no fetch refspec (a refspec for a missing branch fails every fetch;
+one left by an earlier run is removed). Run `clone` again after the first push to fetch it. Until
+the push, `update` says the branch is "not pushed yet" and that is no failure (it knows from
+branch.<name>.fleetrepounpushed, which `clone` sets and `update` removes once the upstream is there,
+and it asks the remote). `check` on a bare container says "not pushed yet" too, from that mark alone
+since it is offline, and counts no drift for the upstream; it still reports the refspec as missing
+where the container fetches a set. Nothing is guessed:
+`clone` asks the remote, and creates nothing, with the reason, when the remote cannot be asked, when
+its HEAD names no branch, or when a fetch fails. A branch the remote has is never cut anew.
+
 WHAT EACH VERB DOES, for a BARE entry
   clone <project>   Read the entry, make the container match it. A fresh path: clone the default
                     branch only, add the rest of the fetched set, fetch once, set each worktree
@@ -164,15 +152,20 @@ WHAT EACH VERB DOES, for a BARE entry
                     operation in progress (merge, rebase, am, cherry-pick, revert, bisect), an
                     index.lock, a detached HEAD, a branch other than the declared one, or
                     commits of its own (diverged); untracked files hold nothing. A hold is a
-                    report, not a failure. Exit 1 only when something failed: a fetch, a missing
+                    report, not a failure, and so is a branch `clone` cut that is not pushed
+                    yet. Exit 1 only when something failed: a fetch, a missing
                     worktree or upstream, a fast-forward git refused. `--all`: every repository
                     `check` examines that is cloned on this machine, in turn; one not cloned here
                     is said and skipped, and one that fails does not stop the rest. `--batch`:
                     nothing may prompt (ssh BatchMode, no terminal prompt or askpass), for a
                     timer or a seat's start; a key not loaded fails the fetch at once.
+                    `--skip-no-url`: an entry that has no url has nothing to update from, so it
+                    is one line and exit 0 instead of the exit 2 it is otherwise. A session
+                    launch passes it; a name the manifest does not have is still exit 2.
   check [<project>] Drift between declaration and disk, reported and never fixed: no container, a
                     plain clone where a container is declared, fetch refspecs that differ from the
-                    declared set, a missing worktree, a missing upstream, a worktrunk default
+                    declared set, a missing worktree, a missing upstream (a branch `clone` cut and
+                    marked is instead a "not pushed yet" line and no drift), a worktrunk default
                     branch not pinned to the declared branch (standard), a container the
                     generated worktrunk config has no table for, a container still in the old
                     .bare shape (old-layout, with the conversion commands). With no project, every entry that
@@ -215,7 +208,6 @@ runner below (run_post_worktree_create_hook, run_post_clone_hook).
 """
 
 HOME = os.environ.get("HOME", "")
-LINK_NAME = "CLAUDE.local.md"
 
 
 class Exit(Exception):
@@ -1267,6 +1259,119 @@ def pin_worktrunk_default():
                 "state default-branch set %s" % (S.BRANCH, S.PROJECT, remote_def, S.TARGET, S.BRANCH))
 
 
+# ---- a declared branch the remote may not have ----------------------------------------------------
+
+UNPUSHED = "fleetrepounpushed"      # branch.<b>.<this>: cut_branch made <b>, and it has not been seen pushed
+
+
+def branch_config(d, branch, key):
+    """branch.<branch>.<key> of the repository of the work tree at d; "" when unset."""
+    gd = worktree_gitdirs(d)
+    if gd is not None:
+        return config_get(gd[1], "branch", branch, key)
+    return git(["-C", d, "config", "--get", "branch.%s.%s" % (branch, key)], check=False, capture=True,
+               err_null=True)[1].rstrip("\n")
+
+
+def marked_unpushed(d, branch):
+    """Whether the repository's own configuration still says cut_branch made this branch and it has not
+    been seen pushed: the mark, with the upstream cut_branch wrote. Offline."""
+    return branch_config(d, branch, UNPUSHED) == "true" and own_name_upstream(d, branch)
+
+
+def own_name_upstream(d, branch):
+    """The branch's configured upstream is its own name on origin, whether or not that exists."""
+    return (branch_config(d, branch, "remote") == "origin"
+            and branch_config(d, branch, "merge") == "refs/heads/" + branch)
+
+
+def unmark(d, branch):
+    if branch_config(d, branch, UNPUSHED):
+        git(["-C", d, "config", "--unset-all", "branch.%s.%s" % (branch, UNPUSHED)], check=False)
+
+
+def unmark_fetched():
+    """A remote-tracking ref shows a declared worktree's branch is, or was, on the remote, so it is no
+    longer unpushed. `clone` asks before its fetch, which may prune the ref, and again after it."""
+    for b in S.WT_NAMES:
+        if has_ref_c(S.TARGET, "refs/remotes/origin/" + b):
+            unmark(S.TARGET, b)
+
+
+def absent_upstream(d, branch):
+    """For a branch with no usable upstream whose configured one is its own name: "unpushed" when
+    cut_branch made it and it has not been seen pushed, else "gone". "" when the branch is configured
+    otherwise, or the remote has it or cannot be asked: a clone that fetches a set has no tracking ref
+    for a pushed branch until `clone` runs again."""
+    if not own_name_upstream(d, branch):
+        return ""
+    seen = ask_remote(["-C", d], [branch])
+    if seen is None or branch in seen[2]:
+        return ""
+    return "unpushed" if marked_unpushed(d, branch) else "gone"
+
+def ask_remote(repo, branches):
+    """One `ls-remote` for the remote's HEAD and these branches, as (default branch, its commit, the
+    branches of the names asked that the remote has); None when the remote cannot be asked. `repo` is
+    git's arguments selecting the repository. The default is "" when HEAD names no branch."""
+    rc, o = git(repo + ["ls-remote", "--symref", "origin", "HEAD"] + ["refs/heads/" + b for b in branches],
+                check=False, capture=True)
+    if rc != 0:
+        return None
+    default, sha, heads = "", "", set()
+    for line in o.split("\n"):
+        value, _, ref = line.partition("\t")
+        if ref == "HEAD" and value.startswith("ref: refs/heads/"):
+            default = value[len("ref: refs/heads/"):]
+        elif ref == "HEAD":
+            sha = value
+        elif ref.startswith("refs/heads/"):
+            heads.add(ref[len("refs/heads/"):])
+    return default, sha, heads
+
+
+def cut_branch(repo, b, d):
+    """Make local branch `b`, which the clone has neither as a branch nor as a remote-tracking ref,
+    from the remote's default branch, with its own name as its upstream; nothing is pushed. Only when
+    the remote itself says it lacks `b`: a fetch that failed leaves the same local state and must not
+    read that way.
+    True when the branch was made; else the reason is a reported problem."""
+    why = "worktree %s: branch %s is not created: " % (d, b)
+    if b.startswith("-") or not check_ref_format("refs/heads/" + b):
+        problem(why + "it is not a valid branch name")
+        return False
+    seen = ask_remote(repo, [b])
+    if seen is None:
+        problem(why + "cannot ask the remote whether it has it (git ls-remote failed)")
+        return False
+    default, sha, heads = seen
+    if b in heads:
+        problem("worktree %s: branch %s is on the remote but was not fetched, so it is not created" % (d, b))
+        return False
+    if not default or not sha:
+        problem(why + "it is not on the remote, and the remote's default branch cannot be read (its HEAD names "
+                "no branch), so there is nothing to cut it from")
+        return False
+    rc, _ = git(repo + ["fetch", "--quiet", "origin", "refs/heads/" + default], check=False)
+    if rc != 0:
+        problem(why + "it is not on the remote, and the fetch of the default branch %s failed" % default)
+        return False
+    rc, _ = git(repo + ["branch", "--quiet", "--no-track", b, sha], check=False)
+    if rc != 0:
+        problem(why + "git could not make it from the default branch %s" % default)
+        return False
+    # The upstream is the branch's own name, which the remote does not have yet. With none, a plain `git
+    # pull` in a clone that fetches one branch (single_branch:, a narrow container) merges THAT branch,
+    # the default one; with this it stops.
+    git(repo + ["config", "branch.%s.remote" % b, "origin"])
+    git(repo + ["config", "branch.%s.merge" % b, "refs/heads/" + b])
+    # Tells `update` that the missing upstream is expected; it removes this once the upstream is there.
+    git(repo + ["config", "branch.%s.%s" % (b, UNPUSHED), "true"])
+    say("worktree %s: branch %s is not on the remote; cut from the remote's default branch %s (nothing pushed)"
+        % (d, b, default))
+    return True
+
+
 # ---- clone, bare container -----------------------------------------------------------------------
 
 def do_clone():
@@ -1306,7 +1411,10 @@ def do_clone():
     if not default:
         die("could not determine the default branch of %s" % S.URL)
 
+    unmark_fetched()
+
     # --- the fetched set: refspecs
+    desired = []
     if S.MODE == "all":
         want = ["*"]
     else:
@@ -1325,6 +1433,9 @@ def do_clone():
                 problem("'%s' is not a valid branch name; skipped" % b)
             elif b == default or b in remote_heads:
                 want.append(b)
+            elif b in S.WT_NAMES and (marked_unpushed(S.TARGET, b) if has_ref(bare, "refs/heads/" + b)
+                                      else not os.path.exists(S.WT_DIRS[S.WT_NAMES.index(b)])):
+                continue    # a worktree's own branch: cut below, or already cut and not pushed yet
             else:
                 problem("branch %s is declared but does not exist on the remote; skipped" % b)
     have = managed_refspecs(bare)
@@ -1342,6 +1453,7 @@ def do_clone():
     # A fresh `all` clone already fetched everything; every other case fetches once.
     if not fresh or S.MODE != "all":
         git(["--git-dir=" + bare, "fetch", "--quiet", "origin"])
+    unmark_fetched()
 
     # --- branches no longer declared
     if S.MODE != "all":
@@ -1354,7 +1466,16 @@ def do_clone():
         if gone:
             git(["--git-dir=" + bare, "update-ref", "--stdin"],
                 stdin_text="".join("delete %s\n" % g for g in gone))
-            say("dropped %d remote-tracking ref(s) no longer declared" % len(gone))
+            # A declared branch gets here when the remote no longer has it: warned above, and never
+            # called undeclared, or its local branch offered for deletion.
+            names = [g[len("refs/remotes/origin/"):] for g in gone]
+            lost = [n for n in names if n in desired]
+            if lost:
+                say("dropped the remote-tracking ref(s) of declared branch(es) the remote no longer has: %s"
+                    % " ".join(lost))
+            gone = [g for g, n in zip(gone, names) if n not in desired]
+            if gone:
+                say("dropped %d remote-tracking ref(s) no longer declared" % len(gone))
             # Never delete what may hold work: say what survives, and how to remove it.
             _, o = git(["--git-dir=" + bare, "worktree", "list", "--porcelain"], capture=True)
             wts = []
@@ -1402,8 +1523,7 @@ def do_clone():
         if not has_ref(bare, "refs/heads/" + b):
             if has_ref(bare, "refs/remotes/origin/" + b):
                 git(["--git-dir=" + bare, "branch", "--quiet", "--track", b, "origin/" + b])
-            else:
-                problem("worktree %s: branch %s is not on the remote, so it cannot be created" % (d, b))
+            elif not cut_branch(["--git-dir=" + bare], b, d):
                 continue
         rc, _ = git(["-C", S.TARGET, "worktree", "add", d, b], check=False)
         if rc == 0:
@@ -1436,7 +1556,6 @@ def do_clone():
     # whatever directory it runs in.
     run_post_worktree_create_hook(abs_dir(S.TARGET + "/" + default))
     run_post_clone_hook()
-    link_after(S.PROJECT)
     return 0 if S.PROBLEMS == 0 else 1
 
 
@@ -1482,24 +1601,41 @@ def do_clone_standard():
 
     # A worktree's branch must be fetched before it can be checked out. A single-branch clone fetches
     # only its own branch, so each worktree branch it lacks gets a refspec of its own; then one fetch
-    # serves them all.
+    # serves them all. A branch the remote does not have gets none, and loses one it has: a refspec
+    # for a missing branch fails every fetch. A local branch with no tracking ref is looked at only in
+    # a narrow clone, where one pushed since it was cut still needs its refspec.
+    unmark_fetched()
+    missing = []
+    fetch_vals = []
     for b in S.WT_NAMES:
-        if has_ref_c(S.TARGET, "refs/heads/" + b):
-            continue
         if has_ref_c(S.TARGET, "refs/remotes/origin/" + b):
             continue
+        local = has_ref_c(S.TARGET, "refs/heads/" + b)
         gd = worktree_gitdirs(S.TARGET)
         fetch_vals = config_all(gd[1], "remote", "origin", "fetch") if gd is not None else None
         if fetch_vals is None:
             fetch_vals = git(["-C", S.TARGET, "config", "--get-all", "remote.origin.fetch"], check=False,
                              capture=True)[1].split("\n")
-        if wild not in fetch_vals:
-            git(["-C", S.TARGET, "remote", "set-branches", "--add", "origin", b])
-        need_fetch = True
+        if local and wild in fetch_vals and not marked_unpushed(S.TARGET, b):
+            continue
+        missing.append(b)
+    seen = ask_remote(["-C", S.TARGET], missing) if missing else None
+    for b in missing:
+        local = has_ref_c(S.TARGET, "refs/heads/" + b)
+        spec = "+refs/heads/%s:refs/remotes/origin/%s" % (b, b)
+        if seen is None:
+            need_fetch = need_fetch or not local    # the fetch says why the remote cannot be reached
+        elif b in seen[2]:
+            if wild not in fetch_vals and spec not in fetch_vals:
+                git(["-C", S.TARGET, "remote", "set-branches", "--add", "origin", b])
+            need_fetch = True
+        elif spec in fetch_vals:
+            git(["-C", S.TARGET, "config", "--fixed-value", "--unset-all", "remote.origin.fetch", spec])
     if need_fetch:
         rc, _ = git(["-C", S.TARGET, "fetch", "--quiet", "origin"], check=False)
         if rc != 0:
             problem("fetch failed for %s; worktrees whose branch is not yet here cannot be made" % S.PROJECT)
+        unmark_fetched()
 
     for i, b in enumerate(S.WT_NAMES):
         d = S.WT_DIRS[i]
@@ -1513,8 +1649,7 @@ def do_clone_standard():
         if not has_ref_c(S.TARGET, "refs/heads/" + b):
             if has_ref_c(S.TARGET, "refs/remotes/origin/" + b):
                 git(["-C", S.TARGET, "branch", "--quiet", "--track", b, "origin/" + b])
-            else:
-                problem("worktree %s: branch %s is not on the remote, so it cannot be created" % (d, b))
+            elif not cut_branch(["-C", S.TARGET], b, d):
                 continue
         rc, _ = git(["-C", S.TARGET, "worktree", "add", "--quiet", d, b], check=False)
         if rc == 0:
@@ -1535,7 +1670,6 @@ def do_clone_standard():
     say("%s ready (on %s)" % (S.TARGET, cur or "a detached HEAD"))
     run_post_worktree_create_hook(abs_dir(S.TARGET))
     run_post_clone_hook()
-    link_after(S.PROJECT)
     return 0 if S.PROBLEMS == 0 else 1
 
 
@@ -1689,8 +1823,17 @@ def update_tree(d, declared):
         out("%s: held: detached HEAD\n" % d)
         return 0
     if not upstream_ok_c(d, branch):
+        absent = absent_upstream(d, branch)
+        if absent == "unpushed":
+            out("%s: %s not pushed yet, nothing to update from (skipped)\n" % (d, branch))
+            return 0
+        if absent == "gone":
+            out("%s: %s is gone from the remote, skipped\n" % (d, branch))
+            return 1
         out("%s: %s has no upstream, skipped (fleet-repo clone %s repairs it)\n" % (d, branch, S.PROJECT))
         return 1
+    # It has an upstream now, so losing it later is a fault and not the unpushed state.
+    unmark(d, branch)
     ab = ahead_behind(d)
     if ab is None:
         out("%s: %s: git cannot count it against its upstream\n" % (d, branch))
@@ -1719,10 +1862,18 @@ def update_tree(d, declared):
     return 0
 
 
-def update_project(project, every):
+def lacks_url(project):
+    """The manifest has this entry, and it names no url."""
+    return not decl("--entry", project, "url") and decl("--layout", project) is not None
+
+
+def update_project(project, every, skip_no_url=False):
     """One repository: ONE fetch serves the checkout and every worktree (they share a git directory),
     then each is moved or held. `every` is the --all pass, where a repository not cloned on this
     machine is said and skipped rather than refused. Returns the problems found."""
+    if skip_no_url and lacks_url(project):
+        out("%s: no url in the record, checkout not updated (skipped)\n" % project)
+        return 0
     load_entry(project)
     S.PROJECT = project
     d0 = S.MDIR + "/" + S.P_PATH
@@ -1737,8 +1888,6 @@ def update_project(project, every):
         out("[bare-container] %s: %s is a bare container, but the manifest declares a standard clone; not "
             "updated (change it over by hand, or revert the manifest entry)\n" % (project, d0))
         return 1
-    # The link is a report and never fails the update; it is made first so a failed fetch leaves it.
-    link_after(project)
     if S.P_LAYOUT == "standard":
         ensure_worktrees_subvolume(d0)
     rc, _ = git(["-C", d0, "fetch", "--quiet", "origin"], check=False)
@@ -1796,6 +1945,7 @@ def declared_repositories():
 def cmd_update(args):
     project = ""
     every = False
+    skip_no_url = False
     args = list(args)
     while args:
         a = args.pop(0)
@@ -1811,8 +1961,10 @@ def cmd_update(args):
             every = True
         elif a == "--batch":
             enter_batch()
+        elif a == "--skip-no-url":
+            skip_no_url = True
         else:
-            die("usage: fleet-repo update [--project <name> | --all] [--batch]", 2)
+            die("usage: fleet-repo update [--project <name> | --all] [--batch] [--skip-no-url]", 2)
     if every and project:
         die("--all and --project name different sets; give one", 2)
     load_manifest()
@@ -1821,7 +1973,7 @@ def cmd_update(args):
         problems = 0
         for n in declared_repositories():
             try:
-                problems += update_project(n, True)
+                problems += update_project(n, True, skip_no_url)
             except Exit:
                 problems += 1
         return 0 if problems == 0 else 1
@@ -1831,223 +1983,7 @@ def cmd_update(args):
             die("%s is not inside a repository the manifest declares (no entry's scope contains it); name one "
                 "with --project" % logical_pwd(), 2)
         project = v
-    return 0 if update_project(project, False) == 0 else 1
-
-
-# ---- link ----------------------------------------------------------------------------------------
-# The file name is the same in the repository and in the projection directory.
-
-def kb_config_file():
-    return (os.environ.get("XDG_CONFIG_HOME") or (HOME + "/.config")) + "/kb/config.toml"
-
-
-def _trim(s):
-    return s.strip(" \t")
-
-
-def kb_root_dir():
-    """The kb root as `kb` resolves it (KB_ROOT, else the config's top-level root), a leading ~/
-    expanded. "" when neither names one. Parsed as kb parses it, so the two cannot disagree."""
-    r = ""
-    if os.environ.get("KB_ROOT"):
-        r = os.environ["KB_ROOT"]
-    else:
-        cfg = kb_config_file()
-        if os.path.isfile(cfg):
-            cur = ""
-            for line in read_text(cfg).split("\n"):
-                if re.match(r"^[ \t]*#", line):
-                    continue
-                if re.match(r"^[ \t]*\[", line):
-                    sec = _trim(line)
-                    sec = re.sub(r"^\[", "", sec, count=1)
-                    sec = re.sub(r"\][ \t]*$", "", sec, count=1)
-                    cur = sec[9:] if sec.startswith("instance.") else ""
-                    continue
-                if re.match(r"^[ \t]*root[ \t]*=", line):
-                    v = re.sub(r"^[ \t]*root[ \t]*=[ \t]*", "", line, count=1)
-                    v = _trim(v)
-                    v = re.sub(r'^"', "", v, count=1)
-                    v = re.sub(r'"$', "", v, count=1)
-                    if cur == "":
-                        r = v
-                        break
-    if r.startswith("~/"):
-        r = HOME + "/" + r[2:]
-    return r
-
-
-def kb_domain_listed(domain):
-    """Is `domain` one the kb config lists (a [domain.<slug>] section)? A missing config lists none."""
-    cfg = kb_config_file()
-    if not os.path.isfile(cfg):
-        return False
-    for line in read_text(cfg).split("\n"):
-        if re.match(r"^[ \t]*#", line):
-            continue
-        if re.match(r"^[ \t]*\[", line):
-            sec = re.sub(r"^[ \t]*\[", "", line, count=1)
-            sec = re.sub(r"\][ \t]*$", "", sec, count=1)
-            if sec.startswith("domain.") and sec[7:] == domain:
-                return True
-    return False
-
-
-def link_target(kbroot, domain):
-    """THE ONE PLACE the link's target is named: where the knowledge base writes a domain's projection."""
-    return "%s/index/projections/domains/%s/%s" % (kbroot, domain, LINK_NAME)
-
-
-def exclude_file(root):
-    """`git -C root rev-parse --git-path info/exclude`, as a path from root; None when git cannot say."""
-    gd = worktree_gitdirs(root)
-    if gd is not None:
-        if gd[0] == gd[1]:
-            if os.path.isdir(root + "/.git") and not os.path.isfile(root + "/.git"):
-                return root + "/.git/info/exclude"
-        elif os.path.isfile(gd[0] + "/commondir"):
-            return gd[1] + "/info/exclude"
-    rc, o = git(["-C", root, "rev-parse", "--git-path", "info/exclude"], check=False, capture=True, err_null=True)
-    if rc != 0:
-        return None
-    x = o.rstrip("\n")
-    return x if x.startswith("/") else root + "/" + x
-
-
-def link_exclude(p, root):
-    """Add CLAUDE.local.md to the clone's info/exclude if it is not there. A linked worktree shares its
-    repository's, a bare container's is inside the container's .git. Returns False after reporting."""
-    x = exclude_file(root)
-    if x is None:
-        out("[link-no-checkout] %s: git cannot say where %s keeps its exclude file\n" % (p, root))
-        return False
-    data = b""
-    if os.path.isfile(x):
-        with open(x, "rb") as f:
-            data = f.read()
-        if LINK_NAME.encode("utf-8", "surrogateescape") in data.split(b"\n"):
-            return True
-    mkdir_p(os.path.dirname(x))
-    # A file without a final newline would otherwise get the name glued to its last line.
-    pre = b"\n" if (len(data) > 0 and not data.endswith(b"\n")) else b""
-    try:
-        with open(x, "ab") as f:
-            f.write(pre + (LINK_NAME + "\n").encode("utf-8", "surrogateescape"))
-    except OSError as e:
-        err("fleet-repo: %s: %s\n" % (x, e.strerror))
-        raise Exit(1)
-    say("link %s: added %s to %s" % (p, LINK_NAME, x))
-    return True
-
-
-def link_project(p, named):
-    """One project's link. `named` is True when the person asked for this project by name (so an absent
-    checkout is an error, not a skip). Prints one outcome; returns True when it printed a [link-*]
-    report. Never replaces a file or a link."""
-    dom = decl("--entry", p, "kbDomain")
-    if dom is None:
-        if not named:
-            return False
-        say("link %s: declares no kbDomain; nothing to link" % p)
-        return False
-    # A project the record cannot place is reported here, not left to load_entry's exit.
-    if decl("--entry", p, "url") is None or decl("--entry", p, "path") is None:
-        out("[link-no-checkout] %s: the manifest gives it no url or path, so there is no checkout to link in\n" % p)
-        return True
-    load_entry(p)
-    root = lexnorm(S.MDIR + "/" + S.P_PATH)
-    if not os.path.isdir(root):
-        if named:
-            out("[link-no-checkout] %s: nothing at %s (run: fleet-repo clone %s)\n" % (p, root, p))
-            return True
-        say("link %s: skipped (not cloned at %s)" % (p, root))
-        return False
-    if not is_own_toplevel(root):
-        out("[link-no-checkout] %s: %s is not a git checkout of its own\n" % (p, root))
-        return True
-    if not kb_domain_listed(dom):
-        out("[link-unknown-domain] %s: kbDomain '%s' is not a domain in %s (or that config is missing)\n"
-            % (p, dom, kb_config_file()))
-        return True
-    kbroot = kb_root_dir()
-    if not kbroot:
-        out("[link-no-kb-root] %s: no knowledge-base root: KB_ROOT is unset and %s names none\n"
-            % (p, kb_config_file()))
-        return True
-    target = link_target(kbroot, dom)
-    file = root + "/" + LINK_NAME
-    dangling = ("[link-dangling] %s: %s points at %s, which does not exist (no knowledge-base checkout here, or no "
-                "projection generated for %s)\n" % (p, file, target, dom))
-    if os.path.islink(file):
-        cur = os.readlink(file).rstrip("\n")
-        if cur != target:
-            out("[link-foreign-link] %s: %s points at %s, not at %s; left as it is\n" % (p, file, cur, target))
-            return True
-        if not link_exclude(p, root):
-            return True
-        if not os.path.exists(file):
-            out(dangling)
-            return True
-        say("link %s: already linked" % p)
-        return False
-    if os.path.exists(file):
-        out("[link-foreign-file] %s: %s is a regular file, not a link to %s; left as it is\n" % (p, file, target))
-        return True
-    try:
-        os.symlink(target, file)
-    except OSError as e:
-        err("ln: failed to create symbolic link '%s': %s\n" % (file, e.strerror))
-        raise Exit(1)
-    say("link %s: created %s -> %s" % (p, file, target))
-    if not link_exclude(p, root):
-        return True
-    if not os.path.exists(file):
-        out(dangling)
-        return True
-    return False
-
-
-def link_after(project):
-    """What clone and update do: the same, for the project they act on, and a report is all it ever is."""
-    if not project:
-        return
-    link_project(project, False)
-
-
-def cmd_link(args):
-    names = []
-    for a in args:
-        if a in ("-h", "--help"):
-            out(usage_text())
-            return 0
-        if a.startswith("-"):
-            die("unknown option '%s' (see --help)" % a, 2)
-        names.append(a)
-    load_manifest()
-    named = False
-    if names:
-        named = True
-        for n in names:
-            if not n:
-                continue
-            if re.search(r"[^A-Za-z0-9_.-]", n):
-                die("'%s' is not a manifest project name" % n, 2)
-            # fleet-decl answers 1 for a project it does not know and 2 for a record it cannot read.
-            if decl("--entry", n, "path") is None:
-                die("no such project in %s (or it has no path): %s" % (S.RECORD, n), 2)
-    else:
-        text = projects_with("kbDomain")
-        if not text:
-            say("no project declares kbDomain")
-            return 0
-        names = text.split("\n")
-    rc = 0
-    for n in names:
-        if not n:
-            continue
-        if link_project(n, named):
-            rc = 1
-    return rc
+    return 0 if update_project(project, False, skip_no_url) == 0 else 1
 
 
 # ---- check ---------------------------------------------------------------------------------------
@@ -2201,6 +2137,9 @@ def check_bare(p):
             drift("missing-worktree", p, "no worktree at %s for %s" % (d, b))
             continue
         if has_ref(bare, "refs/heads/" + b) and not upstream_ok(common, b):
+            if marked_unpushed(d, b):
+                out("%s: branch %s not pushed yet (from the mark clone left; check does not ask the remote)\n" % (p, b))
+                continue
             drift("no-upstream", p, "branch %s has no upstream (fleet-repo clone %s repairs it)" % (b, p))
 
     # wt-config-gen writes a per-project table; a container without one gets worktrunk's nested
@@ -2273,14 +2212,12 @@ def main(argv):
             return cmd_update(rest)
         if first == "check":
             return cmd_check(rest)
-        if first == "link":
-            return cmd_link(rest)
         if first == "":
             err(usage_text())
             return 2
         if first.startswith("-"):
             die("unknown option '%s' (see --help)" % first, 2)
-        die("unknown verb '%s' (clone, update, check or link; see --help)" % first, 2)
+        die("unknown verb '%s' (clone, update or check; see --help)" % first, 2)
     except Exit as e:
         return e.code
     return 0

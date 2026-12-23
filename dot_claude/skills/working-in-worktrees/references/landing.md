@@ -33,14 +33,17 @@ This page holds the section 'Landing it' of the skill, whole, moved from SKILL.m
 **Then land by the repository's own route**, which this domain's half names: a fast-forward into the main
 branch, a merge commit, a cherry-pick of reviewed commits, or a separate integration branch with the
 main branch reserved for releases. `wt merge` squashes, rebases and removes the worktree by default,
-so use it only where that is the route, or with the flags that make it so.
+so use it only where that is the route, or with the flags that make it so. In a session, `wt merge`
+takes `--no-remove`: the worktree hook refuses it without that flag, since the removal is the user's.
 
-- **Land from the checkout of the target branch**: the main checkout of a standard clone, or the
-  target branch's own worktree in a bare container (`<repo>/main/`). Leave the worktree you worked
-  in first.
+- **Land in a checkout of the branch the work was cut from.** For `main`, that is the main checkout of
+  a standard clone, or `<repo>/main/` in a bare container. For another branch, it is a checkout that
+  has that branch out. Leave the worktree you worked in first.
 - **Never reach the main branch another way**: not by pushing the branch to the remote's main branch,
   and not by moving the main branch's ref from inside the worktree. Both skip the checkout that
-  serves it.
+  serves it. After the land, push the target branch (`git push <remote> <target>`).
+- **Push to a public remote from the main checkout.** The pre-push publish check refuses a push from
+  a worktree, with "checked out: not main".
 - **Verify on the remotes**: `git ls-remote <remote> refs/heads/<branch>` on each remote names the
   new commit. Ahead/behind counts read local tracking refs, which can be stale.
 - **Cite the landed commit**, the one on the target branch. A cherry-pick makes a new commit; the
@@ -48,5 +51,5 @@ so use it only where that is the route, or with the flags that make it so.
 - **Refresh the target checkout's dependencies** when the landing changed a lockfile: the checkout
   someone runs the app from keeps the old packages otherwise.
 
-To keep working in the same stream, go back into the same worktree and bring it level with the
-target (`git merge --ff-only <target>` inside it).
+To keep working in the same stream and session, go back into the same worktree and bring it level with the
+target (`git merge --ff-only <target>` inside it, only where the branch is an ancestor of the target).

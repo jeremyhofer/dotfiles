@@ -77,9 +77,9 @@ no longer commit, stash or run `git status` there.
 
 ## 2. Inventory: what would a fresh clone not have?
 
-**A container that still keeps its repository in `.bare/`** (the CHANGELOG entry "A bare container's
-repository is named `.git`...", 2026-10-09, describes the rename to `.git`) does not need that rename
-first. The script below reads the old shape too, following the one-line `.git` pointer file to
+**A container that still keeps its repository in `.bare/`** (the entry "A bare container's
+repository is named `.git`...", 2026-10-09 in `CHANGELOG-2026-10.md`, describes the rename to
+`.git`) does not need that rename first. The script below reads the old shape too, following the one-line `.git` pointer file to
 `.bare`, and nothing else in this procedure depends on the name. Go straight to the changeover; step
 4's `git fetch ../app.old/.git ...` works unchanged, because git follows the pointer file there too.
 
@@ -234,8 +234,9 @@ projects:
 ```
 
 Then run `wt-config-gen`, so worktrunk stops placing this repository's worktrees as siblings. Once
-your copy of the base includes the CHANGELOG entry "Standard clones are the fleet layout; `fleet-repo`
-learns them" (2026-10-10), `fleet-repo clone`, `update` and `check` handle a standard entry. On an
+your copy of the base includes the entry "Standard clones are the fleet layout; `fleet-repo`
+learns them" (2026-10-10, in `CHANGELOG-2026-10.md`), `fleet-repo clone`, `update` and `check`
+handle a standard entry. On an
 older copy of the base they are written for the bare shape, so do not run them on a converted entry
 until you have pulled the base and read that entry.
 

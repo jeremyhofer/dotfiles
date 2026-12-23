@@ -261,12 +261,51 @@ echo "ok:   missing overlay dir -> exit 2"
 # ---- cross-layer safety (base <-> overlay), with a hermetic fake BASE_SRC ----
 mkbase() { b="$1"; rm -rf "$b"; mkdir -p "$b/private_dot_local/bin" "$b/dot_config"; }  # clean, agrees w/ mk overlay
 
-# Case F — overlay carries an exact_ directory (a deletion vector) -> exit 1, flagged.
-mk "$tmp/ov"; mkbase "$tmp/base"; mkdir -p "$tmp/ov/exact_dot_somewhere"
+# Case F — the overlay's exact_ directory covers a target the base also manages (a deletion vector:
+# each overlay apply deletes the base's file there) -> exit 1, the entry and the base's file named.
+mk "$tmp/ov"; mkbase "$tmp/base"; mkdir -p "$tmp/ov/exact_dot_somewhere" "$tmp/base/dot_somewhere"
+echo x > "$tmp/base/dot_somewhere/x"
 out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$tmp/base" python3 "$script" 2>&1) && rc=0 || rc=$?
-[ "${rc:-0}" -eq 1 ] || { echo "FAIL(F): exact_ should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
-echo "$out" | grep -qi 'exact_' || { echo "FAIL(F): exact_ not flagged"; echo "$out"; exit 1; }
-echo "ok:   destructive exact_ attribute flagged (exit 1)"
+[ "${rc:-0}" -eq 1 ] || { echo "FAIL(F): exact_ over a base file should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
+echo "$out" | grep -qF "  CONFLICT    overlay exact_dot_somewhere: exact_ on ~/.somewhere, where the base manages ~/.somewhere/x" \
+  || { echo "FAIL(F): the exact_ entry and the base file under it not named"; echo "$out"; exit 1; }
+echo "ok:   F an overlay exact_ over a base file is flagged with both named (exit 1)"
+
+# Case F2 — the mirror: the base holds the exact_ entry and the overlay manages a file below it.
+mk "$tmp/ov"; mkbase "$tmp/base"; mkdir -p "$tmp/base/exact_dot_somewhere" "$tmp/ov/dot_somewhere"
+echo y > "$tmp/ov/dot_somewhere/y"
+out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$tmp/base" python3 "$script" 2>&1) && rc=0 || rc=$?
+[ "${rc:-0}" -eq 1 ] || { echo "FAIL(F2): a base exact_ over an overlay file should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
+echo "$out" | grep -qF "  CONFLICT    base exact_dot_somewhere: exact_ on ~/.somewhere, where the overlay manages ~/.somewhere/y" \
+  || { echo "FAIL(F2): the base's exact_ entry and the overlay file under it not named"; echo "$out"; exit 1; }
+echo "ok:   F2 a base exact_ over an overlay file is flagged with both named (exit 1)"
+
+# Case F3 — an exact_ folder only the overlay owns (how a withdrawn file there gets removed) passes,
+# and is still listed on one informational line.
+mk "$tmp/ov"; mkbase "$tmp/base"; mkdir -p "$tmp/ov/exact_dot_somewhere"; echo z > "$tmp/ov/exact_dot_somewhere/z"
+out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$tmp/base" python3 "$script" 2>&1) && rc=0 || rc=$?
+[ "${rc:-0}" -eq 0 ] || { echo "FAIL(F3): an exact_ folder only the overlay owns should exit 0, got ${rc:-0}"; echo "$out"; exit 1; }
+echo "$out" | grep -qF "  ok          overlay exact_dot_somewhere: exact_ on ~/.somewhere, which only this layer manages" \
+  || { echo "FAIL(F3): the informational line not printed"; echo "$out"; exit 1; }
+echo "ok:   F3 an exact_ folder only the overlay owns passes, listed on an informational line (exit 0)"
+
+# Case F4 — an exact_ entry under a dot-named folder (a stale worktree copy) is never deployed by
+# chezmoi, so it is neither flagged nor listed, even where the base manages its would-be target.
+mk "$tmp/ov"; mkbase "$tmp/base"; mkdir -p "$tmp/ov/.claude/worktrees/w/exact_dot_somewhere" "$tmp/base/dot_somewhere"
+echo x > "$tmp/base/dot_somewhere/x"
+out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$tmp/base" python3 "$script" 2>&1) && rc=0 || rc=$?
+[ "${rc:-0}" -eq 0 ] || { echo "FAIL(F4): an exact_ under a dot-named folder should exit 0, got ${rc:-0}"; echo "$out"; exit 1; }
+echo "$out" | grep -q 'exact_dot_somewhere' && { echo "FAIL(F4): an entry under a dot-named folder listed"; echo "$out"; exit 1; }
+echo "ok:   F4 an exact_ under a dot-named folder is skipped (exit 0)"
+
+# Case F5 — the base's external has its key under the overlay's exact_ target -> exit 1, key named.
+mk "$tmp/ov"; mkbase "$tmp/base"; mkdir -p "$tmp/ov/exact_dot_somewhere"
+printf '[".somewhere/thing"]\n    type = "git-repo"\n    url = "https://example.invalid/r.git"\n' > "$tmp/base/.chezmoiexternal.toml"
+out=$(OVERLAY_SRC="$tmp/ov" BASE_SRC="$tmp/base" python3 "$script" 2>&1) && rc=0 || rc=$?
+[ "${rc:-0}" -eq 1 ] || { echo "FAIL(F5): exact_ over a base external should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
+echo "$out" | grep -qF "  CONFLICT    overlay exact_dot_somewhere: exact_ on ~/.somewhere, where the base manages ~/.somewhere/thing" \
+  || { echo "FAIL(F5): the base external's key under the exact_ target not named"; echo "$out"; exit 1; }
+echo "ok:   F5 an overlay exact_ over a base external's key is flagged with the key named (exit 1)"
 
 # Case G — base + overlay co-own ~/.local with CONFLICTING attrs (base plain vs overlay private_) -> exit 1.
 mk "$tmp/ov"; b="$tmp/base"; rm -rf "$b"; mkdir -p "$b/dot_local/bin" "$b/dot_config"
@@ -628,6 +667,14 @@ stub_sg() { # $1 exit status, $2 stdout
 sgrun() { out=$(PATH="$tmp/sgbin:$tmp/dombin:$PATH" SANDBOX_GRANTS_FILE="$1" OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?; }
 stub_sg 0 "sandbox-grants: every in-session grant (3) is in ~/.claude/settings.json"; sgrun "$tmp/sg.json"
 printf '%s\n' "$out" | grep -q 'OK .*Tier G' || { echo "FAIL(G1): clean grants not reported"; echo "$out"; exit 1; }
+# A folder the domain declares as not checked: the OK line must say so.
+stub_sg 0 "NOT CHECKED  ~/planted (declared)"; sgrun "$tmp/sg.json"
+printf '%s\n' "$out" | grep -q 'OK .*Tier G.*1 declared folder(s) not checked' || { echo "FAIL(G1b): a folder not checked is not counted"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q 'planted' && { echo "FAIL(G1b): the tier names a path"; echo "$out"; exit 1; }
+# The tool exits 0 beside its OPEN line, and the tier must not call that clean.
+stub_sg 0 "OPEN     .git/commondir of 3 repositories may be written by a session"; sgrun "$tmp/sg.json"
+printf '%s\n' "$out" | grep -q 'OK .*Tier G' && { echo "FAIL(G1c): an open route is reported as OK"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q 'advisory .*Tier G:.*commondir.*not a clean result' || { echo "FAIL(G1c): the open route is not said"; echo "$out"; exit 1; }
 stub_sg 1 "MISSING  write grant ~/a (a) is not in x
 INERT    p: sandbox.excludedCommands in /r/.claude/settings.local.json"; sgrun "$tmp/sg.json"
 [ "$rc" -eq 0 ] || { echo "FAIL(G2): findings changed the exit status to $rc"; echo "$out"; exit 1; }
@@ -635,6 +682,8 @@ printf '%s\n' "$out" | grep -q 'advisory .*Tier G: 2 sandbox-grant finding' || {
 printf '%s\n' "$out" | grep -q '/r/.claude' && { echo "FAIL(G2): a path was printed"; echo "$out"; exit 1; }
 stub_sg 2 "sandbox-grants: unreadable"; sgrun "$tmp/sg.json"
 printf '%s\n' "$out" | grep -q 'Tier G: sandbox-grants check could not read' || { echo "FAIL(G3): exit 2 not reported"; echo "$out"; exit 1; }
+stub_sg 2 "OPEN     .git/commondir of 1 repository may be written by a session"; sgrun "$tmp/sg.json"
+printf '%s\n' "$out" | grep -q 'Tier G: sandbox-grants check could not read.*not a clean result' || { echo "FAIL(G3b): the open route is not said on exit 2"; echo "$out"; exit 1; }
 sgrun "$tmp/absent.json"
 printf '%s\n' "$out" | grep -q 'Tier G' && { echo "FAIL(G4): reported with no grants copy"; echo "$out"; exit 1; }
 rm -f "$tmp/sgbin/sandbox-grants"

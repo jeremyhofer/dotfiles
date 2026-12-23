@@ -37,6 +37,7 @@ setup() {
   R="$TMP/case/notes"; PROG="$R/program"; HO="$PROG/handoffs"
   STATE="$TMP/case/state"; STG="$STATE/handoff-staging"
   mkdir -p "$HO" "$STG" "$TMP/case/nohooks"
+  AO="$HO/alpha-canonical.md"; BO="$HO/beta-canonical.md"   # a seat's one file in the handoffs directory
   git -C "$TMP/case" init -q notes
   git -C "$R" config user.name test; git -C "$R" config user.email test@example.invalid
   git -C "$R" config commit.gpgsign false; git -C "$R" config core.hooksPath "$TMP/case/nohooks"
@@ -68,17 +69,18 @@ lint_head() { # the latest commit's message passes commit-msg-lint; its findings
 }
 first_line() { head -n 1 "$1"; }
 
-printf '\n== places a handoff whose predecessor is committed, and repoints with the ORIGINAL stamp ==\n'
+printf '\n== places a handoff as the seat'"'"'s one file, and repoints with the ORIGINAL stamp ==\n'
 setup
 A=2026-09-27-1200-alpha-canonical-park.md
-handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md
+handoff "$STG/$A" ''
 printf '%s\n# set-at 1111111111\n' "$STG/$A" > "$STATE/alpha-canonical.handoff"
 # Unrelated work already in the index must not ride along in the placement commit.
 printf 'unrelated\n' > "$R/other.md"; git -C "$R" add other.md
+cp "$STG/$A" "$TMP/case/first.orig"
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && cmp -s "$STG/$A" "$HO/$A" \
-  && ok "copies the staged file into handoffs/ verbatim" || bad "not placed" "rc=$rc: $out"
-git -C "$R" ls-files --error-unmatch "program/handoffs/$A" >/dev/null 2>&1 && [ "$(commits)" = 2 ] \
+[ "$rc" -eq 0 ] && cmp -s "$TMP/case/first.orig" "$AO" && [ ! -e "$HO/$A" ] \
+  && ok "copies the staged file into handoffs/ verbatim, as <seat>.md and not under its dated name" || bad "not placed" "rc=$rc: $out"
+git -C "$R" ls-files --error-unmatch "program/handoffs/alpha-canonical.md" >/dev/null 2>&1 && [ "$(commits)" = 2 ] \
   && ok "commits the placed file" || bad "no commit of the placed file" "$out"
 lint_head && ok "the placement commit is a Conventional Commit" \
   || bad "the placement commit fails commit-msg-lint" "$(git -C "$R" log -1 --format=%s): $lint_out"
@@ -86,37 +88,43 @@ names=$(git -C "$R" show --name-only --format= HEAD)
 has "$names" other.md \
   && bad "committed unrelated staged work" "the placement commit must hold only placed handoffs" \
   || ok "the commit holds only the placed handoff"
-[ -f "$STG/$A" ] && ok "keeps the staging copy" || bad "deleted the staging copy" "it may be the only copy that ever existed"
-[ "$(first_line "$STATE/alpha-canonical.handoff")" = "$HO/$A" ] \
-  && ok "repoints the canonical at the placed copy" || bad "pointer not moved" "$(cat "$STATE/alpha-canonical.handoff")"
+[ -f "$HO/2026-09-01-0900-alpha-canonical-park.md" ] && ok "an old dated handoff stays where it is" || bad "touched an old dated handoff" ""
+[ "$(first_line "$STATE/alpha-canonical.handoff")" = "$AO" ] \
+  && ok "repoints the canonical at the seat's one file" || bad "pointer not moved" "$(cat "$STATE/alpha-canonical.handoff")"
 ptr=$(cat "$STATE/alpha-canonical.handoff")
 has "$ptr" '^# set-at 1111111111$' \
   && ok "keeps the pointer's original set-at stamp" \
   || bad "restamped the pointer" "a fresh stamp defeats the freshness gate: $ptr"
 
-printf '\n== places a chain staged together ==\n'
-setup
-B=2026-09-27-1300-alpha-canonical-park.md; C=2026-09-27-1200-alpha-canonical-park.md
-handoff "$STG/$C" 2026-09-01-0900-alpha-canonical-park.md
-handoff "$STG/$B" "$C"
+printf '\n== a second park replaces the file, and Git keeps the first ==\n'
+B=2026-09-28-0900-alpha-canonical-park.md
+handoff "$STG/$B" ''; printf 'second park\n' >> "$STG/$B"
+cp "$STG/$B" "$TMP/case/second.orig"
+printf '%s\n# set-at 3333333333\n' "$STG/$B" > "$STATE/alpha-canonical.handoff"
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$B" ] && [ -f "$HO/$C" ] \
-  && ok "a predecessor placed in the same run resolves the chain" || bad "chain not placed" "rc=$rc: $out"
+[ "$rc" -eq 0 ] && cmp -s "$TMP/case/second.orig" "$AO" && [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$AO" ] \
+  && has "$(cat "$STATE/alpha-canonical.handoff")" 'set-at 3333333333' \
+  && ok "the file now holds the second park, and the pointer still names it with its stamp" || bad "not replaced" "rc=$rc: $out"
+[ "$(git -C "$R" rev-list --count HEAD -- program/handoffs/alpha-canonical.md)" = 2 ] \
+  && git -C "$R" show HEAD~1:program/handoffs/alpha-canonical.md | cmp -s - "$TMP/case/first.orig" \
+  && ok "the first park is in the file's history" || bad "history lost" "$(git -C "$R" log --oneline)"
+# Placing took the staging copies that are in the file's history; another place has nothing to do.
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$STG/$A" ] && [ ! -e "$STG/$B" ] && has "$out" 'nothing to place' && grep -q 'second park' "$AO" \
+  && ok "staging copies whose content is in the file's history are removed, and the file is not touched" || bad "staging not pruned" "$(ls "$STG")"
 
-printf '\n== a placement of many handoffs commits each on its own, oldest first ==\n'
-# One commit per file, so a repository's commit gate refusing one file cannot block the others (the
-# next case); each commit passes commit-msg-lint and names its file.
+printf '\n== several parks staged together are placed oldest first, one commit each ==\n'
 setup
-handoff "$STG/2026-09-27-1200-alpha-canonical-park.md" 2026-09-01-0900-alpha-canonical-park.md
-handoff "$STG/2026-09-27-1300-alpha-canonical-park.md" 2026-09-27-1200-alpha-canonical-park.md
-handoff "$STG/2026-09-27-1400-alpha-canonical-park.md" 2026-09-27-1300-alpha-canonical-park.md
+handoff "$STG/2026-09-27-1200-alpha-canonical-park.md" ''; printf 'one\n' >> "$STG/2026-09-27-1200-alpha-canonical-park.md"
+handoff "$STG/2026-09-27-1300-alpha-canonical-park.md" ''; printf 'two\n' >> "$STG/2026-09-27-1300-alpha-canonical-park.md"
+handoff "$STG/2026-09-27-1400-alpha-canonical-park.md" ''; printf 'three\n' >> "$STG/2026-09-27-1400-alpha-canonical-park.md"
 before=$(commits)
 out=$("$TOOL" place 2>&1); rc=$?
 subjects=$(git -C "$R" log -3 --reverse --format=%s)
 expect=$(printf 'docs(handoffs): place %s from staging\n' 2026-09-27-1200-alpha-canonical-park.md \
   2026-09-27-1300-alpha-canonical-park.md 2026-09-27-1400-alpha-canonical-park.md)
 [ "$rc" -eq 0 ] && [ "$(commits)" = $((before + 3)) ] && [ "$subjects" = "$expect" ] \
-  && ok "three handoffs, three commits, oldest first, each naming its file" \
+  && ok "three parks, three commits, oldest first, each naming its staged file" \
   || bad "a many-file placement is not one commit per file in order" "rc=$rc: $subjects"
 lint_ok=1
 for i in 0 1 2; do
@@ -125,8 +133,8 @@ done
 [ "$lint_ok" = 1 ] && ok "each placement commit passes commit-msg-lint" \
   || bad "a placement commit fails commit-msg-lint" "$subjects"
 names=$(git -C "$R" show --name-only --format= HEAD)
-[ "$names" = "program/handoffs/2026-09-27-1400-alpha-canonical-park.md" ] \
-  && ok "each commit holds only its own file" || bad "a placement commit holds other files" "$names"
+[ "$names" = "program/handoffs/alpha-canonical.md" ] && grep -q three "$AO" \
+  && ok "each commit holds only the seat's file, and the last park is what it holds" || bad "a placement commit holds other files" "$names"
 
 printf '\n== a commit the repository refuses for one handoff places the others ==\n'
 # 2026-12-06 22:59: the notes repository's codespell gate refused one seat's handoff, and the single
@@ -141,31 +149,31 @@ done
 HOOK
 chmod +x "$TMP/case/nohooks/pre-commit"
 A=2026-09-27-1200-alpha-canonical-park.md; B=2026-09-27-1300-beta-canonical-park.md
-handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md; printf 'REFUSE-ME\n' >> "$STG/$A"
+handoff "$STG/$A" ''; printf 'REFUSE-ME\n' >> "$STG/$A"
 handoff "$STG/$B" ''
 printf '%s\n# set-at 1111111111\n' "$STG/$A" > "$STATE/alpha-canonical.handoff"
 printf '%s\n# set-at 2222222222\n' "$STG/$B" > "$STATE/beta-canonical.handoff"
 before=$(commits)
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 1 ] && [ -f "$HO/$B" ] && [ "$(commits)" = $((before + 1)) ] \
-  && git -C "$R" ls-files --error-unmatch "program/handoffs/$B" >/dev/null 2>&1 \
+[ "$rc" -eq 1 ] && [ -f "$BO" ] && [ "$(commits)" = $((before + 1)) ] \
+  && git -C "$R" ls-files --error-unmatch "program/handoffs/beta-canonical.md" >/dev/null 2>&1 \
   && ok "the other seat's handoff is placed and committed; exit 1" || bad "a refused file blocked the other" "rc=$rc: $out"
-[ ! -e "$HO/$A" ] && [ -f "$STG/$A" ] && [ -z "$(git -C "$R" diff --cached --name-only)" ] \
+[ ! -e "$AO" ] && [ -f "$STG/$A" ] && [ -z "$(git -C "$R" diff --cached --name-only)" ] \
   && has "$out" "NOT-PLACED.*$A" && has "$out" 'test gate' \
   && ok "the refused handoff is taken back, unstaged, left in staging, and named with git's reason" \
   || bad "the refused handoff was not taken back cleanly" "rc=$rc: $out; index: $(git -C "$R" diff --cached --name-only)"
-[ "$(first_line "$STATE/beta-canonical.handoff")" = "$HO/$B" ] \
+[ "$(first_line "$STATE/beta-canonical.handoff")" = "$BO" ] \
   && [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$STG/$A" ] \
   && ok "only the placed handoff's pointer moves" \
   || bad "pointers" "alpha: $(first_line "$STATE/alpha-canonical.handoff"); beta: $(first_line "$STATE/beta-canonical.handoff")"
 # The gate's cause fixed, a later place places it.
-sed -i.bak '/REFUSE-ME/d' "$STG/$A"; rm -f "$STG/$A.bak"
+sed -i.bak '/REFUSE-ME/d' "$STG/$A"; rm -f "${STG:?}/${A:?}.bak"
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$A" ] && [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$HO/$A" ] \
+[ "$rc" -eq 0 ] && [ -f "$AO" ] && [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$AO" ] \
   && ok "...and once fixed, a later place places it" || bad "later place after a refusal" "rc=$rc: $out"
 
-printf '\n== a successor of a handoff whose commit was refused stays in staging too ==\n'
-# Placing it would commit a handoff whose predecessor resolves nowhere: a broken chain.
+printf '\n== a later park of a seat whose earlier park was refused stays in staging too ==\n'
+# Placed alone, it would be replaced by the earlier park at the next place.
 setup
 cat > "$TMP/case/nohooks/pre-commit" <<'HOOK'
 #!/bin/sh
@@ -175,98 +183,73 @@ done
 HOOK
 chmod +x "$TMP/case/nohooks/pre-commit"
 C=2026-09-27-1200-alpha-canonical-park.md; D=2026-09-27-1300-alpha-canonical-park.md
-handoff "$STG/$C" 2026-09-01-0900-alpha-canonical-park.md; printf 'REFUSE-ME\n' >> "$STG/$C"
-handoff "$STG/$D" "$C"
+handoff "$STG/$C" ''; printf 'REFUSE-ME\n' >> "$STG/$C"
+handoff "$STG/$D" ''
 before=$(commits)
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 1 ] && [ ! -e "$HO/$C" ] && [ ! -e "$HO/$D" ] && [ -f "$STG/$D" ] && [ "$(commits)" = "$before" ] \
-  && has "$out" "NOT-PLACED.*$D.*supersedes $C" \
-  && ok "the successor is not placed, and says which predecessor held it back" \
-  || bad "a successor of a refused handoff was placed" "rc=$rc: $out"
+[ "$rc" -eq 1 ] && [ ! -e "$AO" ] && [ -f "$STG/$D" ] && [ "$(commits)" = "$before" ] \
+  && has "$out" "NOT-PLACED.*$D.*earlier handoff of alpha-canonical, $C" \
+  && ok "the later park is not placed, and says which earlier one held it back" \
+  || bad "a later park of a refused one was placed" "rc=$rc: $out"
 
-printf '\n== refuses a broken chain ==\n'
+printf '\n== the chain is Git history: no Supersedes line, no BROKEN-CHAIN ==\n'
 setup
 D=2026-09-27-1400-beta-canonical-park.md
-handoff "$STG/$D" 2026-09-20-0100-beta-canonical-park.md
+handoff "$STG/$D" 2026-09-20-0100-beta-canonical-park.md      # names a file nowhere
 printf '%s\n# set-at 2222222222\n' "$STG/$D" > "$STATE/beta-canonical.handoff"
-before=$(commits)
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -ne 0 ] && has "$out" 'BROKEN-CHAIN.*2026-09-20-0100-beta-canonical-park.md' \
-  && ok "names the predecessor that resolves nowhere, and exits non-zero" || bad "broken chain not reported" "rc=$rc: $out"
-[ ! -e "$HO/$D" ] && [ "$(commits)" = "$before" ] \
-  && ok "places nothing for it" || bad "placed a handoff with a dangling predecessor" "a copy that succeeded is the failure"
-[ "$(first_line "$STATE/beta-canonical.handoff")" = "$STG/$D" ] \
-  && ok "leaves its pointer on the staged copy" || bad "moved the pointer of an unplaced handoff" ""
+[ "$rc" -eq 0 ] && [ -f "$BO" ] && ! has "$out" 'BROKEN-CHAIN' \
+  && ok "a Supersedes line naming a missing file no longer holds a placement back" || bad "dangling Supersedes refused" "rc=$rc: $out"
+setup
+handoff "$STG/$D" ''
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ -f "$BO" ] \
+  && ok "a handoff with no Supersedes line is placed" || bad "no Supersedes line refused" "rc=$rc: $out"
 out=$("$TOOL" place --accept-broken-chain 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$D" ] && has "$out" 'BROKEN-CHAIN' \
-  && ok "--accept-broken-chain places it and still names the gap" || bad "override did not work" "rc=$rc: $out"
+[ "$rc" -ne 0 ] && has "$out" 'unknown argument' \
+  && ok "--accept-broken-chain is gone" || bad "retired option still accepted" "rc=$rc: $out"
 
-# `init` writes a first-launch stub into $FLEET_STATE/stub-handoffs, and the seat's first park names
-# it as its predecessor. It is not in the handoffs tree, yet it is not a broken link.
-printf '\n== a predecessor that is the first-launch stub counts as resolved ==\n'
+printf '\n== a pointer that names an old dated handoff still resolves ==\n'
 setup
-S=2026-09-26-120000-beta-canonical-stub.md
-mkdir -p "$STATE/stub-handoffs"; printf '# stub\n' > "$STATE/stub-handoffs/$S"
-D=2026-09-27-1400-beta-canonical-park.md
-handoff "$STG/$D" "$S"
+printf '%s\n# set-at 1000000000\n' "$HO/2026-09-01-0900-alpha-canonical-park.md" > "$STATE/alpha-canonical.handoff"
+out=$("$TOOL" handoff alpha-canonical 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$out" = "$HO/2026-09-01-0900-alpha-canonical-park.md" ] \
+  && ok "handoff prints the dated file" || bad "dated pointer did not resolve" "rc=$rc: $out"
+handoff "$STG/$A" ''
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$D" ] && ! has "$out" BROKEN-CHAIN \
-  && ok "a park superseding the init stub is placed" || bad "stub predecessor reported broken" "rc=$rc: $out"
-setup
-handoff "$STG/$D" "$S"
-out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -ne 0 ] && has "$out" "BROKEN-CHAIN.*$S" && [ ! -e "$HO/$D" ] \
-  && ok "control: a predecessor found nowhere (stub folder empty) is still reported" || bad "missing stub accepted" "rc=$rc: $out"
+[ "$rc" -eq 0 ] && [ -f "$HO/2026-09-01-0900-alpha-canonical-park.md" ] \
+  && [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$HO/2026-09-01-0900-alpha-canonical-park.md" ] \
+  && ok "placing a staged park leaves the dated file, and the pointer of a seat that did not stage it, alone" || bad "dated pointer disturbed" "rc=$rc: $out"
 
-printf '\n== --accept-broken-chain NAME accepts only that predecessor ==\n'
+printf '\n== a placed copy with uncommitted changes is not overwritten ==\n'
 setup
-D=2026-09-27-1400-beta-canonical-park.md; M=2026-09-20-0100-beta-canonical-park.md
-handoff "$STG/$D" "$M"
-out=$("$TOOL" place --accept-broken-chain 2026-09-20-0200-other-park.md 2>&1); rc=$?
-[ "$rc" -ne 0 ] && [ ! -e "$HO/$D" ] && has "$out" "BROKEN-CHAIN.*$M" \
-  && ok "naming a different file does not accept the gap" || bad "wrong name accepted" "rc=$rc: $out"
-out=$("$TOOL" place --accept-broken-chain "$M" 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$D" ] && has "$out" 'BROKEN-CHAIN' \
-  && ok "naming the missing predecessor places it and still names the gap" || bad "named acceptance failed" "rc=$rc: $out"
+handoff "$STG/$A" ''
+printf 'x\n' > "$AO"; git -C "$R" add "$AO"; git -C "$R" commit -q -m 'docs(handoffs): earlier'
+printf 'hand edit\n' >> "$AO"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && has "$out" 'NOT-PLACED.*uncommitted changes' && grep -q 'hand edit' "$AO" && [ -f "$STG/$A" ] \
+  && ok "refused, the edit kept, the staged copy kept" || bad "overwrote uncommitted work" "rc=$rc: $out"
 
-# The word "supersedes" inside prose is not a Supersedes line: a draft saying "this supersedes the
-# layout in `AGENTS.md`" was refused for a predecessor named AGENTS.md.
-printf '\n== prose that says "supersedes" is not a Supersedes line ==\n'
+printf '\n== an untracked file at the placed name is not overwritten ==\n'
 setup
-A=2026-09-27-1200-alpha-canonical-park.md
-{ printf '# Park\n\n**Parked.** Supersedes `2026-09-01-0900-alpha-canonical-park.md`.\n\n'
-  printf 'The new layout supersedes the old one in `AGENTS.md` and `docs/plan.md`.\n'; } > "$STG/$A"
+handoff "$STG/$A" ''
+printf 'hand-written\n' > "$AO"
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$A" ] && ! has "$out" BROKEN-CHAIN \
-  && ok "prose mentioning supersedes and a file does not name a predecessor" || bad "prose read as a Supersedes line" "rc=$rc: $out"
+[ "$rc" -eq 1 ] && has "$out" 'NOT-PLACED.*is in no commit' && grep -q 'hand-written' "$AO" && [ -f "$STG/$A" ] \
+  && ok "refused, the untracked text kept, the staged copy kept" || bad "overwrote an untracked file" "rc=$rc: $out"
+cp "$STG/$A" "$AO"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && git -C "$R" ls-files --error-unmatch -- "$AO" >/dev/null 2>&1 \
+  && ok "what an interrupted run left there is placed and committed" || bad "stuck on its own copy" "rc=$rc: $out"
 setup
-printf '# Park\n\nThis supersedes the layout in `AGENTS.md`.\n' > "$STG/$A"
+handoff "$STG/$A" ''; printf 'the older one\n' >> "$STG/$A"
+NEWER=2099-01-01-0000-alpha-canonical-park.md
+handoff "$STG/$NEWER" ''; printf 'the newer one\n' >> "$STG/$NEWER"
+cp "$STG/$NEWER" "$AO"
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$A" ] \
-  && ok "a prose-only mention leaves no predecessor to resolve" || bad "prose-only draft refused" "rc=$rc: $out"
-setup
-printf '# Park\n\nThe plan supersedes `docs/old-plan.md` in two places.\n' > "$STG/$A"
-out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$A" ] && ! has "$out" BROKEN-CHAIN \
-  && ok "mid-sentence 'supersedes \`x.md\`' is prose, not a Supersedes line" || bad "mid-sentence supersedes read as a predecessor" "rc=$rc: $out"
-setup
-{ printf '# Park\n\n- supersedes `2026-09-20-0100-beta-canonical-park.md`\n'; } > "$STG/$A"
-out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -ne 0 ] && has "$out" "BROKEN-CHAIN.*2026-09-20-0100-beta" \
-  && ok "control: a Supersedes line (list item form) is still read" || bad "real Supersedes line not read" "rc=$rc: $out"
-
-# The successor of a refused handoff must be refused too: its predecessor is staged in this run, so a
-# single pass that reaches the successor FIRST counts it resolved and places it, then drops the
-# predecessor. The successor's name sorts first here on purpose; in chain order a single pass
-# happens to get it right, which is how a test with realistic names passed against a one-pass loop.
-printf '\n== a successor of a refused handoff is refused too ==\n'
-setup
-E=2026-09-27-1300-beta-canonical-park.md
-handoff "$STG/$D" 2026-09-20-0100-beta-canonical-park.md
-handoff "$STG/$E" "$D"
-out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -ne 0 ] && [ ! -e "$HO/$D" ] && [ ! -e "$HO/$E" ] && has "$out" "BROKEN-CHAIN.*$E" \
-  && ok "refuses the whole broken chain, naming each link" || bad "placed a successor whose predecessor was refused" "rc=$rc: $out"
+[ "$rc" -eq 0 ] && grep -q 'the newer one' "$AO" && git -C "$R" diff --quiet HEAD -- "$AO" \
+  && [ "$(git -C "$R" log --format=%h -- "$AO" | wc -l)" -eq 2 ] \
+  && ok "placements made with place-commit off are committed in order once it is on" || bad "stuck on, or reordered, its own placements" "rc=$rc: $out"
 
 printf '\n== leaves a non-handoff draft for a judgment call ==\n'
 setup
@@ -280,11 +263,12 @@ listing=$(ls "$HO")
 
 printf '\n== --dry-run changes nothing ==\n'
 setup
-handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md
+A=2026-09-27-1200-alpha-canonical-park.md
+handoff "$STG/$A" ''
 printf '%s\n# set-at 1111111111\n' "$STG/$A" > "$STATE/alpha-canonical.handoff"
 before=$(commits); ptr_before=$(cat "$STATE/alpha-canonical.handoff")
 out=$("$TOOL" place --dry-run 2>&1); rc=$?
-[ "$rc" -eq 0 ] && has "$out" "would place.*$A" && [ ! -e "$HO/$A" ] && [ "$(commits)" = "$before" ] \
+[ "$rc" -eq 0 ] && has "$out" "would place.*$A.*alpha-canonical.md" && [ ! -e "$AO" ] && [ "$(commits)" = "$before" ] \
   && [ "$(cat "$STATE/alpha-canonical.handoff")" = "$ptr_before" ] \
   && ok "reports the plan and touches nothing" || bad "dry run acted or was silent" "rc=$rc: $out"
 
@@ -310,19 +294,41 @@ ptr=$(cat "$STATE/alpha-canonical.handoff")
   && ok "points the canonical at it with a fresh stamp (a genuine new recording)" || bad "pointer not recorded" "$ptr"
 stamp=$(sed -n 's/^# set-at //p' "$STATE/alpha-canonical.handoff")
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$sbase" ] && [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$HO/$sbase" ] \
+[ "$rc" -eq 0 ] && cmp -s "$SRC" "$AO" && [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$AO" ] \
   && has "$(cat "$STATE/alpha-canonical.handoff")" "set-at $stamp" \
-  && ok "place then moves it and keeps the stamp stage recorded" || bad "stage -> place did not chain" "rc=$rc: $out"
+  && ok "place then moves it to <seat>.md and keeps the stamp stage recorded" || bad "stage -> place did not chain" "rc=$rc: $out"
 
-printf '\n== stage refuses what would break the chain or the fleet ==\n'
+printf '\n== stage records what follows the park (status shows it: test-fleet-canonicals.py) ==\n'
+setup
+printf 'alpha-canonical\n' > "$TMP/case/roster"; export CANONICAL_ROSTER="$TMP/case/roster"
+SRC="$TMP/case/draft.md"
+{ printf '# Park\n\n**What follows this park: (2) stop, back at 06:00.**\n\n## First part\nbody\n\n## Second part\nbody\n\n## Third part\nbody\n'; } > "$SRC"
+out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$STATE/alpha-canonical.follows" 2>/dev/null)" = '**What follows this park: (2) stop, back at 06:00.**' ] \
+  && ok "a park leaves the seat's follow line in <seat>.follows" || bad "follow line not recorded" "rc=$rc: $out"
+handoff "$TMP/case/ref.md" ''
+"$TOOL" stage alpha-canonical "$TMP/case/ref.md" --kind checkpoint >/dev/null 2>&1
+[ "$(cat "$STATE/alpha-canonical.follows" 2>/dev/null)" = '**What follows this park: (2) stop, back at 06:00.**' ] \
+  && ok "a checkpoint leaves the record alone" || bad "checkpoint rewrote the record" "$(cat "$STATE/alpha-canonical.follows")"
+sed -i.bak 's/(2) stop, back at 06:00/(3) stop, no return planned/' "$SRC"; rm -f "${SRC:?}.bak"
+FLEET_STAGE_STAMP=2026-09-30-0700 "$TOOL" stage alpha-canonical "$SRC" >/dev/null 2>&1
+[ "$(cat "$STATE/alpha-canonical.follows")" = '**What follows this park: (3) stop, no return planned.**' ] \
+  && ok "the next park replaces the record" || bad "record not replaced" "$(cat "$STATE/alpha-canonical.follows")"
+printf '# Park\n\n## First part\nx\n\n## Second part\nx\n\n## Third part\nx\n' > "$TMP/case/nofollow.md"
+out=$(FLEET_STAGE_STAMP=2026-09-30-0800 "$TOOL" stage alpha-canonical "$TMP/case/nofollow.md" 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'What follows this park' \
+  && ok "a park with no follow line is still refused (the other checks stay)" || bad "follow check dropped" "rc=$rc: $out"
+
+printf '\n== stage asks for no Supersedes line, and refuses what would break the fleet ==\n'
 setup
 printf '%s\n# set-at 1000000000\n' "$HO/2026-09-01-0900-alpha-canonical-park.md" > "$STATE/alpha-canonical.handoff"
 handoff "$TMP/case/nochain.md" ''
 out=$("$TOOL" stage alpha-canonical "$TMP/case/nochain.md" 2>&1); rc=$?
 staged=$(find "$STG" -name '*.md')
-[ "$rc" -ne 0 ] && [ -z "$staged" ] && has "$out" '2026-09-01-0900-alpha-canonical-park.md' \
-  && ok "refuses content that does not supersede the current pointer, naming the file to cite" \
-  || bad "staged a handoff that breaks the chain" "rc=$rc: $out"
+[ "$rc" -eq 0 ] && [ -n "$staged" ] && ! grep -qi supersede <<< "$out" \
+  && ok "stages a park that names no predecessor, over a pointer at an old dated handoff" \
+  || bad "stage still asks for a Supersedes line" "rc=$rc: $out"
+rm -f "${STG:?}"/*.md
 out=$("$TOOL" stage no-such-canonical "$TMP/case/nochain.md" 2>&1); rc=$?
 [ "$rc" -ne 0 ] && has "$out" 'no-such-canonical' \
   && ok "refuses a name that is not a declared canonical" || bad "staged for an unknown canonical" "rc=$rc: $out"
@@ -330,10 +336,9 @@ out=$("$TOOL" stage no-such-canonical "$TMP/case/nochain.md" 2>&1); rc=$?
 export FLEET_STAGE_STAMP=2026-09-27-1600
 rm -f "$STATE/beta-canonical.handoff"; handoff "$TMP/case/first.md" ''
 out=$("$TOOL" stage beta-canonical "$TMP/case/first.md" 2>&1); rc=$?
-[ "$rc" -eq 0 ] && ok "a canonical with no pointer yet starts a chain without citing one" || bad "first handoff refused" "rc=$rc: $out"
-# The second call cites the first as its predecessor, so the chain check passes and only the
-# overwrite guard can refuse it. Without that, the chain check refused it and the case proved nothing.
-handoff "$TMP/case/second.md" 2026-09-27-1600-beta-canonical-park.md
+[ "$rc" -eq 0 ] && ok "a canonical with no pointer yet stages" || bad "first handoff refused" "rc=$rc: $out"
+handoff "$TMP/case/second.md" ''
+printf 'other\n' >> "$TMP/case/second.md"
 out=$("$TOOL" stage beta-canonical "$TMP/case/second.md" 2>&1); rc=$?
 n=$(find "$STG" -name '*-beta-canonical-park.md' | wc -l | tr -d '[:space:]')
 [ "$rc" -ne 0 ] && [ "$n" = 1 ] && has "$out" 'already exists' \
@@ -352,10 +357,10 @@ handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md
 printf '%s\n# set-at 1111111111\n' "$STG/$A" > "$STATE/alpha-canonical.handoff"
 before=$(commits)
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && cmp -s "$STG/$A" "$HO/$A" && [ "$(commits)" = "$before" ] \
+[ "$rc" -eq 0 ] && cmp -s "$STG/$A" "$AO" && [ "$(commits)" = "$before" ] \
   && ok "copies the handoff and makes no commit" || bad "commit-off placement wrong" "rc=$rc: $out"
 has "$out" 'not committed' && ok "says it did not commit" || bad "silent about the missing commit" "$out"
-[ "$(first_line "$STATE/alpha-canonical.handoff")" = "$HO/$A" ] && has "$(cat "$STATE/alpha-canonical.handoff")" '^# set-at 1111111111$' \
+[ "$(first_line "$STATE/alpha-canonical.handoff")" = "$AO" ] && has "$(cat "$STATE/alpha-canonical.handoff")" '^# set-at 1111111111$' \
   && ok "still repoints, keeping the original stamp" || bad "pointer not moved without a commit" "$(cat "$STATE/alpha-canonical.handoff")"
 export FLEET_PLACE_COMMIT=true
 
@@ -367,7 +372,7 @@ printf '# a comment\n\nhandoffs = %s\nhandoffs-search = %s\nhub = hub-canonical\
 export FLEET_CANONICALS_CONFIG="$CFG"
 handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$A" ] && [ "$(commits)" = 2 ] \
+[ "$rc" -eq 0 ] && [ -f "$AO" ] && [ "$(commits)" = 2 ] \
   && ok "places into the configured directory and commits as configured" || bad "config file not read by place" "rc=$rc: $out"
 SRC="$TMP/case/draft.md"; handoff "$SRC" ''
 rm -f "$STATE/beta-canonical.handoff"
@@ -385,7 +390,7 @@ printf 'handoffs = %s\nhandoffs-search = %s\nplace-commit = true\n' "$TMP/case/e
 export FLEET_CANONICALS_CONFIG="$TMP/case/config"
 handoff "$STG/$A" 2026-09-01-0900-alpha-canonical-park.md
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$A" ] && [ ! -e "$TMP/case/elsewhere/$A" ] \
+[ "$rc" -eq 0 ] && [ -f "$AO" ] && [ ! -e "$TMP/case/elsewhere/$A" ] \
   && ok "FLEET_HANDOFFS_DIR wins over the file's handoffs" || bad "the file overrode the variable" "rc=$rc: $out"
 
 printf '\n== nothing configured ==\n'
@@ -407,7 +412,7 @@ out=$("$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
 printf '\n== stage runs the configured check on the draft ==\n'
 setup
 CHK="$TMP/case/check"
-printf '#!/bin/sh\nprintf "%%s\\n" "$1" > "%s"\ngrep -q BADWORD "$1" && { echo "draft.md:3: BADWORD ==> fixed"; exit 1; }\nexit 0\n' "$TMP/case/checked" > "$CHK"
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" > "%s"\ncp "$1" "%s"\ngrep -q BADWORD "$1" && { echo "draft.md:3: BADWORD ==> fixed"; exit 1; }\nexit 0\n' "$TMP/case/checked" "$TMP/case/seen" > "$CHK"
 chmod +x "$CHK"
 export FLEET_STAGE_CHECK="$CHK"
 SRC="$TMP/case/draft.md"; handoff "$SRC" ''; printf 'a BADWORD in it\n' >> "$SRC"
@@ -419,8 +424,10 @@ staged=$(find "$STG" -name '*-beta-canonical-*.md')
   || bad "staged a draft its check refused" "rc=$rc: $out"
 has "$out" 'BADWORD ==> fixed' && has "$out" "$CHK" \
   && ok "prints the check's own findings and names the check" || bad "the refusal hides what failed" "$out"
-[ "$(cat "$TMP/case/checked" 2>/dev/null)" = "$SRC" ] \
-  && ok "hands the check the draft's path" || bad "the check was not given the draft" "$(cat "$TMP/case/checked" 2>/dev/null)"
+given=$(cat "$TMP/case/checked" 2>/dev/null)
+[ "$given" != "$SRC" ] && [ "${given##*/}" = "${SRC##*/}" ] && [ ! -e "$given" ] && cmp -s "$TMP/case/seen" "$SRC" \
+  && ok "hands the check a copy of the draft, under its name, and removes it" \
+  || bad "the check was not given a copy of the draft" "$given"
 handoff "$SRC" ''
 out=$("$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -n "$(find "$STG" -name '*-beta-canonical-*.md')" ] \
@@ -570,6 +577,31 @@ FOLLOWLINE='**What follows this park: (2) stop, brought back tomorrow morning, h
 draft "$good1" "$good2" "$good3"
 reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ok "a line carrying held: is read, since stage checks the form of the line and not its meaning" || bad "a line with held: was refused" "rc=$rc: $out"
+! has "$out" 'warning' && ok "... and gives no warning, since the line itself holds the seat" || bad "a held line was warned of" "$out"
+
+printf '\n== stage warns of a held marker below the "What follows this park" line ==\n'
+# `follow` reads the hold only on that line, so a marker on the next line holds nothing.
+for below in 'held: the human is working live with this seat.' 'Jeremy is working live with this seat.'; do
+  FOLLOWLINE="**What follows this park: (1) refresh now.**
+$below"
+  prep; draft "$good1" "$good2" "$good3"
+  reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && [ -n "$(find "$STG" -name '*.md')" ] && ok "a marker below the line is staged, not refused ($below)" || bad "a marker below the line was refused" "rc=$rc: $out"
+  has "$out" 'warning  stage: line 5 says the seat is held' && has "$out" "$below" && has "$out" 'Move the marker onto that line' \
+    && ok "... with a warning naming the line, quoting it, and saying to move it" || bad "no warning for a marker below the line" "$out"
+done
+FOLLOWLINE='**What follows this park: (1) refresh now.**
+Jeremy is not working live with this seat tonight.'
+prep; draft "$good1" "$good2" "$good3"
+reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ! has "$out" 'warning' && ok "a line below saying the human is not working live gives no warning" || bad "a negated line was warned of" "rc=$rc: $out"
+FOLLOWLINE='**What follows this park: (1) refresh now.**'
+prep
+printf '{"forms": {"handoff": {"parts": ["First part", "Second part", "Third part"], "max_lines": 60}}}\n' > "$FORMS"
+{ printf '# Park\n\nSupersedes `%s`.\n%s\n' "$BP" "$FOLLOWLINE"; filler 11; printf 'held: the human is working live with this seat.\n'; for t in "$good1" "$good2" "$good3"; do printf '%s\n' "$t"; done; } > "$SRC"
+sed -n 16p "$SRC" | grep -q '^held:' || bad "the fixture's marker is not on line 16" "$(sed -n 16p "$SRC")"
+reset; out=$("$TOOL" stage alpha-canonical "$SRC" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ! has "$out" 'warning' && ok "a marker past the first 15 lines gives no warning" || bad "a marker on line 16 was warned of" "rc=$rc: $out"
 FOLLOWLINE='**What follows this park: (1) refresh now.**'
 # Without the file that reads the line, the check cannot run, and a check that does not run must refuse.
 prep; draft "$good1" "$good2" "$good3"
@@ -686,9 +718,12 @@ printf '\n== a staged handoff edited after it was placed ==\n'
 # pointer to the staging copy. `place` said "nothing to place" (the name was already placed), so the
 # committed copy kept the old text and the pointer kept naming staging, until the hub fixed it by hand.
 E=2026-09-28-1200-alpha-canonical-park.md
-placed_at() { # place $E through the tool, its commit dated $1
-  handoff "$STG/$E" 2026-09-01-0900-alpha-canonical-park.md
-  GIT_COMMITTER_DATE="$1" GIT_AUTHOR_DATE="$1" "$TOOL" place >/dev/null 2>&1
+# Since there is one file for each seat, `place` no longer writes a dated name; a handoff placed that way
+# before (and edited in staging since) is built by hand here, committed as a placement was.
+placed_at() { # a dated placement of $E, its commit dated $1
+  handoff "$STG/$E" ''
+  cp "$STG/$E" "$HO/$E"; git -C "$R" add "$HO/$E"
+  GIT_COMMITTER_DATE="$1" GIT_AUTHOR_DATE="$1" git -C "$R" commit -q -m "docs(handoffs): place $E from staging" -- "$HO/$E"
 }
 setup
 placed_at "2026-01-01T00:00:00Z"
@@ -721,8 +756,9 @@ lint_head && ok "the re-placement commit is a Conventional Commit" \
 # handoff stayed unplaced. A 56-character name is the case.
 setup
 K=2026-09-28-1200-a-longer-named-project-canonical-park.md
-handoff "$STG/$K" 2026-09-01-0900-alpha-canonical-park.md
-GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" "$TOOL" place >/dev/null 2>&1
+handoff "$STG/$K" ''
+cp "$STG/$K" "$HO/$K"; git -C "$R" add "$HO/$K"
+GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" git -C "$R" commit -q -m "docs(handoffs): place $K from staging" -- "$HO/$K"
 printf 'edited after placing\n' >> "$STG/$K"
 out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && grep -q 'edited after placing' "$HO/$K" && lint_head \
@@ -784,13 +820,13 @@ lockcase() { setup; handoff "$STG/$L" 2026-09-01-0900-alpha-canonical-park.md
 
 lockcase; lockshim commit 2
 out=$(PATH="$TMP/case/shim:$PATH" "$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$L" ] && [ "$(commits)" = 2 ] && has "$out" "committed" \
+[ "$rc" -eq 0 ] && [ -f "$AO" ] && [ "$(commits)" = 2 ] && has "$out" "committed" \
   && ok "a lock held for two tries is waited out: placed and committed" || bad "did not retry a held lock" "rc=$rc: $out"
 
 lockcase; lockshim commit 99
 before=$(commits)
 out=$(PATH="$TMP/case/shim:$PATH" "$TOOL" place 2>&1); rc=$?
-[ "$rc" -ne 0 ] && has "$out" 'index.lock' && [ ! -e "$HO/$L" ] && [ -f "$STG/$L" ] && [ "$(commits)" = "$before" ] \
+[ "$rc" -ne 0 ] && has "$out" 'index.lock' && [ ! -e "$AO" ] && [ -f "$STG/$L" ] && [ "$(commits)" = "$before" ] \
   && ok "a lock that outlasts the retries exits non-zero, names it, and removes the copy it made" \
   || bad "lock outlasted the retries" "rc=$rc: $out"
 [ -z "$(git -C "$R" diff --cached --name-only)" ] && ok "...and leaves nothing staged" \
@@ -798,32 +834,126 @@ out=$(PATH="$TMP/case/shim:$PATH" "$TOOL" place 2>&1); rc=$?
 [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$STG/$L" ] && ok "...and the pointer where it was" \
   || bad "moved the pointer of a handoff it rolled back" ""
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$L" ] && ! has "$out" 'placed nothing' && [ "$(commits)" = $((before + 1)) ] \
+[ "$rc" -eq 0 ] && [ -f "$AO" ] && ! has "$out" 'placed nothing' && [ "$(commits)" = $((before + 1)) ] \
   && ok "a later place, lock gone, places it" || bad "a later place did not place it" "rc=$rc: $out"
 
 # A real lock file, held from the start: git itself refuses the `add`.
 lockcase; : > "$R/.git/index.lock"
 before=$(commits)
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -ne 0 ] && has "$out" 'index.lock' && [ ! -e "$HO/$L" ] && [ -f "$R/.git/index.lock" ] \
+[ "$rc" -ne 0 ] && has "$out" 'index.lock' && [ ! -e "$AO" ] && [ -f "$R/.git/index.lock" ] \
   && ok "a real held lock: exit non-zero, the copy removed, the other session's lock left alone" \
   || bad "real held lock" "rc=$rc: $out"
 rm -f "$R/.git/index.lock"
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -f "$HO/$L" ] && [ "$(commits)" = $((before + 1)) ] \
+[ "$rc" -eq 0 ] && [ -f "$AO" ] && [ "$(commits)" = $((before + 1)) ] \
   && ok "...and a later place places it" || bad "later place after a real lock" "rc=$rc: $out"
 
-# A re-placement that cannot commit restores the committed copy, not just removes the new one.
+# A placement that cannot commit restores the file it replaced, not just removes the new copy.
 lockcase; E2=2026-09-28-1300-alpha-canonical-park.md
-handoff "$STG/$E2" 2026-09-01-0900-alpha-canonical-park.md
-GIT_COMMITTER_DATE=2026-01-01T00:00:00Z GIT_AUTHOR_DATE=2026-01-01T00:00:00Z "$TOOL" place >/dev/null 2>&1
-printf 'edited after placing\n' >> "$STG/$E2"
+printf 'earlier park\n' > "$AO"; git -C "$R" add "$AO"; git -C "$R" commit -q -m 'docs(handoffs): earlier park'
+handoff "$STG/$E2" ''
 lockshim commit 99
-before_text=$(cat "$HO/$E2")
 out=$(PATH="$TMP/case/shim:$PATH" "$TOOL" place 2>&1); rc=$?
-[ "$rc" -ne 0 ] && [ "$(cat "$HO/$E2")" = "$before_text" ] && [ -z "$(git -C "$R" diff --cached --name-only)" ] \
-  && ok "a rolled-back re-placement restores the committed copy" || bad "re-placement rollback" "rc=$rc: $out"
+[ "$rc" -ne 0 ] && [ "$(cat "$AO")" = 'earlier park' ] && [ -z "$(git -C "$R" diff --cached --name-only)" ] \
+  && [ -z "$(git -C "$R" status --porcelain -- "$AO")" ] \
+  && ok "a rolled-back placement restores the file it replaced" || bad "placement rollback" "rc=$rc: $out"
 unset FLEET_PLACE_LOCK_STEP
+
+printf '\n== place --seat places that seat'"'"'s staged handoffs and no other file ==\n'
+# `request refresh` runs `place --seat <name>` before it writes the request, so a refresh moves only the
+# refreshed seat's handoffs. A declared name that extends the seat's own (alpha-canonical-extra) is
+# another seat, not a handoff of alpha-canonical's.
+setup
+printf 'alpha-canonical\nalpha-canonical-extra\nbeta-canonical\n' > "$TMP/case/roster"
+S1=2026-09-27-1200-alpha-canonical-park.md; S2=2026-09-27-1300-alpha-canonical-checkpoint.md
+SX=2026-09-27-1200-alpha-canonical-extra-park.md; SB=2026-09-27-1200-beta-canonical-park.md
+handoff "$STG/$S1" 2026-09-01-0900-alpha-canonical-park.md
+handoff "$STG/$S2" "$S1"
+handoff "$STG/$SX" ''; handoff "$STG/$SB" ''
+printf 'a draft\n' > "$STG/notes-draft.md"
+printf '%s\n# set-at 1111111111\n' "$STG/$S2" > "$STATE/alpha-canonical.handoff"
+printf '%s\n# set-at 1111111112\n' "$STG/$SB" > "$STATE/beta-canonical.handoff"
+before=$(commits)
+out=$("$TOOL" place --seat alpha-canonical 2>&1); rc=$?
+[ "$rc" -eq 0 ] && has "$out" "placed .*$S1" && has "$(git -C "$R" log -1 --format=%B -- program/handoffs/alpha-canonical.md)" "placed: $S2" && [ "$(commits)" = $((before + 2)) ] \
+  && ok "places the seat's two staged handoffs, in order" || bad "the seat's handoffs were not placed" "rc=$rc: $out"
+[ ! -e "$HO/alpha-canonical-extra.md" ] && [ ! -e "$HO/beta-canonical.md" ] && ! has "$out" 'NEEDS-JUDGMENT' \
+  && ok "leaves another seat's handoff, a longer name's and a draft alone, unreported" \
+  || bad "place --seat touched or reported another file" "$out"
+[ "$(first_line "$STATE/alpha-canonical.handoff")" = "$HO/alpha-canonical.md" ] \
+  && [ "$(first_line "$STATE/beta-canonical.handoff")" = "$STG/$SB" ] \
+  && ok "repoints the seat, and no other" || bad "pointers" "$(cat "$STATE"/*.handoff)"
+before=$(commits)
+out=$("$TOOL" place --seat gamma-canonical 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'gamma-canonical' && [ "$(commits)" = "$before" ] && [ ! -e "$HO/$SB" ] \
+  && ok "refuses a seat that is not declared, placing nothing" || bad "an undeclared seat" "rc=$rc: $out"
+out=$("$TOOL" place --seat 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" '--seat' && ok "refuses --seat with no name" || bad "--seat with no name" "rc=$rc: $out"
+
+printf '\n== a placement prunes the placed copies of every seat it placed ==\n'
+setup
+P1=2026-09-27-1200-alpha-canonical-park.md; P2=2026-09-27-1200-beta-canonical-park.md
+handoff "$STG/$P1" ''; handoff "$STG/$P2" ''
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$STG/$P1" ] && [ ! -e "$STG/$P2" ] \
+  && ok "both seats' staging copies are removed" || bad "a seat's staging copy was left" "rc=$rc: $out; $(ls "$STG")"
+
+printf '\n== with place-commit off, an older staged park is never placed over the newer ==\n'
+setup
+export FLEET_PLACE_COMMIT=false
+P1=2026-09-27-1200-alpha-canonical-park.md; P2=2026-09-27-1300-alpha-canonical-park.md
+handoff "$STG/$P1" ''; printf 'first\n' >> "$STG/$P1"
+"$TOOL" place >/dev/null 2>&1
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && has "$out" 'nothing to place' \
+  && ok "a placed, uncommitted handoff is not placed again" || bad "placed again" "rc=$rc: $out"
+handoff "$STG/$P2" ''; printf 'second\n' >> "$STG/$P2"
+"$TOOL" place >/dev/null 2>&1
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && has "$out" 'nothing to place' && grep -q second "$AO" && ! grep -q first "$AO" \
+  && ok "the file keeps the newer park" || bad "the older park came back" "rc=$rc: $out; $(cat "$AO")"
+# Its owner commits the file, so the newer park is in Git's history and the older one is not.
+git -C "$R" add -- "$AO"; git -C "$R" commit -q -m 'docs(handoffs): place by hand'
+"$TOOL" place >/dev/null 2>&1
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q second "$AO" && ! grep -q first "$AO" \
+  && ok "after the owner commits it, the older park still stays out" || bad "the older park came back" "rc=$rc: $out; $(cat "$AO")"
+export FLEET_PLACE_COMMIT=true
+
+printf '\n== a link planted as the seat'"'"'s file is never written through ==\n'
+for kind in symbolic hard; do
+  setup
+  P1=2026-09-27-1200-alpha-canonical-park.md
+  handoff "$STG/$P1" ''
+  printf 'keep\n' > "$TMP/case/victim"
+  if [ "$kind" = symbolic ]; then ln -s "$TMP/case/victim" "$AO"; else ln "$TMP/case/victim" "$AO"; fi
+  out=$("$TOOL" place 2>&1); rc=$?
+  [ "$rc" -eq 1 ] && [ "$(cat "$TMP/case/victim")" = keep ] && [ -f "$STG/$P1" ] && has "$out" "NOT-PLACED .*$P1" \
+    && ok "a $kind link at <seat>.md is left alone and the handoff stays staged" || bad "wrote through a $kind link" "rc=$rc: $out"
+done
+
+printf '\n== a link planted as a pointer is never written through by place ==\n'
+setup
+P1=2026-09-27-1200-alpha-canonical-park.md
+handoff "$STG/$P1" ''
+printf '%s\n# set-at 1111111111\n' "$STG/$P1" > "$TMP/case/victim"; cp "$TMP/case/victim" "$TMP/case/victim.orig"
+ln -s "$TMP/case/victim" "$STATE/alpha-canonical.handoff"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -ne 0 ] && cmp -s "$TMP/case/victim" "$TMP/case/victim.orig" && has "$out" 'could not rewrite the pointer' \
+  && ok "place leaves the link's target alone and says so" || bad "wrote through the pointer link" "rc=$rc: $out; $(cat "$TMP/case/victim")"
+[ ! -e "$AO" ] && [ "$(commits)" = 1 ] && [ -f "$STG/$P1" ] \
+  && ok "...and refuses before anything is written: no placed file, no commit" \
+  || bad "placed a handoff whose pointer it could not rewrite" "rc=$rc: $out"
+
+printf '\n== a link planted as the follows record is never written through ==\n'
+setup
+printf 'keep\n' > "$TMP/case/victim"
+ln -s "$TMP/case/victim" "$STATE/alpha-canonical.follows"
+handoff "$TMP/case/draft.md" ''
+out=$("$TOOL" stage alpha-canonical "$TMP/case/draft.md" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$TMP/case/victim")" = keep ] && has "$out" 'could not record what follows' \
+  && ok "stage leaves the link's target alone and says so" || bad "wrote through the follows link" "rc=$rc: $out; $(cat "$TMP/case/victim")"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

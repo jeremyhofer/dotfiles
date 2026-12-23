@@ -1,0 +1,3 @@
+{{- /* The sandbox lock's places (.chezmoitemplates/sandbox-lock.*) as JSON, read at run time by `sandbox-lock`, which puts them back with `on`. Empty on macOS. */ -}}
+{{ $os := ternary "linux" "darwin" (eq .chezmoi.os "linux") -}}
+{{ dict "entries" (includeTemplate (printf "sandbox-lock.%s" $os) . | splitList "\n" | compact) | toPrettyJson }}

@@ -23,7 +23,20 @@ lacks() { if printf '%s\n' "$2" | grep -qF -- "$3"; then no "$1 ('$3' present)";
 command -v python3 >/dev/null 2>&1 || { echo "FAIL: python3 is required"; exit 1; }
 [ -f "$TOOL" ] || { echo "FAIL: no tool at $TOOL"; exit 1; }
 
-w=$(mktemp -d "$_TMP/test-hc-status.XXXXXX"); trap 'kill "${spid:-0}" 2>/dev/null; rm -rf "$w"' EXIT
+w=$(mktemp -d "$_TMP/test-hc-status.XXXXXX"); trap 'stop_stub; rm -rf "$w"' EXIT
+# Signals the stub only while it is a running job of this shell, so still its own child: once it has
+# ended, or with no stub yet, nothing is signaled.
+stop_stub() {
+  local p
+  for p in $(jobs -pr); do [ "$p" = "${spid:-}" ] && kill "$p" 2>/dev/null; done
+}
+# A stub that has died leaves $spid naming whatever process the system has given that pid since. The
+# stand-in for that process is started in a subshell, so it is no job of this shell.
+other=$(sleep 10 >/dev/null 2>&1 & echo $!)
+spid=$other; stop_stub; sleep 0.5
+if kill -0 "$other" 2>/dev/null; then ok "a recorded pid that is no running stub is left alone"; kill "$other"
+else no "a process that is no running stub was signaled"; fi
+spid=
 fx="$w/fx"; mkdir -p "$fx" "$w/cfg/hc-status"
 export XDG_CONFIG_HOME="$w/cfg" HOME="$w/home" TZ=UTC HC_STATUS_NOW=1793534400
 mkdir -p "$HOME"
@@ -46,6 +59,10 @@ mkcheck() { # name slug status last next
 { echo 200; printf '{"checks":['; mkcheck "Cloud" cloud up '"2026-11-01T11:30:00+00:00"' '"2026-11-01T12:30:00+00:00"'; printf ']}\n'; } > "$fx/SECRETKEYTWO"
 { echo 200; printf '{"checks":[]}\n'; } > "$fx/SECRETKEYEMPTY"
 { echo 200; printf '{"checks":['; mkcheck "Calm" calm up '"2026-11-01T11:30:00+00:00"' '"2026-11-01T12:30:00+00:00"'; printf ']}\n'; } > "$fx/SECRETKEYCALM"
+{ echo 200; printf '{"checks":['
+  mkcheck "Monthly" monthly grace '"2026-10-01T11:00:00+00:00"' '"2026-11-01T10:00:00+00:00"' | sed 's/"started":false/"started":true/'; printf ','
+  mkcheck "Idle" idle up '"2026-11-01T11:00:00+00:00"' '"2026-11-02T11:00:00+00:00"'
+  printf ']}\n'; } > "$fx/SECRETKEYRUNNING"
 echo 500 > "$fx/SECRETKEYBROKEN"; echo 'oops' >> "$fx/SECRETKEYBROKEN"
 
 python3 "$STUB" "$w/port" "$fx" & spid=$!
@@ -90,6 +107,20 @@ eq "json exits 1" "$rc" 1
 n=$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["checks"]), d["errors"], sorted({c["project"] for c in d["checks"]}))')
 eq "json carries both projects, no errors" "$n" "6 [] ['Cloud Estate', 'Home Fleet']"
 has "json keeps unique_key" "$out" "uk-dead"
+
+echo "== a check whose run has started is marked in the table"
+write_keys <<'K'
+Run Project SECRETKEYRUNNING
+K
+run
+eq "exit 1 for the grace check" "$rc" 1
+has "started check's row says a run has started" "$(printf '%s\n' "$out" | grep 'Monthly')" "grace (run started)"
+lacks "a check not started has no mark" "$(printf '%s\n' "$out" | grep 'Idle')" "run started"
+run --json
+has "json keeps started true" "$out" '"started": true'
+lacks "json carries no mark text" "$out" "run started"
+run --help
+has "help names the mark" "$out" "(run started)"
 
 echo "== exit 0 when nothing is down or grace"
 write_keys <<'K'

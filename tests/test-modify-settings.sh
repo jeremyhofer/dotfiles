@@ -13,6 +13,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SRC="$HERE/.."
 TMP=$(mktemp -d "$_TMP/test-modify-settings.XXXXXX"); trap 'rm -rf "$TMP"' EXIT
 fail=0
+# chezmoi lists a placeholder-free copy of the tracked files, not the live checkout (tests/source_copy.py)
+python3 "$HERE/source_copy.py" test-modify-settings.sh "$SRC" "$TMP/source" || { echo "FAIL: cannot copy the source"; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not present"; exit 0; }
 command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not present"; exit 0; }
 : > "$TMP/chezmoi.toml"
@@ -21,7 +23,7 @@ render() { # <source dir> <output script>: the merge template as chezmoi renders
     --destination "$TMP/home" execute-template < "$SRC/dot_claude/modify_settings.json.tmpl" > "$2"
 }
 SCRIPT="$TMP/modify_settings.json"
-render "$SRC" "$SCRIPT" || { echo "FAIL: the merge template does not render from this repository"; exit 1; }
+render "$TMP/source" "$SCRIPT" || { echo "FAIL: the merge template does not render from this repository"; exit 1; }
 
 frag="$TMP/settings-declared"
 cat > "$frag" <<'EOF'
@@ -39,7 +41,9 @@ JSON
 EOF
 # The context cap file is pointed at a path that does not exist unless a case sets CAP, so no case
 # reads this machine's own ~/.dotlocal/claude/context-cap-percent.
-run() { printf '%s' "$1" | CLAUDE_SETTINGS_FRAGMENT="$2" CLAUDE_CONTEXT_CAP_FILE="${CAP:-$TMP/no-cap}" bash "$SCRIPT" 2>"$TMP/err"; }
+# HOME is a folder of the suite's own, so the sandbox lock's state under the real one is never read.
+mkdir -p "$TMP/home"
+run() { printf '%s' "$1" | HOME="$TMP/home" CLAUDE_SETTINGS_FRAGMENT="$2" CLAUDE_CONTEXT_CAP_FILE="${CAP:-$TMP/no-cap}" bash "$SCRIPT" 2>"$TMP/err"; }
 val() { printf '%s' "$1" | jq -r "$2"; }
 
 # A) no fragment: a fresh machine gets the base defaults only
@@ -48,12 +52,18 @@ printf '%s' "$out" | jq -e . >/dev/null 2>&1 || { echo "FAIL: empty input must y
 [ "$(val "$out" '.statusLine.type')" = "command" ] || { echo "FAIL: base must declare the status line"; fail=1; }
 [ "$(val "$out" '.editorMode')" = "vim" ] || { echo "FAIL: base default editorMode missing"; fail=1; }
 [ "$(val "$out" '.awaySummaryEnabled')" = "false" ] || { echo "FAIL: base must turn the away recap off"; fail=1; }
-# The base declares its own tools' sandbox grants (.chezmoidata/sandbox-grants.toml), never the
-# sandbox's policy: whether it is on, and what it denies, are the domain's.
-[ "$(val "$out" '.sandbox | del(.filesystem.allowWrite, .excludedCommands) | del(.filesystem | select(. == {})) | tojson')" = "{}" ] \
+# The base declares its own tools' sandbox grants (.chezmoidata/sandbox-grants.toml) and the places
+# the sandbox lock hides (.chezmoitemplates/sandbox-lock.*; tests/test-sandbox-lock.py), never the
+# sandbox's policy: whether it is on is the domain's.
+[ "$(val "$out" '.sandbox | del(.filesystem.allowWrite, .filesystem.denyRead, .excludedCommands) | del(.filesystem | select(. == {})) | tojson')" = "{}" ] \
   || { echo "FAIL: the base must declare only grants under sandbox: $(val "$out" '.sandbox')"; fail=1; }
 val "$out" '.sandbox.filesystem.allowWrite[]' | grep -qx '~/.local/state/fleet-canonicals' \
   || { echo "FAIL: an in-session base grant must reach the merged file"; fail=1; }
+# No session holds a worktree removal as an excluded command: the removal is the user's, in their own
+# terminal, and the worktree hook refuses it in a session. Neither form may reach the merged file.
+if val "$out" '(.sandbox.excludedCommands // [])[]' | grep -Eq '^(git worktree remove|wt remove)'; then
+  echo "FAIL: the merged settings must not exclude a worktree removal from the sandbox: $(val "$out" '.sandbox.excludedCommands | tojson')"; fail=1
+fi
 val "$out" '.sandbox.filesystem.allowWrite[]' | grep -qx '~/.local/state/disk-audit' \
   && { echo "FAIL: a base row with inSession = false must not reach the merged file"; fail=1; }
 # Nx in every Claude Code session runs with no daemon and with plugins in process, so it needs no
@@ -70,16 +80,16 @@ out=$(run '{"env":{"KEEP_ME":"1","NX_SOCKET_DIR":"/old/s"}}' "$TMP/absent")
 [ "$(val "$out" '.env.NX_SOCKET_DIR')" = "null" ] || { echo "FAIL: a live env.NX_SOCKET_DIR must be retired"; fail=1; }
 # A live file with no env at all still gets the base's, and a retired key never appears.
 out=$(run '{"editorMode":"vim"}' "$TMP/absent")
-[ "$(val "$out" '.env | keys | join(",")')" = "NX_DAEMON,NX_ISOLATE_PLUGINS" ] \
+[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,NX_DAEMON,NX_ISOLATE_PLUGINS" ] \
   || { echo "FAIL: a live file without env gets exactly the base env: $(val "$out" '.env')"; fail=1; }
 
 # B) the fragment's declared block wins over the base; live-only keys survive; model is untouched
-live='{"model":"opus","permissions":{"allow":["Bash(ls:*)"]},"sandbox":{"filesystem":{"allowWrite":["~/ad-hoc"],"denyRead":["~/secret"]}}}'
+live='{"model":"opus","permissions":{"allow":["Bash(ls:*)"]},"sandbox":{"filesystem":{"allowWrite":["~/ad-hoc"],"denyWrite":["~/secret"]}}}'
 out=$(run "$live" "$frag")
 [ "$(val "$out" '.editorMode')" = "emacs" ] || { echo "FAIL: fragment must win over the base default"; fail=1; }
 [ "$(val "$out" '.model')" = "opus" ] || { echo "FAIL: live model must survive"; fail=1; }
 [ "$(val "$out" '.permissions.allow | length')" = "1" ] || { echo "FAIL: live permissions.allow must survive"; fail=1; }
-[ "$(val "$out" '.sandbox.filesystem.denyRead[0]')" = "~/secret" ] || { echo "FAIL: live-only nested key must survive"; fail=1; }
+[ "$(val "$out" '.sandbox.filesystem.denyWrite[0]')" = "~/secret" ] || { echo "FAIL: live-only nested key must survive"; fail=1; }
 # a declared grant array REPLACES the live one, as the join of the base's grants and the
 # fragment's: the ad-hoc live grant is gone, the fragment's is last, after every base grant
 [ "$(printf '%s' "$out" | jq -c '.sandbox.filesystem.allowWrite | (index("~/ad-hoc"), .[-1])' | tr '\n' ' ')" = 'null "~/granted" ' ] \
@@ -163,51 +173,225 @@ live='{"permissions":{"allow":["Bash(ls:*)","Bash(cat:*)"],"deny":["Bash(rm:*)"]
 out=$(run "$live" "$ens_frag")
 [ "$(printf '%s' "$out" | jq -c '.permissions.allow')" = '["Bash(ls:*)","Bash(cat:*)","Bash(tool-a:*)"]' ] \
   || { echo "FAIL: ensureAllow must append only missing rules and keep live ones in order (got: $(printf '%s' "$out" | jq -c '.permissions.allow'))"; fail=1; }
-[ "$(val "$out" '.permissions.deny[0]')" = "Bash(rm:*)" ] || { echo "FAIL: ensureAllow must not touch deny"; fail=1; }
+[ "$(val "$out" '.permissions.deny | index("Bash(rm:*)") != null')" = "true" ] || { echo "FAIL: ensureAllow must not touch deny"; fail=1; }
 out=$(run '' "$ens_frag")
 [ "$(printf '%s' "$out" | jq -c '.permissions.allow')" = '["Bash(tool-a:*)","Bash(ls:*)"]' ] \
   || { echo "FAIL: ensureAllow on a fresh machine must create the list"; fail=1; }
 again=$(run "$out" "$ens_frag")
 [ "$(printf '%s' "$again" | jq -S -c .)" = "$(printf '%s' "$out" | jq -S -c .)" ] || { echo "FAIL: ensureAllow applied twice must change nothing"; fail=1; }
 
-# G) the context cap: a whole percent from 1 to 100 in the cap file becomes
-# env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (Claude Code compacts main sessions and subagents at that share
-# of the auto-compact window); with no file the key is removed, since the base owns it; a malformed
-# file changes nothing and says so on stderr
-printf ' 50\n' > "$TMP/cap50"
-out=$(CAP="$TMP/cap50" run '{"env":{"KEEP_ME":"1"}}' "$TMP/absent")
-[ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "50" ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
-  || { echo "FAIL: a cap file of 50 must set env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE to \"50\", keeping other env: $(val "$out" '.env')"; fail=1; }
+# G) the auto-compact window: the base pins env.CLAUDE_CODE_AUTO_COMPACT_WINDOW at a bare 400000 (read
+# by every build; a suffix needs 2.1.304) over any live value, so every machine compacts near 367k.
+# The context cap is retired: a live CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is removed, since beside the
+# pinned window it would be a percent of 400k; a leftover cap file, valid or not, is named on stderr
+# and sets nothing; a fragment that declares the percent has it dropped, with a line; a fragment may
+# still declare its own window, and the later wins.
+out=$(run '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"1000000","KEEP_ME":"1"}}' "$TMP/absent")
+[ "$(printf '%s' "$out" | jq -c '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = '"400000"' ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
+  || { echo "FAIL: the base must pin env.CLAUDE_CODE_AUTO_COMPACT_WINDOW at \"400000\" over a live value, keeping other env: $(val "$out" '.env')"; fail=1; }
+[ -z "$(grep -v '^modify_settings.json: Claude env keys ' "$TMP/err")" ] \
+  || { echo "FAIL: with no cap file and no fragment, the merge must print nothing on stderr but the env lines (section M): $(cat "$TMP/err")"; fail=1; }
 out=$(run '{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"40","KEEP_ME":"1"}}' "$TMP/absent")
 [ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "null" ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
-  || { echo "FAIL: with no cap file, a live CLAUDE_AUTOCOMPACT_PCT_OVERRIDE must be removed: $(val "$out" '.env')"; fail=1; }
-for bad in 0 101 50% abc '' 99999999999999999999; do
-  printf '%s\n' "$bad" > "$TMP/capbad"
-  out=$(CAP="$TMP/capbad" run '{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"40"}}' "$TMP/absent")
-  [ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "40" ] \
-    || { echo "FAIL: a malformed cap file ('$bad') must leave the live value alone: $(val "$out" '.env')"; fail=1; }
-  grep -q 'context-cap' "$TMP/err" || { echo "FAIL: a malformed cap file ('$bad') must be reported on stderr"; fail=1; }
+  || { echo "FAIL: a live CLAUDE_AUTOCOMPACT_PCT_OVERRIDE must be removed: $(val "$out" '.env')"; fail=1; }
+printf ' 50\n' > "$TMP/cap50"
+for capf in "$TMP/cap50" "$TMP/capbad"; do
+  printf 'abc\n' > "$TMP/capbad"
+  out=$(CAP="$capf" run '{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"40"}}' "$TMP/absent")
+  [ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "null" ] && [ "$(val "$out" '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = "400000" ] \
+    || { echo "FAIL: a cap file ($capf) must set no percent and leave the window pinned: $(val "$out" '.env')"; fail=1; }
+  grep -q "context-cap file $capf is no longer read" "$TMP/err" \
+    || { echo "FAIL: a leftover cap file ($capf) must be named on stderr: $(cat "$TMP/err")"; fail=1; }
 done
+pct_frag="$TMP/pct-frag"
+cat > "$pct_frag" <<'EOF2'
+#!/usr/bin/env bash
+echo '{"declared": {"env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "36", "DOMAIN_KEY": "1"}}}'
+EOF2
+out=$(run '{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"36"}}' "$pct_frag")
+[ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "null" ] && [ "$(val "$out" '.env.DOMAIN_KEY')" = "1" ] \
+  || { echo "FAIL: a fragment's CLAUDE_AUTOCOMPACT_PCT_OVERRIDE must be dropped, its other env kept: $(val "$out" '.env')"; fail=1; }
+grep -q 'declares env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE' "$TMP/err" \
+  || { echo "FAIL: a fragment's dropped percent must be named on stderr: $(cat "$TMP/err")"; fail=1; }
+for badenv in '"x"' 'null' '[1]'; do
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"declared\": {\"env\": $badenv}}'" > "$TMP/badenv-frag"
+  out=$(run '{"env":{"KEEP_ME":"1"}}' "$TMP/badenv-frag")
+  [ "$(printf '%s' "$out" | jq -c '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = '"400000"' ] && [ "$(val "$out" '.env.KEEP_ME')" = "1" ] \
+    || { echo "FAIL: a fragment env of $badenv must be dropped and the base env stand: $(val "$out" '.env')"; fail=1; }
+  grep -q 'declares an env that is not an object' "$TMP/err" || { echo "FAIL: a fragment env of $badenv must be named on stderr"; fail=1; }
+done
+for badwin in '400000' 'null' '"400k"' '""' '"50"' '"0"' '"99999"' '"1000001"'; do
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"declared\": {\"env\": {\"CLAUDE_CODE_AUTO_COMPACT_WINDOW\": $badwin}}}'" > "$TMP/badwin-frag"
+  out=$(run '{}' "$TMP/badwin-frag")
+  [ "$(printf '%s' "$out" | jq -c '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = '"400000"' ] \
+    || { echo "FAIL: a fragment window of $badwin must be dropped and the base window stand: $(val "$out" '.env')"; fail=1; }
+  grep -q 'is not a whole number of tokens from 100000 to 1000000' "$TMP/err" || { echo "FAIL: a fragment window of $badwin must be named on stderr"; fail=1; }
+done
+ln -s "$TMP/nowhere" "$TMP/cap-dangling"
+out=$(CAP="$TMP/cap-dangling" run '{}' "$TMP/absent")
+grep -q "context-cap file $TMP/cap-dangling is no longer read" "$TMP/err" || { echo "FAIL: a dangling cap-file link must be named on stderr"; fail=1; }
+win_frag="$TMP/win-frag"
+cat > "$win_frag" <<'EOF2'
+#!/usr/bin/env bash
+echo '{"declared": {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}}'
+EOF2
+out=$(run '{}' "$win_frag")
+[ "$(printf '%s' "$out" | jq -c '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = '"200000"' ] \
+  || { echo "FAIL: a fragment's own window must win over the base's: $(val "$out" '.env')"; fail=1; }
+
+# M) the env-change lines. A background session inherits the Claude daemon's process environment, and
+# Claude Code puts a variable no settings source sets back to the value its process started with, so
+# a key an apply REMOVES stays set in a background session until the daemon restarts. A removed key
+# (a retired one included) prints a line naming it with the stop step; an added or changed key
+# prints a line naming it with no stop step; a mix prints both lines, the step on the removed line
+# only. No line prints a value, which can be private; an unchanged env and a failed merge print
+# none; and the lines never alter the merged output.
+envline() { grep '^modify_settings.json: Claude env keys ' "$TMP/err"; }
+rmline() { grep '^modify_settings.json: Claude env keys removed ' "$TMP/err"; }
+chline() { grep '^modify_settings.json: Claude env keys added or changed ' "$TMP/err"; }
+stop_step='claude daemon stop --any'
+steady=$(run '' "$TMP/absent")
+steady_env=$(printf '%s' "$steady" | jq -c .env)
+with_env() { printf '%s' "$steady" | jq -c --argjson e "$1" '.env = $e'; }
+# Removed only: a key removed by the base's retired list (retired_env) counts as removed.
+out=$(run "$(with_env "$(printf '%s' "$steady_env" | jq -c '. + {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "private-pct-50"}')")" "$TMP/absent"); rc=$?
+line=$(rmline)
+[ "$rc" = 0 ] && [ "$(envline | grep -c .)" = 1 ] && [ -n "$line" ] \
+  || { echo "FAIL: a removed env key alone must print exactly one line, the removed line, and not stop the apply (rc=$rc): $(cat "$TMP/err")"; fail=1; }
+printf '%s' "$line" | grep -q 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE removed' \
+  || { echo "FAIL: the removed line must name a retired key as removed: $line"; fail=1; }
+printf '%s' "$line" | grep -q 'private-pct-50' && { echo "FAIL: the removed line must print no value: $line"; fail=1; }
+removed_step_phrases() { # <line>: the removed line must carry every part of the stop step
+  for phrase in 'a background session keeps a removed key from the Claude daemon'"'"'s environment until the daemon restarts' \
+                'a session launched before the restart keeps it until it is launched again' \
+                'the stop ends every background session on this machine' \
+                'so first park each long-running session that can park' \
+                'so run the rest only after the apply has finished' \
+                'at this machine itself, in a plain terminal outside any Claude session and not over SSH' \
+                "run \`$stop_step\`" 'then launch each background session fresh' \
+                'a fleet seat that parked with `fleet-canonicals refresh <name>`' \
+                'one that could not park with `fleet-canonicals resume <name>`'; do
+    printf '%s' "$1" | grep -qF "$phrase" || { echo "FAIL: the removed line must say '$phrase': $1"; fail=1; }
+  done
+}
+removed_step_phrases "$line"
+# A fragment's retiredEnv key counts as removed too.
+printf '#!/usr/bin/env bash\necho %s\n' "'{\"declared\": {}, \"retiredEnv\": [\"OLD_A\"]}'" > "$TMP/renv-m-frag"
+out=$(run "$(with_env "$(printf '%s' "$steady_env" | jq -c '. + {"OLD_A": "private-old-a"}')")" "$TMP/renv-m-frag")
+line=$(rmline)
+printf '%s' "$line" | grep -q 'OLD_A removed' && ! printf '%s' "$line" | grep -q 'private-old-a' \
+  && printf '%s' "$line" | grep -qF "$stop_step" \
+  || { echo "FAIL: a key the fragment retires must be named on the removed line, with the step and no value: $(cat "$TMP/err")"; fail=1; }
+added_or_changed_only() { # <case>: one line, the added-or-changed line, with no stop step
+  [ "$(envline | grep -c .)" = 1 ] && [ -n "$(chline)" ] && [ -z "$(rmline)" ] \
+    || { echo "FAIL: $1 must print exactly one line, the added-or-changed line: $(cat "$TMP/err")"; fail=1; }
+  chline | grep -qF 'not measured for a background session' \
+    || { echo "FAIL: $1: the line must say it is not measured for a background session: $(cat "$TMP/err")"; fail=1; }
+  chline | grep -qF 'has the new value' \
+    && { echo "FAIL: $1: the line must not claim a background session has the new value: $(cat "$TMP/err")"; fail=1; }
+  # The key list in the parentheses is names and kinds only, so no value (added or changed) can be in it.
+  chline | sed 's/^[^(]*(\([^)]*\)).*$/\1/' | grep -Eq '^[A-Za-z0-9_?]+ (added|changed)(, [A-Za-z0-9_?]+ (added|changed))*$' \
+    || { echo "FAIL: $1: the key list must hold only 'NAME added|changed' entries, no value: $(cat "$TMP/err")"; fail=1; }
+  grep -qF -e "$stop_step" -e 'fleet-canonicals' -e 'park' "$TMP/err" \
+    && { echo "FAIL: $1 must print no stop step: $(cat "$TMP/err")"; fail=1; }
+}
+# Changed only: named as changed, neither value printed, no stop step.
+out=$(run "$(with_env "$(printf '%s' "$steady_env" | jq -c '.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "123456"')")" "$TMP/absent")
+chline | grep -q 'CLAUDE_CODE_AUTO_COMPACT_WINDOW changed' \
+  || { echo "FAIL: a changed env value must be named as changed: $(cat "$TMP/err")"; fail=1; }
+grep -Eq '123456|400000' "$TMP/err" && { echo "FAIL: the changed line must print neither value: $(cat "$TMP/err")"; fail=1; }
+added_or_changed_only 'a changed key alone'
+# Added only: named as added, no stop step.
+out=$(run "$(with_env "$(printf '%s' "$steady_env" | jq -c 'del(.NX_ISOLATE_PLUGINS)')")" "$TMP/absent")
+chline | grep -q 'NX_ISOLATE_PLUGINS added' \
+  || { echo "FAIL: an added env key must be named as added: $(cat "$TMP/err")"; fail=1; }
+added_or_changed_only 'an added key alone'
+# A new machine: an empty live file reads every key as added, so no stop step prints.
+out=$(run '' "$TMP/absent")
+chline | grep -q 'CLAUDE_CODE_AUTO_COMPACT_WINDOW added' \
+  || { echo "FAIL: on an empty live file every key must read as added: $(cat "$TMP/err")"; fail=1; }
+added_or_changed_only 'an empty live file'
+grep -qF '=400000' "$TMP/err" && { echo "FAIL: an added key's value must not print: $(cat "$TMP/err")"; fail=1; }
+# A mix: two lines, every key named, the stop step on the removed line only.
+out=$(run "$(with_env '{"NX_DAEMON":"true","GONE_KEY":"x","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"50","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400000"}')" "$TMP/absent")
+line=$(rmline); other=$(chline)
+{ [ "$(grep -c '^modify_settings.json: ' "$TMP/err")" = 2 ] \
+  && printf '%s' "$line" | grep -q 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE removed' \
+  && printf '%s' "$other" | grep -q 'NX_DAEMON changed' && printf '%s' "$other" | grep -q 'NX_ISOLATE_PLUGINS added' \
+  && ! grep -q 'GONE_KEY' "$TMP/err"; } \
+  || { echo "FAIL: a mix must print the removed line and the added-or-changed line, naming each key the merge changes and no live-only key: $(cat "$TMP/err")"; fail=1; }
+removed_step_phrases "$line"
+grep 'NX_DAEMON changed' "$TMP/err" | grep -qF -e "$stop_step" -e 'fleet-canonicals' -e 'park' \
+  && { echo "FAIL: in a mix, the line naming the changed and added keys must carry no stop step: $(cat "$TMP/err")"; fail=1; }
+[ "$(grep -cF "$stop_step" "$TMP/err")" = 1 ] || { echo "FAIL: in a mix, the stop step must print once: $(cat "$TMP/err")"; fail=1; }
+# A failed merge (a live file that parses but is not an object) still fails, and prints no env line.
+out=$(run '[1,2]' "$TMP/absent"); rc=$?
+[ "$rc" = 5 ] || { echo "FAIL: a merge over a live [1,2] must exit with jq's own 5, got $rc"; fail=1; }
+[ -z "$(envline)" ] || { echo "FAIL: a failed merge must print no env line: $(cat "$TMP/err")"; fail=1; }
+# The merge fails after printing the first document: the guard on the merge's status is the only
+# thing that keeps the env lines off (without it the first document's env reads as changed).
+out=$(run '{"env":{"A":"1"}}[1]' "$TMP/absent"); rc=$?
+[ "$rc" = 5 ] || { echo "FAIL: a merge over a live {env}[1] must exit with jq's own 5, got $rc"; fail=1; }
+[ -z "$(envline)" ] || { echo "FAIL: a merge that fails after its first document must print no env line: $(cat "$TMP/err")"; fail=1; }
+# Two documents: only the first is read, so the second one's lack of env is no false removal.
+out=$(run '{"env":{"A":"1"}}{"b":2}' "$TMP/absent"); rc=$?
+rmline | grep -q 'A removed' && { echo "FAIL: a live file of two documents must give no false 'A removed': $(cat "$TMP/err")"; fail=1; }
+# A live file over one argument's cap (128 KiB on Linux) still gets its line, whether the bulk is
+# outside env or in it, and a key name with a newline in it still gives one line.
+big=$(with_env "$(printf '%s' "$steady_env" | jq -c '. + {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}')" \
+  | jq -c '.permissions.allow = [range(4000) | "Bash(a-long-granted-command-number-\(.):*)"]')
+out=$(run "$big" "$TMP/absent")
+rmline | grep -q 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE removed' \
+  || { echo "FAIL: a live file of $(printf '%s' "$big" | wc -c) bytes must still get the removed line: $(cat "$TMP/err")"; fail=1; }
+bigenv=$(printf '%s' "$steady" | jq -c '.env += {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50", "BULK": ([range(20000) | "0123456789"] | join(""))}')
+out=$(run "$bigenv" "$TMP/absent")
+rmline | grep -q 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE removed' \
+  || { echo "FAIL: a live env of $(printf '%s' "$bigenv" | jq -c .env | wc -c) bytes must still get the removed line: $(cat "$TMP/err")"; fail=1; }
+cat > "$TMP/nlkey-frag" <<'EOF'
+#!/usr/bin/env bash
+echo '{"declared": {}, "retiredEnv": ["X\nY"]}'
+EOF
+out=$(run "$(with_env "$(printf '%s' "$steady_env" | jq -c '. + {"X\nY": "1"}')")" "$TMP/nlkey-frag")
+rmline | grep -q 'X?Y removed' || { echo "FAIL: a key name with a newline must be named with ? for it: $(cat "$TMP/err")"; fail=1; }
+[ "$(wc -l < "$TMP/err" | tr -d ' ')" = 1 ] || { echo "FAIL: a key name with a newline must still give one line: $(cat "$TMP/err")"; fail=1; }
+# No change: nothing on stderr, so no stop step.
+out=$(run "$steady" "$TMP/absent")
+[ -z "$(envline)" ] && [ ! -s "$TMP/err" ] || { echo "FAIL: an unchanged env must print nothing on stderr: $(cat "$TMP/err")"; fail=1; }
+grep -qF "$stop_step" "$TMP/err" && { echo "FAIL: an unchanged env must print no stop step"; fail=1; }
+out=$(run "$(printf '%s' "$steady" | jq -c '.editorMode = "emacs"')" "$TMP/absent")
+[ -z "$(envline)" ] || { echo "FAIL: a change outside env must print no env line: $(cat "$TMP/err")"; fail=1; }
+# The merged output is the same with and without the lines: the run that prints them and the second
+# run, which does not, write the same bytes, trailing newline included, and nothing but JSON.
+live_m=$(with_env '{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"50","NX_DAEMON":"true"}')
+first=$(run "$live_m" "$TMP/absent"; printf x); first=${first%x}
+[ -n "$(envline)" ] || { echo "FAIL: the first run must print an env line"; fail=1; }
+second=$(run "${first%
+}" "$TMP/absent"; printf x); second=${second%x}
+[ -z "$(envline)" ] || { echo "FAIL: the second run must print no env line: $(cat "$TMP/err")"; fail=1; }
+[ "$first" = "$second" ] || { echo "FAIL: the merged output must be the same with and without the env lines"; fail=1; }
+nl='
+'
+[ "$first" = "$(printf '%s' "$first" | jq -S .)$nl" ] || { echo "FAIL: the merged output must be the JSON alone, ending in one newline"; fail=1; }
 
 # I) retiredEnv: the fragment names env keys an earlier apply wrote and no layer declares any longer;
 # each is removed from the live env, since the merge alone only adds. Others survive, a non-string
 # entry is ignored, and a key some layer still declares is kept: retiring is cleanup of stale keys,
-# so a fragment cannot strip the base's own env (NX_DAEMON) or the context cap.
+# so a fragment cannot strip the base's own env (NX_DAEMON or the window).
 renv_frag="$TMP/renv-frag"
 cat > "$renv_frag" <<'EOF'
 #!/usr/bin/env bash
 cat <<JSON
 {"declared": {"env": {"STILL_DECLARED": "1"}},
- "retiredEnv": ["OLD_A", "OLD_B", "STILL_DECLARED", "NX_DAEMON", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", 7]}
+ "retiredEnv": ["OLD_A", "OLD_B", "STILL_DECLARED", "NX_DAEMON", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", 7]}
 JSON
 EOF
 live='{"env":{"OLD_A":"1","OLD_B":"x","KEEP_ME":"1","NX_DAEMON":"true"}}'
-out=$(CAP="$TMP/cap50" run "$live" "$renv_frag")
-[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE,KEEP_ME,NX_DAEMON,NX_ISOLATE_PLUGINS,STILL_DECLARED" ] \
+out=$(run "$live" "$renv_frag")
+[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,KEEP_ME,NX_DAEMON,NX_ISOLATE_PLUGINS,STILL_DECLARED" ] \
   || { echo "FAIL: retiredEnv must remove exactly the stale keys no layer declares: $(val "$out" '.env')"; fail=1; }
-[ "$(val "$out" '.env.NX_DAEMON')" = "false" ] && [ "$(val "$out" '.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')" = "50" ] \
+[ "$(val "$out" '.env.NX_DAEMON')" = "false" ] && [ "$(val "$out" '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = "400000" ] \
   || { echo "FAIL: a retired key that a layer declares keeps its declared value: $(val "$out" '.env')"; fail=1; }
-again=$(CAP="$TMP/cap50" run "$out" "$renv_frag")
+again=$(run "$out" "$renv_frag")
 [ "$(printf '%s' "$again" | jq -S -c .)" = "$(printf '%s' "$out" | jq -S -c .)" ] || { echo "FAIL: retiredEnv applied twice must change nothing"; fail=1; }
 # The base's own retired key is still removed alongside the fragment's.
 out=$(run '{"env":{"NX_SOCKET_DIR":"/s","OLD_A":"1"}}' "$renv_frag")
@@ -222,7 +406,7 @@ out=$(run '{"env":{"OLD_A":"1"}}' "$frag")
 # the base's (an entry both declare kept once), never replacing it; the join still replaces the live
 # array, so a grant added by hand is reverted; and a second apply changes nothing.
 plant() { # <name> <toml rows>: a source tree holding only those grant rows; prints the rendered script
-  mkdir -p "$TMP/$1/.chezmoidata"; printf '%s\n' "$2" > "$TMP/$1/.chezmoidata/sandbox-grants.toml"
+  mkdir -p "$TMP/$1/.chezmoidata" "$TMP/$1/.chezmoitemplates"; cp "$SRC"/.chezmoitemplates/sandbox-lock.* "$TMP/$1/.chezmoitemplates/"; printf '%s\n' "$2" > "$TMP/$1/.chezmoidata/sandbox-grants.toml"
   render "$TMP/$1" "$TMP/$1.sh" 2>"$TMP/render-err" || { echo "FAIL: $1 does not render: $(cat "$TMP/render-err")" >&2; fail=1; }
   printf '%s' "$TMP/$1.sh"
 }
@@ -232,7 +416,7 @@ row() { # <tool> <kind> <value> <inSession>
 rows=$(row t-in write '~/.local/state/t-in' true; row t-out write '~/.local/state/t-out' false
        row t-cmd command 'tool-x *' true; row t-host host 'example.test:443' true; row t-dup write '~/shared' true)
 planted=$(plant planted "$rows")
-runp() { printf '%s' "$1" | CLAUDE_SETTINGS_FRAGMENT="$2" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$planted" 2>"$TMP/err"; }
+runp() { printf '%s' "$1" | HOME="$TMP/home" CLAUDE_SETTINGS_FRAGMENT="$2" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$planted" 2>"$TMP/err"; }
 out=$(runp '' "$TMP/absent")
 [ "$(printf '%s' "$out" | jq -c '[.sandbox.filesystem.allowWrite, .sandbox.excludedCommands, .sandbox.network.allowedDomains]')" \
   = '[["~/.local/state/t-in","~/shared"],["tool-x *"],["example.test:443"]]' ] \
@@ -253,9 +437,45 @@ again=$(runp "$out" "$gfrag")
 [ "$(printf '%s' "$again" | jq -S -c .)" = "$(printf '%s' "$out" | jq -S -c .)" ] || { echo "FAIL: the grant join applied twice must change nothing"; fail=1; }
 # No grant rows at all (the data file absent): the merge declares no grant, and a live grant survives.
 empty=$(plant nogrants '')
-out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | CLAUDE_SETTINGS_FRAGMENT="$TMP/absent" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$empty" 2>"$TMP/err")
+out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | HOME="$TMP/home" CLAUDE_SETTINGS_FRAGMENT="$TMP/absent" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" bash "$empty" 2>"$TMP/err")
 [ "$(printf '%s' "$out" | jq -c '.sandbox.filesystem.allowWrite')" = '["~/live"]' ] \
   || { echo "FAIL: with no grant rows a live grant must survive: $(printf '%s' "$out" | jq -c .sandbox)"; fail=1; }
+
+# L) permissions.deny: the base declares that no session's file tools write a transcript under
+# ~/.claude/projects (a forged line there would reach a resumed session as a typed prompt); a
+# session's memory folder there stays writable, so every base rule under that folder names .jsonl
+# files only. It then denies three cache folders, and the settings file and the sandbox lock's state
+# (tests/test-sandbox-lock.py); $base_deny is the base's list in its order. The fragment's deny
+# list is JOINED after the base's, a rule both declare kept once, and the join replaces the live
+# list, as the grant arrays do. A fragment that declares no deny list leaves the base's rules in
+# place and keeps the live list's rules after them, so a machine whose fragment declares none loses
+# no rule it held before. A second apply changes nothing.
+transcripts='Edit(~/.claude/projects/**/*.jsonl)'
+# every base rule, as the list reads in JSON (test-cache-denies.py says why the cache folders are there)
+base_deny="\"$transcripts\",\"Edit(~/.cache/yay)\",\"Edit(~/.cache/yay/**)\",\"Edit(~/.cache/mise/python/pyenv)\",\"Edit(~/.cache/mise/python/pyenv/**)\",\"Edit(~/.cache/pre-commit)\",\"Edit(~/.cache/pre-commit/**)\",\"Edit(~/.claude/settings.json)\",\"Edit(~/.local/state/sandbox-lock)\",\"Edit(~/.local/state/sandbox-lock/**)\""
+out=$(run '' "$TMP/absent")
+[ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[$base_deny]" ] \
+  || { echo "FAIL: with no fragment the base must deny the file tools the transcripts: $(printf '%s' "$out" | jq -c '.permissions')"; fail=1; }
+printf '%s' "$out" | jq -r '.permissions.deny[]?' | grep -F '/.claude/projects' | grep -vq '\.jsonl)$' \
+  && { echo "FAIL: a base rule under ~/.claude/projects must name .jsonl files only, so the memory folder stays writable"; fail=1; }
+dfrag="$TMP/deny-frag"
+cat > "$dfrag" <<'EOF'
+#!/usr/bin/env bash
+cat <<JSON
+{"declared": {"permissions": {"deny": ["Edit(~/.local/state/domain-only/**)", "Edit(~/.claude/projects/**/*.jsonl)"]}}}
+JSON
+EOF
+out=$(run '{"permissions":{"allow":["Bash(ls:*)"],"deny":["Bash(hand-added:*)"]}}' "$dfrag")
+[ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[$base_deny,\"Edit(~/.local/state/domain-only/**)\"]" ] \
+  || { echo "FAIL: the base's and the fragment's deny rules must be joined, base first, once each, replacing the live list: $(printf '%s' "$out" | jq -c '.permissions.deny')"; fail=1; }
+[ "$(printf '%s' "$out" | jq -c '.permissions.allow')" = '["Bash(ls:*)"]' ] || { echo "FAIL: the deny join must leave permissions.allow alone"; fail=1; }
+again=$(run "$out" "$dfrag")
+[ "$(printf '%s' "$again" | jq -S -c .)" = "$(printf '%s' "$out" | jq -S -c .)" ] || { echo "FAIL: the deny join applied twice must change nothing"; fail=1; }
+for f in "$frag" "$TMP/absent"; do
+  out=$(run "{\"permissions\":{\"deny\":[\"Bash(hand-added:*)\",\"$transcripts\"]}}" "$f")
+  [ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[$base_deny,\"Bash(hand-added:*)\"]" ] \
+    || { echo "FAIL: a fragment ($f) with no deny list must leave the base's rules in place and keep the live ones: $(printf '%s' "$out" | jq -c '.permissions.deny')"; fail=1; }
+done
 
 # K) a malformed row refuses the merge: exit 1, nothing on stdout, and stderr naming the data file and
 # the row. Each plant breaks one field of an otherwise valid row.
@@ -277,7 +497,7 @@ done
 # SessionStart entries alone.
 render_with() { # <toml [data] body> <output script>
   printf '[data]\n%s\n' "$1" > "$TMP/chezmoi-$$.toml"
-  chezmoi --config "$TMP/chezmoi-$$.toml" --persistent-state "$TMP/chezmoistate-$$.boltdb" --source "$SRC" \
+  chezmoi --config "$TMP/chezmoi-$$.toml" --persistent-state "$TMP/chezmoistate-$$.boltdb" --source "$TMP/source" \
     --destination "$TMP/home" execute-template < "$SRC/dot_claude/modify_settings.json.tmpl" > "$2"
 }
 runs() { printf '%s' "$2" | CLAUDE_SETTINGS_FRAGMENT="$TMP/absent" CLAUDE_CONTEXT_CAP_FILE="$TMP/no-cap" HOME=/h bash "$1" 2>"$TMP/err"; }

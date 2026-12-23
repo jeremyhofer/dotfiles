@@ -10,32 +10,38 @@
 #     state come from ONE `git rev-parse`; the HEAD state after the gate from one more;
 #   - the shared .git/config is compared by its bytes, in process. Only when the bytes differ is
 #     `git config --file F --list` run (on the file, and on a copy of the earlier bytes), because the
-#     report names the lines that differ and the branch.* keys are left out of the comparison;
+#     report names the lines that differ and the keys of LEFT_OUT are not compared;
 #   - the set of index paths is `git ls-files`, once before and once after, as it always was;
-#   - the unstaged edits are `git diff`, put aside and back with `git apply`.
-# A clean tree is five git launches (it was twelve), an unstaged edit seven (it was fourteen); the
-# patch, the temporary names and the comparison of lines are in process.
+#   - the unstaged edits are `git diff`, put aside and back with `git apply`;
+#   - their copy under refs/git-staged-run/ is ONE `git fast-import` (blob, tree, commit and ref,
+#     with no identity and no signature read from config), and it is removed by unlinking the loose
+#     ref file, so git is launched for that only when the ref is not one (packed, or a reftable).
+# A clean tree is five git launches, an unstaged edit eight; the temporary names and the comparison
+# of lines are in process. Only a conflict launches more, about one for each patched file.
 #
-# WHAT IT KEEPS ON PURPOSE. The messages, the exit statuses and the rule that nothing here writes the
-# index. A signal (HUP, INT, TERM) is held until the command ends, then the edits are put back and the
-# exit is 1, as the shell's trap did. If the combined `git rev-parse` fails (an unborn branch, a path
+# WHAT IT KEEPS ON PURPOSE. The exit statuses and the rule that nothing here writes the index. A
+# signal (HUP, INT, TERM) is held until the command ends, then the edits are put back and the exit
+# is 1, as the shell's trap did. If the combined `git rev-parse` fails (an unborn branch, a path
 # with a newline in it), the answers are asked one at a time, as before.
 from __future__ import annotations
 
 import errno
 import os
+import re
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
+import time
 
 HELP = r"""git-staged-run -- run a command against what is STAGED: the unstaged edits to tracked files are
 set aside for the command's run and put back afterwards, whatever its result.
 
   git-staged-run <command> [args...]
 
-  exit  the command's own status; 1 if the edits could not be put back (both patches are kept
-        and named); 1 if they could not be set aside, in which case the command did not run.
+  exit  the command's own status; 1 if the edits could not be put back (the copy is kept and
+        named); 1 if they could not be copied or set aside, in which case the command did not run.
 
 WHY. A commit gate reads files from disk, but a commit is made from the index. Whenever a staged
 file has further edits on disk, the gate judges the wrong version, and passes or refuses a commit
@@ -50,16 +56,31 @@ the working tree, and applied again after the command. Untracked files are not t
 command that reads one still sees it. During a merge the command runs on the working tree as it
 is, because a half-resolved merge is no state to patch.
 
-If the patch will not go back (the command rewrote a file the edits also touch), the command's
-rewrite is saved to a second patch and reversed off, then the edits are applied. Everything here
-writes the working tree only, never the index: inside a commit, git holds the index lock. If even that fails,
-both patch files are KEPT and named: nothing is discarded without a copy. `git apply --3way` is not
-used: it also writes the index, which would put the unstaged edits into the commit being made.
+THE COPY. Before anything changes, the patch is written as unstaged.patch in a commit under
+refs/git-staged-run/<time>-<unique end>; if it cannot be written, nothing is changed and the command
+does not run. A clean run removes the ref. Only a conflict or a killed run leaves it, and nothing
+removes it later. List what is left with: git for-each-ref refs/git-staged-run
+
+The copy holds your unstaged edits, and after a conflict the undone change, so it can hold text
+nobody reviewed (a password typed into a file, say). A plain push does not send it;
+`git push --mirror` does, as does any push of refs/*.
+
+A CONFLICT. A file may change while the command runs, by the command or by another session working
+in the same tree. If the patch then will not go back, ONLY the files that conflict are undone: their
+change is added to the copy as rewrite.patch and reversed off, then the edits are applied. Every
+other change made meanwhile stays on disk. The message names each file undone and prints the
+commands that show the copy, put the undone change back and delete the ref. A file that cannot be
+put back is named, and its edits stay in the copy.
+
+Everything here writes the working tree only, never the index: inside a commit, git holds the index
+lock. `git apply --3way` is not used: it also writes the index, which would put the unstaged edits
+into the commit being made.
 
 THE TRIPWIRE. A gate reads the repository; it never changes it. Whatever route a gate (or a test
 suite it runs) takes to git, if it acts on the REAL repository, which a fixture's `git init` and
 `git commit` did when a hook's GIT_DIR leaked into them, the outcome shows. Before the command and
-after it, this takes a fingerprint of: the shared .git/config (by content); this worktree's HEAD
+after it, this takes a fingerprint of: the shared .git/config (by content, without the keys under
+`branch.` and `worktrunk.state.`, which other sessions write mid-commit); this worktree's HEAD
 (symbolic ref or detached) and the commit the current branch points at; the SET of paths the index
 lists (names only, in index order, so a gate that formats a staged file and `git add`s it again
 passes). Other branches' refs, the worktree list, index content and objects are not watched: other
@@ -86,10 +107,10 @@ def tmp_dir():
     return os.environ.get("TMPDIR") or "/tmp"
 
 
-def run_git(*args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL):
+def run_git(*args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, data=None):
     """(status, stdout bytes); status 127 if git cannot be started."""
     try:
-        r = subprocess.run([GIT, *args], stdout=stdout, stderr=stderr, close_fds=False)
+        r = subprocess.run([GIT, *args], input=data, stdout=stdout, stderr=stderr, close_fds=False)
     except OSError:
         return 127, b""
     return r.returncode, (r.stdout or b"")
@@ -159,8 +180,15 @@ def snap(cfgfile, pre=None):
     return cfg, hr[0], hr[1], text_of(out)
 
 
+# The config keys other sessions write mid-commit: branch.* (an upstream) and worktrunk.state.* (what
+# the `wt` tool remembers of a checkout, its marker included). Keep it this narrow: any other key can
+# name a command that git then runs.
+LEFT_OUT = ("branch.", "worktrunk.state.")
+
+
 def config_listing(data):
-    """`git config --list` of these bytes, without the branch.* lines; None if git cannot read it."""
+    """`git config --list` of these bytes, without the entries whose key is in LEFT_OUT; None if git
+    cannot read it. git ends each entry with a NUL (-z), so a value's second line is no key."""
     import tempfile
     try:
         fd, path = tempfile.mkstemp(prefix="git-staged-run-config.", dir=tmp_dir())
@@ -169,7 +197,7 @@ def config_listing(data):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        rc, out = run_git("config", "--file", path, "--list")
+        rc, out = run_git("config", "--file", path, "--list", "-z")
     finally:
         try:
             os.unlink(path)
@@ -177,8 +205,8 @@ def config_listing(data):
             pass
     if rc != 0:
         return None
-    lines = text_of(out).split("\n")
-    return "\n".join(x for x in lines if not x.startswith("branch.")).rstrip("\n")
+    entries = out.decode("utf-8", "surrogateescape").split("\0")[:-1]
+    return "\n".join(x.replace("\n", "=", 1) for x in entries if not x.startswith(LEFT_OUT))
 
 
 def differing(a, b, limit):
@@ -213,7 +241,7 @@ def tripwire(cmdname, cfgfile, base):
 
     if cfg_before is not None and cfg_before != cfg_now:
         note()
-        err("  config: %s changed (branch.* keys not compared). Lines that differ (< before, > now):\n" % cfgfile)
+        err("  config: %s changed (branch.* and worktrunk.state.* keys not compared). Lines that differ (< before, > now):\n" % cfgfile)
         err(differing(cfg_before, cfg_now, 20))
         err("  Repair: put the < lines back (and drop the > lines) in that file.\n")
     if now[1] != base[1]:
@@ -229,37 +257,139 @@ def tripwire(cmdname, cfgfile, base):
     return 1 if hit else 0
 
 
-def restore(patch):
-    """Put the unstaged edits back. True if they are back; otherwise both patches are kept and named."""
-    import tempfile
-    apply_args = ("apply", "--binary", "--whitespace=nowarn")
-    if run_git(*apply_args, patch, stdout=None)[0] == 0:
-        os.unlink(patch)
-        return True
-    fix = None
+DIFF = ("diff", "--binary", "--no-color", "--no-ext-diff", "--no-renames", "--ignore-submodules")
+APPLY = ("apply", "--binary", "--whitespace=nowarn")
+
+
+def write_copy(ref, files, parent=False):
+    """Commit these {name: bytes} under ref, on top of the commit it holds when `parent`. None when
+    written, else what git said. fast-import refuses to move a ref to a commit that does not descend
+    from the one it holds, so no run can overwrite another's copy."""
+    def block(data):
+        return b"data %d\n%s\n" % (len(data), data)
+
+    name = ref.encode()
+    stream = [b"commit %s\n" % name,
+              b"committer git-staged-run <git-staged-run@invalid> %d +0000\n" % int(time.time()),
+              block(b"git-staged-run: a copy of unstaged edits\n")]
+    if parent:
+        stream.append(b"from %s^0\n" % name)
+    for file, data in files.items():
+        stream += [b"M 100644 inline %s\n" % file.encode(), block(data)]
+    stream.append(b"done\n")
     try:
-        fd, fix = tempfile.mkstemp(prefix="git-staged-run-rewrite.", dir=tmp_dir())
-    except OSError:
-        fix = None
-    if fix is not None:
+        r = subprocess.run([GIT, "fast-import", "--quiet", "--done"], input=b"".join(stream),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, close_fds=False)
+    except OSError as e:
+        return str(e)
+    return None if r.returncode == 0 else text_of(r.stderr) or "git fast-import exited %d" % r.returncode
+
+
+def drop_copy(ref, common):
+    """Remove the ref. Unlinking a loose ref file saves a git launch; git does it when the ref is not
+    one (packed by a `git gc` meanwhile, or a reftable) or has a reflog to remove with it."""
+    if common and not os.path.exists(os.path.join(common, "logs", ref)):
         try:
-            ok = run_git("diff", "--binary", "--no-color", "--no-ext-diff", "--ignore-submodules",
-                         stdout=fd, stderr=None)[0] == 0
-        finally:
-            os.close(fd)
-        ok = (ok and run_git("apply", "--reverse", "--binary", "--whitespace=nowarn", fix,
-                             stdout=None, stderr=None)[0] == 0
-              and run_git(*apply_args, patch, stdout=None)[0] == 0)
-        if ok:
-            os.unlink(patch)
-            err("git-staged-run: your unstaged edits are back; what the command rewrote on disk conflicted\n")
-            err("  with them and was undone. It is kept in %s\n" % fix)
-            return True
-    err("git-staged-run: YOUR UNSTAGED EDITS COULD NOT BE PUT BACK. They are kept in\n  %s\n" % patch)
-    if fix is not None:
-        err("  and what the command rewrote is kept in %s\n" % fix)
-    err("  Reapply them with: git apply %s\n" % patch)
-    return False
+            os.unlink(os.path.join(common, ref))
+            return
+        except OSError:
+            pass
+    if run_git("update-ref", "-d", ref)[0] != 0:
+        err("git-staged-run: could not delete %s; it holds a copy of edits that are back.\n" % ref)
+
+
+def only(paths):
+    """`git apply` options that limit a patch to these paths (its --include takes a glob)."""
+    return ["--include=" + re.sub(r"([*?\[\\])", r"\\\1", p) for p in paths]
+
+
+def patched_paths(patch):
+    out = run_git("apply", "--numstat", "-z", patch)[1].decode("utf-8", "surrogateescape")
+    return list(dict.fromkeys(x.split("\t", 2)[2] for x in out.split("\0") if x))
+
+
+def fitting(patch, paths):
+    """The paths whose part of the patch applies to the working tree as it is."""
+    return [p for p in paths if run_git(*APPLY, "--check", *only([p]), patch)[0] == 0]
+
+
+def names(paths):
+    return "".join("    %s\n" % p for p in paths)
+
+
+def commands(top, ref, rewritten, missing, on_disk):
+    """The three commands, complete: they work from any directory."""
+    git = "git -C %s" % shlex.quote(top)
+
+    def apply(name, paths, *flags):
+        opts = " ".join(shlex.quote(x) for x in [*flags, *only(paths)])
+        return "%s show %s:%s | %s apply --whitespace=nowarn %s" % (git, ref, name, git, opts)
+
+    back = []
+    if on_disk:
+        # The undone change is still in these files: take it off, then the edits go on.
+        back.append(apply("rewrite.patch", on_disk, "--reverse"))
+    undone = [p for p in rewritten if p not in on_disk and p not in missing]
+    if undone:
+        # Swap the edits for the undone change in these files (the edits stay in the copy).
+        back.append(apply("unstaged.patch", undone, "--reverse"))
+        back.append(apply("rewrite.patch", undone))
+    if missing:
+        back.append(apply("unstaged.patch", missing))
+    shown = "%s:unstaged.patch" % ref + (" %s:rewrite.patch" % ref if rewritten else "")
+    return ("  Show the copy:\n    %s show %s\n  Put it back:\n    %s\n  Delete the copy:\n    %s update-ref -d %s\n"
+            % (git, shown, " && ".join(back), git, ref))
+
+
+def restore(patch, top, ref, common):
+    """Put the unstaged edits back. True if they are back; the copy is then dropped, unless a change
+    made meanwhile was undone for them. What cannot go back is named, and the copy kept."""
+    if run_git(*APPLY, patch, stdout=None)[0] == 0:
+        os.unlink(patch)
+        drop_copy(ref, common)
+        return True
+    paths = patched_paths(patch)
+    fits = fitting(patch, paths)
+    conflicted = [p for p in paths if p not in fits]
+    rewritten, on_disk, problem = [], [], None
+    if conflicted:
+        limit = ["--literal-pathspecs", *DIFF]
+        rc, listed = run_git(*limit, "--name-only", "-z", "--", *conflicted)
+        changed = [p for p in listed.decode("utf-8", "surrogateescape").split("\0") if p]
+        rc2, rewrite = run_git(*limit, "--", *conflicted)
+        if rc or rc2:
+            problem = "could not read what changed"
+        elif changed:
+            problem = write_copy(ref, {"rewrite.patch": rewrite}, parent=True)
+            if problem is None:
+                rewritten = changed
+                if run_git(*APPLY, "--reverse", stdout=None, stderr=None, data=rewrite)[0] != 0:
+                    on_disk = changed
+    missing = []
+    if run_git(*APPLY, patch, stdout=None)[0] != 0:
+        fits = fitting(patch, paths)
+        if fits and run_git(*APPLY, *only(fits), patch, stdout=None)[0] != 0:
+            fits = []
+        missing = [p for p in paths if p not in fits]
+    os.unlink(patch)
+    if not missing and not rewritten:
+        drop_copy(ref, common)   # it failed once and then applied: nothing was undone
+        return True
+    if missing:
+        err("git-staged-run: YOUR UNSTAGED EDITS COULD NOT BE PUT BACK in these files:\n" + names(missing))
+        if problem:
+            err("  What is on disk there was left as it is, because no copy of it could be made: %s\n" % problem)
+        if on_disk:
+            err("  The change that conflicts could not be undone either; it is still on disk.\n")
+        err("  If git refuses to put them back, the file has changed under them: merge it by hand.\n")
+    else:
+        err("git-staged-run: your unstaged edits are back. These files also changed while the command ran, in\n")
+        err("  a way that conflicted with them, and that change was undone:\n" + names(rewritten))
+    if rewritten:
+        err("  The command made that change, or another session did. If another session may have, tell that session.\n")
+    err("  A copy is kept at %s\n" % ref)
+    err(commands(top, ref, rewritten, missing, on_disk))
+    return not missing
 
 
 def probe():
@@ -308,7 +438,7 @@ def main(argv):
         return run_cmd(argv)
     top, marker, common, pre = found
     merging = bool(marker) and os.path.exists(marker)
-    cfgfile = ""
+    cfgfile = cdir = ""
     if common:
         cdir = os.path.normpath(os.path.join(logical_cwd(), common))
         if os.path.isdir(cdir):
@@ -339,8 +469,7 @@ def main(argv):
         err("git-staged-run: no temp file for the unstaged edits; not run -- refusing.\n")
         return 1
     try:
-        rc = run_git("diff", "--binary", "--no-color", "--no-ext-diff", "--ignore-submodules",
-                     stdout=fd, stderr=None)[0]
+        rc = run_git(*DIFF, stdout=fd, stderr=None)[0]
         size = os.fstat(fd).st_size
     finally:
         os.close(fd)
@@ -351,11 +480,23 @@ def main(argv):
     if size == 0:
         os.unlink(patch)
         return finish(run_cmd(argv))
-    if run_git("apply", "--reverse", "--binary", "--whitespace=nowarn", patch,
-               stdout=None, stderr=None)[0] != 0:
+    ref = "refs/git-staged-run/%s-%s" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), os.urandom(6).hex())
+    with open(patch, "rb") as f:
+        edits = f.read()
+    problem = write_copy(ref, {"unstaged.patch": edits})
+    if problem is not None:
+        os.unlink(patch)
+        err("git-staged-run: could not keep a copy of the unstaged edits at %s;\n" % ref)
+        err("  nothing was changed and the command did not run. git said:\n%s\n" % problem)
+        return 1
+    if run_git(*APPLY, "--reverse", patch, stdout=None, stderr=None)[0] != 0:
         os.unlink(patch)
         err("git-staged-run: could not set the unstaged edits aside; not run -- refusing.\n")
-        err("  Stage or stash them, then try again.\n")
+        if run_git(*DIFF)[1] == edits:
+            drop_copy(ref, cdir)
+            err("  Stage or stash them, then try again.\n")
+        else:
+            err("  Some files were changed on the way. The edits are kept: git show %s:unstaged.patch\n" % ref)
         return 1
 
     caught = []
@@ -364,13 +505,13 @@ def main(argv):
     try:
         rc = run_cmd(argv)
     except BaseException:
-        restore(patch)
+        restore(patch, top, ref, cdir)
         raise
     # The signals are held until the command is done, as the shell's trap held them.
     if caught:
-        restore(patch)
+        restore(patch, top, ref, cdir)
         return 1
-    if not restore(patch) and rc == 0:
+    if not restore(patch, top, ref, cdir) and rc == 0:
         rc = 1
     return finish(rc)
 

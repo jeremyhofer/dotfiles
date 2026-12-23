@@ -42,16 +42,19 @@ PARITY AND MUTANTS
 Each check of the shell suite is kept: its label is the message of the assertion that replaced it,
 and tests/test-fleet-canonicals-requests.parity.md maps every label to a pytest id.
 
-A MUTANT is a copy of the queue with one exact find-and-replace that disables one check on purpose.
-MUTANTS (at the end of this file) lists each with the test that must fail against it; the meta-test
-runs that test against that copy in a child pytest, via FLEET_CANONICALS_QUEUE (the variable
-`fleet-canonicals` itself reads to find the queue, and that the cases here use to load it). A check
+A MUTANT is a copy of the queue (for WAIT_MUTANTS, of fleet-wait) with one exact find-and-replace that
+disables one check on purpose. MUTANTS (at the end of this file) lists each with the test that must fail
+against it; the meta-test runs that test against that copy in a child pytest, via FLEET_CANONICALS_QUEUE
+(the variable `fleet-canonicals` itself reads to find the queue, and that the cases here use to load it;
+for fleet-wait, FLEET_WAIT_BIN). A check
 whose test has never been seen to fail is of unknown value; the table is how each is seen to fail.
 The mutants run only in the nightly run (RUN_MUTANTS=1, `tests/apply-suites.py nightly`); a normal run through
 this file's own entry point deselects the tests marked `mutant`.
 """
 import calendar
 import contextlib
+import fcntl
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -61,6 +64,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -124,6 +128,8 @@ case "$1" in
            # The launch's arguments one per NUL, so a case can read the prompt whole (the log line above
            # splits a multi-line prompt across lines).
            printf '%s\0' "$@" > "$CLAUDE_LOG.argv"
+           # The retired context cap as the launch handed it on (a case shows no launch inherits it).
+           printf '%s\n' "${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE-<unset>}" > "$CLAUDE_LOG.cap"
            # A launch that fails, for the case that shows a failed start is not counted as seen.
            [ -n "${CLAUDE_STUB_FAIL:-}" ] && exit "$CLAUDE_STUB_FAIL"
            # A row whose id is not a string (LAUNCH_ODD_ID, as JSON), listed only from the launch on, for the
@@ -290,6 +296,7 @@ class Fleet:
             f = self.state / "stub-handoffs" / ("2026-01-01-000000-%s-canonical-first-launch.md" % n)
             f.write_text("first-launch handoff for %s\n" % n)
             (self.state / (n + "-canonical.handoff")).write_text("%s\n# set-at %s\n" % (f, int(time.time())))
+        self.Q.mkdir()      # a request folder that is named and missing reads as a lost record of stops
         self.config.write_text("")
         self.log.write_text("")
         self.agents.write_text("[]")
@@ -328,6 +335,8 @@ class Fleet:
             "CLAUDE_USAGE_OVERRIDE_CMD": BIN / "executable_claude-usage-override",
             "FLEET_CANONICALS_BIN": str(TOOL), "FLEET_CANONICALS_QUEUE": QUEUE_SRC,
             "PATH": str(world / "bin") + os.pathsep + CLEAN_PATH,
+            # No sandbox-lock tool: the machine's own would answer for this fixture HOME.
+            "SANDBOX_LOCK_CMD": T / "no-sandbox-lock",
         }
         for k, v in env.items():
             monkeypatch.setenv(k, str(v))
@@ -742,9 +751,49 @@ def _follow(fleet, *argv):
     return fleet.call(fleet.q.cmd_follow, list(argv))
 
 
+def _placements(fleet, monkeypatch, *stamps):
+    """alpha's one file in a handoffs repository, one placement commit for each stamp, at that time."""
+    d = fleet.T / "handoffs"
+    d.mkdir()
+    f = d / "alpha-canonical.md"
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
+               GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+    subprocess.run(["git", "-C", str(d), "init", "-q"], check=True, env=env)
+    for n, stamp in enumerate(stamps):
+        f.write_text("park %d\n" % n)
+        at = dict(env, GIT_AUTHOR_DATE="@%d +0000" % stamp, GIT_COMMITTER_DATE="@%d +0000" % stamp)
+        subprocess.run(["git", "-C", str(d), "add", f.name], check=True, env=at)
+        subprocess.run(["git", "-C", str(d), "commit", "-q", "-m", "docs(handoffs): place from staging", "-m",
+                        "placed: %s-alpha-canonical-park.md" % _stamp(stamp)], check=True, env=at)
+    monkeypatch.setenv("FLEET_HANDOFFS_DIR", str(d))
+    return f
+
+
+def test_the_queue_dates_a_seats_one_file_by_its_latest_placement(fleet, monkeypatch):
+    f = _placements(fleet, monkeypatch, TRANSCRIPT_START - 7200, TRANSCRIPT_START + 600)
+    fleet.set_handoff("alpha-canonical", f)
+    _pointer_set_at(fleet, "alpha-canonical", TRANSCRIPT_START + 900)
+    fleet.transcript("s-fw", "ended")
+    why = fleet.q.handoff_since_start("alpha-canonical", "s-fw")
+    assert why is None, why
+
+
+def test_the_queue_sees_a_newer_park_placed_as_the_seats_one_file(fleet, monkeypatch):
+    _placements(fleet, monkeypatch, TRANSCRIPT_START + 900)
+    older = fleet.state / "handoff-staging" / ("%s-alpha-canonical-park.md" % _stamp(TRANSCRIPT_START + 300))
+    older.parent.mkdir(exist_ok=True)
+    older.write_text("older\n")
+    fleet.set_handoff("alpha-canonical", older)
+    _pointer_set_at(fleet, "alpha-canonical", TRANSCRIPT_START + 1200)
+    fleet.transcript("s-fw", "ended")
+    why = fleet.q.handoff_since_start("alpha-canonical", "s-fw")
+    assert why and "a newer handoff" in why, why
+
+
 def _placed_by_place(fleet, f):
-    """What a real `place` does to a staged file: copy it into the handoffs directory and repoint."""
-    dest = fleet.T / "handoffs" / f.name
+    """What a real `place` does to a staged file: copy it to the seat's one file in the handoffs directory
+    and repoint."""
+    dest = fleet.T / "handoffs" / "alpha-canonical.md"
     return "mkdir -p '%s' && cp '%s' '%s' && '%s' handoff alpha-canonical --set '%s' >/dev/null" % (
         dest.parent, f, dest, TOOL, dest)
 
@@ -807,7 +856,7 @@ def test_follow_refresh_places_queues_and_reports_the_served_result(fleet, monke
     assert r.status == 0, "follow of a (1) line, served done, exits 0: %s" % r
     assert [doc[k] for k in ("verb", "name", "requester")] == ["refresh", "alpha-canonical", HUB], \
         "follow of (1) queues a refresh from the hub: %s" % doc
-    assert doc["reason"] == "follow: %s says (1)" % f.name, "the reason names the handoff and the line: %s" % doc
+    assert doc["reason"] == "follow: alpha-canonical.md says (1)", "the reason names the handoff and the line: %s" % doc
     assert fleet.place_log.read_text().strip() == "place", "place ran once, without --dry-run"
     assert "PLACE-STUB-OUTPUT" in r.out and "new session up" in r.out, "place's output and the verb's are shown: %s" % r.out
 
@@ -821,6 +870,164 @@ def test_follow_stop_lines_queue_a_down(fleet, monkeypatch, line, n):
     assert r.status == 0 and doc["verb"] == "down" and doc["reason"].endswith("says (%s)" % n), \
         "follow of a (%s) line queues a down (rc=%s): %s %s" % (n, r.status, doc, r.out)
     assert ("request up" in r.out) == (n == "2"), "only (2) reminds the hub of the return: %s" % r.out
+
+
+# A seat that stages again while `follow` is acting on its park: the successor must not start on the
+# handoff the newer one replaces. `stage` holds the seat's stage lock while it writes; `follow` takes
+# it at the moment of placing, re-reads what it read, and keeps it until the request is queued.
+
+FORMS = HERE.parent / "dot_config" / "handing-over-work" / "forms.json"
+
+
+def _restaged_draft(fleet, f):
+    draft = fleet.T / "restage.md"
+    draft.write_text("# Park again\n\nSupersedes `%s`.\n%s\n\n## What follows\n%s\n\n## Read first\n- none\n\n"
+                     "## Next step\n- none\n\n## Not written elsewhere\n- none\n" % (f.name, "", LINE3))
+    return draft
+
+
+def _stage(fleet, draft):
+    return fleet.fc("stage", "alpha-canonical", draft)
+
+
+def _stage_lock(fleet):
+    return fleet.state / "alpha-canonical.stage.lock"
+
+
+def _lock_is_held(path):
+    try:
+        os.close(_hold_lock(path))
+    except BlockingIOError:
+        return True
+    return False
+
+
+def _between_read_and_place(fleet, monkeypatch, act):
+    """ACT() runs after `follow` has read the handoff's line and before it places."""
+    real = fleet.q.park_measure
+
+    def hooked(*args):
+        act()
+        return real(*args)
+    monkeypatch.setattr(fleet.q, "park_measure", hooked)
+
+
+def _refused_nothing_placed(fleet, r, why):
+    assert r.status == 1 and why in r.out and "Nothing was" in r.out, r
+    assert not fleet.queued(), "nothing is queued"
+    assert fleet.place_log.read_text() == "", "place is not run"
+
+
+def test_follow_refuses_a_handoff_restaged_after_it_read_it(fleet, monkeypatch):
+    monkeypatch.setenv("HANDING_OVER_WORK_FORMS", str(FORMS))
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    monkeypatch.setenv("PLACE_ACTION", _placed_by_place(fleet, f))
+    staged = []
+    _between_read_and_place(fleet, monkeypatch, lambda: staged.append(_stage(fleet, _restaged_draft(fleet, f))))
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0")
+    assert staged and staged[0].status == 0, "the restage itself succeeds: %s" % staged
+    _refused_nothing_placed(fleet, r, "changed after follow read it")
+
+
+def test_follow_refuses_a_staged_file_edited_after_it_read_it(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    monkeypatch.setenv("PLACE_ACTION", _placed_by_place(fleet, f))
+    _between_read_and_place(fleet, monkeypatch, lambda: f.write_text(f.read_text() + "one more line\n"))
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0")
+    _refused_nothing_placed(fleet, r, "changed after follow read it")
+
+
+def test_follow_queues_nothing_when_the_pointer_moves_during_place(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    other = fleet.T / "handoffs" / "2026-11-19-0500-alpha-canonical-park.md"
+    # Written during place: present before, the gate would refuse it as a newer handoff than the pointer's.
+    monkeypatch.setenv("PLACE_ACTION", _placed_by_place(fleet, f) + " && cp '%s' '%s' && '%s' handoff "
+                       "alpha-canonical --set '%s' >/dev/null" % (f, other, TOOL, other))
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0")
+    assert r.status == 1 and "changed after follow read it" in r.out and "Nothing was queued" in r.out, r
+    assert not fleet.queued(), "nothing is queued"
+
+
+@pytest.mark.parametrize("flags", [("--wait", "0"), ("--dry-run",)])
+def test_follow_refuses_while_a_stage_is_being_written(fleet, monkeypatch, flags):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fd = _hold_lock(_stage_lock(fleet))
+    try:
+        r, took = _bounded(lambda: _follow(fleet, "alpha-canonical", "--as", HUB, *flags), 60,
+                           lambda: os.close(fd))
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    _refused_nothing_placed(fleet, r, "being staged")
+    assert took >= 1.9, "it waited its bound first: %s" % took
+
+
+def test_follow_holds_the_stage_lock_from_place_until_the_request_is_queued(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    seen = fleet.T / "lock-at-place"
+    probe = ("python3 -c \"import fcntl,os,sys\nfd=os.open(sys.argv[1],os.O_RDONLY)\n"
+             "fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\" '%s' 2>/dev/null && echo free > '%s' || echo held > '%s'"
+             % (_stage_lock(fleet), seen, seen))
+    monkeypatch.setenv("PLACE_ACTION", probe + "; " + _placed_by_place(fleet, f))
+    held = {}
+    real_enqueue, real_wait = fleet.q.enqueue, fleet.q.follow_wait
+
+    def enqueue(*args, **kw):
+        held["enqueue"] = _lock_is_held(_stage_lock(fleet))
+        return real_enqueue(*args, **kw)
+
+    def wait(*args):
+        held["wait"] = _lock_is_held(_stage_lock(fleet))
+        return real_wait(*args)
+    monkeypatch.setattr(fleet.q, "enqueue", enqueue)
+    monkeypatch.setattr(fleet.q, "follow_wait", wait)
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
+    assert r.status == 0, r
+    assert seen.read_text() == "held\n", "held while place runs"
+    assert held == {"enqueue": True, "wait": False}, "held at the queueing, free while follow waits: %s" % held
+
+
+def _plant(fleet, kind):
+    lock = _stage_lock(fleet)
+    other = fleet.T / "other-file"
+    other.write_text("keep\n")
+    if kind == "symlink":
+        lock.symlink_to(other)
+    elif kind == "fifo":
+        os.mkfifo(lock)
+    elif kind == "hard link":
+        os.link(other, lock)
+    else:
+        lock.mkdir()
+    return other
+
+
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "hard link", "directory"])
+def test_a_planted_stage_lock_refuses_follow_and_stage_without_hanging(fleet, monkeypatch, kind):
+    monkeypatch.setenv("HANDING_OVER_WORK_FORMS", str(FORMS))
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    other = _plant(fleet, kind)
+    r, _ = _bounded(lambda: _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0"), 60, lambda: None)
+    _refused_nothing_placed(fleet, r, "stage lock")
+    r, _ = _bounded(lambda: _stage(fleet, _restaged_draft(fleet, f)), 60, lambda: None)
+    assert r.status != 0 and "stage lock" in r.out and "Nothing was staged" in r.out, r
+    assert other.read_text() == "keep\n"
+    assert sorted((fleet.state / "handoff-staging").iterdir()) == [f], "nothing new is staged"
+
+
+def test_stage_waits_for_the_stage_lock_and_gives_up_at_its_bound(fleet, monkeypatch):
+    monkeypatch.setenv("HANDING_OVER_WORK_FORMS", str(FORMS))
+    monkeypatch.setenv("FLEET_STAGE_LOCK_WAIT", "0.3")
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    draft = _restaged_draft(fleet, f)
+    fd = _hold_lock(_stage_lock(fleet))
+    r, _ = _bounded(lambda: _stage(fleet, draft), 60, lambda: os.close(fd))
+    assert r.status != 0 and "Nothing was staged" in r.out and "stage again" in r.out, r
+    monkeypatch.setenv("FLEET_STAGE_LOCK_WAIT", "60")
+    threading.Timer(1.0, os.close, (fd,)).start()
+    r, _ = _bounded(lambda: _stage(fleet, draft), 90, lambda: None)
+    assert r.status == 0, "it stages once the lock is free: %s" % r
 
 
 LINE_LIVE = "**What follows this park: (1) refresh now, held: the human is working live with this seat.**"
@@ -1073,6 +1280,153 @@ def test_follow_of_the_callers_own_seat_queues_and_returns_without_waiting(fleet
         "it says where the result will appear and how the turn must end: %s" % r.out
 
 
+# `follow --message` carries a message into the refresh it queues, as `request refresh --message` does, under the
+# same limits. A down starts no session, so a message on a stop line is refused before anything is placed.
+
+def test_follow_message_rides_on_the_refresh_it_queues(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0", "--message", "read the new plan first")
+    doc = _queued_doc(fleet)
+    assert r.status == 0 and doc["verb"] == "refresh" and doc["message"] == "read the new plan first", \
+        "the queued refresh carries the message (rc=%s): %s %s" % (r.status, doc, r.out)
+    assert "message  read the new plan first" in r.out, "follow echoes the message as request does: %s" % r.out
+
+
+def test_follow_message_file_is_read_and_stripped(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    mf = fleet.T / "order.txt"
+    mf.write_text("\nread the new plan first\nthen proceed\n\n")
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0", "--message-file", str(mf))
+    assert r.status == 0 and _queued_doc(fleet)["message"] == "read the new plan first\nthen proceed", r
+
+
+def test_follow_without_a_message_queues_none(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0")
+    assert "message" not in _queued_doc(fleet), "control: no --message, no message key"
+
+
+def test_follow_message_reaches_the_prompt_of_the_served_refresh(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0", "--message", "mind the gate\nthen proceed")
+    rid = _queued_doc(fleet)["id"]
+    fleet.serve()
+    assert fleet.result(rid, "outcome") == "done", "the runner serves the follow's refresh: %s %s" % (r.out, fleet.result_doc(rid))
+    assert "Order from %s:\nmind the gate\nthen proceed" % HUB in fleet.claude_calls(), fleet.claude_calls()
+
+
+# `request refresh` places the seat's staged handoffs in the requester's own session, as `follow` does, so
+# the hub runs no `place` by hand after it. Only that seat's: `place --seat <name>`. It runs after every
+# check and before the request is written. The runner places nothing: it runs outside every sandbox, and
+# a placement commits through the handoffs repository's hooks.
+
+def _written_before_place(fleet):
+    """A PLACE_ACTION that records, in place's log, any request file already written when place runs."""
+    return "for f in '%s'/*/*.request.json; do [ -e \"$f\" ] && echo WRITTEN-BEFORE-PLACE >> '%s'; done; true" % (
+        fleet.Q, fleet.place_log)
+
+
+def test_request_refresh_places_the_seats_staged_handoffs_before_writing_the_request(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    monkeypatch.setenv("PLACE_ACTION", _written_before_place(fleet) + "; " + _placed_by_place(fleet, f))
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and len(fleet.queued()) == 1, "the refresh is queued: %s" % r
+    assert fleet.place_log.read_text().strip() == "place --seat alpha-canonical", \
+        "place ran once, for that seat only, before the request was written: %r" % fleet.place_log.read_text()
+    assert "PLACE-STUB-OUTPUT" in r.out and "NOT PLACED" not in r.out, "place's output is shown: %s" % r.out
+    assert fleet.q.follow_handoff("alpha-canonical")[1].splitlines()[-1] == str(fleet.T / "handoffs" / "alpha-canonical.md"), \
+        "the seat's pointer names the placed copy"
+
+
+def test_request_refresh_whose_placement_fails_is_still_written_and_says_not_placed(fleet, monkeypatch):
+    # A commit gate in the handoffs repository refuses the copy: the request is written anyway, and the
+    # session the runner starts reads the staged copy, as it did before `request` placed.
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True, place_rc=1)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and len(fleet.queued()) == 1, "a failed placement does not stop the request: %s" % r
+    assert "NOT PLACED %s" % f.name in r.out and "place exited 1" in r.out, \
+        "the output names the handoff left in staging: %s" % r.out
+
+
+def test_a_refused_refresh_request_places_nothing(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    fleet.plant("r-held", "refresh", "alpha-canonical", HUB)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "again", "--as", HUB)
+    assert r.status != 0 and "already queued" in r.out and fleet.place_log.read_text() == "", \
+        "a refresh refused for a queued request places nothing (rc=%s): %s" % (r.status, r.out)
+    r = fleet.request("refresh", "nosuch-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status != 0 and fleet.place_log.read_text() == "", \
+        "a refresh of an undeclared seat places nothing (rc=%s): %s" % (r.status, r.out)
+    assert len(fleet.queued()) == 1, "nothing more is queued"
+
+
+@pytest.mark.parametrize("verb", ["down", "up", "resume"])
+def test_request_of_another_verb_places_nothing(fleet, monkeypatch, verb):
+    _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    r = fleet.request(verb, "alpha-canonical", "--reason", "test", "--as", HUB)
+    assert fleet.place_log.read_text() == "", "a requested %s runs no place (rc=%s): %s" % (verb, r.status, r.out)
+
+
+def test_a_served_refresh_runs_no_place(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    fleet.plant("r-np", "refresh", "alpha-canonical", HUB)
+    fleet.serve()
+    assert fleet.result("r-np", "outcome"), "the runner served the refresh: %s" % fleet.result_doc("r-np")
+    assert fleet.place_log.read_text() == "", "the runner ran no place: %r" % fleet.place_log.read_text()
+    assert str(f) in fleet.claude_calls(), "the session starts from the staged copy: %s" % fleet.claude_calls()
+
+
+@pytest.mark.parametrize("line", [LINE2, LINE3])
+def test_follow_message_on_a_stop_line_is_refused_before_place(fleet, monkeypatch, line):
+    _follow_setup(fleet, monkeypatch, line)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--message", "hello")
+    assert r.status == 1 and "--message" in r.out and "down" in r.out and "Nothing was placed or queued" in r.out, r
+    assert not fleet.queued() and fleet.place_log.read_text() == "", "nothing is placed or queued"
+
+
+@pytest.mark.parametrize("text,ok", [("x" * 6000, True), ("x" * 6001, False),
+                                     ("\n".join(["l"] * 40), True), ("\n".join(["l"] * 41), False)],
+                         ids=["6000-chars", "6001-chars", "40-lines", "41-lines"])
+def test_follow_message_holds_requests_limits(fleet, monkeypatch, text, ok):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0", "--message", text)
+    if ok:
+        assert r.status == 0 and _queued_doc(fleet)["message"] == text, r
+    else:
+        assert r.status == 2 and "6000" in r.out and "40" in r.out and not fleet.queued() \
+            and fleet.place_log.read_text() == "", "over a limit: refused with exit 2, nothing placed or queued: %s" % r
+
+
+@pytest.mark.parametrize("argv,why", [(["--message", "a", "--message-file", "f"], "not both"),
+                                      (["--message", "  "], "--message needs a value"),
+                                      (["--message-file"], "--message-file needs a value"),
+                                      (["--message-file", "/nonexistent/order.txt"], "cannot read --message-file")],
+                         ids=["both", "blank", "no-path", "unreadable"])
+def test_follow_message_bad_arguments_are_refused(fleet, monkeypatch, argv, why):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, *argv)
+    assert r.status != 0 and why in r.out and not fleet.queued() and fleet.place_log.read_text() == "", (argv, r)
+
+
+def test_follow_message_empty_file_is_refused(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    mf = fleet.T / "empty.txt"
+    mf.write_text("\n \n")
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--message-file", str(mf))
+    assert r.status == 1 and "empty" in r.out and not fleet.queued() and fleet.place_log.read_text() == "", r
+
+
+def test_follow_dry_run_names_the_message(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--dry-run", "--message", "read the new plan first")
+    assert r.status == 0 and "with the message: read the new plan first" in r.out and not fleet.queued(), r
+
+
+def test_follow_help_names_the_message_options(fleet, monkeypatch):
+    r = _follow(fleet, "--help")
+    assert "--message" in r.out and "--message-file" in r.out and "6000" in r.out, r.out
+
+
 def test_contract_follow_dry_run_through_the_real_chain(fleet, monkeypatch):
     """fleet-canonicals -> python3 -> queue -> the real `handoff` and `place --dry-run`."""
     _follow_setup(fleet, monkeypatch, LINE1)
@@ -1083,6 +1437,1147 @@ def test_contract_follow_dry_run_through_the_real_chain(fleet, monkeypatch):
     assert r.status == 0 and "would request refresh alpha-canonical (the handoff says (1))" in r.out, \
         "the real verb dispatches follow and its dry run reads the handoff (rc=%s): %s" % (r.status, r.out)
     assert not fleet.queued(), "the dry run queued nothing"
+
+
+# ================================================================= park signals
+# Before a refresh, `follow` and `request refresh` weigh four signals for the seat: (a) its context is
+# under park-early-pct of its window; (b) the session that parked lasted under park-short-minutes;
+# (c) this park's (b) holds and the seat's last audited refresh recorded (b) too; (d) the park text
+# names the context gate while the snapshot reads under the high level. Two print one line: (a) with
+# (b), (a) or (b) with gate text, or (b) on two refreshes running. The
+# measure rides in a sidecar beside the request (<id>.park.json), never in the request, and the runner
+# copies a valid one into a served result and its audit line. The refresh goes ahead either way.
+
+PARK_GATE_LINE = "Parked at 20% at the context gate, so the next session starts clean."
+PARK_AB = ("PARK LOOKS WRONG: alpha-canonical: (a) 84k of 1000k, under 25%; "
+           "(b) the session lasted 5 min, under 15 min")
+PARK_AD = "PARK LOOKS WRONG: alpha-canonical: (a) 84k of 1000k, under 25%; (d) the park text names the context gate"
+
+
+def _iso(epoch):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def _park_snapshot(fleet, tokens, window=1000000, session="s-fw", name="alpha-canonical", ctx=None):
+    """A fresh snapshot naming the seat live, with its context as `snapshot` records it (or CTX, raw)."""
+    ctx = ctx if ctx is not None else {
+        "tokens": tokens, "window": window, "percent": round(100 * tokens / window, 1),
+        "windowSource": "measured", "sessionId": session, "at": _iso(time.time())}
+    fleet.snap.write_text(json.dumps({"version": 1, "takenAt": int(time.time()), "seats": {
+        name: {"state": "live", "why": "fixture", "listed": True, "pids": [], "sessionIds": [session],
+               "context": ctx}}}))
+
+
+def _short_session(fleet, session="s-short", minutes=5):
+    """A transcript whose first entry is MINUTES ago: a session that has run that long."""
+    lines = [{"type": "user", "message": {"role": "user", "content": "go"}, "timestamp": _iso(time.time() - 60 * minutes)},
+             {"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn"},
+              "timestamp": _iso(time.time())}]
+    (fleet.transcripts / (session + ".jsonl")).write_text("".join(json.dumps(l) + "\n" for l in lines))
+
+
+def _with_gate_text(f, text=PARK_GATE_LINE):
+    f.write_text(f.read_text() + text + "\n")
+
+
+def _sidecar(fleet, rid):
+    """The park measure beside request RID, or None when there is none."""
+    hits = sorted(fleet.Q.glob("*/%s.park.json" % rid))
+    return json.loads(hits[0].read_text()) if hits else None
+
+
+def test_park_one_signal_alone_prints_nothing(fleet, monkeypatch):
+    # (a) alone: 84k of a 1000k window, a session that began long ago, a park text that names no gate.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _park_snapshot(fleet, 84000)
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
+    doc = _queued_doc(fleet)
+    side = _sidecar(fleet, doc["id"]) or {}
+    assert r.status == 0 and doc["verb"] == "refresh", "the refresh is queued: %s" % r
+    assert "PARK LOOKS WRONG" not in r.out and "park_looks_wrong" not in side, \
+        "one signal alone prints nothing and carries no line: %s %s" % (r.out, side)
+    assert side.get("park_early") is True and side.get("park_short") is False, \
+        "the sidecar records what was measured, for the next park's signal (c): %s" % side
+    assert not set(doc) & {"park_early", "park_short", "park_looks_wrong"}, \
+        "the request's own shape is unchanged: %s" % doc
+
+
+def test_park_two_signals_print_the_line_and_the_refresh_still_runs(fleet, monkeypatch):
+    # (a) and (b): 84k of 1000k, in a session five minutes old. Through `request refresh` and the runner.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and PARK_AB in r.out, "two signals print the line, and the request is queued: %s" % r
+    doc = _queued_doc(fleet)
+    rid = doc["id"]
+    assert (_sidecar(fleet, rid) or {}).get("park_looks_wrong") == PARK_AB, "the sidecar carries the line"
+    # The fixture retakes no snapshot after the stop, so the refresh fails after it; a short wait keeps
+    # the test quick. What it shows is that the runner ran the refresh rather than refusing it.
+    monkeypatch.setenv("FLEET_REFRESH_SNAPSHOT_WAIT", "1")
+    fleet.serve()
+    res = fleet.result_doc(rid)
+    assert res.get("outcome") != "refused" and "stopping alpha-canonical" in res.get("output", "") \
+        and res.get("park_looks_wrong") == PARK_AB, \
+        "the runner serves the refresh and its result carries the line: %s" % res
+    (line,) = audit_for(fleet, rid)
+    assert line.get("park_looks_wrong") == PARK_AB and line.get("park_short") is True, \
+        "the audit line carries the line and the measures: %s" % line
+
+
+def _earlier_queue(fleet, monkeypatch, rev="5b70c80"):
+    """The queue as it stood before the sidecar existed, loaded from git, as a runner not yet updated.
+    A full clone has that commit, so failing to show it fails the test; only a shallow clone skips."""
+    rel = QUEUE_SRC.resolve().relative_to(HERE.parent)
+    p = subprocess.run(["git", "-C", str(HERE.parent), "show", "%s:%s" % (rev, rel.as_posix())],
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        shallow = subprocess.run(["git", "-C", str(HERE.parent), "rev-parse", "--is-shallow-repository"],
+                                 capture_output=True, text=True).stdout.strip()
+        if shallow == "true":
+            pytest.skip("a shallow clone lacks the earlier runner's commit %s: %s" % (rev, p.stderr.strip()))
+        pytest.fail("git cannot show the earlier runner at %s in a full clone: %s" % (rev, p.stderr.strip()))
+    old = fleet.T / "old-bin" / "executable_fleet-canonicals-queue"
+    old.parent.mkdir()
+    old.write_text(p.stdout)
+    return load_queue(old)
+
+
+def test_a_runner_that_predates_the_sidecar_serves_the_refresh_and_ignores_it(fleet, monkeypatch):
+    # A machine whose requester is updated before its runner: the request it writes must still be
+    # served, and the sidecar beside it neither served nor refused.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    rid = _queued_doc(fleet)["id"]
+    side_path = sorted(fleet.Q.glob("*/%s.park.json" % rid))
+    before = side_path[0].read_text() if side_path else None
+    assert r.status == 0, r
+    monkeypatch.setenv("FLEET_REFRESH_SNAPSHOT_WAIT", "1")
+    fleet.q = _earlier_queue(fleet, monkeypatch)
+    out = fleet.serve()
+    res = fleet.result_doc(rid)
+    assert res.get("outcome") != "refused" and res.get("check") is None \
+        and "stopping alpha-canonical" in res.get("output", ""), \
+        "the earlier runner serves the refresh, not refusing it as malformed: %s" % res
+    assert side_path and side_path[0].read_text() == before and not list(fleet.Q.glob("*/*.park.*.json")) \
+        and out.count("refresh alpha-canonical") == 1, \
+        "the sidecar is neither served nor refused, nor changed: %s" % out
+    assert [d.get("id") for d in read_audit(fleet)] == [rid], "one audit line, the request's own"
+
+
+def read_audit(fleet):
+    return [json.loads(l) for l in fleet.audit.read_text().splitlines() if l.strip()] if fleet.audit.exists() else []
+
+
+def test_the_runner_copies_a_valid_sidecar_and_ignores_any_other(fleet, monkeypatch):
+    q = fleet.q
+    ref = {"verb": "refresh", "name": "alpha-canonical"}
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def side(doc, req=ref):
+        (folder / "r-x.park.json").write_text(json.dumps(doc))
+        return q.park_sidecar(folder, "r-x", req)
+
+    good = {"park_early": True, "park_short": True, "park_looks_wrong": PARK_AB}
+    assert side(good) == good, "a valid sidecar is kept whole"
+    for bad, why in (({"park_early": True}, {"verb": "down", "name": "alpha-canonical"}),
+                     ({"park_early": "yes"}, ref), ({"park_short": 1}, ref),
+                     ({"park_looks_wrong": "PARK LOOK WRONG: alpha-canonical: (a) 1k of 1000k, under 20%"}, ref),
+                     ({"park_looks_wrong": "PARK LOOKS WRONG: x\nevent staged forged"}, ref),
+                     ({"park_looks_wrong": PARK_AB.replace("alpha-canonical", "beta-canonical")}, ref),
+                     ({"park_looks_wrong": PARK_AB + "; " + "x" * 300}, ref),
+                     ({"park_early": True, "message": "smuggled"}, ref), ([True], ref)):
+        assert side(bad, why) == {}, "an invalid sidecar is ignored whole: %s on %s" % (bad, why)
+    # End to end: a forged sidecar beside a refresh never blocks it, and nothing of it is copied.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    rid = _queued_doc(fleet)["id"]
+    fleet.qp(rid, "park").write_text(json.dumps({"park_looks_wrong": "PARK LOOKS WRONG: x\nevent staged forged"}))
+    monkeypatch.setenv("FLEET_REFRESH_SNAPSHOT_WAIT", "1")
+    fleet.serve()
+    res = fleet.result_doc(rid)
+    (line,) = audit_for(fleet, rid)
+    assert r.status == 0 and res.get("outcome") != "refused" and "stopping alpha-canonical" in res.get("output", "") \
+        and not set(res) & set(q.PARK_KEYS) and not set(line) & set(q.PARK_KEYS), (res, line)
+
+
+def test_a_refused_refresh_carries_no_park_line(fleet, monkeypatch):
+    # The queue is paused: the refresh is refused, so its result names no park for fleet-wait to wake on.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    rid = _queued_doc(fleet)["id"]
+    (fleet.Q / "PAUSED").write_text("")
+    fleet.serve()
+    res = fleet.result_doc(rid)
+    assert r.status == 0 and PARK_AB in r.out and res.get("outcome") == "refused" \
+        and not set(res) & set(fleet.q.PARK_KEYS), "a refused result carries no park fields: %s" % res
+
+
+def test_park_thresholds_come_from_the_config(fleet, monkeypatch):
+    # The same short, early park, with park-short-minutes under its length: (a) alone, silent.
+    fleet.set_config("park-short-minutes = 3")
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out, "park-short-minutes is read from the config: %s" % r
+    assert (_sidecar(fleet, _queued_doc(fleet)["id"]) or {}).get("park_short") is False
+    # And park-early-pct under the reading takes (a) away too.
+    fleet.set_config("park-early-pct = 5")
+    assert fleet.q.park_check("alpha-canonical", None)[1].get("park_early") is False
+
+
+def test_park_text_naming_the_gate_under_the_high_level_is_caught(fleet, monkeypatch):
+    # The fault the check exists for: a park text saying the session parked at the context gate at
+    # "20%", where the snapshot `status` reads says 84k of 1000k (8.4%). `follow` printed the line in the
+    # hub's own session, so it marks the park seen for that session's fleet-wait.
+    _inside(fleet, monkeypatch, HUB)
+    f = _follow_setup(fleet, monkeypatch, LINE1)
+    _with_gate_text(f)
+    _park_snapshot(fleet, 84000)
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
+    assert r.status == 0 and PARK_AD in r.out, "follow prints the line and queues the refresh: %s" % r
+    rid = _queued_doc(fleet)["id"]
+    assert (_sidecar(fleet, rid) or {}).get("park_looks_wrong") == PARK_AD
+    assert rid in _mark_ids(fleet), "follow marks the park it printed, for its own fleet-wait: %s" % _mark(fleet)
+
+
+def test_park_text_naming_the_gate_past_the_high_level_is_silent(fleet, monkeypatch):
+    # The control: the same park text where the snapshot reads 300k of 1000k, at the gate in truth.
+    f = _follow_setup(fleet, monkeypatch, LINE1)
+    _with_gate_text(f)
+    _park_snapshot(fleet, 300000)
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out, "a park at the gate in truth prints nothing: %s" % r
+
+
+# A park starts at the high level, so one between watch and high is early. Each case gives the config,
+# the tokens read of a 1000k window, and the percent the line names, or None where the signal is absent.
+PARK_HIGH_CASES = [
+    pytest.param("", 249000, 25, id="just-under-high"),
+    pytest.param("", 250000, None, id="at-high"),
+    pytest.param("context-high-pct = 30", 299000, 30, id="just-under-a-moved-high"),
+    pytest.param("context-high-pct = 30", 300000, None, id="at-a-moved-high"),
+    # The watch level above the reading, and the reading past high: a check that reads watch fires.
+    pytest.param("context-watch-pct = 40", 300000, None, id="past-high-under-a-moved-watch")]
+
+
+@pytest.mark.parametrize("config,tokens,under", PARK_HIGH_CASES)
+def test_park_signal_a_holds_under_the_high_level(fleet, config, tokens, under):
+    # In a five-minute session, (b) holds in every case, so the line prints exactly where (a) holds.
+    fleet.set_config(config)
+    _short_session(fleet)
+    _park_snapshot(fleet, tokens, session="s-short")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert fields.get("park_short") is True, "the control: (b) holds: %s" % fields
+    want = "" if under is None else (
+        "PARK LOOKS WRONG: alpha-canonical: (a) %dk of 1000k, under %d%%; "
+        "(b) the session lasted 5 min, under 15 min" % (tokens // 1000, under))
+    assert line == want and fields.get("park_early") is (under is not None), (line, fields)
+
+
+@pytest.mark.parametrize("config,tokens,under", PARK_HIGH_CASES)
+def test_park_signal_d_holds_under_the_high_level(fleet, config, tokens, under):
+    # park-early-pct = 5 keeps (a) absent, and (b) holds, so the line prints exactly where (d) holds.
+    fleet.set_config("park-early-pct = 5\n" + config)
+    _short_session(fleet)
+    _park_snapshot(fleet, tokens, session="s-short")
+    f = fleet.T / "gate.md"
+    f.write_text("# Park\n\n" + PARK_GATE_LINE + "\n")
+    line, fields = fleet.q.park_check("alpha-canonical", f)
+    assert fields.get("park_short") is True and fields.get("park_early") is False, "the control: %s" % fields
+    want = "" if under is None else ("PARK LOOKS WRONG: alpha-canonical: (b) the session lasted 5 min, "
+                                     "under 15 min; (d) the park text names the context gate")
+    assert line == want, (line, fields)
+
+
+@pytest.mark.parametrize("variable,value,tokens", [("FLEET_CONTEXT_HIGH_PCT", "30", 270000),
+                                                   ("FLEET_PARK_EARLY_PCT", "40", 300000)])
+def test_park_levels_read_their_variables(fleet, monkeypatch, variable, value, tokens):
+    # Each reading is past the default high level of 25, so only the variable makes the park early.
+    monkeypatch.setenv(variable, value)
+    _short_session(fleet)
+    _park_snapshot(fleet, tokens, session="s-short")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert fields.get("park_early") is True and "under %s%%;" % value in line, (line, fields)
+
+
+@pytest.mark.parametrize("early,tokens,is_early", [
+    pytest.param(40, 350000, True, id="set-above-high"),
+    pytest.param(20, 250000, False, id="set-below-high")])
+def test_park_early_pct_stands_above_or_below_the_high_level(fleet, early, tokens, is_early):
+    # park-early-pct replaces the high level for (a), whichever of the two is larger.
+    fleet.set_config("context-high-pct = 30\npark-early-pct = %d" % early)
+    _short_session(fleet)
+    _park_snapshot(fleet, tokens, session="s-short")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert fields.get("park_early") is is_early and ("under %d%%;" % early in line) is is_early, (line, fields)
+
+
+def test_a_park_at_a_natural_break_between_watch_and_high_prints_nothing(fleet, monkeypatch):
+    # 220k of 1000k, a long session, a park text that names no gate: (a) alone, recorded and silent.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _park_snapshot(fleet, 220000)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    side = _sidecar(fleet, _queued_doc(fleet)["id"]) or {}
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out and "park_looks_wrong" not in side, r
+    assert side.get("park_early") is True, "between watch and high is early: %s" % side
+
+
+def test_park_text_saying_it_did_not_park_at_the_gate_is_not_d(fleet, monkeypatch):
+    # A negated sentence is not the gate: (a) alone, silent.
+    f = _follow_setup(fleet, monkeypatch, LINE1)
+    _with_gate_text(f, "Parked for the usage window, not at the context gate.")
+    _park_snapshot(fleet, 84000)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out, "a negated gate sentence is not (d): %s" % r
+    assert not fleet.q.park_text_names_gate(f)
+
+
+def test_park_two_short_sessions_in_a_row_are_signal_c(fleet, monkeypatch):
+    # The seat's previous park (its served refresh's audit line) was short too: (b) and (c).
+    fleet.add_audit(at=int(time.time()) - 600, id="r-prev", verb="refresh", name="alpha-canonical",
+                    requester=HUB, outcome="done", check=None, park_short=True, park_early=False)
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 300000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and ("PARK LOOKS WRONG: alpha-canonical: (b) the session lasted 5 min, under 15 min; "
+                              "(c) its last two sessions were both short") in r.out, r
+
+
+def test_park_two_early_parks_in_a_row_neither_short_print_nothing(fleet, monkeypatch):
+    # (c) counts short sessions only: an early park after an early park, both long, is (a) alone.
+    fleet.add_audit(at=int(time.time()) - 600, id="r-prev", verb="refresh", name="alpha-canonical",
+                    requester=HUB, outcome="done", check=None, park_short=False, park_early=True)
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _park_snapshot(fleet, 84000)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out, "two early parks in a row are not (c): %s" % r
+
+
+def test_park_unreadable_sources_count_as_absent(fleet, monkeypatch):
+    # No readable snapshot, no transcript, no audit: no signal, no line, and no failure.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fleet.snap.write_text("not json")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert line == "" and fields == {}, (line, fields)
+
+
+@pytest.mark.parametrize("ctx", [
+    '{"tokens": 84000, "window": 1000000, "percent": NaN, "sessionId": "s-x"}',
+    '{"tokens": Infinity, "window": 1000000, "percent": 8.4, "sessionId": "s-x"}',
+    '{"tokens": 84000, "window": Infinity, "percent": 8.4, "sessionId": "s-x"}',
+    '{"tokens": 84000, "window": 1000000, "percent": "8.4", "sessionId": "s-x"}',
+    '{"tokens": 84000, "window": 0, "percent": 8.4, "sessionId": "s-x"}'])
+def test_park_a_snapshot_value_that_is_no_number_counts_as_absent(fleet, monkeypatch, ctx):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fleet.snap.write_text('{"version": 1, "takenAt": %d, "seats": {"alpha-canonical": {"state": "live", '
+                          '"sessionIds": ["s-x"], "context": %s}}}' % (int(time.time()), ctx))
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert line == "" and "park_early" not in fields, (line, fields)
+
+
+def test_park_a_fault_in_the_check_never_stops_the_refresh(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("a fault in the measure")
+    monkeypatch.setattr(fleet.q, "park_check", boom)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    doc = _queued_doc(fleet)
+    assert r.status == 0 and doc["verb"] == "refresh" and _sidecar(fleet, doc["id"]) is None, \
+        "the refresh is queued with every signal absent: %s" % r
+
+
+def test_park_a_stubbed_refresh_leaves_no_record(fleet, monkeypatch):
+    # `--stub` never passes the queue, so no park measure is written for one.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--stub", "--reason", "x", "--as", HUB)
+    assert r.status != 0 and not fleet.queued() and not list(fleet.Q.glob("*/*.park.json")), r
+    # And a refresh whose park text is the handoff `--stub` generated: that seat wrote no park, so it is
+    # not weighed and gets no sidecar.
+    f = _follow_setup(fleet, monkeypatch, LINE1)
+    f.write_text("# Handoff -- alpha-canonical, STUB (now)\n\nGenerated by `fleet-canonicals --stub`. "
+                 "**No substantive handoff was written for the\n" + PARK_GATE_LINE + "\n")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    rid = _queued_doc(fleet)["id"]
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out and _sidecar(fleet, rid) is None, r
+
+
+def test_park_a_staged_early_refresh_warns(fleet, monkeypatch):
+    # A seat that staged its park and is refreshed before the hub placed it: the staged text is read.
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    _with_gate_text(f)
+    _park_snapshot(fleet, 84000)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    rid = _queued_doc(fleet)["id"]
+    assert r.status == 0 and PARK_AD in r.out and (_sidecar(fleet, rid) or {}).get("park_looks_wrong") == PARK_AD, r
+
+
+def test_a_down_request_carries_no_park_signals(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("down", "alpha-canonical", "--reason", "done", "--as", HUB)
+    doc = _queued_doc(fleet)
+    assert r.status == 0 and "PARK LOOKS WRONG" not in r.out and _sidecar(fleet, doc["id"]) is None, (r, doc)
+
+
+def test_the_earlier_runner_missing_from_a_full_clone_fails_rather_than_skips(fleet, monkeypatch):
+    if subprocess.run(["git", "-C", str(HERE.parent), "rev-parse", "--is-shallow-repository"],
+                      capture_output=True, text=True).stdout.strip() != "false":
+        pytest.skip("only a full clone can show that a missing commit fails")
+    try:
+        _earlier_queue(fleet, monkeypatch, rev="0000000000000000000000000000000000000000")
+    except pytest.fail.Exception:
+        return
+    except pytest.skip.Exception:
+        pytest.fail("a full clone that cannot show the earlier runner skipped the test instead of failing it")
+    pytest.fail("a commit that does not exist loaded a runner")
+
+
+# ---- park: what the runner reads, and how it reads it
+DEEP = "[" * 1000000 + "]" * 1000000   # nested past the parser's depth: json.loads raises RecursionError
+
+
+def _release(paths):
+    """Open each FIFO for writing and close it, so a reader blocked opening one gets an end of file."""
+    for f in paths:
+        try:
+            os.close(os.open(f, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+
+
+def _serve_bounded(fleet, fifos=(), timeout=30):
+    """One runner pass in a thread, bounded: a pass that has not ended after TIMEOUT seconds fails the
+    test, after any FIFO it may be blocked on is released so that the thread ends."""
+    box = {}
+
+    def run():
+        try:
+            box["r"] = fleet.call(fleet.q.cmd_serve, [])
+        except BaseException as e:      # noqa: BLE001 -- raised again below, in the test's thread
+            box["e"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout)
+    hung = t.is_alive()
+    while t.is_alive():
+        _release(fifos)
+        t.join(1)
+    assert not hung, "the runner pass did not end within %ss: it blocked on a FIFO" % timeout
+    if "e" in box:
+        raise box["e"]
+    assert box["r"].status == 0, box["r"]
+    return box["r"].out
+
+
+def _queued_refresh(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    assert r.status == 0, r
+    monkeypatch.setenv("FLEET_REFRESH_SNAPSHOT_WAIT", "1")
+    return _queued_doc(fleet)["id"]
+
+
+def test_a_nested_sidecar_never_stops_the_result_or_the_audit_line(fleet, monkeypatch):
+    rid = _queued_refresh(fleet, monkeypatch)
+    fleet.qp(rid, "park").write_text(DEEP)
+    _serve_bounded(fleet)
+    res = fleet.result_doc(rid)
+    assert res.get("outcome") != "refused" and "stopping alpha-canonical" in res.get("output", "") \
+        and not set(res) & set(fleet.q.PARK_KEYS), "the refresh is served, with no park fields: %s" % res
+    assert len(audit_for(fleet, rid)) == 1, "its audit line is written, so the rate limits count it"
+
+
+def test_a_fifo_sidecar_never_hangs_the_runner(fleet, monkeypatch):
+    rid = _queued_refresh(fleet, monkeypatch)
+    side = fleet.qp(rid, "park")
+    side.unlink()
+    os.mkfifo(side)
+    _serve_bounded(fleet, [side])
+    res = fleet.result_doc(rid)
+    assert res.get("outcome") != "refused" and not set(res) & set(fleet.q.PARK_KEYS), res
+    assert len(audit_for(fleet, rid)) == 1
+
+
+def _other_request(fleet):
+    fleet.plant("r-other", "up", "gamma-canonical", "gamma-canonical")
+    return "r-other"
+
+
+def test_a_nested_request_is_refused_and_the_pass_goes_on(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    other = _other_request(fleet)
+    fleet.qp("r-deep", "request", HUB).write_text(DEEP)
+    _serve_bounded(fleet)
+    res = fleet.result_doc("r-deep")
+    assert res.get("outcome") == "refused" and res.get("check") == "shape", \
+        "a request nested past the parser's depth is refused as malformed: %s" % res
+    assert len(audit_for(fleet, "r-deep")) == 1 and fleet.result_doc(other).get("outcome"), \
+        "it has an audit line, and the other request in the pass has its result"
+
+
+def test_a_fifo_request_is_refused_and_the_pass_goes_on(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    other = _other_request(fleet)
+    fifo = fleet.qp("r-fifo", "request", HUB)
+    os.mkfifo(fifo)
+    _serve_bounded(fleet, [fifo])
+    res = fleet.result_doc("r-fifo")
+    assert res.get("outcome") == "refused" and res.get("check") == "shape", res
+    assert len(audit_for(fleet, "r-fifo")) == 1 and fleet.result_doc(other).get("outcome")
+
+
+def test_an_oversized_request_is_refused(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fleet.qp("r-big", "request", HUB).write_text(json.dumps(
+        {"id": "r-big", "time": int(time.time()), "verb": "up", "name": "gamma-canonical", "reason": "x" * (5 << 20),
+         "requester": HUB}))
+    _serve_bounded(fleet)
+    assert fleet.result_doc("r-big").get("check") == "shape"
+
+
+def test_a_nested_mark_never_stops_follow_marking_its_park(fleet, monkeypatch):
+    # Where the mark is now, and where it was kept before it moved to the requester's own folder.
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "park-marks.json").write_text(DEEP)
+    (fleet.state / "park-marks").mkdir(parents=True, exist_ok=True)
+    (fleet.state / "park-marks" / ("fleet-wait.%s.json" % HUB)).write_text(DEEP)
+    fleet.q.mark_park_seen(HUB, "r-1")
+    assert json.loads((folder / "park-marks.json").read_text()) == {"offset": None, "ids": ["r-1"]}
+
+
+def test_two_writers_of_one_mark_keep_both_ids(fleet, monkeypatch):
+    # Each writer is slowed between reading the mark and renaming its new copy over it: without the
+    # lock, the second reads the mark before the first replaced it, and one id is lost.
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    real = os.replace
+
+    def slow(a, b, *k, **kw):
+        time.sleep(0.3)
+        return real(a, b, *k, **kw)
+    monkeypatch.setattr(fleet.q.os, "replace", slow)
+    ts = [threading.Thread(target=fleet.q.mark_park_seen, args=(HUB, "r-%d" % i)) for i in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(10)
+    monkeypatch.setattr(fleet.q.os, "replace", real)
+    assert _mark_ids(fleet) == ["r-0", "r-1"], _mark(fleet)
+
+
+def test_request_refresh_marks_the_park_it_printed(fleet, monkeypatch):
+    # In the hub's own session: the session that saw the line is the requester.
+    _inside(fleet, monkeypatch, HUB)
+    rid = _queued_refresh(fleet, monkeypatch)
+    assert rid in _mark_ids(fleet), "request refresh marks the park it printed, as follow does: %s" % _mark(fleet)
+
+
+def test_the_park_line_is_printed_only_once_the_request_is_queued(fleet, monkeypatch):
+    _queued_refresh(fleet, monkeypatch)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "again", "--as", HUB)
+    assert r.status != 0 and "already queued" in r.out and "PARK LOOKS WRONG" not in r.out, \
+        "a request refused as pending prints no park line: %s" % r
+
+
+def test_a_sidecar_that_cannot_be_written_is_said_and_the_refresh_still_queued(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short")
+    real = fleet.q.write_atomic
+
+    def refuse(path, doc, *a, **k):
+        if str(path).endswith(".park.json"):
+            raise PermissionError(13, "Permission denied")
+        return real(path, doc, *a, **k)
+    monkeypatch.setattr(fleet.q, "write_atomic", refuse)
+    r = fleet.request("refresh", "alpha-canonical", "--reason", "parked", "--as", HUB)
+    doc = _queued_doc(fleet)
+    assert r.status == 0 and doc["verb"] == "refresh" and _sidecar(fleet, doc["id"]) is None, r
+    assert r.out.count("this park was not weighed for the record") == 1 and "Permission denied" in r.out, r.out
+
+
+def test_prune_removes_an_old_orphan_sidecar_and_keeps_a_young_one(fleet):
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    old, young = folder / "r-old.park.json", folder / "r-young.park.json"
+    for f in (old, young):
+        f.write_text(json.dumps({"park_early": True}))
+    t = int(time.time())
+    os.utime(old, (t - fleet.q.RETAIN_SECONDS - 60,) * 2)
+    fleet.q.prune(t)
+    assert not old.exists() and young.exists()
+
+
+def test_park_c_compares_with_the_last_audited_refresh_not_the_last_measured_one(fleet, monkeypatch):
+    # 30 days ago a short refresh; yesterday a refresh with no measure; now a short one. The last refresh
+    # recorded no (b), so this is (b) alone: no (c), and no line.
+    t = int(time.time())
+    fleet.add_audit(at=t - 30 * 86400, id="r-30d", verb="refresh", name="alpha-canonical", requester=HUB,
+                    outcome="done", check=None, park_short=True, park_early=False)
+    fleet.add_audit(at=t - 86400, id="r-1d", verb="refresh", name="alpha-canonical", requester=HUB,
+                    outcome="done", check=None)
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 300000, session="s-short")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert line == "" and fields.get("park_short") is True, (line, fields)
+
+
+@pytest.mark.parametrize("text,gate", [
+    ("No blockers. Parked at the context gate.", True),
+    ("I didn't finish the port, so I parked at the context gate.", True),
+    ("Next session: park at the context gate (20%).", False),
+    ("Park at the context gate, as the high level says.", False),
+    ("Parked for the usage window, not at the context gate.", False)])
+def test_park_gate_text_is_a_past_park_negated_only_where_bound_to_it(fleet, text, gate):
+    f = fleet.T / "gate.md"
+    f.write_text("# Park\n\n" + text + "\n")
+    assert fleet.q.park_text_names_gate(f) is gate, text
+
+
+@pytest.mark.parametrize("ctx,cfg,keep", [
+    # A negative token count: (a) is dropped, (b) is kept.
+    ({"tokens": -5000, "window": 1000000, "percent": 8.4}, "", {"park_short": True}),
+    # park-early-pct over 999: (a) is dropped, (b) is kept.
+    ({"tokens": 84000, "window": 1000000, "percent": 8.4}, "park-early-pct = 1000", {"park_short": True})])
+def test_park_one_bad_value_drops_only_the_signal_it_feeds(fleet, monkeypatch, ctx, cfg, keep):
+    if cfg:
+        fleet.set_config(cfg)
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 0, session="s-short", ctx=dict(ctx, sessionId="s-short", at=_iso(time.time())))
+    line, fields = fleet.q.park_measure("alpha-canonical", None)
+    assert line == "" and fields == keep, (line, fields)
+
+
+def test_park_a_seat_name_outside_the_line_form_keeps_the_measures(fleet, monkeypatch):
+    # The line cannot name such a seat in the exact form, so it is dropped; the measures are kept.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="s-short", name="alpha canonical")
+    line, fields = fleet.q.park_measure("alpha canonical", None)
+    assert line == "" and fields == {"park_early": True, "park_short": True}, (line, fields)
+
+
+# ---- park: round 4 (bounded locks, the audit read forward, the snapshot read bounded)
+
+def _inside(fleet, monkeypatch, name):
+    """This process runs inside the session named NAME, as Claude Code's session id and the usage
+    recorder say."""
+    (fleet.usage / (SESSION + ".json")).write_text(
+        json.dumps({"session_id": SESSION, "session_name": name, "seven_day_pct": 1}))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+
+
+def _mark(fleet, who=HUB):
+    """The park mark in WHO's requester folder, or None when there is none."""
+    f = fleet.Q / who / "park-marks.json"
+    return json.loads(f.read_text()) if f.is_file() else None
+
+
+def _mark_ids(fleet, who=HUB):
+    """The ids in WHO's park mark, in either form it has had: a list of ids, or {"offset", "ids"}."""
+    m = _mark(fleet, who)
+    return m if isinstance(m, list) else (m or {}).get("ids") or []
+
+
+def _hold_lock(path):
+    """Hold an exclusive flock on PATH through a read-only descriptor, as any seat that can read the
+    file can; returns the descriptor. Closing it frees the lock."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    fd = os.open(path, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def _bounded(fn, timeout, release):
+    """FN() in a thread, bounded: when it has not ended after TIMEOUT seconds, RELEASE() frees what it
+    blocks on, so the thread ends, and the test fails. Returns (FN's value, seconds it took)."""
+    box = {}
+
+    def run():
+        try:
+            box["r"] = fn()
+        except BaseException as e:      # noqa: BLE001 -- raised again below, in the test's thread
+            box["e"] = e
+    t0 = time.monotonic()
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout)
+    hung = t.is_alive()
+    took = time.monotonic() - t0
+    if hung:
+        release()
+        t.join(30)
+    assert not hung, "it did not end within %ss: a lock or a FIFO held it without a bound" % timeout
+    if "e" in box:
+        raise box["e"]
+    return box["r"], took
+
+
+def test_a_held_mark_lock_delays_marking_a_park_two_seconds_at_most(fleet):
+    # Any seat that can read the requester folder can hold the mark's lock. The mark is then written
+    # without it after 2 s, said in one stderr line; only the requester can write the folder.
+    fd = _hold_lock(fleet.Q / HUB / ".park-marks.lock")
+    try:
+        r, took = _bounded(lambda: fleet.call(fleet.q.mark_park_seen, HUB, "r-1", timer=False), 10,
+                           lambda: os.close(fd))
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    assert 2 <= took < 4 and r.out.count("was locked by another process for 2s") == 1, (took, r)
+    assert _mark_ids(fleet) == ["r-1"], _mark(fleet)
+
+
+def test_a_held_withdraw_lock_delays_a_cancel_two_seconds_at_most(fleet):
+    rid = _queue_one(fleet)
+    fd = _hold_lock(fleet.Q / "gamma-canonical" / ".withdraw.lock")
+    try:
+        r, took = _bounded(lambda: fleet.request("cancel", rid, "--as", "gamma-canonical"), 15,
+                           lambda: os.close(fd))
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    assert r.status == 0 and fleet.qp(rid, "cancelled").is_file() and 2 <= took < 5, (took, r)
+    assert r.out.count("was held by another process for 2s; going on without it") == 1, r.out
+
+
+def test_a_seat_holding_its_own_withdraw_lock_never_hangs_the_runner(fleet):
+    # main's runner took this lock without a bound, under .serve.lock: a seat that planted a
+    # *.cancelled.json in its own folder and held its lock stopped every pass until killed.
+    fleet.plant("r-held", "up", "gamma-canonical", "gamma-canonical")
+    os.replace(fleet.qp("r-held", "request"), fleet.qp("r-held", "cancelled"))
+    fd = _hold_lock(fleet.Q / "gamma-canonical" / ".withdraw.lock")
+    try:
+        r, took = _bounded(lambda: fleet.call(fleet.q.cmd_serve, [], timer=False), 15, lambda: os.close(fd))
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    assert r.status == 0 and 2 <= took < 8, (took, r)
+    # The pass ended because the wait for the lock ran out, and says so: the tool waited the whole 2 s
+    # and went on without the lock. A pass that never took the lock, or took it silently, shows neither.
+    assert r.out.count("was held by another process for 2s; going on without it") == 1, r.out
+    assert [a.get("outcome") for a in audit_for(fleet, "r-held")] == ["cancelled"], fleet.audit_lines()
+
+
+def _fifo_snapshot(fleet):
+    fleet.snap.unlink()
+    os.mkfifo(fleet.snap)
+    return [fleet.snap]
+
+
+def test_a_fifo_at_the_snapshot_never_hangs_the_runner(fleet):
+    # main's check_snapshot read the snapshot with a blocking open: every seat may write the state
+    # folder, so a FIFO there stopped the pass at the first request that reached the check.
+    fleet.plant("r-fifo-snap", "up", "gamma-canonical", "gamma-canonical")
+    fifos = _fifo_snapshot(fleet)
+    r, _ = _bounded(lambda: fleet.call(fleet.q.cmd_serve, [], timer=False), 20, lambda: _release(fifos))
+    assert r.status == 0, r
+    fleet.expect("r-fifo-snap", "refused", "snapshot", "a snapshot that is not a regular file is refused")
+    assert "is not a regular file of at most 16 MiB" in fleet.result("r-fifo-snap", "detail"), fleet.result("r-fifo-snap", "detail")
+
+
+def test_a_fifo_at_the_snapshot_never_hangs_the_presence_guards_read(fleet):
+    fifos = _fifo_snapshot(fleet)
+    ids, _ = _bounded(fleet.q.snapshot_session_ids, 10, lambda: _release(fifos))
+    assert ids == {}, ids
+
+
+def test_a_fifo_at_the_snapshot_never_hangs_request_refresh(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fifos = _fifo_snapshot(fleet)
+    r, _ = _bounded(lambda: fleet.call(fleet.q.cmd_request, ["refresh", "alpha-canonical", "--reason", "parked",
+                                                             "--as", HUB], timer=False), 60,
+                    lambda: _release(fifos))
+    assert r.status == 0 and _queued_doc(fleet)["verb"] == "refresh", r
+
+
+def test_a_fifo_at_the_snapshot_never_hangs_follow(fleet, monkeypatch):
+    _follow_setup(fleet, monkeypatch, LINE1)
+    fifos = _fifo_snapshot(fleet)
+    r, _ = _bounded(lambda: fleet.call(fleet.q.cmd_follow, ["alpha-canonical", "--as", HUB, "--wait", "0"],
+                                       timer=False), 60, lambda: _release(fifos))
+    assert _queued_doc(fleet)["verb"] == "refresh", r
+
+
+SNAPSHOT_CAP = 16 * 1024 * 1024     # the cap every reader of the snapshot has: 16 MiB, read as a regular file
+
+
+def _snapshot_of_size(fleet, size):
+    """The fleet's snapshot rewritten to exactly SIZE bytes: the same document and one padding field."""
+    doc = json.loads(fleet.snap.read_text())
+    doc["pad"] = ""
+    doc["pad"] = "x" * (size - len(json.dumps(doc).encode()))
+    text = json.dumps(doc)
+    assert len(text.encode()) == size
+    fleet.snap.write_text(text)
+
+
+def test_the_snapshot_read_takes_a_file_of_16_mib_and_refuses_one_byte_more(fleet):
+    _snapshot_of_size(fleet, SNAPSHOT_CAP)
+    assert isinstance(fleet.q.read_snapshot(), dict), "a snapshot of exactly the cap is read"
+    _snapshot_of_size(fleet, SNAPSHOT_CAP + 1)
+    assert fleet.q.read_snapshot() is None, "a snapshot one byte over the cap is refused"
+
+
+def test_the_snapshot_read_stops_at_the_cap_and_never_reads_a_large_file_whole(fleet, monkeypatch):
+    # A sparse file of 64 MiB costs no disk. A reader with no cap would read all of it.
+    with open(fleet.snap, "wb") as fh:
+        fh.truncate(4 * SNAPSHOT_CAP)
+    got = []
+    real_read = os.read
+    monkeypatch.setattr(os, "read", lambda fd, n: (lambda b: (got.append(len(b)), b)[1])(real_read(fd, n)))
+    snap = fleet.q.read_snapshot()
+    monkeypatch.undo()
+    assert snap is None, snap
+    assert sum(got) == SNAPSHOT_CAP + 1, "it read the cap and one byte more, and stopped: %d bytes" % sum(got)
+
+
+def test_a_snapshot_over_the_cap_refuses_a_request_and_says_why(fleet):
+    fleet.plant("r-big-snap", "up", "gamma-canonical", "gamma-canonical")
+    _snapshot_of_size(fleet, SNAPSHOT_CAP + 1)
+    r = fleet.call(fleet.q.cmd_serve, [], timer=False)
+    assert r.status == 0, r
+    fleet.expect("r-big-snap", "refused", "snapshot", "a snapshot over the cap is refused")
+    assert "is not a regular file of at most 16 MiB" in fleet.result("r-big-snap", "detail"), fleet.result_doc("r-big-snap")
+
+
+def _run_status(fleet):
+    p = subprocess.run([str(TOOL), "status"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True, env=dict(os.environ), timeout=60)
+    return p.returncode, p.stdout
+
+
+def test_fleet_canonicals_reads_the_snapshot_to_16_mib_and_refuses_one_byte_more(fleet):
+    # The tool's own reader (read_regular) has its own cap, so it has its own test. A file at the cap
+    # is read and refused for its age, not for its size; one byte over is refused for its size.
+    size_msg = "is not a regular file of at most 16 MiB"
+    _snapshot_of_size(fleet, SNAPSHOT_CAP)
+    rc, out = _run_status(fleet)
+    assert size_msg not in out, "a snapshot of exactly the cap is read (rc=%s): %s" % (rc, out)
+    _snapshot_of_size(fleet, SNAPSHOT_CAP + 1)
+    rc, out = _run_status(fleet)
+    assert rc != 0 and size_msg in out, "a snapshot one byte over the cap is refused (rc=%s): %s" % (rc, out)
+
+
+def test_park_a_session_id_that_is_no_safe_id_reaches_no_glob(fleet, monkeypatch):
+    # The snapshot names the session; every seat may write it, so "*" there would glob every
+    # transcript. It is not a safe id, so (b) is absent.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _short_session(fleet)
+    _park_snapshot(fleet, 84000, session="*")
+    line, fields = fleet.q.park_check("alpha-canonical", None)
+    assert "park_short" not in fields and fields.get("park_early") is True, (line, fields)
+
+
+def test_a_requesters_long_fields_never_make_a_long_audit_line(fleet, monkeypatch):
+    # Each field the runner copies from a request is cut to 128 characters, refused or served, and a
+    # refusal's detail with it: a requester cannot push other lines out of a reader's read.
+    big = "x" * (1 << 20)
+    fleet.qp("r-long-verb", "request", "gamma-canonical").write_text(json.dumps(
+        {"id": "r-long-verb", "time": int(time.time()), "verb": big, "name": "gamma-canonical", "reason": "r",
+         "requester": "gamma-canonical", "message": big, "handoff": big}))
+    fleet.qp("r-long-name", "request", "gamma-canonical").write_text(json.dumps(
+        {"id": "r-long-name", "time": int(time.time()), "verb": "up", "name": "n" * 5000, "reason": "r",
+         "requester": "gamma-canonical"}))
+    fleet.qp("r-list-verb", "request", "gamma-canonical").write_text(json.dumps(
+        {"id": "r-list-verb", "time": int(time.time()), "verb": ["y" * 5000] * 50, "name": "gamma-canonical",
+         "reason": "r", "requester": "gamma-canonical"}))
+    _refresh_with(fleet, "m" * 5000, rid="r-long-msg")
+    monkeypatch.setenv("FLEET_REFRESH_SNAPSHOT_WAIT", "1")
+    fleet.serve()
+    raw = fleet.audit.read_text().splitlines()
+    assert len(raw) == 4 and all(len(l) < 4096 for l in raw), [len(l) for l in raw]
+    for rid in ("r-long-verb", "r-long-name", "r-list-verb"):
+        (line,) = audit_for(fleet, rid)
+        assert line.get("outcome") == "refused", line
+    (served,) = audit_for(fleet, "r-long-msg")
+    assert served.get("message") == "m" * 128 and fleet.result("r-long-msg", "message") == "m" * 5000, served
+
+
+def _audit_text(lines):
+    return "".join(json.dumps(d, sort_keys=True) + "\n" for d in lines)
+
+
+def test_a_4063_character_audit_line_is_read_whole_across_a_piece_boundary(fleet):
+    # The longest real audit line is 4,063 characters. The audit is read in 64 KiB pieces; this line
+    # starts 2,000 bytes before the first piece ends, so it is cut by the read and must come back
+    # whole. read_audit gives what the whole-file read gave, and last_park finds the line.
+    q = fleet.q
+    lines, size = [], 0
+    piece = 64 * 1024      # the reader's piece, AUDIT_PIECE
+    while size < piece - 2000:
+        d = {"at": 1000 + len(lines), "id": "r-f%04d" % len(lines), "verb": "up", "name": "beta-canonical",
+             "outcome": "done", "check": None, "pad": "p" * 200}
+        lines.append(d)
+        size += len(json.dumps(d, sort_keys=True)) + 1
+    long = {"at": 99999, "id": "r-long", "verb": "refresh", "name": "alpha-canonical", "outcome": "done",
+            "check": None, "park_short": True, "message": ""}
+    long["message"] = "z" * (4063 - len(json.dumps(long, sort_keys=True)))
+    assert len(json.dumps(long, sort_keys=True)) == 4063
+    lines.append(long)
+    lines.append({"at": 5, "id": "r-after", "verb": "down", "name": "gamma-canonical", "outcome": "done", "check": None})
+    fleet.Q.mkdir(parents=True, exist_ok=True)
+    fleet.audit.write_text(_audit_text(lines))
+    assert size < piece < size + 4064, "the line straddles the first piece's end"
+    assert q.read_audit() == lines
+    assert q.last_park("alpha-canonical") == long
+
+
+def test_an_audit_line_over_64_kib_is_skipped_and_counted(fleet):
+    q = fleet.q
+    lines = [{"at": 1, "id": "r-a", "verb": "up", "name": "beta-canonical", "outcome": "done", "check": None},
+             {"at": 2, "id": "r-huge", "verb": "up", "name": "beta-canonical", "outcome": "done", "check": None,
+              "pad": "h" * (65 * 1024)},
+             {"at": 3, "id": "r-b", "verb": "refresh", "name": "alpha-canonical", "outcome": "done", "check": None,
+              "park_short": True}]
+    fleet.Q.mkdir(parents=True, exist_ok=True)
+    fleet.audit.write_text(_audit_text(lines))
+    box = {}
+
+    def read():
+        box["audit"], box["last"] = q.read_audit(), q.last_park("alpha-canonical")
+    r = fleet.call(read, timer=False)
+    assert box["audit"] == [lines[0], lines[2]] and box["last"] == lines[2], box
+    assert r.out.count("skipped 1 audit line(s) over 64 KiB") == 2, \
+        "each read says what it skipped, once: %s" % r.out
+
+
+def test_a_terminals_as_writes_no_park_mark(fleet, monkeypatch):
+    # The line was printed in a terminal, not to the hub's session: the hub's fleet-wait must still
+    # wake on it, so `request refresh --as <hub>` from a terminal marks nothing.
+    rid = _queued_refresh(fleet, monkeypatch)
+    assert (_sidecar(fleet, rid) or {}).get("park_looks_wrong") == PARK_AB
+    assert rid not in _mark_ids(fleet), _mark(fleet)
+
+
+def test_follow_from_a_terminal_writes_no_park_mark(fleet, monkeypatch):
+    f = _follow_setup(fleet, monkeypatch, LINE1)
+    _with_gate_text(f)
+    _park_snapshot(fleet, 84000)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0")
+    rid = _queued_doc(fleet)["id"]
+    assert r.status == 0 and PARK_AD in r.out and rid not in _mark_ids(fleet), (r, _mark(fleet))
+
+
+def test_an_over_cap_mark_is_said_and_rewritten_with_only_the_new_id_and_no_offset(fleet):
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "park-marks.json").write_text(json.dumps({"offset": 7, "ids": ["r-%07d" % i for i in range(40000)]}))
+    r = fleet.call(fleet.q.mark_park_seen, HUB, "r-new", timer=False)
+    assert r.out.count("is over 256 KiB; rewriting it with only the new id and no offset") == 1, r.out
+    assert _mark(fleet) == {"offset": None, "ids": ["r-new"]}, _mark(fleet)
+
+
+def test_a_symlinked_mark_lock_is_refused_and_its_target_never_made(fleet):
+    # open(lock, "a") follows a link and creates what it points at. The requester folder is the seat's own,
+    # so the name may be a link it planted.
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    target = fleet.Q.parent / "mark-lock-target"
+    (folder / ".park-marks.lock").symlink_to(target)
+    r = fleet.call(fleet.q.mark_park_seen, HUB, "r-1", timer=False)
+    assert not target.exists() and _mark(fleet) is None, (r, _mark(fleet))
+    assert r.out.count("refusing the park mark lock") == 1, r.out
+
+
+def test_a_fifo_as_the_mark_lock_is_refused_without_blocking(fleet):
+    # open(lock, "a") on a FIFO with no reader blocks for ever.
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    fifo = folder / ".park-marks.lock"
+    os.mkfifo(fifo)
+    r, _ = _bounded(lambda: fleet.call(fleet.q.mark_park_seen, HUB, "r-1", timer=False), 10,
+                    lambda: _release([fifo]))
+    assert _mark(fleet) is None and r.out.count("refusing the park mark lock") == 1, (r, _mark(fleet))
+
+
+def test_a_hard_linked_mark_lock_is_refused_and_the_other_file_never_locked(fleet):
+    # A hard link to another file would be locked as if it were the seat's own, as withdraw_lock refuses.
+    folder = fleet.Q / HUB
+    folder.mkdir(parents=True, exist_ok=True)
+    other = fleet.Q.parent / "mark-lock-other"
+    other.write_text("keep")
+    os.link(other, folder / ".park-marks.lock")
+    r = fleet.call(fleet.q.mark_park_seen, HUB, "r-1", timer=False)
+    assert _mark(fleet) is None and r.out.count("refusing the park mark lock") == 1, (r, _mark(fleet))
+    assert "2 links" in r.out and other.read_text() == "keep", r.out
+
+
+@pytest.mark.parametrize("text", [
+    "Parked early, below the context gate.",
+    "Parked before the context gate, for the usage window.",
+    "I parked.The context gate fired after."])
+def test_park_gate_text_of_the_read_is_not_a_park_at_the_gate(fleet, text):
+    # The three texts the read of the check's third round named: a park placed short of the gate
+    # ("below", "before"), and two sentences with no space after the stop.
+    f = fleet.T / "gate.md"
+    f.write_text("# Park\n\n" + text + "\n")
+    assert fleet.q.park_text_names_gate(f) is False, text
+    # Positive control, through the same file and reader: a park at the gate is named, so the False
+    # above is the text's and not a reader that answers False for everything.
+    f.write_text("# Park\n\nParked at the context gate.\n")
+    assert fleet.q.park_text_names_gate(f) is True
+
+
+@pytest.mark.parametrize("text", [
+    "Parked, as planned before, at the context gate.",
+    "Parked at 18%, below my usual level, at the context gate.",
+    "Parked at 18%, below the usual level, at the context gate.",
+    "Parked, under the new rule, at the context gate.",
+    "Parked short of time, at the context gate.",
+    "Parked just short of 25% at the context gate.",
+    "Parked under pressure at the context gate."])
+def test_a_bare_before_or_below_elsewhere_in_the_sentence_does_not_silence_a_park_at_the_gate(fleet, text):
+    f = fleet.T / "gate.md"
+    f.write_text("# Park\n\n" + text + "\n")
+    assert fleet.q.park_text_names_gate(f) is True, text
+
+
+@pytest.mark.parametrize("text", [
+    "Parked well before the context gate.",
+    "Parked early, below the 20% context gate.",
+    "Parked before it reached the context gate.",
+    "Parked at 22%, under the context gate.",
+    "Parked at 22%, short of the context gate."])
+def test_before_or_below_that_leads_to_the_gate_places_the_park_short_of_it(fleet, text):
+    f = fleet.T / "gate.md"
+    f.write_text("# Park\n\n" + text + "\n")
+    assert fleet.q.park_text_names_gate(f) is False, text
+
+
+# ---- an id or a name is never cut in an audit line (round 6)
+
+LONG_ID = "20261221T000000Z-" + "a" * 150      # 167 characters
+
+
+def test_a_withdrawn_file_with_an_id_over_128_characters_is_recorded_once_in_three_passes(fleet):
+    # 63dd831 matched the whole id but wrote the cut one, so each pass found no line for the file and
+    # wrote another (3 passes, 3 lines).
+    fleet.plant(LONG_ID, "up", "gamma-canonical", "gamma-canonical")
+    os.replace(fleet.qp(LONG_ID, "request"), fleet.qp(LONG_ID, "cancelled"))
+    for _ in range(3):
+        fleet.serve()
+    [line] = fleet.audit_lines()
+    assert line["outcome"] == "cancelled" and line["id"] == LONG_ID[:128] and line["id_cut"] is True, line
+    assert line["id_sha256"] == hashlib.sha256(LONG_ID.encode()).hexdigest(), line
+
+
+def test_a_withdrawn_file_with_an_id_of_128_characters_keeps_its_whole_id_and_is_recorded_once(fleet):
+    rid = ("20261221T000000Z-" + "b" * 150)[:128]
+    fleet.plant(rid, "up", "gamma-canonical", "gamma-canonical")
+    os.replace(fleet.qp(rid, "request"), fleet.qp(rid, "cancelled"))
+    for _ in range(3):
+        fleet.serve()
+    [line] = fleet.audit_lines()
+    assert line["id"] == rid and "id_cut" not in line, line
+
+
+def test_two_withdrawn_files_with_the_same_first_128_characters_are_each_recorded_once(fleet):
+    ids = [LONG_ID + "x", LONG_ID + "y"]
+    for rid in ids:
+        fleet.plant(rid, "up", "gamma-canonical", "gamma-canonical")
+        os.replace(fleet.qp(rid, "request"), fleet.qp(rid, "cancelled"))
+    for _ in range(2):
+        fleet.serve()
+    assert sorted(a["id_sha256"] for a in fleet.audit_lines()) == \
+        sorted(hashlib.sha256(i.encode()).hexdigest() for i in ids), fleet.audit_lines()
+
+
+def test_a_request_with_an_id_over_128_characters_is_refused_and_recorded_once_with_the_id_cut_and_marked(fleet):
+    fleet.plant(LONG_ID, "up", "gamma-canonical", "gamma-canonical")
+    for _ in range(3):
+        fleet.serve()
+    fleet.expect(LONG_ID, "refused", "shape", "an id over 128 characters is refused at intake")
+    assert "over the 128" in fleet.result(LONG_ID, "detail"), fleet.result_doc(LONG_ID)
+    [line] = fleet.audit_lines()
+    assert line["id"] == LONG_ID[:128] and line["id_cut"] is True and len(json.dumps(line)) < 2500, line
+
+
+def test_an_id_of_128_characters_is_not_cut_or_marked_in_its_audit_line(fleet):
+    rid = ("20261221T000000Z-" + "c" * 150)[:128]
+    fleet.plant(rid, "up", "gamma-canonical", "gamma-canonical")
+    fleet.serve()
+    [line] = fleet.audit_lines()
+    assert line["id"] == rid and "id_cut" not in line, line
+
+
+def _long_requester(n):
+    return ("r" * n)
+
+
+def test_an_adhoc_name_over_128_characters_is_refused_by_request_and_by_the_runner(fleet):
+    _root, proj = _adhoc_root(fleet)
+    who = _long_requester(102)             # adhoc- + 102 + -<15>-<4> = 129
+    fleet.set_config("request-any = %s" % who)
+    r = _adhoc(fleet, d=proj, requester=who)
+    assert r.status == 1 and "128" in r.out and "Nothing was queued" in r.out and not fleet.queued(), r
+    name = _plant_adhoc(fleet, "r-ah-129", proj, requester=who)
+    assert len(name) == 129
+    fleet.serve()
+    fleet.expect("r-ah-129", "refused", "shape", "the runner refuses an ad hoc name over 128")
+    assert "--bg" not in fleet.claude_calls(), fleet.claude_calls()
+    [line] = audit_for(fleet, "r-ah-129")
+    assert line["name"] == name[:128] and line["name_cut"] is True, line
+    fleet.serve()
+    assert len(audit_for(fleet, "r-ah-129")) == 1
+
+
+def test_request_down_works_for_the_longest_adhoc_name_intake_accepts(fleet):
+    _root, proj = _adhoc_root(fleet)
+    who = _long_requester(101)             # the name is exactly 128 characters
+    fleet.set_config("request-any = %s" % who)
+    r = _adhoc(fleet, d=proj, requester=who)
+    assert r.status == 0, r
+    [doc] = _queued_adhoc(fleet)
+    name = doc["name"]
+    assert len(name) == 128 and len(doc["id"]) <= 128, (len(name), len(doc["id"]))
+    fleet.serve()
+    fleet.expect(doc["id"], "done", "", "a 128-character ad hoc name is served")
+    [line] = audit_for(fleet, doc["id"])
+    assert line["name"] == name and "name_cut" not in line, "the name is never cut: %s" % line
+    _adhoc_live_row(fleet, "ah000128", name, "s-ah128")
+    d = fleet.request("down", name, "--reason", "done", "--as", who)
+    assert d.status == 0, d
+    [down] = [json.loads(p.read_text()) for p in fleet.queued()]
+    assert len(down["id"]) <= 128 and down["name"] == name, down
+    fleet.serve()
+    assert "rm ah000128" in fleet.claude_calls(), fleet.claude_calls()
+
+
+def test_a_fifo_at_the_snapshot_never_hangs_fleet_canonicals_status(fleet):
+    # snapshot_doc read the file with a blocking open and read(): a FIFO under its name hung every verb.
+    # Its own process group: the tool runs under uv, so a hung one is ended by killing the group.
+    fifos = _fifo_snapshot(fleet)
+    p = subprocess.Popen([str(TOOL), "status"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, env=dict(os.environ), start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate(timeout=10)
+        _release(fifos)
+        pytest.fail("status did not end within 30 s: the snapshot read blocked on a FIFO")
+    assert p.returncode != 0 and "is not a regular file of at most 16 MiB" in out, (p.returncode, out)
 
 
 # ================================================================= request cancel
@@ -1248,6 +2743,69 @@ def test_a_withdraw_killed_partway_is_recorded_by_the_next_pass(fleet, audit_wri
     assert fleet.claude_calls() == "", "nothing ran"
     fleet.serve()
     assert len(audit_for(fleet, "r-kw")) == 1, "a later pass records nothing more"
+
+
+# A seat can write its own request folder, so it can plant a link named `.withdraw.lock`. Both opens of
+# that lock (the cancel's and the runner's) must follow no link, truncate nothing, and refuse.
+VICTIM_TEXT = "content a withdraw lock must never truncate\n"
+
+
+def _plant_lock(fleet, rid, kind):
+    """A queued request, and a `.withdraw.lock` in its folder that is a LINK of KIND to a file in the
+    fixture (both inside the fixture's own temporary folder)."""
+    victim = fleet.T / "victim.txt"
+    victim.write_text(VICTIM_TEXT)
+    fleet.plant(rid, "up", "gamma-canonical", "gamma-canonical")
+    lock = fleet.qp(rid, "request").parent / ".withdraw.lock"
+    if kind == "symlink":
+        os.symlink(victim, lock)
+    else:
+        os.link(victim, lock)
+    return victim, lock
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_cancel_refuses_a_planted_lock_link_and_truncates_nothing(fleet, kind):
+    victim, lock = _plant_lock(fleet, "r-ln", kind)
+    r = fleet.request("cancel", "r-ln", "--as", "gamma-canonical")
+    assert r.status == 1 and "refusing the withdraw lock" in r.out and "Traceback" not in r.out, \
+        "a linked lock is refused, and said so (rc=%s): %s" % (r.status, r.out)
+    assert victim.read_text() == VICTIM_TEXT, "the link's target is untouched: %r" % victim.read_text()
+    assert fleet.qp("r-ln", "request").is_file() and not fleet.qp("r-ln", "cancelled").exists(), \
+        "the request was not withdrawn"
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_the_runner_refuses_a_planted_lock_link_and_goes_on_to_other_folders(fleet, kind):
+    victim, lock = _plant_lock(fleet, "r-ln", kind)
+    os.replace(fleet.qp("r-ln", "request"), fleet.qp("r-ln", "cancelled"))
+    _killed_mid_withdraw(fleet, "r-ok", False)    # another requester's folder, with a sound lock
+    fleet.serve()                                  # asserts the pass itself did not fail
+    assert victim.read_text() == VICTIM_TEXT, "the link's target is untouched: %r" % victim.read_text()
+    assert audit_for(fleet, "r-ln") == [], "the folder with the linked lock is skipped"
+    assert [a.get("outcome") for a in audit_for(fleet, "r-ok")] == ["cancelled"], \
+        "the other folder is still recorded: %s" % audit_for(fleet, "r-ok")
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        fleet.q.record_unrecorded_cancels()
+    assert "refusing the withdraw lock" in err.getvalue() and "gamma-canonical" in err.getvalue(), \
+        "the runner says which folder it skipped: %r" % err.getvalue()
+    assert victim.read_text() == VICTIM_TEXT
+
+
+def test_the_withdraw_lock_is_a_regular_private_file_and_a_cancel_still_records(fleet):
+    rid = _queue_one(fleet)
+    r = fleet.request("cancel", rid, "--as", "gamma-canonical")
+    assert r.status == 0, "(rc=%s): %s" % (r.status, r.out)
+    lock = fleet.qp(rid, "cancelled").parent / ".withdraw.lock"
+    st = lock.lstat()
+    assert stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and stat.S_IMODE(st.st_mode) == 0o600, \
+        "the lock is a regular file of mode 0600 with one link: %o" % st.st_mode
+    assert fleet.result_doc(rid).get("outcome") == "cancelled", "the cancel recorded its result"
+    lock.write_text("kept")
+    fleet.serve()
+    assert lock.read_text() == "kept", "a lock that exists is opened without truncation"
+    assert len(audit_for(fleet, rid)) == 1, "the runner recorded the cancel"
 
 
 def test_a_follow_waiting_on_a_cancelled_request_reports_it(fleet, monkeypatch):
@@ -1449,8 +3007,18 @@ def test_serve_refuses_a_malformed_request_or_verb(fleet):
     assert fleet.claude_calls() == "", "no refused request reached claude: %s" % fleet.claude_calls()
 
 
+def test_serve_stop_on_everything(fleet):
+    (fleet.Q / "director-canonical").mkdir(parents=True)
+    (fleet.Q / "director-canonical" / "stops.jsonl").write_text(json.dumps(
+        {"kind": "stop", "id": "s-all", "time": 0, "at": "x", "by": "director-canonical", "covers": "all",
+         "why": "everything is wrong"}) + "\n")
+    fleet.plant("r-s", "up", "alpha-canonical", "alpha-canonical")
+    fleet.serve()
+    fleet.expect("r-s", "refused", "stops", "a stop on everything refuses every request")
+
+
 def test_serve_paused(fleet):
-    fleet.Q.mkdir(parents=True)
+    fleet.Q.mkdir(parents=True, exist_ok=True)
     (fleet.Q / "PAUSED").write_text("")
     fleet.plant("r-p", "up", "alpha-canonical", "alpha-canonical")
     fleet.serve()
@@ -3240,6 +4808,27 @@ def test_status_a_fresh_snapshots_live_seat_is_live_unlisted(fleet):
         "status: a fresh snapshot's live seat is LIVE-UNLISTED: %s" % r.out
 
 
+# A LIVE-UNLISTED row showed no user-active, so the hub could not see a human prompting that seat.
+# Its session ids come from the snapshot's seat, and each is read as a listed row's is.
+def test_status_a_live_unlisted_seat_shows_user_active(fleet):
+    t = time.time()
+    start = {"type": "assistant", "isSidechain": False, "timestamp": _iso(t - 7200),
+             "message": {"role": "assistant", "stop_reason": "end_turn"}}
+    _prompted(fleet, "s-hu", [start, _typed(180)])
+    fleet.write_snapshot(5, "gamma-canonical", "live", "pid 9999 (fixture)", sessionIds=["s-hu"])
+    r, line = _status_line(fleet, "gamma-canonical")
+    assert "LIVE-UNLISTED" in line and "user-active 3m ago" in line, \
+        "status: a LIVE-UNLISTED seat shows when a human last prompted it: %s" % r.out
+    _prompted(fleet, "s-old", [start, _typed(3600)])
+    fleet.write_snapshot(5, "gamma-canonical", "live", "pid 9999 (fixture)", sessionIds=["s-hu", "s-old"])
+    r, line = _status_line(fleet, "gamma-canonical")
+    assert "user-active 3m ago" in line, \
+        "status: of two session ids, the one a human prompted last is shown: %s" % r.out
+    fleet.write_snapshot(5, "gamma-canonical", "live", "pid 9999 (fixture)", sessionIds=[])
+    r, line = _status_line(fleet, "gamma-canonical")
+    assert "user-active ?" in line, "status: a LIVE-UNLISTED seat with no session id reads ?: %s" % r.out
+
+
 def test_status_an_unknown_seat_reads_unknown_not_missing(fleet):
     fleet.write_snapshot(5, "gamma-canonical", "unknown", "no readable source: the sessions list could not be read")
     r, line = _status_line(fleet, "gamma-canonical")
@@ -3252,6 +4841,9 @@ def test_status_refuses_a_stale_snapshot(fleet):
     r = fleet.fc("status")
     assert r.status != 0 and re.search(r"snapshot is 1\d\ds old", r.out) and "fleet-canonicals-snapshot" in r.out, \
         "status refuses a stale snapshot, naming the timer (rc=%s): %s" % (r.status, r.out)
+    assert "machine-log state fleet-canonicals-snapshot.timer" in r.out and "systemctl --user" not in r.out, \
+        "the stale-snapshot hint names machine-log, which a session under the sandbox lock can run: %s" % r.out
+    assert "a session without machine-log asks a seat that holds it, through the coordinator" in r.out, r.out
 
 
 # A missing snapshot refuses as a stale one does. Until 2026-11-17 it fell back to
@@ -3265,6 +4857,8 @@ def test_status_refuses_a_missing_snapshot(fleet):
         and "MISSING" not in r.out and "alpha-canonical" not in r.out, \
         "status refuses a missing snapshot, naming the timer, and reports no seat; nor does the refusal carry " \
         "the verdict word callers grep for (rc=%s): %s" % (r.status, r.out)
+    assert "machine-log state fleet-canonicals-snapshot.timer" in r.out and "systemctl --user" not in r.out, \
+        "the missing-snapshot hint names machine-log, not systemctl --user: %s" % r.out
 
 
 # up: refuses a seat the snapshot shows live or unknown; a dead one starts
@@ -3491,6 +5085,10 @@ def test_serve_snapshot_missing(fleet):
     fleet.plant("r-snap5", "up", "gamma-canonical", "gamma-canonical")
     fleet.serve()
     fleet.expect("r-snap5", "refused", "snapshot", "the runner refuses a request while there is no snapshot")
+    doc = str(fleet.result_doc("r-snap5"))
+    assert "machine-log state fleet-canonicals-snapshot.timer" in doc and "systemctl --user" not in doc, \
+        "the refusal's hint names machine-log, which a session under the sandbox lock can run: %s" % doc
+    assert "a session without machine-log asks a seat that holds it, through the coordinator" in doc, doc
 
 
 def test_serve_snapshot_unknown_seat(fleet):
@@ -3586,6 +5184,36 @@ def test_refresh_a_post_stop_snapshot_that_still_shows_the_seat_running_refuses(
         "refresh: a snapshot taken AFTER the stop that still shows the seat running refuses (control) (rc=%s): %s" % (r.status, r.out)
 
 
+def test_refresh_a_snapshot_over_the_cap_after_the_stop_is_never_retaken_and_refuses(fleet):
+    # After the stop the snapshot is replaced by one over 16 MiB. The wait reads it as not retaken: it
+    # waits the whole limit, then stops saying so, names the size, and launches nothing.
+    _refresh_fixture(fleet)
+
+    def write_over_the_cap():
+        deadline = time.time() + LOADED_WAIT
+        while time.time() < deadline:
+            try:
+                rows = json.loads(fleet.agents.read_text())
+            except (OSError, ValueError):
+                rows = None
+            if rows is not None and not any(r.get("name") == "gamma-canonical" for r in rows):
+                break
+            time.sleep(0.1)
+        # takenAt is after the stop, so a reader that took the file would call it retaken.
+        doc = {"version": 1, "takenAt": int(time.time()) + 5, "seats": {"gamma-canonical": {"state": "live", "pids": []}}}
+        doc["pad"] = "x" * (SNAPSHOT_CAP + 1 - len(json.dumps({**doc, "pad": ""}).encode()))
+        tmp = Path(str(fleet.snap) + ".n")
+        tmp.write_text(json.dumps(doc))
+        tmp.replace(fleet.snap)
+    t = threading.Thread(target=write_over_the_cap)
+    t.start()
+    r = fleet.fc("refresh", "gamma-canonical", env={"FLEET_REFRESH_SNAPSHOT_WAIT": "2"})
+    t.join()
+    assert r.status != 0 and "not retaken within 2s" in r.out and "or is not a\n  regular file of at most 16 MiB" in r.out \
+        and "started 1" not in r.out and "waited" not in r.out, \
+        "refresh: an over-cap snapshot after the stop is not retaken, and says so (rc=%s): %s" % (r.status, r.out)
+
+
 def test_refresh_a_post_stop_snapshot_still_running_refuses_under_a_slow_stop(fleet):
     """The same control with the stop taking 4 s, as on a loaded work Mac (2026-11-13), where a
     snapshot written on a fixed 3 s delay predated the stop and the refusal never came."""
@@ -3597,6 +5225,8 @@ def test_refresh_with_no_snapshot_after_the_stop_refuses_naming_the_next_step(fl
     r = fleet.fc("refresh", "gamma-canonical", env={"FLEET_REFRESH_SNAPSHOT_WAIT": "2"})
     assert r.status != 0 and "not retaken" in r.out and "fleet-canonicals up gamma-canonical" in r.out and "started 1" not in r.out, \
         "refresh: no snapshot after the stop within the wait refuses, naming the next step (rc=%s): %s" % (r.status, r.out)
+    assert "machine-log state fleet-canonicals-snapshot.timer" in r.out and "systemctl --user" not in r.out, \
+        "the refresh refusal's hint names machine-log, not systemctl --user: %s" % r.out
 
 
 # refresh gates on the snapshot BEFORE it stops anything: its relaunch (`up`) refuses a stale or
@@ -3664,31 +5294,34 @@ def test_snapshot_context_is_the_last_main_thread_prompt(fleet):
     assert _ctx(fleet, "beta-canonical") is None, \
         "snapshot: a dead seat has no context figure: %s" % _ctx(fleet, "beta-canonical")
     line = _status_line(fleet, "alpha-canonical")[1]
-    assert "OK" in line and "context 72.8% (145k of 200k) CONTEXT-HIGH" in line, \
-        "status: a seat at 72.8% shows its context and the CONTEXT-HIGH flag: %s" % line
+    assert "OK" in line and "context 72.8% (145k of 200k) CONTEXT-CRITICAL" in line, \
+        "status: a seat at 72.8% shows its context and the CONTEXT-CRITICAL flag: %s" % line
 
 
 def test_status_context_bands(fleet):
     fleet.live_row("cx000001", "alpha-canonical", "idle", "s-cx"); fleet.roster_worker("s-cx")  # running: listed alone is not enough
-    line = _ctx_status(fleet, 99800)
-    assert "context 49.9%" in line and "CONTEXT-" not in line, "status: 49.9%% is not flagged: %s" % line
+    line = _ctx_status(fleet, 39800)
+    assert "context 19.9%" in line and "CONTEXT-" not in line, "status: 19.9%% is not flagged: %s" % line
     rc_low = fleet.fc("status").status
     line = _ctx_status(fleet, 145600)
     rc_high = fleet.fc("status").status
     assert rc_high == rc_low, "status: the flag does not change the exit code (advisory): %s flagged vs %s not" % (rc_high, rc_low)
-    line = _ctx_status(fleet, 100000)
-    assert re.search(r"context 50.*CONTEXT-WATCH", line) and "CONTEXT-HIGH" not in line, \
-        "status: exactly 50%% is CONTEXT-WATCH (a refresh at the next boundary), not HIGH: %s" % line
-    # The bands follow the refresh rule of 2026-11-10 13:11: 50-65 watch, 65-80 high, 80+ critical.
-    line = _ctx_status(fleet, 129800)
-    assert re.search(r"context 64.9%.*CONTEXT-WATCH", line), "status: 64.9%% is still CONTEXT-WATCH: %s" % line
-    line = _ctx_status(fleet, 130000)
-    assert re.search(r"context 65.*CONTEXT-HIGH", line) and "CONTEXT-WATCH" not in line, "status: 65%% is CONTEXT-HIGH: %s" % line
-    line = _ctx_status(fleet, 160000)
-    assert re.search(r"context 80.*CONTEXT-CRITICAL", line) and "CONTEXT-HIGH" not in line, "status: 80%% is CONTEXT-CRITICAL: %s" % line
-    fleet.set_config("context-high-pct = 75")
-    line = _ctx_status(fleet, 145600)
-    assert re.search(r"context 72.8%.*CONTEXT-WATCH", line), "status: context-high-pct moves the band: %s" % line
+    line = _ctx_status(fleet, 40000)
+    assert re.search(r"context 20.*CONTEXT-WATCH", line) and "CONTEXT-HIGH" not in line, \
+        "status: exactly 20%% is CONTEXT-WATCH (no reason to park), not HIGH: %s" % line
+    # The default bands sit below compaction: the base pins a 400k auto-compact window, which compacts near
+    # 367k, 36.7% of a 1M window. 20-25 watch, 25-35 high, 35+ critical.
+    line = _ctx_status(fleet, 49800)
+    assert re.search(r"context 24.9%.*CONTEXT-WATCH", line), "status: 24.9%% is still CONTEXT-WATCH: %s" % line
+    line = _ctx_status(fleet, 50000)
+    assert re.search(r"context 25.*CONTEXT-HIGH", line) and "CONTEXT-WATCH" not in line, "status: 25%% is CONTEXT-HIGH: %s" % line
+    line = _ctx_status(fleet, 69800)
+    assert re.search(r"context 34.9%.*CONTEXT-HIGH", line), "status: 34.9%% is still CONTEXT-HIGH: %s" % line
+    line = _ctx_status(fleet, 70000)
+    assert re.search(r"context 35.*CONTEXT-CRITICAL", line) and "CONTEXT-HIGH" not in line, "status: 35%% is CONTEXT-CRITICAL: %s" % line
+    fleet.set_config("context-high-pct = 30")
+    line = _ctx_status(fleet, 55000)
+    assert re.search(r"context 27.5%.*CONTEXT-WATCH", line), "status: context-high-pct moves the band: %s" % line
 
 
 def test_snapshot_records_each_seat_s_claude_version(fleet):
@@ -3865,6 +5498,12 @@ def _pointer_set_at(fleet, name, epoch):
     ptr.write_text("%s\n# set-at %d\n" % (target, epoch))
 
 
+def _mark_moved_off_alpha(fleet):
+    """The presence mark refuses a stop of the seat the human is in before the 5-minute hold looks at it (the
+    hold acts once the mark has moved to another seat or been cleared): the hold's cases clear alpha's mark."""
+    _pm_record(fleet, HUB, "clear", "alpha-canonical", 0)
+
+
 def _idle_alpha(fleet, entries):
     # The session starts two hours back (an untyped first entry) and its handoff pointer is stamped
     # after that start, as the handoff gate requires, and before every prompt a case writes (the oldest
@@ -3880,6 +5519,7 @@ def _idle_alpha(fleet, entries):
 @pytest.mark.parametrize("verb", ["down", "refresh"])
 def test_hold_a_stopping_verb_while_a_human_prompted_recently(fleet, verb):
     _idle_alpha(fleet, [_typed(180)])
+    _mark_moved_off_alpha(fleet)
     fleet.plant("r-hu1", verb, "alpha-canonical", "director-canonical")
     fleet.serve()
     fleet.expect("r-hu1", "waiting", "human-recent", "%s waits while the last typed prompt is 3 minutes old" % verb)
@@ -3892,6 +5532,7 @@ def test_hold_a_stopping_verb_while_a_human_prompted_recently(fleet, verb):
 
 def test_hold_clears_when_the_prompt_is_old_enough(fleet):
     _idle_alpha(fleet, [_typed(301)])
+    _mark_moved_off_alpha(fleet)
     fleet.plant("r-hu2", "down", "alpha-canonical", "director-canonical")
     fleet.serve()
     fleet.expect("r-hu2", "done", "", "a prompt 5 minutes and a second old no longer holds a down")
@@ -3935,7 +5576,63 @@ NOT_TYPED = [
         "This session is alpha-canonical, the alpha seat, owner of a, b and c. The previous session's handoff "
         "is at /h/2026-12-06-1321-alpha-canonical-park.md: read it first and resume the work it describes. "
         "Reply with one line confirming you have resumed, then begin."}}),
+    ("an interrupted turn", {"type": "user", "isSidechain": False, "message": {"role": "user", "content":
+        [{"type": "text", "text": "[Request interrupted by user]"}]}}),
+    ("an interrupted tool use", {"type": "user", "isSidechain": False, "message": {"role": "user", "content":
+        "[Request interrupted by user for tool use]"}}),
 ]
+
+# A launch text under the standing stops (test-fleet-canonicals-orders.py reads the texts the launcher itself
+# composes). The mark knows it by the record of launches alone.
+STOPS_HEAD = ("Standing stops. They hold for this whole session.\n=== BEGIN standing stops 0123456789abcdef "
+              "(/q/director-canonical/standing-stops.md) ===\nNo push.\n=== END standing stops 0123456789abcdef "
+              "===\n\n")
+KICKOFF = next(e["message"]["content"] for label, e in NOT_TYPED if label == "a seat's kickoff")
+LAUNCHED = STOPS_HEAD + KICKOFF
+
+
+def _recorded(fleet, text, name="alpha-canonical"):
+    fleet.state.mkdir(parents=True, exist_ok=True)
+    path = fleet.state / (name + ".launches")
+    path.write_text(hashlib.sha256(text.encode()).hexdigest() + "\n")
+    return path
+
+
+def test_presence_a_recorded_launch_text_is_not_typed(fleet):
+    _recorded(fleet, LAUNCHED)
+    assert fleet.q.typed_prompt_text(_typed(1, LAUNCHED + "\n")) == ""
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param("why? " + LAUNCHED, id="typed-before"),
+    pytest.param(LAUNCHED.replace("No push.\n", "No push.\nwhy?\n"), id="typed-inside"),
+    pytest.param(LAUNCHED + "\nand then stop", id="typed-after"),
+    pytest.param("[Request interrupted by user] stop that", id="typed-after-an-interruption"),
+    pytest.param("[Request interrupted by user]\nwhy did it say [that]", id="typed-under-an-interruption"),
+])
+def test_presence_text_a_human_added_still_counts(fleet, text):
+    _recorded(fleet, LAUNCHED)
+    assert fleet.q.typed_prompt_text(_typed(1, text)) == text
+
+
+def test_presence_a_recorded_text_that_no_launch_opens_still_counts(fleet):
+    # Any seat can write the state folder: a record must not hide a short thing a person types.
+    _recorded(fleet, "go on")
+    assert fleet.q.typed_prompt_text(_typed(1, "go on")) == "go on"
+
+
+@pytest.mark.parametrize("what", ["a-link", "a-folder"])
+def test_presence_a_record_that_cannot_be_read_counts_the_text_as_typed(fleet, capsys, what):
+    held = _recorded(fleet, LAUNCHED)
+    held.rename(fleet.T / "elsewhere")
+    if what == "a-link":
+        held.symlink_to(fleet.T / "elsewhere")
+    else:
+        held.mkdir()
+    assert fleet.q.typed_prompt_text(_typed(1, LAUNCHED)) == LAUNCHED
+    assert fleet.q.typed_prompt_text(_typed(1, LAUNCHED)) == LAUNCHED
+    said = [x for x in capsys.readouterr().err.split("\n") if str(held) in x]
+    assert len(said) == 1, "one line says so, once: %s" % said
 
 
 @pytest.mark.parametrize("label,entry", NOT_TYPED, ids=[l for l, _ in NOT_TYPED])
@@ -4032,6 +5729,7 @@ def test_hold_holds_when_the_handoff_pointer_cannot_be_read(fleet):
 def test_serve_follows_a_park_recorded_after_the_prompt(fleet):
     # Through the runner: the same down a director queues after the seat parked is served at once.
     _idle_alpha(fleet, [_typed(120)])
+    _mark_moved_off_alpha(fleet)
     _pointer_set_at(fleet, "alpha-canonical", int(time.time()) - 60)
     fleet.plant("r-hu4", "down", "alpha-canonical", "director-canonical")
     fleet.serve()
@@ -4530,6 +6228,8 @@ def test_adhoc_kickoff_is_not_a_typed_prompt(fleet):
     _root, proj = _adhoc_root(fleet)
     _plant_adhoc(fleet, "r-ah-k", proj)
     fleet.serve()
+    for record in fleet.state.glob("*.launches"):
+        record.unlink()      # so that the fixed opening alone is read
     kickoff = _last_launch_argv(fleet)[-1]
     e = {"type": "user", "isSidechain": False, "timestamp": _iso(time.time()), "message": {"role": "user", "content": kickoff}}
     assert fleet.q.typed_prompt_text(e) == "", "the ad hoc kickoff is not counted as typed: %r" % kickoff[:120]
@@ -4555,32 +6255,54 @@ def test_help_names_the_adhoc_request(fleet):
 
 # ================================================================= mutants
 
-def make_mutant(directory, find, replace):
-    """A copy of the queue in `directory` with `find` replaced by `replace`. `find` must occur
+def make_mutant(directory, find, replace, src=None):
+    """A copy of the queue (or of SRC) in `directory` with `find` replaced by `replace`. `find` must occur
     exactly once, so the mutant changes the one place it names; anything else fails the test, as
     does a replacement that leaves the text as it was."""
-    source = QUEUE_SRC.read_text()
+    src = src or QUEUE_SRC
+    source = src.read_text()
     n = source.count(find)
     if n != 1:
-        pytest.fail("mutant: %r occurs %d times in the queue; it must occur exactly once" % (find, n))
+        pytest.fail("mutant: %r occurs %d times in %s; it must occur exactly once" % (find, n, src.name))
     mutated = source.replace(find, replace)
     if mutated == source:
         pytest.fail("mutant: the replacement changed nothing")
     # One directory per mutant: Python caches a module's bytecode by path, size and modification
     # time to the second, so two mutants of the same size at one path could run the first's code.
-    path = directory / "fleet-canonicals-queue-mutant"
+    path = directory / (src.name if src != QUEUE_SRC else "fleet-canonicals-queue-mutant")
+    if src != QUEUE_SRC:            # it loads the queue from beside itself
+        shutil.copy2(QUEUE_SRC, directory / "executable_fleet-canonicals-queue")
+    place_siblings(directory)       # first: a mutant of one of them must not be written over
     path.write_text(mutated)
-    shutil.copymode(QUEUE_SRC, path)
+    shutil.copymode(src, path)
     return path
 
 
-def run_one_test(nodeid, queue_path, directory):
-    """Run one test of this file in a child pytest, with the queue loaded from `queue_path`."""
+def queue_siblings():
+    """The companion tools the queue looks for beside its own file, by name, read from its source."""
+    source = QUEUE_SRC.read_text()
+    return sorted(set(re.findall(r'sibling(?:_module)?\("([a-z-]+)"', source))
+                  | set(re.findall(r'HERE / "executable_([a-z-]+)"', source)))
+
+
+def place_siblings(directory):
+    """Copy the queue's companions beside a copy of it. Without them the copy reads a different
+    world (no fleet-stop beside it refuses every start), and a test that fails for that would count
+    a mutant as caught."""
+    for name in queue_siblings():
+        shutil.copy2(BIN / ("executable_" + name), directory / ("executable_" + name))
+
+
+def run_one_test(nodeid, queue_path, directory, extra=None):
+    """Run one test in a child pytest, with the queue loaded from `queue_path`: NODEID names a test
+    of this file, or `<file>::<test>` one of a suite beside it that loads this one's fixtures."""
+    file, _, test = nodeid.rpartition("::")
+    path = HERE / file if file else Path(__file__).resolve()
     # TMPDIR as this run was given it: the child makes its own directories under it.
-    env = dict(os.environ, FLEET_CANONICALS_QUEUE=str(queue_path), TMPDIR=ORIGINAL_TMP)
+    env = dict(os.environ, FLEET_CANONICALS_QUEUE=str(queue_path), TMPDIR=ORIGINAL_TMP, **(extra or {}))
     p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
                         "-o", "markers=mutant: a mutant meta-test, run in the landing lane only",
-                        "%s::%s" % (Path(__file__).resolve(), nodeid)],
+                        "%s::%s" % (path, test)],
                        env=env, cwd=str(HERE), capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
 
@@ -4617,6 +6339,7 @@ MUTANTS = [
          "test_serve_refuses_a_request_naming_another_requester_than_its_folder"),
     _off("verb", "a verb outside the four, or an option smuggled in a verb or name, is served", "test_serve_refuses_a_malformed_request_or_verb"),
     _off("paused", "a PAUSED queue is served", "test_serve_paused"),
+    _off("stops", "a request is served under a stop on everything", "test_serve_stop_on_everything"),
     _off("age", "a stale request is served", "test_serve_age"),
     _off("never_touch", "the never-touch canonical is acted on", "test_serve_never_touch"),
     _off("declared", "a canonical declared for another machine is acted on", "test_serve_declared_for_this_machine"),
@@ -4754,8 +6477,8 @@ MUTANTS = [
      "        except (OSError, IndexError):\n            return False\n", "        except (OSError, IndexError):\n            return True\n",
      "test_serve_a_record_whose_pid_is_gone_does_not_refuse_up"),
     ("live-process-name", "any live process refuses",
-     'if not isinstance(d, dict) or d.get("name") != name or not isinstance(d.get("pid"), int):\n            continue\n        if pid_alive(d["pid"], str(d.get("procStart") or "")):\n            found.append',
-     'if not isinstance(d, dict) or not isinstance(d.get("pid"), int):\n            continue\n        if pid_alive(d["pid"], str(d.get("procStart") or "")):\n            found.append',
+     'if not isinstance(d, dict) or d.get("name") != name or not isinstance(d.get("pid"), int):\n            continue\n        if may_run(d, listed):\n            found.append',
+     'if not isinstance(d, dict) or not isinstance(d.get("pid"), int):\n            continue\n        if may_run(d, listed):\n            found.append',
      "test_serve_a_live_process_under_another_name_does_not_refuse_up"),
     ("unlisted-busy", "a done seat whose process is busy is stopped",
      '    if not statuses or any(st != "idle" for st in statuses):\n        return Wait(f"\'{name}\' has no live row',
@@ -4808,7 +6531,7 @@ MUTANTS = [
      '    if any(st != "idle" for st in statuses):\n        return f"the session\'s own pid record says \'{\', \'.join(statuses)}\', not idle"\n    return handoff_since_start(name, session_id)',
      '    return handoff_since_start(name, session_id)', "test_serve_blocked_session_whose_record_is_busy_waits"),
     ("gone-pid-record", "a live pid record does not count as a process behind the session",
-     '    holders = live_pid_records(name)\n    if holders:\n        return f"a live process still holds the name ({holders[0]})"',
+     '    holders = live_pid_records(name, listed=(session_id,) if session_id else ())\n    if holders:\n        return f"a live process still holds the name ({holders[0]})"',
      '    holders = []\n    if holders:\n        return f"a live process still holds the name ({holders[0]})"',
      "test_serve_stopped_but_a_live_pid_record_holds_the_name_waits"),
     ("gone-roster-worker", "a roster worker does not count as a process behind the session",
@@ -4873,6 +6596,101 @@ MUTANTS = [
     ("runner-path", "a launched session inherits the queue's uv environment",
      "             if d and os.path.realpath(d) != own_bin]", "             if d]",
      "test_child_env_strips_its_own_environment_inside_a_virtual_environment"),
+    # --- the park check's locks, reads and marks (round 4)
+    ("park-mark-flock", "two writers of one park mark rewrite it without the lock, and one id is lost",
+     "            if not lock_bounded(lock_fd):\n",
+     "            if False:\n",
+     "test_two_writers_of_one_mark_keep_both_ids"),
+    ("park-mark-lock-open", "the mark's lock is opened with open(path, \"a\"): a link is followed",
+     "        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)\n        st = os.fstat(fd)\n        if not stat.S_ISREG(st.st_mode):\n            raise OSError(errno.EPERM, \"not a regular file\")\n        if st.st_nlink > 1:\n            raise OSError(errno.EPERM, f\"it has {st.st_nlink} links (a hard link to another file)\")\n        return fd\n",
+     "        fd = os.dup(open(path, \"a\").fileno())\n        return fd\n",
+     "test_a_symlinked_mark_lock_is_refused_and_its_target_never_made"),
+    ("park-mark-lock-fifo", "the mark's lock is opened with open(path, \"a\"): a FIFO blocks it",
+     "        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)\n        st = os.fstat(fd)\n        if not stat.S_ISREG(st.st_mode):\n            raise OSError(errno.EPERM, \"not a regular file\")\n        if st.st_nlink > 1:\n            raise OSError(errno.EPERM, f\"it has {st.st_nlink} links (a hard link to another file)\")\n        return fd\n",
+     "        fd = os.dup(open(path, \"a\").fileno())\n        return fd\n",
+     "test_a_fifo_as_the_mark_lock_is_refused_without_blocking"),
+    ("park-mark-lock-nlink", "a hard link to another file is locked as if it were the mark's own",
+     "        if st.st_nlink > 1:\n            raise OSError(errno.EPERM, f\"it has {st.st_nlink} links (a hard link to another file)\")\n        return fd\n",
+     "        return fd\n",
+     "test_a_hard_linked_mark_lock_is_refused_and_the_other_file_never_locked"),
+    ("park-mark-lock-unbounded", "a seat holding the park mark's lock stops follow and request refresh",
+     "            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n            return True",
+     "            fcntl.flock(fd, fcntl.LOCK_EX)\n            return True",
+     "test_a_held_mark_lock_delays_marking_a_park_two_seconds_at_most"),
+    ("mark-lock-site-blocking", "only the park mark's lock blocks: the shared helper still bounds the other locks",
+     "            if not lock_bounded(lock_fd):\n",
+     "            fcntl.flock(lock_fd, fcntl.LOCK_EX)\n            if False:\n",
+     "test_a_held_mark_lock_delays_marking_a_park_two_seconds_at_most"),
+    ("mark-lock-site-silent", "only the park mark's lock is skipped, unwaited and unsaid",
+     "            if not lock_bounded(lock_fd):\n",
+     "            if False:\n",
+     "test_a_held_mark_lock_delays_marking_a_park_two_seconds_at_most"),
+    ("withdraw-lock-site-blocking-cancel", "only the withdraw lock blocks, and a cancel waits for ever",
+     "        if not lock_bounded(fd):\n",
+     "        fcntl.flock(fd, fcntl.LOCK_EX)\n        if False:\n",
+     "test_a_held_withdraw_lock_delays_a_cancel_two_seconds_at_most"),
+    ("withdraw-lock-site-silent", "only the withdraw lock is skipped, unwaited and unsaid, and the runner goes on",
+     "        if not lock_bounded(fd):\n",
+     "        if False:\n",
+     "test_a_seat_holding_its_own_withdraw_lock_never_hangs_the_runner"),
+    ("snapshot-cap-off", "the snapshot read has no size cap",
+     "SNAPSHOT_READ_MAX = 16 * 1024 * 1024\n", "SNAPSHOT_READ_MAX = 1 << 30\n",
+     "test_the_snapshot_read_stops_at_the_cap_and_never_reads_a_large_file_whole"),
+    ("read-bounded-truncates", "a file over the cap is returned cut at the cap, not refused",
+     "        return data if len(data) <= cap else None\n    except OSError:\n        return None\n    finally:\n        os.close(fd)\n\n\ndef read_json_bounded",
+     "        return data\n    except OSError:\n        return None\n    finally:\n        os.close(fd)\n\n\ndef read_json_bounded",
+     "test_the_snapshot_read_takes_a_file_of_16_mib_and_refuses_one_byte_more"),
+    ("withdraw-lock-unbounded", "a seat holding its own withdraw lock stops the runner's pass",
+     "        if not lock_bounded(fd):\n",
+     "        fcntl.flock(fd, fcntl.LOCK_EX)\n        if False:\n",
+     "test_a_seat_holding_its_own_withdraw_lock_never_hangs_the_runner"),
+    ("snapshot-unbounded", "a FIFO at the snapshot stops the runner's snapshot check",
+     "    d = read_json_bounded(SNAPSHOT, SNAPSHOT_READ_MAX)\n",
+     "    d = json.loads(SNAPSHOT.read_text(encoding=\"utf-8\"))\n",
+     "test_a_fifo_at_the_snapshot_never_hangs_the_runner"),
+    ("safe-session-id", "a session id from the snapshot reaches a glob unchecked",
+     "    if not SAFE_SESSION_ID.fullmatch(session_id or \"\"):\n        return []\n    return list(TRANSCRIPTS.glob(",
+     "    if False:\n        return []\n    return list(TRANSCRIPTS.glob(",
+     "test_park_a_session_id_that_is_no_safe_id_reaches_no_glob"),
+    ("audit-field-uncut", "a field the audit copies from a request is kept whole",
+     "    return v[:cap]\n", "    return v\n",
+     "test_a_requesters_long_fields_never_make_a_long_audit_line"),
+    ("audit-piece-carry", "a line the 64 KiB piece cuts in two is lost",
+     "            buf = buf[start:]\n", "            buf = b\"\"\n",
+     "test_a_4063_character_audit_line_is_read_whole_across_a_piece_boundary"),
+    ("audit-line-cap", "an audit line over 64 KiB is read whole",
+     "                if over or len(raw) > AUDIT_LINE_MAX:\n                    over, skipped = False, skipped + 1\n                    continue\n                if not raw.strip():",
+     "                if False:\n                    continue\n                if not raw.strip():",
+     "test_an_audit_line_over_64_kib_is_skipped_and_counted"),
+    ("park-mark-terminal", "a terminal's --as marks the park for the hub's session",
+     "        if calling_session_name() == requester:\n            mark_park_seen(requester, rid)  # the session",
+     "        if True:\n            mark_park_seen(requester, rid)  # the session",
+     "test_a_terminals_as_writes_no_park_mark"),
+    ("park-mark-cap", "a mark over its cap is rewritten unsaid",
+     "            if over:\n                print(f\"fleet-canonicals: the park mark",
+     "            if False:\n                print(f\"fleet-canonicals: the park mark",
+     "test_an_over_cap_mark_is_said_and_rewritten_with_only_the_new_id_and_no_offset"),
+    ("park-gate-below", "a park placed below the context gate counts as one at it",
+     "|\\b(?:before|below|under|short\\s+of)\\s+(?:(?!at\\b)[\\w%]+\\s+){0,3}$\", re.I)",
+     "\", re.I)",
+     "test_park_gate_text_of_the_read_is_not_a_park_at_the_gate[Parked early, below the context gate.]"),
+    ("park-gate-bare-before", "a bare before or below anywhere between 'parked' and the gate silences it",
+     "|\\b(?:before|below|under|short\\s+of)\\s+(?:(?!at\\b)[\\w%]+\\s+){0,3}$\", re.I)",
+     "|\\b(?:before|below|under|short\\s+of)\\b\", re.I)",
+     "test_a_bare_before_or_below_elsewhere_in_the_sentence_does_not_silence_a_park_at_the_gate[Parked, as planned before, at the context gate.]"),
+    ("ident-mark", "an id over the cap is cut in its refusal's line with no mark",
+     '    entry[key + "_cut"] = True\n', "    pass\n",
+     "test_a_request_with_an_id_over_128_characters_is_refused_and_recorded_once_with_the_id_cut_and_marked"),
+    ("ident-cancel-match", "a withdrawn file with a long id is matched by its cut id, not its hash",
+     '        return any(a.get("outcome") == "cancelled" and a.get("id_sha256") == sha for a in audit)\n',
+     '        return any(a.get("outcome") == "cancelled" and a.get("id") == rid[:IDENT_MAX] for a in audit)\n',
+     "test_two_withdrawn_files_with_the_same_first_128_characters_are_each_recorded_once"),
+    ("ident-shape", "intake accepts an id or a name over the cap",
+     "        if len(req[k]) > IDENT_MAX:\n", "        if False:\n",
+     "test_a_request_with_an_id_over_128_characters_is_refused_and_recorded_once_with_the_id_cut_and_marked"),
+    ("id-whole-name", "a request tool puts the whole name in the id",
+     "-{name[:ID_NAME_PART]}-", "-{name}-",
+     "test_request_down_works_for_the_longest_adhoc_name_intake_accepts"),
     # --- request cancel and follow's withdrawal
     ("cancel-who", "any seat may cancel another's request",
      "        if who != owner and who not in hubs:", "        if False:", "test_cancel_who_may"),
@@ -4884,7 +6702,7 @@ MUTANTS = [
      "        record_unrecorded_cancels()\n        ctx = Pass(config())", "        ctx = Pass(config())",
      "test_a_withdraw_killed_partway_is_recorded_by_the_next_pass[before-its-audit-line]"),
     ("unrecorded-cancel-twice", "the runner writes a second audit line for a cancel already audited",
-     '                if any(a.get("id") == rid and a.get("outcome") == "cancelled" for a in audit):\n',
+     "                if audit_records_cancelled(audit, rid):\n",
      "                if False:\n",
      "test_a_withdraw_killed_partway_is_recorded_by_the_next_pass[after-its-audit-line]"),
     ("hold-own-request", "a seat's request to stop itself is held for its human's prompt",
@@ -4974,6 +6792,35 @@ MUTANTS = [
     ("work-since-off", "the work-since-park refusal is removed",
      "    if calls > WORK_SINCE_PARK_MAX:", "    if False:",
      "test_serve_a_session_with_41_tool_calls_after_its_park_waits"),
+    # --- the activity that the snapshot records, and the readers it shares with the stop
+    ('display-dead-record', 'a bad record of a dead process leaves the activity unknown',
+     '    if not pid_alive(int(path.stem), ""):\n        return False', '    if not pid_alive(int(path.stem), ""):\n        return True',
+     'test-fleet-canonicals-activity.py::test_a_bad_record_of_a_dead_process_leaves_an_idle_seat_idle[truncated]'),
+    ('display-reused-number', 'a bad record whose number was reused is held against the seat',
+     '        return born <= path.stat().st_mtime + STARTED_SLACK\n', '        return True\n',
+     'test-fleet-canonicals-activity.py::test_a_bad_record_whose_number_was_reused_is_passed_over[100-idle]'),
+    ('display-local-mark', 'a line with rowSource local is passed over whatever else it carries',
+     '    return (e.get("type") == "user" and e.get("rowSource") == "local" and not e.get("turnOrigin")\n            and not e.get("isMeta"))', '    return e.get("type") == "user" and e.get("rowSource") == "local"',
+     'test-fleet-canonicals-activity.py::test_a_line_that_starts_a_turn_reads_working_while_the_record_lags[local-with-an-origin]'),
+    ('display-companion', 'the display passes over a note that starts a turn',
+     ' and not e.get("turnCompanion"))', ')',
+     'test-fleet-canonicals-activity.py::test_status_does_not_pass_over_a_note_that_starts_a_turn[idle-note0-working]'),
+    ('display-subagent-quiet', 'a long-quiet unfinished subagent transcript reads tasks for good',
+     'quiet <= SUBAGENT_QUIET and ', '',
+     'test-fleet-canonicals-activity.py::test_a_finished_or_long_quiet_subagent_reads_idle[long-quiet]'),
+    ('display-handback-refused', 'a refused hand-back reads as a finished subagent',
+     ' and not b.get("is_error")', '',
+     'test-fleet-canonicals-activity.py::test_an_unfinished_subagent_transcript_reads_tasks[handback-refused]'),
+    ('fifo-transcript', 'a transcript reader opens whatever is under the name',
+     '    if not stat.S_ISREG(os.fstat(fd).st_mode):\n        os.close(fd)\n        return None\n', '',
+     'test-fleet-canonicals-activity.py::test_a_stop_refuses_a_transcript_that_is_no_file[a-folder]'),
+    ('fifo-pid-record', 'a FIFO pid record is opened, and the reader hangs',
+     '            if skip_special and not stat.S_ISREG(os.stat(f).st_mode):    # a FIFO would hang the read\n',
+     '            if False:\n',
+     'test-fleet-canonicals-activity.py::test_a_fifo_pid_record_is_unread_and_hangs_nothing'),
+    ('status-cause', 'the snapshot names no cause for an unread activity',
+     '        if cause:\n            fields["activityWhy"]', '        if False:\n            fields["activityWhy"]',
+     'test-fleet-canonicals-activity.py::test_status_names_why_an_activity_cannot_be_read'),
     # --- ad hoc sessions: each check whole, then its conditions one at a time
     _off("adhoc", "an ad hoc launch outside the fleet root is served", "test_adhoc_serve_refuses_a_planted_dir_outside_the_fleet_root[outside]"),
     _off("adhoc_cap", "the ad hoc cap is not applied", "test_adhoc_cap_refuses_the_next_one"),
@@ -5001,9 +6848,149 @@ MUTANTS = [
      "test_adhoc_cap_counts_launches_earlier_in_the_same_pass"),
     ("adhoc-kickoff", "the ad hoc kickoff counts as a typed prompt",
      " or ADHOC_LAUNCH_PROMPT.match(text)", "", "test_adhoc_kickoff_is_not_a_typed_prompt"),
+    ("record-off", "a recorded launch text counts as a typed prompt",
+     "\n            or recorded_launch(text)):", "):", "test_presence_a_recorded_launch_text_is_not_typed"),
+    ("record-any-text", "any record hides any text that opens as a launch does",
+     "if digest in held.split():", "if held.split():", "test_presence_text_a_human_added_still_counts[typed-after]"),
+    ("record-any-opening", "a record hides a text that no launch opens",
+     "if not text.startswith(LAUNCH_OPENINGS):", "if False:",
+     "test_presence_a_recorded_text_that_no_launch_opens_still_counts"),
+    ("record-followed", "the record is read through a link",
+     "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)\n            try:\n                st = os.fstat(fd)\n",
+     "os.O_RDONLY | os.O_NONBLOCK)\n            try:\n                st = os.fstat(fd)\n",
+     "test_presence_a_record_that_cannot_be_read_counts_the_text_as_typed[a-link]"),
+    ("interrupted-off", "an interrupted turn counts as a typed prompt",
+     "INTERRUPTED.fullmatch(text) or ", "",
+     "test_hold_ignores_what_a_human_did_not_type[an interrupted turn]"),
+    ("interrupted-typed-after", "text typed after the interruption line is skipped with it",
+     "INTERRUPTED.fullmatch(text)", "INTERRUPTED.match(text)",
+     "test_presence_text_a_human_added_still_counts[typed-after-an-interruption]"),
     ("adhoc-prompt-cap", "a planted prompt over the cap passes the shape check",
      '        if len(req["prompt"]) > ADHOC_PROMPT_MAX:\n', '        if False:\n',
      "test_adhoc_serve_refuses_a_planted_prompt_over_the_cap"),
+    ("compact-summary", "a compaction's resume turn counts as a typed prompt",
+     ' or e.get("isCompactSummary")', "",
+     "test_presence_a_compactions_resume_entry_alone_sets_no_mark_and_no_hold[as-seen]"),
+    ('display-splitlines', 'the display cuts a transcript line at a separator inside a string',
+     'split("\\n")\n    except OSError:\n        return None\n    while lines', 'splitlines()\n    except OSError:\n        return None\n    while lines',
+     'test-fleet-canonicals-activity.py::test_a_separator_inside_a_string_cuts_no_transcript_line[u2028]'),
+    ('context-splitlines', 'the context figure cuts a transcript line at a separator',
+     'TRANSCRIPT_TAIL))\n            tail = fh.read().decode("utf-8", errors="replace").split("\\n")', 'TRANSCRIPT_TAIL))\n            tail = fh.read().decode("utf-8", errors="replace").splitlines()',
+     'test-fleet-canonicals-activity.py::test_a_separator_inside_a_reply_does_not_hide_its_context_figure'),
+    ('context-overflow', 'a token count that is no number ends the snapshot',
+     '(TypeError, ValueError, OverflowError)', '(TypeError, ValueError)',
+     'test-fleet-canonicals-activity.py::test_a_token_count_that_is_no_number_ends_no_snapshot'),
+    ('torn-newest-line', 'the line before an unparsed newest line reads as the last turn',
+     'if i == 0:\n                raise NewestLineUnparsed', 'if False:\n                raise NewestLineUnparsed',
+     'test-fleet-canonicals-activity.py::test_a_newest_line_that_cannot_be_parsed_reads_unknown[half-written]'),
+    ('torn-cause', 'an unparsed newest line is not named',
+     'if ev["torn"]:', 'if False:',
+     'test-fleet-canonicals-activity.py::test_a_newest_line_that_cannot_be_parsed_reads_unknown[half-written]'),
+    ('torn-subagent', 'a half-written subagent line leaves the earlier reply to finish it',
+     'return False        # the newest line is being written', 'continue            # the newest line is being written',
+     'test-fleet-canonicals-activity.py::test_a_subagent_whose_newest_line_is_half_written_is_not_finished'),
+    ('odd-prompt-passed-over', 'a message that is no object counts as no prompt',
+     'content = (e.get("message") or {}).get("content")', 'content = e["message"].get("content") if isinstance(e.get("message"), dict) else None',
+     'test-fleet-canonicals-activity.py::test_a_line_that_may_be_a_prompt_ends_the_pass_and_stops_nothing[a-string-by-the-hub]'),
+    ('deep-prompt-passed-over', 'a line too deep to parse counts as no prompt',
+     'except ValueError:\n            continue\n        if not isinstance(e, dict) or not typed_prompt_text', 'except (ValueError, RecursionError):\n            continue\n        if not isinstance(e, dict) or not typed_prompt_text',
+     'test-fleet-canonicals-activity.py::test_a_line_that_may_be_a_prompt_ends_the_pass_and_stops_nothing[too-deep-by-the-hub]'),
+    ('presence-catches-all', 'a line that may be a prompt in another seat is passed over',
+     'except OSError:     # nothing wider', 'except Exception:     # nothing wider',
+     'test-fleet-canonicals-activity.py::test_an_odd_line_in_another_seats_transcript_stops_nothing[message-a-string]'),
+    ('deep-turn-line', 'a line too deep to parse ends the pass in the turn check',
+     'except RecursionError:\n            return None', 'except ZeroDivisionError:\n            return None',
+     'test-fleet-canonicals-activity.py::test_a_reply_too_deep_to_parse_refuses_the_stop'),
+    ('reply-shape', 'a reply whose message is no object ends the pass',
+     'if not isinstance(message, dict):\n                return None', 'if False:\n                return None',
+     'test-fleet-canonicals-activity.py::test_an_odd_reply_in_the_seats_transcript_refuses_its_stop_and_ends_no_pass[a-string]'),
+    ('deep-start-line', "a line too deep to parse ends the reading of a transcript's start",
+     '(ValueError, AttributeError, RecursionError)', '(ValueError, AttributeError)',
+     'test-fleet-canonicals-activity.py::test_a_line_too_deep_to_parse_ends_no_reading_of_the_handoff_check'),
+    ('deep-calls-line', 'a line too deep to parse ends the count of tool calls',
+     'except (ValueError, RecursionError):\n                    continue\n                if not isinstance(d, dict)', 'except ValueError:\n                    continue\n                if not isinstance(d, dict)',
+     'test-fleet-canonicals-activity.py::test_a_line_too_deep_to_parse_ends_no_reading_of_the_handoff_check'),
+    ('presence-per-seat', "one seat's unreadable transcript ends the pass",
+     'unread.add(name)\n                continue', 'raise',
+     'test-fleet-canonicals-activity.py::test_another_seats_unreadable_transcript_stops_no_request'),
+    ('presence-unread-refuses', 'a seat whose transcript failed to read is stopped',
+     'if req["name"] in P.unread:', 'if False:',
+     'test-fleet-canonicals-activity.py::test_a_seats_own_unreadable_transcript_refuses_its_stop[by-the-hub]'),
+    ('recent-unread', 'the human-recent check ends the pass on a read that fails',
+     'except OSError:\n        return (f"', 'except ZeroDivisionError:\n        return (f"',
+     'test-fleet-canonicals-activity.py::test_the_human_recent_check_refuses_a_transcript_it_cannot_read'),
+    ('user-active-unread', 'status ends on a transcript that fails to read',
+     'except OSError:\n        return "user-active ?"', 'except ZeroDivisionError:\n        return "user-active ?"',
+     'test-fleet-canonicals-activity.py::test_status_reads_every_seat_beside_an_unreadable_transcript'),
+    ('lost-beside-a-hit', 'another folder that cannot be read spoils a found transcript',
+     'if hits:\n        lost = ""', 'if False:\n        lost = ""',
+     'test-fleet-canonicals-activity.py::test_a_folder_that_cannot_be_read_changes_nothing_for_a_transcript_that_was_found'),
+    ('lost-folder-named', 'the folder that cannot be read is not named',
+     'return f": \'{where}\' under', 'return f": a place under',
+     'test-fleet-canonicals-activity.py::test_a_folder_that_could_hold_the_transcript_is_named[idle]'),
+    ('lost-subagent-folder-named', 'a subagent folder that cannot be read is not named',
+     ' + folder_cause(ev["unread_at"])', '',
+     'test-fleet-canonicals-activity.py::test_a_folder_that_could_hold_the_transcript_is_named[waiting]'),
+    ('session-folder-unread', 'a session folder that cannot be read hides its subagents',
+     'unread.append(str(root))\n', 'pass\n',
+     'test-fleet-canonicals-activity.py::test_a_session_folder_that_cannot_be_read_never_reads_idle'),
+    ('lost-beside-folder', 'a session folder with no transcript that cannot be read is passed over',
+     'lost = lost or str(folder / session_id / "subagents")', 'pass',
+     'test-fleet-canonicals-activity.py::test_a_session_folder_that_cannot_be_read_is_named_without_a_transcript'),
+    ('lost-root', 'a transcripts root that cannot be read is not named',
+     'return [], [], str(TRANSCRIPTS)', 'return [], [], ""',
+     'test-fleet-canonicals-activity.py::test_a_transcripts_root_that_cannot_be_read_is_named'),
+    ('subagents-alone', 'subagents with no main transcript are not seen',
+     'beside.append(path)', 'pass',
+     'test-fleet-canonicals-activity.py::test_subagent_transcripts_with_no_main_transcript_are_not_idle[unfinished]'),
+    ('subagents-alone-cause', 'subagents with no main transcript are not named',
+     'if ev["alone"]:', 'if False:',
+     'test-fleet-canonicals-activity.py::test_subagent_transcripts_with_no_main_transcript_are_not_idle[unfinished]'),
+    ('no-record-cause', 'a live seat with no process record names no cause',
+     'if not records:\n        cause', 'if False:\n        cause',
+     'test-fleet-canonicals-activity.py::test_a_live_seat_with_no_process_record_names_the_cause'),
+    ('shell-ignores-the-turn', 'a shell record reads tasks whatever the turn says',
+     '    # A `shell` record says', '    if status == "shell":\n        return "tasks", ""\n    # A `shell` record says',
+     'test-fleet-canonicals-activity.py::test_a_shell_record_beside_a_turn_with_no_end_reads_as_the_turn_does[5-working]'),
+    ('shell-ended-is-tasks', 'a shell record beside an ended turn reads idle',
+     'rest = "tasks" if status == "shell" or ', 'rest = "tasks" if ',
+     'test-fleet-canonicals-activity.py::test_shell_is_tasks'),
+    ('shell-dates-work', "a shell record's time dates the start of work",
+     'in ("idle", "shell"):', 'in ("idle",):',
+     'test-fleet-canonicals-activity.py::test_a_shell_records_time_never_dates_the_start_of_work'),
+    ('record-name', 'a record named with a superscript ends the pass',
+     'if not re.fullmatch(r"[0-9]+", path.stem):', 'if not path.stem.isdigit():',
+     'test-fleet-canonicals-activity.py::test_an_odd_record_name_ends_no_pass[superscript]'),
+    ('one-pid-snapshot', 'of two record files with one pid the last shows',
+     'activity_fields(seat_records(name, records, listed),', 'activity_fields([by_pid[p] for p, _s, _d in entries],',
+     'test-fleet-canonicals-activity.py::test_two_record_files_with_one_pid_read_as_the_busier'),
+    ('one-pid-notice', 'the notice takes the last of two record files with one pid',
+     'live = seat_records(name, records, listed)\n', 'live = [{d["pid"]: d for _f, d in records}[p] for p, _s, _d in live_pid_entries(name, records, listed)]\n',
+     'test-fleet-canonicals-activity.py::test_the_notice_takes_the_busier_of_two_record_files'),
+    ('unread-shown', 'presence show names no unread seat',
+     'for n in sorted(unread)]', 'for n in []]',
+     'test-fleet-canonicals-activity.py::test_presence_show_names_a_seat_whose_transcript_cannot_be_read'),
+    ('notice-shell', 'the notice follows the activity, not the record',
+     'return any(r.get("status") == "shell" for r in live) or ', 'return ',
+     'test-fleet-canonicals-activity.py::test_by_hand_the_verb_names_a_shell_record_whatever_the_transcript_says[down-open]'),
+    ('shell-quiet-moves-work', 'quiet time in an open turn moves the start of work',
+     'previous != "working" and not resumed', 'previous != "working"',
+     'test-fleet-canonicals-activity.py::test_quiet_time_inside_an_open_turn_does_not_move_working_since[read-throughout]'),
+    ('shell-open-forgotten', 'an unread pass forgets that the turn was open',
+     '"statusTime", "openTurn")', '"statusTime")',
+     'test-fleet-canonicals-activity.py::test_quiet_time_inside_an_open_turn_does_not_move_working_since[an-unread-pass-between]'),
+    ('shell-ended-kept', 'a turn after an ended one is taken as the same',
+     'any(r["openTurn"] and ', 'any(',
+     'test-fleet-canonicals-activity.py::test_a_turn_after_an_ended_one_moves_working_since_under_a_shell_record'),
+    ('record-number', 'a number no process can have keeps a seat unknown',
+     'if len(path.stem.lstrip("0")) > 9:', 'if False:',
+     'test-fleet-canonicals-activity.py::test_a_number_no_process_can_have_is_never_asked_of_the_system[ten-digits]'),
+    ('deep-record-snapshot', 'a record nested too deep ends the snapshot',
+     '            if not skip_special:\n                raise', '            if True:\n                raise',
+     'test-fleet-canonicals-activity.py::test_a_record_nested_too_deep_to_parse_is_unreadable_and_ends_no_snapshot'),
+    ('deep-record-runner', 'the runner leaves a record nested too deep out',
+     '            if not skip_special:\n                raise', '            if False:\n                raise',
+     'test-fleet-canonicals-activity.py::test_the_runner_reads_a_record_nested_too_deep_as_before'),
 ]
 
 
@@ -5016,10 +7003,36 @@ def mutant_dir():
     shutil.rmtree(d, ignore_errors=True)
 
 
+# The breaks in fleet-wait, whose wording for an unread source the queue's evidence feeds. The suite under
+# the break reads the copy's path from FLEET_WAIT_BIN.
+WAIT_MUTANTS = [
+    ("wait-unread-source", "fleet-wait claims the idle watch while a source cannot be read",
+     "                unread = self.idle.unread()\n", '                unread = ""\n',
+     "test-fleet-canonicals-activity.py::test_fleet_wait_claims_no_idle_watch_while_a_source_cannot_be_read[a-bad-record-False]"),
+]
+
+
+# The same for `fleet-canonicals` itself.
+TOOL_MUTANTS = [
+    ("user-active-unread-many", "status ends on an unreadable transcript of a seat with several sessions",
+     "            except OSError:\n                return \"  user-active ?\"",
+     "            except ZeroDivisionError:\n                return \"  user-active ?\"",
+     "test-fleet-canonicals-activity.py::test_status_reads_every_seat_beside_an_unreadable_transcript"),
+]
+
+# The programs beside the queue that have breaks: the list, the file, and the variable that names the copy.
+BESIDE = ((WAIT_MUTANTS, "executable_fleet-wait", "FLEET_WAIT_BIN"),
+          (TOOL_MUTANTS, "executable_fleet-canonicals", "FLEET_CANONICALS_UNDER_TEST"))
+
+
 @pytest.mark.mutant
-@pytest.mark.parametrize("name,description,find,replace,test", MUTANTS, ids=[m[0] for m in MUTANTS])
+@pytest.mark.parametrize("name,description,find,replace,test", MUTANTS + WAIT_MUTANTS + TOOL_MUTANTS,
+                         ids=[m[0] for m in MUTANTS + WAIT_MUTANTS + TOOL_MUTANTS])
 def test_mutant_is_caught(mutant_dir, name, description, find, replace, test):
-    status, output = run_one_test(test, make_mutant(mutant_dir, find, replace), mutant_dir)
+    beside = next(((BIN / file, var) for table, file, var in BESIDE if name in [m[0] for m in table]), None)
+    mutant = make_mutant(mutant_dir, find, replace, beside[0] if beside else None)
+    queue, extra = (QUEUE_SRC, {beside[1]: str(mutant)}) if beside else (mutant, None)
+    status, output = run_one_test(test, queue, mutant_dir, extra)
     judge_mutant(status, output, name, description, test)
 
 
@@ -5027,6 +7040,8 @@ def test_mutant_is_caught(mutant_dir, name, description, find, replace, test):
 def test_mutant_harness_passes_an_unchanged_copy(mutant_dir):
     copy = mutant_dir / "fleet-canonicals-queue-copy"
     shutil.copy2(QUEUE_SRC, copy)
+    place_siblings(mutant_dir)
+    assert {"fleet-decl", "fleet-stop"} <= set(queue_siblings())
     status, output = run_one_test("test_serve_paused", copy, mutant_dir)
     assert status == 0 and re.search(r"\b1 passed\b", output), output[-3000:]
 
@@ -5111,3 +7126,392 @@ def test_transcript_lines_backward_rejoins_lines_cut_by_a_chunk(fleet):
     _idle_alpha(fleet, [_typed(180), _tool_output(170, 1)])
     want = (fleet.transcripts / "s-hu.jsonl").read_bytes().split(b"\n")[::-1]
     assert list(fleet.q.transcript_lines_backward("s-hu", chunk=7)) == want
+
+
+# ================================================================= the presence mark
+# One mark names the seat the human is in. It is computed on each read and stored nowhere: from the human's
+# typed prompts in each seat's transcript, and from `set` and `clear` records each writer appends to its own
+# `<request root>/<writer>/presence.jsonl` (the writer is the folder, never the record). It is live for 15
+# minutes from the seat's last clock start (a typed prompt, or an accepted `set`). While a seat holds it,
+# `follow`, `request refresh` and `request down` for that seat are refused, and the runner refuses the same
+# at take-up. Every case here dates its prompts and records in the past: nothing waits on the clock.
+
+def _seat_prompted(fleet, name, session, ago, entries=()):
+    """A live seat NAME whose session holds one typed prompt AGO seconds back, after a session that began
+    two hours ago. `entries` are further transcript entries (oldest first) placed after the prompt."""
+    t = time.time()
+    fleet.live_row("pm-" + session, name, "idle", session)
+    start = {"type": "assistant", "isSidechain": False, "timestamp": _iso(t - 7200),
+             "message": {"role": "assistant", "stop_reason": "end_turn"}}
+    _prompted(fleet, session, [start] + ([_typed(ago)] if ago is not None else []) + list(entries))
+
+
+def _pm_record(fleet, writer, verb, name, ago, **extra):
+    """A record appended to WRITER's own presence file as a hand would write it, dated AGO seconds back
+    (negative: ahead of the clock)."""
+    d = fleet.Q / writer
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / "presence.jsonl", "a") as fh:
+        fh.write(json.dumps(dict({"verb": verb, "name": name, "time": int(time.time()) - ago}, **extra)) + "\n")
+
+
+def _presence(fleet, *argv):
+    return fleet.fc("presence", *argv)
+
+
+def _status_of(fleet, name):
+    r = fleet.fc("status")
+    return next((l for l in r.out.splitlines() if l.startswith(name)), "")
+
+
+def _present(fleet, name):
+    """The `present Nm` that status shows on NAME's line, or None."""
+    m = re.search(r"present (\d+)m", _status_of(fleet, name))
+    return int(m.group(1)) if m else None
+
+
+def _show_head(fleet):
+    return _presence(fleet, "show").out.splitlines()[0]
+
+
+# A compaction's resume turn is a `user` entry Claude Code writes. Its shape, with made-up text. The cases vary
+# the text, the content's form and the display flag, so only `isCompactSummary` tells it from a typed prompt.
+def _compacted(ago, text="Made-up summary of the earlier work.", blocks=False, display_flag=True):
+    """The boundary line and the resume entry of one compaction, AGO seconds back."""
+    at = _iso(time.time() - ago)
+    return [{"type": "system", "subtype": "compact_boundary", "isSidechain": False, "timestamp": at,
+             "compactMetadata": {"trigger": "auto"}},
+            dict({"type": "user", "isSidechain": False, "isCompactSummary": True, "timestamp": at,
+                  "message": {"role": "user", "content": [{"type": "text", "text": text}] if blocks else text}},
+                 **({"isVisibleInTranscriptOnly": True} if display_flag else {}))]
+
+
+def _held(fleet):
+    """What the fallback hold says of a `down` of alpha, its handoff pointer recorded before every prompt."""
+    _pointer_set_at(fleet, "alpha-canonical", int(time.time()) - 3700)
+    req = {"verb": "down", "name": "alpha-canonical"}
+    return fleet.q.check_human_recent(req, fleet.q.Pass(fleet.q.config()), Path("x"))
+
+
+@pytest.mark.parametrize("shape", [{}, {"text": "Another made-up recap.", "blocks": True, "display_flag": False}],
+                         ids=["as-seen", "text-blocks"])
+def test_presence_a_compactions_resume_entry_alone_sets_no_mark_and_no_hold(fleet, shape):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", None, _compacted(60, **shape))
+    assert _present(fleet, "alpha-canonical") is None and _show_head(fleet) == "presence: none", \
+        "nobody typed a compaction's resume turn: %s" % fleet.fc("status").out
+    assert "user-active none" in _status_of(fleet, "alpha-canonical"), _status_of(fleet, "alpha-canonical")
+    assert _held(fleet) is None, "and it holds no down: %r" % _held(fleet)
+
+
+def test_presence_a_compaction_leaves_the_clock_at_the_typed_prompt(fleet):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 240, _compacted(10))
+    line = _status_of(fleet, "alpha-canonical")
+    assert "user-active 4m ago" in line and "present 4m" in line, "the clock stays at his prompt: %s" % line
+    held = _held(fleet)
+    assert isinstance(held, fleet.q.Wait) and "4m ago" in held, "and so does the hold: %r" % held
+
+
+def test_presence_a_typed_prompt_after_a_compaction_starts_the_clock(fleet):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", None, _compacted(600))
+    assert _present(fleet, "alpha-canonical") is None, \
+        "no clock runs until he types: %s" % fleet.fc("status").out
+    # His prompt carries the field as false: the field's value decides, not its presence.
+    _seat_prompted(fleet, "alpha-canonical", "s-a", None, _compacted(600) + [_typed(180, isCompactSummary=False)])
+    assert _present(fleet, "alpha-canonical") == 3, "his first prompt after it starts the clock: %s" % fleet.fc("status").out
+    held = _held(fleet)
+    assert isinstance(held, fleet.q.Wait) and "3m ago" in held, held
+
+
+def test_presence_one_mark_names_at_most_one_seat(fleet):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 600)
+    _seat_prompted(fleet, "beta-canonical", "s-b", 120)
+    assert (_present(fleet, "alpha-canonical"), _present(fleet, "beta-canonical")) == (None, 2), \
+        "two seats were prompted: only the later holds the mark: %s" % fleet.fc("status").out
+    # A prompt to the director moves the mark there, and off the seat he was in: the director is a seat.
+    _seat_prompted(fleet, "director-canonical", "s-d", 30)
+    assert (_present(fleet, "beta-canonical"), _present(fleet, "director-canonical")) == (None, 0), \
+        "a prompt to the director moves the mark to the director: %s" % fleet.fc("status").out
+    # Setting it for a second seat moves it there.
+    r = _presence(fleet, "set", "alpha-canonical", "--as", HUB)
+    assert r.status == 0, r
+    assert (_present(fleet, "alpha-canonical"), _present(fleet, "director-canonical")) == (0, None), \
+        "setting the mark for alpha moves it off the director: %s" % fleet.fc("status").out
+    assert _show_head(fleet).startswith("presence: alpha-canonical"), _presence(fleet, "show").out
+
+
+def test_presence_a_typed_prompt_sets_the_mark_and_nothing_else_does(fleet):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 180)
+    assert _present(fleet, "alpha-canonical") == 3, "a typed prompt to a listed seat sets its mark: %s" % fleet.fc("status").out
+    # What the human did not type sets nothing: each kind the hold ignores, dated a minute ago, on beta.
+    for label, entry in NOT_TYPED:
+        _seat_prompted(fleet, "beta-canonical", "s-b", None, [dict(entry, timestamp=_iso(time.time() - 60))])
+        assert _present(fleet, "beta-canonical") is None and _present(fleet, "alpha-canonical") == 3, \
+            "%s does not set the mark: %s" % (label, fleet.fc("status").out)
+    # A session that runs under no seat's name changes no mark, whatever was typed to it.
+    (fleet.state / "stranger.handoff").write_text("a pointer\n# set-at 1\n")
+    _seat_prompted(fleet, "stranger", "s-x", 10)
+    assert _present(fleet, "alpha-canonical") == 3 and "stranger" not in _presence(fleet, "show").out, \
+        "a prompt to a session with no seat's name changes no mark: %s" % _presence(fleet, "show").out
+    # A seat the list omits (LIVE-UNLISTED) is read from the snapshot's session ids, as status reads its user-active.
+    _seat_prompted(fleet, "gamma-canonical", "s-g", 60)
+    fleet.edit_rows(lambda r: r.update(live=False) if r["name"] == "gamma-canonical" else None)
+    fleet.write_snapshot(5, "gamma-canonical", "live", "pid 9999 (fixture)", sessionIds=["s-g"])
+    line = _status_of(fleet, "gamma-canonical")
+    assert "LIVE-UNLISTED" in line and "present 1m" in line and _present(fleet, "alpha-canonical") is None, \
+        "a LIVE-UNLISTED seat holds the mark its prompt set: %s" % fleet.fc("status").out
+
+
+def test_presence_set_and_clear_verbs(fleet):
+    r = _presence(fleet, "set", "alpha-canonical", "--as", "alpha-canonical")
+    assert r.status == 0 and _present(fleet, "alpha-canonical") == 0, "a seat sets its own mark: %s" % r
+    recs = [json.loads(l) for l in (fleet.Q / "alpha-canonical" / "presence.jsonl").read_text().splitlines()]
+    assert [(x["verb"], x["name"]) for x in recs] == [("set", "alpha-canonical")], recs
+    # A seat that names another seat is refused, and writes nothing.
+    for verb in ("set", "clear"):
+        r = _presence(fleet, verb, "beta-canonical", "--as", "alpha-canonical")
+        assert r.status != 0 and "request-any" in r.out, "a seat may %s only its own mark (rc=%s): %s" % (verb, r.status, r.out)
+    assert len((fleet.Q / "alpha-canonical" / "presence.jsonl").read_text().splitlines()) == 1, "the refusals wrote nothing"
+    assert not (fleet.Q / "beta-canonical" / "presence.jsonl").exists()
+    # A requester in request-any sets and clears any seat's.
+    assert _presence(fleet, "set", "beta-canonical", "--as", HUB).status == 0
+    assert _present(fleet, "beta-canonical") == 0, "request-any sets another seat's mark: %s" % fleet.fc("status").out
+    assert _presence(fleet, "clear", "beta-canonical", "--as", HUB).status == 0
+    assert _present(fleet, "beta-canonical") is None, "request-any clears another seat's mark: %s" % fleet.fc("status").out
+    # Its own mark, a seat clears at any time; the record is in its own folder.
+    _presence(fleet, "set", "gamma-canonical", "--as", "gamma-canonical")
+    assert _presence(fleet, "clear", "gamma-canonical", "--as", "gamma-canonical").status == 0
+    assert _present(fleet, "gamma-canonical") is None
+    r = _presence(fleet, "set", "nobody-canonical", "--as", HUB)
+    assert r.status != 0, "a name the fleet record does not declare here is refused: %s" % r
+
+
+def test_presence_the_clock_starts_at_the_set_and_again_at_each_prompt(fleet):
+    _pm_record(fleet, HUB, "set", "alpha-canonical", 600)
+    assert _present(fleet, "alpha-canonical") == 10, "the age is the time since the set: %s" % fleet.fc("status").out
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 120)
+    assert _present(fleet, "alpha-canonical") == 2, "a prompt of his starts the clock again: %s" % fleet.fc("status").out
+    _pm_record(fleet, HUB, "set", "beta-canonical", 420)
+    assert _present(fleet, "beta-canonical") is None and _present(fleet, "alpha-canonical") == 2, \
+        "an older set does not take the mark from a newer prompt: %s" % fleet.fc("status").out
+    assert _presence(fleet, "set", "beta-canonical", "--as", HUB).status == 0
+    assert _present(fleet, "beta-canonical") == 0, "a new set starts the clock again: %s" % fleet.fc("status").out
+
+
+@pytest.mark.parametrize("ago,live", [(840, True), (960, False)])
+def test_presence_a_mark_older_than_fifteen_minutes_is_ended(fleet, ago, live):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", ago)
+    got = _present(fleet, "alpha-canonical")
+    assert got == (ago // 60 if live else None), \
+        "a prompt %ds old: the mark is %s (status shows %r): %s" % (ago, "live" if live else "ended", got, fleet.fc("status").out)
+    head = _show_head(fleet)
+    assert head.startswith("presence: alpha-canonical") if live else head == "presence: none", head
+
+
+def test_presence_a_live_mark_refuses_follow_and_requests_to_stop_or_refresh(fleet, monkeypatch):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 180)
+    for verb in ("refresh", "down"):
+        r = fleet.request(verb, "alpha-canonical", "--reason", "x", "--as", HUB)
+        assert r.status == 1 and "alpha-canonical" in r.out and "3m" in r.out and "ask again" in r.out.lower(), \
+            "request %s is refused, naming the seat and the age and telling the requester to ask again (rc=%s): %s" % (verb, r.status, r.out)
+        assert not fleet.queued(), "request %s queued nothing" % verb
+    # The seat's own request passes its mark (nothing was typed after it).
+    r = fleet.request("down", "alpha-canonical", "--reason", "x", "--as", "alpha-canonical")
+    assert r.status == 0 and len(fleet.queued()) == 1, "a seat's own request passes its mark: %s" % r
+    for p in fleet.queued():
+        p.unlink()
+    # The mark moves to beta: alpha's request is no longer refused.
+    _seat_prompted(fleet, "beta-canonical", "s-b", 5)
+    r = fleet.request("down", "alpha-canonical", "--reason", "x", "--as", HUB)
+    assert r.status == 0 and len(fleet.queued()) == 1, "a request for a seat with no mark is queued: %s" % r
+    for p in fleet.queued():
+        p.unlink()
+    # follow: refused before anything is placed or queued.
+    _follow_setup(fleet, monkeypatch, LINE1)
+    _type_to_follow_seat(fleet, 1)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--wait", "0.2")
+    assert r.status == 1 and "presence mark" in r.out and "0m old" in r.out and "ask again" in r.out.lower(), \
+        "follow is refused by the mark, naming the age (rc=%s): %s" % (r.status, r.out)
+    assert not fleet.queued() and fleet.place_log.read_text() == "", "follow queued and placed nothing"
+
+
+def _type_to_follow_seat(fleet, ago):
+    """The human types to the seat `_follow_setup` made, AGO seconds back: one more line in its transcript, which
+    still begins in 2026-11, before the handoff the follow gate reads."""
+    with open(fleet.transcripts / "s-fw.jsonl", "a") as fh:
+        fh.write(json.dumps(_typed(ago)) + "\n")
+
+
+def _mark_alpha(fleet, ago):
+    """alpha idle with one typed prompt AGO seconds back (the session `_idle_alpha` makes)."""
+    _idle_alpha(fleet, [_typed(ago)])
+
+
+def test_presence_the_runner_refuses_at_take_up_whenever_the_request_was_queued(fleet):
+    fleet.set_config("request-limit-canonical = 10")
+    _mark_alpha(fleet, 180)
+    for rid, verb, age in (("r-pm1", "down", 0), ("r-pm2", "refresh", 500)):
+        fleet.plant(rid, verb, "alpha-canonical", HUB, age=age)
+        fleet.serve()
+        fleet.expect(rid, "refused", "presence", "a live mark refuses the request at take-up, queued now or minutes ago")
+    detail = fleet.result("r-pm1", "detail")
+    assert "alpha-canonical" in detail and "3m" in detail and "ask again" in detail.lower(), detail
+    assert not fleet.qp("r-pm1", "request").exists() and "rm hu000001" not in fleet.claude_calls(), \
+        "a refused request is consumed (none is held to run when the mark ends) and nothing ran"
+    # The same seat once the mark has ended: the request runs.
+    _mark_alpha(fleet, 960)
+    fleet.plant("r-pm3", "down", "alpha-canonical", HUB)
+    fleet.serve()
+    fleet.expect("r-pm3", "done", "", "a mark that has ended refuses nothing")
+
+
+def test_presence_a_seats_own_request_passes_unless_he_typed_after_it_was_queued(fleet):
+    _mark_alpha(fleet, 400)
+    fleet.plant("r-pm4", "down", "alpha-canonical", "alpha-canonical", age=60)
+    fleet.serve()
+    fleet.expect("r-pm4", "done", "", "a seat's own request passes its mark when his last prompt came before the request")
+    _mark_alpha(fleet, 120)
+    fleet.plant("r-pm5", "down", "alpha-canonical", "alpha-canonical", age=400)
+    fleet.serve()
+    fleet.expect("r-pm5", "refused", "presence", "a seat's own request is refused when he typed to it after it was queued")
+    assert "after" in fleet.result("r-pm5", "detail"), fleet.result("r-pm5", "detail")
+
+
+def test_presence_human_ok_passes_the_mark_from_request_any_only(fleet):
+    _mark_alpha(fleet, 480)          # the mark is live (8m) and the 5-minute hold is over
+    r = fleet.request("down", "alpha-canonical", "--reason", "x", "--as", HUB, "--human-ok")
+    assert r.status == 0 and "--human-ok passed the presence mark" in r.out and "alpha-canonical" in r.out and "8m" in r.out, \
+        "request-any passes the mark, and the command says so before it acts (rc=%s): %s" % (r.status, r.out)
+    assert r.out.index("--human-ok passed") < r.out.index("queued"), "the line comes before the action: %s" % r.out
+    fleet.serve()
+    rid = next(a["id"] for a in fleet.audit_lines())
+    fleet.expect(rid, "done", "", "the runner accepts the flag from a requester in request-any")
+    # The flag is accepted only from request-any: the same field in a seat's own request changes nothing.
+    _mark_alpha(fleet, 120)
+    fleet.plant("r-pm6", "down", "alpha-canonical", "alpha-canonical", age=400)
+    doc = json.loads(fleet.qp("r-pm6", "request").read_text())
+    fleet.qp("r-pm6", "request").write_text(json.dumps(dict(doc, human_ok=True)))
+    fleet.serve()
+    fleet.expect("r-pm6", "refused", "presence", "a request-any list that does not name the requester does not pass the flag")
+    # A plain terminal's refresh and down are never refused, and print the line.
+    _mark_alpha(fleet, 180)
+    r = fleet.fc("down", "--dry-run", "alpha-canonical")
+    assert "presence mark of 'alpha-canonical' (3m old) is live" in r.out and "Nothing was" not in r.out, \
+        "a terminal's down prints the mark line and is not refused (rc=%s): %s" % (r.status, r.out)
+
+
+def test_presence_status_shows_the_age_in_whole_minutes_on_the_seats_line(fleet):
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 200)
+    _seat_prompted(fleet, "beta-canonical", "s-b", 3000)
+    line = _status_of(fleet, "alpha-canonical")
+    assert re.search(r"OK .*present 3m", line), "the live mark is on its seat's line, in whole minutes: %s" % line
+    assert "present" not in _status_of(fleet, "beta-canonical") and "present" not in _status_of(fleet, "gamma-canonical"), \
+        "a seat with no live mark shows nothing for it: %s" % fleet.fc("status").out
+
+
+def test_presence_a_seat_may_set_itself_once_for_each_prompt_of_his(fleet):
+    # Hand-written records count as the tool's: of two sets since his last prompt, only the first is read.
+    _pm_record(fleet, "beta-canonical", "set", "beta-canonical", 600)
+    _pm_record(fleet, "beta-canonical", "set", "beta-canonical", 60)
+    assert _present(fleet, "beta-canonical") == 10, \
+        "the second hand-written set since his last prompt is ignored: %s" % fleet.fc("status").out
+    assert "ignored" in _presence(fleet, "show").out, _presence(fleet, "show").out
+    # His next prompt allows one more.
+    _seat_prompted(fleet, "beta-canonical", "s-b", 30)
+    assert _presence(fleet, "set", "beta-canonical", "--as", "beta-canonical").status == 0
+    # The tool: one set, then none until he types again.
+    _seat_prompted(fleet, "alpha-canonical", "s-a", 1200)
+    r = _presence(fleet, "set", "alpha-canonical", "--as", "alpha-canonical")
+    assert r.status == 0, r
+    r = _presence(fleet, "set", "alpha-canonical", "--as", "alpha-canonical")
+    assert r.status == 1 and "prompt" in r.out, "a second set before his next prompt is refused, naming the prompt (rc=%s): %s" % (r.status, r.out)
+    assert len((fleet.Q / "alpha-canonical" / "presence.jsonl").read_text().splitlines()) == 1, "the refused set wrote nothing"
+    # A requester in request-any is not limited, for itself or another seat.
+    for _ in range(2):
+        assert _presence(fleet, "set", HUB, "--as", HUB).status == 0
+    for _ in range(2):
+        assert _presence(fleet, "set", "alpha-canonical", "--as", HUB).status == 0
+
+
+LINE_LIVE_1 = LINE_LIVE
+
+
+@pytest.mark.parametrize("held,marked,names", [
+    (True, False, ("handoff line",)),
+    (False, True, ("presence mark",)),
+    (True, True, ("handoff line", "presence mark")),
+    (False, False, ()),
+])
+def test_presence_the_human_ok_line_names_each_guard_it_passed(fleet, monkeypatch, held, marked, names):
+    _follow_setup(fleet, monkeypatch, LINE_LIVE if held else LINE1)
+    if marked:
+        _type_to_follow_seat(fleet, 60)
+    r = _follow(fleet, "alpha-canonical", "--as", HUB, "--human-ok", "--wait", "0")
+    assert r.status == 0, r
+    said = [l for l in r.out.splitlines() if "--human-ok passed" in l]
+    if not names:
+        assert said == [], "with no guard to pass the flag says nothing: %s" % r.out
+        return
+    assert len(said) == 1, "one line, before the action: %s" % r.out
+    for guard in ("handoff line", "presence mark"):
+        assert (guard in said[0]) == (guard in names), "the line names exactly the guards it passed %s: %s" % (names, said[0])
+    assert r.out.index(said[0]) < r.out.index("queued"), r.out
+
+
+def test_presence_a_record_dated_ahead_of_the_clock_is_ignored(fleet):
+    _pm_record(fleet, "alpha-canonical", "set", "alpha-canonical", -600)
+    assert _present(fleet, "alpha-canonical") is None and _show_head(fleet) == "presence: none", \
+        "a set dated ten minutes ahead holds nothing: %s" % _presence(fleet, "show").out
+    assert "ahead" in _presence(fleet, "show").out, _presence(fleet, "show").out
+    _pm_record(fleet, HUB, "set", "beta-canonical", -600)
+    assert _present(fleet, "beta-canonical") is None, "nor does a request-any writer's: %s" % fleet.fc("status").out
+    _pm_record(fleet, "gamma-canonical", "set", "gamma-canonical", 60)      # the control: the same record, in the past
+    assert _present(fleet, "gamma-canonical") == 1, fleet.fc("status").out
+
+
+def test_presence_a_link_at_the_presence_file_reads_as_no_records_and_is_named(fleet):
+    target = fleet.T / "elsewhere.jsonl"
+    target.write_text(json.dumps({"verb": "set", "name": "alpha-canonical", "time": int(time.time()) - 60}) + "\n")
+    (fleet.Q / "alpha-canonical").mkdir(parents=True)
+    os.symlink(target, fleet.Q / "alpha-canonical" / "presence.jsonl")
+    assert _present(fleet, "alpha-canonical") is None and _show_head(fleet) == "presence: none", \
+        "a link reads as no records: %s" % _presence(fleet, "show").out
+    shown = _presence(fleet, "show").out
+    assert re.search(r"alpha-canonical/presence\.jsonl.*link", shown), "show names the link: %s" % shown
+    # The writer does not follow it either.
+    before = target.read_text()
+    r = _presence(fleet, "set", "alpha-canonical", "--as", "alpha-canonical")
+    assert r.status == 1 and target.read_text() == before, "set refuses to write through a link (rc=%s): %s" % (r.status, r.out)
+    # The control: the same record in a regular file is read.
+    (fleet.Q / "alpha-canonical" / "presence.jsonl").unlink()
+    shutil.copy(target, fleet.Q / "alpha-canonical" / "presence.jsonl")
+    assert _present(fleet, "alpha-canonical") == 1, fleet.fc("status").out
+
+
+def test_presence_a_hard_link_at_the_presence_file_reads_as_no_records_and_is_named(fleet):
+    # A second name for one file, made in the test's own folder: the reader takes a file with one link only,
+    # so a seat cannot hand another folder's records to the reader under its own name, and the writer refuses it.
+    target = fleet.T / "elsewhere.jsonl"
+    target.write_text(json.dumps({"verb": "set", "name": "alpha-canonical", "time": int(time.time()) - 60}) + "\n")
+    (fleet.Q / "alpha-canonical").mkdir(parents=True)
+    os.link(target, fleet.Q / "alpha-canonical" / "presence.jsonl")
+    assert _present(fleet, "alpha-canonical") is None and _show_head(fleet) == "presence: none", \
+        "a hard link reads as no records: %s" % _presence(fleet, "show").out
+    shown = _presence(fleet, "show").out
+    assert re.search(r"alpha-canonical/presence\.jsonl.*2 names for one file", shown), "show names the link: %s" % shown
+    before = target.read_text()
+    r = _presence(fleet, "set", "alpha-canonical", "--as", "alpha-canonical")
+    assert r.status == 1 and target.read_text() == before, "set refuses to write to a hard link (rc=%s): %s" % (r.status, r.out)
+    # The control: the second name gone, the same file with one link is read.
+    target.unlink()
+    assert _present(fleet, "alpha-canonical") == 1, fleet.fc("status").out
+
+
+def test_presence_a_terminals_refresh_is_not_refused_and_prints_the_mark_line(fleet):
+    # The direct verb never checks the mark (a person at a terminal acts on their own word); it says the mark is live.
+    _mark_alpha(fleet, 180)
+    r = fleet.fc("refresh", "--dry-run", "--force", "fixture", "alpha-canonical")
+    assert "presence mark of 'alpha-canonical' (3m old) is live" in r.out and "a refresh run from a terminal" in r.out \
+        and "Nothing was queued" not in r.out, "a terminal's refresh prints the mark line (rc=%s): %s" % (r.status, r.out)
+    # The runner's own run of the verb has already decided, so the line is left out there.
+    r = fleet.fc("refresh", "--dry-run", "--force", "fixture", "alpha-canonical", env={"FLEET_VERB_FROM_RUNNER": "1"})
+    assert "presence mark of 'alpha-canonical'" not in r.out, "the runner's refresh prints no mark line (rc=%s): %s" % (r.status, r.out)

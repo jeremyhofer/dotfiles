@@ -80,6 +80,11 @@ def make(tmp_path, entries=("ABC-0001",), intent=True, **kw):
     return reg
 
 
+def sub(text, old, new):
+    assert old in text, old
+    return text.replace(old, new, 1)
+
+
 def refused(r, kind, where=None):
     assert r.returncode == 1, r.stdout + r.stderr
     assert "[%s]" % kind in r.stdout, r.stdout
@@ -220,8 +225,10 @@ def test_closed_entry_with_an_open_part_refused(tmp_path, entry_status, open_sta
 def test_closed_entry_with_closed_parts_passes(tmp_path, entry_status):
     reg = make(tmp_path, intent=False)
     add_entry(reg, "ABC-0001", entry_status,
+              state=state_text("ABC-0001", entry_status) + PROOF_LINE,
               parts=[("done", ["- [x] ABC-0001.1.1 Done. Proof: run."]),
                      ("dropped", ["- [-] ABC-0001.2.1 Dropped."])])
+    proof_file(reg, "ABC-0001")
     write_intent(reg)
     clean(lint(str(reg)))
 
@@ -574,7 +581,9 @@ def test_intent_line_naming_a_closed_entry_refused(tmp_path, closed):
 
 def test_a_closed_entry_not_in_intent_passes(tmp_path):
     reg = make(tmp_path, intent=False)
-    add_entry(reg, "ABC-0001", "done", parts=[("done", ["- [x] ABC-0001.1.1 A."])])
+    add_entry(reg, "ABC-0001", "done", state=state_text("ABC-0001", "done") + PROOF_LINE,
+              parts=[("done", ["- [x] ABC-0001.1.1 A."])])
+    proof_file(reg, "ABC-0001")
     write_intent(reg)
     clean(lint(str(reg)))
 
@@ -643,6 +652,353 @@ def test_initiative_folder_whose_entry_is_archived_accepted(tmp_path):
     (top / "docs" / "initiatives" / "ABC-0999-nobody").mkdir()
     refused(lint(str(reg)), "initiative-id", "docs/initiatives/ABC-0999-nobody")
 
+
+
+# ---- state.md: at most 25 lines that are not blank -----------------------------------------
+
+def long_state(eid, total, status="queued", extra=""):
+    """A state.md of `total` lines that are not blank, blank lines between them uncounted."""
+    base = state_text(eid, status) + extra
+    have = len([l for l in base.splitlines() if l.strip()])
+    pad = "".join("- **Note %d:** n.\n\n" % k for k in range(total - have))
+    return base + "\n" + pad
+
+
+def test_open_state_of_25_lines_passes(tmp_path):
+    reg = make(tmp_path)
+    (reg / "ABC-0001" / "state.md").write_text(long_state("ABC-0001", 25))
+    clean(lint(str(reg)))
+
+
+@pytest.mark.parametrize("status", ["queued", "active", "blocked", "held"])
+def test_open_state_of_26_lines_refused(tmp_path, status):
+    reg = make(tmp_path)
+    add_entry(reg, "ABC-0001", status, state=long_state("ABC-0001", 26, status))
+    r = lint(str(reg))
+    refused(r, "state-long", "ABC-0001/state.md")
+    assert "26" in r.stdout and "25" in r.stdout
+
+
+def test_standing_state_of_26_lines_refused(tmp_path):
+    reg = make(tmp_path, entries=(), intent=False)
+    write_intent(reg)
+    st = long_state("ABC-0002", 26, "standing, weekly.")
+    add_entry(reg, "ABC-0002", state=st, parts={})
+    refused(lint(str(reg)), "state-long", "ABC-0002/state.md")
+
+
+def test_closed_state_over_25_lines_passes(tmp_path):
+    reg = make(tmp_path, intent=False)
+    write_intent(reg)
+    st = long_state("ABC-0001", 30, "done", extra=PROOF_LINE)
+    add_entry(reg, "ABC-0001", "done", state=st, parts=[("done", ["- [x] ABC-0001.1.1 A."])])
+    proof_file(reg, "ABC-0001")
+    clean(lint(str(reg)))
+
+
+def draft_with_state(lines):
+    body = draft_text([1])
+    head = "- **Goals:** g.\n"
+    have = 4  # the section's heading, Goals, Status and Done when
+    pad = "".join("- **Note %d:** n.\n\n" % k for k in range(lines - have))
+    return body.replace(head, head + pad, 1)
+
+
+def test_draft_state_section_of_25_lines_passes(tmp_path):
+    clean(lint("--draft", draft(tmp_path, draft_with_state(25))))
+
+
+def test_draft_state_section_of_26_lines_refused(tmp_path):
+    refused(lint("--draft", draft(tmp_path, draft_with_state(26))), "state-long", "ABC-0040")
+
+
+# ---- a closed entry's proof ----------------------------------------------------------------
+
+PROOF_LINE = "- **Proof:** [the checks](history/2026-12-18.md), each item of Done when.\n"
+
+
+def proof_file(reg, eid, day="2026-12-18"):
+    h = reg / eid / "history"
+    h.mkdir(parents=True, exist_ok=True)
+    (h / ("%s.md" % day)).write_text("# %s: %s\n\n- 10:00 done.\n" % (eid, day))
+
+
+def closed_entry(tmp_path, status="done", proof=PROOF_LINE, history=True):
+    reg = make(tmp_path, intent=False)
+    write_intent(reg)
+    add_entry(reg, "ABC-0001", status, state=state_text("ABC-0001", status) + (proof or ""),
+              parts=[("done", ["- [x] ABC-0001.1.1 A."])])
+    if history:
+        proof_file(reg, "ABC-0001")
+    return reg
+
+
+@pytest.mark.parametrize("status", ["done", "dropped"])
+def test_closed_entry_with_proof_passes(tmp_path, status):
+    clean(lint(str(closed_entry(tmp_path, status))))
+
+
+@pytest.mark.parametrize("line", [
+    "**Proof:** [run](history/2026-12-18.md)\n",
+    "- **Proof:** see [the day](./history/2026-12-18.md#checks) and [run 4](history/2026-12-18.md)\n"])
+def test_proof_line_spellings_pass(tmp_path, line):
+    clean(lint(str(closed_entry(tmp_path, proof=line))))
+
+
+def test_done_entry_without_proof_refused(tmp_path):
+    r = lint(str(closed_entry(tmp_path, "done", proof=None)))
+    refused(r, "no-proof", "ABC-0001/state.md")
+    assert "**Proof:**" in r.stdout and "history/" in r.stdout
+
+
+def test_dropped_entry_owes_no_proof(tmp_path):
+    clean(lint(str(closed_entry(tmp_path, "dropped", proof=None, history=False))))
+
+
+@pytest.mark.parametrize("line", [
+    "- **Proof:** the checks all passed.\n",
+    "- **Proof:** [plan](plans/2026-12-18.md)\n",
+    "- **Proof:** [up and out](history/../part-1.md)\n",
+    "- **Proof:** [the folder](history/)\n",
+    "- Proof: [run](history/2026-12-18.md)\n"])
+def test_proof_line_with_no_link_into_history_refused(tmp_path, line):
+    refused(lint(str(closed_entry(tmp_path, proof=line))), "no-proof", "ABC-0001/state.md")
+
+
+def test_proof_link_naming_no_file_refused(tmp_path):
+    r = lint(str(closed_entry(tmp_path, history=False)))
+    refused(r, "no-proof", "ABC-0001/state.md")
+    assert "history/2026-12-18.md" in r.stdout
+
+
+def test_proof_in_a_fence_does_not_count(tmp_path):
+    line = "```markdown\n" + PROOF_LINE + "```\n"
+    refused(lint(str(closed_entry(tmp_path, proof=line))), "no-proof")
+
+
+def test_open_entry_owes_no_proof(tmp_path):
+    clean(lint(str(make(tmp_path))))
+
+
+# ---- the archive's map ---------------------------------------------------------------------
+
+def old_entry(eid, status):
+    return "---\nid: %s\ntitle: t\nstatus: %s\n---\nbody\n" % (eid, status)
+
+
+def mapped_archive(tmp_path, map_text, statuses=None):
+    reg = make(tmp_path, entries=("ABC-0201",))
+    old = reg / "old"
+    (old / "closed").mkdir(parents=True)
+    for eid, st in (statuses or {"ABC-0101": "active", "ABC-0103": "held"}).items():
+        (old / ("%s-thing.md" % eid)).write_text(old_entry(eid, st))
+    (old / "closed" / "ABC-0102-gone.md").write_text(old_entry("ABC-0102", "done"))
+    if map_text is not None:
+        (old / "MAP.md").write_text(map_text)
+    return reg
+
+
+def test_map_with_a_line_for_each_open_old_entry_passes(tmp_path):
+    reg = mapped_archive(tmp_path, "| Old | New |\n|---|---|\n| ABC-0101 | ABC-0201 |\n"
+                                   "ABC-0103 -> left out: not wanted\n")
+    clean(lint(str(reg)))
+
+
+def test_open_old_entry_with_no_map_line_refused(tmp_path):
+    r = lint(str(mapped_archive(tmp_path, "ABC-0101 -> ABC-0201\n")))
+    refused(r, "map-missing", "old/MAP.md")
+    assert "ABC-0103" in r.stdout and "ABC-0101" not in r.stdout and "ABC-0102" not in r.stdout
+
+
+def test_map_line_must_name_the_whole_id(tmp_path):
+    r = lint(str(mapped_archive(tmp_path, "ABC-01011 and ABC-0103-x and XABC-0101\n"
+                                         "ABC-0103 -> ABC-0201\n")))
+    refused(r, "map-missing")
+    assert "ABC-0101 " in r.stdout or "ABC-0101," in r.stdout or "ABC-0101." in r.stdout
+
+
+def test_archive_with_open_entries_and_no_map_refused(tmp_path):
+    r = lint(str(mapped_archive(tmp_path, None)))
+    refused(r, "map-missing", "old/MAP.md")
+    assert "ABC-0101" in r.stdout and "ABC-0103" in r.stdout
+
+
+def test_status_is_read_from_the_old_entry_not_its_place(tmp_path):
+    # An open status inside old/closed/ still owes a line; a closed one in old/ does not.
+    reg = mapped_archive(tmp_path, "ABC-0102 -> ABC-0201\n",
+                         {"ABC-0101": "done", "ABC-0103": "dropped"})
+    clean(lint(str(reg)))
+    (reg / "old" / "closed" / "ABC-0104-late.md").write_text(old_entry("ABC-0104", "standing"))
+    refused(lint(str(reg)), "map-missing")
+
+
+def test_an_old_entry_folder_is_read_for_its_status(tmp_path):
+    reg = mapped_archive(tmp_path, "ABC-0101 ABC-0103\n")
+    d = reg / "old" / "ABC-0105"
+    d.mkdir()
+    (d / "state.md").write_text(state_text("ABC-0105", "active"))
+    refused(lint(str(reg)), "map-missing")
+
+
+# ---- INTENT.md: its three groups and one line for each entry -------------------------------
+
+@pytest.mark.parametrize("group", ["Now", "Next", "Later"])
+def test_intent_without_a_group_heading_refused(tmp_path, group):
+    reg = make(tmp_path)
+    text = (reg / "INTENT.md").read_text()
+    (reg / "INTENT.md").write_text(sub(text, "## %s\n" % group, ""))
+    r = lint(str(reg))
+    refused(r, "intent-missing", "INTENT.md")
+    assert "## %s" % group in r.stdout
+
+
+@pytest.mark.parametrize("where", [("now", "later"), ("later", "later")])
+def test_entry_with_two_intent_lines_refused(tmp_path, where):
+    reg = make(tmp_path)
+    groups = {"now": [], "nxt": [], "later": []}
+    for g in where:
+        groups[g].append("ABC-0001")
+    write_intent(reg, **groups)
+    r = lint(str(reg))
+    refused(r, "intent-twice", "INTENT.md")
+    assert "ABC-0001" in r.stdout
+
+
+# ---- a draft's order: a line under Now, Next or Later names an id ----------------------------
+
+def order_draft(order_lines):
+    return draft_text([1]).replace("### Now\n\n- ABC-0040: Tidy\n",
+                                   "### Now\n\n- ABC-0040: Tidy\n" + order_lines, 1)
+
+
+@pytest.mark.parametrize("line", [
+    "\n### Next\n\n- Measuring the fleet. No id yet: it takes one at the move.\n",
+    "\n**Later**\n\n* A thing with no id\n",
+    "- ABC-40: a short id\n"])
+def test_draft_order_line_with_no_id_refused(tmp_path, line):
+    r = lint("--draft", draft(tmp_path, order_draft(line)))
+    refused(r, "order-no-id")
+    assert "## Order" in r.stdout
+
+
+@pytest.mark.parametrize("line", [
+    "\n### Next\n\nThe measures entry is first.\n\n### Later\n\nNone.\n",
+    "  continued text of the line above, not a list line\n",
+    "  - a note on the line above, indented under it\n",
+    "\n### How the order was made\n\n- smaller before bigger.\n"])
+def test_draft_order_prose_and_other_headings_pass(tmp_path, line):
+    clean(lint("--draft", draft(tmp_path, order_draft(line))))
+
+
+# ---- three faults put off to the move ------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["part-01.md", "part-0.md", "part-1a.md", "part-x.md"])
+def test_misnamed_part_file_refused(tmp_path, name):
+    reg = make(tmp_path)
+    (reg / "ABC-0001" / name).write_text(part_text("ABC-0001", 1, "queued"))
+    r = lint(str(reg))
+    refused(r, "part-number", "ABC-0001/%s" % name)
+
+
+def test_draft_part_of_another_entry_refused(tmp_path):
+    text = draft_text([1, 2]).replace("### ABC-0040.2: Part", "### ABC-0041.2: Part")
+    r = lint("--draft", draft(tmp_path, text))
+    refused(r, "draft-heading", "ABC-0040")
+    assert "ABC-0041.2" in r.stdout
+
+
+def test_draft_repeated_part_refused(tmp_path):
+    text = draft_text([1, 2]).replace("### ABC-0040.2: Part", "### ABC-0040.1: Part")
+    r = lint("--draft", draft(tmp_path, text))
+    refused(r, "draft-heading", "ABC-0040.1")
+
+
+def test_draft_repeated_section_refused(tmp_path):
+    text = draft_text([1]) + "\n## ABC-0040: Tidy again\n\n- **Goals:** g.\n- **Status:** queued\n"
+    r = lint("--draft", draft(tmp_path, text))
+    refused(r, "draft-heading", "ABC-0040")
+
+
+def test_id_shaped_names_inside_old_entries_do_not_count_as_ids(tmp_path):
+    reg = make(tmp_path, entries=("ABC-0201",))
+    old = archive(reg)
+    nested = old / "closed" / "ABC-0102-attachments"
+    nested.mkdir()
+    (nested / "XYZ-123.md").write_text("id: XYZ-0123\n")
+    (nested / "UTF-8-notes.md").write_text("notes\n")
+    (old / "SHA-256.md").write_text("a note, not an entry\n")
+    clean(lint(str(reg)))
+
+
+
+@pytest.mark.parametrize("name", ["XYZ-123.md", "XYZ-123.txt", "XYZ-0123", "XYZ-0123.d"])
+def test_an_id_shaped_name_that_is_no_entry_does_not_count(tmp_path, name):
+    # A file with no slug and no `id:` line, or a folder with no state.md, is not an entry.
+    reg = make(tmp_path, entries=("ABC-0201",))
+    old = archive(reg)
+    if "." in name and not name.endswith(".d"):
+        (old / name).write_text("a note\n")
+    else:
+        (old / name).mkdir()
+    clean(lint(str(reg)))
+
+
+def test_a_status_line_in_the_body_is_not_the_old_entrys_status(tmp_path):
+    reg = mapped_archive(tmp_path, "ABC-0101 ABC-0103\n")
+    (reg / "old" / "ABC-0106-x.md").write_text("---\nid: ABC-0106\ntitle: t\n---\nstatus: active\n")
+    (reg / "old" / "ABC-0107-y.md").write_text("id: ABC-0107\nstatus: active\n")
+    clean(lint(str(reg)))
+
+
+def test_intent_lines_and_groups_in_a_fence_do_not_count(tmp_path):
+    reg = make(tmp_path)
+    (reg / "INTENT.md").write_text("## Now\n\n## Next\n\n```\n## Later\n\n- ABC-0001: x\n```\n")
+    r = lint(str(reg))
+    refused(r, "intent-missing")
+    refused(r, "intent-absent")
+
+def test_a_foreign_entry_at_the_archive_top_still_counts(tmp_path):
+    reg = make(tmp_path, entries=("ABC-0201",))
+    old = archive(reg)
+    (old / "XYZ-0123-other.md").write_text("x\n")
+    refused(lint(str(reg)), "id-integrity")
+
+
+# ---- --citations on a moved register -------------------------------------------------------
+
+def moved(tmp_path):
+    reg = make(tmp_path, entries=("ABC-0201",))
+    (reg / "ABC-0201" / "state.md").write_text(state_text("ABC-0201") + "From ABC-0101.\n")
+    old = reg / "old"
+    (old / "closed").mkdir(parents=True)
+    (old / "ABC-0101-open-thing.md").write_text(old_entry("ABC-0101", "active") + "See ABC-0102.\n")
+    (old / "closed" / "ABC-0102-closed.md").write_text(old_entry("ABC-0102", "done"))
+    (old / "MAP.md").write_text("ABC-0101 -> ABC-0201\n")
+    top = reg.parent.parent
+    (top / "AGENTS.md").write_text("Work is ABC-0201, and was ABC-0101.\n")
+    return reg
+
+
+def test_citations_read_entry_folders_and_the_archive(tmp_path):
+    r = lint(str(moved(tmp_path)), "--citations")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "3 entries (1 open, 2 closed)" in r.stderr or "3 entries" in r.stderr, r.stderr
+
+
+def test_citations_on_a_moved_register_still_refuse_a_dangling_id(tmp_path):
+    reg = moved(tmp_path)
+    (reg / "ABC-0201" / "part-1.md").write_text(part_text("ABC-0201", 1, "queued") + "ABC-0999\n")
+    r = lint(str(reg), "--citations")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "[citation-integrity]" in r.stdout and "ABC-0999" in r.stdout
+    assert "ABC-0201/part-1.md" in r.stdout
+
+
+def test_citations_refuse_a_folder_and_an_archive_entry_with_one_id(tmp_path):
+    reg = moved(tmp_path)
+    (reg / "old" / "ABC-0201-old-twin.md").write_text(old_entry("ABC-0201", "done"))
+    r = lint(str(reg), "--citations")
+    assert r.returncode == 1 and "[id-uniqueness]" in r.stdout, r.stdout
 
 # ---- today's one-file form is unchanged ----------------------------------------------------
 

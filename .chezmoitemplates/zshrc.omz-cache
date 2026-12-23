@@ -1,0 +1,63 @@
+# --- oh-my-zsh's cache: a folder of yours that no sandboxed session can write ------------------
+# oh-my-zsh puts <cache>/completions first on fpath, autoloads functions from it, and its plugins
+# source files they cached there (thefuck's alias, lib/grep.zsh's). So whoever can write the cache
+# folder chooses code that this shell runs. ~/.cache is writable from inside a Claude Code sandbox,
+# so the cache lives in ~/.local/state/oh-my-zsh, which no sandbox write list holds. (A session also
+# writes its own working folder, so one started in ~ or ~/.local could write it; no seat starts there.)
+#
+# The path is fixed, not read from XDG_STATE_HOME: it is the path the write lists were checked
+# against, and a variable could move it to one nobody checked.
+#
+# oh-my-zsh falls back to ${XDG_CACHE_HOME:-$HOME/.cache}/oh-my-zsh whenever the folder it is given
+# is not writable (oh-my-zsh.sh, where it sets ZSH_CACHE_DIR). So this hands it only a folder that
+# passed every test below. A folder that is a link or lies behind one, is missing and can't be made,
+# is not a folder, is not yours or is not writable is refused: one line says so, and this shell keeps
+# its cache in a fresh folder under $TMPDIR that it removes on exit (not on `exec zsh`, which runs no
+# exit hook; $TMPDIR is cleared at boot). Inside a sandbox that is the usual case, since the folder is
+# read-only there. Where no such folder can be made either, oh-my-zsh is not loaded at all.
+#
+# The old folder is also dropped from fpath, and ZSH_COMPDUMP is unset so that oh-my-zsh puts the
+# completion dump in the folder chosen here: zsh takes FPATH from the environment, and oh-my-zsh
+# keeps a ZSH_COMPDUMP it is given.
+#
+# Keeping the cache out of $ZSH matters too: $ZSH is a chezmoi `exact` external, so a cache inside
+# it reads as drift on every apply, and chezmoi asks to overwrite it each time.
+() {
+  emulate -L zsh
+  local want="$HOME/.local/state/oh-my-zsh" old="${XDG_CACHE_HOME:-$HOME/.cache}/oh-my-zsh" why=
+  fpath=( ${fpath:#${~${(b)old}}(|/*)} )
+  unset ZSH_COMPDUMP
+  if [[ ! -e $want && ! -L $want ]]; then
+    command mkdir -p -- "${want:h}" 2>/dev/null
+    command mkdir -m 700 -- "$want" 2>/dev/null
+  fi
+  if [[ -L $want ]]; then why="is a link"
+  elif [[ ! -e $want ]]; then why="is missing and could not be made"
+  elif [[ ${want:A} != ${HOME:A}/.local/state/oh-my-zsh ]]; then why="lies behind a link"
+  elif [[ ! -d $want ]]; then why="is not a folder"
+  elif [[ ! -O $want ]]; then why="is not yours"
+  elif [[ ! -w $want ]]; then why="is not writable"
+  fi
+  if [[ -z $why ]]; then
+    local -a loose=( ${~${(b)want}}(N^f700) )
+    (( $#loose )) && command chmod 700 -- "$want"
+    export ZSH_CACHE_DIR=$want
+    return
+  fi
+  typeset -g _zshrc_omz_tmp
+  # A second `source ~/.zshrc` keeps the folder the first one made, so that one is not left behind.
+  if [[ -n $_zshrc_omz_tmp && -d $_zshrc_omz_tmp && ! -L $_zshrc_omz_tmp && -O $_zshrc_omz_tmp ]]; then
+    export ZSH_CACHE_DIR=$_zshrc_omz_tmp
+  elif _zshrc_omz_tmp=$(command mktemp -d "${TMPDIR:-/tmp}/omz-cache.XXXXXXXX" 2>/dev/null) && [[ -n $_zshrc_omz_tmp ]]; then
+    export ZSH_CACHE_DIR=$_zshrc_omz_tmp
+    _zshrc_omz_drop() { [[ -n $_zshrc_omz_tmp ]] && command rm -rf -- "$_zshrc_omz_tmp"; }
+    typeset -ga zshexit_functions
+    zshexit_functions+=(_zshrc_omz_drop)
+    print -ru2 -- "zshrc: $want $why, so this shell keeps oh-my-zsh's cache in $_zshrc_omz_tmp until it exits."
+  else
+    # With no folder to give it, oh-my-zsh would pick ~/.cache itself; it is not loaded at all.
+    _zshrc_omz_tmp=
+    typeset -g _zshrc_omz_off=1
+    print -ru2 -- "zshrc: $want $why and no folder could be made under ${TMPDIR:-/tmp}, so oh-my-zsh is not loaded."
+  fi
+}

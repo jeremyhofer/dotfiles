@@ -226,6 +226,110 @@ put "$w" tests/t 'x'; put "$w" docs/d.md 'x'; put "$w" setup/s 'x'; put "$w" REA
 cm "$w" $D "tests, docs, setup, root files"; git -C "$w" push -q origin main
 expect "tests, docs, setup and ignored root files need no entry" 0 "no commit in the range adds" --skip-tests
 
+echo "changelog only (the landing gate's mode)"
+mk onlynone
+put "$w" dot_new 'x'; cm "$w" $D "add deployed file"
+git -C "$w" remote set-url pub "$tmp/does-not-exist.git"
+expect "an unnamed deployed file, off origin, remote unreachable" 1 "token 'new'" --changelog-only
+mutant "changelog only, unnamed file" changelog --changelog-only
+mk onlynamed
+put "$w" dot_new 'x'; cl '- new thing'; cm "$w" $D "add deployed file"
+SUITES_RC=1 CL_RC=1 expect "a named file passes, no other check runs" 0 "named in the entries" --changelog-only
+mk onlyunfetched
+git -C "$w" update-ref -d refs/remotes/pub/main
+expect "no known tip of the publish remote is not a pass" 2 "git fetch pub" --changelog-only
+case "$out" in *"has no main branch"*) bad "never fetched" "says the remote has no main branch" ;; esac
+mk onlybehind
+git -C "$w" commit -q --allow-empty -m ahead; git -C "$w" push -q pub main; git -C "$w" reset -q --hard HEAD~1
+put "$w" dot_new 'x'; cl '- new thing'; cm "$w" $D "add deployed file"
+expect "behind the publish remote is no business of the landing" 0 "named in the entries" --changelog-only
+mk wrongname
+expect "a configured remote that does not exist says what to do" 2 "git remote add nosuch" --remote nosuch
+expect "help reaches the end of the deployed rule" 0 "so they do not exempt it" --help
+mk onlyunset
+git -C "$w" config --unset dotfiles.publishRemote
+expect "no publish remote is not a pass" 2 "git config dotfiles.publishRemote" --changelog-only
+
+echo "changelog archives"
+# The repository's own .chezmoiignore, so these cases hold the line that keeps an archive from deploying.
+# published <name>: a scratch repository whose publish remote holds two entries and that .chezmoiignore.
+published() {
+  mk "$1"
+  cp "$here/../.chezmoiignore" "$w/.chezmoiignore"
+  put "$w" CHANGELOG.md "# Changelog
+
+## $D
+- kept
+## 2026-01-01
+- moved later"
+  cm "$w" $D "two entries"; git -C "$w" push -q origin main; git -C "$w" push -q pub main
+}
+# move_out [line]: the older entry leaves CHANGELOG.md for its archive; [line] is added to the archive only.
+move_out() {
+  put "$w" CHANGELOG-2026-01.md "# Changelog archive: 2026-01
+
+## 2026-01-01
+- moved later${1:+
+$1}"
+  put "$w" CHANGELOG.md "# Changelog
+
+## $D
+- kept"
+}
+published moved
+move_out; cm "$w" $D "cut the changelog"; git -C "$w" push -q origin main
+expect "moving entries to an archive needs no entry of its own" 0 "no commit in the range adds" --skip-tests
+published movedadd
+move_out; put "$w" dot_new 'x'; put "$w" CHANGELOG.md "# Changelog
+
+## $D
+- new thing
+- kept"
+cm "$w" $D "cut the changelog and add a file"; git -C "$w" push -q origin main
+expect "a cut with a named new file passes" 0 "named in the entries" --skip-tests
+published archiveonly
+move_out '- new thing'; put "$w" dot_new 'x'; cm "$w" $D "name it in the archive"; git -C "$w" push -q origin main
+expect "text added only to an archive does not cover a new file" 1 "token 'new'" --skip-tests
+mutant "text added only to an archive" changelog --skip-tests
+# A copy of the tool that counts the archives too passes, so the case above is red because it does not.
+sed 's/HEAD -- CHANGELOG\.md |/HEAD -- "CHANGELOG*.md" |/' "$w/setup/publish-check" > "$w/setup/pc-mutant"
+n=$((n+1))
+if cmp -s "$w/setup/publish-check" "$w/setup/pc-mutant"; then bad "archives counted (mutation)" "the mutation changed nothing"
+else
+  run "$w/setup/pc-mutant" --skip-tests
+  if [ "$rc" -eq 0 ]; then ok "archives counted: the copy passes, so the real tool reads CHANGELOG.md alone"
+  else bad "archives counted (mutation)" "the copy still exits $rc"; fi
+fi
+rm -f "$w/setup/pc-mutant"
+
+echo "changelog size"
+# sized <bytes>: commit a CHANGELOG.md of exactly that many bytes, and push it to origin.
+sized() {
+  printf '%*s' "$1" '' > "$w/CHANGELOG.md"
+  cm "$w" $D "changelog of $1 bytes"; git -C "$w" push -q origin main
+}
+# quiet <label> [args]: the tool passes and prints no size warning.
+quiet() {
+  label=$1; shift
+  run "$w/setup/publish-check" "$@"
+  n=$((n+1))
+  case "$rc:$out" in
+    0:*"warn  changelog"*) bad "$label" "warned: $(printf '%s' "$out" | tr '\n' '|' | cut -c1-400)" ;;
+    0:*) ok "$label" ;;
+    *) bad "$label" "exit $rc: $(printf '%s' "$out" | tr '\n' '|' | cut -c1-400)" ;;
+  esac
+}
+mk atlimit
+sized 409600
+quiet "400 KB exactly is not over" --skip-tests
+quiet "400 KB exactly is not over, changelog only" --changelog-only
+mk overlimit
+sized 409601
+expect "over 400 KB warns and passes" 0 "warn  changelog: CHANGELOG.md is over 400 KB" --skip-tests
+expect "over 400 KB warns in the landing gate's mode" 0 "warn  changelog: CHANGELOG.md is over 400 KB" --changelog-only
+git -C "$w" push -q pub main
+expect "over 400 KB warns with nothing to publish" 0 "warn  changelog: CHANGELOG.md is over 400 KB"
+
 echo "inventory"
 mk inv
 put "$w" private_dot_local/bin/executable_bar '#!/bin/sh'; cl '- bar is new'

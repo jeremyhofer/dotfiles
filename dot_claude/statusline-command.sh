@@ -194,9 +194,9 @@ RESET=$'\033[0m'
 C_DIR=$'\033[1;36m'      # bold cyan — matches prompt dir ($fg_bold[cyan])
 C_BRANCH=$'\033[1;31m'   # bold red  — matches prompt branch ($fg_bold[red])
 C_MODEL=$'\033[1;35m'    # bold magenta — Claude model
-C_CTX_LOW=$'\033[1;32m'  # bold green — context < 50%
-C_CTX_MED=$'\033[1;33m'  # bold yellow — context 50-80%
-C_CTX_HIGH=$'\033[1;31m' # bold red — context > 80% (same as branch)
+C_CTX_LOW=$'\033[1;32m'  # bold green — context < 25%
+C_CTX_MED=$'\033[1;33m'  # bold yellow — context 25-35%
+C_CTX_HIGH=$'\033[1;31m' # bold red — context 35% and up (same as branch)
 C_EFFORT=$'\033[2;37m'   # dim white — effort indicator
 C_DETAIL=$'\033[2;37m'   # dim white — secondary detail (token counts)
 C_SEP=$'\033[37m'        # normal white (warm gray) — field separator
@@ -233,9 +233,11 @@ parts+=("$dir_seg")
 # Context: " 42% · 84k/200k" with graded color on the percent
 if [ -n "$used_pct" ]; then
   used_int=$(printf '%.0f' "$used_pct")
-  if [ "$used_int" -lt 50 ]; then
+  # The steps are fleet-canonicals' high and critical defaults (25, 35): the base pins a 400k auto-compact
+  # window, so a 1M session compacts near 367k, 36.7%, and never reached the old 50 and 80.
+  if [ "$used_int" -lt 25 ]; then
     ctx_color="$C_CTX_LOW"
-  elif [ "$used_int" -lt 80 ]; then
+  elif [ "$used_int" -lt 35 ]; then
     ctx_color="$C_CTX_MED"
   else
     ctx_color="$C_CTX_HIGH"

@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""claude-message-stamp-hook -- a Claude Code PreToolUse hook on SendMessage that refuses a message
+whose first line holds a time up to 60 minutes ahead of the local clock.
+
+USAGE (wired by the base's dot_claude/modify_settings.json.tmpl, matcher "SendMessage"):
+
+  claude-message-stamp-hook
+
+The hook's JSON input arrives on stdin.
+
+WHY. A session types a time into its messages from memory, which tends to run a few minutes ahead of
+the clock, and a record copied from such a time dates a fact before it happened. A written rule does
+not stop it, so the send itself is refused. The refusal says to take out the time being written, and
+to move any other time, such as an event's, below the first line.
+
+WHICH TIME IS JUDGED. Only the first HH:MM on the message's first line. A later one on that line, and
+any below it, is not judged. A first line with none passes. So an event's time up to an hour away
+("the job runs at 13:00", sent at 12:30) is refused too, and belongs on a later line.
+
+ACCEPTED COSTS. These true times are refused like any other: a bare event time up to an hour ahead,
+a time written with "~" ("~13:00", "until ~13:00"), a time after "about" or "around" alone, a quoted
+time, a duration, a ratio and a port. The refusal names each of them but the "~" time.
+
+HH:MM is two digits each, 00:00 to 23:59. These are not times and are skipped, so that the next
+real one on the line is judged: an hour or minute out of range (25:99); HH:MM:SS; a decimal
+(13:45.5); and anything a letter, digit or underscore touches, or a colon or period leads (a
+file:line reference, a ratio such as 16:9).
+
+A doubtful time lets the whole message through:
+
+  * "until" or "by" right before it, with "about" or "around" between them or not ("until about
+    13:00");
+  * a date or a day word within 20 characters of it, before or after: 2026-12-20, "Dec 20",
+    "20 December", a weekday in full or short ("Tues", "Sat"), "yesterday", "today", "tonight",
+    "tomorrow", "last night";
+  * a zone beside it: UTC, GMT, Z, an offset such as +01:00, a common abbreviation such as EST or
+    CET, "Pacific". In a range ("13:00-14:00 UTC") the zone after the end covers the start. A range
+    ending in an hour from 01 to 12 on the hour or half ("09:00-10:00") reads as an offset;
+  * am or pm after an hour outside 1 to 12, or only after the end of a range.
+
+Otherwise "01:45 pm" is read as 13:45.
+
+THE CLOCK. A time 1 to 60 minutes ahead of the current minute is refused; every other passes. This
+holds across midnight: 00:01 sent at 23:59 is two minutes ahead. The window is narrow so that a true
+time further off ("runs at 17:00", "ended at 23:10" read in the morning) is not refused.
+
+CLAUDE_MESSAGE_STAMP_NOW=HH:MM replaces the clock (the tests' override); any other value is ignored.
+
+It refuses and never rewrites. It reads the message and the clock, and writes no file.
+
+NOT RUN UNDER allowManagedHooksOnly. Where managed settings set `allowManagedHooksOnly: true` (a
+managed work machine can), Claude Code runs only the hooks the managed settings declare, so nothing
+is checked there.
+
+FAIL OPEN. It always exits 0. Another tool, input it cannot read, a `message` that is not text or
+any internal error: it prints nothing, and the call goes.
+
+Stdlib only, Python 3.9 or later. Tests: tests/test-claude-message-stamp-hook.py.
+"""
+import json
+import os
+import re
+import sys
+from datetime import datetime
+
+DAY = 24 * 60
+WINDOW = 60
+BESIDE = 80  # characters read on each side of a time; a bound keeps a long line fast
+NEAR = 20  # characters that may stand between a time and a date or day word
+TIME = r"([01][0-9]|2[0-3]):([0-5][0-9])"
+ISO_T = r"(?<=[0-9]{4}-[0-9]{2}-[0-9]{2}T)"
+STAMP = re.compile(r"(?:(?<![\w:.])|" + ISO_T + ")" + TIME + r"(?![0-9]|[:.][0-9])")
+
+MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+         r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+DAY_OF_MONTH = r"[0-9]{1,2}(?:st|nd|rd|th)?"  # codespell:ignore nd
+DATE = (r"(?i:\b(?:[0-9]{4}[-/][0-9]{2}[-/][0-9]{2}"
+        r"|" + MONTH + r"\.? " + DAY_OF_MONTH + r"(?:,? [0-9]{4})?"
+        r"|" + DAY_OF_MONTH + " " + MONTH + r"\.?(?:,? [0-9]{4})?"
+        r"|yesterday|today|tonight|tomorrow|last\s+night"
+        r"|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:s|nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?"
+        r"|sat(?:urday)?|sun(?:day)?)(?:(?=T\Z|T[0-9])|(?![a-z0-9])))")
+ZONE = (r"(?:(?i:utc|gmt)(?:[+-][0-9]{1,2}(?::?[0-9]{2})?)?|[ECMP][SD]?T|AK[SD]T|HST|BST|CET|CEST"
+        r"|EET|EEST|WET|WEST|IST|JST|KST|HKT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT"  # codespell:ignore ist
+        r"|Eastern|Central|Mountain|Pacific)(?!\w)")
+OFFSET = r"(?:\+(?:0[0-9]|1[0-4])(?::?[0-5][0-9])?|-(?:0[1-9]|1[0-2])(?::?(?:00|30))?)(?![\w:])"
+MERIDIEM = r"\s*([ap])\.?m(?!\w)\.?"
+RANGE_END = r"\s*(?:-|–|\bto\b)\s*[0-9]{1,2}(?::[0-9]{2})?"
+
+A_DATE = re.compile(DATE)
+UNTIL_BEFORE = re.compile(r"\b(?:until|by)[\s*`]+(?:(?:about|around)[\s*`]+)?$", re.IGNORECASE)
+ZONED_BEFORE = re.compile(r"\b" + ZONE + r"[\s,:(*`\[]*(?:T|at\s+)?[*`]*$")
+ZONED_AFTER = re.compile(
+    r"[*`)\]]*(?:" + MERIDIEM + r")?(?:" + RANGE_END + r")?"
+    r"(?:\s*\(?\s*(?:Z(?!\w)|" + ZONE + r")|\s?" + OFFSET + r")")
+AM_PM = re.compile(MERIDIEM, re.IGNORECASE)
+RANGE_AM_PM = re.compile(RANGE_END + MERIDIEM, re.IGNORECASE)
+
+
+def now_minutes():
+    fixed = re.fullmatch(TIME, os.environ.get("CLAUDE_MESSAGE_STAMP_NOW", ""))
+    if fixed:
+        return int(fixed[1]) * 60 + int(fixed[2])
+    now = datetime.now()
+    return now.hour * 60 + now.minute
+
+
+def dated(line, start, end):
+    """Whether a date or a day word stands within NEAR characters of line[start:end]."""
+    reach = NEAR + 30  # the longest date written out is under 30 characters
+    return any(found.end() >= start - NEAR for found in A_DATE.finditer(line, max(0, start - reach), start)
+               ) or any(found.start() <= end + NEAR for found in A_DATE.finditer(line, end, end + reach))
+
+
+def first_time(line):
+    """(minutes, text as written) of the line's first time; None if it has none or is in doubt."""
+    for found in STAMP.finditer(line):
+        before = line[max(0, found.start() - BESIDE):found.start()]
+        after = line[found.end():found.end() + BESIDE]
+        if (UNTIL_BEFORE.search(before) or ZONED_BEFORE.search(before) or ZONED_AFTER.match(after)
+                or dated(line, found.start(), found.end())):
+            return None
+        hour, minute, end = int(found[1]), int(found[2]), found.end()
+        half = AM_PM.match(after)
+        if half:
+            if not 1 <= hour <= 12:
+                return None
+            hour = hour % 12 + (12 if half[1].lower() == "p" else 0)
+            end += half.end()
+        elif re.match(r"\w", after):
+            continue
+        elif RANGE_AM_PM.match(after):
+            return None
+        return hour * 60 + minute, line[found.start():end]
+    return None
+
+
+def refusal(data):
+    """The reason to refuse this call, or None to let it go."""
+    if data.get("tool_name") != "SendMessage":
+        return None
+    message = data["tool_input"]["message"]
+    found = first_time(message.split("\n", 1)[0])
+    if not found:
+        return None
+    stamp, written = found
+    now = now_minutes()
+    if not 0 < (stamp - now) % DAY <= WINDOW:
+        return None
+    return (f"Refused: this message's first line holds {written}, later than this machine's clock "
+            f"({now // 60:02d}:{now % 60:02d}). If it is the time you are writing, take it out: a "
+            "typed time is often wrong. If it is anything else, such as an event's time, move it "
+            'below the first line. So too after "about" or "around" alone, or for a quoted time, '
+            "a duration, a ratio or a port.")
+
+
+def main():
+    reason = refusal(json.load(sys.stdin))
+    if reason:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }}))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:  # fail open: a hook that breaks a send is worse than one that misses a case
+        pass
+    sys.exit(0)

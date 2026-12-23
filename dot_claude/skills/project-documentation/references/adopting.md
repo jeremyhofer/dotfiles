@@ -34,7 +34,7 @@ rewrites paths.
 - `AGENTS.md` with a `## Layout` section, and `CLAUDE.md` importing it (skill
   `project-context-file`).
 - `docs/README.md`, one line per entry under `docs/`.
-- `docs/register/README.md` from the template in skill `register-standard`, with a prefix: short,
+- `docs/register/README.md` from the template in skill `register-standard` (`references/old-form.md`, section 12), with a prefix: short,
   uppercase, and unused here (`git grep -nE '\bABC-[0-9]'` finds nothing).
 - `.doc-lint` with `spec-dirs: docs/specs/ docs/plans/ docs/initiatives/*/specs/
   docs/initiatives/*/plans/`.

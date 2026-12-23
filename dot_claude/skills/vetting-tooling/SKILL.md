@@ -1,6 +1,6 @@
 ---
 name: vetting-tooling
-description: Use when recommending, selecting, or adopting a tool, library, framework, or service — "what should I use for X", "which of these should I pick", comparing candidates, or endorsing a specific tool someone named. Applies especially to quick picks under time pressure ("I want to choose today"), which is when the process below gets skipped.
+description: Use when recommending, selecting, or adopting a tool, library, framework, or service — "what should I use for X", "which of these should I pick", comparing candidates, or endorsing a specific tool someone named, or deciding whether to keep, replace or consolidate a tool already in place. Applies especially to quick picks under time pressure ("I want to choose today"), which is when the process below gets skipped.
 ---
 
 # Vetting tooling
@@ -20,7 +20,10 @@ investigation with nothing underneath it.
 
 2. **State the requirements from the record and the user's values before naming candidates** —
    non-negotiables first (config model, self-hosting, license posture). Candidates are judged
-   against stated requirements, not general goodness. Weigh the end state first, and test the tool in place as hard as the new one.
+   against stated requirements, not general goodness. Weigh the end state first, by fewer toolchains, one standard, the capabilities it unlocks. Test the tool in place as hard as the new one.
+   Switching cost is a planning input, never the reason to keep a weaker or extra tool. Where an option
+   is kept because it is already in place, say so, and name what else holds it up. Put migration work in the
+   plan, not in the cons.
 
 3. **Derive the shortlist; never assume it.** Run a discovery sweep beyond the names that came to
    mind or were suggested, and keep a dismissals list — one line per rejected candidate. A reader

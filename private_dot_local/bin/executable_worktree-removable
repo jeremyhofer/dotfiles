@@ -1,0 +1,976 @@
+#!/usr/bin/env python3
+"""worktree-removable -- which linked worktrees of a repository may be removed, and the command for each.
+
+    worktree-removable [REPO...]    each REPO (default: the repository of the current directory)
+
+Read-only: it removes nothing, fetches nothing, contacts no remote and writes nothing (it runs git
+with GIT_OPTIONAL_LOCKS=0, so a status does not rewrite an index).
+
+A linked worktree may be removed when all of these hold. In a doubtful case it is kept.
+  - it is not in use: no live process has its working folder or an open file in it, under this path
+    or another (by device and inode, as from a container's mount), and it carries no lock
+    (`git worktree lock`, which Claude Code also uses on the worktrees it locks);
+  - no other worktree is on its branch;
+  - it contains no other worktree, and no rebase, bisect, merge, cherry-pick or revert is under way;
+  - its tree is clean: `git status` shows no staged, unstaged or untracked entry, an untracked
+    sandbox placeholder aside (the rule `land` applies: a device file of any name, or an empty
+    unwritable file under a name a Claude Code sandbox masks);
+  - no file in it is marked so that `git status` passes over its edits: none is marked
+    assume-unchanged, and none marked skip-worktree is there (a sparse checkout leaves such files out,
+    which is no hindrance). Known limit: a submodule that Git is told to ignore (`ignore` in
+    .gitmodules or the configuration, `diff.ignoreSubmodules`) can hold edits, new commits or untracked
+    files that neither this rule nor the one above sees;
+  - it holds no ignored file or folder, which its removal would delete unseen, other than what is
+    always rebuilt: node_modules, .nx, __pycache__, .pytest_cache, .ruff_cache and .mypy_cache. An
+    ignored folder with no file in it, at any depth, is no hindrance;
+  - its work is on the default branch, local or origin's as last fetched: its HEAD is an ancestor
+    of it, or `git cherry` finds every commit of its branch there (a cherry-picked or rebased
+    landing), with the same patch id when whitespace counts (`git patch-id --verbatim`; `git cherry`
+    alone passes over whitespace), as many times as the branch has it. A submodule that Git is told to
+    ignore counts, a patch that holds a NUL byte proves nothing, and no replace ref and no grafts
+    file is read. Known limit: a patch id says nothing about line numbers, so the same patch made at
+    another place in the file counts.
+    A branch that is only pushed is not removable. Neither is a branch squashed from
+    several commits, or one with a merge commit that the default branch lacks, which the reason
+    names: `git cherry` does not read it. git-branch-gone judges by the same code;
+  - it has a commit of its own. For a branch, the evidence is a commit in its reflog that HEAD still
+    holds, or `land`'s record of the landing beside a reflog. Only what follows the last time the
+    branch was created or reset counts, and only what is no older than the worktree. A new branch looks landed, so it is kept under "no commit
+    yet", with the age of its worktree. A detached worktree needs a commit in its own HEAD reflog,
+    and every commit that reflog names must be on the default branch. A worktree on a branch is also
+    kept when its HEAD reflog names a commit that no branch's reflog has and the default branch
+    lacks, as a commit made while detached does; a rebase's entries are passed over. A worktree
+    whose HEAD reflog is missing or cannot be read is kept.
+
+Never listed, though the work landed: a branch rebased through a conflict and then fast-forwarded
+by something other than `land`; a worktree added for a branch after its last commit, unless `land`
+then recorded it; a branch made from commits that already existed, or whose reflog
+expired, unless `land` recorded it and the reflog remains; a branch or path holding characters that
+a command cannot carry. A worktree whose directory is gone is kept, and so is one that holds the
+default branch, and one the tool cannot judge, with the error.
+
+Processes. On Linux it reads /proc/<pid>/cwd, exe, fd and maps. On macOS it runs `lsof`. It sees
+only what the user may read, so another user's process, root's included, is missed. A stat that does
+not answer, as on a dead network mount, is waited for 10 s (60 s for a whole worktree); then the
+view counts as partial, or that worktree is kept. So is a session
+or subagent that works in a worktree and has no process there at that moment, unless it holds a lock.
+A sandbox hides processes. Where the tool cannot see the machine's processes, it prints NO REMOVAL
+COMMANDS and why, names the worktrees it could not check, and gives the command to run in your own
+terminal. That is not a sign that there is nothing to remove. It can see them on Linux only from the
+first process namespace, so a container cannot; on macOS only outside a sandbox.
+
+Output, for each REPO: one line naming it, then for each removable worktree its path, its branch
+and why its work is on the default branch, and on the next line the removal command for the user's
+terminal, run from REPO as a command of its own (a session does not run it: the base grants no
+sandbox exclusion for a removal, and claude-worktree-hook refuses one; a session hands these lines
+to the seat it reports to): `wt remove --no-hooks --foreground <branch>`, or `git worktree remove
+<path>` for a worktree with no branch. Under the command, where removing the branch loses commits
+that no branch, tag or remote holds, such as one reset away or amended: "its reflog alone holds N
+commits, lost with the branch" and their short ids. Then one line per kept worktree with the reason, and a count.
+
+Exit: 0 when it answered (whatever it listed); 2 on a usage error or a REPO that is not a git
+repository. The default branch is origin's HEAD where it is set, else `main`.
+"""
+import collections
+import ctypes
+import os
+import queue
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import time
+from functools import partial
+
+GIT = os.environ.get("WORKTREE_REMOVABLE_GIT", "git")
+
+# How long a stat of what a process holds, and the walk of one worktree, may take before the tool
+# gives up on an answer: on a dead network mount neither comes back.
+STAT_TIMEOUT = 10
+WALK_TIMEOUT = 60
+
+# The kernel's fixed inode number for the first process namespace (PID_NS_INIT_INO).
+FIRST_PID_NAMESPACE = "pid:[4026531836]"
+
+# The names a Claude Code sandbox masks with a placeholder, as a path ending. The rule has four
+# copies, kept identical: land's PLACEHOLDER_NAMES (private_dot_local/bin/executable_land), whose
+# rule this applies, apply-status's, this one, and dotfiles-apply's in a private layer. A change
+# goes into all four, and into the suites' tests/source_copy.py.
+PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
+                     ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
+                     ".claude/settings.local.json", ".idea", ".vscode",
+                     ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
+                     ".claude/loop.md", ".claude/output-styles", ".claude/routines",
+                     ".claude/scheduled_tasks.json", ".claude/skills", ".claude/workflows")
+
+# Ignored folders that a build or a test run makes again, so that removing one loses nothing.
+ALWAYS_REBUILT = ("node_modules", ".nx", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache")
+
+# What the caller's environment could point at another repository, index or object store than the
+# one `-C` names, as a git hook's environment does.
+MISDIRECTING = ("GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE",
+                "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_NAMESPACE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+                "GIT_REPLACE_REF_BASE")
+
+# What every judgment of landed work runs Git with: no replace ref, which shows one commit as another, no
+# grafts file, which gives a commit other parents, and none of the caller's pathspec settings.
+# git-branch-gone takes these too.
+JUDGING = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull, "GIT_LITERAL_PATHSPECS": "0",
+           "GIT_ICASE_PATHSPECS": "0"}
+
+
+class NotARepo(Exception):
+    pass
+
+
+def git_bytes(where, *args, data=b""):
+    env = {k: v for k, v in os.environ.items() if k not in MISDIRECTING}
+    return subprocess.run([GIT, "-C", where, *args], capture_output=True, input=data,
+                          env={**env, **JUDGING, "GIT_OPTIONAL_LOCKS": "0"})
+
+
+def git(where, *args, data=b""):
+    """Run git, reading its output as bytes that may not be UTF-8, with no newline translation:
+    a commit subject or a path can hold anything."""
+    r = git_bytes(where, *args, data=data)
+    r.stdout = r.stdout.decode("utf-8", "surrogateescape")
+    r.stderr = r.stderr.decode("utf-8", "replace")
+    return r
+
+
+def out(where, *args):
+    r = git(where, *args)
+    return r.stdout.rstrip("\n") if r.returncode == 0 else ""
+
+
+def shown(text):
+    """`text` on one line that any terminal can print."""
+    return text if text.isprintable() else text.encode("unicode_escape", "backslashreplace").decode()
+
+
+def placeholder(root, name):
+    path = os.path.join(root, name)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode):
+        return True
+    if not any(name == p or name.endswith("/" + p) for p in PLACEHOLDER_NAMES):
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size == 0 and not st.st_mode & 0o222
+
+
+def dirty(path):
+    """The entries that keep `path` from being its HEAD's tree, placeholders aside; None when git
+    cannot read it."""
+    r = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+    if r.returncode != 0:
+        return None
+    found = []
+    for entry in r.stdout.split("\0"):
+        if not entry:
+            continue
+        code, name = entry[:2], entry[3:]
+        if code != "??" or not placeholder(path, name):
+            found.append(name)
+    return found
+
+
+def overlooked(path):
+    """The files of `path` that `git status` is told not to look at and that may hold an edit: each
+    one marked assume-unchanged, and each marked skip-worktree that is there (a sparse checkout
+    leaves those it marks out). None when git cannot say."""
+    r = git(path, "ls-files", "-v", "-z")
+    if r.returncode != 0:
+        return None
+    found = []
+    for entry in r.stdout.split("\0"):
+        tag, name = entry[:1], entry[2:]
+        if tag.islower() or (tag == "S" and os.path.lexists(os.path.join(path, name))):
+            found.append(name)
+    return found
+
+
+def holds_no_file(folder):
+    """Is there nothing but folders in `folder`, at any depth? A link, a FIFO or a socket counts as
+    a file. OSError when part of it cannot be read."""
+    folders = [folder]
+    while folders:
+        with os.scandir(folders.pop()) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    return False
+                folders.append(entry.path)
+    return True
+
+
+def empty_folder(folder):
+    """`holds_no_file`, and no when it cannot say within WALK_TIMEOUT."""
+    try:
+        return bounded(lambda: holds_no_file(folder), WALK_TIMEOUT)
+    except OSError:  # TimeoutError is one
+        return False
+
+
+def ignored(path):
+    """The ignored files and folders of `path` that nothing is known to rebuild; None when git cannot
+    say. A folder that an ignore pattern names is one entry."""
+    r = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching",
+            "--no-renames")
+    if r.returncode != 0:
+        return None
+    found = []
+    for entry in r.stdout.split("\0"):
+        if not entry.startswith("!! "):
+            continue
+        name = entry[3:]
+        parts = name.split("/")
+        folders = parts if os.path.islink(os.path.join(path, name)) else parts[:-1]
+        if any(part in ALWAYS_REBUILT for part in folders) or placeholder(path, name):
+            continue
+        if not (name.endswith("/") and empty_folder(os.path.join(path, name))):
+            found.append(name)
+    return found
+
+
+def listed(names):
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+
+def worktrees(repo):
+    """Every worktree, the main one first: dicts of path, head, branch (or None), locked (the
+    reason, or None), prunable and bare."""
+    r = git(repo, "worktree", "list", "--porcelain", "-z")
+    if r.returncode != 0:
+        raise NotARepo(r.stderr.strip())
+    found, cur = [], None
+    for line in r.stdout.split("\0"):
+        if line.startswith("worktree "):
+            cur = {"path": line[len("worktree "):], "head": "", "branch": None,
+                   "locked": None, "prunable": False, "bare": False}
+        elif cur is None:
+            continue
+        elif line.startswith("HEAD "):
+            cur["head"] = line[5:]
+        elif line.startswith("branch refs/heads/"):
+            cur["branch"] = line[len("branch refs/heads/"):]
+        elif line == "bare":
+            cur["bare"] = True
+        elif line.startswith("locked"):
+            cur["locked"] = line[len("locked "):]  # the lock's reason, often empty
+        elif line.startswith("prunable"):
+            cur["prunable"] = True
+        elif line == "":
+            found.append(cur)
+            cur = None
+    return found
+
+
+def default_branch(repo):
+    ref = out(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    return ref.rsplit("/", 1)[-1] if ref else "main"
+
+
+def ancestor(repo, a, b):
+    return git(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
+
+
+def seatbelt():
+    """macOS: 1 when this process is sandboxed, 0 when it is not, None when that cannot be asked."""
+    try:
+        check = ctypes.CDLL("/usr/lib/libSystem.dylib").sandbox_check
+        check.argtypes, check.restype = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int], ctypes.c_int
+        return check(os.getpid(), None, 0)
+    except (OSError, AttributeError):
+        return None
+
+
+def partial_view():
+    """Why this command may not see every process of the machine, or None when it does. Only a
+    positive answer counts: what cannot be asked is a partial view."""
+    forced = os.environ.get("WORKTREE_REMOVABLE_VIEW")
+    if forced in ("whole", "partial"):
+        return None if forced == "whole" else "WORKTREE_REMOVABLE_VIEW says the view is partial"
+    if sys.platform.startswith("linux"):
+        try:
+            if os.readlink("/proc/self/ns/pid") == FIRST_PID_NAMESPACE:
+                return None
+        except OSError:
+            return "/proc cannot be read"
+        return "this command has its own process namespace, as in a sandbox or a container"
+    if sys.platform == "darwin":
+        return None if seatbelt() == 0 else "this command runs in a sandbox, or cannot tell"
+    return f"no way to read processes on {sys.platform}"
+
+
+LSOF_ESCAPE = re.compile(rb"\\(x[0-9a-fA-F]{2}|[\\bfnrt])")
+LSOF_CONTROL = {b"\\": b"\\", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t"}
+
+
+def unescaped(path):
+    """`path` as it is, where lsof wrote a byte it could not print (in a C locale, any that is not
+    ASCII) as an escape."""
+    def byte(match):
+        code = match.group(1)
+        return bytes([int(code[1:], 16)]) if code[:1] == b"x" else LSOF_CONTROL[code]
+
+    return LSOF_ESCAPE.sub(byte, path.encode("utf-8", "surrogateescape")).decode("utf-8", "surrogateescape")
+
+
+def parse_lsof(text):
+    """[(pid, command, descriptor, path, (device, inode) or None)] from `lsof -F pcfnDi`."""
+    found, pid, command, fd, device, inode = [], None, "", "", None, None
+    for line in text.split("\n"):
+        field, value = line[:1], line[1:]
+        if field == "p":
+            pid, command = int(value), ""
+        elif field == "c":
+            command = value
+        elif field == "f":
+            fd, device, inode = value, None, None
+        elif field == "D":
+            device = int(value, 16)
+        elif field == "i" and value.isdigit():
+            inode = int(value)
+        elif field == "n" and value.startswith("/") and pid is not None:
+            ident = None if device is None or inode is None else (device, inode)
+            found.append((pid, command, fd, unescaped(value), ident))
+    return found
+
+
+def lsof_processes():
+    exe = shutil.which("lsof") or "/usr/sbin/lsof"
+    try:
+        r = subprocess.run([exe, "-n", "-P", "-w", "-F", "pcfnDi"], capture_output=True, encoding="utf-8",
+                           errors="surrogateescape", stdin=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return [], "lsof did not answer"
+    found = parse_lsof(r.stdout)
+    # it exits non-zero over files it cannot read, so the proof that it worked is finding this process
+    if not any(p[0] == os.getpid() for p in found):
+        return [], "lsof did not list this process"
+    return found, None
+
+
+def sees_itself():
+    """Can this process read its own working folder, open files and mappings in /proc?"""
+    base = f"/proc/{os.getpid()}"
+    try:
+        with open(os.path.realpath(__file__), "rb") as probe:
+            os.readlink(f"{base}/cwd")
+            if os.readlink(f"{base}/fd/{probe.fileno()}") != os.path.realpath(__file__):
+                return False
+        with open(f"{base}/maps", "rb") as f:
+            return bool(f.read(1))
+    except OSError:
+        return False
+
+
+def bounded(call, seconds):
+    """What `call()` gives, or TimeoutError when it has not come back in `seconds`. A call stuck in
+    the kernel cannot be stopped from here; its thread is left, and ends with the process."""
+    answer = []
+
+    def run():
+        try:
+            answer.append((call(), None))
+        except Exception as e:
+            answer.append((None, e))
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if not answer:
+        raise TimeoutError(f"no answer in {seconds} s")
+    result, error = answer[0]
+    if error:
+        raise error
+    return result
+
+
+class Stats:
+    """The stats of one scan of /proc, made by one thread that the caller watches: a thread for each
+    stat costs hundreds of times what the stat does. After one stat with no answer it asks for no
+    more; its thread is left, and ends with the process."""
+
+    def __init__(self):
+        self.jobs, self.thread = queue.SimpleQueue(), None
+        self.moved = 0.0  # when the thread last finished an item
+        self.unanswered, self.error = False, None
+
+    def work(self):
+        while (job := self.jobs.get()) is not None:
+            items, got, done = job
+            try:
+                for at, path in items:
+                    if self.unanswered:
+                        break
+                    answer = [None, None]
+                    got.append(answer)
+                    try:
+                        # the identity right after the link: a descriptor can be reused
+                        answer[0] = path or os.readlink(at)
+                        st = os.stat(at)
+                        answer[1] = st.st_dev, st.st_ino
+                    except OSError:
+                        pass
+                    self.moved = time.monotonic()
+            except BaseException as e:  # raised again by the caller
+                self.error = e
+            done.set()
+
+    def read(self, items):
+        """[(path, (device, inode) or None)] for each (at, path): the identity of what `at` leads
+        to, and `path`, or where that is None what the link at `at` says (None if it cannot be
+        read). The path is as the process sees it; the identity is the same from anywhere."""
+        got = []
+        if items and not self.unanswered:
+            if not self.thread:
+                self.thread = threading.Thread(target=self.work, daemon=True)
+                self.thread.start()
+            done = threading.Event()
+            self.moved = time.monotonic()
+            self.jobs.put((items, got, done))
+            # STAT_TIMEOUT bounds each item, not the batch: a slow scan that goes on is no hang
+            while not done.wait(max(0, self.moved + STAT_TIMEOUT - time.monotonic())):
+                if time.monotonic() - self.moved >= STAT_TIMEOUT:
+                    self.unanswered = True
+                    break
+            if self.error:
+                raise self.error
+        answers = [tuple(answer) for answer in got]
+        for at, path in items[len(answers):]:  # no more stats: the paths alone
+            try:
+                answers.append((path or os.readlink(at), None))
+            except OSError:
+                answers.append((None, None))
+        return answers
+
+    def close(self):
+        self.jobs.put(None)
+
+
+def proc_processes():
+    stats = Stats()
+
+    found = []
+    try:
+        pids = [int(n) for n in os.listdir("/proc") if n.isdigit()]
+    except OSError:
+        return [], "/proc cannot be read"
+    for pid in pids:
+        base = f"/proc/{pid}"
+        ats = [("cwd", f"{base}/cwd"), ("txt", f"{base}/exe")]
+        try:
+            ats += [("fd", f"{base}/fd/{n}") for n in os.listdir(f"{base}/fd")]
+        except OSError:
+            pass  # gone, or not ours to read
+        answers = stats.read([(at, None) for _, at in ats])
+        links = [(fd, *answer) for (fd, _), answer in zip(ats, answers)]
+        try:
+            with open(f"{base}/maps", errors="replace") as f:
+                mapped = {parts[5] for parts in (l.rstrip("\n").split(None, 5) for l in f)
+                          if len(parts) == 6 and parts[5].startswith("/")}
+            # not the device and inode that maps prints: on btrfs they are not what stat gives
+            links += [("mem", *answer)
+                      for answer in stats.read([(f"{base}/root{path}", path) for path in mapped])]
+        except OSError:
+            pass
+        # maps names a file once for each mapping: one entry for each path is enough
+        links = list({(path, ident): (fd, path, ident) for fd, path, ident in reversed(links)
+                      if path and path.startswith("/")}.values())
+        if not links:
+            continue
+        try:
+            with open(f"{base}/comm", errors="replace") as f:
+                command = f.read().strip()
+        except OSError:
+            command = "?"
+        found += [(pid, command, *link) for link in links]
+    stats.close()
+    if stats.unanswered:
+        return found, "a process's file gave no answer to a stat"
+    return found, None if sees_itself() else "/proc does not show this process its own files"
+
+
+def processes():
+    """(entries, why the view is partial or None). The entries are read even from a partial view: a
+    process that is seen still counts."""
+    partial = partial_view()
+    found, failed = lsof_processes() if sys.platform == "darwin" else proc_processes()
+    return [p for p in found if p[0] != os.getpid()], partial or failed
+
+
+def identities(root):
+    """(device, inode) of the folder `root` and of everything in it, links not followed. Raises
+    OSError when part of it cannot be read."""
+    st = os.lstat(root)
+    found, folders = {(st.st_dev, st.st_ino)}, [root]
+    while folders:
+        with os.scandir(folders.pop()) as entries:
+            for entry in entries:
+                st = entry.stat(follow_symlinks=False)
+                found.add((st.st_dev, st.st_ino))
+                if stat.S_ISDIR(st.st_mode):
+                    folders.append(entry.path)
+    return found
+
+
+def user_of(path, entries, by_identity=False):
+    """The line that says which process uses the worktree at `path`, or None. `by_identity` also
+    reads the whole worktree, to find a process that names one of its files by another path."""
+    root = os.path.realpath(path)
+    hits = [e for e in entries if e[3] == root or e[3].startswith(root + os.sep)]
+    if not hits and by_identity:
+        try:
+            inside = bounded(lambda: identities(root), WALK_TIMEOUT)
+        except TimeoutError:
+            raise TimeoutError("its files gave no answer to a stat, so whether it is in use is unknown")
+        hits = [e for e in entries if e[4] in inside]
+    if not hits:
+        return None
+    # a working folder says more than an open file
+    pid, command, fd = min(hits, key=lambda e: (e[2] != "cwd", e[0]))[:3]
+    what = "its working folder" if fd == "cwd" else "an open file"
+    return f"in use: process {pid} ({command}) has {what} there"
+
+
+# The rule for work that was cherry-picked or rebased onto a branch. git-branch-gone loads this file and
+# judges by these same functions, so each takes `run`, the caller's own way to run Git in its repository:
+# run(*args, data=b"") -> a CompletedProcess whose stdout is bytes.
+
+def text(r):
+    """The output of a `run`, which holds paths that may not be UTF-8."""
+    return r.stdout.decode("utf-8", "surrogateescape")
+
+
+def merges_only_on(run, ref, head):
+    """The merge commits that `head` holds and `ref` lacks, newest first; None when git cannot say."""
+    r = run("rev-list", "--merges", f"{ref}..{head}")
+    return text(r).split() if r.returncode == 0 else None
+
+
+def named(commits):
+    """A refusal's short list of commits."""
+    more = f" and {len(commits) - 3} more" if len(commits) > 3 else ""
+    return ", ".join(c[:12] for c in commits[:3]) + more
+
+
+def patch_ids(run, commits):
+    """{commit: its patch id, whitespace counting}, a commit with no change left out; None when git
+    cannot say, or a patch holds a NUL byte: `git patch-id` reads no further in that line."""
+    if not commits:
+        return {}
+    diffs = run("diff-tree", "--stdin", "--root", "-p", "--full-index", "--no-ext-diff", "--no-textconv",
+                "--ignore-submodules=none", data="".join(c + "\n" for c in commits).encode())
+    if diffs.returncode != 0 or b"\0" in diffs.stdout:
+        return None
+    ids = run("patch-id", "--verbatim", data=diffs.stdout)
+    if ids.returncode != 0:
+        return None
+    return {commit: patch for patch, commit in (line.split() for line in ids.stdout.decode().splitlines())}
+
+
+def same_text(run, ref, head, commits):
+    """Is the change of each of `commits`, which `head` holds, on `ref` with its very whitespace, as often as
+    `commits` make it? `git cherry` passes over whitespace and counts nothing, so it is not enough alone.
+    Known limit: a patch id says nothing about line numbers, so the same patch made at another place in the
+    file counts."""
+    mine = patch_ids(run, commits)
+    if not commits or mine is None or len(mine) != len(commits):
+        return False
+    r = run("diff-tree", "--stdin", "--root", "-r", "--no-commit-id", "--name-only", "-z",
+            "--ignore-submodules=none", data="".join(c + "\n" for c in commits).encode())
+    paths = sorted(set(filter(None, text(r).split("\0"))))
+    if r.returncode != 0 or not paths:
+        return False
+    # only a commit that touches these paths can make the same change
+    # from the top, since the names are the repository's and not this folder's
+    r = run("rev-list", "--no-merges", "--full-history", f"{head}..{ref}", "--",
+            *(f":(top,literal){p}" for p in paths))
+    theirs = patch_ids(run, text(r).split()) if r.returncode == 0 else None
+    return theirs is not None and not collections.Counter(mine.values()) - collections.Counter(theirs.values())
+
+
+def picked(run, ref, head):
+    """Is every commit that `head` has beyond `ref` on `ref` as the same change? No when `head` holds a
+    merge commit that `ref` lacks, since `git cherry` passes over merge commits, and no on a git error."""
+    if merges_only_on(run, ref, head) != []:
+        return False
+    r = run("cherry", ref, head)
+    lines = text(r).splitlines()
+    if r.returncode != 0 or not lines or not all(l.startswith("-") for l in lines):
+        return False
+    r = run("rev-list", "--no-merges", f"{ref}..{head}")
+    return r.returncode == 0 and same_text(run, ref, head, text(r).split())
+
+
+def on_default(repo, wt, targets):
+    """Why its work is on the default branch, or None."""
+    head = wt["head"]
+    for name, ref in targets:
+        if ancestor(repo, head, ref):
+            return f"landed: in {name}"
+    for name, ref in targets:
+        if not wt["branch"]:
+            break
+        # the commit, not the branch's short name: a tag of that name would be read first
+        if picked(partial(git_bytes, repo), ref, head):
+            return f"landed: every commit already in {name}"
+    return None
+
+
+def not_on_default(repo, branch, head, targets):
+    target = targets[0][0]
+    why = f"its work is not on {target}"
+    refs = [ref for _, ref in targets]
+    r = git(repo, "rev-list", "--merges", head, "--not", *refs, "--")
+    merges = r.stdout.split() if r.returncode == 0 else None
+    if merges is None:
+        why += "; whether it has a merge commit of its own could not be read"
+    elif merges:
+        why += f"; {target} lacks its merge commit {named(merges)}, which `git cherry` does not read"
+    if not branch:
+        return why
+    if merges == []:
+        why += " (it may have been squashed there from several commits)"
+    refs = out(repo, "for-each-ref", "--format=%(refname)", "refs/remotes").split("\n")
+    if any(ref.split("/", 3)[3:] == [branch] for ref in refs):
+        why += "; it is pushed to a remote, which does not count"
+    return why
+
+
+def reflog(where, ref):
+    """[(sha, subject, unix time)] of `ref`, newest first; empty when it has none, and None when git
+    cannot read it. A caller takes neither for "it holds nothing"."""
+    r = git(where, "log", "-g", "-z", "--date=unix", "--format=%H%x00%gs%x00%gd", ref, "--")
+    if r.returncode != 0:
+        return None
+    fields = r.stdout.rstrip("\n").split("\0")
+    return [(sha, subject, int(when.rsplit("@{", 1)[1].rstrip("}")))
+            for sha, subject, when in zip(fields[0::3], fields[1::3], fields[2::3])]
+
+
+def makes_a_commit(subject):
+    return subject.startswith(("commit", "cherry-pick", "revert", "am:", "rebase (pick)"))
+
+
+def on_history(repo, sha, ref):
+    """Does `ref` hold commit `sha`, by hash or by patch id? A merge commit only by hash."""
+    if ancestor(repo, sha, ref):
+        return True
+    if git(repo, "rev-parse", "--verify", "--quiet", f"{sha}^2").returncode == 0:
+        return False
+    return (out(repo, "cherry", ref, sha, f"{sha}~1").startswith("-")
+            and same_text(partial(git_bytes, repo), ref, sha, [sha]))
+
+
+def open_record(common):
+    """`land`'s record, opened for reading: no link followed at it or its folder, and nothing but a
+    plain file, so a FIFO planted there holds nothing up. OSError otherwise."""
+    folder = os.open(os.path.join(common, "land"), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open("landed", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    finally:
+        os.close(folder)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError("the record is not a plain file")
+    return open(fd, encoding="utf-8", errors="surrogateescape")
+
+
+def recorded_by_land(common, branch, head, since):
+    """Did `land` land this branch at this HEAD, after `since`?"""
+    try:
+        with open_record(common) as f:
+            for line in f:
+                part = line.rstrip("\n").split(" ", 2)
+                if len(part) == 3 and part[0] == head and part[2] == branch:
+                    if part[1].isdigit() and int(part[1]) > since:
+                        return True
+    except OSError:
+        pass
+    return False
+
+
+def head_log_read(path):
+    """Is there a HEAD reflog of the worktree at `path` that can be read? `git log -g HEAD` does not
+    say: without one it answers from another ref's."""
+    gitdir = out(path, "rev-parse", "--absolute-git-dir")
+    try:
+        with open(os.path.join(gitdir, "logs", "HEAD"), "rb") as f:
+            return bool(f.read(1))
+    except FileNotFoundError:
+        # the reftable format keeps no such file
+        return (out(path, "rev-parse", "--show-ref-format") == "reftable"
+                and git(path, "reflog", "exists", "HEAD").returncode == 0)
+    except OSError:
+        return False
+
+
+def made(wt):
+    """When the worktree was made: the oldest entry of its HEAD reflog, else its `.git` file."""
+    log = reflog(wt["path"], "HEAD")
+    return log[-1][2] if log else int(os.path.getmtime(os.path.join(wt["path"], ".git")))
+
+
+def own_commit(repo, common, branch, head, since):
+    """Has the branch a commit of its own, made or landed since `since`, when its worktree was made?
+    A new branch and one that was fast-forwarded into the default branch look the same in the graph,
+    so this asks the reflog and `land`'s record. Creating or resetting the branch starts it over:
+    what is older may be another branch's of the same name. git writes no entry for a reset to the
+    commit the branch is on, so a commit older than the worktree does not count either."""
+    log = reflog(repo, f"refs/heads/{branch}")
+    if not log:
+        return False
+    start = len(log) - 1
+    for i, (sha, subject, _) in enumerate(log):
+        moved = i == len(log) - 1 or log[i + 1][0] != sha
+        if subject.startswith(("branch: ", "Branch: copied")) or (moved and (not subject or subject.startswith("reset:"))):
+            start = i
+            break
+    # a record must be later than the creation or reset, and no older than the worktree
+    if recorded_by_land(common, branch, head, max(log[start][2], since - 1)):
+        return True
+    return any(makes_a_commit(subject) and when >= since and on_history(repo, sha, head)
+               for sha, subject, when in log[:start + 1])
+
+
+def left_detached(repo, wt, targets):
+    """A commit of a branch worktree's HEAD reflog that would go with it: in no branch's reflog, as
+    one made while detached is, and not on the default branch. A rebase's own entries are passed
+    over: what it writes on the way is rewritten. Returns the sha, or None."""
+    known = set(out(repo, "log", "-g", "--format=%H", "--branches", "--").split())
+    for sha, subject, _ in reflog(wt["path"], "HEAD") or ():
+        step = subject.split(":", 1)[0]
+        if step.startswith("rebase") or (step.startswith("pull") and step.endswith(")")):
+            continue
+        if sha not in known and not any(on_history(repo, sha, ref) for _, ref in targets):
+            return sha
+    return None
+
+
+def detached_doubt(repo, wt, targets):
+    """(why a detached worktree is kept or None, whether that is for want of a commit of its own).
+    Its HEAD reflog goes with it, so a commit named only there would be lost."""
+    log = reflog(wt["path"], "HEAD")
+    if not log or not head_log_read(wt["path"]):
+        return "its HEAD reflog is missing or cannot be read", False
+    if not any(makes_a_commit(subject) for _, subject, _ in log):
+        return "no commit of its own seen in its HEAD reflog", True
+    for sha in dict.fromkeys(sha for sha, _, _ in log):
+        if not any(on_history(repo, sha, ref) for _, ref in targets):
+            return f"its reflog holds a commit that is not on {targets[0][0]}: {sha[:12]}", False
+    return None, False
+
+
+def only_in_reflog(repo, branch):
+    """The commits that the branch's reflog holds and no ref does, so that removing the branch loses
+    them; None when git cannot say."""
+    log = reflog(repo, f"refs/heads/{branch}")
+    if not log:
+        return None
+    r = git(repo, "rev-list", *dict.fromkeys(sha for sha, _, _ in log), "--not", "--all", "--")
+    return r.stdout.split() if r.returncode == 0 else None
+
+
+UNDER_WAY = (("rebase-merge", "a rebase"), ("rebase-apply", "a rebase or `git am`"),
+             ("BISECT_LOG", "a bisect"), ("MERGE_HEAD", "a merge"),
+             ("CHERRY_PICK_HEAD", "a cherry-pick"), ("REVERT_HEAD", "a revert"),
+             ("sequencer", "a cherry-pick or revert"))
+
+
+def under_way(gitdir):
+    for name, what in UNDER_WAY:
+        if os.path.lexists(os.path.join(gitdir, name)):
+            return what
+    return None
+
+
+def age(path):
+    try:
+        days = int((time.time() - os.path.getmtime(os.path.join(path, ".git"))) // 86400)
+    except OSError:
+        return "age unknown"
+    return f"made {days} day{'' if days == 1 else 's'} ago"
+
+
+def judge(repo, common, wt, target, targets, others, entries):
+    """(verdict, reason) for one worktree: "removable", "kept", or "new" (kept: no commit yet)."""
+    if wt["prunable"] or not os.path.isdir(wt["path"]):
+        return "kept", "its directory is gone (`git worktree prune` clears the entry)"
+    if wt["branch"] == target:
+        return "kept", "holds the default branch"
+    if wt.get("shared"):
+        return "kept", "another worktree is on its branch"
+    if not (wt["path"] + (wt["branch"] or "")).isprintable():
+        return "kept", "its path or branch has characters that cannot be written in a command"
+    if wt["locked"] is not None:
+        reason = " ".join(wt["locked"].split())
+        return "kept", f"locked: {reason}" if reason else "locked"
+    root = os.path.realpath(wt["path"])
+    for other in others:
+        if os.path.realpath(other).startswith(root + os.sep):
+            return "kept", f"contains another worktree, which its removal would delete: {other}"
+    used = user_of(wt["path"], entries)
+    if used:
+        return "kept", used
+    gitdir = out(wt["path"], "rev-parse", "--absolute-git-dir")
+    if not gitdir:
+        return "kept", "git cannot read its status"
+    what = under_way(gitdir)
+    if what:
+        return "kept", f"in the middle of {what}"
+    d = dirty(wt["path"])
+    if d is None:
+        return "kept", "git cannot read its status"
+    if d:
+        more = f" and {len(d) - 3} more" if len(d) > 3 else ""
+        return "kept", "not clean: " + ", ".join(d[:3]) + more
+    hidden = overlooked(wt["path"])
+    if hidden is None:
+        return "kept", "git cannot list its files"
+    if hidden:
+        return "kept", "holds files that git status overlooks, which may be edited: " + listed(hidden)
+    why = on_default(repo, wt, targets)
+    if why is None:
+        return "kept", not_on_default(repo, wt["branch"], wt["head"], targets)
+    if wt["branch"]:
+        if not own_commit(repo, common, wt["branch"], wt["head"], made(wt)):
+            return "new", ("no commit of its own seen in its reflog or in land's record since the "
+                           f"worktree was made; {age(wt['path'])}")
+        if not head_log_read(wt["path"]) or not reflog(wt["path"], "HEAD"):
+            return "kept", "its HEAD reflog is missing or cannot be read"
+        stray = left_detached(repo, wt, targets)
+        if stray:
+            return "kept", (f"its HEAD reflog holds a commit that no branch's reflog has and "
+                            f"{target} lacks: {stray[:12]}")
+    else:
+        doubt, unused = detached_doubt(repo, wt, targets)
+        if doubt:
+            return ("new", f"{doubt}; {age(wt['path'])}") if unused else ("kept", doubt)
+    unseen = ignored(wt["path"])
+    if unseen is None:
+        return "kept", "git cannot list its ignored files"
+    if unseen:
+        return "kept", "holds ignored files, which its removal would delete: " + ", ".join(map(shown, unseen))
+    used = user_of(wt["path"], entries, by_identity=True)
+    if used:
+        return "kept", used
+    if wt["branch"]:
+        lost = only_in_reflog(repo, wt["branch"])
+        if lost is None:
+            return "kept", "git cannot say which commits only its branch's reflog holds"
+        wt["lost"] = lost
+    return "removable", why
+
+
+def assess(repo, common):
+    """(removable, kept, new, partial, unchecked): removable, kept and new are lists of (worktree,
+    reason), `new` the kept ones with no commit yet; `partial` says why processes could not all be
+    seen, or None; `unchecked` lists the worktrees that this alone kept."""
+    target = default_branch(repo)
+    # full ref names: a tag called like a branch would be read before it
+    targets = [(name, ref) for name, ref in ((target, f"refs/heads/{target}"),
+                                             (f"origin/{target}", f"refs/remotes/origin/{target}"))
+               if git(repo, "rev-parse", "--verify", "--quiet", ref).returncode == 0]
+    found = worktrees(repo)
+    entries, partial = processes()
+    lists = {"removable": [], "kept": [], "new": []}
+    unchecked = []
+    on_branch = collections.Counter(w["branch"] for w in found if w["branch"])
+    for wt in found[1:]:  # the first entry is the main worktree
+        if wt["bare"]:
+            continue  # a bare container's root
+        others = [w["path"] for w in found if w["path"] != wt["path"]]
+        wt["shared"] = on_branch[wt["branch"]] > 1
+        try:
+            verdict, why = judge(repo, common, wt, target, targets, others, entries)
+        except Exception as e:  # one worktree's surprise keeps that one, not the answer
+            verdict, why = "kept", f"could not be judged: {type(e).__name__}: {e}"
+        if verdict == "removable" and partial:
+            unchecked.append(wt)
+            verdict, why = "kept", f"could not check whether it is in use ({partial})"
+        lists[verdict].append((wt, why))
+    return lists["removable"], lists["kept"], lists["new"], partial, unchecked
+
+
+def removal(wt):
+    if wt["branch"]:
+        return f"wt remove --no-hooks --foreground {shlex.quote(wt['branch'])}"
+    return f"git worktree remove {shlex.quote(wt['path'])}"
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if any(a.startswith("-") for a in argv):
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    repos = argv or ["."]
+    status = 0
+    sys.stdout.reconfigure(errors="backslashreplace")
+    if os.environ.get("WORKTREE_REMOVABLE_VIEW") == "whole":  # the tests' override
+        print("WORKTREE_REMOVABLE_VIEW=whole overrides the check for hidden processes, a test "
+              "setting: do not hand this list on")
+    for given in repos:
+        root = out(given, "rev-parse", "--show-toplevel") if os.path.isdir(given) else ""
+        if not root:
+            print(f"worktree-removable: {given}: not a git repository", file=sys.stderr)
+            status = 2
+            continue
+        common = out(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        main_root = os.path.dirname(common) if common.endswith("/.git") else root
+        try:
+            removable, kept, new, partial, unchecked = assess(main_root, common)
+        except NotARepo as e:
+            print(f"worktree-removable: {given}: {e}", file=sys.stderr)
+            status = 2
+            continue
+        report(main_root, removable, kept, new, partial, unchecked)
+    return status
+
+
+def row(kind, wt, why):
+    print(f"  {kind:<10} {shown(wt['path'])}  [{shown(wt['branch'] or 'no branch')}]  {shown(why)}")
+
+
+def report(root, removable, kept, new, partial, unchecked):
+    if partial:
+        print(f"{shown(root)}: NO REMOVAL COMMANDS: this run cannot see all the machine's processes "
+              f"({partial}), so it cannot tell which worktrees are free. This does not say that "
+              "there is nothing to remove.")
+    else:
+        print(f"{shown(root)}: commands for the user's terminal, each run from here as a command of "
+              "its own; a session does not run them, it hands them to the seat you report to")
+    for wt, why in removable:
+        row("removable", wt, why)
+        print(f"             {removal(wt)}")
+        lost = wt.get("lost")
+        if lost:
+            ids = ", ".join(sha[:12] for sha in lost[:10]) + (f" and {len(lost) - 10} more" if len(lost) > 10 else "")
+            print(f"             its reflog alone holds {len(lost)} commit{'' if len(lost) == 1 else 's'}, "
+                  f"lost with the branch: {ids}")
+    for wt, why in kept:
+        row("kept", wt, why)
+    if new:
+        print("  no commit yet (kept):")
+    for wt, why in new:
+        row("kept", wt, why)
+    if partial:
+        names = ", ".join(shown(wt["branch"] or wt["path"]) for wt in unchecked)
+        print(f"  could not check {len(unchecked)}{': ' + names if names else ''}")
+        print(f"  {len(kept) + len(new)} kept. For the removal commands, run this in your own terminal:")
+        print(f"    worktree-removable {shlex.quote(root)}")
+    else:
+        print(f"  {len(removable)} removable, {len(kept) + len(new)} kept")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

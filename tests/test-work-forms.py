@@ -6,7 +6,8 @@
 """test-work-forms.py -- the skill page `handing-over-work` and the list its tools read agree.
 
 The list is dot_config/handing-over-work/forms.json. The page names each form's parts in a bullet
-("- **Order**, to ...: Why, Done when, ...") and defines each part in another ("- **Why**: ...").
+("- **Order**, to ...: Why, Done when, ...") and defines each part in another ("- **Why**: ..."). The
+decision form's parts are defined in the section that says how to put a decision to the human.
 A part renamed in one of the two only would have a tool refuse a text that follows the page. The
 comparison is also run on altered copies of both, which must fail: a comparison that passes
 everything would pass here too.
@@ -35,8 +36,9 @@ HANDS_BACK = {
 def problems(data, page):
     """Every difference between the list and the page, as lines of text."""
     found = []
-    section = page.split("## The five forms", 1)[1].split("\n## ", 1)[0]
-    bullets = dict(re.findall(r"^- \*\*([^*]+)\*\*([^\n]*)$", section, re.M))
+    section, decision = (page.partition("## %s\n" % title)[2].split("\n## ", 1)[0]
+                         for title in ("The six forms", "Putting a decision to the human"))
+    bullets = dict(re.findall(r"^- \*\*([^*]+)\*\*([^\n]*)$", section + "\n" + decision, re.M))
     named = []
     for form, spec in data["forms"].items():
         named.extend(spec["parts"])
@@ -96,6 +98,17 @@ class WorkForms(unittest.TestCase):
         page = re.sub(r"^- \*\*Proof\*\*.*\n", "", self.page, flags=re.M)
         self.assertNotEqual(page, self.page)
         self.assertEqual(problems(self.data, page), ["the page does not define the part 'Proof'"])
+
+    def test_a_decision_part_left_undefined_is_found(self):
+        page = re.sub(r"^- \*\*Take first\*\*.*\n", "", self.page, flags=re.M)
+        self.assertNotEqual(page, self.page)
+        self.assertEqual(problems(self.data, page), ["the page does not define the part 'Take first'"])
+
+    def test_the_description_counts_the_forms_and_fires_on_a_decision(self):
+        description = re.search(r"^description: (.*)$", self.page, re.M).group(1)
+        self.assertEqual(len(self.data["forms"]), 6)
+        for words in ("six forms", "decision", "asking the human to decide"):
+            self.assertIn(words, description)
 
     def test_a_required_part_that_no_form_has_is_found(self):
         self.data["required"]["dispatch"] = "Goal"

@@ -41,3 +41,8 @@ Library/LaunchAgents/com.jeremyhofer.machine-snapshot.plist
 # these. Deleting them from the source does NOT remove them from a machine, and a deployed copy would
 # keep being read by anyone who opens it. The directory goes whole.
 .claude/standards
+
+# kb retired 2026-12-18 with the old knowledge base it served, and its skill kb-tier0-writes with it.
+# Deleting the sources stops chezmoi managing them; these lines remove the deployed copies.
+.local/bin/kb
+.claude/skills/kb-tier0-writes

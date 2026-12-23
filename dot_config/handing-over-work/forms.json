@@ -5,7 +5,8 @@
     "plan": {"parts": ["Why", "Done when", "Left out", "Steps"]},
     "report": {"parts": ["Result", "Proof", "Decisions made", "Put off"]},
     "review": {"parts": ["Verdict", "Faults"]},
-    "handoff": {"parts": ["What follows", "Read first", "Next step", "Not written elsewhere"], "max_lines": 40}
+    "handoff": {"parts": ["What follows", "Read first", "Next step", "Not written elsewhere"], "max_lines": 40},
+    "decision": {"parts": ["What it is", "What changes", "Choices", "Still open", "Take first"]}
   },
   "required": {"dispatch": "Done when", "active_entry": "Done when", "closed_entry": "Proof"},
   "roles": {"handoff_next": "Next step"}

@@ -1,13 +1,19 @@
 ---
 name: parking-and-handoff
-description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a dated handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `handoff --check`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the park steps and the handoff; files beside it hold the rest.
+description: Use when a session is stopping, pausing, handing over, or being recycled — on any pause/stop/bedtime signal, when a usage ramp-down warning or gate fires, when writing or refreshing a handoff, when staging, placing or recording a canonical's handoff pointer, or when arming a resume for after a usage window resets. Also fires on "park", "wrap up", "checkpoint", "hand over", "recycle this session", `fleet-canonicals stage`, `place`, `handoff --set`, `handoff --check`, `wait-for-reset`, `resume-at`, `request refresh`. Covers the park steps and the handoff; files beside it hold the rest.
 ---
 
 # Parking, checkpointing and handoff
 
 Terms: **Canonical**: a long-lived, named session that owns one project. **Hub**: the canonical that
 places handoffs (the `hub` key of `fleet-canonicals`' config), usually the director, else the one the
-domain's half names; where none runs, the human places. **Handoff**: a dated file that tells a cold successor what it
+domain's half names; where none runs, the human places. **Domain's half**: the file
+`~/.dotlocal/skills/parking-and-handoff.md`, this skill's private part; without it this skill is whole.
+**Handoffs directory** (`<handoffs>` below): the `handoffs` key of `fleet-canonicals`' config, the
+repository that holds each seat's handoff. **`$FLEET_STATE`**: where `fleet-canonicals` keeps pointers
+and staging (default `~/.local/state/fleet-canonicals`). **Tracker**: the work register where the
+project has one (skill `register-standard`). Without one, it is the committed file that holds the
+work's state, which the handoff names under "Read first". "The register" and "tracker entry" mean it. **Handoff**: a dated file that tells a cold successor what it
 needs. **Pointer**: the record of the handoff the next launch reads (`fleet-canonicals handoff <name>`
 prints it, `--set <path>` records it). **The human**: the person who decides; only they approve.
 
@@ -28,18 +34,24 @@ threshold does not apply while a usage override is active** (`claude-usage-overr
 it is no reason to checkpoint, slow down or park, though the service's 100% limit still stops work.
 Never set, extend or clear one on your own initiative.
 
+The context gate is the hook that tells a session how full its context is. **A park at the context gate starts
+at the high context level** (`context-high-pct`), once the current step is finished. The watch level is no reason
+to park. At the critical level, stop the step at once in a clean state, wait for no new result, and park. If the
+human is working in the seat now, ask first. Stop every subagent, as step 1 says.
+
 **A pause outranks everything else the session is doing**, including autonomous defaults, escalation
 and being exhaustive. The rule is "never
 impede wrapping up", not "never compact": a `/compact` or trim the human asks for stays allowed.
 
 ## Checkpointing is not parking, and most pauses are checkpoints
 
-- A usage window, a break, the end of a working day: **checkpoint**, preserving the work while the
-  session continues. Finish, update the tracker, commit, start nothing new, leave the session up.
+- A usage window, a break, the end of a working day with the session left up: **checkpoint**,
+  preserving the work while the session continues. Finish, update the tracker, commit, start nothing new, leave the session up.
   **Commit is the step that matters**: it makes any stop safe.
 - A deliberate recycle or a handover: **park**, ending the session so a successor takes over. Take
-  all five steps. A park at the end of the day, or at the human's word to stop, ends in a stop, not
-  a refresh. Before an idle gap longer than the prompt-cache lifetime, shed context depth instead.
+  all five steps. A park at the end of the day (the session is to end), or at the human's word to stop,
+  ends in a stop, not a refresh. Before an idle gap longer than the prompt-cache lifetime (one hour on
+  a subscription), shed context depth instead.
 
 ## The five steps
 
@@ -50,72 +62,112 @@ every turn of a background session. Update the tracker before the commit.
 1. **Finish or cleanly abort the unit in flight, fast.** Start nothing new, not even a fix a review
    just surfaced: write it as a one-line next-session item.
 
-   **Leave any worktree this session entered**: a canonical parks from its primary checkout
-   (`canonicalLaunchDir`). Merge the branch if done (skill `working-in-worktrees`), or keep it and say
-   so in its tracker entry; then `ExitWorktree` either way. Left undecided, the stop can fail
+   **Before a park, commit each running read's brief, and each finished read's full findings, to the
+   register entry's research folder.** A seat that can't write there sends both to the session that
+   keeps its register.
+
+   **Audit what this session leaves running, decide what becomes of each, and report it**; never
+   decide its fate silently. List its subagents (`ListAgents` where it exists; peers are not yours
+   to stop), its background jobs, work dispatched to a peer still expected to report, and every
+   watch it promised a peer (the tracker entry names each). Mark each meaningful work or residue.
+   Kill residue, orphans, and anything at a natural stopping point. You may stop a subagent whose
+   result you no longer need. A park ends your session so that a fresh one can go on; a checkpoint,
+   where the session stays up, does not. A refresh or a stop that follows a park ends every subagent,
+   builders included, so wait for them or stop them first. Let meaningful work run on only at a
+   checkpoint. Park only when ending the session loses no running work.
+
+   Below the critical level, wait for a subagent whose result you need. At the critical level wait
+   for no result. Before you stop a builder, needed or not, have it commit what it has. Where the
+   commit fails, it stages the work. At the critical level, tell it to commit now and wait only for
+   that. Stop every subagent you don't wait for and can't let run.
+
+   Name each one's order, branch and commit in the handoff. For work that is only staged, name the
+   worktree too (skill `working-in-worktrees`, "A stream across sessions"). Before the park, commit
+   what a builder left outside its worktree (a report, a log). Or put its content in the register
+   entry or the handoff. **State the audit's limit:** the Bash sandbox hides other processes from
+   `ps`, so the list is what the session started, not proof the machine is quiet.
+
+   **Then, with no subagent still running, leave any worktree this session entered**: a canonical
+   parks from its primary checkout (the directory its declared launch starts in, `canonicalLaunchDir`
+   in the fleet record). Run `ExitWorktree` with `keep`. Then merge the branch if done (skill
+   `working-in-worktrees`), or keep it and say so in its tracker entry. A stream that goes on keeps one branch
+   name (same skill, "A stream across sessions"). Left undecided, the stop can fail
    (`references/refresh-stop-and-close.md`, "A worktree wedges the stop").
 
-   **Audit what this session leaves running, report it, and ask**; never decide its fate silently.
-   List its subagents (`ListAgents` where it exists; peers are not yours to stop), its background
-   jobs, work dispatched to a peer still expected to report, and every watch it promised a peer (the
-   tracker entry names each). Mark each meaningful work or residue. Kill residue, orphans, and
-   anything at a natural stopping point; let meaningful work run when the park only protects the
-   session against a usage limit. When a refresh or a stop follows this park, wait for your subagents or stop them first, because it ends them. Wait for one whose result you need; stop the others, because the fresh session can't reach them. **State the audit's limit:** the Bash sandbox hides other processes
-   from `ps`, so the list is what the session started, not proof the machine is quiet.
-
    **Then audit what this session made and leaves behind:** each worktree, pushed branch and scratch
-   tree outside its temporary root. Remove each once the work that needed it has landed, in this
-   sitting; record one you keep or cannot remove in the tracker entry with the reason. Commands and
+   tree outside its temporary root. Remove each branch and scratch tree once the work that needed it has
+   landed, in this sitting. A session can't remove a worktree: hand the removal over, as
+   `references/handoff-details.md` says. Record one you keep or cannot remove in the tracker entry with the reason. Commands and
    the watch rule: `references/handoff-details.md`.
 
 1b. **Sweep for loose ends and give each a durable home.** Walk the whole session: unanswered
    questions, findings, promises, "later" items, unverified claims, changes not applied on every
    machine that consumes them, replies you owe. Each goes to its tracker entry, a decision record or a
-   committed file (where a project has no register, one file named under "Read first"); only what fits
-   none goes under "Not written elsewhere". Add any friction you met to the Friction entry in the register
+   committed file. Where a project has no register, that file is the one named under "Read first". Only
+   what fits none goes under "Not written elsewhere". One exception: a reply a peer is blocked on is
+   sent now, before the park ends, since a reply is not new work. Add any friction you met to the Friction entry in the register
    (skill `register-standard`, `references/friction.md`). **Nothing lives only in chat.**
 
-2. **Update the work-tracker entries you touched**, including those from step 1b.
+2. **Update the tracker entries you touched**, including those from step 1b.
 
 3. **Commit everything**, then push only where the repository's push policy allows. Where it needs
-   the human first, commit and stop.
+   the human first, commit and do not push; a park still takes steps 4 and 5. Where the policy
+   allows the push, push each unfinished stream's branch under the stream's name.
 
-4. **Write or refresh a dated handoff and record it as the pointer**, when recycling or handing over.
+4. **Write or refresh the handoff and record it as the pointer**, when recycling or handing over.
    It is not ready until `fleet-canonicals handoff --check <name>` prints `READY`. A pause that ends
    with the same session continuing needs no handoff.
 
 5. **Stop**, when recycling or handing over. Open no new threads. Do not `/compact` at high context
-   fill (cheap only at about 60% or less with a warm cache); a fresh session beats it.
+   fill; a fresh session beats it.
 
-   **Every turn of a background session ends with a statement, never a question.** Record what needs
+   **Clear the presence mark when the human ordered the park or said he is leaving.** Run
+   `fleet-canonicals presence clear <your name>` before `stage`: `stage` wakes the hub, and a live mark refuses its `follow`. Do not clear it at the context
+   gate: only his word, to park or that he is leaving, clears it. A pointer you record does not end
+   the mark. What the mark is: `references/handoff-details.md`, "The presence mark".
+
+   **Every turn of a background session ends with a statement, never a question.** A background
+   session is one started with `claude --bg`, as every seat is. The one exception is a turn that
+   answers the human's own prompt in that session: there, ask them directly. Record what needs
    the human in the tracker (step 1b) and state it: "Pending your decision, recorded in <entry>: A or
-   B." The record keeps the ask reachable after a stop.
+   B." The record keeps the ask reachable after a stop. Where `asks` exists, put the question there
+   too, with `asks add` (skill `fleet-messaging`, section 7).
 
 ## Where the handoff goes
 
-Read the handoff you started from first (`fleet-canonicals handoff <name>`). The new one names its
-basename in its first 15 lines: ``Supersedes `<basename>`.`` The hub, whose shell can write the
-handoffs repository, commits the handoff there: `references/placing-and-pointers.md`.
+Each seat has one handoff file, `<handoffs>/<name>.md`. A new handoff replaces it, and Git keeps the old one. Nothing else points to a handoff. The hub, whose shell can write the handoffs repository, commits the
+handoff there: `references/placing-and-pointers.md`.
 
-**Any other seat stages.** Draft under `$TMPDIR`, never the shared temporary root (`/tmp/claude/`).
-Run `fleet-canonicals stage <name> <draft> [--kind checkpoint]`: it copies the draft to
+**Any other seat stages.** Write the handoff in `$TMPDIR`, never the shared temporary root (`/tmp/claude/`),
+and run `fleet-canonicals stage <seat> <file> [--kind checkpoint]`. Write no "What follows this park" line in a
+checkpoint: `follow` would take it for a park. `stage` sends nothing. The hub learns of a park from
+`fleet-wait`, which prints `event staged <file>` for a file staged while it waits. Send the hub a message only where it
+doesn't run `fleet-wait`. To tell, run `fleet-wait --armed`: the hub runs it when the hub's name is listed under `armed:`.
+When you can't tell, send the message. Run the check below, then end your turn. `stage` copies the draft to
 `$FLEET_STATE/handoff-staging/` and records the pointer. A refusal means nothing was staged: fix the
-draft and stage again. `stage` refuses a `Supersedes` line that does not name the current handoff (it
-prints the line to add) and, where `stage-check` is configured, a draft that fails the handoffs
-repository's commit gates. Parking while the hub is down is fine, but `$FLEET_STATE` is backed up
+draft and stage again. Where `stage-check` is configured (a check the domain sets, run on the draft at `stage`), `stage`
+refuses a draft that fails the handoffs repository's commit gates (a refused real word: `references/handoff-details.md`). It
+records the draft's "What follows this park" line, and `fleet-canonicals status` shows it beside the seat while it is
+stopped: `back at 06:00`, `on Jeremy` or `on <event>`. Parking while the hub is down is fine, but `$FLEET_STATE` is backed up
 nowhere, so **say in the handoff that it is still staged**.
 
-**Never use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** The test is
-whether the human intended the block, not whether the gate let you.
+**Never use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** A block holds for every
+route to the same action: a sandbox refusal, a deny rule, a hook. Don't do the blocked action another way,
+even when another tool lets it through. Leave that step undone and name the block in the handoff.
 
 **Cite every decision record with its log's prefix** (`ACME-ADR-0015`, not `ADR-0015`) where the
 handoffs repository cites several logs. **Type a pointer path; never resolve it with a glob.**
 
+## When you start
+
+The launcher shows you any order first, then the messages left for you, then the handoff. If a message cancels or changes the order, follow the message. Otherwise do the order first. Then read the entries that the handoff names (`fleet-canonicals handoff <name>` prints it). Trust the handoff, and check again only what could have changed since it was written.
+
 ## Check it before calling it ready
 
-**No seat tells the human or the hub its handoff is ready until `fleet-canonicals handoff --check
-<own name>` prints `READY`.** It changes nothing. Run it as the last step before the message that
-says ready, not at staging: the commonest refusal is work done after the park. `NOT READY` prints the
+**A handoff is not ready until `fleet-canonicals handoff --check <own name>` prints `READY`.** It
+changes nothing. Run it last, after `presence clear` (step 5), `stage` and any work done since, then end your turn. Where you
+tell the human yourself that the park is ready, run it first. The commonest refusal is work
+done after the park. `NOT READY` prints the
 refusal a refresh would print and exits nonzero; answer it with a new park (a fresh `stage`, so a
 fresh stamp). An addendum or a re-recorded `--set` does not move the stamp.
 
@@ -130,7 +182,6 @@ Four parts, as headings, in this order (skill `handing-over-work`), on one page 
 # project-a-canonical park, 2026-01-14 (20:14)
 
 **Parked 2026-01-14 20:14 EST.**
-Supersedes `2026-01-14-0930-project-a-canonical-park.md`.
 
 ## What follows
 **What follows this park: (1) refresh now.** The hub acts on it.
@@ -145,40 +196,13 @@ Supersedes `2026-01-14-0930-project-a-canonical-park.md`.
 - The human is halfway through resetting the token.
 ```
 
-### A time, not just a date
+### Stamp, scratch and workarounds
 
-Read the clock with its own command (`date +%H:%M`) before typing the header stamp; never estimate
-it. A stamp later than the staging moment dates the park before it happened. Write absolute times in
-the body ("committed at 18:32", not "earlier"), and cite when another document was written. A new
-file's name carries local `HHMM` after the date, as `stage` writes it.
-
-### State goes in the entry, and nothing is deferred to another handoff
-
-Each piece of work's state goes in its tracker entry: where it stands, the next step, any unmerged
-branch, anything promised to another session, and for work in phases the plan's path and current
-phase. The handoff only points to the entry. **Copy nothing from the handoff you started from.** If it
-still matters, put it in its entry; if it fits none, finish it, add an entry where you may, put it
-under "Not written elsewhere", or drop it.
-
-**Never send the successor to an earlier handoff**: not "the 13:17 handoff stands except where this
-one updates it", not a file name of an earlier park. Only the `Supersedes` line names another handoff.
-
-### Nothing the successor needs lives in scratch
-
-Cite no scratch path (session scratch, an exchange folder, `$TMPDIR`) for anything the successor
-needs: commit the draft, result or measurement first, and cite that. A scratch line nothing depends
-on carries `scratch-ok: <why nothing depends on it>`. "Held for approval" is not a reason.
-
-### A workaround is reported as a defect, never taught as the method
-
-When the sitting got past a block by a route a standing rule forbids or never sanctions (a second
-clone, an unsigned commit, a hand-edited deployed file), the handoff names it as a defect, with the
-rule it broke and the sanctioned route; the block goes to whoever owns the rule. It never reads as
-instructions to repeat.
+Read the clock with its own command (`date +%H:%M`) before typing the header stamp; never estimate it. For an unmerged branch, name the branch and its commit, never a worktree as the place to go on. A next step that publishes, sends or deletes names the check that shows it is still to do. Cite no scratch path for anything the successor needs: commit the draft, result or measurement first. Name a workaround past a block as a defect, never as the method. Full rules: `references/handoff-details.md`, "Stamp, scratch and workarounds".
 
 ### What follows the park
 
-One line under "What follows", within the first 15 lines, and again in the park message to the hub.
+One line under "What follows", within the first 15 lines.
 It opens exactly `**What follows this park: (N)` and names one of three:
 
 1. **Refresh now, to continue working.**
@@ -187,18 +211,33 @@ It opens exactly `**What follows this park: (N)` and names one of three:
 
 For example: `**What follows this park: (2) stop, brought back up tomorrow morning.**`
 
-**A seat the human is working with live says so on the line** and in every report to the hub:
-`**What follows this park: (1) refresh now, held: the human is working live with this seat.**` A prose
-note does not count: the hub follows the line.
+**A seat that stops because it is idle gives its reason below this line.** Skill `running-the-fleet`, "Why is this
+seat idle?", has the steps to take first and the reason's parts.
+
+**A seat the human is working with live says so on the line, whichever of the three it names.** Say it
+too in each message to the hub that reports the park or says it is ready: `**What follows this park: (1) refresh now, held: the human is working
+live with this seat.**` A prose note does not count: the hub follows the line.
+
+**A seat the human is in is refused a refresh or a stop while its presence mark is live**, whatever its line
+says: `references/handoff-details.md`, "A held seat".
 
 **A refresh is for a seat that keeps working now.** A park at the end of the day, or at the human's
-word to stop, is (2) or (3), never (1). Where the hub acts on parks, the last action, once the handoff is recorded, is
-the park message to it with the line. Where the human does, or the seat may request its own refresh:
+word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` sends nothing: the hub's
+`fleet-wait` prints `event staged <file>`. Where the human acts on them, or the seat may request its own refresh, open
 `references/refresh-stop-and-close.md`. End that turn on a statement.
+
+- **A seat that changes its handoff restages before it reports "parked".**
+- Stage after your last work. A handoff that must change is staged again.
+- When you act on a message after you staged, stage again before you stop.
+- Where the hub doesn't run `fleet-wait` (the test is under "Where the handoff goes"), send it a message that says you
+  parked, after your last staging.
+- When your handoff must change after the hub has your park, by your message or its `fleet-wait`, tell the hub before
+  you stage again.
 
 ## When the coordinating seat parks
 
 Before its refresh it tells every live canonical to hold messages for it: `references/coordinating-seat.md`.
+That hold notice asks each peer to act, so it is sent. It is not a park message. It does not say the park is done.
 
 ## Closing the outgoing session
 

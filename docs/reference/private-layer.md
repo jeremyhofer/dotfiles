@@ -122,6 +122,21 @@ a private `zshenv` must not prepend a directory holding `node` or `python3` ahea
 such correction. A Claude Code session gets the same order from the base's SessionStart hook,
 `claude-mise-path-hook`, whatever `PATH` it inherited.
 
+In such a session, `mise` is a shell function that the same hook defines. It runs
+`mise-fixture-guard`, which refuses a mise run that would write a test fixture into the machine's own
+mise state.
+
+- A fixture run is one whose directory is temporary: `/tmp`, `/var/tmp`, `$TMPDIR` or
+  `~/.cache/agent-scratch`.
+- There, `MISE_STATE_DIR` must point into a temporary directory. The refusal prints the `export` line
+  to run, and the `mise trust` line for a config that mise then calls untrusted.
+- A run in a real checkout is never refused.
+- A `-C` or `--cd` of mise's own names the run's directory. One after the task's name in `mise run`
+  belongs to the task, and the guard does not read it.
+- The guard sees only a `mise` that the Bash command itself calls. It misses one in a script, behind
+  `env` or `timeout`, by absolute path or through a shim.
+- There is no seam and no switch.
+
 **Shims first can shadow a binary a privilege tool approves by exact path.** A privilege-management
 tool may approve elevation only for one binary's path, such as `/usr/bin/keytool` under `sudo`. A
 runtime mise installs can bring a shim of the same name (a JDK brings `keytool`), and with the shims
@@ -216,6 +231,28 @@ cask "slack"
 them with a number prefix (`20-mount.sh`, `60-services.sh`). Each runs under `sh`; the base prints
 "core only" when the directory is absent.
 
+## Refusing `chezmoi-overlay update`
+
+`update` pulls and applies in one command, and runs no `apply` hook. The base refuses `chezmoi update`
+through a hook in its own generated config, which the private layer's instance does not read. A newly
+scaffolded layer's `.chezmoi.toml.tmpl` has the table below already. Add it to an older layer's
+`.chezmoi.toml.tmpl`, then run `chezmoi-overlay init`:
+
+```toml
+[hooks.read-source-state.pre]
+    command = "/bin/sh"
+    args = ["-c", '''
+[ "${CHEZMOI_COMMAND-}" = update ] || exit 0
+echo 'chezmoi-overlay update is refused: its apply skips the apply hooks. Nothing was applied. Run these two:' >&2
+echo '  chezmoi-overlay update --apply=false' >&2
+echo '  chezmoi-overlay apply' >&2
+exit 1
+''']
+```
+
+The hook runs at every command that reads the source state, `diff` and `cat` included. Keep it
+inline. A checkout older than the config may lack a script, and a failing hook stops the command.
+
 ## Claude Code
 
 ### Instructions: `~/.dotlocal/claude/CLAUDE.md`
@@ -227,18 +264,70 @@ says. A machine that wants no such file sets `startFileImport = false`, and the 
 `~/.claude/CLAUDE.md`. A machine that keeps the file, such as one with an employer's rules in it, checks it
 against the start file before it takes an update.
 
-### Context cap: `~/.dotlocal/claude/context-cap-percent`
+### Auto-compact window: the base pins it; the context cap is retired
 
-Optional. One whole number from 1 to 100. The base's `modify_settings.json` writes it into the user
-settings as `env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`. Claude Code then compacts every main session and
-subagent when its context reaches that percentage of the auto-compact window, which is about 967k
-tokens on a model with a 1M-token window. A lower cap means shorter sessions: fewer tokens re-read on
-every request.
-- It is a plain setting, so a machine whose settings allow no custom hooks can use it. Claude Code
-  ignores a value above its default percentage, so the cap can only lower the threshold.
-- With no file, the base removes the key, so a value set any other way does not survive an apply.
-- A malformed file is reported during the apply and changes nothing.
-- `CLAUDE_CONTEXT_CAP_FILE` points at another path.
+The base's `modify_settings.json` declares `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "400000"` for every
+machine. Each session then compacts at the same size on every Claude Code build: near 367k on a 1M
+model, or at the model's own window when that is smaller.
+- Without it, the window is 1M before Claude Code 2.1.334 and, from 2.1.334, 400k on most 1M models.
+- The variable outranks the `autoCompactWindow` setting, `/autocompact` and `--autocompact`. Neither
+  command can change the window for one session; a subagent's own `autoCompactWindow` may lower it.
+- The 367k figure is documented for the auto setting at 400k. The same trigger for the pinned value
+  is inferred.
+- A domain that needs another window declares the key in its settings fragment (below), as a string
+  of digits from 100000 to 1000000, and the fragment's value wins. A gateway that stops at 200k is one
+  such case. A value outside that range is dropped with a line on stderr: Claude Code ignores a
+  window under 100000 and falls back to its build's default.
+
+The old context cap, `~/.dotlocal/claude/context-cap-percent`, is no longer read. It set
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, a percent of the window, so beside the pinned 400k window a cap of
+50 would compact near half of the 367k trigger, about 183k.
+- The base removes `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` from the live env at every apply. A background
+  session keeps it until the Claude daemon restarts and the session is launched again (below, the
+  env-change lines). Before build 2.1.329, an ordinary session (not a background one) keeps it
+  until it restarts.
+- A leftover cap file (or `$CLAUDE_CONTEXT_CAP_FILE`) is named on stderr at every apply until it is
+  gone. Delete it from the private layer's source, and list its target in that layer's
+  `.chezmoiremove`: chezmoi leaves a deployed file in place when its source goes.
+- A fragment that declares `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` has the key dropped, with a line on
+  stderr.
+- `fleet-canonicals` takes the key out of every seat launch. It drops a copy inherited from the
+  environment of a session started under the old settings. It drops one in a seat's
+  `canonicalLaunchSettings` file with a line, since `--settings` outranks the user settings.
+
+### The env-change lines: a removed `env` key needs a daemon restart
+
+A background session inherits the process environment of the Claude daemon that started it. Claude
+Code puts a variable that no settings source sets back to the value its process started with. So a
+key an apply removes stays set in a background session until the daemon restarts and the session
+is launched fresh. This was seen on 2026-12-21. An added or changed key is not measured.
+
+When the merged `env` differs from the live file's, the merge prints up to two lines on stderr. No
+line names a value, and no line stops the apply or changes what it writes.
+
+- `modify_settings.json: Claude env keys removed (...)` names each removed key, a retired key
+  included, and gives the step below.
+- `modify_settings.json: Claude env keys added or changed (...)` names each added or changed key
+  and its kind. It says that is not measured for a background session, and gives
+  no step. On a new machine every key reads as added, so no step prints.
+
+The step is for the person at the machine, to run after the apply has finished. The lines also print
+on `chezmoi diff` and `chezmoi status`, which run this script too, and a restart before the apply
+achieves nothing. A session cannot run it: the step runs outside every Claude session, and the stop
+ends every background session.
+
+1. Park each long-running session that can park. The stop ends every background session on the
+   machine, parked or not.
+2. At the machine itself, in a plain terminal outside any Claude session and not over SSH, run
+   `claude daemon stop --any`.
+3. Launch each background session fresh. Where it is a fleet seat that parked, run
+   `fleet-canonicals refresh <name>`. Where it is a seat that could not park, run
+   `fleet-canonicals resume <name>`.
+
+A session launched before the restart keeps the old value until it is launched again. The lines
+compare only `~/.claude/settings.json`. A key removed from managed settings, or from a seat's
+`canonicalLaunchSettings` file, prints no line and needs the same step by hand. Skill
+`claude-config-layers` has the rule.
 
 ### Settings: `~/.dotlocal/claude/settings-declared`
 
@@ -264,13 +353,47 @@ EOF
 Rules the merge imposes:
 
 - **Arrays replace.** A declared array overwrites the live one, which is right for lists the app
-  never writes (deny rules, hooks).
+  never writes (sandbox paths, hooks).
 - **The three sandbox grant arrays are joined with the base's.** The base declares the grants its
   own tools need (`.chezmoidata/sandbox-grants.toml`); for `sandbox.filesystem.allowWrite`,
   `sandbox.excludedCommands` and `sandbox.network.allowedDomains` the merge joins the base's entries
   and the fragment's, base first, an entry both declare kept once, and the join replaces the live
   array. So list only this domain's own grants here, never the base's; a grant added by hand to the
-  live file is reverted on the next apply ([`sandbox-grants.md`](sandbox-grants.md)).
+  live file is reverted on the next apply ([`sandbox-grants.md`](sandbox-grants.md)). `sandbox-grants
+  check` reports as `EXPOSED` a write entry here that reaches a path marked `keptOut` in
+  `.chezmoidata/sandbox-grants.toml`. Narrow it here. Delete a file-tool allow rule, such as
+  `Edit(...)` or `Write(...)`, from the live file as well, because the apply only appends to it.
+- **`permissions.deny` is joined with the base's.** The base denies the file tools every `.jsonl`
+  file under `~/.claude/projects`, the session transcripts, which a resume loads. It also denies
+  every session writes to three of the folders under `~/.cache` whose content runs outside the sandbox
+  ([`sandbox-grants.md`](sandbox-grants.md#cache-folders-the-base-denies-writes-to)).
+  It denies them `~/.claude/settings.json` and `~/.local/state/sandbox-lock`, the sandbox lock's state, too. Write each
+  rule as `Edit(...)`: Claude Code matches no `Write(<path>)` rule, and `Edit` covers the Write tool.
+  The merge joins the base's rules and the fragment's, base first, a rule both declare kept once, and
+  the join replaces the live list. So list only this domain's own rules here. A fragment that declares no
+  deny list gets the base's rules followed by the live file's, so no rule a machine held is lost.
+- **A deny value that cannot be meant is dropped.** `sandbox.filesystem.denyRead`,
+  `sandbox.filesystem.denyWrite` and `permissions.deny` count only as a list of text entries, none of
+  them blank, `null` or `<no value>`, and `sandbox` and `sandbox.filesystem` never as `null`. Any other
+  value is dropped with one line on stderr that names the key, and the live denies stand. An empty list
+  `[]` removes a list's live entries.
+  A fragment that needs a path inside one of the four places declares it in
+  `sandbox.filesystem.allowRead`, or in the managed settings where they set
+  `allowManagedReadPathsOnly`. Name the path itself. An `allowRead` entry that is one of the places,
+  or a folder above one, cancels the lock there. `sandbox-lock status` says so.
+  The lock needs a sandbox that is on. `status` also names `sandbox.enabled` false, or set in neither the
+  user nor the managed settings, and `sandbox.filesystem.disabled` true. It does not read a project's or
+  a launch's own settings, and one of those may turn the sandbox on.
+- **`sandbox.filesystem.denyRead` is joined with the base's too.** The base hides four places from
+  every sandboxed command (the sandbox lock), listed as data in `.chezmoitemplates/sandbox-lock.linux`.
+  A fragment's own `denyRead` joins that list, base first, an entry both declare kept once. The join
+  replaces the live array. List only this domain's own entries (live data, snapshots), never the base's.
+  A fragment that fails, or that declares no `denyRead` list, gets the base's entries followed by the
+  live file's. So no path the domain had hidden opens. A fragment that stops declaring the list
+  therefore hides its old paths until each is deleted from the live file.
+  A fragment can no longer drop a base entry by declaring a list. The person takes the lock out with
+  `sandbox-lock off`; an apply after that leaves the base's entries out and keeps the fragment's.
+  macOS has none of the base's entries.
 - **Never declare `permissions.allow`** (the app appends to it as permissions are granted; declaring
   it would discard them) **or `model`** (an enforced default belongs in the machine's managed
   settings).
@@ -291,8 +414,10 @@ Rules the merge imposes:
 - **`retiredEnv`** lists `env` keys to remove from the live file, for a key the fragment once
   declared and has dropped: the merge can only add, so a dropped key would otherwise stay set on
   every machine an earlier apply reached. A key that a layer still declares (the base, the
-  fragment, or the base's context cap) is kept with its declared value, so this list cannot strip
-  the base's own `env`. A running session keeps a removed key until it next starts.
+  fragment) is kept with its declared value, so this list cannot strip
+  the base's own `env`. A background session keeps a removed key until the Claude daemon restarts
+  and the session is launched fresh. Its own next start inherits the daemon's old environment. The
+  apply prints the step (the env-change lines, above).
 - Managed settings (`/etc/claude-code/managed-settings.json`, or the macOS equivalent) outrank this
   file; a key they enforce cannot be changed from here.
 - A fragment that fails or prints anything but a JSON object is skipped with a warning; the base's
@@ -315,7 +440,7 @@ subscription with `claude-usage-override set`; a private layer supplies nothing 
 Some base skills end by pointing at a fragment with this domain's specifics (its hosts, layout,
 incidents). Currently: `brew-and-brewfiles`, `canonical-takeover`, `claude-config-layers`,
 `cross-platform-tooling`, `dotfiles-layout-and-bootstrap`, `dotfiles-update`, `fault-isolation`,
-`fleet-messaging`, `kb-tier0-writes`, `naming-build-tasks`, `overlay-doctor`, `parking-and-handoff`,
+`fleet-messaging`, `naming-build-tasks`, `overlay-doctor`, `parking-and-handoff`,
 `register-standard`, `seam-review`, `spellcheck-standard`, `vetting-tooling`, `visual-baselines`,
 `working-in-worktrees`. A missing
 fragment means the generic skill stands alone. Write it as plain
@@ -375,8 +500,9 @@ written by the owner (`chmod 600`) and never committed.
 
 | File | Read by | Holds | Without it |
 | --- | --- | --- | --- |
+| `~/.config/dotfiles/alert` | `tests/apply-suites.py`, `fleet-canonicals resume-at` | an executable, run with one argument, the message: it tells the machine's owner | nothing is sent; the log or status file still holds the result |
 | `~/.config/dotfiles/nightly-busy` | `tests/apply-suites.py nightly` | an executable, run with no arguments: what else is loading the machine, one line per item of work and exit 0 (busy), or exit 1 (idle); anything else is "cannot tell" and never holds the run. The nightly run waits, at most an hour, while it answers busy, and records what it names during the run in `nightly-audit.last` and the alert | the nightly run starts at once and notes nothing |
-| `~/.config/fleet-canonicals/config` | `fleet-canonicals`, `fleet-slot` | `key = value` lines: `slot-arbiter` (`fleet-slot`: who may grant the timing slot, a list; unset, `director-canonical` once the fleet record declares it for this machine; empty, or unset with no director declared, means no arbiter: first come, first served), `handoffs` (where `place` puts staged handoffs), `handoffs-search` (the tree searched for a placed copy), `hub` (the session that places), `place-commit` (`true` commits placed handoffs in the repository holding the directory), `autostart-default` (`true` or `false`: whether a bare `up` starts a canonical whose fleet-record entry sets no `canonicalAutostart`; unset means `true`, so a machine that sets nothing starts every one), `remote-control` (`true` launches every canonical with `--remote-control <name>`; a canonical's `canonicalRemoteControl` overrides it), `stage-check` (an executable `stage` runs on each draft; non-zero refuses it), and the request queue's keys, among them `request-any` (requesters who may request any canonical's action), `never-touch` (canonicals the queue never acts on; by default the hub seat) and `allow-self-refresh` (`true` serves a seat's request for its own refresh; by default `false`), all listed with their defaults in `fleet-sessions.md` ("Letting a coordinating seat refresh itself" sets the last two) | sessions launch and close as usual; `place` refuses and `status` skips its unplaced-handoff check |
+| `~/.config/fleet-canonicals/config` | `fleet-canonicals`, `fleet-slot` | `key = value` lines: `slot-arbiter` (`fleet-slot`: who may grant the timing slot, a list; unset, `director-canonical` once the fleet record declares it for this machine; empty, or unset with no director declared, means no arbiter: first come, first served), `unlanded-limit` (`fleet-readout unlanded`: a seat with more branches waiting to land, not counting those another one contains, is marked; default 2), `handoffs` (where `place` puts staged handoffs), `handoffs-search` (the tree searched for a placed copy), `hub` (the session that places), `place-commit` (`true` commits placed handoffs in the repository holding the directory), `autostart-default` (`true` or `false`: whether a bare `up` starts a canonical whose fleet-record entry sets no `canonicalAutostart`; unset means `true`, so a machine that sets nothing starts every one), `remote-control` (`true` launches every canonical with `--remote-control <name>`; a canonical's `canonicalRemoteControl` overrides it), `stage-check` (an executable `stage` runs on each draft; non-zero refuses it), and the request queue's keys, among them `request-any` (requesters who may request any canonical's action), `person-name` (the human's name, and a layer must set it for `idle set` and `land waits` to refuse `waits on <name>`: they refuse a wait that names it with fewer than two other words; unset, no name is taken for the human's), `idle-wake-seats` (the seats whose `fleet-wait` names idle and blocked seats; unset, the director; empty, none), `idle-wake-minutes` (20) and `blocked-wake-minutes` (5), `never-touch` (canonicals the queue never acts on; by default the hub seat) and `allow-self-refresh` (`true` serves a seat's request for its own refresh; by default `false`), all listed with their defaults in `fleet-sessions.md` ("Letting a coordinating seat refresh itself" sets the last two) | sessions launch and close as usual; `place` refuses and `status` skips its unplaced-handoff check |
 | `~/.config/fleet-machine/profile.toml` (or `$FLEET_MACHINE_PROFILE`) | `loop-time curve` | what is true of this one machine for timing measurements, as TOML with `schema = 1`: `[guards]` (`locks`, directories with a pid file, and `queues`, directories of waiting work, each `{ name, path }`; a held guard keeps a curve's quiet wait going, and one still held at its timeout ends it, exit 4), `[power] keep-awake` (macOS: run under `caffeinate -i`) and `[figures."PROJECT/LOOP"]` (`knee`, `ceiling`, `curve`, `base`: measured figures; `loop-time report --curve ID --profile-stanza` prints the table, to be committed to the layer's source, never written on the machine). Resources such as CPU count are read live, never stored. `loop-time --help` has the schema | `curve` uses the machine's resources alone; a profile with an unknown key or a missing field exits 2 naming it |
 | `~/.config/hc-status/keys` | `hc-status`, `alert-digest` | one `<project label> <read-only API key>` line per Healthchecks project; a secret, owner-written | `hc-status` names the path and format and lists nothing |
 | `~/.config/ntfy-inbox/topics`, `~/.config/ntfy-inbox/token` | `ntfy-inbox`, `alert-digest` | the topics to keep, one per line (an optional `server https://host` line replaces `ntfy.sh`); an optional access token, a secret, refused unless `chmod 600` | `ntfy-inbox` refuses to run, naming the path to create |
@@ -387,6 +513,10 @@ manifest" below), which say which sessions exist and which machines run them. Ea
 has an environment variable that overrides it for one run (`fleet-canonicals --help`). `alert-digest`
 is meant for a Claude Code hook the private layer declares in its settings fragment; where hooks are
 not permitted it can be run by hand.
+
+Where the manifest gives a seat `canonicalRole: director`, every launch's first prompt shows
+`standing-stops.md` from that seat's request folder. No layer deploys the file: the director writes it
+(`fleet-sessions.md`, "The standing stops").
 
 ## Session launches: `~/.dotlocal/fleet-canonicals/launch.env`
 
@@ -456,6 +586,44 @@ miserc holds the two lists only. The file's changes reach the miserc through the
 # ~/.dotlocal/mise/miserc.extra.toml
 override_tool_versions_filenames = ["none"]
 ```
+
+## A private registry's token: `~/.dotlocal/wt-bootstrap/registry-env`
+
+For a domain where only a command run with a named mise environment (`MISE_ENV=<name>`, which loads
+mise's `config.<name>.toml`) gets a package registry's read token. `wt-bootstrap`, which installs a
+new worktree's dependencies, then asks for it, for the installs that need it. The path is
+`$WT_BOOTSTRAP_REGISTRY_ENV`, else the file above. One entry per line, three fields separated by
+spaces or tabs; blank lines and `#` comments are ignored:
+
+```text
+# <mise environment> <registry host> <token variable>
+example registry.example.test EXAMPLE_REGISTRY_TOKEN
+```
+
+Without the file, or with no entry, nothing changes. Any other line stops `wt-bootstrap` with a
+message, before anything installs: a wrong number of fields, an environment name outside letters,
+digits, `.`, `_` and `-`, a host that is not a bare host name, or a name no variable can have.
+
+**Which install is asked for.** The one whose own lockfile holds a URL on the host, as `://host/` or
+`://host:port/` (letter case ignored): `package-lock.json` (or `npm-shrinkwrap.json`),
+`pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`. Only that install gets `MISE_ENV`, added to the
+caller's own if set. A lockfile that matches entries of two environments is refused. Two cases are
+not detected, and such an install runs as it would without the file:
+
+- a binary `bun.lockb`, which is said in one line;
+- a lockfile that records no URL for a registry's packages: yarn berry records none, and pnpm omits a
+  tarball URL of the registry's standard form. Nothing is said.
+
+**What it needs.** The install runs as mise's shim by its full path (`$DOTFILES_MISE_SHIMS`, else
+`${MISE_DATA_DIR:-~/.local/share/mise}/shims`), because a plain command gets no environment inside a
+program that mise started. Before it, the variable must be non-empty: already so in the caller, or so
+under `mise -C / x`. The check therefore reads mise's global configuration only, so keep
+`config.<name>.toml` there, not in a project or a parent directory of one. A missing shim, a missing
+`mise` or no value stops the run, nothing installed. mise's own message is not shown by the check,
+because it can quote a line of the token file. The value is never read into the script.
+
+**The token is inherited.** Everything the install starts gets it, a dependency's install scripts
+included. That is accepted for now.
 
 ## Task-name allowances: `~/.dotlocal/lint-tasknames/allowances.toml`
 
@@ -733,6 +901,12 @@ because a placeholder pattern would start refusing commits. In short:
   repositories' commits; a `private` repository still cannot push them to a destination
   `git-leak-policy` does not declare private. Blocked everywhere else.
 
+A person's name that must not be published is a sensitive term: add it as one more alternative, such
+as `\bGiven Family\b`. The guard refuses it in an added line and in a commit message, at commit and
+at a push to a public destination. It does not scan a commit's author line, or a line a commit leaves
+unchanged. A changed line counts as added, so do not list a name the public repository already
+carries. With no list, the guard says nothing about names.
+
 Each pattern file holds ONE extended regex on its first non-comment line; put alternatives in it
 with `|`. Test a pattern before relying on it:
 
@@ -748,6 +922,12 @@ the `probe-marker=` token from `git-leak-policy` to prove the guard refuses it.
 
 `~/Devel/mani.yaml`, the domain's repository set and the declarations about each repository:
 [`fleet-manifest.md`](fleet-manifest.md).
+
+A seat's own text is its duties file: the file `canonicalDuties:` names, relative to the seat-settings
+root, ten lines at most; longer standing context belongs in the repository's own context file or its
+register. The base reads no notes-tool config (the old `kb` config under `~/.config/kb/`, with its `root`)
+and no `KB_ROOT`, and it has no key for a seat's own record, no `kbDomain:` key and no `fleet-repo link` verb: a
+layer that still carries any of them drops them (the changelog entry of 2026-12-18).
 
 A project's own Claude Code settings, such as the extra directories its sessions may write, live in
 one plain JSON file per project, in settings.json's own shape, which the project's entry points at:
@@ -808,9 +988,10 @@ Code ignores every write, command and host grant (`allowWrite`, `excludedCommand
 Code's sandboxing page, "Repository settings under an admin-required sandbox", v2.1.285 and later).
 On such a machine a seat's grants go in its launch file (`canonicalLaunchSettings`, passed with
 `--settings`) and grants every seat needs in the user settings fragment; `claudeLocalSettings` and
-`claudeDirSettings` remain for deny and permission rules. The changelog entry of 2026-11-30
-("sandbox grants on a machine with a managed policy") has the steps. [`sandbox-grants.md`](sandbox-grants.md) has
-the layers in full, and `sandbox-grants check` reports each such grant as `INERT` on a machine whose
+`claudeDirSettings` remain for deny and permission rules. The 2026-11-30 entry
+("sandbox grants on a machine with a managed policy") in
+[`CHANGELOG-2026-11.md`](../../CHANGELOG-2026-11.md) has the steps.
+[`sandbox-grants.md`](sandbox-grants.md) has the layers in full, and `sandbox-grants check` reports each such grant as `INERT` on a machine whose
 sandbox is admin-required.
 
 **The root's `settings.local.json` is shared.** Claude Code reads it for every session in the
@@ -827,8 +1008,8 @@ rule that grants a whole tool (`Bash`, `Bash(*)`) or names a protected directory
 root's file may hold none, because Claude Code saves approvals into the same arrays there. Each rule
 declared is still a change to that session's permissions, approved by a person rule by rule.
 Resolve the second by moving its sandbox grants into
-the directory's declared file and deleting it. Skill `claude-config-layers` (§5a) has the file
-table.
+the directory's declared file and deleting it. Skill `claude-config-layers` (§5a) has the rule, and
+its `references/subdirectory-sessions.md` has the file table.
 
 ## The writing check: `.writing-standard` and the PostToolUse hook
 
@@ -853,6 +1034,29 @@ them, and each has a seam. Both only report; neither refuses anything.
 `WRITING_LINT_CONFIG` overrides the Vale config path (the suites use it). Without Vale installed,
 `writing-lint` prints one line saying the check did not run, and the hook prints nothing.
 
+## Mutant tests: `tests/mutants.map`
+
+A mutant test replaces one piece of a tool's text in a copy and expects a suite to fail against it.
+`mutant-text-check` reads a repository's `tests/mutants.map` and refuses a mutant whose text is gone
+from its tool, without running a suite or a tool. Its `--help` has the line forms.
+
+- **Supplied by a repository.** A private layer that keeps mutant tests ships its own map, and runs
+  `mutant-text-check --root <its checkout>` from its own gate.
+- **The scan.** A `*.py` or `*.sh` beside the map that defines a mutant helper needs a line, a form
+  or `none <reason>`. A missing line fails the check. A helper is a function whose name holds
+  `mutant`, or is `mutations` or `mutate` (a `test_` function never is), or a module-level `MUTANTS =`.
+- **A list a function builds.** `list <function>.<name>` (`list mutations.cases`) reads a list
+  literal assigned to `<name>` inside any `def` of that name, at any depth of the module, and any
+  `+=` of a list literal to it there. A plain selector still means a module-level list.
+- **A nested list of pairs.** `find={N[*].M}` takes item M of each inner tuple of field N, so an
+  element `(what, [(old, new), ...], test)` gives one find text per pair, each checked as `count`
+  says and named in a `STALE` or `AMBIGUOUS` line. Only `find=` takes it, once per template. An
+  element the form cannot read (a nested field that is not a literal list, or an inner item too short)
+  counts in `unread=`.
+- **The unread count.** A line's `unread=N` counts the mutants the check cannot read, such as
+  helper-built ones. A test file whose count differs from its lines' sum fails the check.
+- **With no map** the check exits 2. A repository without mutant tests does not run it.
+
 ## Spelling (Neovim)
 
 nvim's spell files are `~/.config/nvim/spell/private.utf-8.add` (the domain's words) and
@@ -875,7 +1079,40 @@ applied and nothing downstream moves. `overlay-doctor` (Tier T) checks each row 
 | `Devel/mani.yaml.tmpl`, declaring `claudeLocalSettings:` or `claudeDirSettings:`, and the files they point at | `run_onchange_after_apply-project-claude-settings.sh.tmpl`, hashing the manifest and every project file, and calling the base's `claude-project-settings` | `overlay-skeleton/opt-in/` | opt-in |
 | `dot_dotlocal/skill-externals.yaml` | `run_onchange_after_sync-skill-externals.sh.tmpl`, hashing it | `overlay-skeleton/` | required |
 | `Devel/mani.yaml.tmpl` declaring `miseTrust:`, or `dot_dotlocal/mise/miserc.extra.toml` | `run_onchange_after_trust-mise-configs.sh.tmpl`, hashing both and calling the base's `mise-fleet-trust`, rendered empty until the layer's own `miseActive` is true (chezmoi data is per instance, so set it with the base's) | `overlay-skeleton/opt-in/` | opt-in |
-| `tests/run-all.sh`, or an `nx.json` with `tests/apply-suites.py` to run the suites through Nx | `run_onchange_install-test-gate.sh.tmpl`, calling the base's `install-test-gate` | `overlay-skeleton/opt-in/` | opt-in |
+| `tests/commit-gate`, or `tests/run-all.sh`, or an `nx.json` with `tests/apply-suites.py` to run the suites through Nx | `run_onchange_install-test-gate.sh.tmpl`, calling the base's `install-test-gate` | `overlay-skeleton/opt-in/` | opt-in |
+
+**What the commit gate runs.** An executable `tests/commit-gate`, run alone when the layer has one,
+may run less than every suite; keep the full run in the layer's land gate. A `commit-gate` that cannot
+run is said in one line and the full run takes its place; with no full run, the commit is refused.
+The gate can keep its own `tests/coverage.map` (the form is in the base's). It runs `suite-map check`
+first, then `suite-map suites-for -- <path>...` for the changed paths, and runs every suite on any
+status but 0, from either command. The map should claim itself in a `core` line
+(`core tests/coverage.map`), so that a change to it runs every suite: a commit that deletes a file
+together with its line cannot be judged otherwise. Its suites are those git's index lists, so add a
+new one before its line passes. `check` does not find a suite that reads a file at
+the root or in `tests/` without claiming it. Without `commit-gate`, the hook runs the suites as the
+table says.
+
+**The paths a commit gate reads.** The hook clears git's variables, so a plain `git diff --cached`
+shows the repository's index, which is not what `git commit -a` or `git commit <path>` commits. The
+hook names the commit's index in `TEST_GATE_INDEX_FILE`, and the reading line is
+`GIT_INDEX_FILE="$TEST_GATE_INDEX_FILE" git diff --cached --name-only --no-renames -z`. Unset (a run
+by hand), the gate reads the normal index. Set to a file it cannot read, the gate runs every suite;
+git reads a missing index as an empty one, so the gate checks the file first. `suite-map` reads the
+variable itself. The gate's suites inherit it, so a gate unsets it for a suite that runs `suite-map`
+on another repository. This does all three:
+
+```python
+import os, subprocess
+def staged_paths():  # the commit's paths; None means run every suite
+    env = dict(os.environ)
+    index = env.pop("TEST_GATE_INDEX_FILE", None)
+    if index is not None:
+        if not (os.path.isfile(index) and os.access(index, os.R_OK)): return None
+        env["GIT_INDEX_FILE"] = index
+    done = subprocess.run("git diff --cached --name-only --no-renames -z".split(), env=env, capture_output=True)
+    return None if done.returncode else [os.fsdecode(p) for p in done.stdout.split(b"\0") if p]
+```
 
 **Opt-in means the layer adds the trigger itself.** `setup/scaffold-overlay` copies the skeleton but
 not `opt-in/`, because a plugin installer and a commit gate (which writes a custom git hook into the
@@ -889,6 +1126,329 @@ on the machine's last apply, and it exits 1 on a missing or non-hashing trigger.
 layer's repository, runs it on every commit through `run-repo-gates`. Without it nothing runs Tier T
 unasked: until 2026-11-18 the doctor would have reported a missing mise trigger, and nobody ran
 it while a generated mise config went stale on two machines.
+
+## Sandbox route scan: `~/.dotlocal/sandbox-route-scan/expected`
+
+`sandbox-route-scan` looks for symlinks in sandbox-writable folders and for git config keys that name a
+command. A domain that knows some hits are benign lists them, so a run prints only what is new.
+
+| File | Read by | Without it |
+| --- | --- | --- |
+| `~/.dotlocal/sandbox-route-scan/expected` (or the file named by `--expected` or `SANDBOX_ROUTE_SCAN_EXPECTED`) | `sandbox-route-scan` | every hit is a finding; the base ships no list |
+
+Each line is a finding line copied whole from the tool's output. A finding whose line is on the list prints
+nothing and is counted in the summary. A changed value is a different line, so it is a finding again. Blank
+lines and lines starting with `#` are ignored. A file named by the option or the variable that does not exist
+is a usage error; a missing default file is not.
+
+## Folders `sandbox-grants check` does not open: `~/.dotlocal/sandbox-grants/skip`
+
+`sandbox-grants check` walks the folders that write grants cover, to find Git repositories in them. A
+domain with a folder that no session may look into lists it here. `overlay-doctor` runs the same
+check, so it holds there too. The base names no folder.
+
+The file and what reads it:
+
+| File | Read by | Without it |
+| --- | --- | --- |
+| `~/.dotlocal/sandbox-grants/skip` | `sandbox-grants check` | every granted folder is walked |
+
+The file holds one folder per line, absolute or starting `~/`. Blank lines and lines starting with `#`
+are ignored.
+
+```text
+# ~/.dotlocal/sandbox-grants/skip
+~/.cache/example-vault
+```
+
+A line holds one path:
+
+- no `*`, `?`, `[` or `{`, and no `}` at its end;
+- no `.` or `..` component;
+- no `#`, so a comment goes on its own line;
+- no whitespace, comma or semicolon followed by `/` or `~/`, which reads as a second path.
+
+A line that breaks this is exit 2 before anything is walked. So is a file that exists and cannot be read,
+or a link that leads nowhere at any part of the file's path.
+No option or variable points the tool at another file.
+
+`check` opens, lists and stats nothing in a listed folder, also when a link or another grant leads
+there. It prints one `NOT CHECKED` line for each folder on every run. That line says so where no such folder
+exists on the machine.
+[`sandbox-grants.md`](sandbox-grants.md#folders-the-check-does-not-open) has the limits.
+
+## Private rules for one clone: `~/.dotlocal/local-context/`
+
+Claude Code loads `CLAUDE.local.md` at a repository's root after `CLAUDE.md`, for every session in the
+repository and its subagents. A repository that cannot hold private rules in a tracked file (a shared
+one, a client's, a public one) gets them this way. chezmoi must not manage a path inside a clone, so the
+private layer holds each file's whole text and `local-context-sync` writes it into the clone, through a
+guard.
+
+```text
+# ~/.dotlocal/local-context/Devel/example/repo/CLAUDE.local.md  ->  ~/Devel/example/repo/CLAUDE.local.md
+Never push this repository's branches to a remote other than origin.
+```
+
+A text's path below the folder is its file's path below the home folder. No record lists the texts. A
+file named exactly `.DS_Store` (Finder adds one to a folder it opens), at any depth, is skipped with no
+line. A text with any other file name, a text that is not a regular file, a text of more than ten lines, a text
+at the folder's own root (it would map to `~/CLAUDE.local.md`, which loads in every session under home)
+and a linked folder inside the folder are refused with a line, and the run fails. A refused text is not
+a text that left: its file, and every file below a refused linked folder, stays as it was.
+`local-context-sync --check [FOLDER]` runs those tests (name, regular file, readable, ten lines, not at the
+folder's root, not below a linked folder) and writes nothing.
+
+`local-context-sync` writes a file only where the folder is the root of a Git clone, no folder from home
+down to it is a link, the root holds no entry whose name starts `.chezmoi`, `git check-ignore` says the
+clone's own ignore files ignore the path, and nothing stands there but a text the tool wrote,
+unchanged (a content hash in its record, a regular file, never a link). Only the clone's `.gitignore`
+files and its `info/exclude` count. The check runs with no global or per-user ignore file, because a Git
+run under another HOME would not see one and would list the file as untracked. Each clone needs the line
+`CLAUDE.local.md` added once, by one of two routes; the tool never edits an ignore file. Route one is
+the clone's own `.gitignore`: the line is tracked and travels with the clone to every machine. Route
+two is the clone's `info/exclude` (`git rev-parse --git-path info/exclude`, which names the real file in
+a linked worktree): the line stays on one machine. The seat that looks after the clone picks one. A
+client's or an employer's repository uses `info/exclude` only, because a tracked `.gitignore` line
+would show that owner a file it never asked for. The failure line names both routes. Where the clone's own
+`.gitignore` files un-ignore the name (`*.md` then `!CLAUDE.local.md`), an `info/exclude` line changes
+nothing, because a `.gitignore` line outranks it; the failure line then names the file and line that
+un-ignores it, and the fix is to remove or change that line. Either route keeps the file out of Git
+only. A packaging tool that reads `.gitignore` alone, such as npm, can still pick up a file kept out by
+`info/exclude`. A container build context reads neither, so it can pick the file up by either route.
+
+A `.chezmoi*` entry marks a chezmoi source checkout, where a `CLAUDE.local.md` would be deployed to the
+home folder and read by every session, so the tool refuses it. A link above the clone could lead a text
+for one path into another clone, so it is refused too. Where the folder is not a clone, a text for it writes
+nothing and prints nothing; a text that left is handled there too, as below. Each of these fails the run, with one line naming the clone: a path Git does not
+ignore, a file Git tracks, a foreign file (made by hand, edited since the last write, or a link), a
+refused path and a Git failure. Each leaves the file, with one exception: where the path is not ignored
+or the clone holds a `.chezmoi*` entry, the tool's own unchanged file is removed first. It never removes a file tracked by a repository the walk can see,
+one with a `.git` entry in the clone or above it. A bare repository whose `core.worktree` names the clone
+or a folder above it has no such entry. The walk does not see it, and a file only it tracks can be
+removed. Where a repository it sees tracks the
+tool's own unchanged file, the file stays, its record entry stays, and the line says the index holds the
+tool's private text. A text that leaves the folder has the tool's unchanged file removed, also where the
+folder's Git entry is gone, because Claude Code loads the file by folder, Git or not. There a `.git`
+entry (a folder or a file, valid or not) in any folder above it, up to `/`, on the path as given or on the
+path it really leads to, keeps the file, with one line,
+and the run fails, because a repository there may track it. Where a regular file there is not a text
+the tool wrote, the line says it was edited since the last write. It says to move the file out of the
+clone to keep it. For a link, or another file that is not a regular file, the line says so and never calls it
+edited.
+
+No line for an edited file says to delete it, and the step each such line names lets the next run
+pass. This holds below a link and where Git tracks the edited file. There the line says to move the
+file out first and then untrack it (`git rm --cached`). The order matters: `git rm --cached` refuses a
+force-added, edited file that still stands. Where the repository commits a `CLAUDE.local.md` of its
+own (HEAD holds it), the line never says to untrack the file or move it out. `git rm --cached` would
+stage the deletion of the repository's file.
+
+The tool releases the record entry of a committed file, unless the file, HEAD's blob or the index
+holds a text it wrote there. Here HEAD holds the path
+(committed, not in the index only). The tool keeps the entry, with every hash it wrote there. It
+writes nothing in the clone and leaves the file as it is. While the entry is released, the file is the
+repository's own. No line warns of it or calls it edited, and the tool never rewrites or removes it.
+
+If Git then stops tracking it and ignores it again, the tool refuses the file and never overwrites it.
+
+While the text for that clone stays, the run fails with one line: remove the text. Once the text
+left, the run passes, with one line on stdout saying the entry was released. The line of the run that
+releases an entry warns: HEAD may hold some or all of the tool's private text.
+
+A released entry turns active again where the file, HEAD's blob or the index holds a text the tool
+wrote there, or its current text. A revert of the commit that replaced the file does that, and so does
+a checkout of an older commit. To tell, each run while the entry is released checks the file, then
+HEAD's blob, then the index (only where Git tracks the path), and stops at the first that holds one.
+
+While the file, HEAD's blob or the index holds a text the tool wrote, the file stays the tool's, and
+its record entry stays active. Where HEAD holds that text, every run fails with one line, whether the
+text stays or left: HEAD holds the tool's private text. The line says to remove the file from the index
+and commit that removal, since the history still holds it. Where the file was edited since, it says
+first to move the file out of the clone, which keeps the edits.
+
+Where the index holds that text over
+the repository's own file in HEAD, the line says to unstage it (`git restore --staged`). Where the
+folder holds that text over the repository's own file in HEAD and the index, the line says to restore
+that file (`git restore`). No line says HEAD holds the tool's text before a check of HEAD's blob
+shows it.
+
+Where the removal is staged and not yet committed, the line says HEAD still holds the text. It says to
+commit the removal with `git commit -- CLAUDE.local.md`, which commits that path alone. That command
+takes the path's text from the folder. So the line says first to move an edited file out of the
+clone, or to delete the tool's own file. A run after the commit writes it again while the text stays. Where
+the index holds the tool's text at another path, as after a `git mv`, the line names that path too.
+
+After that commit the next run treats the file as the tool's own again. It rewrites the file while the
+text stays, and removes it once the text left. An edited file whose removal was committed while it
+stood meets the "edited since" line, which says to move it out of the clone.
+
+The tool watches HEAD and the folder at each run; an entry is never removed. A text of the tool's on
+another branch or in a stash draws no line until a checkout brings it to HEAD or the folder.
+
+Known limit: where a repository commits a file identical to a text the tool wrote there, every run
+warns. The tool keeps such a file as its own. To commit it, the repository withdraws the
+text and removes the record entry by hand.
+
+Where Git could not say what HEAD or the index holds at the path, the line says so. Where the record names a standing file other than the tool's unchanged text,
+that line also says to remove the entry by hand.
+
+A file made by hand where a text stands is offered two choices: move it out, or remove the text.
+Where Git tracks such a file in its index only, the second choice is offered only for a file with no
+record entry. An edited file of the tool's keeps its entry, so once its
+text left, the line would say to untrack it.
+
+A line that says to remove a text says to remove it from the private layer's source, then apply the
+private layer. The layer deploys the texts folder from an `exact_` source (below), so its next apply
+puts back a text deleted only from the deployed folder. Where the tool runs no Git (below a link, or
+under a `.git` entry above the folder), the line also names the step for a file a repository tracks
+or commits. For a committed file that step is to remove the record entry by hand, because no Git run
+shows the tool that HEAD holds it. Under a `.git` entry above, the tool's own file is to be removed from that repository's
+index and deleted, since `git rm --cached` alone leaves it standing there.
+
+A test follows the step each failure line names across these cases: the file absent, the tool's text,
+edited or made by hand; the text present or removed; a record entry or none; Git ignoring the file,
+holding it in the index only, committing it in HEAD, tracking it while the folder lacks it, or not
+ignoring it; and a link or a `.git` entry above. Each path passes within four steps. None stages the
+deletion of the repository's own file, moves it, or loses an edit.
+
+The tool looks for a `.git` entry above the folder itself: Git skips a corrupt `.git` and walks on, so asking Git would read a corrupt repository that tracks the file
+as none. The cost: a stale file inside a clone stays until a hand removes it.
+
+A record entry whose file is gone (lstat says not found, or not a folder on the way) is kept. So a
+checkout, a revert or a clone again at the path that brings a text of the tool's back is caught. Where
+the clone folder or its `.git` entry is missing, or a link is on the way, the run skips the entry.
+
+Lstat can fail otherwise:
+a folder on the way lacks its search (x) permission (the read bit does not give it), or is a link that
+loops or ends too long a chain of links. Then the entry is kept, one line names the path, and the run
+fails. Where the tool finds it, the line names the first such folder on the way down from `/`; where it
+finds none, the line says to fix what the error names. It calls a loop or too long a chain of links by
+that name, not a missing permission. The same holds for a
+text whose clone cannot be looked at. It holds for the record's own folder and the folders above it too.
+A record key that holds a NUL byte or a lone surrogate is refused as a corrupt
+record, with one line. A text that cannot be read is refused alone, and its
+file stays. One clone's failure does not stop the others. A failure of the tool's own record is different: a record save that
+fails stops the run, because no later write could be recorded.
+
+A text that leaves the folder leaves only when its file is gone from the deployed folder, and chezmoi
+does not delete a target whose source was deleted. A layer that deploys the folder makes the removal
+happen with one route: `exact_` on every folder level from the texts folder down to each text, plus a
+kept file in the top `exact_` folder.
+
+```text
+# source in the private layer, deploying to ~/.dotlocal/local-context/Devel/example/repo/CLAUDE.local.md
+dot_dotlocal/exact_private_local-context/.keep
+dot_dotlocal/exact_private_local-context/exact_Devel/exact_example/exact_repo/private_CLAUDE.local.md
+```
+
+`exact_` does not pass to subfolders, so a level without it keeps a deleted text. Git keeps no empty
+folder, so without the kept file (chezmoi ignores a source file that starts with a dot, so `.keep`
+deploys nothing) removing the last text drops the top source folder, chezmoi stops managing the target
+folder, and the deployed file stays. Name the folder `private_` (mode 0700) and each text file
+`private_CLAUDE.local.md` (mode 0600), because the folder's name alone does not set a file's mode.
+Do not use `.chezmoiremove` for this: a line that names a path where a text stands makes chezmoi report
+`inconsistent state` and exit 1, so a text that returns to a removed path fails every apply until
+someone deletes the line. Checked with chezmoi 2.74.2 and `chezmoi status` against a scratch source and
+destination: `exact_` on the top folder alone reported nothing for a deleted text two folders down;
+`exact_` on every level plus `.keep` reported the deleted text's folder for removal, also for the last
+text; with no `.keep`, nothing was reported for the last text. `exact_private_` on the top folder and
+`private_` on the text file reported only the deleted text. No `chezmoi apply` was run.
+
+The tool replaces its own file by a rename of a temporary file from the clone's Git folder. It checks
+that the path still holds the inode and hash it read, and unlinks only the inode it hashed. A file
+swapped in between is left and fails the run. These checks narrow the window for a swap between the check
+and the write; they do not close it. A record entry whose file stands is kept while its clone is
+absent, so the file is still the tool's when the clone returns. An lstat error but not found or not a folder, such as a clone
+folder that cannot be read, prints one line naming the clone and the error. The run then fails. A record whose shape is wrong, or whose key is
+absolute, holds an empty, `.` or `..` component or does not end in `/CLAUDE.local.md`, is refused and
+nothing is done.
+
+A run holds `record.lock` in the record's folder, and a second run waits up to 30 seconds, then fails.
+`LOCAL_CONTEXT_SYNC_LOCK_WAIT` overrides the wait; a value that is not a finite number of 0 or more is a
+usage error (exit 2). With the lock held, the tool creates and removes a probe file in the folder, and
+replaces both record files by their own content. So a folder that cannot be written stops the run with one
+line before any clone is written. If a record save fails during the run, the run stops with one line that
+names the record's folder and the fault: the tool removes the file it just wrote (a file the record does
+not name would read as foreign on the next run) unless Git tracks it by then, and writes no later clone.
+The clones handled before keep their file and their record entry. A record that holds the key
+`CLAUDE.local.md` is refused like any key that is not a text path below home, with the key named. The tool
+keeps its own file at mode 0600 and resets a looser mode on every run, once the hash proves the file is
+its own.
+
+Known limits. A clone whose Git folder is on another filesystem than its root cannot have its file
+rewritten, because the rename fails; the run fails with a line and leaves the file. Chezmoi detection
+reads only the `.chezmoi*` names at the clone's root.
+
+The record is two files in `${XDG_STATE_HOME:-~/.local/state}/local-context-sync`.
+`record.v2.json` maps each path to every hash the tool wrote there, oldest first, whether its
+entry is released, and `older_wrote: true` where `record.json` differed from the mirror (a changed value, or an entry
+an older tool dropped; set once, kept; an entry migrated from `record.json` alone has it). The tool writes only when the text changes, so an entry gains one hash for each
+change of its text. No entry is ever removed, released or not. The tool takes a file as its own where its hash is one of these, or that of
+the current text.
+
+`record.json` keeps the older form, each entry's last
+hash, for a tool from before release, which reads only that file. The tool rewrites it on every save,
+with every entry. `record.v2.json` keeps a copy of what it last wrote there (`mirror`). A value in
+`record.json` that differs was written by an older tool since, and is taken as the newest write.
+
+An older tool drops an entry from `record.json` where it removes the file (a withdrawn text's, or a
+refused clone's: the path is not ignored, or a `.chezmoi*` entry stands at its root), where the file is
+gone, and on every run for any entry whose path is gone. `record.v2.json` keeps it, and the next run
+writes it back.
+
+A limit: the older tool keeps one hash per path in `record.json`, so the tool sees only the last. An older tool may write more than one
+text there between two runs of this tool. Every hash before the last is lost, whether or not the
+entry was dropped. Example: this tool wrote A. An older tool wrote B, then C. This tool then ran on
+C. `record.v2.json` holds A and C, and B is lost.
+
+The flag is a hint, not proof. It is not set where an older tool wrote and a later write restored the same
+hash (A, B, A). A save by a tool of fix 8 drops it. It can be set where no older tool wrote: a run of this
+tool that stopped between its two saves leaves `record.json` differing from the mirror, and so does
+deleting `record.json`: every entry the mirror holds is flagged.
+
+A lost text is not the tool's own, so the next run judges a file or blob that holds it as foreign or
+the repository's. A file in the folder that holds it is left, and the run fails. The line says the
+file is not the tool's file or was edited since, and says to move it out of the clone. Where HEAD
+holds it, the file counts as the repository's own.
+
+The tool then releases the entry, leaves the file, and says HEAD may hold some or all of the tool's
+private text. For an entry flagged `older_wrote` it says instead that HEAD may hold a text of the
+tool's that the record lost, and to compare HEAD's file with the history of the private layer's text for this clone.
+It can say only "may": the older tool keeps one hash per path, so no record says whether HEAD's file is
+a lost text or the repository's own. No such line gives a step on the file. Each says what stays: the
+file in the folder, loading (where the file is gone from the folder, that HEAD's file stays tracked),
+and the text in the history. For a lost hash the tool writes, removes and overwrites
+nothing; the loss makes it more careful.
+
+To remove an entry by hand, remove it from the `files` of `record.v2.json` and leave `mirror`.
+
+For a clone with a record entry, the tool runs more Git commands. Counts are Git calls per run,
+measured with a counting wrapper on `git`. An untracked file holding the tool's text takes four, and
+five where HEAD is unborn (the clone has no commit yet). The tool from before release takes three in
+both. The run that releases an entry takes five, and the run after it takes six.
+
+A gone file takes three where Git does not track the path, and four where HEAD is unborn. It takes
+four where HEAD holds the path with the tool's text. It takes four where only the index tracks the
+path and HEAD holds a commit without it. The index may hold the tool's text or other text. It takes
+five there where HEAD is unborn. It takes five where HEAD holds the path and its removal is staged,
+and five where the entry is released.
+
+A clone whose folder or `.git` entry is missing takes none. The record keeps an entry for every path
+the tool ever wrote, so these counts apply to each.
+
+No grant in the base's rows or the user settings covers it today, and no check enforces that. A grant
+of a folder above it would let a session mark its own edit as the tool's. A session started in the record's
+folder or a folder above it can write it, through the write grant every session has on its own start
+folder. One started in the home folder can write every clone and the texts as well, so the record guards
+nothing against it. One started in `~/.local`, `~/.local/state` or the record's own folder cannot write
+the texts or a clone outside that folder, but it can set a recorded hash to that of a hand-edited file, and so make the
+tool overwrite or remove that file. No guard closes this.
+
+A layer that wants the feature adds its texts and an apply step that runs `local-context-sync`, after
+the apply and on a machine that has the clones. The base ships no texts and never runs the tool by
+itself; without texts the tool does nothing. Check it with `local-context-sync --check` before
+applying.
 
 ## Checking it
 

@@ -397,6 +397,76 @@ assert_has "with no spec-dirs, doc-lint says the spec check is off" "spec check 
 printf 'spec-dir: docs/specs/\n' > "$r2/.doc-lint"
 assert_has "a mistyped spec- key is reported" "spec-dir" "$(run "$r2")"
 
+# --- line-ref: a file and line number with no commit on the line ------------------------------
+r=$(repo lineref)
+mkdir -p "$r/bin"; echo "x" > "$r/bin/tool"
+for cited in 'See `docs/real.md:32` for it.' 'See docs/real.md:32-37 in prose.' \
+    'The lines are `src/thing.py:147,177`.' 'In `bin/tool:5`.' 'In `other-repo:src/thing.py:147`.' \
+    'At `Makefile:12`.' '`thing.py:147` was defaced.' 'Read `thing.py:147` on 2026-12-21.' \
+    'Compare `https://example.com/a` with `thing.py:147`.'; do
+  put "$r" "$cited"
+  assert_has "a file:line with no commit is reported: $cited" "[line-ref]" "$(run "$r")"
+done
+for fine in 'They are `thing.py:177` at `c599d63`.' 'See `c599d63:src/thing.py:147`.' \
+    'At commit 1234567, `thing.py:12` read so.' 'See `thing.py:12@c599d63a`.' \
+    'It failed at 14:57, and again at 2026-12-21T09:05:00.' 'It listens on `localhost:8080`.' \
+    'Reach `example.com:443` or `10.0.0.1:22` or `db.example.org:22`.' \
+    'See http://localhost:3000/a.py:12 or `https://forge.example/o/r/a.py:12`.' \
+    'The image is `nginx:1.25` on `node:22`.' 'The form is `<file>.py:12`.'; do
+  put "$r" "$fine"
+  assert_lacks "not a line reference without a commit: $fine" "[line-ref]" "$(run "$r")"
+done
+put "$r" '```
+thing.py:147: error
+```'
+assert_lacks "a file:line in a fenced block is not reported" "[line-ref]" "$(run "$r")"
+put "$r" 'See `thing.py:147`.'
+assert_lacks "line-ref is advisory" "[line-ref]" "$( (cd "$r" && python3 "$lint" --blocking-only 2>&1) || true)"
+if (cd "$r" && python3 "$lint" >/dev/null 2>&1); then ok "line-ref alone exits 0"; else bad "line-ref alone exits 0"; fi
+printf 'frozen: docs/\n' > "$r/.doc-lint"
+assert_lacks "a frozen file's file:line is not reported" "[line-ref]" "$(run "$r")"
+
+# A plain run prints one line for each file, with its count; --list-line-refs prints each finding.
+r=$(repo lineref-count)
+printf '%s\n' 'See `a.py:1`.' > "$r/docs/one.md"
+printf '%s\n' 'See `b.py:2`.' 'See `c.py:3`.' 'Both `d.py:4` and `e.py:5`.' > "$r/docs/many.md"
+git -C "$r" add -A
+out=$( (cd "$r" && python3 "$lint" 2>"$tmp/err") ) && rc=0 || rc=$?
+err=$(cat "$tmp/err")
+assert_has "a plain run exits 0 on line-ref alone" "rc=0" "rc=$rc"
+assert_has "a plain run prints one line for each file, with its count" \
+  "$(printf '%s\n' '[line-ref] docs/many.md: 4 line references with no commit' \
+                   '[line-ref] docs/one.md: 1 line reference with no commit')" "$out"
+assert_has "a plain run prints no other line-ref line" "lines=2" \
+  "lines=$(printf '%s\n' "$out" | grep -c .)"
+assert_has "the total counts each finding" "0 blocking, 5 advisory" "$err"
+assert_has "a plain run names the flag once" "mentions=1" \
+  "mentions=$(printf '%s\n%s\n' "$out" "$err" | grep -c -e '--list-line-refs')"
+
+out=$( (cd "$r" && python3 "$lint" --list-line-refs 2>"$tmp/err") ) && rc=0 || rc=$?
+err=$(cat "$tmp/err")
+assert_has "--list-line-refs exits 0 on line-ref alone" "rc=0" "rc=$rc"
+assert_has "--list-line-refs prints each finding with its line and message" \
+  '[line-ref] docs/many.md:2: `c.py:3` cites a line with no commit, and lines move' "$out"
+assert_has "--list-line-refs prints the one-finding file's finding" \
+  '[line-ref] docs/one.md:1: `a.py:1` cites a line with no commit' "$out"
+assert_has "--list-line-refs prints a line for each finding" "lines=5" \
+  "lines=$(printf '%s\n' "$out" | grep -c '^\[line-ref\] docs/[a-z]*\.md:[0-9]')"
+assert_lacks "--list-line-refs prints no count line" "with no commit" "$(printf '%s\n' "$out" | grep -v ':[0-9]')"
+assert_has "the total is the same under the flag" "0 blocking, 5 advisory" "$err"
+assert_lacks "the flag is not named when it was given" "--list-line-refs" "$out$err"
+
+printf '%s\n' 'See [gone](gone.md) and `a.py:1`.' > "$r/docs/one.md"; git -C "$r" add -A
+for flags in '--blocking-only' '--blocking-only --list-line-refs'; do
+  # shellcheck disable=SC2086
+  out=$( (cd "$r" && python3 "$lint" $flags 2>&1) ) && rc=0 || rc=$?
+  assert_has "$flags keeps the blocking finding" "[broken-link] docs/one.md:1" "$out"
+  assert_has "$flags exits 1 on a blocking finding" "rc=1" "rc=$rc"
+  assert_lacks "$flags hides every line-ref" "[line-ref]" "$out"
+  assert_lacks "$flags does not name the flag" "--list-line-refs" "$out"
+done
+assert_has "--help names the flag" "--list-line-refs" "$(python3 "$lint" --help)"
+
 echo ""
 echo "passed: $pass   failed: $fail"
 [ "$fail" -eq 0 ]

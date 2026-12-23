@@ -6,7 +6,7 @@ Where one long-running session owns a repository, and subagents or a person work
 
 - **The owning session works in the checkout itself.** It does not move into a worktree to do its own
   work.
-- **Parallel work goes to subagents in their own worktrees**, each launched with
+- **Parallel work that writes goes to subagents in their own worktrees**, each launched with
   `isolation: "worktree"`.
 - **A session may enter a worktree with the EnterWorktree tool**, by name to create one or by path
   to enter one that exists, and leaves it with ExitWorktree. No hook here refuses either tool. What
@@ -28,6 +28,14 @@ Where one long-running session owns a repository, and subagents or a person work
     This setup's own hook refuses no such call (`claude-worktree-hook` reads only worktree
     commands). A managed machine reported the guard refusing every Bash call of such a subagent;
     that was not reproduced here.
+- **Give EnterWorktree an absolute path.** The tool reads a relative path against the worktree the
+  session is in, not against the main checkout. A relative path from inside a worktree also raises a
+  permission prompt, and a background session's prompt is answered only in the terminal. Claude Code's
+  documentation says EnterWorktree always asks for a path outside the repository's
+  `.claude/worktrees/`, and that no permission rule stops the prompt. Measurement: below.
+- **EnterWorktree refuses a worktree that is already the session's working directory**, and a bare `cd`
+  into it makes it so. `cd` back to the main checkout first, then call EnterWorktree with the absolute
+  path.
 - **By path, a session reads and edits another branch's worktree without moving**:
   `git -C <worktree> …`, `(cd <worktree> && …)` in a subshell (a bare `cd`, even inside one command,
   moves the session's own directory), and edits to files under it. A COMMIT there can fail with
@@ -50,9 +58,26 @@ Where one long-running session owns a repository, and subagents or a person work
   the whole checkout, its directory being one the session was launched with). Which of platform,
   build, managed settings and launch directories makes the difference is not yet separated: try the
   commit, and on `index.lock` use the fixes above. Never clone the repository a second time to get around it: a clone is a full copy with
-  nothing tracking it. (A shared clone pinned at one commit, only to gate or measure it and never to
+  nothing tracking it. A worktree that an earlier session made is the exception to these fixes: never
+  write in it (SKILL.md, A stream across sessions). (A shared clone pinned at one commit, only to gate or measure it and never to
   commit in, is a different tool: skill `scratch-copies`.)
 - **It pushes before it dispatches.** A subagent's worktree starts from the base as fetched from the
   remote, so commits only in the checkout are not in it. A hook warns at dispatch when the checkout
   has commits on no remote.
 - **A person works in a worktree through `wt switch`**, never in a checkout a session owns.
+
+## Measurement: relative against absolute path
+
+Claude Code 2.1.353, Linux, 2026-12-20. One session made four EnterWorktree calls by path.
+
+1. From the main checkout, the relative path `.claude/worktrees/<name>`: it entered, and the result
+   came 0.08 seconds after the call.
+2. From inside another worktree, the same relative path: it raised a permission prompt. The prompt
+   was turned down after about 8 minutes.
+3. The same call again: a prompt, answered after about 3 minutes. The call then failed. The tool read
+   the path against the worktree the session was in, where that folder does not exist.
+4. The absolute path of the same worktree, twice: each entered, with the result within 0.2 seconds of
+   the call.
+
+No screen was seen. The times show the absence of a prompt. A result within 0.2 seconds leaves no
+time for an answer. A call that raised a prompt took minutes.

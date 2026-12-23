@@ -35,22 +35,32 @@ Where the machine's nightly-busy hook answers busy, `nightly` waits for it, boun
 what it names before and during the run is in the status line and the alert, and a hook that cannot
 tell never holds the run.
 
+`check`, `run` and `land` hold a `fleet-slot share` claim around their Nx call where that tool is on
+PATH (`share --hold`, its cores and job name from the run), and run as without it, saying so, when
+the claim cannot be had; where the tool enforces they queue, and stop without running a suite when
+the tool gives up; inside another claim they take none, and `pre`, `post` and `audit` take none. The
+suites' own environment (tools/nx/suites.js) holds no claim of the run's.
+
 Everything runs in a scratch copy: the script beside a stand-in `node_modules/.bin/nx` that records
 how it was called and prints a canned Nx log, and a PATH of stand-ins for fnm, node, npm and the
 tools the suites need (and, where a test adds it, for mise), so no suite, no install and no apply
 runs, and the machine's own mise and fnm are never reached. Each refusal has a control beside
 it that the same rig passes.
 """
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
+
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
@@ -144,6 +154,7 @@ class Rig:
         shutil.copy(HERE / "pre-apply.sh", self.src / "tests" / "pre-apply.sh")
         shutil.copy(HERE / "post-apply.sh", self.src / "tests" / "post-apply.sh")
         shutil.copy(HERE / "seed-uv-cache.py", self.src / "tests" / "seed-uv-cache.py")
+        shutil.copy(HERE / "small_env.py", self.src / "tests" / "small_env.py")
         (self.src / "tests" / "test-uv.py").write_text("#!/usr/bin/env -S uv run --script\n")
         tool = self.src / "private_dot_local" / "bin"
         tool.mkdir(parents=True)
@@ -300,6 +311,56 @@ sys.exit(int(os.environ.get("UV_STUB_RC", "0")))
         return subprocess.run([sys.executable, str(self.src / "tests" / "apply-suites.py"), *args],
                               env=self.env(**extra), capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=60)
+
+    def add_fleet_slot(self) -> None:
+        """A stand-in `fleet-slot` for `share --hold`: it records its argv, whether Nx had run when it
+        admitted, then holds until standard input closes and records that too. SLOT_STUB picks a way of
+        being unusable: `old` (no `share`), `broken` (an unwritable state directory), `refused`,
+        `protocol` (an admitting line of another version), `waiting` (no admission until its input
+        closes), `silent` (no answer) and `stuck` (it admits,
+        then never releases)."""
+        rec = str(self.rec)
+        stub(self.bin / "fleet-slot", f"""
+rec = {rec!r}
+def note(name, value):
+    with open(os.path.join(rec, name), "a") as f:
+        f.write(json.dumps(value) + "\\n")
+ran = lambda: os.path.exists(os.path.join(rec, "nx.calls"))
+if "--print-timeout" in sys.argv and os.environ.get("SLOT_STUB", "") != "old":
+    print("none")   # record mode
+    sys.exit(0)
+note("slot.calls", {{"argv": sys.argv[1:], "nx_ran": ran()}})
+how = os.environ.get("SLOT_STUB", "")
+if how == "old":
+    sys.stderr.write("fleet-slot: unknown command 'share'\\n")
+    sys.exit(2)
+if how == "broken":
+    sys.stderr.write("fleet-slot: [Errno 13] Permission denied\\n")
+    sys.exit(2)
+if how == "refused":
+    print("refused gave up after 1s", flush=True)
+    sys.exit(3)
+if how == "waiting":   # never admits, and ends when its input closes, as a queued claim does
+    sys.stdin.read()
+    note("slot.released", {{"nx_ran": ran()}})
+    sys.exit(0)
+if how == "silent":
+    time.sleep(120)
+    sys.exit(0)
+print(("admitted v2" if how == "protocol" else "admitted v1") + " ticket-1", flush=True)
+sys.stdin.read()
+note("slot.released", {{"nx_ran": ran()}})
+if how == "stuck":
+    time.sleep(120)
+""")
+
+    def slot_calls(self) -> list:
+        f = self.rec / "slot.calls"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+    def slot_releases(self) -> list:
+        f = self.rec / "slot.released"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
 
     def nx_calls(self) -> list:
         f = self.rec / "nx.calls"
@@ -1202,10 +1263,11 @@ def test_a_dirty_source_is_recorded_dirty(rig):
     assert rig.ledger()[0][2].endswith("-dirty")
 
 
-# chezmoi reads every .chezmoidata file and .chezmoidata/ directory BELOW the source root too, and a
-# later one replaces an earlier one's lists: a worktree under .claude/worktrees on an older base put
-# its sandbox grants in place of the checkout's (2026-12-02). Pre refuses a nested data file that is
-# not byte-identical to the checkout's file at the same relative path.
+# An apply reads every .chezmoidata file and .chezmoidata/ directory BELOW the source root too, outside
+# a dot folder not named .chezmoi*, and a later one replaces an earlier one's lists. Pre refuses every
+# nested data file, a copy of the checkout's file at the same relative path included. A
+# worktree under .claude/worktrees or .worktrees is not read by an apply, so pre passes it (only
+# `chezmoi data` and `execute-template` read it, which is why the suites render from a copy).
 
 def nested(rig, rel: str, text: str) -> Path:
     p = rig.src / rel
@@ -1219,20 +1281,54 @@ def root_data(rig):
     nested(rig, ".chezmoidata/grants.toml", "x = [1, 2]\n")
 
 
-def test_pre_passes_a_nested_worktree_whose_data_matches_the_checkout(rig):
+@pytest.mark.parametrize("folder", [".claude/worktrees/w", ".worktrees/w"])
+def test_pre_passes_a_worktree_whose_data_matches_the_checkout(rig, folder):
     root_data(rig)
-    nested(rig, ".claude/worktrees/w/.chezmoidata.yaml", "a: 1\n")
-    nested(rig, ".claude/worktrees/w/.chezmoidata/grants.toml", "x = [1, 2]\n")
+    nested(rig, f"{folder}/.chezmoidata.yaml", "a: 1\n")
+    nested(rig, f"{folder}/.chezmoidata/grants.toml", "x = [1, 2]\n")
     out = rig.run("pre")
     assert out.returncode == 0, out.stderr
     assert len(rig.nx_calls()) == 1
 
 
 @pytest.mark.parametrize("rel,text", [
-    (".claude/worktrees/w/.chezmoidata/grants.toml", "x = [1]\n"),    # a list an older base had
-    (".claude/worktrees/w/.chezmoidata.yaml", "a: 2\n"),              # the root file, changed
-    (".claude/worktrees/w/.chezmoidata/new.toml", "y = 1\n"),         # no counterpart at all
-    ("somewhere/deeper/.chezmoidata/grants.toml", "x = [1]\n"),       # not only under worktrees
+    ("somewhere/.chezmoidata.yaml", "a: 1\n"),
+    ("somewhere/.chezmoidata/grants.toml", "x = [1, 2]\n"),
+    ("node_modules/pkg/.chezmoidata.yaml", "a: 1\n"),
+    ("ci-x/sub/.chezmoidata/grants.toml", "x = [1, 2]\n"),
+])
+def test_pre_refuses_nested_data_that_matches_the_checkout_byte_for_byte(rig, rel, text):
+    root_data(rig)
+    nested(rig, rel, text)
+    out = rig.run("pre")
+    assert out.returncode == 1
+    assert rig.nx_calls() == [], "the suites ran although the apply was refused"
+    assert rel in out.stderr and "same bytes as the checkout's" in out.stderr and "Apply ABORTED" in out.stderr
+    assert rig.events() == ["start", "refused"]
+    assert "nested chezmoi data" in rig.ledger()[1][3] and rel in rig.ledger()[1][3]
+    assert "identical" not in out.stderr and "up to date" not in out.stderr
+
+
+@pytest.mark.parametrize("rel,text", [
+    (".claude/worktrees/w/.chezmoidata/grants.toml", "x = [1]\n"),
+    (".worktrees/w/.chezmoidata.yaml", "a: 2\n"),
+])
+def test_pre_passes_a_worktree_whose_data_differs_since_an_apply_never_reads_it(rig, rel, text):
+    root_data(rig)
+    nested(rig, rel, text)
+    out = rig.run("pre")
+    assert out.returncode == 0, out.stderr
+    assert len(rig.nx_calls()) == 1
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("wt/w/.chezmoidata/grants.toml", "x = [1]\n"),                   # a list an older base had
+    ("wt/w/.chezmoidata.yaml", "a: 2\n"),                             # the root file, changed
+    ("wt/w/.chezmoidata/new.toml", "y = 1\n"),                        # no counterpart at all
+    ("somewhere/deeper/.chezmoidata/grants.toml", "x = [1]\n"),       # not only one folder
+    ("somewhere/.chezmoidata/deep/new.toml", "y = 1\n"),              # below the first level
+    ("node_modules/pkg/.chezmoidata.yaml", "a: 2\n"),                 # an apply reads node_modules data
+    ("node_modules/a/node_modules/b/.chezmoidata/g.toml", "x = [1]\n"),  # at any depth
 ])
 def test_pre_refuses_nested_data_that_would_change_what_the_apply_renders(rig, rel, text):
     root_data(rig)
@@ -1245,12 +1341,316 @@ def test_pre_refuses_nested_data_that_would_change_what_the_apply_renders(rig, r
     assert "nested chezmoi data" in rig.ledger()[1][3] and rel in rig.ledger()[1][3]
 
 
-def test_pre_does_not_look_inside_git_or_node_modules(rig):
+# The line `pre` prints for a finding must be true of every kind the guard returns: chezmoi reads some,
+# ignores some (`.chezmoidata.txt`, a dot file in `.chezmoidata/`), fails on some (`.chezmoidata/README.md`,
+# data in `.chezmoitemplates/`), and for some the render is the same. So it says only that the file is
+# chezmoi data below the source root, by name.
+NEUTRAL = "is chezmoi data below the source root"
+KINDS = [
+    ("sub/.chezmoidata.txt", "a: 2\n"),                      # a name chezmoi does not read
+    ("sub/.chezmoidata.yaml.bak", "a: 2\n"),                 # likewise
+    ("sub/.chezmoidata/.hidden.yaml", "a: 2\n"),             # a dot file inside the folder: ignored
+    ("sub/.chezmoidata/.hid/a.yaml", "a: 2\n"),              # a dot folder inside the folder: ignored
+    ("sub/.chezmoidata.yaml", ""),                            # empty: changes nothing
+    (".chezmoitemplates/.chezmoidata.yaml", "a: 2\n"),       # chezmoi fails first
+    (".chezmoiscripts/.chezmoidata.yaml", "a: 2\n"),
+    (".chezmoiexternals/.chezmoidata.yaml", "a: 2\n"),
+    ("sub/.chezmoidata/README.md", "text\n"),                # chezmoi fails on a non-data file
+]
+
+
+@pytest.mark.parametrize("rel,text", KINDS)
+def test_pre_says_of_every_kind_only_that_it_is_chezmoi_data_below_the_root_and_names_the_file(rig, rel, text):
     root_data(rig)
-    nested(rig, "node_modules/pkg/.chezmoidata/grants.toml", "x = [9]\n")
+    nested(rig, rel, text)
+    out = rig.run("pre")
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert rel in out.stderr and NEUTRAL in out.stderr
+    for false in ("change the data an apply renders", "changes what an apply renders", "folder that holds",
+                  "Remove each folder"):
+        assert false not in out.stderr and false not in rig.ledger()[1][3], false
+    assert_no_step(out.stderr)
+    assert "nested chezmoi data below the source root" in rig.ledger()[1][3] and rel in rig.ledger()[1][3]
+
+
+# What an apply does with each kind, as `chezmoi cat` shows it (tests/test-nested-data-cli.py measures each
+# one against the chezmoi on the machine); a same-bytes line must say that and no more. Its part before
+# the comma is the twin the guard compares with.
+KIND_TAIL = {
+    "sub/.chezmoidata.txt": "an apply ignores it",
+    "sub/.chezmoidata.yaml.bak": "an apply ignores it",
+    "sub/.chezmoidata/.hidden.yaml": "an apply ignores it",
+    "sub/.chezmoidata/.hid/a.yaml": "an apply ignores it",
+    "sub/.chezmoidata.yaml": "of a kind an apply reads unless .chezmoiignore names a plain folder above it",
+    ".chezmoitemplates/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoitemplates directory",
+    ".chezmoiscripts/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoiscripts directory",
+    ".chezmoiexternals/.chezmoidata.yaml": "chezmoi fails: not allowed in .chezmoiexternals directory",
+    "sub/.chezmoidata/README.md": "chezmoi fails: unknown format unless .chezmoiignore names a plain folder above it",
+}
+
+
+@pytest.mark.parametrize("rel,text", KINDS)
+def test_pre_says_of_a_same_bytes_copy_of_every_kind_only_what_an_apply_does_with_that_kind(rig, rel, text):
+    twin = rel.split("/.chezmoidata/", 1)
+    twin_rel = ".chezmoidata/" + twin[1] if len(twin) == 2 else rel.rsplit("/", 1)[-1]
+    nested(rig, twin_rel, text)
+    nested(rig, rel, text)
+    out = rig.run("pre")
+    assert out.returncode == 1 and rig.nx_calls() == []
+    line = next(ln.strip() for ln in out.stderr.splitlines() if ln.strip().startswith(f"'{rel}' ("))
+    assert line == f"'{rel}' (same bytes as the checkout's '{twin_rel}', {KIND_TAIL[rel]})", line
+    if "an apply reads" not in KIND_TAIL[rel]:
+        assert "an apply reads" not in line
+
+
+def test_pre_says_of_a_same_bytes_copy_beside_a_single_root_file_only_that_it_is_chezmoi_data(rig):
+    nested(rig, ".chezmoidata.yaml", "a: 1\n")
+    nested(rig, "sub/.chezmoidata.yaml", "a: 1\n")
+    out = rig.run("pre")
+    assert out.returncode == 1
+    assert "'sub/.chezmoidata.yaml' (same bytes" in out.stderr and NEUTRAL in out.stderr
+    assert "renders" not in out.stderr and "renders" not in rig.ledger()[1][3]
+
+
+def test_pre_does_not_claim_a_finding_it_could_not_read_changes_the_render(rig):
+    root_data(rig)
+    d = rig.src / "sub" / ".chezmoidata"
+    d.mkdir(parents=True)
+    (d / "gone.yaml").symlink_to(rig.src / "nowhere.yaml")
+    out = rig.run("pre")
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert "cannot read the source tree" in out.stderr and "renders" not in out.stderr
+
+
+NOTE = ("Paths are relative to the source root. Chezmoi reads data by name in folders below the root. A finding is"
+        " such a file or folder, or a link that may lead to one. Nothing was changed. This check prints no command: a"
+        " session works out the step. First it checks four things. Is there a Git repository around or inside the data,"
+        " with or without a .git entry? Is the data in a worktree or a clone? Does a link lead into its folder or out"
+        " of it? Does that folder hold files that exist nowhere else? Until each of these is answered, it moves the"
+        " data aside and does not delete it.")
+
+
+def assert_no_step(stderr: str) -> None:
+    """The fixed text is there once, on its own line, and nothing outside it holds a step."""
+    assert [ln.strip() for ln in stderr.splitlines()].count(NOTE) == 1, stderr
+    rest = stderr.replace(NOTE, "")
+    assert not [w for w in ("unlink", "rm ", "git worktree", "remove", "move", "delete", "leave ") if w in rest], rest
+
+
+def refused_for_a_link(rig, *starts: str) -> None:
+    """`pre` refuses, names each of `starts` on a line of its own, and prints no step for any of them."""
+    out = rig.run("pre")
+    assert out.returncode == 1 and rig.nx_calls() == []
+    lines = [ln.strip() for ln in out.stderr.splitlines()]
+    assert all(any(ln.startswith(s) for ln in lines) for s in starts), out.stderr
+    assert "Apply ABORTED, nothing was deployed." in out.stderr
+    assert_no_step(out.stderr)
+
+
+def test_pre_names_a_link_that_is_data_and_prints_no_command(rig):
+    root_data(rig)
+    (rig.src / "store").mkdir()
+    (rig.src / "store" / "x.yaml").write_text("who: linked\n")
+    (rig.src / "sub").mkdir()
+    (rig.src / "sub" / ".chezmoidata").symlink_to(rig.src / "store", target_is_directory=True)
+    refused_for_a_link(rig, "'sub/.chezmoidata' -> ")
+
+
+@pytest.mark.parametrize("link", [".chezmoidata.yaml", ".chezmoitemplates/t", ".chezmoiignore"])
+def test_pre_names_the_data_and_the_link_that_reaches_it_and_prints_no_command(rig, link):
+    nested(rig, "sub/.chezmoidata.yaml", "a: 1\n")
+    nested(rig, "other/.chezmoidata.toml", "b = 1\n")
+    (rig.src / link).parent.mkdir(exist_ok=True)
+    (rig.src / link).unlink(missing_ok=True)
+    (rig.src / link).symlink_to(rig.src / "sub" / ".chezmoidata.yaml")
+    refused_for_a_link(rig, "'sub/.chezmoidata.yaml' (", "'other/.chezmoidata.toml' (", f"'{link}' -> ")
+
+
+@pytest.mark.parametrize("git_entry", ["file", "folder"])
+def test_pre_gives_no_step_for_a_repository_or_a_worktree(rig, git_entry):
+    root_data(rig)
+    nested(rig, "sub/.chezmoidata.yaml/" + (".git" if git_entry == "file" else ".git/HEAD"), "x\n")
+    nested(rig, "wt/.chezmoidata/grants.toml", "x = [1]\n")
+    nested(rig, "wt/.git", "gitdir: /elsewhere\n")
+    out = rig.run("pre")
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert "'sub/.chezmoidata.yaml' (" in out.stderr and "'wt/.chezmoidata/grants.toml' (" in out.stderr
+    assert_no_step(out.stderr)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_pre_prints_a_finding_beside_a_file_it_cannot_read(rig):
+    root_data(rig)
+    nested(rig, "sub/.chezmoidata.yaml", "a: 2\n")
+    f = nested(rig, "other/.chezmoidata.yaml", "a: 3\n")
+    f.chmod(0)
+    try:
+        out = rig.run("pre")
+    finally:
+        f.chmod(0o644)
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert "'sub/.chezmoidata.yaml' (" in out.stderr and "cannot read the source tree" in out.stderr
+    assert "'other/.chezmoidata.yaml': Permission denied" in out.stderr
+    assert_no_step(out.stderr)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_pre_error_for_a_file_below_a_linked_folder_names_the_link_and_no_path_through_it(rig):
+    root_data(rig)
+    store = rig.src.parent / "outside-store"
+    store.mkdir()
+    f = store / "real.yaml"
+    f.write_text("who: real\n")
+    (rig.src / "sub").mkdir()
+    (rig.src / "sub" / ".chezmoidata").symlink_to(store, target_is_directory=True)
+    f.chmod(0)
+    try:
+        out = rig.run("pre")
+    finally:
+        f.chmod(0o644)
+    assert out.returncode == 1 and rig.nx_calls() == []
+    assert "cannot read the source tree" in out.stderr and "'sub/.chezmoidata' -> " in out.stderr
+    assert "unlink" not in out.stderr
+    assert " is a link to a folder, and 'real.yaml' below it cannot be read" in out.stderr, out.stderr
+    assert "/real.yaml" not in out.stderr and "sub/.chezmoidata/" not in out.stderr, out.stderr
+
+
+def test_pre_does_not_look_inside_git_or_a_dot_folder_an_apply_never_enters(rig):
+    root_data(rig)
     nested(rig, ".git/x/.chezmoidata.yaml", "a: 9\n")
+    nested(rig, ".chezmoifoo/.chezmoidata.yaml", "a: 9\n")
+    nested(rig, "node_modules/pkg/.hid/.chezmoidata.yaml", "a: 9\n")
+    nested(rig, "node_modules/pkg/package.json", "{}")
+    nested(rig, "node_modules/pkg/other.toml", "x = [9]\n")
     out = rig.run("pre")
     assert out.returncode == 0, out.stderr
+
+
+def test_pre_refuses_a_chezmoiroot_that_names_no_folder(rig):
+    nested(rig, ".chezmoiroot", "nowhere\n")
+    out = rig.run("pre")
+    assert out.returncode == 1
+    assert rig.nx_calls() == []
+    assert ".chezmoiroot" in out.stderr and "Apply ABORTED" in out.stderr
+    assert rig.events() == ["start", "refused"]
+
+
+# --- the pinning test runs before the missing-tool skip ---------------------------------------------
+# `pre` runs tests/test-chezmoi-skips-worktrees.py (`--plain`: python3 and chezmoi only) once the nested
+# data guard has passed, and before it looks for the tools the other suites need, so a machine missing
+# one of those still refuses an apply its chezmoi would corrupt. chezmoi or python3 missing: it does
+# not run, as before. DOTFILES_SKIP_PRE_APPLY=1 skips it with the rest.
+
+real_chezmoi = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
+
+
+def add_pin(rig, broken: bool = False) -> None:
+    """The pinning test in the rig's tree, and a chezmoi on its PATH: the real one, or a stand-in that
+    fails every call (so that the pin cannot pass)."""
+    shutil.copy(HERE / "test-chezmoi-skips-worktrees.py", rig.src / "tests" / "test-chezmoi-skips-worktrees.py")
+    if broken:
+        stub(rig.bin / "chezmoi", "sys.exit(1)\n")
+    else:
+        os.symlink(shutil.which("chezmoi"), rig.bin / "chezmoi")
+
+
+@real_chezmoi
+def test_the_pin_runs_and_passes_before_the_suites(rig):
+    add_pin(rig)
+    out = rig.run("pre")
+    assert out.returncode == 0, out.stderr
+    assert "ran with chezmoi" in out.stderr
+    assert len(rig.nx_calls()) == 1
+
+
+@real_chezmoi
+def test_the_pin_runs_although_another_suite_tool_is_missing(rig):
+    add_pin(rig)
+    (rig.bin / "uv").unlink()
+    out = rig.run("pre")
+    assert out.returncode == 0, out.stderr
+    assert "ran with chezmoi" in out.stderr and "suites SKIPPED, not installed: uv" in out.stderr
+    assert rig.nx_calls() == []
+    assert rig.events() == ["start", "skipped"]
+
+
+def test_a_failing_pin_refuses_the_apply_although_another_suite_tool_is_missing(rig):
+    add_pin(rig, broken=True)
+    (rig.bin / "uv").unlink()
+    out = rig.run("pre")
+    assert out.returncode == 1
+    assert "test-chezmoi-skips-worktrees.py failed" in out.stderr and "Apply ABORTED" in out.stderr
+    assert rig.nx_calls() == []
+    assert rig.events() == ["start", "refused"]
+    assert "chezmoi no longer skips worktrees" in rig.ledger()[1][3]
+
+
+def test_a_failing_pin_refuses_the_apply_with_every_tool_present(rig):
+    add_pin(rig, broken=True)
+    out = rig.run("pre")
+    assert out.returncode == 1
+    assert rig.nx_calls() == [], "the suites ran although the apply was refused"
+    assert rig.events() == ["start", "refused"]
+
+
+def test_the_pin_runs_in_the_small_environment_not_the_callers(rig):
+    """A stand-in for the pinning test records the names it was given, and its HOME. Names only: a
+    failure here must print no value."""
+    seen = rig.rec / "pin-env.json"
+    (rig.src / "tests" / "test-chezmoi-skips-worktrees.py").write_text(
+        "import json, os\n"
+        f"json.dump({{'names': sorted(os.environ), 'home': os.environ.get('HOME')}}, open({str(seen)!r}, 'w'))\n")
+    stub(rig.bin / "chezmoi", "sys.exit(0)\n")
+    out = rig.run("pre", ZZ_PIN_MADE_UP="made-up-value")
+    assert out.returncode == 0, out.stderr
+    got = json.loads(seen.read_text())
+    assert "ZZ_PIN_MADE_UP" not in got["names"]
+    assert "MISE_NO_ENV" in got["names"]
+    assert got["home"] != str(rig.root / "home")
+    assert not os.path.exists(got["home"])
+    assert not (rig.src / "tests" / "__pycache__").exists(), "loading the builder left bytecode in the checkout"
+
+
+def test_without_chezmoi_the_pin_does_not_run_and_a_missing_tool_still_skips(rig):
+    shutil.copy(HERE / "test-chezmoi-skips-worktrees.py", rig.src / "tests" / "test-chezmoi-skips-worktrees.py")
+    (rig.bin / "uv").unlink()
+    out = rig.run("pre", NX_STUB_RC="1")
+    assert out.returncode == 0
+    assert "ran with chezmoi" not in out.stderr and "suites SKIPPED, not installed: uv" in out.stderr
+    assert rig.events() == ["start", "skipped"]
+
+
+@real_chezmoi
+def test_without_git_the_pin_still_runs(rig):
+    """The pinning test calls no git, so a machine without it still tests its chezmoi."""
+    add_pin(rig)
+    (rig.bin / "git").unlink()
+    out = rig.run("pre")
+    assert out.returncode == 0, out.stderr
+    assert "ran with chezmoi" in out.stderr and "suites SKIPPED, not installed: git" in out.stderr
+
+
+def test_without_git_a_failing_pin_still_refuses(rig):
+    add_pin(rig, broken=True)
+    (rig.bin / "git").unlink()
+    out = rig.run("pre")
+    assert out.returncode == 1 and "test-chezmoi-skips-worktrees.py failed" in out.stderr
+
+
+def test_the_skip_switch_skips_the_pin_too(rig):
+    add_pin(rig, broken=True)
+    out = rig.run("pre", DOTFILES_SKIP_PRE_APPLY="1")
+    assert out.returncode == 0
+    assert rig.events() == ["start", "skipped"]
+
+
+def test_the_nested_data_guard_still_comes_before_the_pin(rig):
+    add_pin(rig, broken=True)
+    root_data(rig)
+    nested(rig, "wt/w/.chezmoidata.yaml", "a: 2\n")
+    out = rig.run("pre")
+    assert out.returncode == 1 and "wt/w/.chezmoidata.yaml" in out.stderr
+    assert "test-chezmoi-skips-worktrees.py failed" not in out.stderr
 
 
 def test_the_skip_switch_records_a_start_and_a_skipped_with_its_reason(rig):
@@ -1493,6 +1893,27 @@ def test_check_with_staged_changes_runs_exactly_the_suites_they_map_to(rig):
     assert "mapped to 2 suite(s)" in out.stderr and "1 slow suite(s) left to `land`" in out.stderr, out.stderr
 
 
+def test_check_runs_a_slow_suite_whose_own_file_the_commit_changes(rig):
+    # A commit that edits a slow suite's own tests runs that suite: the fast tier alone would pass it
+    # with its changed tests never run. The other mapped slow suite still waits for `land`.
+    rig.slow_list.write_text(json.dumps(["suite-good", "suite-slow"]))
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # a\n")
+    out = rig.run("check", NODE_STUB_MAP_OUT="suite-good\nsuite-slow\nsuite-a\n")
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    assert call["argv"] == FAST + ["--projects=suite-a,suite-good"], call["argv"]
+    assert "slow suite(s) whose own file the commit changes: test-good.sh" in out.stderr, out.stderr
+
+
+def test_check_whose_slow_list_cannot_be_read_leaves_an_own_file_s_slow_suite_to_land(rig):
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # a\n")
+    out = rig.run("check", NODE_STUB_MAP_OUT="suite-good\nsuite-a\n", NX_STUB_SHOW_RC="1")
+    assert out.returncode == 0, out.stderr
+    [call] = rig.nx_calls()
+    assert call["argv"] == FAST + ["--projects=suite-good,suite-a", "--exclude=tag:tier:slow"]
+    assert "could not tell which suites are slow" in out.stderr, out.stderr
+
+
 def test_check_with_nothing_staged_runs_the_whole_fast_tier_and_maps_nothing(rig):
     out = rig.run("check")
     assert out.returncode == 0, out.stderr
@@ -1618,6 +2039,17 @@ def test_run_gives_the_suite_the_tools_mise_resolves_not_its_shims(rig):
     assert str(shims) not in call["env"]["PATH"].split(os.pathsep)
 
 
+def test_run_refuses_every_name_that_matches_no_suite_and_runs_nothing(rig):
+    # Nx runs the projects it knows and says nothing of the rest, so one wrong name among several
+    # passed for a run of them all.
+    out = rig.run("run", "good", "nope", "test-broken.sh", "suite-gone", "control")
+    assert out.returncode == 2, out.stderr
+    for name in ("nope", "suite-gone", "control"):
+        assert f"no suite is named {name}" in out.stderr, out.stderr
+    assert "no suite is named good" not in out.stderr and "named test-broken.sh" not in out.stderr
+    assert not rig.nx_calls()
+
+
 def test_run_with_no_suite_is_a_usage_error(rig):
     out = rig.run("run")
     assert out.returncode == 2
@@ -1734,6 +2166,98 @@ def test_land_fails_on_a_failing_suite(rig):
     assert audit_calls(rig) == []
 
 
+def publish_rig(rig: Rig) -> None:
+    """land_rig with this repository's publish-check, a CHANGELOG, and a publish remote `pub` that
+    holds `main`; the branch `work` sits one commit ahead of it."""
+    land_rig(rig)
+    rig.git("checkout", "-q", "main")
+    (rig.src / "setup").mkdir()
+    shutil.copy(SRC / "setup" / "publish-check", rig.src / "setup" / "publish-check")
+    (rig.src / ".chezmoiignore").write_text("tests/\nsetup/\nnode_modules\n")
+    (rig.src / "CHANGELOG.md").write_text("# Changelog\n")
+    rig.git("add", "-A")
+    rig.git("commit", "-q", "-m", "publishing")
+    bare = rig.root / "pub.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], env=rig.env(), check=True)
+    rig.git("remote", "add", "pub", str(bare))
+    rig.git("config", "dotfiles.publishRemote", "pub")
+    rig.git("push", "-q", "pub", "main")
+    rig.git("checkout", "-q", "work")
+    rig.git("rebase", "-q", "main")
+
+
+def publish_land(rig: Rig):
+    return rig.run("land", PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+
+def test_land_refuses_a_deployed_file_the_changelog_does_not_name(rig):
+    publish_rig(rig)
+    commit_change(rig, "dot_new", "x\n")
+    out = publish_land(rig)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "dot_new" in out.stdout
+    assert rig.nx_calls() == [], "refused before any suite"
+
+
+def test_land_takes_a_deployed_file_the_changelog_names(rig):
+    publish_rig(rig)
+    commit_change(rig, "dot_new", "x\n")
+    commit_change(rig, "CHANGELOG.md", "# Changelog\n\n- new\n")
+    out = publish_land(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert len(run_many_calls(rig)) == 1
+
+
+@pytest.mark.parametrize("unknown,says", [
+    (("update-ref", "-d", "refs/remotes/pub/main"), "git fetch pub"),
+    (("config", "--unset", "dotfiles.publishRemote"), "git config dotfiles.publishRemote"),
+], ids=["never-fetched", "no-remote-configured"])
+def test_land_does_not_pass_without_the_publish_remote_s_tip(rig, unknown, says):
+    publish_rig(rig)
+    rig.git(*unknown)
+    out = publish_land(rig)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert says in out.stderr
+    assert rig.nx_calls() == []
+
+
+def test_land_leaves_the_changelog_check_to_the_machine_that_lands(rig):
+    publish_rig(rig)
+    rig.git("config", "--unset", "dotfiles.publishRemote")
+    commit_change(rig, "dot_new", "x\n")
+    out = rig.run("land", DOTFILES_SUITE_SESSION="job",
+                  PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert len(run_many_calls(rig)) == 1
+    lines = [ln for ln in out.stderr.splitlines() if "DOTFILES_SUITE_SESSION" in ln]
+    assert len(lines) == 1 and "changelog" in lines[0], out.stderr
+
+
+def test_land_checks_the_changelog_when_the_suite_session_is_empty(rig):
+    publish_rig(rig)
+    rig.git("config", "--unset", "dotfiles.publishRemote")
+    out = rig.run("land", DOTFILES_SUITE_SESSION="",
+                  PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert rig.nx_calls() == []
+
+
+def test_land_checks_the_changelog_before_the_macos_job(rig):
+    publish_rig(rig)
+    commit_change(rig, "dot_new", "x\n")
+    out = rig.run("land", DOTFILES_LAND_MACOS_JOB=macos_job(rig),
+                  PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "run-id:" not in out.stdout, "the job did not start"
+
+
+def test_land_keeps_a_hook_s_git_variables_from_the_changelog_check(rig):
+    publish_rig(rig)
+    out = rig.run("land", GIT_DIR=str(rig.root / "nowhere"),
+                  PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
 def test_land_needs_no_inotifywait(rig):
     land_rig(rig)
     (rig.bin / "inotifywait").unlink()
@@ -1751,7 +2275,7 @@ def test_land_refuses_a_stale_install(rig):
     assert rig.nx_calls() == [] and rig.npm_calls() == []
 
 
-# --- land's first step: the macOS job a machine names in DOTFILES_LAND_MACOS_JOB --------------------
+# --- land's job on another system: the macOS job a machine names in DOTFILES_LAND_MACOS_JOB --------------------
 
 def macos_job(rig: Rig, rc: int = 0, run_id: str | None = "20261205T200000Z-1-2") -> str:
     """A stand-in job command that records its argv, whether Nx had run before it, and its
@@ -1791,7 +2315,7 @@ def test_land_runs_the_macos_job_first_with_the_head_commit_and_names_its_run(ri
     assert out.returncode == 0, out.stdout + out.stderr
     [call] = job_calls(rig)
     assert call["argv"] == [head], "the head commit, and nothing else"
-    assert call["nx_ran"] is False, "the job is the first step, before any suite"
+    assert call["nx_ran"] is False, "the job runs before any suite"
     assert "DOTFILES_LAND_MACOS_JOB" not in call["env"], "a job that runs `land` itself cannot recurse"
     assert len(run_many_calls(rig)) == 1, "the suites still run after the job passes"
     assert "job: waiting on the run" in out.stdout, "the job's output is shown as it goes"
@@ -1844,7 +2368,7 @@ def test_land_refuses_a_stale_install_before_starting_the_macos_job(rig):
 def test_nightly_audits_every_suite_in_a_fresh_clone_of_main(rig):
     land_rig(rig)
     alert = rig.alert_stub()
-    clone = rig.root / "cache" / "dotfiles" / "nightly-audit"
+    clone = rig.root / "state" / "dotfiles" / "nightly-audit"
     clone.mkdir(parents=True)
     (clone / "stale").write_text("from last night")
     out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
@@ -1868,11 +2392,30 @@ def test_nightly_audits_every_suite_in_a_fresh_clone_of_main(rig):
     assert not alert.exists()
 
 
+@pytest.mark.parametrize("link", [False, True])
+def test_nightly_removes_the_clone_it_used_to_keep_in_the_cache(rig, link):
+    # A session can write the cache, so a link planted there is not followed.
+    land_rig(rig)
+    rig.alert_stub()
+    cache = rig.root / "cache" / "dotfiles"
+    real = rig.root / "elsewhere" if link else cache
+    (real / "nightly-audit").mkdir(parents=True)
+    (real / "nightly-audit" / "old").write_text("from the old path")
+    (real / "gate-passed").write_text("kept")
+    if link:
+        cache.parent.mkdir(parents=True)
+        cache.symlink_to(real)
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert (real / "nightly-audit" / "old").exists() is link
+    assert (real / "gate-passed").read_text() == "kept"
+
+
 def render(rig: Rig, template: str) -> str:
     """A base template rendered by chezmoi against this checkout, with a scratch config and state."""
     config = rig.root / "chezmoi.toml"
     config.write_text('[data]\n    domain = "personal"\n')
-    done = subprocess.run([shutil.which("chezmoi"), "--config", str(config), "--source", str(SRC),
+    done = subprocess.run([shutil.which("chezmoi"), "--config", str(config), "--source", str(chezmoi_source(SRC, __file__)),
                            "--persistent-state", str(rig.root / "chezmoi-state.db"), "execute-template"],
                           input=(SRC / template).read_text(), capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
@@ -1891,12 +2434,12 @@ def test_the_timer_and_the_agent_start_the_installed_copy_and_name_the_source_ap
     unit = render(rig, UNIT)
     [start] = [ln for ln in unit.splitlines() if ln.startswith("ExecStart=")]
     assert start == f"ExecStart=/usr/bin/python3 %h/{INSTALLED} nightly"
-    assert f"Environment=DOTFILES_NIGHTLY_SOURCE={SRC}" in unit.splitlines()
+    assert f"Environment=DOTFILES_NIGHTLY_SOURCE={chezmoi_source(SRC, __file__)}" in unit.splitlines()
     plist = render(rig, PLIST)
     args = re.search(r"<key>ProgramArguments</key>\s*<array>(.*?)</array>", plist, re.S).group(1)
     assert re.findall(r"<string>(.*?)</string>", args) == [
         "/usr/bin/env", "python3", f"{Path.home()}/{INSTALLED}", "nightly"]
-    assert f"<key>DOTFILES_NIGHTLY_SOURCE</key><string>{SRC}</string>" in plist
+    assert f"<key>DOTFILES_NIGHTLY_SOURCE</key><string>{chezmoi_source(SRC, __file__)}</string>" in plist
 
 
 @needs_chezmoi
@@ -1916,7 +2459,7 @@ def test_nightly_starts_from_an_installed_path_and_ignores_what_a_session_writes
                          env=rig.env(DOTFILES_NIGHTLY_SOURCE=str(rig.src), **cache),
                          stdin=subprocess.DEVNULL, timeout=60)
     assert out.returncode == 0, out.stdout + out.stderr
-    clone = rig.root / "cache" / "dotfiles" / "nightly-audit"
+    clone = rig.root / "state" / "dotfiles" / "nightly-audit"
     [uncached] = run_many_calls(rig)
     assert uncached["argv"] == ["run-many", "-t", "test", "--skip-nx-cache", "--outputStyle=static"]
     [audit] = audit_calls(rig)
@@ -2211,6 +2754,7 @@ def run_on(rig: Rig, platform: str, *args: str, **extra: str) -> subprocess.Comp
 
 def test_audit_on_macos_runs_every_suite_uncached_and_says_the_input_audit_is_linux_only(rig):
     land_rig(rig)
+    rig.add_fleet_slot()
     (rig.bin / "inotifywait").unlink()   # a Mac has none, and needs none
     alert = rig.alert_stub()
     out = run_on(rig, "darwin", "audit", RUN_MUTANTS="0")
@@ -2223,6 +2767,7 @@ def test_audit_on_macos_runs_every_suite_uncached_and_says_the_input_audit_is_li
     last = (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
     assert " pass " in last and "verify-task-io skipped (Linux only)" in last, last
     assert not alert.exists()
+    assert rig.slot_calls() == [], "the nightly's runs claim nothing"
 
 
 def test_audit_on_macos_alerts_a_failing_suite_naming_the_log_file(rig):
@@ -2371,14 +2916,14 @@ def test_the_chezmoi_config_names_both_hooks(tmp_path):
     old = tmp_path / "old.toml"
     old.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n')
     with open(SRC / ".chezmoi.toml.tmpl") as tmpl:
-        cfg = subprocess.run(["chezmoi", "--config", str(old), "--source", str(SRC),
+        cfg = subprocess.run(["chezmoi", "--config", str(old), "--source", str(chezmoi_source(SRC, __file__)),
                               "--persistent-state", str(tmp_path / "s.db"), "execute-template",
                               "--init", "--no-tty"], stdin=tmpl, capture_output=True, text=True,
                              check=True).stdout
     for hook in ("pre", "post"):
         block = cfg.split(f"[hooks.apply.{hook}]\n")[1].split("\n\n")[0]
         assert '    command = "sh"' in block.splitlines(), cfg
-        assert f'    args = ["{SRC}/tests/{hook}-apply.sh"]' in block.splitlines(), cfg
+        assert f'    args = ["{chezmoi_source(SRC, __file__)}/tests/{hook}-apply.sh"]' in block.splitlines(), cfg
 
 
 def uv_calls(rig):
@@ -2546,8 +3091,8 @@ def test_init_keeps_the_machines_postapplyskip(tmp_path, old, want):
     cfg = tmp_path / "old.toml"
     cfg.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n' + old)
     src = Path(__file__).resolve().parent.parent
-    out = subprocess.run(["chezmoi", "--config", str(cfg), "--source", str(src), "--persistent-state",
-                          str(tmp_path / "s.db"), "execute-template", "--init", "--no-tty"],
+    out = subprocess.run(["chezmoi", "--config", str(cfg), "--source", str(chezmoi_source(src, __file__)),
+                          "--persistent-state", str(tmp_path / "s.db"), "execute-template", "--init", "--no-tty"],
                          input=(src / ".chezmoi.toml.tmpl").read_text(), capture_output=True, text=True,
                          timeout=60)
     assert out.returncode == 0, out.stderr
@@ -2562,3 +3107,382 @@ def test_post_reads_the_option_without_tomllib(rig):
     call = post_with_config(rig, '[data]\n    domain = "personal"\n    postApplySkip = ["seam-probe"]\n',
                             PYTHONPATH=str(shadow))
     assert "--exclude=suite-seam-probe" in call["argv"]
+
+
+# --- the claim on the machine's cores (`fleet-slot share`) --------------------------------------------
+
+BUDGET = {"NX_PARALLEL": "2", "DOTFILES_SUITE_WORKERS": "3"}
+
+
+def claimed(cores: int) -> str:
+    return str(min(os.cpu_count() or 4, cores))
+
+
+def assert_one_claim(rig: Rig, job: str, cores: int) -> None:
+    """One claim of `cores` named `job`, taken before Nx ran and released after it."""
+    [call] = rig.slot_calls()
+    assert call["argv"] == ["share", "--hold", "--cores", claimed(cores), "--job", job]
+    assert call["nx_ran"] is False, "claimed before Nx ran"
+    assert rig.slot_releases() == [{"nx_ran": True}], "held until Nx had run, then released"
+    assert run_many_calls(rig)[0]["env"].get("FLEET_SLOT_SHARE") == "ticket-1"
+
+
+@pytest.mark.parametrize("args,job,cores", [
+    (("check",), "dotfiles suites: check, fast tier", 6),
+    (("check", "--all"), "dotfiles suites: check --all", 6),
+    (("run", "good"), "dotfiles suites: run suite-good", 3),
+    (("run", "good", "broken", "slow"), "dotfiles suites: run suite-good,suite-broken,suite-slow", 6),
+])
+def test_a_run_holds_a_claim_named_for_its_kind_around_nx(rig, args, job, cores):
+    (rig.src / "tests" / "test-slow.sh").write_text("#!/bin/sh\nexit 0\n")   # `run` takes suites that exist
+    rig.add_fleet_slot()
+    out = rig.run(*args, **BUDGET)
+    assert out.returncode == 0, out.stderr
+    assert_one_claim(rig, job, cores)
+
+
+def test_the_commit_hook_s_run_claims_for_the_suites_its_files_map_to(rig):
+    rig.add_fleet_slot()
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # a\n")
+    out = rig.run("check", NODE_STUB_MAP_OUT="suite-good\n", **BUDGET)
+    assert out.returncode == 0, out.stderr
+    assert_one_claim(rig, "dotfiles suites: check, the commit's suites", 3)
+
+
+def test_land_holds_a_claim(rig):
+    land_rig(rig)
+    rig.add_fleet_slot()
+    out = rig.run("land", **BUDGET)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert_one_claim(rig, "dotfiles suites: land", 6)
+
+
+def test_a_failing_run_releases_its_claim_and_keeps_its_exit_status(rig):
+    rig.add_fleet_slot()
+    out = rig.run("run", "good", NX_STUB_RC="7")
+    assert out.returncode == 7, out.stderr
+    assert rig.slot_releases() == [{"nx_ran": True}]
+
+
+NO_CLAIM = "no claim on the machine's cores"
+
+
+def comparable(text: str) -> str:
+    """A run's output without what differs between any two runs, and without the line that says it
+    holds no claim."""
+    kept = "".join(ln for ln in text.splitlines(True) if NO_CLAIM not in ln)
+    return re.sub(r"dotfiles-suites\.\S+", "dotfiles-suites.X", kept)
+
+
+@pytest.mark.parametrize("how", ["old", "broken", "refused", "protocol", "silent", "unrunnable"])
+@pytest.mark.parametrize("args,rc", [(("check",), "0"), (("run", "good"), "7"), (("check",), "1")])
+def test_a_claim_that_cannot_be_had_changes_nothing(rig, how, args, rc):
+    if how in ("silent", "unrunnable") and rc != "0":
+        pytest.skip("once is enough for the slow and the fileless case")
+    without = rig.run(*args, NX_STUB_RC=rc)
+    rig.add_fleet_slot()
+    if how == "unrunnable":
+        (rig.bin / "fleet-slot").write_text("#!/nonexistent/interpreter\n")
+    out = rig.run(*args, NX_STUB_RC=rc, SLOT_STUB=how)
+    assert out.returncode == without.returncode, out.stderr
+    assert comparable(out.stderr) == comparable(without.stderr)
+    assert out.stderr.count(NO_CLAIM) == without.stderr.count(NO_CLAIM) == 1, out.stderr
+    assert out.stdout == without.stdout
+    before, after = run_many_calls(rig)
+    assert after["argv"] == before["argv"]
+    assert "FLEET_SLOT_SHARE" not in after["env"]
+
+
+def test_a_claim_not_admitted_in_time_is_given_up_before_nx_runs(rig):
+    rig.add_fleet_slot()
+    out = rig.run("check", SLOT_STUB="waiting")
+    assert out.returncode == 0, out.stderr
+    assert rig.slot_releases() == [{"nx_ran": False}], "abandoned before the run, not after it"
+    assert "FLEET_SLOT_SHARE" not in run_many_calls(rig)[0]["env"]
+
+
+def test_a_holder_that_never_releases_does_not_hold_up_the_run(rig):
+    rig.add_fleet_slot()
+    out = rig.run("check", SLOT_STUB="stuck")
+    assert out.returncode == 0, out.stderr
+
+
+def test_a_run_without_fleet_slot_claims_nothing(rig):
+    out = rig.run("check")
+    assert out.returncode == 0, out.stderr
+    assert "FLEET_SLOT_SHARE" not in run_many_calls(rig)[0]["env"]
+    assert out.stderr.count(NO_CLAIM) == 1 and "not on PATH" in out.stderr, out.stderr
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGKILL])
+def test_a_signal_ends_a_claimed_run_as_it_ends_an_unclaimed_one_and_releases(rig, sig):
+    def interrupted() -> int:
+        calls = len(rig.nx_calls())
+        proc = subprocess.Popen([sys.executable, str(rig.src / "tests" / "apply-suites.py"), "check"],
+                                env=rig.env(NX_STUB_HOLD="1"), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        end = time.monotonic() + 20
+        while len(rig.nx_calls()) == calls and time.monotonic() < end:
+            time.sleep(0.05)
+        assert len(rig.nx_calls()) == calls + 1
+        # SIGINT as a terminal sends it, to the whole group; the others to the run alone.
+        if sig == signal.SIGINT:
+            os.killpg(proc.pid, sig)
+        else:
+            proc.send_signal(sig)
+        rc = proc.wait(timeout=30)
+        (rig.root / "release").touch()   # an Nx the signal left running ends here
+        return rc
+
+    without = interrupted()
+    (rig.root / "release").unlink()
+    rig.add_fleet_slot()
+    if sig == signal.SIGINT:
+        # The real holder ignores SIGINT and ends on its closed input; so does the stand-in here.
+        body = (rig.bin / "fleet-slot").read_text().replace(
+            "rec = ", "import signal\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\nrec = ", 1)
+        (rig.bin / "fleet-slot").write_text(body)
+    assert interrupted() == without
+    assert rig.wait_for(rig.rec / "slot.released"), "the claim was not released"
+
+
+def test_a_run_inside_another_claim_uses_its_parent_s(rig):
+    rig.add_fleet_slot()
+    out = rig.run("check", FLEET_SLOT_SHARE="parent-ticket")
+    assert out.returncode == 0, out.stderr
+    assert rig.slot_calls() == []
+    assert run_many_calls(rig)[0]["env"]["FLEET_SLOT_SHARE"] == "parent-ticket"
+
+
+@pytest.mark.parametrize("args", [("pre",), ("post", "--run")])
+def test_an_apply_claims_nothing(rig, args):
+    rig.add_fleet_slot()
+    out = rig.run(*args)
+    assert out.returncode == 0, out.stderr
+    assert run_many_calls(rig), "the run happened"
+    assert rig.slot_calls() == []
+
+
+# --- an enforcing queue: the real `fleet-slot`, its state and configuration in the fixture -----------
+
+REAL_SLOT = SRC / "private_dot_local" / "bin" / "executable_fleet-slot"
+
+
+class Queue:
+    """The real tool behind a shim on the rig's PATH. The shim records what it was asked, then gives a
+    claim a limit of SHIM_LIMIT seconds; the runner itself passes none."""
+
+    def __init__(self, rig: Rig, mode: str = "enforce"):
+        self.rig = rig
+        self.state = rig.root / "slot"
+        config = rig.root / "slot.config"
+        config.write_text(f"share-mode = {mode}\n")
+        self.env = {"FLEET_SLOT_STATE": str(self.state), "FLEET_CANONICALS_CONFIG": str(config),
+                    "FLEET_SLOT_AS": "suite-run", "FLEET_SLOT_CPUS": "8"}
+        stub(rig.bin / "fleet-slot", f"""
+with open({str(rig.rec / "slot.argv")!r}, "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+args = sys.argv[1:]
+if args[:2] == ["share", "--hold"] and "--print-timeout" not in args:
+    args += ["--timeout", os.environ.get("SHIM_LIMIT", "2"), "--interval", "0.1"]
+os.execv(sys.executable, [sys.executable, {str(REAL_SLOT)!r}] + args)
+""")
+        self.other = None
+
+    def fill(self) -> None:
+        """Another session's claim on every core."""
+        self.other = subprocess.Popen(
+            [sys.executable, str(REAL_SLOT), "share", "--hold", "--cores", "999", "--job", "other suites",
+             "--as", "other-session"], env=self.rig.env(**self.env), stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        assert self.other.stdout.readline().startswith("admitted v1 ")
+
+    def close(self) -> None:
+        if self.other:
+            self.other.communicate(timeout=30)
+
+    def claims(self) -> list:
+        jobs = []
+        for p in sorted((self.state / "shares").glob("*.json")):
+            with contextlib.suppress(OSError, ValueError):   # one being written, or just released
+                jobs.append(json.loads(p.read_text())["job"])
+        return jobs
+
+    def asked(self) -> list:
+        f = self.rig.rec / "slot.argv"
+        return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+
+
+@pytest.fixture
+def queue(rig):
+    q = Queue(rig)
+    yield q
+    q.close()
+
+
+@pytest.mark.parametrize("args,tag", [(("check",), "suites"), (("run", "good"), "suites"),
+                                      (("land",), "land")])
+def test_an_enforced_queue_that_gives_up_runs_no_suite(rig, queue, args, tag):
+    if args == ("land",):
+        land_rig(rig)
+    queue.fill()
+    out = rig.run(*args, **queue.env)
+    assert out.returncode != 0, out.stderr
+    assert run_many_calls(rig) == [], "no suite ran"
+    said = out.stderr.splitlines()
+    [waiting] = [ln for ln in said if "waiting for the cores" in ln]
+    assert waiting.startswith(f"dotfiles {tag}: ") and "other-session" in waiting, out.stderr
+    [gave_up] = [ln for ln in said if "gave up after" in ln]
+    assert "other-session other suites" in gave_up and "run the same command again" in gave_up
+    assert "passed: every suite" not in out.stderr and "Successfully ran" not in out.stderr
+    assert not (rig.root / "state" / "dotfiles" / "apply.log").exists()
+    assert queue.claims() == ["other suites"]
+    holds = [a for a in queue.asked() if a[:2] == ["share", "--hold"] and "--print-timeout" not in a]
+    assert len(holds) == 1 and "--timeout" not in holds[0], "the tool's own limit counts"
+
+
+def test_the_commit_hook_s_run_is_refused_by_a_queue_that_gives_up(rig, queue):
+    rig.stage("tests/test-good.sh", "#!/bin/sh\nexit 0 # a\n")
+    queue.fill()
+    out = rig.run("check", NODE_STUB_MAP_OUT="suite-good\n", **queue.env)
+    assert out.returncode != 0 and run_many_calls(rig) == [], out.stderr
+
+
+def test_inside_a_claim_an_enforced_run_neither_claims_nor_waits(rig, queue):
+    queue.fill()
+    out = rig.run("check", FLEET_SLOT_SHARE="parent-ticket", **queue.env)
+    assert out.returncode == 0, out.stderr
+    assert queue.asked() == [] and "waiting" not in out.stderr
+
+
+def test_a_recording_tool_admits_a_run_beside_a_full_machine(rig):
+    q = Queue(rig, "record")
+    q.fill()
+    try:
+        out = rig.run("check", **q.env)
+    finally:
+        q.close()
+    assert out.returncode == 0, out.stderr
+    assert "waiting" not in out.stderr and NO_CLAIM not in out.stderr, out.stderr
+    assert run_many_calls(rig)[0]["env"]["FLEET_SLOT_SHARE"]
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGKILL])
+def test_a_run_ended_while_it_waits_leaves_nothing_in_the_queue(rig, queue, sig):
+    queue.fill()
+    proc = subprocess.Popen([sys.executable, str(rig.src / "tests" / "apply-suites.py"), "check"],
+                            env=rig.env(SHIM_LIMIT="60", **queue.env), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    end = time.monotonic() + 20
+    while len(queue.claims()) < 2 and time.monotonic() < end:
+        time.sleep(0.05)
+    assert len(queue.claims()) == 2, "the run never queued"
+    if sig == signal.SIGINT:
+        os.killpg(proc.pid, sig)
+    else:
+        proc.send_signal(sig)
+    proc.wait(timeout=30)
+    while len(queue.claims()) > 1 and time.monotonic() < end:
+        time.sleep(0.05)
+    assert queue.claims() == ["other suites"]
+    assert run_many_calls(rig) == []
+
+
+# --- `claim COMMAND...`, and the commit hook that runs git-staged-run inside it ---------------------
+
+SHARE_OF_THE_COMMAND = "import os, sys; print(os.environ['FLEET_SLOT_SHARE']); sys.exit(7)"
+
+
+def test_claim_runs_its_command_inside_the_claim_and_keeps_its_exit_status(rig):
+    rig.add_fleet_slot()
+    out = rig.run("claim", sys.executable, "-c", SHARE_OF_THE_COMMAND)
+    assert out.returncode == 7 and out.stdout == "ticket-1\n", out.stderr
+    [call] = rig.slot_calls()
+    assert call["argv"][-1] == "dotfiles suites: check, commit hook"
+    assert len(rig.slot_releases()) == 1
+
+
+def test_claim_without_a_claim_still_keeps_its_command_from_taking_one(rig):
+    rig.add_fleet_slot()
+    out = rig.run("claim", sys.executable, "-c", SHARE_OF_THE_COMMAND, SLOT_STUB="broken")
+    assert out.returncode == 7 and out.stdout == "unclaimed\n", out.stderr
+    assert out.stderr.count(NO_CLAIM) == 1, out.stderr
+
+
+def test_claim_runs_nothing_when_an_enforced_queue_gives_up(rig, queue):
+    queue.fill()
+    ran = rig.root / "ran"
+    out = rig.run("claim", sys.executable, "-c", f"open({str(ran)!r}, 'w')", **queue.env)
+    assert out.returncode != 0 and not ran.exists(), out.stderr
+    assert "run the same command again" in out.stderr
+
+
+def hooked_repository(rig: Rig) -> dict:
+    """The rig's source as a repository with the commit hook install-test-gate writes, `bin/tool`
+    staged and edited again on top. Returns the environment a commit there runs in."""
+    path = f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    bin_dir = SRC / "private_dot_local" / "bin"
+    shutil.copy(bin_dir / "executable_git-staged-run", rig.bin / "git-staged-run")
+    (rig.bin / "git-staged-run").chmod(0o755)
+    (rig.src / "nx.json").write_text("{}\n")
+    (rig.src / "bin").mkdir(exist_ok=True)
+    (rig.src / "bin" / "tool").write_text("committed\n")
+    rig.git("add", "-A")
+    rig.git("commit", "-qm", "base", "--no-verify")
+    subprocess.run(["/bin/sh", str(bin_dir / "executable_install-test-gate"), str(rig.src), "--label", "h",
+                    "--skip-var", "SKIP_H"], env=rig.env(PATH=path), check=True, capture_output=True)
+    rig.stage("bin/tool", "staged\n")
+    (rig.src / "bin" / "tool").write_text("unstaged\n")
+    return {"PATH": path, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def commit_there(rig: Rig, env: dict) -> subprocess.Popen:
+    return subprocess.Popen(["git", "-C", str(rig.src), "-c", "commit.gpgsign=false", "commit", "-qm", "c"],
+                            env=rig.env(**env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, start_new_session=True)
+
+
+@pytest.mark.parametrize("end", ["refused", "interrupted"])
+def test_a_queued_commit_leaves_the_unstaged_edits_on_disk(rig, queue, end):
+    env = hooked_repository(rig)
+    head = rig.git("rev-parse", "HEAD")
+    queue.fill()
+    proc = commit_there(rig, dict(env, SHIM_LIMIT="4" if end == "refused" else "60", **queue.env))
+    stop = time.monotonic() + 30
+    while len(queue.claims()) < 2 and proc.poll() is None and time.monotonic() < stop:
+        time.sleep(0.05)
+    assert len(queue.claims()) == 2, "the commit never queued"
+    assert (rig.src / "bin" / "tool").read_text() == "unstaged\n", "moved aside during the wait"
+    if end == "interrupted":
+        os.killpg(proc.pid, signal.SIGINT)
+    out = proc.communicate(timeout=60)[0]
+    assert proc.returncode != 0, out
+    if end == "refused":
+        assert "run the same command again" in out, out
+    assert (rig.src / "bin" / "tool").read_text() == "unstaged\n"
+    assert rig.git("rev-parse", "HEAD") == head and run_many_calls(rig) == []
+    assert rig.git("for-each-ref", "refs/git-staged-run") == "", "git-staged-run never started"
+
+
+def test_an_enforced_commit_claims_once_and_commits(rig, queue):
+    env = hooked_repository(rig)
+    proc = commit_there(rig, dict(env, **queue.env))
+    out = proc.communicate(timeout=60)[0]
+    assert proc.returncode == 0, out
+    assert len(run_many_calls(rig)) == 1
+    holds = [a for a in queue.asked() if a[:2] == ["share", "--hold"] and "--print-timeout" not in a]
+    assert [a[-1] for a in holds] == ["dotfiles suites: check, commit hook"]
+    assert (rig.src / "bin" / "tool").read_text() == "unstaged\n"
+
+
+def test_the_suites_own_environment_holds_no_claim():
+    """Nx runs inside the run's claim, but a suite must not: `fleet-slot share` inside a claim runs
+    its command unclaimed, which would change what a suite of `share` sees. Empty reads as unset.
+    Neither variable is a cache input."""
+    text = (SRC / "tools" / "nx" / "suites.js").read_text()
+    suite_env = re.search(r"const SUITE_ENV = \{(.*?)\n\};", text, re.S).group(1)
+    for name in ("FLEET_SLOT_SHARE", "FLEET_SLOT_SHARE_TASKS"):
+        assert re.search(rf"^\s*{name}: '',$", suite_env, re.M), name
+    assert "FLEET_SLOT" not in re.search(r"const ENV_INPUTS = \[.*?\];", text).group(0)

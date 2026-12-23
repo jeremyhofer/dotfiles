@@ -93,7 +93,8 @@ read from the release host's contents API; migrating when the new listing names 
 lacks. An unreadable listing is an environment error, never "no migration"; `always`). Unless refused or run with --no-write it writes a
 scan record <scan_dir>/<image name>-<version>-<date>.txt (a title line, `key: value` header lines,
 a blank line, the findings tables; `deploy` reads `replaces`, `migrates` and `digest` from it
-through read_record) and rewrites the pin file. An existing record is never overwritten.
+through read_record) and rewrites the pin line of the pin file, keeping its other lines. An
+existing record is never overwritten.
 The release API bases are overridable with IMAGE_BUMP_CODEBERG_API and IMAGE_BUMP_GITHUB_API.
 
 ARTIFACTS
@@ -385,12 +386,15 @@ class DescriptorError(Exception):
         self.problems = list(problems)
 
 
-def load_descriptor(root, service):
-    """Load <root>/<service>/image_bump.py by path; return (module, directory)."""
+def load_descriptor(root, service, root_hint):
+    """Load <root>/<service>/image_bump.py by path; return (module, directory). ROOT_HINT: the
+    caller gave no --root, so a missing descriptor's message names that flag."""
     directory = os.path.join(root, service)
     path = os.path.join(directory, "image_bump.py")
     if not os.path.isfile(path):
-        raise DescriptorError(["no descriptor at %s" % path])
+        hint = ("; pass --root DIR to point at a source tree that holds %s/image_bump.py"
+                % service) if root_hint else ""
+        raise DescriptorError(["no descriptor at %s%s" % (path, hint)])
     spec = importlib.util.spec_from_file_location("image_bump_descriptor_" + service, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -426,6 +430,18 @@ def read_pin(path):
     except OSError as exc:
         raise ValueError("cannot read pin file %s: %s" % (path, exc.strerror))
     return parse_pin(text)
+
+
+def repinned(path, pin):
+    """The text of the pin file at `path` with its pin line replaced by `pin`, and every other
+    byte as it was: comment lines, blank lines, line endings and a missing final newline."""
+    with open(path, newline="") as fh:
+        lines = fh.read().splitlines(True)
+    for i, line in enumerate(lines):
+        old = line.strip()
+        if old and not old.startswith("#"):
+            lines[i] = line.replace(old, pin, 1)
+    return "".join(lines)
 
 
 def version_from_tag(tag, suffix=""):
@@ -565,7 +581,7 @@ def default_root(verb):
 
 def cmd_validate(args):
     try:
-        module, directory = load_descriptor(args.root, args.service)
+        module, directory = load_descriptor(args.root, args.service, args.root_hint)
     except DescriptorError as exc:
         for p in exc.problems:
             sys.stderr.write("image-bump: %s: %s\n" % (args.service, p))
@@ -804,8 +820,9 @@ def check_service(args, desc, directory):
         with open(record, "w") as fh:
             fh.write(render_record(name, header, new, cur))
         tmp = pin_path + ".tmp"
-        with open(tmp, "w") as fh:
-            fh.write("%s:%s@%s\n" % (image, new_tag, digest))
+        text = repinned(pin_path, "%s:%s@%s" % (image, new_tag, digest))
+        with open(tmp, "w", newline="") as fh:
+            fh.write(text)
         os.replace(tmp, pin_path)
         print("wrote %s and %s" % (record, pin_path))
 
@@ -2356,7 +2373,7 @@ def deploy_service(args, desc, directory):
 
 def with_descriptor(args, work):
     try:
-        desc, directory = load_descriptor(args.root, args.service)
+        desc, directory = load_descriptor(args.root, args.service, args.root_hint)
         problems = descriptor_problems(desc, directory)
         if problems:
             raise DescriptorError(problems)
@@ -2406,6 +2423,7 @@ def build_parser():
 def main(argv=None):
     try:
         args = build_parser().parse_args(argv)
+        args.root_hint = args.root is None
         if args.root is None:
             args.root = default_root(args.verb)
         return args.func(args)

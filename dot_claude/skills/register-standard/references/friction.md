@@ -2,7 +2,7 @@
 
 Open this when you record friction, work on a Friction entry, or solve a friction line. Path:
 `~/.claude/skills/register-standard/references/friction.md`. The register's own README governs its
-entries (skill `register-standard`, section 0); a register that keeps a Friction entry names this page
+entries (skill `register-standard`, section 0, on `references/old-form.md`); a register that keeps a Friction entry names this page
 in the entry's first line.
 
 **What friction is**
@@ -17,7 +17,8 @@ check that caught a real mistake did its job, so that isn't friction.
    - The human had to help you past it, or says it got in their way.
    - You skipped a check on their yes.
    - It cost you more than ten minutes.
-2. Each register has one entry named "Friction", with a list. If yours has none, add it. Put one line
+2. Each register has one entry named "Friction", with a list. In the new form the list is the entry's
+   `<new id>/friction.md`, where each line keeps its number. If yours has none, add it. Put one line
    in the list as soon as you can go on with your work. If the repository has no register, or you are a
    subagent, put the line in your report. The seat that gets the report records it.
 3. Say what you were doing, what got in the way, and what it cost. Quote the message you saw, without
@@ -69,4 +70,4 @@ check that caught a real mistake did its job, so that isn't friction.
 
 The entry has the status `standing`. A standing entry past its review date fails the commit check, and a
 friction list that blocks a commit would be friction itself, so the Friction entry carries `overdue: report`
-(section 2 of the skill): a late review is reported, and never refuses a commit.
+(section 2 of the skill, on `references/old-form-filing.md`): a late review is reported, and never refuses a commit.

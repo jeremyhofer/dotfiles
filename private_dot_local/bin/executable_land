@@ -13,11 +13,18 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import importlib.machinery
+import importlib.util
 import os
 import shutil
 import stat
 import subprocess
 import sys
+import time
+
+# No bytecode beside the modules loaded from this folder: run from a checkout it would be an ignored
+# file in the source tree, which later suite runs read and no cache key holds.
+sys.dont_write_bytecode = True
 
 EXIT_REFUSED = 1
 EXIT_USAGE = 2
@@ -25,12 +32,19 @@ EXIT_GATE_FAILED = 3
 
 EPILOG = """\
 commands:
-  check     refuse a dirty tree, run the gate, and on success record HEAD's tree as passed;
+  check     refuse a dirty tree, refuse a commit since the integration branch that adds a leak-guard
+            marker, or in a strict repository a sensitive term (`leak-guard range`: every
+            commit's whole diff and message, a merge's against each parent, even one a later
+            commit undoes, and even one made with the commit hook skipped), run the gate, and on
+            success record HEAD's tree as passed;
             while another session holds the timing slot (fleet-slot), it first waits for the slot,
             up to $LAND_SLOT_WAIT_MIN minutes (default 45; 0 does not wait), and past that runs
             the gate with a warning; it never refuses over the slot, but it can block that long
   merge     move the integration branch onto HEAD (the default when no command is given)
   status    say whether HEAD's tree has a recorded pass and what `merge` would do
+  waits     record what a branch of this repository waits for, in the caller's own request folder:
+            `land waits <branch> --for "<what>" --look-again <time>` records or replaces it, and
+            `land waits <branch> --clear` ends one recorded from that folder (`land waits --help`). It lands and checks nothing
 
 configuration (git config; nothing is committed):
   land.gate     the gate command, run by the shell in the repository root (required)
@@ -40,6 +54,10 @@ configuration (git config; nothing is committed):
 Inside a Claude Code sandbox .git/config is read-only, so `git config land.gate ...` fails there:
 set the keys once from a terminal, or for one command with GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n>
 and GIT_CONFIG_VALUE_<n>, which git (and so land) reads like any other config.
+
+leak-guard is found on PATH, else beside land itself; $LAND_LEAK_CMD replaces the command, for tests.
+`merge` and `status` run the same scan, so a history rewritten after the check (an amended message)
+is refused again.
 
 `merge` lands only when the working tree is clean, HEAD's tree has a recorded pass, and the
 integration branch is an ancestor of HEAD (otherwise rebase onto it and run `land check` again).
@@ -55,6 +73,8 @@ sandbox makes some, or in a directory without write permission): git would write
 stop, leaving it dirty. `status` reports the same. land never pushes.
 
 The ledger of passes is <git common dir>/land/passed: shared by every worktree, never committed.
+Beside it, `merge` adds each branch it lands to `landed` (the commit, the time, the branch), which
+worktree-removable reads: in the graph, a branch landed by fast-forward looks like a new one.
 
 exit codes:
   0  done (or, for status, `merge` would proceed)
@@ -143,6 +163,29 @@ class Repo:
         with open(self.ledger, "a") as f:
             f.write(f"{tree} {now} {head}\n")
 
+    def record_landed(self, branch, head):
+        """The land stands whether or not this is written, so a failure only warns."""
+        path = os.path.join(self.common, "land", "landed")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            # no link followed, and no wait on a FIFO: any session that writes the repository's Git
+            # folder can plant either here
+            folder = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fd = os.open("landed", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             0o666, dir_fd=folder)
+            finally:
+                os.close(folder)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+                    raise OSError("not a plain file of one name")
+                os.write(fd, f"{head} {int(time.time())} {branch}\n".encode("utf-8", "surrogateescape"))
+            finally:
+                os.close(fd)
+        except OSError as e:
+            print(f"land: '{branch}' landed, but not recorded in {path}: {e}", file=sys.stderr)
+
     def checkout_of(self, branch):
         """The worktree path that has `branch` checked out, or None."""
         path = None
@@ -164,9 +207,15 @@ def device(path):
 
 # The names a Claude Code sandbox masks with a placeholder, as a path ending: a file of this name
 # at any depth (the sandbox masks the folders between the session's start and its current one).
+# The rule has four copies, kept identical: this one, apply-status's, worktree-removable's, and
+# dotfiles-apply's in a private layer. A change to the list goes into all four, and into the
+# suites' tests/source_copy.py.
 PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
                      ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
-                     ".claude/settings.local.json")
+                     ".claude/settings.local.json", ".idea", ".vscode",
+                     ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
+                     ".claude/loop.md", ".claude/output-styles", ".claude/routines",
+                     ".claude/scheduled_tasks.json", ".claude/skills", ".claude/workflows")
 
 
 def placeholder(root, name):
@@ -232,9 +281,64 @@ def wait_for_slot():
               "(fleet-slot status)", file=sys.stderr)
 
 
+LEAK_TIMEOUT_S = 300
+
+
+def leak_cmd():
+    """The leak-guard command as an argument list: $LAND_LEAK_CMD (split on whitespace, for tests),
+    else leak-guard on PATH, else the one beside land's own real path (land runs under `uv run
+    --script`, whose PATH may lack ~/.local/bin). Refuses, naming it, when none is found."""
+    cmd = os.environ.get("LAND_LEAK_CMD", "").split()
+    if cmd:
+        return cmd
+    found = shutil.which("leak-guard")
+    if not found:
+        beside = os.path.join(os.path.dirname(os.path.realpath(__file__)), "leak-guard")
+        if os.path.isfile(beside) and os.access(beside, os.X_OK):
+            found = beside
+    if not found:
+        raise Refused("leak-guard is not installed (not on PATH, and not beside land), so the commits "
+                      "cannot be checked for a leak marker; it ships with the public dotfiles base: "
+                      "apply that.")
+    return [found]
+
+
+def leak_scan(repo, show):
+    """Scan every commit since the integration branch for a leak-guard marker. Returns None when
+    clean, or when there is no integration branch (nothing to be 'since'); else a message that
+    carries leak-guard's own report. With `show` that report also reaches the user's stderr as it
+    is printed. Exit 1 is any refusal (a marker, a sensitive term in a strict repository, or a
+    pattern file it could not read); exit 2 is a leak-guard older than its `range` mode."""
+    if git(repo.root, "rev-parse", "--verify", "-q", f"refs/heads/{repo.branch}", check=False).returncode:
+        return None
+    tip = out(repo.root, "rev-parse", f"refs/heads/{repo.branch}")
+    try:
+        p = subprocess.run([*leak_cmd(), "range", tip, "HEAD"], cwd=repo.root, stdout=subprocess.DEVNULL,
+                           stderr=None if show else subprocess.PIPE, text=True,
+                           timeout=LEAK_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise Refused(f"leak-guard did not finish in {LEAK_TIMEOUT_S} s, so the commits since "
+                      f"'{repo.branch}' are not checked for a leak marker")
+    except OSError as e:
+        raise Refused(f"leak-guard could not run ({e}), so the commits cannot be checked for a leak marker")
+    if p.returncode == 0:
+        return None
+    report = "" if show else "".join(f"\n  {l}" for l in (p.stderr or "").splitlines()[-6:])
+    if p.returncode == 2:
+        return ("the deployed leak-guard has no `range` mode (exit 2), so the commits since "
+                f"'{repo.branch}' cannot be checked for a leak marker; apply the public dotfiles base, "
+                "which ships both tools, then run `land check` again." + report)
+    return (f"leak-guard refused the commits since '{repo.branch}' (exit {p.returncode}); its report "
+            "says why. For a marker or a term, rewrite those commits (an amend or a rebase that "
+            "removes it, from the message too), then run `land check` again." + report)
+
+
 def cmd_check(repo):
     repo.need_gate()
     require_clean(repo)
+    leak = leak_scan(repo, show=True)
+    if leak:
+        raise Refused(leak)
     wait_for_slot()
     tree = repo.tree()
     print(f"land: running the gate on tree {tree[:12]}: {repo.gate}", flush=True)
@@ -271,6 +375,12 @@ def plan(repo):
     if not repo.passed(tree):
         problems.append(f"tree {tree[:12]} has no recorded pass; run `land check` (the gate must pass "
                         "on exactly this tree)")
+    try:
+        leak = leak_scan(repo, show=False)
+    except Refused as e:
+        leak = str(e)
+    if leak:
+        problems.append(leak)
     if git(repo.root, "merge-base", "--is-ancestor", tip, head, check=False).returncode != 0:
         problems.append(f"'{repo.branch}' is not an ancestor of HEAD; rebase onto it, then run "
                         "`land check` again")
@@ -330,7 +440,10 @@ def cmd_merge(repo):
         raise Refused("; ".join(problems))
     head, tree, tip = info["head"], info["tree"], info["tip"]
     where = repo.checkout_of(repo.branch)
-    msg = f"Merge branch '{out(repo.root, 'rev-parse', '--abbrev-ref', 'HEAD')}' into {repo.branch}"
+    # not --abbrev-ref, which answers heads/<name> where a tag shares the name
+    landing = git(repo.root, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+    landing = landing.removeprefix("refs/heads/")  # empty when detached
+    msg = f"Merge branch '{landing or 'HEAD'}' into {repo.branch}"
     if where:
         if repo.dirty(where):
             raise Refused(f"the worktree {where} has '{repo.branch}' checked out and is dirty; "
@@ -352,14 +465,46 @@ def cmd_merge(repo):
         git(repo.root, "update-ref", "-m", "land", f"refs/heads/{repo.branch}", new, tip)
     new_tip = out(repo.root, "rev-parse", f"refs/heads/{repo.branch}")
     got = out(repo.root, "rev-parse", f"{new_tip}^{{tree}}")
+    # Equal trees are no proof: with GIT_DIR set, as in a hook, the merge above can act on another
+    # worktree and move nothing, and a branch with no net change has the same tree all the same.
+    if git(repo.root, "merge-base", "--is-ancestor", head, new_tip, check=False).returncode != 0:
+        raise Refused(f"'{repo.branch}' does not hold HEAD ({head[:12]}) after the merge, so nothing was "
+                      "landed. A git variable such as GIT_DIR in the environment can do this: unset it "
+                      "and run again.")
     if got != tree:
         raise Refused(f"'{repo.branch}' now has tree {got[:12]}, not the passed {tree[:12]}; "
                       "inspect it before pushing anything.")
+    if landing:
+        repo.record_landed(landing, head)
     print(f"land: '{repo.branch}' is now {new_tip[:12]} (tree {tree[:12]}, {repo.mode}). Not pushed.")
     return 0
 
 
+def cmd_waits(argv):
+    """`land waits`, run by the request queue's own code (beside this file), so that its refusals and its
+    identity rule are those of `fleet-canonicals idle set` and no copy of them."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    cands = [os.environ.get("FLEET_QUEUE_TOOL"), os.path.join(here, "fleet-canonicals-queue"),
+             os.path.join(here, "executable_fleet-canonicals-queue")]
+    path = next((c for c in cands if c and os.path.isfile(c)), None)
+    if path is None:
+        print("land: waits: fleet-canonicals-queue is not installed beside land", file=sys.stderr)
+        return EXIT_USAGE
+    loader = importlib.machinery.SourceFileLoader("fleet_canonicals_queue", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_canonicals_queue", loader))
+    loader.exec_module(mod)
+
+    def die(msg, code=2):
+        print(f"land: {msg}", file=sys.stderr)
+        sys.exit(code)
+    mod.die = die
+    return mod.cmd_waits(argv)
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["waits"]:
+        return cmd_waits(argv[1:])
     ap = argparse.ArgumentParser(prog="land", description=__doc__.split("\n\n")[0],
                                  epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", nargs="?", default="merge", choices=["check", "merge", "status"])

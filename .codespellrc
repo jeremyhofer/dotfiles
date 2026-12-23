@@ -1,0 +1,5 @@
+# typo-lint judges added lines, and a cut moves old changelog entries into an archive as added lines.
+# An entry stays as it was written, so these three phrases of old entries are accepted, and nothing
+# else is: the same words in new text are still refused.
+[codespell]
+ignore-regex = the disjointness rule it previously only stated|a near-miss such as `branchs` is a|one unparseable transcript line does not decide

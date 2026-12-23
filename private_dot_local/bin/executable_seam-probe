@@ -27,6 +27,7 @@ declares (`helpers`), so that a change to one retires the reds of every case tha
 """
 from __future__ import annotations
 
+import calendar
 import argparse
 import json
 import os
@@ -56,7 +57,7 @@ VERDICT_EXIT = {"PASS": 0, "FAIL": EXIT_FAIL, "VOID": EXIT_UNKNOWN, "INCONCLUSIV
                 "BLIND": EXIT_BLIND, "NOT-SEEN-RED": EXIT_BLIND}
 REGIMES = ("real", "bare", "candidate", "none")
 CASE_KEYS = {"id", "question", "relies", "bears-on", "regimes", "script", "controls", "plants",
-             "manual", "minutes", "heavy", "commands", "fixtures", "helpers"}
+             "manual", "minutes", "heavy", "commands", "fixtures", "helpers", "arms"}
 REQUIRED = ("id", "question", "relies", "bears-on", "regimes", "script", "plants", "minutes")
 PLANT_KEYS = {"id", "expect", "arm"}
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -84,6 +85,10 @@ from a plain terminal; a case in the `none` regime runs anywhere):
                            key stays the whole version string. A red that is not seen stops it
                            before the run. Unchanged: VERIFIED, a line in SUITE/verified.jsonl,
                            and the run's own exit code
+  --arm ARM                on run (with one case), red and verify: only this arm of a case that
+                           declares `arms` (each with its own minutes; `show` prints them), with only
+                           the plants that turn it. The case script gets SEAM_PROBE_ARM. A verify
+                           says so on its VERIFIED line and in verified.jsonl
   --attended               on run, red and verify: a person is at this terminal and answers prompts
                            with `claude attach <id>`. Policy findings (below) warn instead of
                            refusing; the case script gets SEAM_PROBE_ATTENDED=1; each session of the
@@ -100,6 +105,10 @@ primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set)
                            a worktree made with git directly (default REPO/.claude/worktrees/NAME)
   fixture keep PATH        leave one fixture repository in place after the case (for a grant only
                            a person can give: Claude Code's trust, worktrunk's hook approval)
+  fixture doubt PATH       a session may replace this fixture's .git: the tool runs no git in it
+                           from here, and cleanup deletes its .git, with --keep too, before it
+                           stops a session and again after
+  fixture drop-git PATH    delete a fixture's .git (and seam-probe-gitold) now; no git runs
   fixture settings PATH JSON
                            write a settings file, only inside the run's fixture directory
   evidence ...             each prints what it read; exit 0 it shows the thing, 1 it shows
@@ -185,6 +194,17 @@ no path, user or machine, so it can be pasted into a record. Each session a run 
 removed at its end and on Ctrl-C (`claude rm`, retried once with the flag values it reports), and
 its transcript under ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/ removed, only under a project key
 derived from a fixture path. SEAM_PROBE_CLAUDE names the claude binary.
+
+case shared-repo-seats overlap-lists: what the sandbox does with a folder named in more than one of
+sandbox.filesystem's allowWrite, denyRead and denyWrite. It starts one session per overlap, one after
+another, and each lists the folder, reads a file in it and writes a new file in it, and saves its own
+/proc/self/mountinfo lines for the path. Overlaps: a, one folder in all three lists; b, a folder in
+denyRead and denyWrite inside an allowWrite folder; c, one folder in allowWrite and denyRead only; d,
+an allowWrite folder inside a denyRead folder. a, b and c PASS when unreadable (an empty or failed
+listing, and a read that does not return the file) and FAIL when not; d is reported, not judged; a
+write is reported, not judged. The folders are made under a scratch root in the run's fixture
+directory and removed at the end, whatever the verdicts; the full reading, mounts included, is in
+overlap-report.txt in the run's results directory.
 
 managed settings: `run` and `red` of a case that starts sessions first read the settings sources that
 can stop a session from running unattended, and refuse with exit 2 before starting anything where any of
@@ -365,6 +385,15 @@ def load(suite_dir: Path) -> tuple[dict, list[str]]:
             errs.append(f"{where}: `minutes` must be a positive whole number")
         if "heavy" in c and not isinstance(c["heavy"], bool):
             errs.append(f"{where}: `heavy` must be true or false")
+        arms = c.get("arms")
+        if arms is not None:
+            if not isinstance(arms, dict) or not arms or not all(
+                    ID_RE.match(a) and isinstance(m, int) and not isinstance(m, bool) and m >= 1 for a, m in arms.items()):
+                errs.append(f"{where}: `arms` must be a table of arm = minutes, each a positive whole number")
+            else:
+                for p in plants:
+                    if isinstance(p, dict) and p.get("arm") is not None and p["arm"] not in arms:
+                        errs.append(f"{where}: plant {p.get('id')!r} names no declared arm")
         fx = c.get("fixtures", [])
         if "fixtures" in c and (not isinstance(fx, list) or not all(isinstance(x, str) and ID_RE.match(x) for x in fx)):
             errs.append(f"{where}: `fixtures` must be a list of fixture repository names (lower-case letters, digits and dashes)")
@@ -388,6 +417,19 @@ def get_case(data: dict, cid: str) -> dict:
         if c.get("id") == cid:
             return c
     raise Usage(f"no case {cid!r} in suite {data.get('suite')!r}")
+
+
+def one_arm(case: dict, arm: str | None) -> dict:
+    """The case as `--arm` runs it: the minutes of that arm, and only the plants that turn it (the
+    arm's own, and any that names no arm). Without an arm, the case as declared."""
+    if arm is None:
+        return case
+    arms = case.get("arms")
+    if not arms:
+        raise Usage(f"case {case['id']} declares no arms that can be run alone")
+    if arm not in arms:
+        raise Usage(f"case {case['id']} has no arm {arm!r}; its arms are {', '.join(arms)}")
+    return {**case, "minutes": arms[arm], "plants": [p for p in case["plants"] if p.get("arm") in (None, arm)]}
 
 
 def load_valid(name: str) -> tuple[Path, dict]:
@@ -528,6 +570,33 @@ def write_settings(path: Path, data: dict) -> Path:
     p.write_text(json.dumps(data, indent=2) + "\n")
     ledger_append({"kind": "file", "path": str(p)})
     return p
+
+
+def prim_fixture_doubt(path: str) -> int:
+    """Record that a session may replace this fixture's .git: from here the tool runs no git in it,
+    and its cleanup deletes the .git, whatever stopped the case and with --keep too."""
+    if path not in {e.get("path") for e in ledger_read(ledger_path()) if e.get("kind") == "fixture"}:
+        raise Usage(f"{path} is not a fixture this run made")
+    ledger_append({"kind": "doubt", "path": path})
+    return 0
+
+
+def drop_git(path: Path, root: Path) -> None:
+    """Delete a fixture's .git, and what one was renamed to, only where each resolves inside the
+    fixture. No git runs."""
+    if not path.exists() and not path.is_symlink():
+        return
+    if not inside(path, root) or not (path / MARKER).exists():
+        raise Usage(f"refusing to delete in {path}: not a fixture this tool made under {root}")
+    targets = [path / ".git", path / "seam-probe-gitold"]
+    for t in targets:
+        if not inside(t, path):
+            raise Usage(f"refusing to delete {t}: it resolves outside its fixture")
+    for t in targets:
+        if t.is_symlink() or t.is_file():
+            t.unlink()
+        elif t.is_dir():
+            shutil.rmtree(t)
 
 
 def prim_fixture_settings(path: str, text: str) -> int:
@@ -837,7 +906,8 @@ def prim_calls(name: str, tools: list[str] | None, command: str | None, subagent
     """The tool calls a session of this run made, read from its transcript (Claude Code's record,
     not the model's account): one line per call, `STATUS<tab>TOOL<tab>INPUT<tab>RESULT`, in the
     order made. STATUS is ok, error, denied (a permission rule stopped it) or no-result. INPUT is a
-    Bash call's command (with " [background]" after it when it ran with run_in_background), an
+    Bash call's command (with " [background]" after it when it ran with run_in_background, and
+    " [unsandboxed]" after that when its input set dangerouslyDisableSandbox: true), an
     Agent or Task call's isolation, and any other tool's input as compact JSON, sorted, cut at 200
     characters. --tool
     keeps those tools; --command keeps Bash calls whose command is exactly COMMAND (whitespace
@@ -873,7 +943,8 @@ def prim_calls(name: str, tools: list[str] | None, command: str | None, subagent
         status = ("no-result" if res is None else "denied" if any(t in text for t in DENIAL_TEXTS)
                   else "error" if res.get("is_error") else "ok")
         if tool == "Bash":
-            summary = cmd + (" [background]" if inp.get("run_in_background") is True else "")
+            summary = (cmd + (" [background]" if inp.get("run_in_background") is True else "")
+                       + (" [unsandboxed]" if inp.get("dangerouslyDisableSandbox") is True else ""))
         elif tool in ("Agent", "Task"):
             summary = f"isolation={inp.get('isolation', '-')}"
         else:
@@ -1311,9 +1382,11 @@ def prim_session_launch(a) -> int:
     if a.worktree:
         args += ["--worktree", a.worktree]
     if a.allow:
-        args += ["--allowedTools", *a.allow]
-    # The prompt always follows `--`: --add-dir and --allowedTools take several values and would
-    # take a prompt after them for one more.
+        # One value, comma-joined: Claude Code 2.1.333 stops a launch on some lists given as
+        # several values.
+        args += ["--allowedTools", ",".join(a.allow)]
+    # The prompt always follows `--`: --add-dir takes several values and would take a prompt
+    # after it for one more.
     args += ["--", a.prompt]
     # Recorded before the call, so a launch interrupted half way is still found by its name.
     ledger_append({"kind": "session", "name": name, "display": display, "cwd": str(cwd),
@@ -1397,6 +1470,47 @@ def record_pid_alive(pid: int, proc_start: str) -> bool:
     return not ps_zombie(pid)
 
 
+def process_start(pid: int, proc: Path = Path("/proc")) -> str:
+    """When the process now holding PID started, or "" when that cannot be read. Field 22 of
+    /proc/<pid>/stat where there is a /proc, the value a pid record's procStart holds; else
+    `ps -o lstart=` (macOS, to the second), read in one time zone so a clock change does not alter it."""
+    if proc.is_dir():
+        try:
+            return (proc / str(pid) / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()[19]
+        except (OSError, IndexError):
+            return ""
+    try:
+        p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                           env=dict(os.environ, LC_ALL="C", TZ="UTC0"))
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+# `ps` gives whole seconds, and a clock correction can move a start time it reports.
+STARTED_SLACK = 5
+
+
+def started_after(pid: int, record: dict, proc: Path = Path("/proc")) -> bool:
+    """Is the process now holding PID a stranger to RECORD, the pid record naming it? Asked where the
+    record's procStart cannot be checked (no /proc, as on macOS, or a record without one). A
+    session's process starts before it writes the record's startedAt (epoch milliseconds), so one that
+    started more than STARTED_SLACK seconds after that is taken not to be it, by estimate only. False, so the pid is taken as the session's, when the record has no startedAt or ps cannot
+    give a start time."""
+    started = record.get("startedAt")
+    if isinstance(started, bool) or not isinstance(started, (int, float)):
+        return False
+    if record.get("procStart") and proc.is_dir():
+        return False
+    # A directory that is not there makes process_start ask ps, whose answer is a date.
+    text = process_start(pid, Path("/nonexistent"))
+    try:
+        born = calendar.timegm(time.strptime(text, "%a %b %d %H:%M:%S %Y"))
+    except ValueError:
+        return False
+    return born > started / 1000 + STARTED_SLACK
+
+
 def ps_zombie(pid: int) -> bool:
     """Does `ps` report this pid as a zombie (state Z)? False when ps cannot say, so a process is
     never wrongly read as gone."""
@@ -1430,6 +1544,12 @@ def live_pid_records(uuid: str) -> tuple[list[dict], int, list[str]]:
     held = [d for d in records if isinstance(d, dict) and d.get("sessionId") == uuid
             and isinstance(d.get("pid"), int) and not isinstance(d.get("pid"), bool)
             and record_pid_alive(d["pid"], str(d.get("procStart") or ""))]
+    # The estimate alone does not rule a process out: the session may still run. So it is not signaled,
+    # and it reads as a source that could not settle the question.
+    doubted = [d for d in held if started_after(d["pid"], d)]
+    unreadable += [f"pid {d['pid']} started after its record says the session did, so it may be another program "
+                   f"or the session may still run; look with `ps -p {d['pid']}`" for d in doubted]
+    held = [d for d in held if d not in doubted]
     return held, len(records), unreadable
 
 
@@ -1541,7 +1661,9 @@ def prim_session_term(name: str) -> int:
     SEAM_PROBE_TERM_WAIT seconds (default 5) polling for it to end, SIGKILL and as long again if it
     has not, then
     `claude rm`. The pid is read from the session's pid record, so a session with no live record
-    cannot be stopped this way. Exit 0 the process is gone and `claude rm` succeeded; 1 it is gone
+    cannot be stopped this way. The process's start time is read right before each signal: a pid
+    whose start time changed is another process's and gets none, and where it cannot be read SIGTERM
+    is sent and SIGKILL is not. Exit 0 the process is gone and `claude rm` succeeded; 1 it is gone
     and `claude rm` failed; 3 no live pid record, or the process outlived SIGKILL."""
     e = known_session(name)
     uuid = e.get("uuid") or (find_row(e.get("display"), e.get("id")) or {}).get("sessionId") or ""
@@ -1558,9 +1680,15 @@ def prim_session_term(name: str) -> int:
         print(f"INCONCLUSIVE: no live pid record for session {name}, so there is no process to stop ({why})")
         return EV_UNREAD
     pid, start = held[0]["pid"], str(held[0].get("procStart") or "")
+    # A pid is reused once its process ends, so the start time is read again right before each signal.
+    # On Linux the record holds it; elsewhere it is the one read here, with the record.
+    seen = (start if Path("/proc").is_dir() else "") or process_start(pid)
 
     def gone() -> bool:
-        return not record_pid_alive(pid, start)
+        if not record_pid_alive(pid, start):
+            return True
+        current = process_start(pid) if seen else ""
+        return bool(current) and current != seen
 
     def wait_gone(seconds: float) -> bool:
         poll, t0 = min(1.0, env_seconds("SEAM_PROBE_POLL", 1.0)), time.monotonic()
@@ -1569,25 +1697,36 @@ def prim_session_term(name: str) -> int:
                 return False
             time.sleep(poll)
         return True
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
+    signaled = not gone()
+    if signaled:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    else:
+        print(f"pid {pid} has ended, or now belongs to another process: no signal was sent")
     killed = False
     wait = env_seconds("SEAM_PROBE_TERM_WAIT", 5)
     if not wait_gone(wait):
-        killed = True
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        if not wait_gone(wait):
+        if seen and process_start(pid) == seen:
+            killed = True
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        elif not gone():    # asked again: it can end between the last look and the read above
+            ledger_append({"kind": "session-term", "name": name, "id": sid, "pid": pid, "killed": False, "gone": False})
+            print(f"INCONCLUSIVE: pid {pid} was still present after SIGTERM; SIGKILL not sent: its start time cannot "
+                  "be read, so it is not shown to be the process that got SIGTERM")
+            return EV_UNREAD
+        if killed and not wait_gone(wait):
             ledger_append({"kind": "session-term", "name": name, "id": sid, "pid": pid, "killed": True, "gone": False})
             print(f"INCONCLUSIVE: pid {pid} was still present after SIGTERM and SIGKILL")
             return EV_UNREAD
     rc, out = remove_row(name, sid)
     ledger_append({"kind": "session-term", "name": name, "id": sid, "pid": pid, "killed": killed, "gone": True, "rm_rc": rc})
-    print(f"pid {pid} gone, {'SIGKILL was needed' if killed else 'SIGTERM was enough'}; claude rm {sid} exit {rc}: "
+    how = "SIGKILL was needed" if killed else "SIGTERM was enough" if signaled else "no signal sent"
+    print(f"pid {pid} gone, {how}; claude rm {sid} exit {rc}: "
           f"{' '.join(out.split())[:200] or '(no output)'}")
     return 0 if rc == 0 else 1
 
@@ -1881,17 +2020,34 @@ def cleanup_sessions(ledger: Path, fixtures: Path, log: list[str]) -> list[str]:
 
 
 def cleanup(ledger: Path, fixtures: Path, keep: bool) -> list[str]:
-    """Undo what the ledger records: sessions first (their removal runs hooks in the fixture
+    """Undo what the ledger records: a doubted fixture's .git first, since Claude Code and its hooks
+    may run git in a session's folder; then sessions (their removal runs hooks in the fixture
     repositories), then fixtures, newest first. --keep leaves fixtures, never sessions. Returns the
     steps that failed; what was done is written beside the ledger."""
     log: list[str] = []
-    failed = cleanup_sessions(ledger, fixtures, log)
+    failed: list[str] = []
+    doubted = {e.get("path") for e in ledger_read(ledger) if e.get("kind") == "doubt"}
+
+    def drop_doubted():
+        for path in sorted(doubted):
+            try:
+                drop_git(Path(path), fixtures)
+            except (Usage, OSError) as ex:
+                if f"doubt: {ex}" not in failed:
+                    failed.append(f"doubt: {ex}")
+    drop_doubted()
+    try:
+        failed += cleanup_sessions(ledger, fixtures, log)
+    finally:
+        # Again, also on a second Ctrl-C: a session still running could have written one anew.
+        drop_doubted()
     entries = ledger_read(ledger)
     kept = {e.get("path") for e in entries if e.get("kind") == "keep"}
     if not keep:
         for e in reversed(entries):
             try:
-                if e.get("kind") == "worktree" and e.get("repo") not in kept and Path(e["repo"]).exists():
+                if (e.get("kind") == "worktree" and e.get("repo") not in kept | doubted
+                        and Path(e["repo"]).exists()):
                     git("worktree", "remove", "--force", e["path"], cwd=Path(e["repo"]))
                 elif e.get("kind") == "fixture" and e.get("path") not in kept:
                     remove_fixture(Path(e["path"]), fixtures)
@@ -1944,15 +2100,34 @@ def script_timeout(case: dict, people: bool) -> float:
     return t * attended_factor() if people else t
 
 
+def kill_group(proc):
+    """SIGKILL a case script's process group. A group's number is not reissued while a member lives:
+    once the script has been reaped (communicate can do that before Ctrl-C is raised), a process
+    holding its number is a stranger's and the group is empty, so nothing is signaled."""
+    if proc.returncode is not None:
+        try:
+            os.kill(proc.pid, 0)
+            return
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir: Path,
-            fixtures: Path, keep: bool, caller_pwd: str, people: bool = False) -> dict:
+            fixtures: Path, keep: bool, caller_pwd: str, people: bool = False, arm: str | None = None) -> dict:
     """Run one case script once. Returns its result record (without the seen-red reading).
-    `people`: a person is at the terminal to answer prompts (--attended)."""
+    `people`: a person is at the terminal to answer prompts (--attended). `arm`: the one arm the
+    script is asked to run (--arm), told to it as SEAM_PROBE_ARM; empty for every arm."""
     ledger = run_dir / f"ledger-{case['id']}{'-' + plant if plant else ''}.jsonl"
     env = dict(os.environ)
     env.update({"SEAM_PROBE": str(Path(sys.argv[0]).resolve()), "SEAM_PROBE_RUN": str(ledger),
                 "SEAM_PROBE_CASE": case["id"], "SEAM_PROBE_REGIME": regime,
-                "SEAM_PROBE_PLANT": plant or "", "SEAM_PROBE_FIXTURES": str(fixtures),
+                "SEAM_PROBE_PLANT": plant or "", "SEAM_PROBE_ARM": arm or "", "SEAM_PROBE_FIXTURES": str(fixtures),
                 "SEAM_PROBE_SUITE_DIR": str(suite_dir), "SEAM_PROBE_CALLER_PWD": caller_pwd})
     env.pop("CLAUDECODE", None)
     env.pop("SEAM_PROBE_TTY_FD", None)
@@ -1981,11 +2156,11 @@ def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir
         out, _ = proc.communicate(timeout=timeout)
         rc = proc.returncode
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
+        kill_group(proc)
         out, _ = proc.communicate()
         note = f"the case script ran past {timeout:g}s and was stopped"
     except KeyboardInterrupt:
-        os.killpg(proc.pid, signal.SIGKILL)
+        kill_group(proc)
         proc.communicate()
         cleanup(ledger, fixtures, keep)
         raise Interrupted()
@@ -2298,7 +2473,9 @@ def cmd_run(args, vers: dict | None = None) -> int:
     caller = read_caller_dir(args.suite)
     check_state_root()
     suite_dir, data = load_valid(args.suite)
-    cases = [get_case(data, c) for c in args.cases] if args.cases else data["case"]
+    if args.arm is not None and len(args.cases) != 1:
+        raise Usage("--arm takes one case: seam-probe run SUITE CASE --arm ARM")
+    cases = [one_arm(get_case(data, c), args.arm) for c in args.cases] if args.cases else data["case"]
     plan, chosen = [], []
     for c in cases:
         regime = args.regime or c["regimes"][0]
@@ -2312,7 +2489,7 @@ def cmd_run(args, vers: dict | None = None) -> int:
         refuse_leftover_sessions(args.suite)
     fixtures = fixture_root(args.suite)
     state, holder = slot_state(args.slot_holder)
-    lines = [f"seam-probe run {args.suite}: {len(chosen)} case(s)", *plan,
+    lines = [f"seam-probe run {args.suite}: {len(chosen)} case(s){f', arm {args.arm} only' if args.arm else ''}", *plan,
              f"writes: fixtures under {fixtures}, results under {state_root() / args.suite}",
              f"timing slot: {state}{' (held by ' + holder + ')' if holder and state == 'other' else ''}"]
     confirm(lines, args.yes)
@@ -2326,7 +2503,7 @@ def cmd_run(args, vers: dict | None = None) -> int:
                        "arms": [{"arm": None, "verdict": "SKIPPED",
                                  "reason": f"heavy, and the timing slot is held by {holder or 'another session'}"}]}
             else:
-                rec = run_one(suite_dir, c, regime, None, run_dir, fixtures, args.keep, caller, args.attended)
+                rec = run_one(suite_dir, c, regime, None, run_dir, fixtures, args.keep, caller, args.attended, args.arm)
             for a in rec["arms"]:
                 shown = a["verdict"]
                 if shown == "PASS":
@@ -2351,15 +2528,17 @@ def cmd_red(args, vers: dict | None = None) -> int:
     caller = read_caller_dir(args.suite)
     check_state_root()
     suite_dir, data = load_valid(args.suite)
-    c = get_case(data, args.case)
+    c = one_arm(get_case(data, args.case), args.arm)
     plants = c["plants"]
     if args.plant:
-        declared = [p["id"] for p in plants]
+        declared = [p["id"] for p in get_case(data, args.case)["plants"]]
         unknown = [x for x in args.plant if x not in declared]
         if unknown:
             raise Usage(f"case {c['id']} declares no plant {', '.join(unknown)}; "
                         f"its plants are {', '.join(declared)}")
         plants = [p for p in plants if p["id"] in args.plant]
+    if not plants:
+        raise Usage(f"case {c['id']}: no plant of arm {args.arm} to run")
     regime = args.regime or c["regimes"][0]
     if regime not in c["regimes"]:
         raise Usage(f"case {c['id']} does not run in the {regime} regime")
@@ -2383,7 +2562,7 @@ def cmd_red(args, vers: dict | None = None) -> int:
     records, codes = [], []
     try:
         for p in plants:
-            rec = run_one(suite_dir, c, regime, p["id"], run_dir, fixtures, args.keep, caller, args.attended)
+            rec = run_one(suite_dir, c, regime, p["id"], run_dir, fixtures, args.keep, caller, args.attended, args.arm)
             reading = red_reading(rec, p)
             rec["reading"], rec["plant_arm"] = reading, p.get("arm")
             if reading == "RED":
@@ -2417,9 +2596,9 @@ def cmd_verify(args) -> int:
     before the red, between the two and after the run; a change at any read refuses, and nothing is
     recorded as verified."""
     _, data = load_valid(args.suite)
-    c = get_case(data, args.case)
+    c = one_arm(get_case(data, args.case), args.arm)
     start = versions()
-    confirm([f"seam-probe verify {args.suite} {c['id']}: a red of every plant, then a run, on Claude Code "
+    confirm([f"seam-probe verify {args.suite} {c['id']}{f' (arm {args.arm} only)' if args.arm else ''}: a red of every plant, then a run, on Claude Code "
              f"{start['claude']} (~{c['minutes']} min each, {len(c['plants']) + 1} runs)",
              "refused, with nothing recorded as verified, if the version changes at any point"], args.yes)
 
@@ -2432,7 +2611,8 @@ def cmd_verify(args) -> int:
         return EXIT_UNKNOWN
 
     inner = argparse.Namespace(suite=args.suite, case=args.case, cases=[args.case], regime=args.regime, yes=True,
-                               keep=args.keep, slot_holder=args.slot_holder, plant=None, attended=args.attended)
+                               keep=args.keep, slot_holder=args.slot_holder, plant=None, attended=args.attended,
+                               arm=args.arm)
     before = versions()
     if before != start:
         return refuse("between starting verify and the red", start, before)
@@ -2454,9 +2634,10 @@ def cmd_verify(args) -> int:
         f.write(json.dumps({"case": c["id"], "regime": inner.regime or c["regimes"][0],
                             "script_sha256": script_sha(c, suite_dir), "claude": after["claude"],
                             "worktrunk": after["worktrunk"], "exit": run_code, "attended": args.attended,
+                            "arm": args.arm,
                             "run": run_dir.name if run_dir else None,
                             "at": datetime.now(timezone.utc).isoformat()}) + "\n")
-    print(f"seam-probe: VERIFIED: red and run on one build, Claude Code {after['claude']} (run exit {run_code})")
+    print(f"seam-probe: VERIFIED: {f'arm {args.arm} only: ' if args.arm else ''}red and run on one build, Claude Code {after['claude']} (run exit {run_code})")
     return run_code
 
 
@@ -2480,6 +2661,8 @@ def cmd_show(args) -> int:
             print(f"{k}: {c[k]}")
     for p in c["plants"]:
         print(f"plant {p['id']}: must come out {p['expect']}{' on arm ' + p['arm'] if p.get('arm') else ''}")
+    for arm, minutes in (c.get("arms") or {}).items():
+        print(f"arm {arm}: ~{minutes} min alone (--arm {arm})")
     reds = [e for e in ledger_read(reds_path(args.suite)) if e.get("case") == c["id"]]
     cur = script_sha(c, suite_dir)
     print(f"script sha256: {cur}{' (with its helpers)' if c.get('helpers') else ''}")
@@ -2555,6 +2738,7 @@ def main(argv: list[str]) -> int:
                        help="a person is at this terminal and answers prompts with `claude attach <id>`: "
                             "managed-settings findings warn instead of refusing, each blocked session is "
                             "announced, and waits and the script timeout are longer")
+        p.add_argument("--arm", metavar="ARM", help="run only this arm of the case, which declares it in `arms`")
         p.add_argument("--slot-holder", default=os.environ.get("FLEET_SLOT_AS", "seam-probe"))
         if name == "red":
             p.add_argument("--plant", action="append", metavar="ID",
@@ -2564,6 +2748,8 @@ def main(argv: list[str]) -> int:
     q = fs.add_parser("repo"); q.add_argument("name")
     q = fs.add_parser("worktree"); q.add_argument("repo"); q.add_argument("name"); q.add_argument("--path")
     q = fs.add_parser("keep"); q.add_argument("path")
+    q = fs.add_parser("doubt"); q.add_argument("path")
+    q = fs.add_parser("drop-git"); q.add_argument("path")
     q = fs.add_parser("settings"); q.add_argument("path"); q.add_argument("json")
     p = sub.add_parser("evidence"); es = p.add_subparsers(dest="what", required=True)
     q = es.add_parser("no-symlink"); q.add_argument("root"); q.add_argument("rel")
@@ -2618,6 +2804,8 @@ def main(argv: list[str]) -> int:
                     case "repo": return prim_fixture_repo(a.name)
                     case "worktree": return prim_fixture_worktree(a.repo, a.name, a.path)
                     case "keep": return prim_fixture_keep(a.path)
+                    case "doubt": return prim_fixture_doubt(a.path)
+                    case "drop-git": drop_git(Path(a.path), fixtures_dir()); return 0
                     case "settings": return prim_fixture_settings(a.path, a.json)
             case "evidence":
                 match a.what:

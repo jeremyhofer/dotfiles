@@ -1,0 +1,742 @@
+#!/usr/bin/python3 -I
+"""pre-commit-rebuild: move the `pre-commit` tool's hook folder away, and install the hooks again from
+empty caches.
+
+    pre-commit-rebuild PROJECT...    rebuild the hooks that these projects' configurations name
+    pre-commit-rebuild --undo        put the old hook folder back
+    pre-commit-rebuild -h            this text
+
+A person runs it from a plain terminal, after the apply, with every Claude Code session closed.
+
+WHY. A commit from a terminal runs the hook programs in ~/.cache/pre-commit outside every sandbox.
+Sessions could write that folder before the base denied it, so what it held then is replaced. The
+build of a hook also runs programs it takes from other caches: pip from virtualenv's, compiled code
+from Go's, packages from npm's. Sessions can write those. So a build here gets an empty cache folder
+of its own, under ~/.local/state, which no session is granted.
+
+WHAT A RUN DOES.
+  1. It checks the points below, and stops with exit 2 before it changes anything.
+  2. With uv, it downloads `pre-commit` and what it needs into its work folder: the versions and
+     hashes in LOCK below, wheels only, so no package's build code runs. A file that does not match
+     its hash, or a dependency LOCK does not name, stops the run here, and nothing has moved. The
+     project's own copy of `pre-commit` is not used: it sits in the project, where a session may write.
+  3. It moves ~/.cache/pre-commit to ~/.local/state/pre-commit-rebuild/old, or to the next free name
+     (old-2). On another file system it copies the folder whole first, then removes the original.
+     Where an earlier run's old folder is still there, --undo puts that first one back, and the one
+     moved now is kept beside it.
+  4. It runs `pre-commit install-hooks` once for each project.
+  5. It deletes its work folder, which held the caches, and prints what is installed. A work folder
+     that an earlier run left is named with its size, and not deleted.
+A later run finds its own mark in the hook folder, moves nothing and installs only what is missing.
+So the same command goes on after a failed download, and installs a hook's new version.
+
+--undo moves the new folder to ~/.local/state/pre-commit-rebuild/new, or the next free name, and the old one
+back. It deletes no hook. A second --undo finds nothing to do. The restored folder holds what
+sessions could write, and a commit from a terminal then runs it.
+
+WHAT IT CHECKS. The live Claude Code settings deny writes into the hook folder, and grant none into
+the folders used here. The terminal uses the default hook folder. PATH has no entry that a session
+is known to be able to write, or that the settings grant. No file directly in ~/.cache would steer a build: rustup, mise, Go and
+others look for configuration in each folder above the one they work in. Of the terminal's variables
+a build gets only those in KEEP.
+A mise shim on PATH may print a SOPS error during a run. It is harmless: a build isn't given the SOPS key's path.
+
+WHAT IT TRUSTS. Each PROJECT's .pre-commit-config.yaml as it stands, as a commit there does. Read the
+`repo:` lines first. Also the person's own configuration files, and the programs on PATH.
+
+Exit: 0 done, or nothing to undo; 1 an install or a move failed; 2 refused, nothing changed.
+Stdlib only, Python 3.9 or later. It names /usr/bin/python3 because a mise shim would read mise's
+cache before this file could set another. Tests: tests/test-pre-commit-rebuild.py.
+"""
+import contextlib
+import errno
+import fcntl
+import fnmatch
+import json
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import uuid
+
+NAME = "pre-commit-rebuild"
+COULD_WRITE = "what sessions could write before the deny, and a commit from a terminal now runs it"
+# What step 2 downloads, from the index uv is set to (pypi.org, files.pythonhosted.org by default).
+# Made by uv, for every platform and Python 3.11 or later; to change a version, make it again:
+#   echo pre-commit==VERSION | uv pip compile --universal --python-version 3.11 --generate-hashes \
+#       --only-binary :all: --no-header --no-annotate -
+# and put the same versions in the suite's header.
+LOCK = r"""
+cfgv==3.5.0 \
+    --hash=sha256:a8dc6b26ad22ff227d2634a65cb388215ce6cc96bbcc5cfde7641ae87e8dacc0 \
+    --hash=sha256:d5b1034354820651caa73ede66a6294d6e95c1b00acc5e9b098e917404669132
+distlib==0.4.5 \
+    --hash=sha256:0e40821787eb8831fad1a5a240bc1492f4b206dac47b2f6307576109a6539020 \
+    --hash=sha256:5ecb9de421959c555a9c322614685c4584c5875030047663ae54042ffca80a61
+filelock==4.7.0 \
+    --hash=sha256:4683ff145006a0a568ae9ebcacedab5b7c36974ff1852beb8d24eb543b68769b \
+    --hash=sha256:e8bd243a446fc6d5b72beaf66ea9c8fe861b9c9282cd22866c41e9899182c076
+identify==2.6.20 \
+    --hash=sha256:6a16b69b93187244e0548cbfd25b3e4a6f9a7a2ad784625c3bec2b8d27b81aaa \
+    --hash=sha256:ad729860a923858d26917c2f4fb0a1d83d27a75b1e090c06440c573f048f3285
+nodeenv==1.12.0 \
+    --hash=sha256:4ea7f88339310afebc3253f2c7a91b94bacf97d73a36a5c108962abdfaca501e \
+    --hash=sha256:80644d65c10cc2be12e3e4b54b3367ff288c7ad24ae75c2dcc65454fc7449d4d
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \
+    --hash=sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
+platformdirs==4.16.0 \
+    --hash=sha256:95b650a05a7ff99a7b1dc618e19ae3fd4711431d0bd42fef3ece7d4014b6a2ef \
+    --hash=sha256:b1e850499b77dd0c1d949a34c72f54efa964c59e66eb94bcc9ea05ceeb33dc18
+pre-commit==4.7.0 \
+    --hash=sha256:1f3deee12b914c8fa184bd2b5953391c2e4f36763e403d4a23dc9983fa7c6e86 \
+    --hash=sha256:2e229038ad3656081b70c27913157e4b636ef306f643f024a8a8e3f0f7b2f877
+python-discovery==1.9.15 \
+    --hash=sha256:00d778df9a6305af0e7dbbe86a5c383f9e6e7480e847b4d7fa0b7675f4c4a63f \
+    --hash=sha256:8d15f34d9132be6d6c9aa3293f46a793341172c5f12aeefd591daa3adcc61d12
+pyyaml==6.0.5 \
+    --hash=sha256:00c1e74dbc5ce2b78be70ec547d311b31b7598f8eb5b0375a5925431f7e6e71b \
+    --hash=sha256:01bc28a0460b74fb5125d953cb8fcbccb5ecf56e8d8774d9f0f9e9e366181fb5 \
+    --hash=sha256:02659ca813c5fcd9927f99c156c02f0f350a779be99147391bc6180466729e3f \
+    --hash=sha256:04cfd47f3835a72097fe032e33021e0f59546dd2cff3a20b13b9c43faeaa4aac \
+    --hash=sha256:062fea43a552b0ffbf93d8da953736ec9968bae79439e54aefb697e13fd5d954 \
+    --hash=sha256:0a4ff1cc504d5eb9d6b29df2b701379809d9a98a6d30c09a0ae135feb9b3b5f4 \
+    --hash=sha256:0ad91b16a4731b59f48a9cf700b05bd47d4d32f12a86ea239c31e7154c435fc6 \
+    --hash=sha256:0ca525bb8f626a083c253ec7ce5ab1df26e9452055511fab49b936b080a012fd \
+    --hash=sha256:0d383bcd79d1279fb7930ba3067be8c8456636d2e0c58da5f80e9207f35046a5 \
+    --hash=sha256:0f935902142c023cf270be95ea6ef994e733d066bfc6b9f1427060bf46776a53 \
+    --hash=sha256:0fffddba0026fe4ef2b98b7a6f0066e70b83dff1cf0fb51749d779c139cf6872 \
+    --hash=sha256:141dbb7ddd9207ca020721adc8e4ab8ace1e05303a9c92d0d22f1a40201d30e1 \
+    --hash=sha256:14f372f8aebda41c9b59772dd2bd1dc130c2200b0e8c00772ea9e9ebcff6cf88 \
+    --hash=sha256:16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426 \
+    --hash=sha256:19b913617aa21ec50cbf762a2bded1c87a37ba284743fee5223b716490785592 \
+    --hash=sha256:1b893bedc082063067ef924d65a3a334d3c25621a006d6073640fcc5136eb293 \
+    --hash=sha256:20923b6b33608f3d296a1ad81f123046fd7a75bdc0fd2e6f5e91919e501dff54 \
+    --hash=sha256:22cacb3b1e63564251e61185f2c37af5e5b86766f4c83a08d8eadb1bb799fcef \
+    --hash=sha256:3070a496f8da53a60a49c809704bb9114f12ddada9eac7c5adabf7b41dd62230 \
+    --hash=sha256:33484b3c959ab405a3b120f664b0d8eb6aeae302b4e3fe3eab0e558d9eac7b5c \
+    --hash=sha256:33a42822785818bfb7622680a044ac602ff6552c4fd42b126d6ffeee0829e041 \
+    --hash=sha256:36eb9133875df9c67a76d2896f6ca8bfd02202e7b1b133ded8986c585e7a02a3 \
+    --hash=sha256:3979ce0c178aac8e75a6b4f03df9a6fe9d1f0a69b641b820c096ac0c19d96a36 \
+    --hash=sha256:39fd8d3b6f00bc6809fba328ca10d6e28fe129d33f8f2c6486ac3e587d12af2b \
+    --hash=sha256:3d5946ea0489776e7c869b0e3a4c844fcc8526700e57a5282d65303ac1cfada0 \
+    --hash=sha256:3db641018e7a2de2f5c43c4130a9f6858ab7f1091c31bc9dab9fe8e5620ae39b \
+    --hash=sha256:4669bbe5e38dc123de3f08337093f3e611152519c271209ba8fcd3d7ffc5e783 \
+    --hash=sha256:4f013bb6f65cdb963f1f0b4a92e4f2369786af3b3e38cebc72704b21c703c972 \
+    --hash=sha256:4febb3bef66a34343284932b0ba3dbc18be693592b419c13b0b2b667efa1f129 \
+    --hash=sha256:503402dd85b6f52374204ca7c7b11af5afccf244e3b6ed986338cf96a96c9a37 \
+    --hash=sha256:544e1ee9cafed6c542e73f221e9802014b979aa26a359900e3c828b8d083c27f \
+    --hash=sha256:54a8ddd7e0eb8eff9fa26b201b0fd21c004c3d7f35b3763a037f56479880e089 \
+    --hash=sha256:56b07bdc81243a3e010d92823d95058b5a87f8cb145b226b7c0485bce44fae35 \
+    --hash=sha256:5ab1c80dfbb3270f09263756b8daa60521272e2e317ff392fb002d9738a3570c \
+    --hash=sha256:6727d1d02d61f0b3d1d8f3d1e9cdf5ba9f0a81a51634cb015278f5b5f2e80818 \
+    --hash=sha256:6852f7dbe5c9f189e3674bbe939bc78bc0f83b0f5eb7db69ff36f0133ea2b822 \
+    --hash=sha256:6d8c1a4960ce9ce489d7495ee344dda3234bab80c187a1d916d9516a7eb88846 \
+    --hash=sha256:75ab866ab87566bc5b592be38476c5f9ec580726492d6917e8cd7be2de1704ad \
+    --hash=sha256:78d791e838cca4b5a8880141356c64ab00d533453dec738342808de42713b347 \
+    --hash=sha256:7a96540ef91a14000deb0c261d0cd4e4c8c68615bcee32fbfbcdf3a61cee7b89 \
+    --hash=sha256:7ee8c95b9882fd00cc32ef3bb61a1cce63d373f70ccc486b669ae2b97a87516e \
+    --hash=sha256:7ff4001d34d9ff63ad938638843db68848258d6c7f5d3590b2fd95ace847002e \
+    --hash=sha256:83a144c90b4cfaa44c0805987cbd133ea52fbf3e58b4d40eaf0e63c441dda52e \
+    --hash=sha256:890ee49b130b8df5afe1a7864b6fa931e5fba236299a8cff995ede44b845e2b3 \
+    --hash=sha256:898692e16e960e3fc48a300f4b005b89041eb6381cfbf09a9fdfc8cdbb03daac \
+    --hash=sha256:8f1588aac963d527bc5bf95a48066abf2271b256c13a2e11305f32baf13dfb5f \
+    --hash=sha256:9a2a3ae0fb2974694e23827d63534b19f28619f24c694fd55b6a9bdc61924bcf \
+    --hash=sha256:a4b16f83777eef76db37cc56ff6a00db7a9fd140e3b3eac8e3c10ba8bde7fe9b \
+    --hash=sha256:a4fab30d431d21b4e84685c570c4b39a1d6a625dcc65219b739426eb0f9a2767 \
+    --hash=sha256:a8f976664832f3ed08c675098dbc9cba566b1d3b3b87693fa9c35f5d9ae9c315 \
+    --hash=sha256:aa2ba242109a54cd494b790ee5c50fa280a90df2a866c2fd3ad16fafeb3becef \
+    --hash=sha256:aabd838ca752102019b47c6306198daae637831f1baa181ffbeb6d4f14ac612d \
+    --hash=sha256:ac872f477d3bc86414a25276fa040f2845e90436b9d1ab1615a59e67435b88df \
+    --hash=sha256:b1e508addd80d6736a5bb61b284238d246cdaebd9412879b108c3edfe9085e6b \
+    --hash=sha256:b3d0974632f0810bc6e2e31d7d09ffa7a58c4e9dd26aa1a0cf2ddbe0a0509ac2 \
+    --hash=sha256:b8af7b47814023c0a0be0a7d33e1d33100c02d11a3adbd77c04eb9e1d25c32b6 \
+    --hash=sha256:bc89cfde795ecb6a2dc2486697f0efe0a96a8aef48af2787edf1aec31ad399cf \
+    --hash=sha256:bcc5c900edf28be86ef0062dd9f5e84502f2de0172d61cf8f8465cb1b4bad4be \
+    --hash=sha256:bf4b84e9a030f6e4b11fc8d6e3083f9de062709c76ccbfb05f646513369c0a7c \
+    --hash=sha256:c9fdb09796dcf62f6f23a501abdb1a2b97d8ae5a4896b08b08b14a0452c900a0 \
+    --hash=sha256:cc7d000b00dad317f2a7498e5a1dad502aab02e1e174e6bd209e9c7b4eaece4b \
+    --hash=sha256:d5265bc061c7156650077716201d6105c70512a80209ef1cb6b5ac937b980f2e \
+    --hash=sha256:d5a766d9e9f6ca9f1e5e43006a9c8dcd0eea7e1913d85f37d1c9e2920e723ec9 \
+    --hash=sha256:d85502b5bd804df96195b2b30b6e4694d6d028af28a8a94b0445f53b8a2b786c \
+    --hash=sha256:de71486f7196b2a0300b1df9688baefd98f4795ef18d9b67d0b284a62bec6fae \
+    --hash=sha256:e0266cb4c1362d126ed25049dd57c8504411c9a6c1a545d286a1a364801f437b \
+    --hash=sha256:e5e6d932c47ac683ea3d13749264b9d79595bf0dc0bf8d978fb118f10c6b9f32 \
+    --hash=sha256:e7e18b33d66191caf8c1a2a98482efc73425775aefbe8a171ffbbdf50297efd2 \
+    --hash=sha256:e89399a0b45571b040cc90c71e88749f99681a15f04e42b74a59181bfbbcd9aa \
+    --hash=sha256:ec172e6f219922dcaaf7fc0681ce477d6e9bc23f0d4b6d70b3a891166c2567d6 \
+    --hash=sha256:ed98192279dd03cf6ca5147b4a0e478c9e8665fdb1655b40a51d1139768eec2c \
+    --hash=sha256:f570b8a68c24563f835c398a63114daabc93edac6d96500018bf944ebe6b3e17 \
+    --hash=sha256:f647603562ec4d26b4a0af1d4126809e9e5ab876664d187d1fc0021fa75a9ff9 \
+    --hash=sha256:f7e4db8e8cc1b38cdbf6cc86f0908b3c274fa72c069ddd883eccd85161d79cc2 \
+    --hash=sha256:ffdb7956c5bca882b520fa9c5a1e48393211028b32bd2220b10f26d001d7ae03
+virtualenv==21.19.0 \
+    --hash=sha256:123b198e16bd4700b02c01513d1c3c4e97fb0efb19cdb76c434bb1a3585e9d05 \
+    --hash=sha256:184ab6a8b4653ad148ab9bedab2c8b5c79c83736b3a7ece1d5c629780cccbb5b
+"""
+PRE_COMMIT = re.search(r"^pre-commit==\S+", LOCK, re.M).group(0)
+CONFIG = ".pre-commit-config.yaml"
+MARK = ".rebuilt"
+DENY = "Edit(~/.cache/pre-commit/**)"
+HOME = os.path.expanduser("~")
+CACHE = os.path.join(HOME, ".cache")
+HOOKS = os.path.join(CACHE, "pre-commit")
+STATE = os.path.join(HOME, ".local/state")
+OWN = os.path.join(STATE, NAME)
+OLD = os.path.join(OWN, "old")
+NEW = os.path.join(OWN, "new")
+RECORD = os.path.join(OWN, "record.json")
+
+# The variables of the terminal a build gets: who and where, the network, and where packages are.
+# SOPS_AGE_KEY_FILE stays out: it names a private key, and a build runs other people's code. build_env
+# sets MISE_SOPS_STRICT=false instead, so that a mise shim goes on where the home's mise settings hold
+# a SOPS file that it then can't decrypt.
+KEEP = ("HOME USER LOGNAME LANG LANGUAGE LC_ALL LC_CTYPE TERM PATH SSH_AUTH_SOCK XDG_CONFIG_HOME XDG_DATA_HOME"
+        " XDG_STATE_HOME MISE_DATA_DIR MISE_CONFIG_DIR http_proxy https_proxy no_proxy all_proxy HTTP_PROXY"
+        " HTTPS_PROXY NO_PROXY ALL_PROXY SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE CURL_CA_BUNDLE"
+        " NODE_EXTRA_CA_CERTS PIP_INDEX_URL UV_DEFAULT_INDEX UV_INDEX_URL GOPROXY GOPRIVATE").split()
+
+# What a build tool takes as configuration when it stands directly in ~/.cache, a folder above every
+# hook repository. The suite traces a build and fails on a lookup there that no name here covers.
+# A name with a * covers mise's files for one machine or one platform (mise.local.toml, mise.linux-x64.toml):
+# mise 2026.12.14 looks for the second kind, and says that it loads them unasked from 2027.6.0.
+STEERS = (
+    "rust-toolchain", "rust-toolchain.toml", ".cargo", "Cargo.toml",
+    "mise.toml", ".mise.toml", "mise.*.toml", ".mise.*.toml", ".mise", "mise/config.toml",
+    "mise/config.*.toml", "mise/conf.d", ".miserc.toml", ".miserc.local.toml", ".config", ".tool-versions",
+    "go.work", "go.mod", ".go-version",
+    "package.json", "node_modules", ".npmrc", ".nvmrc", ".node-version",
+    "pyproject.toml", "uv.toml", "setup.cfg", ".venv", ".python-version", ".python-versions",
+    "Gemfile", ".bundle", ".ruby-version", "global.json", "NuGet.Config", "nuget.config",
+    "Directory.Build.props", "Directory.Build.targets",
+    ".git", ".hg", ".svn", ".bzr", ".fslckout", "_FOSSIL_",
+)
+
+
+class Refused(Exception):
+    """The run cannot start; nothing was changed."""
+
+
+def warn(text):
+    print("%s: %s" % (NAME, text), file=sys.stderr)
+
+
+def inside(item, folder):
+    return item == folder or item.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def caches(work):
+    """An empty place in work for every cache a build reads. On macOS most tools ignore XDG_CACHE_HOME."""
+    return {name: os.path.join(work, "cache", folder) for name, folder in {
+        "XDG_CACHE_HOME": "", "VIRTUALENV_OVERRIDE_APP_DATA": "virtualenv", "PIP_CACHE_DIR": "pip",
+        "UV_CACHE_DIR": "uv", "GOCACHE": "go-build", "GOMODCACHE": "go-mod", "npm_config_cache": "npm",
+        "MISE_CACHE_DIR": "mise", "COREPACK_HOME": "corepack", "NUGET_PACKAGES": "nuget",
+        "GEM_SPEC_CACHE": "gem", "BUNDLE_USER_CACHE": "bundle",
+    }.items()}
+
+
+def build_env(work):
+    env = {name: os.environ[name] for name in KEEP if name in os.environ}
+    env.update(caches(work))
+    # virtualenv would otherwise download into its cache in the background, after it has returned.
+    env.update(TMPDIR=os.path.join(work, "tmp"), PRE_COMMIT_HOME=HOOKS, MISE_SOPS_STRICT="false",
+               VIRTUALENV_NO_PERIODIC_UPDATE="1")
+    return env
+
+
+# --- the checks ----------------------------------------------------------------------------------
+
+def check_terminal():
+    if "SANDBOX_RUNTIME" in os.environ:
+        raise Refused("this is a sandboxed session; a person runs it from a terminal")
+    if os.environ.get("PRE_COMMIT_HOME"):
+        raise Refused("PRE_COMMIT_HOME is set, so commits here don't use %s; unset it first" % HOOKS)
+    if os.path.realpath(os.environ.get("XDG_CACHE_HOME") or CACHE) != os.path.realpath(CACHE):
+        raise Refused("XDG_CACHE_HOME is not %s, so commits here use another hook folder" % CACHE)
+
+
+def granted_folder(entry):
+    """The folder an allowWrite entry covers: ~/x, /x or //x, with or without a trailing /**."""
+    entry = re.sub(r"(/\*+)+$", "", entry)
+    if entry.startswith("/"):
+        entry = "/" + entry.lstrip("/")
+    return os.path.normpath(os.path.expanduser(entry))
+
+
+def check_settings():
+    name = os.path.join(HOME, ".claude/settings.json")
+    try:
+        with open(name, encoding="utf-8") as handle:
+            settings = json.load(handle)
+        denied = settings["permissions"]["deny"]
+        granted = settings.get("sandbox", {}).get("filesystem", {}).get("allowWrite", [])
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
+        raise Refused("can't read the deny rules in %s (%r); run the apply first" % (name, error))
+    if DENY not in denied:
+        raise Refused("%s does not deny %s yet, so a session could write the new folder; run the apply first"
+                      % (name, DENY))
+    for entry in granted:
+        folder = granted_folder(entry)
+        for used in (OWN, OLD, NEW):
+            if inside(used, folder) or inside(folder, used):
+                raise Refused("%s grants every session writes into %s (sandbox.filesystem.allowWrite, %s)"
+                              % (name, used, entry))
+    return [folder for folder in map(granted_folder, granted) if os.path.isabs(folder)]
+
+
+def session_writable(entry, granted=()):
+    """Why a session may be able to write the PATH entry, or None."""
+    if not os.path.isabs(entry):
+        return "it is not an absolute path"
+    real = os.path.realpath(entry)
+    for folder in (CACHE, os.path.join(HOME, ".npm"), os.path.join(HOME, ".nx"),
+                   os.path.join(HOME, "Library/Caches"), "/tmp", os.environ.get("TMPDIR") or "/tmp"):
+        if inside(entry, folder) or inside(real, os.path.realpath(folder)):
+            return "it is in %s" % folder
+    for folder in granted:
+        if inside(entry, folder) or inside(real, os.path.realpath(folder)):
+            return "it is in %s, which sandbox.filesystem.allowWrite grants every session" % folder
+    for start in (entry, real):
+        while inside(start, HOME) and start != HOME:
+            if os.path.lexists(os.path.join(start, ".git")):
+                return "it is in the Git checkout %s" % start
+            start = os.path.dirname(start)
+    return None
+
+
+def check_path(granted):
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        why = session_writable(entry, granted)
+        if why:
+            raise Refused("a session may be able to write the PATH entry '%s': %s. Run this from a new terminal, "
+                          "outside any project's environment" % (entry, why))
+    for program in ("uv", "git"):
+        if not shutil.which(program):
+            raise Refused("%s is not on PATH" % program)
+
+
+def check_hook_folder():
+    if os.path.islink(HOOKS):
+        raise Refused("%s is a symlink to %s; look at it first" % (HOOKS, os.readlink(HOOKS)))
+    if os.path.lexists(HOOKS) and not os.path.isdir(HOOKS):
+        raise Refused("%s is not a folder; the apply replaces an empty file there" % HOOKS)
+
+
+def standing(name):
+    """The paths in ~/.cache that a name of STEERS covers. A * is allowed in the last part of the name."""
+    folder, last = os.path.split(os.path.join(CACHE, name))
+    if "*" not in last:
+        return [os.path.join(folder, last)] if os.path.lexists(os.path.join(folder, last)) else []
+    try:
+        entries = sorted(os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as error:
+        raise Refused("can't list %s, so can't tell if a build would take configuration from it: %s" % (folder, error))
+    # The disk of a Mac takes MISE.unix.toml for mise.unix.toml, so capitals don't count.
+    return [os.path.join(folder, entry) for entry in entries if fnmatch.fnmatchcase(entry.casefold(), last)]
+
+
+def check_steering():
+    found = [item for name in STEERS for item in standing(name)]
+    if found:
+        raise Refused("a build would take configuration from here, and any session can write it: %s. Look at it, "
+                      "then move it out of %s" % (", ".join(found), CACHE))
+
+
+def check_projects(names):
+    projects = [os.path.realpath(name) for name in names]
+    for project in projects:
+        if not os.path.isfile(os.path.join(project, CONFIG)):
+            raise Refused("%s has no %s" % (project, CONFIG))
+    return projects
+
+
+# --- the move ------------------------------------------------------------------------------------
+
+def remove(folder):
+    """Delete a folder of this tool's own. Go makes its module folders read-only."""
+    os.chmod(folder, 0o700)
+    for where, folders, _ in os.walk(folder):
+        for name in folders:
+            if not os.path.islink(os.path.join(where, name)):
+                os.chmod(os.path.join(where, name), 0o700)
+    shutil.rmtree(folder)
+
+
+def relocate(source, target):
+    """Move a folder. Whenever this stops, source or target is whole."""
+    try:
+        os.rename(source, target)
+        return
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+    holder = tempfile.mkdtemp(prefix=".%s-" % NAME, dir=os.path.dirname(target))
+    try:
+        copy = os.path.join(holder, "copy")
+        shutil.copytree(source, copy, symlinks=True)
+        os.rename(copy, target)
+    finally:
+        remove(holder)
+    holder = tempfile.mkdtemp(prefix=".%s-" % NAME, dir=os.path.dirname(source))
+    os.rename(source, os.path.join(holder, "original"))
+    remove(holder)
+
+
+def said(error):
+    """The text of error. A failed copy of a folder carries one line for each file; three are enough."""
+    files = error.args[0] if isinstance(error, shutil.Error) and error.args else None
+    if not isinstance(files, list):
+        return str(error) or "interrupted"
+    text = "; ".join("%s: %s" % (source, why) for source, _, why in files[:3])
+    return text + ("; and %d more" % (len(files) - 3) if len(files) > 3 else "")
+
+
+def stopped(what, error):
+    warn("%s stopped: %s" % (what, said(error)))
+    full = (errno.ENOSPC, errno.EDQUOT)
+    text = str(error)
+    if getattr(error, "errno", None) in full or any("[Errno %d]" % number in text for number in full):
+        warn("the disk or its quota is full. Free space first, then go on as below")
+
+
+def discard(work):
+    """Remove a run's work folder. Where that fails, say so and name it; return whether it is gone."""
+    try:
+        remove(work)
+        return True
+    except (OSError, KeyboardInterrupt) as error:
+        warn("the work folder %s could not be removed (%s). It holds this run's downloads and caches; no hook "
+             "needs it" % (work, said(error)))
+        return False
+
+
+def name_leftovers():
+    """Say which work folders earlier runs left. The caller holds the lock, so no run is using one."""
+    for name in sorted(os.listdir(OWN)):
+        folder = os.path.join(OWN, name)
+        if name.startswith("work-") and os.path.isdir(folder):
+            print("An earlier run left its work folder %s (%s). It holds downloads and caches, and this command "
+                  "does not delete it." % (folder, size(folder)))
+
+
+def free(name):
+    """name, or the first of name-2, name-3... that nothing has."""
+    found, number = name, 1
+    while os.path.lexists(found):
+        number += 1
+        found = "%s-%d" % (name, number)
+    return found
+
+
+def read_record():
+    try:
+        with open(RECORD, encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return {"old": None, "mark": None}
+
+
+def write_record(old, mark, later):
+    """old is the folder --undo restores, and later those that runs moved after it."""
+    partial = RECORD + ".partial"
+    with open(partial, "w", encoding="utf-8") as handle:
+        json.dump({"old": old, "mark": mark, "later": later}, handle)
+    os.replace(partial, RECORD)
+
+
+def is_marked(mark):
+    """True where the hook folder is the one this tool made. A session can't guess the mark."""
+    try:
+        with open(os.path.join(HOOKS, MARK), encoding="utf-8") as handle:
+            return bool(mark) and handle.read() == mark
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+@contextlib.contextmanager
+def lock(name, why, mode):
+    try:
+        handle = open(name, mode)
+    except FileNotFoundError:
+        yield
+        return
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused(why)
+        yield
+
+
+def hooks_lock():
+    """pre-commit's own lock, which it holds while it installs a hook."""
+    return lock(os.path.join(HOOKS, ".lock"), "pre-commit is running; try again when it is done", "rb")
+
+
+def start_folder():
+    """Leave a hook folder that this tool made, and return where the old one is, or None. The old one is
+    the first that was moved and is still there; a run never puts a later folder in its place."""
+    record = read_record()
+    old = record["old"] if record["old"] and os.path.isdir(record["old"]) else None
+    later = [folder for folder in record.get("later", []) if os.path.isdir(folder)]
+    if is_marked(record["mark"]):
+        print("%s was made by this command, so it is not moved again. What is missing is added." % HOOKS)
+        return old
+    if old and record["mark"] is None:
+        print("An earlier run stopped after it moved the old folder to %s and before it marked the new one." % old)
+    if os.path.isdir(HOOKS) and set(os.listdir(HOOKS)) - {MARK}:
+        target = free(OLD)
+        if old:
+            later.append(target)
+            print("`%s --undo` still puts back %s. What is in %s now is kept apart from it." % (NAME, old, HOOKS))
+        with hooks_lock():
+            write_record(old or target, None, later)
+            print("Moving %s to %s" % (HOOKS, target), flush=True)
+            relocate(HOOKS, target)
+        old = old or target
+    os.makedirs(HOOKS, exist_ok=True)
+    mark = uuid.uuid4().hex
+    with open(os.path.join(HOOKS, MARK), "w", encoding="utf-8") as handle:
+        handle.write(mark)
+    write_record(old, mark, later)
+    return old
+
+
+def nothing_to_undo():
+    """Say that no move is on record, and name each folder at an old name that is still there."""
+    names = os.listdir(OWN)
+    left = [os.path.join(OWN, name) for name in sorted(names) if re.fullmatch(r"old(-\d+)?", name)]
+    left = [folder for folder in left if os.path.isdir(folder)]
+    if not left:
+        print("There is nothing to undo: no folder that this command moved is left. Nothing changed.")
+        return 0
+    print("There is nothing to undo: no move is on record. Nothing changed.")
+    for folder in left:
+        step = "mv %s %s" % (shlex.quote(folder), shlex.quote(HOOKS))
+        if os.path.lexists(HOOKS):
+            step = "mv %s %s && %s" % (shlex.quote(HOOKS), shlex.quote(free(NEW)), step)
+        print("%s is still there. To put it back, close every Claude Code session, then run this from a "
+              "terminal:\n  %s" % (folder, step))
+    print("Such a folder may hold %s." % COULD_WRITE)
+    return 0
+
+
+def undo():
+    record = read_record()
+    old = record["old"]
+    if not old or not os.path.isdir(old):
+        later = [folder for folder in record.get("later", []) if os.path.isdir(folder)]
+        if not later:
+            return nothing_to_undo()
+        print("%s is gone, so this puts back %s, which a later run moved." % (old, later[0]))
+        old = later[0]
+    restoring = False
+    try:
+        with hooks_lock():
+            if os.path.isdir(HOOKS) and os.listdir(HOOKS):
+                new = free(NEW)
+                relocate(HOOKS, new)
+                print("The rebuilt hooks are now in %s" % new)
+            elif os.path.isdir(HOOKS):
+                os.rmdir(HOOKS)
+            restoring = True
+            relocate(old, HOOKS)
+        os.unlink(RECORD)
+    except (OSError, shutil.Error, KeyboardInterrupt) as error:
+        stopped("the undo", error)
+        # The old folder arrives at HOOKS by one rename, so HOOKS is whole where it is there.
+        if os.path.isdir(old) and not (restoring and os.path.isdir(HOOKS)):
+            warn("the old folder is whole in %s. Run `%s --undo` again to put it back. Until then, make no commit "
+                 "from a terminal in a project that uses pre-commit" % (old, NAME))
+            return 1
+        warn("the old folder is back at %s. It holds %s" % (HOOKS, COULD_WRITE))
+        if os.path.isdir(old):
+            warn("a copy is also still in %s. Run `%s --undo` again to finish" % (old, NAME))
+        return 1
+    print("The old folder is put back at %s" % HOOKS)
+    print("It holds %s." % COULD_WRITE)
+    for folder in record.get("later", []):
+        if os.path.isdir(folder):
+            print("A folder that a later run moved is still at %s" % folder)
+    return 0
+
+
+# --- the install ---------------------------------------------------------------------------------
+
+def python_of(project):
+    """The X.Y of the Python that runs `pre-commit` at a commit in project, or None. It names an
+    environment, so another version would leave the next commit a hook to build. Read as text."""
+    try:
+        with open(os.path.join(project, ".git/hooks/pre-commit"), encoding="utf-8") as handle:
+            python = re.search(r"^INSTALL_PYTHON=['\"]?([^'\"\n]+)", handle.read(), re.M).group(1)
+        with open(os.path.join(os.path.dirname(os.path.dirname(python)), "pyvenv.cfg"), encoding="utf-8") as handle:
+            return re.search(r"^version(?:_info)?\s*=\s*(\d+\.\d+)", handle.read(), re.M).group(1)
+    except (OSError, UnicodeDecodeError, AttributeError):
+        return None
+
+
+def run(command, repository, work):
+    subprocess.run(command, cwd=repository, env=build_env(work), stdin=subprocess.DEVNULL, check=True)
+
+
+def fetch(project, work):
+    """An empty Git folder holding only a copy of project's configuration, and beside it the locked
+    `pre-commit`. Returns the copy's folder and the Python that runs `pre-commit`."""
+    where = tempfile.mkdtemp(prefix="project-", dir=work)
+    repository, venv = os.path.join(where, "repository"), os.path.join(where, "venv")
+    lock_file, python = os.path.join(where, "lock.txt"), os.path.join(venv, "bin/python")
+    os.mkdir(repository)
+    shutil.copyfile(os.path.join(project, CONFIG), os.path.join(repository, CONFIG))
+    with open(lock_file, "w", encoding="utf-8") as handle:
+        handle.write(LOCK)
+    run(["git", "init", "-q"], repository, work)
+    run(["uv", "venv", "-q", "--no-project", "--no-python-downloads", "--python", python_of(project) or ">=3.11",
+         venv], repository, work)
+    run(["uv", "pip", "install", "-q", "--require-hashes", "--only-binary", ":all:", "--python", python,
+         "-r", lock_file], repository, work)
+    return repository, python
+
+
+def install(project, repository, python, work):
+    """Install the hooks of project's configuration, from the copy of it in repository."""
+    version = python_of(project)
+    print("Installing the hooks of %s%s" % (project, ", for Python " + version if version else ""), flush=True)
+    run([python, "-m", "pre_commit", "install-hooks"], repository, work)
+    copy = os.path.join(repository, CONFIG)
+    # `pre-commit gc` drops the hooks of a configuration that is gone, as the copy soon is.
+    with contextlib.closing(sqlite3.connect(os.path.join(HOOKS, "db.db"))) as db, db:
+        db.execute("DELETE FROM configs WHERE path = ?", (os.path.realpath(copy),))
+        db.execute("INSERT OR IGNORE INTO configs VALUES (?)", (os.path.join(project, CONFIG),))
+
+
+def size(folder):
+    total = 0
+    for where, _, files in os.walk(folder):
+        total += sum(os.lstat(os.path.join(where, name)).st_size for name in files)
+    return "%d MB" % round(total / 1e6)
+
+
+def rows(folder, query):
+    try:
+        with contextlib.closing(sqlite3.connect("file:%s?mode=ro" % os.path.join(folder, "db.db"), uri=True)) as db:
+            return [str(row) for row, in db.execute(query)]
+    except sqlite3.Error:
+        return []
+
+
+def others(folder, projects):
+    """The other main checkouts whose configuration the old folder's database names."""
+    found = set()
+    for name in rows(folder, "SELECT path FROM configs"):
+        project = os.path.dirname(name)
+        if (name.isprintable() and project not in projects and os.path.isfile(name)
+                and os.path.isdir(os.path.join(project, ".git"))):
+            found.add(project)
+    return sorted(found)
+
+
+def rebuild(projects):
+    print("This downloads %s and what it needs, and each hook repository below with its packages.\n"
+          "A hook in Node or Go may bring its own runtime or compiler. Expect several hundred MB." % PRE_COMMIT)
+    print("A SOPS error line from mise may show below. It is harmless: the build isn't given the SOPS key's path.")
+    for project in projects:
+        with open(os.path.join(project, CONFIG), encoding="utf-8", errors="replace") as handle:
+            for repo in re.findall(r"^[\s-]*repo:\s*(\S+)", handle.read(), re.M):
+                if repo not in ("local", "meta"):
+                    print("  " + ascii(repo)[1:-1])
+    failures = (OSError, sqlite3.Error, subprocess.CalledProcessError, KeyboardInterrupt)
+    work = tempfile.mkdtemp(prefix="work-", dir=OWN)
+    try:
+        for name in ("tmp", "cache"):
+            os.mkdir(os.path.join(work, name))
+        try:
+            fetched = [fetch(project, work) for project in projects]
+        except failures as error:
+            stopped("the download of %s" % PRE_COMMIT, error)
+            warn("the hook folder was not moved, and nothing in it changed. Run the same command again to go on. "
+                 "Until it ends with `Done:`, make no commit from a terminal in a project that uses pre-commit")
+            return 1
+        try:
+            old = start_folder()
+        except failures as error:
+            stopped("the move", error)
+            old = read_record()["old"]
+            if old and os.path.isdir(old):
+                warn("the old folder is whole in %s. Run the same command again to go on, or `%s --undo` to put it "
+                     "back" % (old, NAME))
+            else:
+                warn("the old folder is still at %s, not moved. Run the same command again to go on" % HOOKS)
+            warn("until then, make no commit from a terminal in a project that uses pre-commit")
+            return 1
+        try:
+            for project, (repository, python) in zip(projects, fetched):
+                install(project, repository, python, work)
+        except failures as error:
+            stopped("the install", error)
+            if old:
+                warn("the old hooks are whole in %s, and nothing is lost. Run the same command again to go on, or "
+                     "`%s --undo` to put them back" % (old, NAME))
+            else:
+                warn("there was no old hook folder. Run the same command again to go on")
+            warn("until then, make no commit from a terminal in a project that uses pre-commit: it would build the "
+                 "missing hooks from the ordinary caches")
+            return 1
+        try:
+            used = size(work)
+        except (OSError, KeyboardInterrupt) as error:
+            used = None
+            warn("the size of the work folder could not be measured (%s)" % said(error))
+    finally:
+        gone = discard(work)
+    built = [where for where in rows(HOOKS, "SELECT path FROM repos")
+             if any("env-" in name for name in os.listdir(where))]
+    fate = "is deleted" if gone else "is left at " + work
+    print("\nDone: %d hook %s installed in %s, %s. %s."
+          % (len(built), "repository is" if len(built) == 1 else "repositories are", HOOKS, size(HOOKS),
+             "The work folder %s, of unknown size, %s" % (work, fate) if used is None
+             else "The work folder reached %s and %s" % (used, fate)))
+    print("To see that it worked: the next commit from a terminal prints no 'Installing environment'.")
+    if old:
+        print("The old hooks are in %s. `%s --undo` puts them back." % (old, NAME))
+        missed = others(old, projects)
+        if missed:
+            print("These projects used the old folder too. Run this command for each before you commit there:")
+            print("\n".join("  " + project for project in missed))
+    return 0
+
+
+def main(argv):
+    if argv in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    undoing = argv == ["--undo"]
+    if not argv or (not undoing and any(item.startswith("-") for item in argv)):
+        warn("name one project or more, or --undo; see --help")
+        return 2
+    try:
+        check_terminal()
+        check_hook_folder()
+        if not undoing:
+            projects = check_projects(argv)
+            check_path(check_settings())
+            check_steering()
+        os.makedirs(OWN, mode=0o700, exist_ok=True)
+        with lock(os.path.join(OWN, "lock"), "another run of this command is not done yet", "ab"):
+            name_leftovers()
+            return undo() if undoing else rebuild(projects)
+    except Refused as why:
+        warn("%s. Nothing changed." % why)
+        return 2
+    except (OSError, shutil.Error) as error:
+        stopped("the command", error)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

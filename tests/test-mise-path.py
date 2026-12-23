@@ -31,18 +31,24 @@ What is held, for Linux and for macOS (rendered with the OS overridden in chezmo
   /usr/sbin (Playwright failed there on a work Mac).
 * ~/.zshenv starts no process, with the flag on or off: it is sourced with forking forbidden
   (RLIMIT_NPROC of 1), and a planted command substitution is seen to fail the same probe.
-* The shim directory and the key file name are each written once in the source: no template carries
-  either literal.
+That the shim directory and the key file name are each written once in the source is held by
+tests/test-mise-literals.py, which reads the whole tree.
 
-Each chezmoi run uses a scratch config and persistent state; each zsh a scratch HOME. Cases skip
+chezmoi's source here is a copy of the files SOURCE_GLOBS names and no others, so this suite re-runs
+only when one of them changes (they are its line in tests/coverage.map). The ignore rules are read
+from .chezmoiignore, and `chezmoi managed` answers for the units and agents as it does on the whole
+source. Each chezmoi run uses a scratch config and persistent state; each zsh a scratch HOME. Cases skip
 where chezmoi or zsh is not installed, and the generator case where systemd's is not.
 """
+import atexit
 import os
 import plistlib
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -66,6 +72,27 @@ FLAGS = {"on": "    miseActive = true\n", "off": "    miseActive = false\n", "ab
 UNIT_DIR = ROOT / "dot_config" / "systemd" / "user"
 AGENT_DIR = ROOT / "private_Library" / "LaunchAgents"
 
+SOURCE_GLOBS = [".chezmoidata.yaml", ".chezmoidata/*", ".chezmoiignore",
+                ".chezmoitemplates/zprofile.linux", ".chezmoitemplates/zshrc.*",
+                "dot_zshenv.tmpl", "dot_zprofile.tmpl", "dot_zshrc.tmpl",
+                "dot_config/environment.d/session-env.conf.tmpl",
+                "dot_config/systemd/user/*.service*", "private_Library/LaunchAgents/*"]
+
+
+@cache
+def chezmoi_source() -> Path:
+    """The one copy of SOURCE_GLOBS' files for this process, made on first use and removed at exit."""
+    tmp = Path(tempfile.mkdtemp(prefix="source-copy-"))
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)
+    for glob in SOURCE_GLOBS:
+        found = [p for p in ROOT.glob(glob) if p.is_file()]
+        assert found, f"{glob} matches no file"
+        for p in found:
+            dest = tmp / "source" / p.relative_to(ROOT)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, dest, follow_symlinks=False)
+    return tmp / "source"
+
 
 # --- rendering -----------------------------------------------------------------------------------
 
@@ -78,7 +105,7 @@ def chezmoi_argv(tmp: Path, os_name: str, flag: str) -> list[str]:
     cfg = tmp / f"c-{flag}.toml"
     cfg.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n'
                    '    machineSnapshot = true\n    nightlyAudit = true\n' + FLAGS[flag])
-    return [CHEZMOI, "--config", str(cfg), "--source", str(ROOT), "--refresh-externals=never",
+    return [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source()), "--refresh-externals=never",
             "--persistent-state", str(tmp / f"s-{flag}.db"),
             "--override-data", '{"chezmoi":{"os":"%s"}}' % os_name]
 
@@ -144,28 +171,6 @@ def zshenv(tmp: Path, os_name: str, flag: str) -> Path:
 def test_data_holds_each_value_once(tmp_path):
     assert render_text(tmp_path, "{{ .mise_shims_dir }}", "linux", "absent") == SHIMS_REL
     assert render_text(tmp_path, "{{ .sops_age_key_file }}", "linux", "absent") == KEY_FILE
-
-
-def test_no_template_repeats_either_literal():
-    """One value, one place: the literals live in .chezmoidata.yaml only, so each consumer renders
-    from it rather than holding a copy."""
-    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-co", "--exclude-standard"],
-                            capture_output=True, text=True, check=True).stdout.splitlines()
-    assert listed, "git listed nothing, so this check would see nothing"
-    offenders = []
-    for rel in listed:
-        if rel == ".chezmoidata.yaml" or rel.startswith(("tests/", "docs/")) or rel.endswith(".md"):
-            continue
-        p = ROOT / rel
-        if not p.is_file() or p.is_symlink():
-            continue
-        try:
-            text = p.read_text()
-        except UnicodeDecodeError:
-            continue
-        if "mise/shims" in text or "sops-age-key.txt" in text:
-            offenders.append(rel)
-    assert not offenders, f"the shim directory or key file written outside the data: {offenders}"
 
 
 # --- ~/.zshenv -----------------------------------------------------------------------------------
@@ -413,7 +418,7 @@ def rel(source: Path) -> str:
 def outside_the_checkout(text: str) -> str:
     """Rendered text with this checkout's own path taken out: a unit that runs a tool from the source
     tree names that path, and a worktree whose name holds "mise" would otherwise read as naming it."""
-    for root in sorted({str(ROOT), str(ROOT.resolve())}, key=len, reverse=True):
+    for root in sorted({str(ROOT), str(ROOT.resolve()), str(chezmoi_source())}, key=len, reverse=True):
         text = text.replace(root, "<source>")
     return text
 

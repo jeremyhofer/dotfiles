@@ -14,14 +14,14 @@ what it is for. **Before using one, read its `--help`**, or its entry in
 **Installed by this repo.**
 
 - Docs and repos: `adr-lint` (decision records against their declared shape) · `doc-lint` (markdown
-  references a cold reader cannot resolve) · `comment-lint` (source comments needing outside
-  context) · `prose-lint` (a repo's mechanical voice rules) · `us-spelling-lint` (commit gate on new
+  references a cold reader cannot resolve) · `comment-lint` (source comments and Python docstrings
+  needing outside context) · `prose-lint` (a repo's mechanical voice rules) · `us-spelling-lint` (commit gate on new
   British spellings) · `writing-lint` (Vale with the writing standard's rules, report only; `--staged` for a commit gate) · `context-lint` (`AGENTS.md`/`CLAUDE.md` against the standard) ·
   `portability-lint` (GNU-only shell spellings) · `lint-tasknames` (task names against skill
   `naming-build-tasks`) · `register` (read a work register; skill `register-standard`) ·
-  `register-lint` (a register against its README's contract) · `kb` (markdown knowledge base with
-  typed edges; `kb project` writes a domain's projection).
+  `register-lint` (a register against its README's contract).
 - Git: `land` (the landing gate: `land check`, then `land` moves the integration branch) ·
+  `worktree-removable` (list the linked worktrees that may be removed, read-only, with the commands for the user's terminal: a session removes none, and in a sandbox it prints no command) ·
   `git-branch-gone` (delete a merged, or superseded via `--into`, branch from every remote) ·
   `git-secret-scan` (gitleaks on staged changes) · `git-conflict-markers` (refuses a commit or push
   adding a leftover conflict marker) · `git-large-files` (refuses a staged file over the repo's size
@@ -41,35 +41,61 @@ what it is for. **Before using one, read its `--help`**, or its entry in
 - Worktrees and repos: `fleet-repo` (make a repo on disk match its manifest entry) · `fleet-decl`
   (read one declaration from the manifest; exit 2 = unreadable) · `mise-fleet-trust` (trust the
   mise configurations the manifest opts in; writes mise's miserc) · `wt-bootstrap` (a fresh
-  worktree's frozen install) · `wt-fetch-base` (a new worktree starts from a fetched base) ·
+  worktree's frozen install; asks for a private registry's token where a domain says so) · `wt-fetch-base` (a new worktree starts from a fetched base) ·
   `wt-config-gen` (worktrunk's user config) · `worktrees-subvolume` (a clone's `.claude/worktrees` as
   a btrfs subvolume, so snapshots skip worktrees).
-- The fleet: `fleet-canonicals` (the long-running named sessions: status, up/down, refresh,
-  handoffs, the request queue; skill `canonical-takeover`) · `fleet-canonicals-queue` (behind
-  `fleet-canonicals request`) · `asks` (the questions seats put to Jeremy and his answers; `add`, `list`, `answer`, `show`) · `fleet-slot` (the timing slot, held only for timing measurements) · `fleet-wait` (a
-  coordinating session's heartbeat, at most 55m) · `machine-snapshot` (what is loading the machine)
-  · `fleet-readout` (the fixed format of the week, usage, fleet and closure readouts: mechanical values filled, judged ones left as `[judge: ...]` slots; `lint` checks a finished readout; `trend` charts usage by day, week or month)
-  · `disk-audit` (read-only: where the disk is going, down to the size of each home directory; `report`, `record`, `history`)
-  · `scratch-expiring` (scratch-area files about to age out, by folder)
-  · `apply-status` (the dotfiles apply ledger; `wait --since T`) · `launchagent-status` (macOS:
-  agents not loaded or stale; `reload`) · `chezmoi-overlay` (runs the private chezmoi instance).
-- Claude Code: `claude-usage-report` (where tokens went; `--sessions` per session) ·
+- The fleet. `fleet-canonicals`: the long-running named sessions (status, up/down, refresh,
+  handoffs, the request queue, `leave` for a seat that isn't running, the presence mark: `presence set|clear|show`, `--human-ok`; every first
+  prompt shows the director's standing stops file); skills
+  `canonical-takeover` and `running-the-fleet`; `idle` records why a seat is idle, and
+  `land waits` what a branch waits for. `fleet-canonicals-queue`: behind
+  `fleet-canonicals request`. `fleet-stop`: the record of stops and holds on repositories, tools or
+  everything (`start`, `end`, `hold`, `list`, `check`). `asks`: the questions seats put to the person they work for, and the
+  answers (`add`, `list`, `answer`, `show`). `fleet-slot`: the timing slot, held only for timing
+  measurements. `fleet-wait`: a coordinating session's heartbeat, at most 55m; the director's also names a seat that is
+  idle with no reason or blocked. `machine-snapshot`:
+  what is loading the machine.
+- `fleet-readout`: the fixed format of the week, usage, fleet and closure readouts. It fills the
+  mechanical values and leaves the judged ones as `[judge: ...]` slots; `lint` checks a finished
+  readout, and `trend` charts usage by day, week or month. `unlanded` lists the pushed branches that wait to
+  land, by seat, without those already integrated, and with a branch another one contains under that one.
+- `disk-audit`: read-only, where the disk is going, down to the size of each home directory
+  (`report`, `record`, `history`). `scratch-expiring`: scratch-area files about to age out, by
+  folder.
+- `machine-log`: read-only, the systemd journal by unit, kernel, Wi-Fi or crashes over a fixed
+  window, a unit's state, the next timers. It prints no environment or command-line field, and drops
+  lines of known command-line shapes.
+- `sandbox-route-scan`: read-only, symlinks in sandbox-writable folders and git config keys that
+  name a command (`--since DATE`; exit 1 on a finding).
+- `local-context-sync`: writes the private layer's `CLAUDE.local.md` texts into ignored clone roots
+  (`--check`). The older tool keeps one hash per path in `record.json`. Of the hashes it wrote
+  between two runs, only the last is kept. So the release line of an entry flagged as written to by it
+  says HEAD may hold a lost text, to compare with the history of the private layer's text, and what stays; of any
+  other entry, that HEAD may hold some or all of the tool's text. It gives no step on the file.
+- `apply-status`: the dotfiles apply ledger (`wait --since T`). `launchagent-status`: on macOS, agents
+  not loaded or stale (`reload`). `chezmoi-overlay`: runs the private chezmoi instance.
+- Claude Code: `claude-usage-report` (where tokens went; `--sessions` per session, `--phases` per sitting's phases) ·
   `claude-usage-override` (one temporary override of usage throttles) · `context-footprint` (bytes
   of always-on context against a budget) · `memory-doctor` (auto-memory store health) ·
   `claude-context-probe` (what Claude Code loads) · `sandbox-grants` (the base tools' sandbox
-  grants; `check`: does this machine carry them) · `claude-project-settings` (writes declared repo
+  grants; `check`: does this machine carry them) · `sandbox-lock` (the user's own terminal only: `off` takes the places the sandbox hides out of the settings, `on` puts them back, `status`; a session cannot run it) · `claude-project-settings` (writes declared repo
   and directory settings) · `claude-trust-check` (unaccepted workspace-trust prompts) ·
-  `claude-mask-sweep` (stale sandbox placeholder files) · `install-claude-plugins` ·
+  `claude-mask-sweep` (stale sandbox placeholder files) · `pre-commit-sandbox-sync` (in a session,
+  copy the installed `pre-commit` hooks into the session's own hook folder) · `pre-commit-rebuild` (from
+  a terminal, install those hooks again from empty caches; `--undo`) · `install-claude-plugins` ·
   `claude-dispatch-hook` (refuses a dispatch naming no model, or Fable without its opt-in, or with `--order` no "Done when") ·
+  `claude-message-stamp-hook` (refuses a message when the first time on its first line is 1 to 60 minutes ahead of the clock) ·
   `claude-writing-hook` (shows a session the writing report on a markdown file it wrote) ·
   `claude-worklog-hook` (dispatch and work-note log) · `claude-worktree-hook` (worktree command
-  guard) · `claude-mise-path-hook` (mise's shims first in a session) · `claude-scratch-hook` (scratch-tree tidying) · `skill-externals-sync` (pinned external
+  guard) · `claude-mise-path-hook` (mise's shims first in a session) · `mise-fixture-guard` (refuses a session's mise run in a test fixture that would write the real state) · `claude-scratch-hook` (scratch-tree tidying) · `skill-externals-sync` (pinned external
   skills).
 - Alerts and services: `ntfy-inbox` (local copy of ntfy alerts) · `alert-digest` (new alerts since a
   reader last looked) · `hc-status` (Healthchecks.io states) · `bing-webmaster` (Bing search
   statistics) · `image-bump` (move a digest-pinned image behind a scan gate).
 - Build and test: `loop-time` (time a project's iteration loops reproducibly) · `seam-probe` (declared suites measuring tool and harness behavior no unit test reaches) · `verify-task-io`
   (does each cached Nx target declare its files) · `install-test-gate` (a test-suite commit gate) ·
+  `suite-map` (is a repository's `tests/coverage.map` sound, and which suites do paths affect) ·
+  `mutant-text-check` (refuses a mutant test whose planted text is gone from its tool) ·
   `launch-count` (process launches and forks a command causes, split tool and harness; Linux, needs `strace`;
   `--cost`: what one launch costs, any machine) ·
   `ui-shot` (headless render for visual review) · `sops-key-loader` (Linux: the machine's SOPS age

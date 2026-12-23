@@ -141,6 +141,14 @@ WHAT IT CHECKS IN THE NEW FORM -- blocking, where the register directory holds e
     task-id            a task id not of its part (`<ID>.<n>.<k>`), or used twice in it.
     entry-closed-open-part  an entry `done` or `dropped` while a part is not done or dropped.
     part-done-open-task     a part that is `done` while a task in it is `- [ ]`.
+                       Also `part-number`: a `part-*.md` not named `part-<n>.md` (no leading
+                       zero), which is not read as a part, so `part-01.md` cannot shadow `part-1.md`.
+    state-long         an open entry's `state.md` over 25 lines that are not blank (the standard
+                       says about 15). Under --draft, an entry's section plus its heading.
+    no-proof           a `done` entry whose `state.md` has no line starting
+                       `**Proof:**` (or `- **Proof:**`), outside a fence, with a markdown link to an
+                       existing file under the entry's own `history/` (a fragment is dropped).
+                       A `dropped` entry owes none. Folders only: a draft holds no closed entry.
     active-limit       a seat holding more `active` entries than its limit. The limit is
                        `canonicalActiveLimit` on the project declaring the seat, read through
                        `fleet-decl` (2 where none). The seats are the register's own (the project
@@ -149,21 +157,37 @@ WHAT IT CHECKS IN THE NEW FORM -- blocking, where the register directory holds e
                        the status word (whole words), else for the register's own. With no fleet-decl
                        or no record the limit is 2 for the register as a whole, said on stderr; when
                        fleet-decl exits 2 the run fails closed. Read only if an entry is active.
-    intent-missing / intent-absent / intent-standing / intent-unknown
-                       `INTENT.md` absent; an open non-standing entry with no `- <ID>: <title>` line
-                       under `## Now`, `## Next` or `## Later`; a standing entry listed; a line
-                       naming no entry or a closed one.
+    intent-missing / intent-absent / intent-standing / intent-unknown / intent-twice
+                       `INTENT.md` absent, or without one of `## Now`, `## Next` and `## Later`; an
+                       open non-standing entry with no `- <ID>: <title>` line under them; a
+                       standing entry listed; a line naming no entry or a closed one; an entry
+                       with two lines. These five, and no other rule of the order file.
+    map-missing        an archive entry whose own status is open (not done or dropped; one with no
+                       status is skipped), in `old/` or `old/closed/`, with no line of
+                       `old/MAP.md` naming its id whole (`register show`'s rule).
     id-reused          a new entry using the id of an entry in the archive `docs/register/old/`.
                        The archive is checked for neither form (only its ids are read, from file and
                        folder names and an `id:` line), counts for the one-prefix rule, and an
                        initiative folder named for an archived entry is accepted. `old/` is neither
-                       `closed/` nor the legacy `archive/`.
+                       `closed/` nor the legacy `archive/`. Only its entries are read: a file
+                       `<ID>-<slug>.md` or one with an `id:` line directly in `old/` or
+                       `old/closed/`, and an entry folder (with `state.md`) directly in `old/`. No deeper
+                       file, and no other name (`SHA-256.md`), is an id.
     --draft only (the part-number and part-tasks rules also apply to a draft):
     draft-from         a task line containing `From <ID>` that does not end `From <old id>, task <n>.`
                        or `From <old id>, whole.`, or whose id has another prefix than the draft's.
     no-section         an id in the draft's `## Order` with no `## <id>: <title>` section, so it
                        has no goals, no done when and no parts.
     no-order           no id under `## Order`. An order that lists nothing never passes.
+    order-no-id        a list line (indented at most one space) under Now, Next or Later in
+                       `## Order` that names no id. Another heading inside the order ends the group.
+    draft-heading      a part heading outside its entry's section or naming another entry, a part
+                       number twice in one section, or a second section for one entry. Its lines
+                       are read into nothing, so they never fold into the section above.
+    `--draft FILE --json` prints one JSON object, {draft, findings, model}, with the same exit
+    status. The model is the draft as `register clean-start` reads it, each item with its line: the
+    order's lines, the lines with no id, the entries with their status and parts, the other
+    headings, the `## Mapping` table's rows and the `From` endings (`read_draft`).
 
 WHAT `--citations` CHECKS — a second mode, blocking, over the register AND the documents citing it
     The entry checks above judge each entry's shape and know nothing about who cites it or whether
@@ -175,6 +199,9 @@ WHAT `--citations` CHECKS — a second mode, blocking, over the register AND the
                        the register. A bare `#NN` is a hex color as often as a citation, so it is
                        read only when it could be one: not a color length, not past the highest id.
     id-uniqueness      no id is defined twice in a directory or in both the open and closed ones.
+    In a moved register the entry folders (their `state.md` and parts) and the archive `old/`
+    (its entries, as above, and its `*.md` files read as sources) count too, and an id in two of
+    the open directory, the closed one, a folder and the archive is an `id-uniqueness` finding.
     id-width           every entry FILE is named at the register's own width (the most common one).
                        Only filenames are held to it; a short citation in prose still names the
                        right entry.
@@ -1129,8 +1156,19 @@ def check_citations(root, paths):
 
     open_ = entries_in(root, disp(root))
     closed = entries_in(root / "closed", disp(root / "closed"))
+    # A moved register: its entries are folders, and the old register is the archive `old/`.
+    folders = entry_folders(root)
+    folder_keys = {}
+    for d in folders:
+        folder_keys[norm_id(d.name)] = d
+    archive = archive_entries(root)
+    old_keys = {}
+    for e in archive:
+        for i in e["ids"]:
+            old_keys.setdefault(norm_id(i), []).append(e)
 
-    prefixes = sorted({k[0] for k in list(open_) + list(closed)})
+    prefixes = sorted({k[0] for k in list(open_) + list(closed) + list(folder_keys)
+                       + list(old_keys)})
     if len(prefixes) > 1:
         findings.append(("id-integrity", "entries carry more than one prefix (%s); a register has "
                          "exactly one" % ", ".join(prefixes)))
@@ -1140,26 +1178,46 @@ def check_citations(root, paths):
     prefix = prefixes[0]
 
     widths = {}
-    for group in (open_, closed):
+    for group, base in ((open_, root), (closed, root / "closed")):
         for key, files in group.items():
             if key[0] == prefix:
                 for name, width in files:
-                    widths.setdefault(width, []).append((name, key[1]))
+                    widths.setdefault(width, []).append((base / name, key[1]))
+    for e in archive:
+        if e["name_digits"] is not None and FILE_ID_RE.match(e["path"].name).group(1) == prefix:
+            widths.setdefault(e["name_digits"], []).append(
+                (e["path"], int(FILE_ID_RE.match(e["path"].name).group(2))))
+    for key, d in folder_keys.items():
+        if key and key[0] == prefix:
+            widths.setdefault(len(d.name.split("-")[-1]), []).append((d, key[1]))
     width = max(widths, key=lambda w: (len(widths[w]), w))
     for w, files in sorted(widths.items()):
         if w == width:
             continue
-        for name, n in files:
-            where = root / name if (root / name).exists() else root / "closed" / name
+        for where, n in files:
             findings.append(("id-width", "%s: entry ids are %d digits -- rename it %s-%s-..."
                              % (disp(where), width, prefix, str(n).zfill(width))))
 
     open_ids = {k[1] for k in open_ if k[0] == prefix}
     closed_ids = {k[1] for k in closed if k[0] == prefix}
+    folder_ids = {k[1] for k in folder_keys if k and k[0] == prefix}
+    old_ids = {k[1] for k in old_keys if k and k[0] == prefix}
     for n in sorted(open_ids & closed_ids):
         findings.append(("id-uniqueness", "%s-%s exists in both the open and closed directories"
                          % (prefix, str(n).zfill(width))))
-    defined = open_ids | closed_ids
+    places = (("the open directory", open_ids), ("the closed directory", closed_ids),
+              ("an entry folder", folder_ids), ("the archive old/", old_ids))
+    for n in sorted(folder_ids | old_ids):
+        where = [name for name, ids in places if n in ids]
+        if len(where) > 1:
+            findings.append(("id-uniqueness", "%s-%s exists in both %s"
+                             % (prefix, str(n).zfill(width), " and ".join(where))))
+    for key, es in sorted(old_keys.items()):
+        if len({e["path"] for e in es}) > 1:
+            findings.append(("id-uniqueness", "%s-%s defined twice in the archive: %s"
+                             % (key[0], str(key[1]).zfill(width),
+                                " and ".join(disp(e["path"]) for e in es))))
+    defined = open_ids | closed_ids | folder_ids | old_ids
 
     def label(n):
         return "%s-%s" % (prefix, str(n).zfill(width))
@@ -1178,8 +1236,11 @@ def check_citations(root, paths):
         sources += [(top / f, f) for f in DEFAULT_CITATION_FILES if (top / f).is_file()]
         for d in DEFAULT_CITATION_DIRS:
             sources += [(f, "%s/%s" % (d, f.name)) for f in sorted((top / d).glob("*.md"))]
-        for d in (root, root / "closed"):
+        for d in (root, root / "closed", root / "old", root / "old" / "closed"):
             sources += [(f, disp(f)) for f in sorted(d.glob("*.md"))]
+        for d in folders:
+            for f in [d / "state.md"] + sorted(d.glob("part-*.md")):
+                sources.append((f, disp(f)))
 
     cite_re = re.compile(r"(?:^|[^\w#/])(?:%s-(\d{1,4})(?![\w*])|#(\d{1,3})\b)" % re.escape(prefix))
     scanned = 0
@@ -1203,9 +1264,11 @@ def check_citations(root, paths):
     lines = ["[%s] %s" % f for f in findings]
     if findings:
         return (lines, "register-lint --citations: %d finding(s)." % len(findings), False)
-    return ([], "register-lint --citations: OK -- %d entries (%d open, %d closed), %d citations "
+    moved = (", %d entry folders, %d archived" % (len(folder_ids), len(old_ids))
+             if folder_ids or old_ids else "")
+    return ([], "register-lint --citations: OK -- %d entries (%d open, %d closed%s), %d citations "
             "across %d files, all resolve."
-            % (len(defined), len(open_ids), len(closed_ids), scanned, len(sources)), True)
+            % (len(defined), len(open_ids), len(closed_ids), moved, scanned, len(sources)), True)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1219,8 +1282,14 @@ PART_STATUSES = tuple(x for x in NEW_STATUSES if x != "standing")
 NEW_FORM_KINDS = ("no-goals", "no-done-when", "bad-status", "no-parts", "no-tasks",
                   "no-section", "no-order", "part-number", "heading-id", "part-tasks", "task-id",
                   "entry-closed-open-part", "part-done-open-task", "draft-from", "active-limit", "intent-missing",
-                  "intent-absent", "intent-standing", "intent-unknown", "id-reused", "id-integrity")
+                  "intent-absent", "intent-standing", "intent-unknown", "intent-twice", "id-reused",
+                  "id-integrity", "state-long", "no-proof", "map-missing", "order-no-id",
+                  "draft-heading")
 MAX_OPEN_TASKS = 20          # the standard says "about 15"; the check refuses past this
+MAX_STATE_LINES = 25         # the standard says "about 15"; the check refuses past this
+PART_FILE_RE = re.compile(r"^part-([1-9]\d*)\.md$")
+PROOF_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?\*\*Proof(?::\*\*|\*\*:)(.*)$")
+LINK_RE = re.compile(r"\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'(][^)]*)?\)")
 DEFAULT_ACTIVE_LIMIT = 2
 OPEN_TASK_RE = re.compile(r"^\s*[-*]\s+\[ \]\s+\S")
 TASK_ID_RE = re.compile(r"^\s*[-*]\s+\[[ x-]\]\s+(\S+)")
@@ -1278,6 +1347,14 @@ def check_new_entry(eid, state, parts, where, part_where, folder=True):
     elif status not in NEW_STATUSES:
         out.append(("bad-status", where, "%s has status `%s`, which is not one of: %s."
                     % (eid, status or "(empty)", ", ".join(NEW_STATUSES))))
+    if status not in CLOSED_STATUSES:
+        # A draft's section lacks the `# <id>: <title>` line its state.md will start with.
+        count = len([l for l in state.splitlines() if l.strip()]) + (0 if folder else 1)
+        if count > MAX_STATE_LINES:
+            out.append(("state-long", where, "%s's state is %d lines that are not blank; an open "
+                        "entry's is at most %d (the standard says about 15). Write over what is out "
+                        "of date, since the history keeps it, and let finished parts share a line."
+                        % (eid, count, MAX_STATE_LINES)))
     if status == "standing":
         return out
     if not (label_text(state, "Done when") or "").strip():
@@ -1358,17 +1435,55 @@ def entry_folders(root):
                   if d.is_dir() and ENTRY_DIR_RE.match(d.name) and (d / "state.md").is_file())
 
 
+def check_proof(d, state):
+    """A finding when the done entry in folder `d` has no `**Proof:**` line in `state.md` that
+    links to a file under its own `history/`, else None. Links are markdown links, relative to
+    the folder; a fragment is dropped."""
+    where = "%s/state.md" % d.name
+    history = (d / "history").resolve()
+    lines = [l for l in outside_fences(state).splitlines() if PROOF_LINE_RE.match(l)]
+    missing = []
+    for line in lines:
+        for target in LINK_RE.findall(line):
+            path = target.split("#", 1)[0].split("?", 1)[0]
+            if not path or re.match(r"^[a-z][a-z0-9+.-]*:", path, re.I):
+                continue
+            full = (d / path).resolve()
+            if full == history or history not in full.parents:
+                continue
+            if full.is_file():
+                return None
+            missing.append(path)
+    if missing:
+        return ("no-proof", where, "%s is done and its `**Proof:**` line links to %s, which is "
+                "no file. Link the history day that holds the proof." % (d.name, ", ".join(missing)))
+    return ("no-proof", where, "%s is done and %s. A done entry's state.md has a line "
+            "starting `**Proof:**` that links to the file under its `history/` holding the proof, "
+            "such as `- **Proof:** [2026-12-18](history/2026-12-18.md)`." % (
+                d.name, "its `**Proof:**` line links into no file under `history/`" if lines
+                else "has no `**Proof:**` line"))
+
+
 def check_entry_folders(folders):
     out = []
     for d in folders:
         parts = {}
-        for pf in d.glob("part-*.md"):
-            m = re.fullmatch(r"part-(\d+)\.md", pf.name)
+        for pf in sorted(d.glob("part-*.md")):
+            m = PART_FILE_RE.match(pf.name)
             if m:
                 parts[int(m.group(1))] = pf.read_text(encoding="utf-8", errors="replace")
+            else:
+                out.append(("part-number", "%s/%s" % (d.name, pf.name), "a part file is named "
+                            "`part-<n>.md`, n from 1 with no leading zero; this one is not read "
+                            "as a part. Rename it, or merge it into the part it repeats."))
+        state = (d / "state.md").read_text(encoding="utf-8", errors="replace")
         out += check_new_entry(
-            d.name, (d / "state.md").read_text(encoding="utf-8", errors="replace"), parts,
+            d.name, state, parts,
             "%s/state.md" % d.name, lambda n, d=d: "%s/part-%d.md" % (d.name, n))
+        if status_of(state)[0] == "done":
+            finding = check_proof(d, state)
+            if finding:
+                out.append(finding)
     return out
 
 
@@ -1383,28 +1498,81 @@ def norm_id(text):
     return (m.group(1), int(m.group(2))) if m else None
 
 
-def archived_ids(root):
-    """The ids of the archive `old/`, read from its file and folder names and an `id:` line, and
-    nothing else: its entries are checked for neither form, only their ids count as taken."""
+def archive_entries(root):
+    """The archive's entries: one dict per entry of `old/` and `old/closed/`, with `ids` (the
+    file name's id and an `id:` line's, which may differ), `id` (the `id:` line's, else the
+    name's), `status` (its frontmatter `status:`, or an entry folder's Status word; None when
+    it has none), `place` and `path`, and `name_digits` for an old-form file name. Only the
+    entries themselves are read: a file `<id>-<slug>.md` or one with an `id:` line, directly in
+    either directory, and a folder named by an id directly in `old/`. A file deeper down, or a
+    name that is not an entry's (`SHA-256.md`), is never an id."""
     old = root / "old"
-    found = set()
-    if not old.is_dir():
-        return found
-    for p in old.rglob("*"):
-        m = re.match(r"^([A-Z][A-Z0-9]*-\d+)(?:[-.]|$)", p.name)
-        if m:
-            found.add(norm_id(m.group(1)))
-        if p.is_file() and p.suffix == ".md":
+    out = []
+    for sub, place in ((old, "old"), (old / "closed", "old/closed")):
+        if not sub.is_dir():
+            continue
+        for p in sorted(sub.iterdir()):
+            if p.is_dir():
+                st = p / "state.md"
+                if place == "old" and ENTRY_DIR_RE.match(p.name) and st.is_file():
+                    status = status_of(st.read_text(encoding="utf-8", errors="replace"))[0]
+                    out.append({"ids": {p.name}, "id": p.name, "status": status, "place": place,
+                                "path": p, "name_digits": None})
+                continue
+            if p.suffix != ".md":
+                continue
+            ids, front_id, status = set(), None, None
+            name = FILE_ID_RE.match(p.name)
+            if name:
+                ids.add("%s-%s" % (name.group(1), name.group(2)))
             try:
                 head = p.read_text(encoding="utf-8", errors="replace").splitlines()[:30]
             except OSError:
-                continue
+                head = []
             for line in head:
                 m = re.match(r"^id:\s*['\"]?([A-Z][A-Z0-9]*-\d+)", line)
-                if m:
-                    found.add(norm_id(m.group(1)))
+                if m and front_id is None:
+                    front_id = m.group(1)
+                    ids.add(front_id)
+            if ids:
+                # The status is the frontmatter's own, never a `status:` line in the body.
+                raw = Entry(p, "closed").meta.get("status", "").strip("'\" ").lower()
+                status = raw or None
+            if ids:
+                out.append({"ids": ids, "id": front_id or sorted(ids)[0], "status": status,
+                            "place": place, "path": p,
+                            "name_digits": len(name.group(2)) if name else None})
+    return out
+
+
+def archived_ids(root):
+    """The ids of the archive `old/` (see `archive_entries`), and nothing else: its entries are
+    checked for neither form, only their ids count as taken."""
+    found = {norm_id(i) for e in archive_entries(root) for i in e["ids"]}
     found.discard(None)
     return found
+
+
+def check_map(root):
+    """`map-missing` for each open entry of the archive with no line in `old/MAP.md`. A line
+    covers an entry when it names the id whole, as `register show` reads the map: `ABC-0007` is
+    not `ABC-00071` or `XABC-0007`. Open is any status but done or dropped, read from the entry
+    itself, whichever of `old/` and `old/closed/` it is in. An entry with no status is not read."""
+    f = root / "old" / "MAP.md"
+    text = f.read_text(encoding="utf-8", errors="replace").splitlines() if f.is_file() else None
+    out = []
+    for e in archive_entries(root):
+        if e["status"] is None or e["status"] in CLOSED_STATUSES:
+            continue
+        pat = re.compile(r"(?<![\w-])%s(?![\w])" % re.escape(e["id"]))
+        if text is not None and any(pat.search(l) for l in text):
+            continue
+        out.append(("map-missing", "old/MAP.md", "%s is open in the archive (%s, %s) and %s. Each "
+                    "old entry that was open has a line naming its id whole, giving the new ids "
+                    "its work went to, or that it was left out and why."
+                    % (e["id"], e["status"], e["place"],
+                       "has no line there" if text is not None else "there is no old/MAP.md")))
+    return out
 
 
 def fleet_decl_command():
@@ -1533,17 +1701,27 @@ def check_intent(root, infos):
         return [("intent-missing", "INTENT.md", "a register in the new form has `docs/register/"
                  "INTENT.md`, with `## Now`, `## Next` and `## Later`, one `- <id>: <title>` line "
                  "for each open entry that is not standing.")]
-    listed, group = [], None
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    listed, group, groups = [], None, set()
+    text = outside_fences(path.read_text(encoding="utf-8", errors="replace"))
+    for line in text.splitlines():
         h = re.match(r"^##\s+(.*?)\s*#*\s*$", line)
         if h:
             group = h.group(1).strip().lower()
+            groups.add(group)
             continue
         m = re.match(r"^\s*[-*]\s+([A-Z][A-Z0-9]*-\d+):", line)
         if m and group in ("now", "next", "later"):
             listed.append(m.group(1))
     out = []
-    for eid in listed:
+    for name in ("Now", "Next", "Later"):
+        if name.lower() not in groups:
+            out.append(("intent-missing", "INTENT.md", "INTENT.md has no `## %s`. It has `## Now`, "
+                        "`## Next` and `## Later`, each kept when it is empty." % name))
+    for eid in sorted({e for e in listed if listed.count(e) > 1}):
+        out.append(("intent-twice", "INTENT.md", "%s has %d lines under Now, Next and Later; an "
+                    "entry has one. Keep the one in its place in the order."
+                    % (eid, listed.count(eid))))
+    for eid in dict.fromkeys(listed):
         st = infos.get(eid, (None, ""))[0] if eid in infos else None
         if eid not in infos or st in ("done", "dropped"):
             out.append(("intent-unknown", "INTENT.md", "%s is listed but is %s. Take the line "
@@ -1580,52 +1758,164 @@ def check_new_register(root, folders, archived):
     return out + lim, notes
 
 
-def check_draft(path):
-    """(findings, ids in the order, sections) for a clean-start draft."""
-    text = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
-    in_fence, in_order = False, False
+# A task's source ending, `From <old id>, task <n>.` or `From <old id>, whole.`; it may come before
+# the Proof or Dropped ending of a closed task.
+FROM_END = re.compile(r"\bFrom\s+([A-Z][A-Z0-9]*-\d+),\s+(?:task\s+(\d+)|whole)\.\s*$")
+FROM_BEFORE = r"\s+(?:Proof:|Dropped\s+\d{4}-\d{2}-\d{2}:)"
+
+
+def read_draft(path):
+    """(findings, model) for a clean-start draft, read in one pass. The findings are the check's.
+    The model is what `register clean-start` renders the move from, each item with its 1-based
+    line in the draft:
+      order     {now, next, later}: [{id, line, text}], the `- <id>: <text>` lines of each group;
+      no_id     [{group, line, text}], the list lines of a group that name no entry;
+      entries   {id: {title, line, status, state: [[line, text]], parts: [{n, name, line,
+                lines: [[line, text]]}]}}, each `## <id>: <title>` section and its parts;
+      headings  [{text, line}], every other heading outside an entry's section;
+      map       {line, rows: [{line, old, to, note}]}, the table rows under the first heading
+                that starts `## Mapping`, its header row left out (line None when there is none);
+      from      [{line, old, task, to}], each task line of a part that ends in a well-formed
+                `From <old id>, task <n>.` (task n) or `From <old id>, whole.` (task None), `to`
+                being the part's id. `register` reads the map from these when there is no table.
+    A fenced line stays in its section's lines in the model, and is never read as a heading or
+    a task; the check reads each section without its fenced lines. The lines after a heading the
+    check refuses (draft-heading) go nowhere, in the model too."""
+    lines = pathlib.Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    in_fence, in_order, in_map = False, False, False
     order_ids, group = [], None
     sections, cur, curpart = {}, None, None
+    findings = []
+    model = {"order": {"now": [], "next": [], "later": []}, "no_id": [], "entries": {},
+             "headings": [], "map": {"line": None, "rows": []}, "from": []}
+    # Lines after a heading the draft cannot place (a part of another entry, a part or an entry
+    # given twice) go nowhere, so they never fold into the section above it.
+    discard = False
     entry_head = re.compile(r"^(#{2,})\s+(%s):\s*" % NEW_ID)
     part_head = re.compile(r"^(#{2,})\s+(%s)\.(\d+):\s*" % NEW_ID)
-    for line in text.splitlines():
-        if re.match(r"^\s*(```|~~~)", line):
-            in_fence = not in_fence
+
+    def keep(n, line):
+        """The line into the model's current section, fenced or not."""
+        if discard or cur is None:
+            return
+        e = model["entries"][cur]
+        (e["parts"][-1]["lines"] if curpart is not None else e["state"]).append([n, line])
+
+    for n, line in enumerate(lines, 1):
+        # A fence closes on a run of its own character at least as long as its opening, with
+        # nothing after it, as in `outside_fences`; so a four-backtick fence holds a ``` line.
+        # Any indentation opens one, since a fence under a list item is indented with it, and a
+        # backtick in a backtick fence's info string makes it no fence. `fence_step` in
+        # `register` reads a fence the same way, so the lint and the move agree on what is code.
+        fm = re.match(r"^\s*(`{3,}|~{3,})(.*)$", line)
+        if fm and not in_fence and fm.group(1)[0] == "`" and "`" in fm.group(2):
+            fm = None
+        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+        if fm and not in_fence:
+            in_fence, fence_at = fm.group(1), indent
+            keep(n, line)
+            continue
+        # A closing fence is indented at most three spaces more than its opening one.
+        if (fm and in_fence and fm.group(1)[0] == in_fence[0] and len(fm.group(1)) >= len(in_fence)
+                and not line.strip().strip(in_fence[0]) and indent <= fence_at + 3):
+            in_fence = False
+            keep(n, line)
             continue
         if in_fence:
+            keep(n, line)
             continue
         h = re.match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", line)
         if h and len(h.group(1)) == 2 and h.group(2).strip().lower() == "order":
-            in_order, cur, curpart = True, None, None
+            in_order, in_map, cur, curpart, discard = True, False, None, None, False
+            model["headings"].append({"text": h.group(2).strip(), "line": n})
             continue
         pm, em = part_head.match(line), entry_head.match(line)
-        if pm and cur is not None and pm.group(2) == cur:
-            curpart = int(pm.group(3))
-            sections[cur]["parts"].setdefault(curpart, "")
+        if pm:
+            pid = "%s.%s" % (pm.group(2), pm.group(3))
+            if cur is None or pm.group(2) != cur:
+                findings.append(("draft-heading", cur or pid, "part heading %s is %s; a part's "
+                                 "heading is `### <id>.<n>: <name>` inside its entry's `## <id>: "
+                                 "<title>` section, with that entry's id. Its lines are not read."
+                                 % (pid, "under %s" % cur if cur else "outside every entry's section")))
+                in_order, in_map, curpart, discard = False, False, None, True
+                continue
+            if int(pm.group(3)) in sections[cur]["parts"]:
+                findings.append(("draft-heading", pid, "%s is given twice; a part has one heading. "
+                                 "Give the second its own number, or merge the two. The second's "
+                                 "lines are not read." % pid))
+                curpart, discard = None, True
+                continue
+            curpart, discard = int(pm.group(3)), False
+            sections[cur]["parts"][curpart] = ""
+            model["entries"][cur]["parts"].append({"n": curpart, "name": line[pm.end():].strip(),
+                                                   "line": n, "lines": []})
             continue
-        if em and not pm:
-            in_order = False
-            cur, curpart = em.group(2), None
-            sections.setdefault(cur, {"state": "", "parts": {}})
+        if em:
+            in_order, in_map = False, False
+            if em.group(2) in sections:
+                findings.append(("draft-heading", em.group(2), "%s has two `## %s: <title>` "
+                                 "sections; an entry has one. Merge them. The second's lines are "
+                                 "not read." % (em.group(2), em.group(2))))
+                cur, curpart, discard = None, None, True
+                continue
+            cur, curpart, discard = em.group(2), None, False
+            sections[cur] = {"state": "", "parts": {}}
+            model["entries"][cur] = {"title": line[em.end():].strip(), "line": n, "status": None,
+                                     "state": [], "parts": []}
             continue
         if h and len(h.group(1)) <= 2:
-            in_order, cur, curpart = False, None, None
+            in_order, cur, curpart, discard = False, None, None, False
+            title = h.group(2).strip()
+            model["headings"].append({"text": title, "line": n})
+            in_map = (len(h.group(1)) == 2 and title.lower().startswith("mapping")
+                      and model["map"]["line"] is None)
+            if in_map:
+                model["map"]["line"] = n
             continue
+        if h and cur is None:
+            model["headings"].append({"text": h.group(2).strip(), "line": n})
         if in_order:
             g = re.match(r"^(?:#{3}\s+|\*\*)(Now|Next|Later)\b", line.strip(), re.I)
             if g:
                 group = g.group(1).lower()
                 continue
+            if h:
+                group = None         # another heading inside the order is not one of the groups
+                continue
             m = re.match(r"^\s*[-*]\s+(%s):\s*\S" % NEW_ID, line)
             if m:
                 order_ids.append(m.group(1))
+                if group:
+                    model["order"][group].append({"id": m.group(1), "line": n,
+                                                  "text": line[m.end(1) + 1:].strip()})
+            elif group and re.match(r"^ ?[-*]\s+\S", line):
+                findings.append(("order-no-id", "## Order", "a line under %s names no entry: %s. "
+                                 "Each line under Now, Next and Later is `- <id>: <title>`; give "
+                                 "the work its id (`register next`), or take it out of the order."
+                                 % (group.capitalize(), line.strip()[:100]
+                                    + ("..." if len(line.strip()) > 100 else ""))))
+                model["no_id"].append({"group": group, "line": n, "text": line.strip()})
+            continue
+        if in_map:
+            if line.strip().startswith("|"):
+                cells = [c.strip() for c in line.strip().strip("|").split("|")]
+                rows = model["map"]["rows"]
+                if "-" in "".join(cells) and set("".join(cells)) <= set("-: "):
+                    # A separator row: the row straight above it is the table's header.
+                    if rows and rows[-1]["line"] == n - 1:
+                        rows.pop()
+                elif len(cells) >= 2:
+                    rows.append({"line": n, "old": cells[0], "to": cells[1],
+                                 "note": cells[2] if len(cells) > 2 else ""})
+            continue
+        if discard:
             continue
         if cur is not None:
+            keep(n, line)
             if curpart is None:
                 sections[cur]["state"] += line + "\n"
             else:
                 sections[cur]["parts"][curpart] += line + "\n"
-    findings = []
     if not order_ids:
         findings.append(("no-order", path, "the draft has no `- <id>: <title>` line under "
                          "`## Order`, so nothing is checked. List every entry there."))
@@ -1644,21 +1934,41 @@ def check_draft(path):
                 if not TASK_RE.match(line):
                     continue
                 # A From ending may come before the Proof or Dropped ending of a closed task.
-                body = re.split(r"\s+(?:Proof:|Dropped\s+\d{4}-\d{2}-\d{2}:)", line, maxsplit=1)[0]
+                body = re.split(FROM_BEFORE, line, maxsplit=1)[0]
                 # The ending is the last sentence, and a From ending names an old id straight
                 # after `From` (then `,`, `.`, the line's end, `task` or `whole`). `From ABC-0007's
                 # notes` in the middle of a sentence is not an ending.
                 if not re.search(r"\bFrom\s+[A-Z][A-Z0-9]*-\d+(?:[,.;:]|\s+(?:task|whole)\b|\s*$)"
                                  r"[^.]*\.?\s*$", body):
                     continue
-                m = re.search(r"\bFrom\s+([A-Z][A-Z0-9]*)-\d+,\s+(?:task\s+\d+|whole)\.\s*$", body)
-                if not m or (prefixes and m.group(1) not in prefixes):
+                m = FROM_END.search(body)
+                if not m or (prefixes and m.group(1).split("-")[0] not in prefixes):
                     findings.append((
                         "draft-from", "%s.%d" % (eid, n),
                         "a task that names its source ends in `From <old id>, task <n>.` or "
                         "`From <old id>, whole.`, the old id with the register's prefix: %s"
                         % line.strip()[:100]))
-    return findings
+    for eid, e in model["entries"].items():
+        e["status"] = status_of(sections[eid]["state"])[0]
+        for part in e["parts"]:
+            fence = False
+            for n, line in part["lines"]:
+                if re.match(r"^\s*(```|~~~)", line):
+                    fence = not fence
+                    continue
+                if fence or not TASK_RE.match(line):
+                    continue
+                m = FROM_END.search(re.split(FROM_BEFORE, line, maxsplit=1)[0])
+                if m:
+                    model["from"].append({"line": n, "old": m.group(1),
+                                          "task": int(m.group(2)) if m.group(2) else None,
+                                          "to": "%s.%d" % (eid, part["n"])})
+    return findings, model
+
+
+def check_draft(path):
+    """The findings for a clean-start draft (see `read_draft`)."""
+    return read_draft(path)[0]
 
 
 def main(argv):
@@ -1695,19 +2005,34 @@ def main(argv):
                              "<name>` parts. Refuses an id with no section, an entry with no "
                              "goals, an entry or part with no Done when, a status outside the "
                              "seven, an entry with no part, parts not numbered 1..n, a part with "
-                             "over %d open tasks, a current or next part with no task, a task "
-                             "whose `From <old id>` ending is malformed, and an order with no id "
-                             "(draft-from, part-number, part-tasks, no-order, no-section and the "
-                             "rest; see references/lint-refusals.md). Exits 1 on a finding."
-                             % MAX_OPEN_TASKS)
+                             "over %d open tasks, a current or next part with no task, a state "
+                             "section over %d lines that are not blank, a task whose `From <old "
+                             "id>` ending is malformed, an order line with no id, a part heading "
+                             "of another entry or given twice, and an order with no id "
+                             "(draft-from, part-number, part-tasks, state-long, order-no-id, "
+                             "draft-heading, no-order, no-section and the rest; see "
+                             "references/lint-refusals.md). Exits 1 on a finding."
+                             % (MAX_OPEN_TASKS, MAX_STATE_LINES))
+    parser.add_argument("--json", action="store_true",
+                        help="with --draft: print one JSON object, {draft, findings: [{kind, "
+                             "where, text}], model}, where the model is the draft as `register "
+                             "clean-start` reads it, each item with its draft line (see "
+                             "read_draft). The exit status is the same.")
     args = parser.parse_args(argv)
+    if args.json and args.draft is None:
+        parser.error("--json goes with --draft FILE")
 
     if args.draft is not None:
         if not pathlib.Path(args.draft).is_file():
             print("register-lint: no draft at %s." % args.draft, file=sys.stderr)
             return 1
-        findings = check_draft(args.draft)
-        for kind, where, msg in findings:
+        findings, model = read_draft(args.draft)
+        if args.json:
+            print(json.dumps({"draft": str(args.draft),
+                              "findings": [{"kind": k, "where": str(w), "text": t}
+                                           for k, w, t in findings],
+                              "model": model}))
+        for kind, where, msg in ([] if args.json else findings):
             print("[%s] %s: %s" % (kind, where, msg))
         print("register-lint --draft: %s" % ("%d finding(s)." % len(findings) if findings else "OK."),
               file=sys.stderr)
@@ -1741,6 +2066,7 @@ def main(argv):
     known = set(archived) | {norm_id(d.name) for d in folders}
     findings = check(entries, closed_dir, root, args.today, known) if (entries or folders) else []
     findings += new_findings
+    findings += check_map(root)
     if folders:
         try:
             more, notes = check_new_register(root, folders, archived)

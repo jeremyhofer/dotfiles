@@ -18,7 +18,7 @@
 #   1. it FIRES, with the new worktree's absolute path;
 #   2. it CANNOT break worktree creation -- absent hook and failing hook both still succeed. A
 #      reporting hook that can fail a creation is a guard people route around, which is worse than
-#      no guard (kb autonomy-escalation).
+#      no guard (autonomy escalation).
 set -u
 # No machine-global git config, so none of its commit hooks fire in the scratch repositories.
 . "$(dirname "$0")/git-isolate.sh"

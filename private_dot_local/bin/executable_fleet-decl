@@ -25,7 +25,7 @@
          fleet-decl --entry-map <project> <key>  # <map key><TAB><value> for each pair of a map on <project>
          fleet-decl --layout <project>         # `bare` or `standard`: how <project> is laid out on disk
          fleet-decl --live-data-paths          # every project's liveDataPaths, ~/ expanded, sorted, once each
-         fleet-decl --check                    # validate the record; print findings
+         fleet-decl --check                    # validate the record; print findings (a seat's write folder over a liveDataPaths path too)
          fleet-decl --help                     # this text (also -h); reads neither the record nor yq
 
   exit 0  value printed on stdout (empty output means the key is declared empty)
@@ -821,7 +821,7 @@ def form_layout(rec, proj):
     raise Exit(0)
 
 
-# --- liveDataPaths, kbDomain, mise, worktrunk: the checked declarations --------------------------
+# --- liveDataPaths, seat files, mise, worktrunk: the checked declarations --------------------------
 
 def slash_components_bad(v, empty_ok=False):
     """`case "/$v/" in */../*|*/./*|*//*`. The live-path check omits the empty-component arm: its
@@ -849,7 +849,7 @@ def tag_text_rows(rec, node_list, expr):
 
 
 def live_findings(rec):
-    """liveDataPaths: directories holding real, non-reproducible data (a live database, a state
+    """liveDataPaths: paths (directories or files) holding real, non-reproducible data (a live database, a state
     file), which every session's sandbox is denied writing. A project may declare several. A
     test that ran a project's real purge script from its main checkout deleted a live database
     on 2026-11-07; nothing stood between an agent's command and the file. Each entry must be
@@ -884,27 +884,117 @@ def live_findings(rec):
     return out
 
 
-def kb_findings(rec):
-    """kbDomain: the one knowledge-base domain whose private project records a project's
-    sessions load. canonicalContext: a path, relative to the knowledge base's root, to the
-    record describing a canonical session's standing context. canonicalLaunchSettings: a path,
-    relative to the seat-settings root, to a JSON file of Claude Code settings that the session
-    launcher merges into the --settings it passes at launch. fleet-decl cannot know the kb
-    config's domain list, so for kbDomain it checks SHAPE only (a lowercase slug); the linker
-    checks membership. A path that were absolute, `~`-relative, globbed or climbing out through
-    `..` would name a file outside its root, so each is refused here."""
+def place_of(raw):
+    """A record path as a place: `~/` under HOME, an absolute path as written, anything else under the
+    devel root; `.`, `..` and a trailing `/` change nothing."""
+    if raw.startswith("~/"):
+        raw = HOME + raw[1:]
+    elif not raw.startswith("/"):
+        raw = DEVEL_ROOT + "/" + raw
+    return os.path.normpath(raw)
+
+
+_CANONICALS = []
+
+
+def canonicals():
+    """fleet-canonicals' module, loaded once from its file (beside this tool under its deployed name, then the
+    checkout's executable_ name, then PATH), or None when it is missing or does not load. --check takes the
+    platform's case decision from it (path_case_folds), so the finding cannot drift from the launch's refusal."""
+    if not _CANONICALS:
+        import importlib.machinery
+        import importlib.util
+        import shutil
+        mod = None
+        here = os.path.dirname(os.path.realpath(__file__))
+        for cand in (os.path.join(here, "fleet-canonicals"), os.path.join(here, "executable_fleet-canonicals"),
+                     shutil.which("fleet-canonicals")):
+            if cand and os.path.isfile(cand):
+                loader = importlib.machinery.SourceFileLoader("fleet_canonicals_for_decl", cand)
+                m = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_canonicals_for_decl", loader))
+                # Compiling the file would leave a __pycache__ beside it, in the bin folder; turn that off for the load.
+                kept, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+                try:
+                    loader.exec_module(m)
+                except (Exception, SystemExit):
+                    continue
+                finally:
+                    sys.dont_write_bytecode = kept
+                if callable(getattr(m, "path_case_folds", None)):
+                    mod = m
+                    break
+        _CANONICALS.append(mod)
+    return _CANONICALS[0]
+
+
+def case_folds():
+    """True where paths compare without regard to case: fleet-canonicals' path_case_folds, which is macOS alone.
+    When fleet-canonicals cannot be loaded, True on every platform: a fold only adds findings, and the check
+    errs toward a finding rather than miss an overlap the launch refuses."""
+    fc = canonicals()
+    return True if fc is None else bool(fc.path_case_folds())
+
+
+def inside(path, tree):
+    """PATH equals TREE or lies inside it, compared case-folded where case_folds()."""
+    if case_folds():
+        path, tree = path.casefold(), tree.casefold()
+    return path == tree or path.startswith(tree.rstrip("/") + "/")
+
+
+def live_overlap_findings(rec):
+    """[liveDataPaths-overlap]: a seat's write folder (a canonicalData path, or the path of a repository in
+    canonicalWrites) that equals a liveDataPaths path of any project or lies inside one. Every session's
+    settings deny reading and writing a live-data path, and the sandbox leaves a folder that is also
+    granted for writing readable, so fleet-canonicals refuses the launch; this reports it before. Compared as
+    places, and again with symlinks resolved where both paths exist, and on macOS without regard to case, as
+    the launch compares them (case_folds, fleet-canonicals' own decision). An entry another finding already
+    reports as invalid is skipped. A write folder that only CONTAINS a live-data path is no finding."""
+    def strings(p, v, key):
+        node = v.get(key) if isinstance(v, dict) else None
+        if node is None or not isinstance(node, list):
+            return []
+        expr = '.projects."%s".%s[] | (tag) + "\\t" + (. | tostring)' % (p, key)
+        return [x for t, x in tag_text_rows(rec, node, expr) if t == "!!str" and x]
+
+    def valid(x):
+        return ((x.startswith("/") or x.startswith("~/")) and x not in ("/", "~/") and not has_glob(x)
+                and not slash_components_bad(x, True))
+
+    lives = [(lp, x) for lp, v in rec.project_items() for x in strings(lp, v, "liveDataPaths") if valid(x)]
+    if not lives:
+        return []
+    paths = {}
+    for p, v in rec.project_items():
+        if isinstance(v, dict) and has(v, "path"):
+            paths[p] = rec.node_text(v["path"], '.projects."%s".path // "" | tostring' % p)
     out = []
-    for kp, v in rec.project_items():
-        if not has(v, "kbDomain"):
+    for p, v in rec.project_items():
+        if not isinstance(v, dict):
             continue
-        n = v["kbDomain"]
-        kv = rec.node_text(n, '.projects."%s".kbDomain | tostring' % kp)
-        if tag_of(n) != "!!str":
-            out.append("[kbDomain-value] %s: kbDomain must be a single domain name (a string)\n" % kp)
-        elif kv == "" or not set(kv) <= (_LOWER | _DIGIT | frozenset("-")):
-            out.append("[kbDomain-value] %s: kbDomain '%s' is not a slug (lowercase letters, digits and hyphens)\n" % (kp, kv))
-    for key, ext, root in (("canonicalContext", ".md", "the knowledge base root"),
-                           ("canonicalLaunchSettings", ".json", "the seat-settings root"),
+        folders = [("canonicalData", x, place_of(x)) for x in strings(p, v, "canonicalData") if valid(x)]
+        folders += [("canonicalWrites", x, place_of(paths[x])) for x in strings(p, v, "canonicalWrites") if paths.get(x)]
+        for key, item, fp in folders:
+            for lp, lv in lives:
+                lpl = place_of(lv)
+                hit = inside(fp, lpl)
+                if not hit and os.path.exists(fp) and os.path.exists(lpl):
+                    hit = inside(os.path.realpath(fp), os.path.realpath(lpl))
+                if hit:
+                    out.append("[liveDataPaths-overlap] %s: %s '%s' (%s) equals or lies inside the liveDataPaths "
+                               "entry '%s' of %s; fleet-canonicals refuses to start a seat that writes it\n"
+                               % (p, key, item, fp, lv, lp))
+    return out
+
+
+def seat_file_findings(rec):
+    """canonicalLaunchSettings and canonicalDuties: a path, relative to the
+    seat-settings root, to a JSON file of Claude Code settings that the session launcher merges
+    into the --settings it passes at launch, or to the duties file. A path that were `~`-relative,
+    globbed or climbing out through `..` would name a file that moves with the caller, so each
+    is refused here."""
+    out = []
+    for key, ext, root in (("canonicalLaunchSettings", ".json", "the seat-settings root"),
                            ("canonicalDuties", ".md", "the seat-settings root")):
         for kp, v in rec.project_items():
             if not has(v, key):
@@ -1153,8 +1243,6 @@ KNOWN_KEYS = frozenset((
     "worktrunk", "container", "claudeTrust",
     "claudeLocalSettings", "claudeDirSettings",   # read by claude-project-settings
     "liveDataPaths",            # read through --live-data-paths by the settings layer
-    "kbDomain",                 # read by fleet-repo link (shape checked below)
-    "canonicalContext",         # read by fleet-canonicals (shape checked below)
     "canonicalLaunchSettings",  # read by fleet-canonicals (shape checked below)
     "canonicalRole", "canonicalManager", "canonicalWrites", "canonicalData",   # a seat's role and reach
     "canonicalDuties", "canonicalRegister", "canonicalDecisions",              # (checked in seat_findings)
@@ -1163,6 +1251,8 @@ KNOWN_KEYS = frozenset((
     "commitConvention",         # read by commit-msg-lint: `own` (checked below)
     "readoutKind",              # read by fleet-readout: product or tooling (checked below)
 ))
+# "kb" stays a prefix on purpose: a record that still carries the retired kbDomain key is reported as an
+# unknown key rather than read in silence.
 TYPO_PREFIXES = ("leak", "canonical", "container", "claude", "Claude", "live", "Live", "kb", "Kb", "mise", "Mise",
                  "commit", "Commit", "readout", "Readout")
 
@@ -1219,7 +1309,7 @@ def form_check(rec):
             if k not in KNOWN_KEYS and k.startswith(TYPO_PREFIXES):
                 finding("[unknown-key] %s: %s is not a declaration this fleet reads (typo?)\n" % (p, k))
                 rc = 1
-    for f in (live_findings(rec), kb_findings(rec), seat_findings(rec)):
+    for f in (live_findings(rec), seat_file_findings(rec), seat_findings(rec), live_overlap_findings(rec)):
         if f:
             finding("".join(f))
             rc = 1

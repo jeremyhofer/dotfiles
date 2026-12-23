@@ -13,7 +13,7 @@ that plugs into this one, and never appear here.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/reference/architecture-dark.svg">
-  <img src="docs/reference/architecture-light.svg" alt="Two chezmoi sources apply into one home directory. The public base, published on GitHub, supplies every mechanism: shell, editor, git, Claude Code configuration, command-line tools, the session fleet and background services. Every apply passes a gate first: the fast and critical test suites run through Nx, which replays the suites a change did not touch from its cache, and a failure writes nothing. The other slow suites run after the apply. A private layer, one per domain and never published, supplies identity, secrets, hosts and the domain's own context, including its knowledge base rules, through four seams: fragment files under ~/.dotlocal, chezmoi data, the repository manifest, and environment variables. System packages are installed first, underneath both. Checks run on every commit, before a change lands, around every apply, nightly, and against the machine's own Claude Code build." width="100%">
+  <img src="docs/reference/architecture-light.svg" alt="Two chezmoi sources apply into one home directory. The public base, published on GitHub, supplies every mechanism: shell, editor, git, Claude Code configuration, command-line tools, the session fleet and background services. Every apply passes a gate first: the fast and critical test suites run through Nx, which replays the suites a change did not touch from its cache, and a failure writes nothing. The other slow suites run after the apply. A private layer, one per domain and never published, supplies identity, secrets, hosts and the domain's own context, including its own rules, through four seams: fragment files under ~/.dotlocal, chezmoi data, the repository manifest, and environment variables. System packages are installed first, underneath both. Checks run on every commit, before a change lands, around every apply, nightly, and against the machine's own Claude Code build." width="100%">
 </picture>
 
 ## The idea
@@ -67,7 +67,7 @@ what each one costs, and the choices I reversed.
 | Editor | Neovim on LazyVim, with diagram, PDF and LaTeX rendering |
 | Git | delta, shared defaults, and hooks that run in every repository: a secret scan, the leak guard, an American-spelling check, a repository's own tracked gates, and a co-author trailer for commits an AI agent made |
 | Claude Code | a start file of numbered rules that every session loads, a settings merge that coexists with the app writing the same file, sandbox grants for the base's own tools, a status line, and about thirty skills loaded on demand |
-| Tools | about seventy: linters for docs, comments, decision records, agent context files and work registers, doctors for a machine's private layer, git hooks and agent memory, a knowledge-base CLI, and worktree and checkout helpers. The full list is [`dot_claude/tooling.md`](dot_claude/tooling.md) |
+| Tools | about seventy: linters for docs, comments, decision records, agent context files and work registers, doctors for a machine's private layer, git hooks and agent memory, and worktree and checkout helpers. The full list is [`dot_claude/tooling.md`](dot_claude/tooling.md) |
 | Tests | a suite per tool and script, run on every commit that touches one and around every apply |
 
 Most tools are Python 3, either standard library only or a `uv run --script` with pinned
@@ -123,7 +123,8 @@ chezmoi-overlay diff && chezmoi-overlay apply
 
 Before applying, read [`CHANGELOG.md`](CHANGELOG.md) from the top down to your last update. It
 lists only what an adopted machine has to know, and marks **ACTION** where a private layer has to
-change too, because the base propagates on its own and a private layer does not.
+change too, because the base propagates on its own and a private layer does not. Its head gives the
+date it starts at. If your last update is older, read the monthly archive files it lists too.
 
 If an apply is refused, nothing was written: the report is in
 `~/.local/state/dotfiles/pre-apply-<time>.log`, and `apply-status` shows the refusal. To roll back

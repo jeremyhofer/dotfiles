@@ -23,11 +23,13 @@ That is what this walk is for.
 git -C ~/.local/share/chezmoi log -1 --format='%h %ad' --date=short
 
 # 2. Pull both layers
-git -C ~/.local/share/chezmoi pull --ff-only    # refused? the history was rewritten 2026-10-01: see the changelog's top entry
+git -C ~/.local/share/chezmoi pull --ff-only    # refused? history rewritten: see 2026-10-01 in CHANGELOG-2026-10.md at origin/main
 git -C ~/.local/share/chezmoi-overlay pull --ff-only     # if this machine has an overlay
 
 # 3. Read what changed FOR YOU
 #    CHANGELOG.md in the base — only the entries dated after your last apply.
+#    It starts at the date its head gives. If your last apply is older, read the
+#    CHANGELOG-<month>.md files beside it too, back to the month of that apply.
 #    Entries marked ACTION need something done, usually in the overlay.
 
 # 3b. If a diff or apply warns "config file template has changed", regenerate that instance's
@@ -69,9 +71,10 @@ A machine weeks behind has several changelog entries to act on at once, and one 
 apply itself refuse. Take it in this order:
 
 ```sh
-git -C ~/.local/share/chezmoi log -1 --format='%h %ad' --date=short    # note it: the changelog starts here
+git -C ~/.local/share/chezmoi log -1 --format='%h %ad' --date=short    # note it: read the changelog back to here
 git -C ~/.local/share/chezmoi pull --ff-only
 # Read CHANGELOG.md from the top down to that date. List every ACTION before touching anything.
+# If that date is before the start date in its head, read the CHANGELOG-<month>.md files too.
 chezmoi init                                          # regenerate the generated config from the pulled templates
 brew bundle --file ~/.local/share/chezmoi/Brewfile    # macOS: install what the Brewfile now requires
 exec zsh -l                                           # a new login shell, so PATH changes take effect
@@ -85,31 +88,20 @@ chezmoi-overlay diff && chezmoi-overlay apply         # if the machine has a pri
 sh ~/.local/share/chezmoi/setup/overlay-doctor        # overlay compliance, then the assessment again
 ```
 
-**When the changelog has a "Catching up from <date> in one pass" section** whose starting date is
-LATER than the date of the commit you noted, follow it rather than assembling the ACTION list
-yourself: it is written for a machine whose base predates that date, and orders the steps of every
+**When the changelog or an archive has a "Catching up from <date> in one pass" section** whose
+starting date is LATER than the date of the commit you noted, follow it rather than assembling the
+ACTION list yourself: it is written for a machine whose base predates that date, and orders the steps of every
 entry from that date on, private-layer edits before the apply and the terminal steps after it.
 Entries between your commit and that date are not in it, so read those first; an entry newer than
 the section is still yours to read too. If your commit is at or after its starting date, your
 machine already applied its early steps: skip the section and read only the entries after your
 commit.
 
-**Why the full `overlay-doctor` runs before the apply as well as after:** its cross-layer section
-compares the two source trees, which are both current once pulled, so it can name a conflict before
-either instance acts on it. The one met in practice is a directory both layers manage with different
-attributes, for instance `private_dot_local` in the base and `dot_local` in the overlay: each apply
-resets the mode the other set, and chezmoi asks to overwrite the directory on every apply. The
-doctor reports it as a `CONFLICT` naming both source entries and the `git mv` that makes the overlay
-agree. Fix that in the overlay repository before applying, and the prompts never start.
-
-**Why the Brewfile comes first:** the base can start requiring a tool (`gitleaks` for the secret scan
-on every commit, `yq` for the apply itself), and applying before installing it either stops the apply
-or blocks every commit afterwards.
-
-**Why the manifest check comes before the apply:** the base's commit hooks read the repository manifest
-(`~/Devel/mani.yaml`) through `fleet-decl`, and refuse a commit they cannot classify. A manifest on an
-older schema, or none at all, then shows up as refused commits rather than as one clear report. Both
-commands run from the pulled source, because the deployed copies are the old ones until the apply.
+**Before the apply:** the full `overlay-doctor` can report a `CONFLICT`: fix it in the overlay
+repository first. Install the Brewfile first, and run the manifest check from the pulled source.
+When a step here is in doubt, the apply prompts to overwrite a directory, or commits are refused
+afterwards, read `references/catching-up.md`: why the doctor runs before the apply too, and why the
+Brewfile and the manifest check come first.
 
 **If `~/.claude/CLAUDE.md.before-base` appears after the apply,** the base has replaced a hand-kept
 global `CLAUDE.md`. Move what belongs to this machine's domain into `~/.dotlocal/claude/CLAUDE.md`
@@ -162,39 +154,30 @@ what makes them safe to move off it.
 
 ## Things that will bite
 
+- **`chezmoi update` is refused**, after its pull, because its apply runs no `apply` hook. Run
+  `chezmoi update --apply=false`, then `chezmoi apply`. A machine whose config predates the refusal
+  needs `chezmoi init` once.
 - **`chezmoi apply` does not apply the overlay.** Two instances, two commands. A clean `chezmoi diff`
   says nothing about the overlay.
-- **The base's apply runs every test suite first, through Nx** (`tests/pre-apply.sh`, the generated
-  config's `hooks.apply.pre`), `--dry-run` included. A suite whose inputs did not change since it
-  last passed on this machine, in the same context (a terminal, or a Claude Code sandbox), replays
-  from Nx's cache, so an apply waits only on the suites the change reaches; the first apply after a
-  tool upgrade runs them all. It needs the Node the repository pins (`[tools] node` in `mise.toml`;
-  a `.nvmrc` beside it must agree), and refuses the apply without it, naming
-  the install: `mise install node@<version>` where mise is active (`DOTFILES_MISE_SHIMS` set) and
-  `mise` is on `PATH`, else `fnm install <version>`. A failing suite
-  aborts the apply before anything is written and names the suite, its log and the re-run command:
-  fix the source, or stop and report, rather than look for a way past it. The report is kept in
-  `~/.local/state/dotfiles/pre-apply-<time>.log` and the alert hook is called. Each hook also
-  appends to the machine's apply ledger, `~/.local/state/dotfiles/apply.log`: `apply-status` shows
-  the latest apply per instance (and whether this machine's source checkout is ahead of the deployed
-  head, a local comparison, not against the pushed head), and `apply-status wait --since <time>`
-  blocks until both instances deployed (exit 0; `--instances base` on a machine with no overlay), one
-  was refused and not retried (1) or it timed out (3). The time needs a zone: `Z`, `+HH:MM` or epoch
-  seconds (`date -u +%Y-%m-%dT%H:%M:%SZ`); a zoneless time is exit 2. A `chezmoi apply -n` preview,
-  an apply naming targets (the private layer's settings merge runs one inside the overlay's apply)
-  and a hook script run by hand are recorded as `dry-run`, `targeted` and `by-hand` and ignored. It reads only
-  the local file; for another machine run `ssh <host> apply-status wait --since <time>` as the whole
-  command. A machine whose config
-  predates the hook needs `chezmoi init` once; until then its apply runs no suite.
+- **The base's apply runs test suites through Nx, before and after.** The pre-apply hook
+  (`tests/pre-apply.sh`, the generated config's `hooks.apply.pre`) runs the fast tier and the
+  `critical` slow suites, `--dry-run` included. The post-apply hook runs the other slow suites after
+  the apply, uncached. Before the apply, a suite replays from cache when its inputs did not change
+  since it last passed on this machine in the same context (a terminal, or a sandbox). The apply is
+  refused without the Node the repository pins (`[tools] node` in `mise.toml`), naming the install
+  command. A failing suite before the apply aborts it with nothing written, and names the suite, its
+  log and the re-run command: fix the source, or stop and report, rather than look for a way past it.
+  `apply-status` shows the latest apply per instance. `apply-status wait --since <time>` returns 0
+  when both instances deployed, 1 when one was refused and not retried, and 3 on a timeout. On a
+  machine with no overlay, pass `--instances base`. A machine whose config predates the hooks needs
+  `chezmoi init` once; until then its apply runs no suite. For the cache, the report log,
+  `apply-status`'s time formats, or another machine's ledger, read `references/apply-suites.md`.
 - **A failing external aborts the whole apply, part-way.** `.chezmoiexternal` fetches third-party
   content; if one fails (network down, a bad URL), the apply stops and later files are simply not
   written — with the earlier ones already changed. `chezmoi apply --exclude=externals` converges
-  everything else; treat the external failure separately. The historical worst case — the global
-  HTTPS→SSH git rewrite turning external refreshes into key-requiring fetches that failed on any
-  machine dormant past the refresh period — is gone as of 2026-08-16: every external is now
-  `type = "archive"` (chezmoi's own HTTP download, git never invoked, no key needed). If an
+  everything else; treat the external failure separately. If an
   external failure mentions SSH or access rights, the machine is running a pre-archive config —
-  pull the base first.
+  pull the base first (history: `references/apply-suites.md`).
 - **Never edit the deployed file to "fix" an update.** Edit the source and re-apply, or the next
   apply silently reverts you.
 - **A machine that has been dormant a long time** should not trust the changelog to be complete for
@@ -215,6 +198,13 @@ If **you** make a change that will require action on another machine — a renam
 required overlay piece — add an entry to `CHANGELOG.md` in the base, marked **ACTION**, in the same
 commit. It is the only channel another machine has; a machine cannot infer from a diff what it was
 supposed to do about it.
+
+Keep `CHANGELOG.md` small:
+
+- When it passes 400 KB, move the oldest whole months into their `CHANGELOG-<year>-<month>.md` files.
+- When only the present month and the last month are left, move the oldest whole days into their
+  month's archive.
+- When you move entries, change the start date and the list of archives in its head.
 
 ## Machine-specific detail
 

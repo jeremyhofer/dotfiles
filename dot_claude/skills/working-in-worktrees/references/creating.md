@@ -1,8 +1,8 @@
 # Creating one, in full
 
-This page holds the section 'Creating one' of the skill, whole: the five steps with the fetch, the EnterWorktree and `wt switch --create` routes and their measurements, moved from SKILL.md without rewording. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
+This page holds the section 'Creating one' of the skill, whole: the five steps with the fetch, the EnterWorktree and `wt switch --create` routes and their measurements. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
 
-1. **Start from where the layout says** (the table above): the main checkout of a standard clone, or
+1. **Start from where the layout says** (`layouts.md`): the main checkout of a standard clone, or
    the default branch's worktree of a bare container. Never from inside another worktree, from a
    subdirectory, or from a bare container's root. A session that leaves a worktree returns to
    where it entered from, and if that place is gone or read-only, the next step fails.
@@ -11,8 +11,9 @@ This page holds the section 'Creating one' of the skill, whole: the five steps w
    tracking refs, so an unfetched base can be weeks old. Where `wt-fetch-base` is enabled
    (`git config fetch-base.enabled true`), creation fetches the base from `origin`, falls back to the
    remotes named by `git config fetch-base.fallback`, starts the new branch at the fetched commit,
-   and refuses to create anything when no remote can be reached. Elsewhere, fetch first:
-   `git fetch --all`.
+   and refuses to create anything when none of those can be reached. With no `origin` and no listed
+   fallback, it goes on with no fetch and no refusal, so the base can be stale. There, and where it
+   is not enabled, fetch first: `git fetch --all`.
 3. **Create it from a named base.**
 
    *A subagent* gets one by being launched with `isolation: "worktree"`, and *a sandboxed session*

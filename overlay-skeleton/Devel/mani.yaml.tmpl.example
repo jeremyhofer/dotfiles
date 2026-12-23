@@ -45,7 +45,7 @@ projects:
     # canonical: journal-canonical                 # a long-running agent session for this project;
     # canonicalIdentity: "..."                     #   with `canonical`, all four companions are required
     # canonicalLaunchDir: internal/journal
-    # canonicalLaunchModel: claude-opus-5-5
+    # canonicalLaunchModel: claude-opus-5-6
     # canonicalMachines: [workstation]          #   each exactly as `hostname` prints it on that machine
     # A seat's role and reach (all optional; docs/reference/setting-up-a-seat.md):
     # canonicalRole: project                       # director, program-manager, project or builder

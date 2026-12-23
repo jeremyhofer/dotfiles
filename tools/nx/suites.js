@@ -49,6 +49,13 @@
 // runs in pre whether or not it is declared critical; declaring it says it must stay in pre if it is
 // ever declared slow. Malformed `critical` lines throw as `slow` lines do.
 //
+// WHAT A SUITE GETS OF THE CALLER'S ENVIRONMENT. Each suite starts through tests/small_env.py, which
+// builds a small environment from a named list, with a new HOME removed afterwards (its header says
+// what and why). An `env <suite file> NAME...` line in the map declares variables a suite gets besides;
+// the suite's code says why. The target also hashes each, so a pass recorded without one never
+// replays where it is set. A name that looks like a secret is refused by small_env.py when the suite
+// starts. A name that is no variable name, or a line naming no suite, throws like any malformed line.
+//
 // SUITES FOR PATHS. `node tools/nx/suites.js --suites-for <path>...` prints the Nx project name of each
 // suite the map assigns to the given repo-relative paths, one per line, sorted, and nothing when none
 // is assigned (exit 0; 2 when the map is refused or no path is given). It is what the commit hook
@@ -59,6 +66,10 @@
 // assigns nothing of its own (a `tree **` suite still matches it). It reads the globs through
 // globToRegExp below, the one dialect, and judges the paths as given, so a deleted file or the old
 // side of a rename maps like any other.
+//
+// ONE PARSER, ALSO DEPLOYED. `suite-map` (private_dot_local/bin) reads any repository's map through
+// this file, which private_dot_local/libexec/dotfiles/suites.cjs.tmpl deploys beside it. So what it
+// calls here needs Node's own modules alone: no Nx, no node_modules, no other file of this tree.
 //
 // MAP_ENV exists for tests/test-nx-suites.sh and tests/test-coverage-map.py alone: it points the
 // plugin at a scratch map so a broken map can be tried without touching the real one.
@@ -104,12 +115,30 @@ const READS_TRACKED_LIST = {
   'test-npm-registry.py': 'refuses a tracked .npmrc anywhere',
 };
 
+// Files outside the repository that a suite judges, hashed by content so that a recorded pass is not
+// replayed once one changes. Each line is POSIX shell, run by Nx in the caller's environment, not in
+// the suite's small one; it succeeds where the file is absent. The paths are the suites' own:
+// test-wt-fetch-base.sh runs `wt` and the hooks of the installed worktrunk plugin, and
+// test-zshrc-omz-cache.py reads oh-my-zsh's main file (tests/small_env.py names the same default).
+const WT_INPUT = 'w=$(command -v wt) && cksum < "$w" || echo "wt: not installed"';
+const WT_PLUGIN_INPUT =
+  'd="$HOME/.claude/plugins/cache/worktrunk"; [ -d "$d" ] && find -L "$d" -type f | LC_ALL=C sort | while IFS= read -r f; do echo "$f"; cksum < "$f"; done || echo "worktrunk plugin: not installed"';
+const OMZ_INPUT = 'f=${ZSHRC_SUITE_OMZ_FILE:-$HOME/.oh-my-zsh/oh-my-zsh.sh}; [ -f "$f" ] && cksum < "$f" || echo "oh-my-zsh: not installed"';
+
+// The folder a suite gets under a name in PATHS of tests/small_env.py, which works it out from an XDG
+// variable or the home where the caller holds none. The name's own `env` input misses that.
+const pathInput = (name) => 'python3 -I tests/small_env.py --ask ' + name + ' -- printenv ' + name;
+
 // What else a suite's verdict depends on that no file glob can name, by suite. The plugin reads
 // the first 10 lines of every suite (its interpreter and the serial marker), so the suite that
 // tests the plugin hashes exactly those lines rather than every suite's whole text, which would
 // re-run it on every suite edit.
 const EXTRA_RUNTIME = {
   'test-nx-suites.sh': ['for f in tests/test-*; do echo "$f"; head -n 10 "$f"; done'],
+  'test-wt-fetch-base.sh': [WT_INPUT, WT_PLUGIN_INPUT],
+  'test-zshrc-omz-cache.py': [OMZ_INPUT],
+  'test-worktrees-subvolume.py': [pathInput('WORKTREES_SUBVOLUME_TEST_ROOT')],
+  'test-fleet-canonicals.py': [pathInput('FLEET_SUITE_LIVE_STATE')],
 };
 
 // THE CONTEXT A SUITE RAN IN. A suite can pass inside a Claude Code session's sandbox and fail in a
@@ -120,15 +149,17 @@ const EXTRA_RUNTIME = {
 // never replays for a run that asked for them. DOTFILES_SUITE_SESSION names the kind of session a
 // runner records passes from, where that differs from a terminal's: a CI job in a machine's desktop
 // session sets it, and an apply leaves it unset, so a job's passes, recorded in the shared cache,
-// never replay in an apply's run and the reverse. Every suite's target carries all three, since
-// which suites they change cannot be known in advance.
+// never replay in an apply's run and the reverse. Such a job tests a commit for a landing made
+// elsewhere, so `apply-suites.py land` also skips its changelog check when the variable is set and
+// not empty. Every suite's target carries all three, since which suites they change cannot be known
+// in advance.
 const ENV_INPUTS = ['SANDBOX_RUNTIME', 'RUN_MUTANTS', 'DOTFILES_SUITE_SESSION'];
 
 // HOW ONE SUITE RUNS. The interpreter comes from the suite's shebang: a zsh suite run through `sh`
 // fails on zsh-only syntax, which reads like a broken test rather than a broken runner, and a PEP
 // 723 suite (`#!/usr/bin/env -S uv run --script`) runs as `uv run --script`. A machine without the
 // interpreter fails the target (exit 127), never a silent pass. The suite's stdin is /dev/null.
-// The environment, for every suite:
+// The environment, for every suite, beside what tests/small_env.py sets and keeps:
 //   * git ignores the machine's global and system config (tests/git-isolated.gitconfig), so no
 //     suite can fire the machine's commit hooks or sign; TEST_GIT_ISOLATED tells
 //     tests/git-isolate.sh it is already done. The path is built from the task's working directory
@@ -154,7 +185,10 @@ const ENV_INPUTS = ['SANDBOX_RUNTIME', 'RUN_MUTANTS', 'DOTFILES_SUITE_SESSION'];
 //     directory named here does not exist and cannot be created without root: a check reads it as
 //     a free slot, and a suite that writes the slot without setting its own fails loudly instead
 //     of leaving a held slot for the next suite to wait on. A suite that tests the slot sets
-//     FLEET_SLOT_STATE itself.
+//     FLEET_SLOT_STATE itself;
+//   * no claim on the machine's cores. apply-suites.py runs Nx inside a `fleet-slot share` claim,
+//     and `share` inside a claim runs its command unclaimed, so a suite of `share` would see a
+//     different tool. Both of the claim's variables are empty, which reads as unset.
 const SUITE_ENV = {
   GIT_CONFIG_NOSYSTEM: '1',
   TEST_GIT_ISOLATED: '1',
@@ -163,6 +197,8 @@ const SUITE_ENV = {
   NO_COLOR: '1',
   PY_COLORS: '0',
   FLEET_SLOT_STATE: '/nonexistent/fleet-slot-for-suites',
+  FLEET_SLOT_SHARE: '',
+  FLEET_SLOT_SHARE_TASKS: '',
 };
 const SHELLS = ['sh', 'bash', 'zsh'];
 
@@ -171,7 +207,8 @@ const SHELLS = ['sh', 'bash', 'zsh'];
 // deadline passes, kills the whole group with SIGKILL: a suite's orphaned children can hold Nx's
 // output pipe open, so killing only the top process would leave Nx waiting on them. The failure
 // prints `suite <name>: exceeded its deadline of <n>s, killed its process group` and exits 124.
-// A signal to the wrapper (Nx stopping the task) kills the group too. perl rather than GNU
+// A signal to the wrapper (Nx stopping the task) kills the group too, until the suite is reaped:
+// after that the group's number may be another's. perl rather than GNU
 // `timeout`: macOS has no `timeout` and no `setsid`, but ships perl (the same reason as
 // run_bounded in private_dot_local/bin/executable_fleet-canonicals). The code holds no single quote,
 // so the shell can single-quote it.
@@ -195,17 +232,20 @@ const DEADLINE_PERL = [
   'my($n,$s)=splice(@ARGV,0,2);',
   '$s=~/^[1-9][0-9]*$/ or do{print STDERR "suite $n: SUITE_DEADLINE_SECONDS must be a positive integer, not $s\\n";exit 2};',
   'my $c=$ENV{SUITE_CPU_DIR};my $t0=$c?do{require Time::HiRes;Time::HiRes::time()}:0;',
-  'my $p=fork;defined $p or die "fork: $!";',
+  'my $r;my $p=fork;defined $p or die "fork: $!";',
   '$p or do{setpgrp(0,0);exec{$ARGV[0]}@ARGV;exit 127};',
   'setpgrp($p,$p);',
-  '$SIG{ALRM}=sub{kill 9,-$p;print STDERR "suite $n: exceeded its deadline of ${s}s, killed its process group\\n";waitpid $p,0;exit 124};',
-  'for my $g(qw(INT TERM HUP)){$SIG{$g}=sub{kill 9,-$p;exit 130}}',
-  'alarm $s;waitpid $p,0;my $r=$?;alarm 0;',
+  '$SIG{ALRM}=sub{defined $r and return;kill 9,-$p;print STDERR "suite $n: exceeded its deadline of ${s}s, killed its process group\\n";waitpid $p,0;$r=$?;exit 124};',
+  'for my $g(qw(INT TERM HUP)){$SIG{$g}=sub{defined $r or kill 9,-$p;exit 130}}',
+  'alarm $s;waitpid $p,0;$r=$?;alarm 0;',
   'if($c){my @t=times;if(open my $f,">","$c/$n"){printf $f "%.2f %.2f %.2f\\n",Time::HiRes::time()-$t0,$t[2],$t[3];close $f}}',
   'exit($r&127?128+($r&127):$r>>8)',
 ].join('');
 
-function suiteCommand(suite, head) {
+// The environment is built LAST, after everything that adds to it (mise gives its configured
+// variables to the programs it starts). small_env.py stays outside the deadline's process group, so
+// it lives to remove the suite's HOME when that group is killed.
+function suiteCommand(suite, head, ask) {
   const bang = head[0] || '';
   let interp;
   if (bang.startsWith('#!') && bang.includes('uv run --script')) interp = 'uv run --script';
@@ -219,7 +259,7 @@ function suiteCommand(suite, head) {
     // suite: it puts mise's shims back on the PATH apply-suites.py took them off. -f reads none.
     if (interp === 'zsh') interp = 'zsh -f';
   }
-  return 'GIT_CONFIG_GLOBAL="$PWD/tests/git-isolated.gitconfig" PYTHONPYCACHEPREFIX="${TMPDIR:-/tmp}/suites-pycache" exec perl -e \'' + DEADLINE_PERL + '\' ' + suite + ' "${' + DEADLINE_VAR + ':-' + DEADLINE_DEFAULT + '}" ' + interp + ' tests/' + suite + ' < /dev/null';
+  return 'GIT_CONFIG_GLOBAL="$PWD/tests/git-isolated.gitconfig" PYTHONPYCACHEPREFIX="${TMPDIR:-/tmp}/suites-pycache" exec python3 -I tests/small_env.py ' + ask.map((n) => '--ask ' + n + ' ').join('') + '-- perl -e \'' + DEADLINE_PERL + '\' ' + suite + ' "${' + DEADLINE_VAR + ':-' + DEADLINE_DEFAULT + '}" ' + interp + ' tests/' + suite + ' < /dev/null';
 }
 
 // The map's globs as regexes in the map's own dialect. Kept as a regex, not a Nx glob, for the jobs
@@ -268,12 +308,13 @@ function fail(msg) {
 
 // Parse the map: `#` starts a comment anywhere on a line, fields split on blanks and tabs, a
 // leading keyword (or else a suite file name) picks the line form.
-function parseMap(mapPath, suites) {
+function parseMap(mapPath, suites, hint) {
   const known = new Set(suites);
   const entries = [];
   const hasLine = new Set();
   const slow = new Set();
   const critical = new Set();
+  const asks = new Map();
   const lines = fs.readFileSync(mapPath, 'utf8').split('\n');
   lines.forEach((raw, idx) => {
     const where = mapPath + ':' + (idx + 1);
@@ -285,9 +326,17 @@ function parseMap(mapPath, suites) {
     if (kind === 'slow' || kind === 'critical') {
       if (f.length < 2) fail(where + ': a ' + kind + ' line naming no suite');
       for (const name of f.slice(1)) {
-        if (!known.has(name)) fail(where + ': ' + kind + ' names no suite in tests/: ' + name);
+        if (!known.has(name)) fail(where + ': ' + kind + ' names no suite in tests/: ' + name + hint);
         (kind === 'slow' ? slow : critical).add(name);
       }
+      return;
+    }
+    if (kind === 'env') {
+      if (f.length < 3) fail(where + ': an env line with no names');
+      if (!known.has(f[1])) fail(where + ': env names no suite in tests/: ' + f[1] + hint);
+      const bad = f.slice(2).find((n) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+      if (bad !== undefined) fail(where + ': ' + bad + ' is not a variable name');
+      asks.set(f[1], Array.from(new Set((asks.get(f[1]) || []).concat(f.slice(2)))));
       return;
     }
     if (kind === 'tree' || kind === 'refs') {
@@ -297,17 +346,18 @@ function parseMap(mapPath, suites) {
       owner = f[0];
       kind = 'suite';
     }
-    if (owner !== '' && !known.has(owner)) fail(where + ': names no suite in tests/: ' + owner);
+    if (owner !== '' && !known.has(owner)) fail(where + ': names no suite in tests/: ' + owner + hint);
     if (f.length < first + 1) fail(where + ': a line with no globs');
     if (owner !== '') hasLine.add(owner);
     for (const glob of f.slice(first)) entries.push({ kind, owner, glob, where, re: globToRegExp(glob) });
   });
-  return { entries, hasLine, slow, critical };
+  return { entries, hasLine, slow, critical, asks };
 }
 
 // A suite whose verdict depends on something no input can name at all runs every time, with its
 // reason here.
 const UNCACHED = {
+  'test-cache-deny-rename.py': "measures what this machine's kernel and bwrap do, which no input names",
   'test-mise-installed.py': "checks this machine's mise, its mise configuration and files under $HOME, which no input names",
   'test-mise-strict.py': "checks this machine's mise and the drop-ins its strict setup deploys, which no input names",
 };
@@ -325,6 +375,15 @@ function listSuites(root) {
     .sort();
 }
 
+// The suites git's index lists, for `suite-map`: an untracked file is no suite of the commit, and one
+// that another session left in the checkout must not fail it. Regular files only, as listSuites takes
+// them. The plugin lists the disk, so a suite not added yet can still be run by name.
+function indexSuites(root) {
+  const out = execFileSync('git', ['ls-files', '-s', '-z', '--', 'tests'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 });
+  const found = out.split('\0').map((e) => /^100\d+ \S+ \d\ttests\/(test-[^/]*\.(?:sh|py))$/.exec(e)).filter(Boolean);
+  return Array.from(new Set(found.map((m) => m[1]))).sort();
+}
+
 // Tracked files, as git's index lists them, so under the commit hook the map is judged against
 // what is staged.
 function trackedFiles(root) {
@@ -334,10 +393,11 @@ function trackedFiles(root) {
 
 // The map, read and held to the rules that throw. Returns what both the graph and the coverage
 // check need.
-function readMap(root) {
+function readMap(root, suitesOf = listSuites) {
   const mapPath = process.env[MAP_ENV] || path.join(root, MAP_FILE);
-  const suites = listSuites(root);
-  const { entries, hasLine, slow, critical } = parseMap(mapPath, suites);
+  const suites = suitesOf(root);
+  const hint = suitesOf === indexSuites ? " (git's index has no such suite: `git add` it, or take the name out)" : '';
+  const { entries, hasLine, slow, critical, asks } = parseMap(mapPath, suites, hint);
   const tracked = trackedFiles(root);
   for (const e of entries) {
     // Translate first: a glob Nx would read differently is refused whether or not it matches a file.
@@ -345,7 +405,7 @@ function readMap(root) {
     if (!tracked.some((p) => e.re.test(p))) fail(e.where + ': ' + e.kind + ' glob ' + e.glob + ' matches no tracked file');
   }
   for (const s of suites) if (!hasLine.has(s)) fail(s + ' has no line in the map: every suite declares what it reads');
-  return { mapPath, suites, entries, tracked, slow, critical };
+  return { mapPath, suites, entries, tracked, slow, critical, asks };
 }
 
 // A suite's tags: `tier:slow` when declared slow, `apply:critical` when declared critical, and
@@ -363,7 +423,7 @@ function projectName(suite) {
 }
 
 function buildProjects(root) {
-  const { suites, entries, slow, critical } = readMap(root);
+  const { suites, entries, slow, critical, asks } = readMap(root);
   const core = entries.filter((e) => e.kind === 'core').map((e) => e.glob);
   const projects = {};
   // TWO SUITE FILES, ONE NAME: `test-x.sh` and `test-x.py` both become `suite-x`, and the second
@@ -383,19 +443,24 @@ function buildProjects(root) {
     const runtime = RUNTIME_INPUTS.slice();
     if (mine.some((e) => e.kind === 'tree') || s in READS_TRACKED_LIST) runtime.push(TRACKED_LIST);
     runtime.push(...(EXTRA_RUNTIME[s] || []));
+    const ask = asks.get(s) || [];
     projects['tests/suites/' + projectName(s)] = {
       name: projectName(s),
       tags: suiteTags(s, slow, critical),
       targets: {
         test: {
           executor: 'nx:run-commands',
-          options: { command: suiteCommand(s, head), env: SUITE_ENV },
+          // The suite's own file globs, which tests/source_copy.py limits its copy of the checkout to.
+          options: {
+            command: suiteCommand(s, head, ask),
+            env: { ...SUITE_ENV, DOTFILES_SUITE_INPUTS: [s, ...globs].join(' ') },
+          },
           cache: !(s in UNCACHED),
           ...(head.includes(SERIAL_MARK) ? { parallelism: false } : {}),
           inputs: globs
             .map((g) => '{workspaceRoot}/' + toNxGlob(g))
             .concat(runtime.map((r) => ({ runtime: r })))
-            .concat(ENV_INPUTS.map((v) => ({ env: v }))),
+            .concat(Array.from(new Set(ENV_INPUTS.concat(ask))).map((v) => ({ env: v }))),
           outputs: [],
         },
       },
@@ -431,13 +496,36 @@ function namesWhole(text, word) {
   }
 }
 
-function coverageFindings(root) {
-  const { suites, entries, tracked } = readMap(root);
+// Is `p` claimed: a suite itself, or a path a `core`, suite or `exempt` line matches. Any other file
+// under tests/, a `test-*` name that is no suite among them, needs a line like every file.
+function claimed(suites, entries, p) {
+  return suites.some((s) => p === 'tests/' + s)
+    || entries.some((e) => (e.kind === 'core' || e.kind === 'suite' || e.kind === 'exempt') && e.re.test(p));
+}
+
+function isDirectory(p) {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// The paths `suiteFilesFor` cannot answer for: a directory, and a tracked file that nothing claims.
+function unplacedPaths(root, paths, suitesOf) {
+  const { suites, entries, tracked } = readMap(root, suitesOf);
+  const files = new Set(tracked);
+  const directories = paths.filter((p) => !files.has(p)
+    && (tracked.some((t) => t.startsWith(p + '/')) || isDirectory(path.join(root, p))));
+  const unclaimed = paths.filter((p) => files.has(p) && !claimed(suites, entries, p));
+  return { directories, unclaimed };
+}
+
+function coverageFindings(root, suitesOf) {
+  const { suites, entries, tracked } = readMap(root, suitesOf);
   const findings = [];
-  const claims = entries.filter((e) => e.kind === 'core' || e.kind === 'suite' || e.kind === 'exempt');
   for (const p of tracked) {
-    if (/^tests\/test-[^/]*$/.test(p)) continue;
-    if (!claims.some((e) => e.re.test(p))) findings.push('unclaimed: ' + p + ' -- no suite claims it and no exemption names it');
+    if (!claimed(suites, entries, p)) findings.push('unclaimed: ' + p + ' -- no suite claims it and no exemption names it');
   }
   const named = tracked.filter((p) => p.includes('/') && !p.startsWith('tests/'));
   for (const s of suites) {
@@ -454,13 +542,17 @@ function coverageFindings(root) {
   return { findings, tracked: tracked.length };
 }
 
-// The projects the map assigns to `paths` (see SUITES FOR PATHS in the header).
-function suitesFor(root, paths) {
-  const { suites, entries } = readMap(root);
+// The suite files the map assigns to `paths` (see SUITES FOR PATHS in the header).
+function suiteFilesFor(root, paths, suitesOf) {
+  const { suites, entries } = readMap(root, suitesOf);
   const everySuite = paths.some((p) => entries.some((e) => e.kind === 'core' && e.re.test(p)));
   const chosen = suites.filter((s) => everySuite || paths.some((p) => p === 'tests/' + s
     || entries.some((e) => (e.kind === 'suite' || e.kind === 'tree') && e.owner === s && e.re.test(p))));
-  return chosen.map(projectName);
+  return chosen;
+}
+
+function suitesFor(root, paths) {
+  return suiteFilesFor(root, paths).map(projectName);
 }
 
 const createNodes = [
@@ -468,7 +560,7 @@ const createNodes = [
   (_files, _options, context) => [[MAP_FILE, { projects: buildProjects(context.workspaceRoot) }]],
 ];
 
-module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, suitesFor, projectName, SLOW_TAG, CRITICAL_TAG, POST_TAG, MISE_INPUT, DEADLINE_PERL, DEADLINE_VAR, DEADLINE_DEFAULT };
+module.exports = { createNodes, createNodesV2: createNodes, globToRegExp, readMap, buildProjects, coverageFindings, suitesFor, suiteFilesFor, unplacedPaths, indexSuites, projectName, SLOW_TAG, CRITICAL_TAG, POST_TAG, MISE_INPUT, DEADLINE_PERL, DEADLINE_VAR, DEADLINE_DEFAULT };
 
 // `node tools/nx/suites.js --check [<workspace root>]`: the coverage check, run by
 // tests/test-coverage-map.py. Exit 0 the map covers the tree; 1 a finding (each printed); 2 the map

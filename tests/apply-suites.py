@@ -9,25 +9,45 @@
     python3 tests/apply-suites.py check        the fast-tier suites the staged files map to, cached:
                                                the commit gate (the whole fast tier when nothing is staged)
     python3 tests/apply-suites.py check --all  both tiers, cached: publish-check
-    python3 tests/apply-suites.py land         the macOS job DOTFILES_LAND_MACOS_JOB names, if any,
-                                               then both tiers, cached, without the mutant tests: the
-                                               landing gate (`land.gate`)
+    python3 tests/apply-suites.py land         the changelog check, then the macOS job
+                                               DOTFILES_LAND_MACOS_JOB names, if any, then both tiers,
+                                               cached, without the mutant tests: the landing gate
+                                               (`land.gate`)
     python3 tests/apply-suites.py nightly      every suite uncached with the mutant tests, then the
                                                input audit of every suite (Linux only), in a fresh
                                                clone of main (the user timer dotfiles-nightly-audit,
                                                or the LaunchAgent local.dotfiles.nightly-audit)
     python3 tests/apply-suites.py audit        those two runs in this tree; what `nightly` runs in its clone
+    python3 tests/apply-suites.py claim COMMAND...
+                                               COMMAND inside the claim a full `check` takes (THE
+                                               CLAIM ON THE CORES, below): the commit hook's order where
+                                               shares are enforced
     python3 tests/apply-suites.py run SUITE... the named suites, uncached, their whole output here: the
-                                               way to run one by hand (`test-x.sh`, `suite-x` or `x`)
+                                               way to run one by hand (`test-x.sh`, `suite-x` or `x`).
+                                               A name that is no suite's: nothing runs, exit 2
+    python3 tests/apply-suites.py nested-data [ROOT]
+                                               the chezmoi data files below the root `pre` refuses,
+                                               one per line, under ROOT (default: this source tree); exit 1
+                                               when there is one, 0 when none, 2 when there is none
+                                               and it cannot answer. Tests nothing. dotfiles-apply
+                                               runs it on each machine before an apply. It prints no
+                                               step and no command for any finding.
+
+`pre` ORDER. The skip switch skips everything. Then the nested-data guard (refuses). Then, with chezmoi
+and python3 on the hook's PATH, tests/test-chezmoi-skips-worktrees.py in its `--plain` mode, which needs
+neither uv nor pytest, so a machine missing another tool (git too) still tests its chezmoi (refuses on a
+failure; not run when chezmoi or python3 is missing). Then the missing-tool skip, then the suites.
 
 chezmoi reaches `pre` and `post` through tests/pre-apply.sh (`hooks.apply.pre`) and
 tests/post-apply.sh (`hooks.apply.post`), both wired in .chezmoi.toml.tmpl. chezmoi aborts the apply
 when a pre hook exits non-zero (measured with chezmoi 2.74: exit 1, no target written). The commit
 hook install-test-gate writes runs `check` under git-staged-run, so it judges what is staged;
 setup/publish-check runs `check --all`. Set the landing gate once per clone, from a terminal:
-`git config land.gate 'python3 tests/apply-suites.py land'`; `land check` then runs `land`. A machine
-whose private layer supplies a macOS job names it in the same line, `git config land.gate
-'DOTFILES_LAND_MACOS_JOB=<command> python3 tests/apply-suites.py land'` (LAND'S FIRST STEP, below).
+`git config land.gate 'python3 tests/apply-suites.py land'`; `land check` then runs `land`. Name the
+publish remote too (`git config dotfiles.publishRemote <name>`) and fetch it once, or the gate's
+changelog check refuses. A machine whose private layer supplies a macOS job names it in the same
+line, `git config land.gate 'DOTFILES_LAND_MACOS_JOB=<command> python3 tests/apply-suites.py land'`
+(LAND'S JOB ON ANOTHER SYSTEM, below).
 
 TWO TIERS. A suite that took over SLOW_SECONDS (60 s) on the workstation is declared in a `slow`
 line of tests/coverage.map, a reviewed list and not a runtime guess; tools/nx/suites.js gives its
@@ -56,7 +76,10 @@ environment, git's variables intact: a partial commit (`git commit <path>`) stag
 temporary index that only GIT_INDEX_FILE names, and hook_env() strips that variable before the suites
 run, so a list read after it would be the real index's, not the commit's. A mapping that fails (node
 error, unreadable output) runs the whole fast tier and says so in one line; it never passes with
-nothing run. A commit whose files map to no suite runs nothing and says so. With nothing staged (a
+nothing run. A commit whose files map to no suite runs nothing and says so. A slow suite whose own
+file the commit changes (`tests/test-x.py`, project `suite-x`) runs too, and the line says so: the
+fast tier alone would pass the commit with its changed tests never run. When Nx cannot list the
+slow suites, that suite is left to `land`, and a line says so. With nothing staged (a
 run by hand) `check` runs the whole fast tier, and `check --all` runs every suite regardless. `land`
 runs every suite of both tiers, cached, so a break in a suite the commit skipped, which a cross-tool
 change reaches only through the shared core, is caught at `land`.
@@ -69,6 +92,22 @@ did not change since it last passed is replayed from Nx's cache, and every suite
 runs. So the apply, or the commit, waits on exactly what the change can break. The working tree is
 what Nx hashes, dirty edits and untracked files included, which is also what an apply deploys; under
 the commit hook, git-staged-run has set the unstaged edits aside first.
+
+THE CLAIM ON THE CORES. Where `fleet-slot` is on PATH, `check`, `run` and `land` hold one of its
+shares around their Nx call, so `fleet-slot status` lists what is using the machine: the job
+`dotfiles suites: <kind of run>`, its cores the slots the run has (NX_PARALLEL, or the suites it
+names where fewer) times DOTFILES_SUITE_WORKERS, at most the CPU count. It is `share --hold`: Nx
+runs as this script's own child, as without a claim, and the claim ends when its pipe closes.
+In the tool's `enforce` mode the run queues: the runner passes no limit of its own, prints for whom
+it waits, and after the tool's limit stops with the tool's line, having run no suite. In `record`
+mode, and whenever the claim fails for any other reason, the suites run without one and one line
+says so; an admission not had within CLAIM_WAIT seconds is given up before Nx starts. Inside another
+claim (FLEET_SLOT_SHARE set) the parent's covers the run. `pre`, `post` and `nightly` claim nothing.
+The suites themselves get an empty FLEET_SLOT_SHARE (tools/nx/suites.js). The commit hook
+(install-test-gate) reads the `fleet-slot:` line above SHARE_VAR. Where it finds that line and the
+tool enforces, it runs git-staged-run and the check inside `claim`, so a queued or refused commit has
+not yet set any unstaged edit aside. `claim` marks its command as inside a claim even when it got
+none, so the check never starts a second wait with the edits gone.
 
 THE SANDBOX IS PART OF THE KEY. A suite can pass inside a Claude Code session's sandbox and fail in a
 terminal (one did: the sandbox could not write /tmp, so the leak the suite checks for could not
@@ -129,6 +168,8 @@ suite took on disk. A passing run deletes its log, so without the profile nothin
 profile, pass or fail, is also copied to
 ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nx-profiles/profile-<mode>-<utc time>.json, the
 newest 30 of each mode kept, so a suite's time can be followed across applies.
+Nx's environment is not a suite's: each suite starts in the small one tests/small_env.py builds
+(tools/nx/suites.js), and so does the pre-apply's pinning test.
 
 CPU SECONDS PER SUITE. Each run sets SUITE_CPU_DIR (unless the caller set it) to a new directory
 under $TMPDIR, where each suite's wrapper writes its wall seconds and the user and system CPU seconds
@@ -183,9 +224,19 @@ would show (a suite that reads a file it does not declare and replays a stale pa
 mutant test) surfaces in the next nightly alert instead of at the landing. `land` runs on any
 system and needs no inotifywait: only the nightly audit traces file access.
 
-LAND'S FIRST STEP: A JOB ON ANOTHER SYSTEM, WHEN THE MACHINE NAMES ONE. A machine sets
+LAND'S CHANGELOG CHECK. Before the macOS job and any suite, `land` runs `sh setup/publish-check
+--changelog-only` when this tree has a setup/publish-check: every deployed file that the commits
+not yet on the publish remote add, delete or rename must be named in CHANGELOG.md, the rule
+publishing would refuse on after the change is already on main. It fails too when the publish
+remote is not configured or its main was never fetched here: the range is then unknown. The rule
+lives in this repository's gate and not in the `land` tool, which other repositories use. With
+DOTFILES_SUITE_SESSION set and not empty, `land` skips this check and says so in one line: such a
+run is a job that tests a commit for a landing made elsewhere, and the machine that lands runs the
+check itself.
+
+LAND'S JOB ON ANOTHER SYSTEM, WHEN THE MACHINE NAMES ONE. A machine sets
 DOTFILES_LAND_MACOS_JOB to a command (split as a shell would, no shell run) that runs these suites
-on macOS for a commit. After its install checks and before any suite, `land` runs it with the head
+on macOS for a commit. After its changelog check and before any suite, `land` runs it with the head
 commit as its last argument, in this tree, without that variable, its output shown as it goes. The
 command must print a line `run-id: <id>`; `land` repeats the id in its verdict, so the landing's
 record can name the run. `land` fails, running no suite, when the command cannot start, exits
@@ -194,8 +245,11 @@ this machine's suites only. This base names no CI system: the command is the pri
 whether a machine sets it is that machine's configuration, never a test of which machine it is.
 
 NIGHTLY: THE FULL PROOF, OFF THE LANDING PATH. `nightly` deletes and re-clones
-${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/nightly-audit from this checkout's integration branch (no
-hooks run), then runs that clone's own copy of this script as `audit`: install what package-lock.json
+${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nightly-audit from this checkout's integration branch
+(no hooks run). It runs that clone's code outside every sandbox, so the clone is not under ~/.cache,
+which sessions write; the base grants no session the state folder, and `sandbox-grants check` reports
+a grant over the clone. A clone still at its old place, ~/.cache/dotfiles/nightly-audit, is removed
+first. It then runs that clone's own copy of this script as `audit`: install what package-lock.json
 names (`npm ci`), seed uv's cache, then two steps, both run even when the first fails:
   1. every suite uncached (`nx run-many -t test --skip-nx-cache`) with RUN_MUTANTS=1, so the suites
      that ship mutant tests run them;
@@ -307,12 +361,17 @@ hook may meet it first on PATH (tests/test-python39-syntax.sh checks this file).
 """
 from __future__ import annotations
 
+import contextlib
+import errno
+import importlib.util
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -339,6 +398,14 @@ NIGHTLY_BUSY_POLL = 60     # seconds between its asks, before and during the run
 NIGHTLY_BUSY_TIMEOUT = 60  # seconds one ask may take (DOTFILES_NIGHTLY_BUSY_TIMEOUT)
 LEDGER_TOOL = SRC / "private_dot_local" / "bin" / "executable_apply-status"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# The line below is read by the commit hook (install-test-gate).
+# fleet-slot: check claims its cores
+SHARE_VAR = "FLEET_SLOT_SHARE"   # the claim a run is inside, as `fleet-slot share` names it
+CLAIM_JOB = "dotfiles suites: "
+CLAIM_WAIT = 5        # seconds a recording holder has to admit the run, and any holder to release it
+CLAIM_QUERY_WAIT = 30  # seconds `fleet-slot` has to say its limit; long, so a loaded machine still enforces
+CLAIM_GRACE = 60      # seconds past the tool's limit an enforcing holder has to say it gave up
+CLAIM_WAITING = "share --hold: waiting: "   # the tool's line when an enforcing claim queues
 
 
 class Refused(Exception):
@@ -690,13 +757,155 @@ def suite_workers(cpus: int, parallel: int) -> int:
     return min(8, max(2, -(-2 * cpus // max(1, parallel))))
 
 
+def claim_cores(env: dict, extra: list) -> int:
+    """The cores this Nx run may use: its slots (NX_PARALLEL, or the suites `extra` names where
+    there are fewer) times the workers a suite may start, at most the CPU count."""
+    cpus = os.cpu_count() or 4
+    try:
+        slots, workers = int(env["NX_PARALLEL"]), int(env["DOTFILES_SUITE_WORKERS"])
+    except (KeyError, ValueError):
+        return cpus
+    for arg in extra:
+        if arg.startswith("--projects=") and not arg.startswith("--projects=tag:"):
+            slots = min(slots, len(arg.split("=", 1)[1].split(",")))
+    return max(1, min(cpus, slots * workers))
+
+
+def claim_limit(tool: str, env: dict):
+    """The seconds an enforcing `share` waits before it gives up, as the tool itself says; None in
+    record mode, which never waits, and when the tool cannot say."""
+    try:
+        said = subprocess.run([tool, "share", "--hold", "--print-timeout", "--job", CLAIM_JOB], env=env,
+                              cwd=str(SRC), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              errors="replace", timeout=CLAIM_QUERY_WAIT).stdout
+        return float(said)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def written(fd: int) -> list:
+    """The lines so far in a file a child is writing, leaving the offset they share where it is."""
+    return [ln for ln in os.pread(fd, 65536, 0).decode(errors="replace").splitlines() if ln.strip()]
+
+
+def holder_answer(holder: subprocess.Popen, err: int, seconds: float, waiting) -> str:
+    """The holder's first line on standard output; "" after `seconds`, or when it ends without one.
+    `waiting` is told once why it queues, from the tool's own line in `err`."""
+    fd = holder.stdout.fileno()
+    end = time.monotonic() + seconds
+    got, told = b"", False
+    while True:
+        if not told:
+            for line in written(err):
+                if CLAIM_WAITING in line:
+                    waiting(line.split(CLAIM_WAITING, 1)[1])
+                    told = True
+                    break
+        if b"\n" in got:
+            return got.split(b"\n", 1)[0].decode(errors="replace")
+        left = end - time.monotonic()
+        if left <= 0:
+            return ""
+        if select.select([fd], [], [], min(left, 0.2))[0]:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                return ""
+            got += chunk
+
+
+def end_holder(holder: subprocess.Popen, seconds: float) -> None:
+    """Close the holder's standard input, which releases its claim or abandons its wait for one, and
+    kill a holder that has not ended `seconds` later."""
+    holder.stdin.close()
+    try:
+        holder.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        holder.kill()
+        holder.wait()
+    holder.stdout.close()
+
+
+@contextlib.contextmanager
+def share_claim(env: dict, job: str, extra: list, who: str = "suites"):
+    """Hold a `fleet-slot share --hold` claim named `job` around one Nx run, yielding the
+    environment to run Nx with. With no `job` or inside another claim, that is `env` unchanged.
+    Refused when an enforcing queue gives up; a claim that fails in any other way is said in one
+    line, and `env` is yielded unchanged."""
+    if not job or env.get(SHARE_VAR):
+        yield env
+        return
+
+    def unclaimed(why: str) -> None:
+        say(who, f"no claim on the machine's cores ({why}); the suites run without one")
+
+    tool = shutil.which("fleet-slot", path=env.get("PATH", ""))
+    if tool is None:
+        unclaimed("fleet-slot is not on PATH")
+        yield env
+        return
+    limit = claim_limit(tool, env)
+    with tempfile.TemporaryFile() as err:
+        try:
+            holder = subprocess.Popen(
+                [tool, "share", "--hold", "--cores", str(claim_cores(env, extra)), "--job", CLAIM_JOB + job],
+                env=env, cwd=str(SRC), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+        except OSError as e:
+            unclaimed(f"fleet-slot did not start: {e.strerror}")
+            yield env
+            return
+        ticket = ""
+        try:
+            line = holder_answer(holder, err.fileno(), CLAIM_WAIT if limit is None else limit + CLAIM_GRACE,
+                                 lambda why: say(who, "waiting for the cores: " + why))
+            words = line.split()
+            if len(words) == 3 and words[:2] == ["admitted", "v1"]:
+                ticket = words[2]
+            elif limit is not None and words[:1] == ["refused"]:
+                raise Refused(f"fleet-slot: {line}. No suite ran: run the same command again")
+            else:
+                # Before the run: a holder left waiting would take its turn while Nx runs.
+                end_holder(holder, 1)
+                said = written(err.fileno())
+                said = [ln for ln in said if ln.startswith("fleet-slot:")] or said
+                unclaimed(said[-1] if said else line or "fleet-slot gave no answer")
+            yield dict(env, **{SHARE_VAR: ticket}) if ticket else env
+        finally:
+            if not holder.stdout.closed:
+                end_holder(holder, CLAIM_WAIT)
+
+
+def claimed_run(command: list) -> int:
+    """`claim COMMAND...`: run COMMAND inside the claim a full `check` takes, waiting for it first.
+    COMMAND is git-staged-run, which puts the unstaged edits back before it ends, so from its start
+    this process outlives a signal and never kills it."""
+    child = []
+
+    def forward(sig, _frame) -> None:
+        if child:
+            child[0].send_signal(sig)
+
+    try:
+        with share_claim(dict(os.environ), "check, commit hook", []) as env:
+            # SIGINT reaches the command from the terminal itself.
+            signal.signal(signal.SIGINT, lambda _sig, _frame: None)
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                signal.signal(sig, forward)
+            child.append(subprocess.Popen(command, env=dict(env, **{SHARE_VAR: env.get(SHARE_VAR) or "unclaimed"})))
+            rc = child[0].wait()
+    except Refused as e:
+        say("suites", f"{e}.")
+        return 1
+    return rc if rc >= 0 else 128 - rc
+
+
 def profile_file(env: dict, mode: str) -> Path:
     """Where this mode's run writes its Nx profile. Nx joins NX_PROFILE to the workspace root even
     when it is absolute, so the file is read the same way."""
     return SRC / (env.get("NX_PROFILE") or f"{PROFILE_DIR}/profile-{mode}.json").lstrip("/")
 
 
-def run_nx(prefix: list, env: dict, extra: list, log, mode: str, width: int | None = None) -> int:
+def run_nx(prefix: list, env: dict, extra: list, log, mode: str, width: int | None = None,
+           job: str = "") -> int:
     nx = SRC / "node_modules" / ".bin" / "nx"
     if not nx.exists():
         raise Refused(f"{nx} is missing after the install, so Nx cannot run")
@@ -716,8 +925,9 @@ def run_nx(prefix: list, env: dict, extra: list, log, mode: str, width: int | No
     if own_cpu_dir:
         nenv["SUITE_CPU_DIR"] = tempfile.mkdtemp(prefix="suite-cpu-")
     try:
-        rc = subprocess.run(cmd, env=nenv, cwd=str(SRC), stdin=subprocess.DEVNULL,
-                            stdout=log, stderr=subprocess.STDOUT).returncode
+        with share_claim(nenv, job, extra) as claimed:
+            rc = subprocess.run(cmd, env=claimed, cwd=str(SRC), stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT).returncode
         cpu = read_cpu(Path(nenv["SUITE_CPU_DIR"]))
     finally:
         if own_cpu_dir:
@@ -963,13 +1173,26 @@ def suite_project(name: str) -> str:
     return "suite-" + n
 
 
+def unknown_names(names: list) -> list:
+    """The NAMES that are no suite's: tests/test-*.sh and test-*.py, as tools/nx/suites.js lists them."""
+    known = {suite_project(p.name) for p in (SRC / "tests").glob("test-*") if p.suffix in (".sh", ".py")}
+    return [n for n in dict.fromkeys(names) if suite_project(n) not in known]
+
+
 def run_named(names: list) -> int:
     """`run SUITE...`: the named suites, uncached, through the environment every gate gives them
     (the pinned Node; mise's resolved directories in place of its shims), their whole output on
-    this terminal. The way to run one suite by hand: `npx nx run` or a bare `sh tests/test-x.sh`
+    this terminal. A name that is no suite's refuses the whole run (exit 2), since Nx would run the
+    rest and pass. The way to run one suite by hand: `npx nx run` or a bare `sh tests/test-x.sh`
     takes the caller's PATH, and in a session whose PATH puts mise's shims first a suite that links
     a tool from PATH into a fixture reaches the shim, which then fails under the fixture's HOME
     ("mise ERROR sops command not found" in three suites, 2026-12-05)."""
+    unknown = unknown_names(names)
+    if unknown:
+        for name in unknown:
+            say("suites", f"no suite is named {name}.")
+        say("suites", "nothing ran.")
+        return 2
     env = hook_env()
     projects = ",".join(dict.fromkeys(suite_project(n) for n in names))
     try:
@@ -977,7 +1200,8 @@ def run_named(names: list) -> int:
         require_install(prefix)
         say("suites", f"running {projects} through Nx ({node}), uncached...")
         sys.stdout.flush()
-        rc = run_nx(prefix, env, ["--projects=" + projects, "--skip-nx-cache"], sys.stdout, "run")
+        rc = run_nx(prefix, env, ["--projects=" + projects, "--skip-nx-cache"], sys.stdout, "run",
+                    job="run " + projects)
     except Refused as e:
         say("suites", f"{e}.")
         return 1
@@ -1046,41 +1270,633 @@ def tagged_projects(prefix: list, env: dict, tag: str):
     return found
 
 
-def shadowing_data(src: Path) -> list:
-    """Each chezmoi data file below the source root that would change the data an apply renders,
-    as "<path> (<why>)", relative to src.
+# The dot folders an apply walks. Measured on chezmoi 2.74.2 in a fixture with `chezmoi cat`: data
+# below `.chezmoi<other>/` (`.chezmoifoo`, `.chezmoidata.d`, `.chezmoiignore.d`, `.chezmoiroot.d`,
+# `.chezmoi`) is not read, nor is data below any other dot folder; the four below are walked.
+# `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates` refuse a data file in them ("not
+# allowed in ... directory"), and `.chezmoidata` is the data folder itself.
+APPLY_DOT_FOLDERS = (".chezmoidata", ".chezmoiexternals", ".chezmoiscripts", ".chezmoitemplates")
 
-    chezmoi reads a `.chezmoidata.<format>` file and every file in a `.chezmoidata/` directory not
-    only at the source root but in every directory below it, .chezmoiignore notwithstanding, and a
-    file read later replaces an earlier one's lists. A worktree under .claude/worktrees is such a
-    directory, read after the root's own `.chezmoidata` (`.claude` sorts after it), so a worktree on
-    an older base deployed its sandbox grants in place of the checkout's (2026-12-02; the suite
-    test-sandbox-grants.py caught it only because its own inputs had changed). A nested file
-    byte-identical to the root's file at the same relative path changes nothing; any other does.
-    .git and node_modules are not walked: chezmoi does not read them as source."""
-    found = []
-    for dirpath, dirnames, filenames in os.walk(src):
-        dirnames[:] = sorted(d for d in dirnames if d not in (".git", "node_modules"))
-        here = Path(dirpath)
-        if here == src:
+
+def chezmoi_source_root(src: Path) -> Path:
+    """The folder chezmoi reads as the source: `src`, or the one a `.chezmoiroot` file in it names
+    (measured: `chezmoi source-path` and the data read follow it, a dot folder included, and data
+    outside it is not read). OSError when the file cannot be read or names no folder inside `src`."""
+    f = src / ".chezmoiroot"
+    if not os.path.isfile(f):
+        return src
+    name = f.read_text(errors="replace").strip()
+    try:
+        target = (src / name).resolve()
+    except (ValueError, RuntimeError):  # a NUL in the name, or, before Python 3.13, a loop on its path
+        target = None
+    if not name or target is None or not os.path.isdir(target) or not (target == src or target.is_relative_to(src)):
+        raise OSError(f".chezmoiroot names {quoted(name)}, which is no folder inside {quoted(src)}")
+    return target
+
+
+DATA_FORMATS = (".json", ".jsonc", ".toml", ".yaml", ".yml")
+
+
+def is_data_format_name(name: str) -> bool:
+    """True for exactly `.chezmoidata.<format>` (`.chezmoidata.yaml`). Measured on chezmoi 2.74.2 with
+    `chezmoi cat`: `.chezmoidata.foo.yaml`, `.chezmoidata.foo.bar.yaml` and `.chezmoidata.yaml.bak` are
+    read as nothing, whether a file or a folder, so only the whole name before the one extension
+    decides (a `Path.suffix` test alone takes the last extension and misses that)."""
+    p = Path(name)
+    return p.stem == ".chezmoidata" and p.suffix in DATA_FORMATS
+NOT_ALLOWED_IN = (".chezmoiexternals", ".chezmoiscripts", ".chezmoitemplates")
+# No word on what chezmoi does with one: measured on v2.74.2, it differs by kind (exit 1 for a pipe in a
+# `.chezmoidata/` folder under a name with no leading dot, a hang for a pipe with a data name (`.chezmoidata.yaml`,
+# below `node_modules` too), exit 0 for `.chezmoidata.txt` or a dot name in `.chezmoidata/`), and
+# tests/test-nested-data-cli.py repeats each measurement.
+NOT_REGULAR = "not a regular file, so the guard did not open it"
+# What `nested-data` writes to stderr, and `pre` prints, whenever there is a finding. The guard works out no step:
+# each version that did printed one that lost content in some shape of tree (tests/test-nested-data-cli.py keeps
+# them). Another repository copies this text word for word, so it holds no quote, backtick, backslash or dollar.
+NESTED_DATA_NOTE = ("Paths are relative to the source root. Chezmoi reads data by name in folders below the root. A finding is"
+                    " such a file or folder, or a link that may lead to one. Nothing was changed. This check prints no command: a"
+                    " session works out the step. First it checks four things. Is there a Git repository around or inside the data,"
+                    " with or without a .git entry? Is the data in a worktree or a clone? Does a link lead into its folder or out"
+                    " of it? Does that folder hold files that exist nowhere else? Until each of these is answered, it moves the"
+                    " data aside and does not delete it.")
+
+
+def chezmoi_reading(rel: Path) -> str:
+    """What an apply does with a data-named file, by its path below the source root: `read`, `ignored`,
+    or `fails: <chezmoi's words>`. Measured on chezmoi 2.74.2 with `chezmoi cat` (tests/test-nested-data-cli.py
+    repeats each measurement against the chezmoi on the machine): a data name below `.chezmoiexternals/`,
+    `.chezmoiscripts/` or `.chezmoitemplates/` fails ("not allowed in <folder> directory"), a `.chezmoidata/`
+    folder below one of the three included; below a `.chezmoidata/` folder that is below none of them, the first
+    part that starts with a dot decides: one that starts with `.chezmoi` fails ("not allowed in .chezmoidata
+    directory"), any other dot-led part (`.hid/`) makes chezmoi skip
+    the whole path, `.chezmoi*` names below it included, and a path with no dot-led part and an unlisted
+    extension fails ("unknown format"); a file named exactly `.chezmoidata.<ext>` is read for
+    a listed extension and ignored for any other name (`.chezmoidata.txt`, `.chezmoidata.yaml.bak`,
+    `.chezmoidata.foo.yaml`: is_data_format_name)."""
+    parts = rel.parts
+    data_at = parts.index(".chezmoidata") if ".chezmoidata" in parts else len(parts)
+    for p in parts[:data_at]:
+        if p in NOT_ALLOWED_IN:
+            return f"fails: not allowed in {p} directory"
+    if data_at < len(parts):
+        below = parts[data_at + 1:]
+        dotted = next((p for p in below if p.startswith(".")), None)
+        if dotted is not None:
+            return "fails: not allowed in .chezmoidata directory" if dotted.startswith(".chezmoi") else "ignored"
+        return "read" if Path(below[-1]).suffix in DATA_FORMATS else "fails: unknown format"
+    return "read" if is_data_format_name(parts[-1]) else "ignored"
+
+
+# `chezmoi cat` neither reads nor fails on data below a plain folder that `.chezmoiignore` names, but the three folders
+# that refuse data, at the root, fail it all the same (measured, v2.74.2). `execute-template` reads or fails on both. The guard does
+# not read `.chezmoiignore`, which can be a template and differ by machine, so it refuses either way and a line that
+# says an apply reads or fails says on what condition. Another repository copies these words.
+UNLESS_IGNORED = " unless .chezmoiignore names a plain folder above it"
+
+
+def unless_ignored(rel: Path) -> str:
+    """UNLESS_IGNORED when naming a folder above `rel`, a path below the source root, can keep it from `cat`.
+
+    The words hold for a plain folder that stands above the outermost `.chezmoi…` folder on the path (a
+    `.chezmoidata/`, `.chezmoiscripts/`, `.chezmoitemplates/` or `.chezmoiexternals/`): naming a folder inside one of
+    those does not keep `cat` from the data. `.chezmoiignore` takes the folder's target name (`.cfg`, not `dot_cfg`).
+    For a linked data folder the link's side counts: a plain folder above the link, not one that holds its target.
+    Measured with `chezmoi cat`, v2.74.2."""
+    return "" if rel.parts[0] in NOT_ALLOWED_IN else UNLESS_IGNORED
+
+
+def quoted(name) -> str:
+    """`name`, a file name or a path, as printed: quoted, with every character outside printable ASCII escaped. So a
+    name stays on its line, none looks like another, and one that is not UTF-8 cannot end the run."""
+    return ascii(str(name))
+
+
+def checkout_of(src: Path, rel: Path) -> Path | None:
+    """The nearest folder above `rel` that holds a `.git` entry (a linked worktree or a clone), relative to `src`,
+    else None. It tests the entry, not git."""
+    return next((p for p in rel.parents if p != Path(".") and os.path.lexists(src / p / ".git")), None)
+
+
+# The guard asks what is at a path with this or with `os.path.islink` and its kind, never with `Path.is_symlink()`
+# and its kind: on "Permission denied" those raise before Python 3.14 and answer False from it.
+def lstat_or_none(path: Path, follow: bool = False) -> os.stat_result | None:
+    """What is at `path` itself, or with `follow` at the end of its links, or None when nothing is. Any other error
+    (no permission) is raised: it says nothing about what is there."""
+    try:
+        return os.stat(path) if follow else os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def link_path(link: Path) -> tuple:
+    """(chain, passed) for the target of `link`. `chain` is each further link its text goes through, then the file
+    or folder it ends at; `passed` is each folder the text goes through, one it leaves again with `..` included.
+    A target that is missing is followed by its text. OSError when the path cannot be told: a loop, a folder with
+    no permission, or a path below /proc, whose links differ for each process."""
+    cur = Path(os.path.realpath(link.parent))
+    todo = list(Path(os.readlink(link)).parts)
+    chain, passed = [], []
+    while todo:
+        part = todo.pop(0)
+        if part == "..":
+            cur = cur.parent
             continue
-        files = []
-        if here.name == ".chezmoidata":
-            base = here.parent
+        step = cur / part  # an absolute text's first part, "/", replaces `cur`
+        if step == Path("/proc"):
+            raise OSError(errno.EINVAL, "its path goes through /proc")
+        info = lstat_or_none(step)
+        if info is None or not stat.S_ISLNK(info.st_mode):
+            passed.append(step)
+            cur = step
+            continue
+        if len(chain) >= 40:
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP))
+        chain.append(step)
+        todo[:0] = Path(os.readlink(step)).parts
+    return chain + [cur], passed
+
+
+class Finding:
+    """One nested data file, folder or link: `at`, and `text`, its line up to the closing bracket. `tree` says that
+    it is a folder, so that a link into it reaches it. `ends` is what one that is a link leads to: its target,
+    and for a linked data folder also each file on its line (`entries`, None for any other finding)."""
+
+    def __init__(self, at: Path, text: str, tree: bool = False, ends: tuple = (),
+                 entries: list | None = None):
+        self.at, self.text, self.tree, self.ends, self.entries = at, text, tree, list(ends), entries
+
+
+def tree_links(root: Path) -> tuple:
+    """(links, unlisted): every symlink below `root`, dot folders, `.git` and other checkouts included, with none
+    followed, and (folder, error) for each folder that could not be listed."""
+    links, unlisted, todo = [], [], [str(root)]
+    while todo:
+        here = todo.pop()
+        try:
+            with os.scandir(here) as it:  # an entry's kind comes with the listing: no call for each file
+                for e in it:
+                    if e.is_symlink():
+                        links.append(Path(e.path))
+                    elif e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+        except OSError as e:
+            unlisted.append((Path(here), e))
+    return sorted(links), sorted(unlisted, key=lambda u: u[0])
+
+
+def link_lines(root: Path, src: Path, found: list, unread: list) -> list:
+    """A line for each link of the checkout that is no finding itself and that reaches a finding, or that the guard
+    cannot rule out. Any link counts, whatever its name or place. Empty when no link has to do with the findings.
+    What cannot be read on the way is added to `unread`.
+
+    A link reaches a finding when it ends at it or at a folder above it, goes through it, or ends at a folder that
+    holds another such link. A data-named folder counts with all that is in it: so does a link that ends in it,
+    passes through it or sits in it, and likewise the target of a linked finding, unless the source root is inside
+    that target. A worktree or clone that holds a finding counts the same way for a link from outside it. A link
+    inside it counts only by the rules above.
+
+    The guard cannot rule out a link whose path it cannot follow, one to a folder outside the checkout (a link
+    in there may lead back), and a folder it cannot list."""
+    ids: dict = {}
+
+    def not_read(path: Path, e: OSError) -> None:
+        unread.append(f"{quoted(os.path.relpath(path, src))}: {e.strerror}")
+
+    def own(path: Path) -> set:
+        """The identity of the entry at `path`, not followed; empty when nothing is there."""
+        info = lstat_or_none(path)
+        return set() if info is None else {(info.st_dev, info.st_ino)}
+
+    def folders(path: Path) -> set:
+        """The identities of `path`, a folder, and of every folder above it."""
+        if path not in ids:
+            ids[path] = own(path) | (folders(path.parent) if path.parent != path else set())
+        return ids[path]
+
+    held: set = set()    # the findings and every folder above them
+    whole: set = set()   # the folders that count with all that is in them
+    checkouts: set = set()  # the worktrees and clones that hold a finding
+    listed: set = set()  # the links that are findings
+    for f in found:
+        try:
+            # First: a folder on the way to the finding may not be enterable, and what follows then raises.
+            checkout = checkout_of(src, f.at.relative_to(src))
+            if checkout is not None:
+                checkouts |= own(src / checkout)
+            held |= folders(f.at.parent)
+            held |= own(f.at)
+            if f.tree:
+                whole |= own(f.at)
+            if f.ends:
+                listed |= own(f.at)
+            for end in f.ends:
+                held |= folders(end)
+                if not root.is_relative_to(end):
+                    whole |= own(end)
+        except OSError as e:
+            not_read(f.at, e)
+
+    links, unlisted = tree_links(root)
+    for folder, error in unlisted:
+        not_read(folder, error)
+    out, clear = {}, []
+    for link in links:
+        name = quoted(os.path.relpath(link, src))
+        try:
+            if own(link) <= listed:
+                continue
+            chain, passed = link_path(link)
+            ends = set().union(*(own(p) for p in chain))
+            through = set().union(*(folders(p) for p in (*chain, *passed)))
+            above = folders(link.parent)
+            if ends & held or (through | above) & whole or through & (checkouts - above):
+                out[link] = f"{name} -> {quoted(chain[-1])} (a link that reaches the nested data)"
+            elif os.path.isdir(chain[-1]) and not chain[-1].is_relative_to(root):
+                out[link] = (f"{name} -> {quoted(chain[-1])} (a link to a folder outside the checkout: the guard cannot"
+                             " tell whether it leads back to the nested data)")
+            else:
+                clear.append((link, name, chain[-1], ends))
+        except OSError as e:
+            not_read(link, e)
+            out[link] = (f"{name} (a link: the guard cannot tell whether it reaches the nested data:"
+                         f" {e.strerror})")
+    # A link to a folder reads through each link in that folder.
+    todo = list(out)
+    while todo:
+        link = todo.pop(0)
+        try:
+            above = own(link) | folders(link.parent)
+        except OSError:
+            continue  # its line says that the guard cannot tell
+        for item in [c for c in clear if c[3] & above]:
+            clear.remove(item)
+            out[item[0]] = f"{item[1]} -> {quoted(item[2])} (a link that reaches the nested data through another link)"
+            todo.append(item[0])
+    return [out[k] for k in sorted(out)] + [
+        f"{quoted(os.path.relpath(d, src))} (a folder the guard cannot list, so a link in it may reach the nested data)"
+        for d, _ in unlisted]
+
+
+def shadowing_data(root: Path) -> tuple:
+    """(lines, unread). `lines` holds each file below the source root that is chezmoi data by its name
+    (`.chezmoidata.<anything>`, or a file in a `.chezmoidata/` folder), as "<path> (<why>)", relative to the source
+    root (`src`, or the folder a `.chezmoiroot` in it names; OSError when that names no folder inside `src`), then
+    each link that reaches one. `unread` says what could not be read, so the check is complete only when it is empty.
+    Every name is printed by `quoted`.
+
+    chezmoi reads a `.chezmoidata.<format>` file and every file at any depth in a `.chezmoidata/`
+    directory not only at the source root but in every directory it walks below it, and a file read later
+    replaces an earlier one's lists. `.chezmoiignore` does not keep `chezmoi execute-template` from it. It does keep
+    `chezmoi cat` from a plain folder that it names, though not from the three folders that refuse data (measured
+    on v2.74.2 with those two commands; `apply` was not measured). The guard refuses either way (UNLESS_IGNORED).
+    A finding is by name: some are
+    ignored by chezmoi (`.chezmoidata.txt`, a dot file in `.chezmoidata/` whose first dot-led part does not start with `.chezmoi`; one that does makes chezmoi fail), some make it fail first (a
+    `README.md` in `.chezmoidata/`, a data file in `.chezmoitemplates/`), some leave the render as it
+    was (an empty file); the guard refuses all, and claims no effect in the part of a line that
+    every kind shares. An apply walks no dot
+    folder except `.chezmoidata`, `.chezmoiexternals`, `.chezmoiscripts` and `.chezmoitemplates`
+    (APPLY_DOT_FOLDERS: the set measured on v2.74.2, not read from chezmoi's source, and pinned for
+    worktrees by tests/test-chezmoi-skips-worktrees.py), so a worktree under `.claude/worktrees/` or
+    `.worktrees/` is never read by an apply (`managed`, `cat`, `diff`, `apply`) and is not walked here, nor is an
+    unknown `.chezmoi<name>/` folder. `chezmoi data` and `chezmoi execute-template` DO read a
+    worktree: that is how, on 2026-12-02 (commit fecd173), a suite that rendered from the live source
+    root got the grants of a worktree on an older base in place of the checkout's. Those suites now
+    render from a copy of the tracked files (tests/source_copy.py), which holds no worktree. Two live
+    readers of a worktree's data are left in the base. setup/overlay-doctor's trust_check_wanted()
+    reads `chezmoi data` for `trustCheck`; that key is config data no `.chezmoidata` sets, and the
+    check it gates is advisory. docs/reference/private-layer.md shows a hand-run `chezmoi
+    execute-template` of the start file from the checkout; its output takes a differing worktree's
+    data. Every nested data file an apply reads is reported, one that matches the root's file at the
+    same relative path byte for byte included: such a twin was measured to change an apply's result
+    (the root's `.chezmoidata.yaml` against its `.chezmoidata/` folder, and two files inside the
+    root's `.chezmoidata/`), so the root's own copy gives no reason to pass it. The reason in each line says whether
+    the root has the file, has it with other bytes, or has it with the same bytes; for the same bytes
+    it adds what an apply does with that kind of file (chezmoi_reading): "of a kind an apply reads",
+    "an apply ignores it", or that chezmoi fails on it, with its words; where `.chezmoiignore` naming a plain folder
+    changes the first or the last, the line says so (unless_ignored).
+    `node_modules` is read as source like any other plain folder (measured: an apply reads data under
+    `node_modules/`, `sub/node_modules/` and `node_modules/pkg/`, in both forms), and is walked at any
+    depth, and there only a `.chezmoidata.<format>` file or a file in
+    a `.chezmoidata/` folder is read; every other file under it is ignored. A dot folder in it is
+    skipped as elsewhere. The walk begins at the folder a `.chezmoiroot` names (the checkout's own
+    data is that folder's), so a root named for a dot folder is still checked.
+
+    No line holds a step or a command, and none says what a folder holds or whether it is a repository, a worktree
+    or a clone: NESTED_DATA_NOTE says what the session that works out the step checks. When there is a finding, each
+    link of the checkout that reaches one is listed after the findings (link_lines), as is one the guard cannot rule
+    out: a path it cannot follow, a link to a folder outside the checkout, a folder it cannot list. The walk for
+    links covers every folder of the checkout, and is made only when there is a finding.
+    Not seen: a link from outside the checkout into it, a path written in a file (an `include`, or the text of a
+    `symlink_` source file), and what a program does with a path it builds itself.
+
+    A `.chezmoidata` below the root that is a symlink to a folder is followed, and its files are listed on one
+    line that names the link, not a path through it: `sub/.chezmoidata -> <target> (a link to a folder) holds:
+    <file> (<why>); ...`. No line names a path through the link, and an error below one names the link too, with
+    the path of what was not read in the folder, because removing a path through the link deletes the target's file.
+    A file that is a symlink is listed as `<path> -> <target> (a link to a file: ...)`. Every followed
+    `.chezmoidata` link with a target in the tree has its line, even when the walk below it finds no file (a
+    folder named `.chezmoidata.yaml` in the target still makes chezmoi fail).
+    A file is looked at with `os.stat` before a byte of it is read: one that is not a regular file (a named
+    pipe, which blocks a reader, a socket, a device, or a link to one) is listed as NOT_REGULAR and never
+    opened; the line says nothing of chezmoi, whose answer to a pipe differs by kind (NOT_REGULAR). Measured on
+    v2.74.2 with `chezmoi cat`: the data under a linked folder is read and replaces the root's. A
+    symlink to a file inside a `.chezmoidata/` folder is read too, and so is a
+    `.chezmoidata.<format>` name that links to a file. A symlinked subfolder inside a real
+    `.chezmoidata/` folder is not read, and neither is a plain symlinked folder holding a
+    `.chezmoidata.<format>` file or folder (`managed` lists the link, `cat` renders the root's data),
+    so neither is followed. A link whose target is missing or unreadable makes chezmoi fail ("no such
+    file or directory"), so it goes into `unread`, as does an unreadable data file or folder (mode 000, in a
+    real or a linked `.chezmoidata/`, or below any plain folder an apply walks: chezmoi fails on each,
+    measured): a dangling link or a mode-000 file inside a `.chezmoidata/` folder, with or without a copy at
+    the root (the file is read before the root's copy is looked for). A folder that can be listed and not
+    entered (mode 444) goes into `unread` too, whatever it holds. The walk goes on past each, so that
+    it hides no finding elsewhere (nested_data names the exceptions). A `.chezmoidata.<format>` name that is a
+    folder, or links to one, is a finding that says chezmoi fails on it ("is a directory", measured). A second link to a folder already
+    followed is listed too, on its own line. Every folder below a `.chezmoidata/` folder, a dot folder
+    included, is walked, whether the folder is real or linked (chezmoi reads no dot folder there; refusing it
+    too is the safe side)."""
+    found: list = []  # of Finding
+    unread: list = []
+    try:
+        src = chezmoi_source_root(root)
+    except OSError as e:
+        if e.errno is None:  # it names no folder
+            raise
+        src = root
+        unread.append(f"{quoted('.chezmoiroot')} cannot be read ({e.strerror}), so the guard walked the checkout,"
+                      " skipping the dot folders that every walk skips")
+    try:
+        os.stat(root / ".chezmoiroot")
+    except (FileNotFoundError, NotADirectoryError) as e:
+        if os.path.islink(root / ".chezmoiroot"):  # a dangling link: `src` is `root`, and chezmoi fails
+            unread.append(f"{quoted('.chezmoiroot')}: {e.strerror}")
+    except OSError as e:  # a loop: `src` is then `root`, and the check is not complete
+        unread.append(f"{quoted('.chezmoiroot')}: {e.strerror}")
+
+    def not_listed(e: OSError) -> None:
+        unread.append(f"{quoted(os.path.relpath(e.filename, src))}: {e.strerror}")
+
+    def not_read_below(link: Path, target: Path, at: Path, e: OSError) -> None:
+        """`at`, the linked folder or a path in it, cannot be read. The line names the link, and `at` by its path in
+        the folder, as `holds:` does: never a path through the link."""
+        what = " that" if at == link else f", and {quoted(at.relative_to(link))} below it"
+        unread.append(f"{quoted(link.relative_to(src))} -> {quoted(target)} is a link to a folder{what}"
+                      f" cannot be read ({e.strerror})")
+
+    def data_link(here: Path, via: tuple | None = None) -> bool:
+        """Whether `here`, a folder the walk has listed, holds a link named `.chezmoidata`. A folder can be listed and
+        not entered (mode 444). Nothing in it can then be looked at, so it goes into `unread`: by its link when it is
+        below a linked folder (`via`), else by its own name."""
+        try:
+            info = lstat_or_none(here / ".chezmoidata")
+        except OSError as e:
+            if via:
+                not_read_below(*via, here, e)
+            else:
+                unread.append(f"{quoted(here.relative_to(src))}: {e.strerror}")
+            return False
+        return info is not None and stat.S_ISLNK(info.st_mode)
+
+    def gets_line(path: str) -> bool:
+        """Whether the file at `path`, in a `.chezmoidata/` folder, gets a line: one that cannot be looked at, or
+        is a regular file that cannot be read, goes into `unread` and gets none."""
+        try:
+            if stat.S_ISREG(os.stat(path).st_mode):
+                Path(path).read_bytes()
+        except OSError:
+            return False
+        return True
+
+    def chezmoi_named_dirs(here: Path, dirnames: list) -> list:
+        """The folders in `here`, a folder inside a `.chezmoidata/` folder, that chezmoi refuses by name:
+        the first dot-led part below `.chezmoidata` starts with `.chezmoi` (measured on v2.74.2: it fails,
+        "not allowed in .chezmoidata directory", empty or not, at any depth, real or linked; a plain dot
+        folder ahead of it hides it). One that holds a file with a line (gets_line) is left to that line; any
+        other, and a link to a folder, has its own."""
+        parts = here.relative_to(src).parts
+        if any(p.startswith(".") for p in parts[parts.index(".chezmoidata") + 1:]):
+            return []
+        return [d for d in sorted(dirnames) if d.startswith(".chezmoi")
+                and (os.path.islink(here / d) or not any(gets_line(os.path.join(top, f))
+                                                         for top, _, names in os.walk(here / d) for f in names))]
+
+    def walk():
+        for dirpath, dirnames, filenames in os.walk(src, onerror=not_listed):
+            here = Path(dirpath)
+            inside = ".chezmoidata" in here.relative_to(src).parts
+            chezmoi_dirs = chezmoi_named_dirs(here, dirnames) if inside else []
+            folders = [] if inside or here == src else [
+                d for d in dirnames if is_data_format_name(d)]
+            # Below a `.chezmoidata/` folder every folder is walked, a dot folder too, as in a linked one.
+            dirnames[:] = sorted(d for d in dirnames
+                                 if inside or not d.startswith(".") or d in APPLY_DOT_FOLDERS)
+            yield dirpath, filenames, None, folders, chezmoi_dirs
+            linked_here = data_link(here)
+            if inside or here == src:
+                continue
+            link = here / ".chezmoidata"
+            if linked_here:
+                # os.walk lists a link to a folder but does not enter it; chezmoi reads the data
+                # under it. A dangling or looping link is no folder to os.walk, so it is listed
+                # among the files and is caught here too.
+                try:
+                    target = link.resolve(strict=True)
+                    followed = os.path.isdir(target)
+                except (OSError, RuntimeError) as e:
+                    unread.append(f"{quoted(link.relative_to(src))} is a symlink chezmoi cannot follow:"
+                                  f" {getattr(e, 'strerror', None) or type(e).__name__}")
+                    continue
+                if not followed:
+                    continue
+                for sub, subdirs, names in os.walk(link, onerror=lambda e, l=link, t=target:
+                                                  not_read_below(l, t, Path(e.filename), e)):
+                    yield sub, names, (link, target), [], chezmoi_named_dirs(Path(sub), subdirs)
+                    data_link(Path(sub), (link, target))
+
+    real_src = src.resolve()
+
+    def covers_tree(t: Path) -> bool:
+        """The target of a link is in the source tree, or the tree is in it."""
+        return t.is_relative_to(real_src) or real_src.is_relative_to(t)
+
+    linked: dict = {}
+
+    def linked_line(via: tuple, inner: Path | None = None, why: str = "") -> None:
+        """Add `inner`, a path below a linked folder, to that link's one line, made at its first use."""
+        if via[0] not in linked:
+            rel = via[0].relative_to(src)
+            linked[via[0]] = Finding(via[0], f"{quoted(rel)} -> {quoted(via[1])} (a link to a folder", ends=(via[1],), entries=[])
+            found.append(linked[via[0]])
+        if inner is not None:
+            linked[via[0]].entries.append(f"{quoted(inner.relative_to(via[0]))} ({why})")
+            linked[via[0]].ends.append(inner.resolve())
+
+    for dirpath, filenames, via, folders, chezmoi_dirs in walk():
+        here = Path(dirpath)
+        parts = here.relative_to(src).parts
+        if ".chezmoidata" in parts:
+            # Every file at any depth in the outermost `.chezmoidata/` folder counts.
+            base = src.joinpath(*parts[:parts.index(".chezmoidata")])
             files = [here / f for f in sorted(filenames)]
         else:
             base = here
             files = [here / f for f in sorted(filenames) if f.startswith(".chezmoidata.")]
+        if via is not None and covers_tree(via[1]):
+            # The link has a line even when the walk below it finds no file: a folder with a data name in the
+            # target still makes chezmoi fail.
+            linked_line(via)
         if base == src:
             continue
+        for d in sorted(folders):
+            p = here / d
+            rel = p.relative_to(src)
+            fails = 'chezmoi fails on it, "is a directory"' + unless_ignored(rel)
+            if os.path.islink(p):
+                found.append(Finding(p, f"{quoted(rel)} -> {quoted(p.resolve())} (a link to a folder named like a data file;"
+                                     f" {fails}", ends=(p.resolve(),)))
+            else:
+                found.append(Finding(p, f"{quoted(rel)} (a folder named like a data file; {fails}", tree=True))
+        for d in chezmoi_dirs:
+            p = here / d
+            rel = p.relative_to(src)
+            why = ('a folder whose name starts with `.chezmoi`, inside a `.chezmoidata/` folder; chezmoi fails on it,'
+                   ' "not allowed in .chezmoidata directory"' + unless_ignored(rel))
+            if via is not None:
+                linked_line(via, p, why)
+            elif os.path.islink(p):
+                found.append(Finding(p, f"{quoted(rel)} -> {quoted(p.resolve())} (a link to {why}", ends=(p.resolve(),)))
+            else:
+                found.append(Finding(p, f"{quoted(rel)} ({why}", tree=True))
         for f in files:
             twin = src / f.relative_to(base)
             rel = f.relative_to(src)
-            if not twin.is_file():
-                found.append(f"{rel} (the checkout has no {twin.relative_to(src)})")
-            elif f.read_bytes() != twin.read_bytes():
-                found.append(f"{rel} (differs from the checkout's {twin.relative_to(src)})")
-    return found
+            # Look at the file before reading a byte: a named pipe blocks a reader until a writer comes,
+            # and chezmoi fails on one. Then read it: chezmoi fails on a file it cannot read (a dangling
+            # link, mode 000), so this is noted as unread whether or not the root has a copy.
+            try:
+                if not stat.S_ISREG(os.stat(f).st_mode):
+                    data = None
+                else:
+                    data = f.read_bytes()
+            except OSError as e:
+                if via is None:
+                    unread.append(f"{quoted(rel)}: {e.strerror}")
+                else:
+                    not_read_below(*via, f, e)
+                continue
+            name = quoted(twin.relative_to(src))
+            try:
+                at = None
+                if data is not None:  # one that was not opened is not compared, so the root's copy is not looked at
+                    try:
+                        at = lstat_or_none(twin, follow=True)
+                    except OSError as e:
+                        if e.errno != errno.ELOOP:  # a loop is no file: the root has none, as `is_file` had answered
+                            raise
+                if data is None:
+                    why = NOT_REGULAR
+                elif at is None or not stat.S_ISREG(at.st_mode):
+                    why = f"the checkout has no {name}"
+                elif data != twin.read_bytes():
+                    why = f"differs from the checkout's {name}"
+                else:
+                    what = chezmoi_reading(rel)
+                    if what == "ignored":
+                        tail = "an apply ignores it"
+                    else:
+                        tail = ("of a kind an apply reads" if what == "read" else f"chezmoi {what}") + unless_ignored(rel)
+                    why = f"same bytes as the checkout's {name}, {tail}"
+            except OSError as e:
+                unread.append(f"{name}: {e.strerror}")
+                why = f"the checkout's {name} cannot be read"
+            if via is not None:
+                linked_line(via, f, why)
+            elif os.path.islink(f):
+                found.append(Finding(f, f"{quoted(rel)} -> {quoted(f.resolve())} (a link to a file: {why}", ends=(f.resolve(),)))
+            else:
+                found.append(Finding(f, f"{quoted(rel)} ({why}"))
+
+    # The walk for links covers the whole checkout, so it is made only when there is a finding.
+    links = link_lines(root, src, found, unread) if found else []
+    lines = []
+    for f in found:
+        line = f"{f.text})"
+        lines.append(line if f.entries is None else f"{line} holds: {'; '.join(f.entries) or 'no file that was read'}")
+    # Each line names its own thing, so equal lines are one thing met twice: by both walks, or the root's copy by two
+    # nested files of its name.
+    return lines + links, list(dict.fromkeys(unread))
+
+
+def nested_data(root: Path) -> int:
+    """`nested-data [ROOT]`: shadowing_data(ROOT). Stdout holds only its lines, one finding each; stderr says what
+    was not read, and after a finding holds NESTED_DATA_NOTE. Exit 1 when a finding is printed, whatever else could
+    not be read; 2 when none is printed and something was not read, or ROOT is not a directory; 0 when none is
+    printed and nothing is known to be unread.
+    A `.chezmoiroot` that cannot be read, or is a dangling link, is something not read: the walk then starts at the
+    checkout and skips the dot folders that every walk skips. A data folder of the root it was meant to name is then
+    listed as nested, unless that root is below such a folder, where nothing is found.
+    Known exceptions, where the lines or the exit say less than is there. A `.chezmoiroot` that names no folder gives
+    2 and hides every finding. One that is a folder or a named pipe is taken for none, and gives 0 when nothing else
+    is found, though chezmoi fails on a folder and hangs on a pipe (measured, v2.74.2).
+    A caller that reads the exit status alone tells an answer from a failure to answer: an older apply-suites.py
+    without this command exits 2 with its usage line."""
+    if not os.path.isdir(root):
+        print(f"apply-suites: nested-data: {quoted(root)} is not a directory", file=sys.stderr)
+        return 2
+    try:
+        found, unread = shadowing_data(root.resolve())
+    except OSError as e:
+        found, unread = [], [str(e)]
+    for line in found:
+        print(line)
+    for what in unread:
+        print(f"apply-suites: nested-data: cannot read the source tree: {what}", file=sys.stderr)
+    if found:
+        print(NESTED_DATA_NOTE, file=sys.stderr)
+        return 1
+    return 2 if unread else 0
+
+
+NESTED_DATA_IS = "is chezmoi data below the source root"
+
+
+PIN_TEST = SRC / "tests" / "test-chezmoi-skips-worktrees.py"
+# The pinning test calls chezmoi and python3 only (no git), so a machine without git still runs it.
+PIN_TOOLS = ("chezmoi", "python3")
+
+
+def small_environment():
+    """tests/small_env.py of this source tree, loaded without leaving bytecode in the checkout."""
+    spec = importlib.util.spec_from_file_location("small_env", SRC / "tests" / "small_env.py")
+    module = importlib.util.module_from_spec(spec)
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = before
+    return module
+
+
+def pin_worktrees(env: dict):
+    """Run the pinning test of what the nested-data guard assumes (the chezmoi on this machine skips a
+    worktree below a dot folder), in its `--plain` mode that needs python3 and chezmoi and nothing
+    else, and return (exit status, its output); an exit status that is not 0 is a failure. None when
+    it does not run: a tool of PIN_TOOLS is missing from the hook's PATH (chezmoi among them is
+    today's behavior: the other suites decide), or the file is absent. It does not wait for the
+    other tools `missing_tools` names, so a machine without one still tests its chezmoi. It runs in the
+    small environment every suite runs in (tests/small_env.py)."""
+    if not PIN_TEST.is_file() or any(shutil.which(t, path=env.get("PATH", "")) is None for t in PIN_TOOLS):
+        return None
+    try:
+        with small_environment().fresh(env) as small:
+            done = subprocess.run([sys.executable, str(PIN_TEST), "--plain"], env=small, cwd=str(SRC),
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, universal_newlines=True, errors="replace",
+                                  timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, f"the pinning test could not run: {e}"
+    return done.returncode, done.stdout
 
 
 def pre() -> int:
@@ -1091,16 +1907,34 @@ def pre() -> int:
         say("pre-apply", "SKIPPED by DOTFILES_SKIP_PRE_APPLY=1; the apply goes ahead untested.")
         ledger("skipped", "DOTFILES_SKIP_PRE_APPLY=1")
         return 0
-    shadows = shadowing_data(SRC)
+    try:
+        shadows, unread = shadowing_data(SRC)
+    except OSError as e:
+        shadows, unread = [], [str(e)]
     if shadows:
-        say("pre-apply", "chezmoi reads every .chezmoidata below the source root, and these would"
-            " replace this checkout's data with their own:\n  " + "\n  ".join(shadows)
-            + "\n  Remove each worktree that holds one, or bring its branch up to date with main"
-            " (data files identical to the checkout's change nothing). Apply ABORTED, nothing was"
-            " deployed.")
-        refuse("nested chezmoi data would replace the checkout's: " + "; ".join(shadows), None)
+        say("pre-apply", "each line below " + NESTED_DATA_IS + " (by its name: `.chezmoidata.<anything>`, or a file in"
+            " a `.chezmoidata/` folder; this check does not judge whether it changes an apply's render), or a link that"
+            " reaches such data or may reach it:\n  " + "\n  ".join(shadows)
+            + "".join(f"\n  cannot read the source tree: {what}" for what in unread)
+            + "\n" + NESTED_DATA_NOTE + "\nApply ABORTED, nothing was deployed.")
+        refuse("nested chezmoi data below the source root: " + "; ".join(shadows), None)
+        return 1
+    if unread:
+        why = "; ".join(unread)
+        say("pre-apply", f"cannot read the source tree for nested chezmoi data ({why}). Apply ABORTED,"
+            " nothing was deployed.")
+        refuse(f"nested chezmoi data could not be checked ({why})", None)
         return 1
     env = hook_env()
+    pinned = pin_worktrees(env)
+    if pinned is not None:
+        if pinned[0] != 0:
+            say("pre-apply", "this chezmoi no longer skips what the nested-data guard assumes it skips"
+                " (tests/test-chezmoi-skips-worktrees.py failed). Apply ABORTED, nothing was deployed:\n  "
+                + "\n  ".join(pinned[1].splitlines()[-15:]))
+            refuse("chezmoi no longer skips worktrees (tests/test-chezmoi-skips-worktrees.py failed)", None)
+            return 1
+        say("pre-apply", (pinned[1].strip().splitlines() or ["chezmoi skips worktrees"])[-1])
     missing = missing_tools(env)
     if missing:
         say("pre-apply", "suites SKIPPED, not installed: " + " ".join(missing)
@@ -1195,6 +2029,16 @@ def mapped_projects(prefix: list, env: dict, paths: list):
     return names
 
 
+OWN_SUITE_FILE = re.compile(r"^tests/test-([A-Za-z0-9_.-]+)\.(?:sh|py)$")
+
+
+def own_suites(paths: list) -> list:
+    """The projects whose own suite file is among `paths` (`tests/test-x.py` is `suite-x`, as the
+    plugin names it). A commit that changes a slow suite's own file runs that suite: the fast tier
+    alone would pass the commit with the changed tests never run."""
+    return [m.expand(r"suite-\1") for m in map(OWN_SUITE_FILE.match, paths) if m]
+
+
 def check(both_tiers: bool = False) -> int:
     """The commit gate: the fast-tier suites the staged files map to (the whole fast tier with
     nothing staged), each replayed from Nx's cache when its inputs did not change. `both_tiers`
@@ -1218,6 +2062,7 @@ def check(both_tiers: bool = False) -> int:
             prefix, node, env = select_node(env)
             require_install(prefix)
             which = "every suite" if both_tiers else "the fast tier"
+            job = "check --all" if both_tiers else "check, fast tier"
             extra = [] if both_tiers else [SLOW_EXCLUDE]
             if staged is None and not both_tiers:
                 say("suites", "git could not list the staged files; running the whole fast tier")
@@ -1233,10 +2078,24 @@ def check(both_tiers: bool = False) -> int:
                     return 0
                 else:
                     which = f"the {len(mapped)} suite(s) the commit's files map to"
+                    job = "check, the commit's suites"
                     extra = ["--projects=" + ",".join(mapped), SLOW_EXCLUDE]
+                    own = own_suites(staged)
+                    if own:
+                        declared = slow_projects(prefix, env)
+                        if declared is None:
+                            say("suites", "could not tell which suites are slow; a slow suite whose own"
+                                " file the commit changes is left to `land`")
+                        else:
+                            ran = sorted(p for p in own if p in declared)
+                            if ran:
+                                fast = [p for p in mapped if p not in declared]
+                                extra = ["--projects=" + ",".join(fast + ran)]
+                                say("suites", "also running the slow suite(s) whose own file the commit"
+                                    " changes: " + ", ".join(suite_file(p) for p in ran))
             say("suites", f"running {which} through Nx ({node}); a suite whose inputs are"
                 " unchanged replays from Nx's cache, and output shows only if one fails...")
-            rc = run_nx(prefix, env, extra, log, "check")
+            rc = run_nx(prefix, env, extra, log, "check", job=job)
             slow = None if both_tiers or rc != 0 else slow_projects(prefix, env)
         except Refused as e:
             say("suites", f"{e}.")
@@ -1280,7 +2139,7 @@ AUDIT = SRC / "private_dot_local" / "bin" / "executable_verify-task-io"
 
 
 def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
-               profile: str = "") -> int:
+               profile: str = "", job: str = "") -> int:
     """`nx run-many -t test` over every suite, Nx's output shown as it goes and kept, so a cache miss
     can be named after it. `cached` False adds --skip-nx-cache (no suite replayed); `mutants` sets
     RUN_MUTANTS=1 (the suites that ship mutant tests run them), else it is removed, so the run
@@ -1298,15 +2157,16 @@ def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
     nx = SRC / "node_modules" / ".bin" / "nx"
     cmd = prefix + [str(nx), "run-many", "-t", TARGET] + ([] if cached else ["--skip-nx-cache"]) \
         + ["--outputStyle=static"]
-    proc = subprocess.Popen(cmd, env=run_env, cwd=str(SRC), stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
-                            errors="replace")
     lines = []
-    for ln in proc.stdout:
-        sys.stdout.write(ln)
-        sys.stdout.flush()
-        lines.append(ANSI.sub("", ln).rstrip())
-    rc = proc.wait()
+    with share_claim(run_env, job, [], who) as claimed:
+        proc = subprocess.Popen(cmd, env=claimed, cwd=str(SRC), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                universal_newlines=True, errors="replace")
+        for ln in proc.stdout:
+            sys.stdout.write(ln)
+            sys.stdout.flush()
+            lines.append(ANSI.sub("", ln).rstrip())
+        rc = proc.wait()
     if rc != 0:
         for hint in cache_misses(lines, failures(lines)).values():
             say(who, hint)
@@ -1315,11 +2175,12 @@ def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
 
 MACOS_JOB_VAR = "DOTFILES_LAND_MACOS_JOB"
 RUN_ID = re.compile(r"^run-id:\s*(\S+)\s*$")
+SUITE_SESSION_VAR = "DOTFILES_SUITE_SESSION"
 
 
 def macos_job(env: dict) -> int:
-    """`land`'s first step: the command the machine names in DOTFILES_LAND_MACOS_JOB, run with the
-    head commit as its last argument, its output shown as it goes. It must print a `run-id: <id>`
+    """`land`'s step before the suites: the command the machine names in DOTFILES_LAND_MACOS_JOB,
+    run with the head commit as its last argument, its output shown as it goes. It must print a `run-id: <id>`
     line; the id is repeated in the verdict so the landing's record can name the run. Returns 0 when
     no job is named or the job passed and named its run, else 1."""
     value = env.get(MACOS_JOB_VAR, "").strip()
@@ -1331,7 +2192,7 @@ def macos_job(env: dict) -> int:
         say("land", "cannot read the head commit, so the macOS job cannot be started.")
         return 1
     cmd = shlex.split(value) + [head]
-    say("land", f"the macOS job first: {value} {head[:12]}")
+    say("land", f"the macOS job before the suites: {value} {head[:12]}")
     job_env = {k: v for k, v in env.items() if k != MACOS_JOB_VAR}
     try:
         proc = subprocess.Popen(cmd, env=job_env, cwd=str(SRC), stdin=subprocess.DEVNULL,
@@ -1359,6 +2220,19 @@ def macos_job(env: dict) -> int:
     return 0
 
 
+def changelog_check(env: dict) -> int:
+    """`publish-check --changelog-only` on this tree; 0 when it passes or the tree has no
+    publish-check."""
+    tool = SRC / "setup" / "publish-check"
+    if not tool.is_file():
+        return 0
+    sys.stdout.flush()
+    if subprocess.run(["sh", str(tool), "--changelog-only"], cwd=SRC, env=env).returncode == 0:
+        return 0
+    say("land", "publish-check's changelog check did not pass (its lines above); no suite ran.")
+    return 1
+
+
 def land() -> int:
     env = hook_env()
     missing = missing_tools(env)
@@ -1371,11 +2245,20 @@ def land() -> int:
     except Refused as e:
         say("land", f"{e}.")
         return 1
+    if env.get(SUITE_SESSION_VAR):
+        say("land", f"changelog check skipped ({SUITE_SESSION_VAR} set): the machine that lands"
+            " runs it.")
+    elif changelog_check(env) != 0:
+        return 1
     if macos_job(env) != 0:
         return 1
     say("land", f"every suite through Nx, replaying from its cache what the commit hook already"
         f" passed, without the mutant tests ({node})")
-    rc = run_suites(prefix, env, "land", cached=True, mutants=False)
+    try:
+        rc = run_suites(prefix, env, "land", cached=True, mutants=False, job="land")
+    except Refused as e:
+        say("land", f"{e}.")
+        return 1
     if rc != 0:
         say("land", f"the suites failed (nx exit {rc}).")
         return 1
@@ -1408,8 +2291,16 @@ def run_audit(prefix: list, env: dict, targets) -> int:
 # --- nightly: the full proof, off the landing path ---------------------------------------------------
 
 def nightly_dir() -> Path:
+    return state_dir() / "nightly-audit"
+
+
+def remove_cache_clone() -> None:
+    """Removes the clone `nightly` used to keep under the cache. A session can write the cache, so a
+    link at either of the last two names is left alone rather than followed."""
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    return Path(base) / "dotfiles" / "nightly-audit"
+    old = Path(base) / "dotfiles" / "nightly-audit"
+    if not old.parent.is_symlink() and not old.is_symlink():
+        shutil.rmtree(str(old), ignore_errors=True)
 
 
 def nightly_status(result: str, detail: str) -> None:
@@ -1607,6 +2498,7 @@ def nightly() -> int:
         contention.wait(env_seconds("DOTFILES_NIGHTLY_BUSY_WAIT", NIGHTLY_BUSY_WAIT))
     env = hook_env()
     branch = git_out(env, "config", "land.branch", root=source) or "main"
+    remove_cache_clone()
     scratch = nightly_dir()
     shutil.rmtree(str(scratch), ignore_errors=True)
     try:
@@ -1930,10 +2822,14 @@ def main(argv: list) -> int:
         return nightly()
     if argv == ["audit"]:
         return audit()
+    if argv[:1] == ["claim"] and len(argv) > 1:
+        return claimed_run(argv[1:])
     if argv[:1] == ["run"] and len(argv) > 1:
         return run_named(argv[1:])
-    print("usage: apply-suites.py pre | post [--run] | check [--all] | land | nightly | audit"
-          " | run SUITE...", file=sys.stderr)
+    if argv[:1] == ["nested-data"] and len(argv) <= 2:
+        return nested_data(Path(argv[1]) if len(argv) == 2 else SRC)
+    print("usage: apply-suites.py pre | post [--run] | check [--all] | claim COMMAND... | land | nightly | audit"
+          " | run SUITE... | nested-data [ROOT]", file=sys.stderr)
     return 2
 
 

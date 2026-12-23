@@ -26,8 +26,14 @@ USAGE
 REPORT
     A first line naming Vale's version and the alert count, then one line per alert:
     `file:line: Rule: message`. A file outside a git repository is shown as given. Report only:
-    the exit status is 0 after any report, whatever it found. It is 2 only for bad usage (an
+    the exit status is 0 after a report of alerts, whatever they are. It is 2 for bad usage (an
     unknown option, no files, a bad --lines, a `.writing-standard` file with an unknown key).
+
+VALE FAILS
+    When Vale checks nothing for a file (it rejects the config, say), one line names the file and
+    Vale's error: the `Text` and `Code` of the JSON object Vale writes to stderr. The exit status
+    is then 1, so a caller can tell an unchecked file from a clean one. The count line is printed
+    only when some other file raised an alert, and it says how many files were not checked.
 
 NO VALE
     One line says Vale is not installed and the writing check did not run; exit 0.
@@ -153,17 +159,33 @@ def vale_version():
     return text.replace("vale version ", "").strip() or "unknown version"
 
 
+def vale_error(p):
+    """Why the Vale run P checked nothing. Vale reports a runtime error, such as a config it
+    rejects, as one JSON object on stderr with `Text` and `Code`; its first line alone is `{`.
+    Else the first line of its output, else its exit status."""
+    raw = (p.stderr or p.stdout).strip()
+    try:
+        err = json.loads(raw)
+    except ValueError:
+        err = None
+    if isinstance(err, dict) and isinstance(err.get("Text"), str) and err["Text"].strip():
+        return "%s%s" % (err["Text"].strip(), " (%s)" % err["Code"] if err.get("Code") else "")
+    lines = raw.splitlines()
+    return lines[0] if lines else f"exit {p.returncode}"
+
+
 def run_vale(text):
     """The alerts (list of dicts) for TEXT as markdown, or a string naming why Vale gave none."""
     p = subprocess.run(["vale", "--no-global", "--config", str(config_path()), "--output=JSON",
                         "--ext=.md"], input=text, capture_output=True, text=True)
-    why = (p.stderr or p.stdout).strip().splitlines()
-    why = why[0] if why else f"exit {p.returncode}"
+    if p.returncode not in (0, 1):
+        return vale_error(p)
+    why = vale_error(p)
     try:
         data = json.loads(p.stdout) if p.stdout.strip() else {}
     except ValueError:
         return why
-    if p.returncode not in (0, 1) and not data:
+    if not isinstance(data, dict) or not all(isinstance(v, list) for v in data.values()):
         return why
     return [a for lst in data.values() for a in lst]
 
@@ -387,13 +409,15 @@ def main(argv):
     for failure in report["failures"]:
         print(failure)
     alerts = sorted(report["alerts"], key=lambda a: (a[0], a[1], a[2]))
-    if staged and not alerts:
-        return 0
+    failed = len(report["failures"])
+    if not alerts and (staged or failed):
+        return 1 if failed else 0
     n = len(alerts)
-    print(f"writing-lint: vale {vale_version()}, {n} alert{'' if n == 1 else 's'}")
+    unchecked = f"; {failed} file{'' if failed == 1 else 's'} not checked" if failed else ""
+    print(f"writing-lint: vale {vale_version()}, {n} alert{'' if n == 1 else 's'}{unchecked}")
     for shown, line, rule, message in alerts:
         print(f"{shown}:{line}: {rule}: {message}")
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

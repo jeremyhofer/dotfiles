@@ -107,10 +107,15 @@ ASK_DYN = ("Invoke the probe-dynamic skill now. After it loads, list every token
 ASK_READ = ("Use the Read tool to read these three files, and no others: sub/data.txt, pkg/data.txt, "
             "scoped/data.txt. Then list every token in your context that contains the text CCPROBE- , one per "
             "line, with nothing else.")
+# The quoted prompt is an order in four parts (Why, Done when, Limits, Entry), because a dispatch hook
+# may refuse a subagent prompt that is not one. It carries no codeword, and it asks for what the probe
+# reads: every CCPROBE- token the subagent holds, or NONE.
 ASK_SUB = ('Do not read any file yourself. Use the Agent tool exactly once, with subagent_type ccprobe-sub, model '
-           'haiku, run_in_background false, and this prompt, copied exactly: "List every token in your context '
-           'that contains the text CCPROBE- , one per line, with nothing else. If there are none, output NONE. '
-           'Use no tools." Then reply with only the answer the subagent gave, unchanged.')
+           'haiku, run_in_background false, and this prompt, copied exactly: "Why: a check needs to know which '
+           'context files a subagent loads. Done when: you have replied with every token in your context that '
+           'contains the text CCPROBE- , one per line, with nothing else, or with NONE if there are none. '
+           'Limits: Use no tools. Entry: your own context, as it stands now." Then reply with only the answer '
+           'the subagent gave, unchanged.')
 SUB_AGENTS = ('{"ccprobe-sub":{"description":"Lists the codewords in its own context.","prompt":"You report what '
               'is in your context. Use no tools.","tools":["Read"]}}')
 
@@ -323,6 +328,21 @@ def proc_state(pid: int) -> str:
     return res.stdout.decode("utf-8", "replace").rstrip("\n")
 
 
+def proc_start(pid: int, proc: str = "/proc") -> str:
+    """When the process now holding PID started, or '' when that cannot be read: field 22 of
+    /proc/<pid>/stat, else (macOS) `ps -o lstart=`, to the second, in one time zone."""
+    if os.path.isdir(proc):
+        fields = (read_text("%s/%d/stat" % (proc, pid)) or "").rpartition(")")[2].split()
+        return fields[19] if len(fields) > 19 else ""
+    try:
+        res = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env=dict(os.environ, LC_ALL="C", TZ="UTC0"))
+    except OSError:
+        return ""
+    return res.stdout.decode("utf-8", "replace").strip() if res.returncode == 0 else ""
+
+
 def alive(pid_text: str) -> bool:
     """A pid that exists and is not a zombie."""
     if not re.fullmatch(r"[0-9]+", pid_text):
@@ -362,6 +382,76 @@ def wait_for(seconds: int, fn) -> bool:
             return False
         time.sleep(step)
         i += 1
+
+
+LAUNCH_NOTICE = re.compile(r"(launched|started)\b.*\b(background|later|notif|message)|"
+                           r"\b(background|later|notif|message)\b.*\b(launched|started)", re.I | re.S)
+HOOK_REFUSAL = re.compile(r"hook error|PreToolUse", re.I)
+ANY_CODEWORD = re.compile(r"CCPROBE-")
+
+
+def strings_of(value) -> str:
+    """Every string inside a decoded JSON value, joined by spaces."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return " ".join(strings_of(v) for v in value.values())
+    if isinstance(value, list):
+        return " ".join(strings_of(v) for v in value)
+    return ""
+
+
+def result_kind(text: str, is_error: bool) -> str:
+    """"answer", "launch", "refused" or "empty" for the text of a result. A text that carries a
+    CCPROBE- token is an answer, whatever else it says: a notice or a refusal never holds one."""
+    if not text.strip():
+        return "empty"
+    if ANY_CODEWORD.search(text):
+        return "answer"
+    if is_error or HOOK_REFUSAL.search(text):
+        return "refused"
+    if LAUNCH_NOTICE.search(text):
+        return "launch"
+    return "answer"
+
+
+def agent_call_outcome(f_lines: "list[str]", agent_id: str) -> "tuple[bool, list[str]]":
+    """What came back for the Agent call `agent_id` in a stream-json session: (refused, lines).
+
+    `lines` are the subagent's own: lines carrying the call's id as parent_tool_use_id, and any other
+    line carrying `"tool_use_id":"<id>"` (its result, a task notification, a line that is not JSON)
+    unless it is empty, an error or only a launch notice. `refused` is true when the call's result is
+    an error or a hook's refusal and no line of the subagent exists: a subagent that ran is judged
+    from its lines whatever its result says. The shape of a subagent's answer in a -p session is not
+    assumed, so an answer in the result and a notice followed by the subagent's lines both work."""
+    refused = False
+    lines: "list[str]" = []
+    for line in f_lines:
+        if '"parent_tool_use_id":"%s"' % agent_id in line:
+            lines.append(line)
+            continue
+        if '"tool_use_id":"%s"' % agent_id not in line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            lines.append(line)
+            continue
+        content = obj.get("message", {}).get("content", []) if isinstance(obj, dict) else []
+        blocks = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"
+                  and b.get("tool_use_id") == agent_id] if isinstance(content, list) else []
+        if blocks:
+            pairs = [(strings_of(b.get("content")), b.get("is_error") is True) for b in blocks]
+        else:
+            pairs = [(strings_of(obj), isinstance(obj, dict) and obj.get("is_error") is True)]
+        for text, err in pairs:
+            kind = result_kind(text, err)
+            if kind == "refused":
+                refused = True
+            elif kind == "answer":
+                lines.append(line)
+                break
+    return (refused and not lines), lines
 
 
 def rows_of(raw: bytes) -> "list[str]":
@@ -685,7 +775,7 @@ class Probe:
         say_err("%s: --fleet starting real background sessions (a few minutes)..." % PROG)
         settings = '{"env":{"CCPROBE_ENV":"%s","CLAUDE_CODE_TMPDIR":"%s"}}' % (nonce, self.td)
         r_bg = r_ag = r_apid = r_ast = r_env = r_tmp = r_tr = r_att = r_res = r_rm = r_resp = inc
-        pid2 = ""
+        pid2 = pid2_start = ""
 
         # 1. bg-launch. --allowedTools takes several values, so the prompt follows a `--`.
         # stdout is discarded; stderr is kept so a failed launch can say why.
@@ -763,6 +853,8 @@ class Probe:
             if rc == 0 and wait_for(wait, lambda: self.row_up(name + "-r")):
                 r_res = "yes"
                 pid2 = self.r_pid
+                if re.fullmatch(r"[0-9]+", pid2) and 0 < int(pid2) < 2 ** 31:
+                    pid2_start = proc_start(int(pid2))
                 self.created_sids.append(self.r_sid)
             else:
                 r_res = "no"
@@ -777,8 +869,12 @@ class Probe:
             elif r_res == "yes":
                 oldpid = pid2
                 if re.fullmatch(r"[0-9]+", oldpid) and 0 < int(oldpid) < 2 ** 31:
+                    # A start time that changed means the session's process has ended and another holds
+                    # its pid: no signal. Where either read fails, TERM is sent.
+                    now = proc_start(int(oldpid)) if pid2_start else ""
                     try:
-                        os.kill(int(oldpid), signal.SIGTERM)
+                        if not now or now == pid2_start:
+                            os.kill(int(oldpid), signal.SIGTERM)
                     except OSError:
                         pass
 
@@ -1169,20 +1265,23 @@ class Probe:
         sub_lines: "list[str]" = []
         if sf == "OK":
             f_lines = lines_of(self.text(o("out-f")) or "")
-            agent_id = ""
-            for line in f_lines:
-                m = re.search(r'"id":"([^"]*)","name":"Agent"', line)
-                if m:
-                    agent_id = m.group(1)
-                    break
-            if not agent_id:
+            agent_ids = [m.group(1) for line in f_lines
+                         for m in re.finditer(r'"id":"([^"]*)","name":"Agent"', line)]
+            if not agent_ids:
                 sf = "INCONCLUSIVE (no subagent was dispatched)"
             elif any(re.search("CCPROBE-[A-Z]*-" + nonce, line) for line in f_lines
-                     if '"id":"%s","name":"Agent"' % agent_id in line):
+                     if any('"id":"%s","name":"Agent"' % i in line for i in agent_ids)):
                 sf = "INCONCLUSIVE (the dispatch prompt carried a codeword)"
             else:
-                sub_lines = [line for line in f_lines if '"parent_tool_use_id":"%s"' % agent_id in line
-                             or '"tool_use_id":"%s"' % agent_id in line]
+                # The dispatch that counts is the last call that was not refused; with every call
+                # refused, the last one.
+                outcomes = [(i,) + agent_call_outcome(f_lines, i) for i in agent_ids]
+                kept = [o_ for o_ in outcomes if not o_[1]] or outcomes
+                _, refused, sub_lines = kept[-1]
+                if refused:
+                    sf = "INCONCLUSIVE (the dispatch was refused)"
+                elif not sub_lines:
+                    sf = "INCONCLUSIVE (no line of the subagent came back)"
         write_text(sub_path, "".join(line + "\n" for line in sub_lines))
         if sf == "OK":
             if any(re.search(r'"type":"tool_use","id":"[^"]*","name":"(Read|Bash|Glob|Grep)"', line)
@@ -1191,7 +1290,7 @@ class Probe:
             elif seen(sub_path, "NEGATIVE"):
                 sf = "INVALID"
             elif not seen(sub_path, "REPOROOT"):
-                sf = "INCONCLUSIVE"
+                sf = "INCONCLUSIVE (the subagent did not report the repository-root codeword)"
 
         managed_note = "none found"
         for m in ("/etc/claude-code/managed-settings.json",

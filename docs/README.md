@@ -28,8 +28,7 @@
   [`seam-probe.md`](reference/seam-probe.md): checking what a machine and its Claude Code build
   actually do at the seams the setup relies on: which `seam-probe` cases to run, the trust prep,
   `verify`, reading each verdict, and what a gap means.
-  [`knowledge-base.md`](reference/knowledge-base.md): standing up and configuring a `kb` knowledge base
-  and loading its rules into every session. [`repository-layouts.md`](reference/repository-layouts.md):
+  [`repository-layouts.md`](reference/repository-layouts.md):
   standard clone (the fleet layout) or bare container, declaring each, the files a new worktree is
   given, and changing a container over.
   [`standard-clone-changeover.md`](reference/standard-clone-changeover.md): the procedure for
@@ -41,3 +40,9 @@
   it was checked on, for running the same trim on another machine.
   [`replacing-your-own-tooling.md`](reference/replacing-your-own-tooling.md): mapping a machine's own
   clone, worktree, skill and context scripts onto this setup, and an order to migrate in.
+  [`reporting-feedback.md`](reference/reporting-feedback.md): how to draft a feedback document
+  about using this base, with or without an overlay: its parts, the fields that make an item useful
+  to build from, where each seam is documented, and what to leave out.
+  [`writing-for-colleagues.md`](reference/writing-for-colleagues.md): setting up a Claude Code session
+  to draft what colleagues read (pull requests, stories, epics, design docs, documentation, updates),
+  what to give it, and how to review many drafts with little effort.

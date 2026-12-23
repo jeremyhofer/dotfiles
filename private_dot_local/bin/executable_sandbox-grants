@@ -2,7 +2,7 @@
 """sandbox-grants -- the sandbox grants this dotfiles base declares for its own tools, and whether
 this machine's Claude Code settings carry them.
 
-    sandbox-grants check [--grants F] [--settings F] [--managed-dir D] [--no-repos]
+    sandbox-grants check [--grants F] [--settings F] [--managed-dir D] [--no-repos] [--all]
     sandbox-grants list  [--grants F] [--all]
 
 WHAT IT CHECKS. The base declares, in .chezmoidata/sandbox-grants.toml, each grant a base tool needs
@@ -15,8 +15,233 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      since the row was added, or something rewrote the file;
   2. on Linux, each in-session write path that does not exist: there a grant for a missing path has no
      effect (Claude Code's sandboxing page), and the apply creates them;
-  3. where managed settings make the sandbox ADMIN-REQUIRED, each grant in a repository settings file
+  3. (EXPOSED) each row marked keptOut = true (a write path no session may hold a write entry over, such as a
+     record a tool keeps for itself) that a write entry in a settings source read equals, lies above or lies
+     inside, and is not cleared. A row without keptOut is never reported, and inSession stays a classification
+     that grants nothing. One line for each path, naming every row and every entry that reaches it. The
+     entries read, from the settings file (--settings, default the user settings ~/.claude/settings.json; a file
+     elsewhere is read as a copy of them, and a line calls it "the settings file") and from each launch folder's
+     repository files (LAUNCH FOLDERS): sandbox.filesystem.allowWrite, permissions.allow rules for a file tool (Edit, Write, MultiEdit,
+     NotebookEdit: fleet-canonicals' FILE_TOOLS) and permissions.additionalDirectories, which Claude Code all
+     uses as write roots. An in-session write row of the base's data that reaches a kept-out path is reported
+     too, before the apply as after it. A path is resolved as Claude Code reads it: ~/ is home, // or / an
+     absolute path. A file-tool rule written /x is relative to its settings source (Claude Code's permissions
+     page): ~/.claude/x in the user settings, and under the file's own folder in a file passed with --settings.
+     A sandbox entry written relative is relative to the settings file's folder; for a --settings file the
+     docs do not say whether that is the file's folder or ~/.claude. So for a --settings file outside ~/.claude
+     the check reads both kinds against both folders: a hit in any reading is reported, and a deny clears only
+     where it clears in every reading.
+     The line says where such an entry resolved ("resolves to ~/x/seats/data/**, or ~/.claude/data/**"). An
+     empty allowWrite entry names no path and is skipped. A kept-out path and each write entry are compared as
+     written and, where a parent on the way is a symlink, through the real path of the deepest existing parent
+     (for a glob, of its literal prefix), so a symlinked folder is followed before the folder under it exists.
+     A glob entry with no ** (once a trailing /** is dropped) is also expanded against the disk, one component
+     at a time, and each match is followed to its real path, so Edit(~/l*) reaches a kept-out folder that a
+     symlink ~/lnk leads to. Only a match whose real path differs from it adds a form. The walk of each {a,b}
+     alternative of a pattern lists at most 2000 names (every name in each folder it lists, matched or not), and
+     lists no folder on a network mount (fleet-canonicals' network_mounts, read from the mount tables). An
+     alternative it stops on is too wide to expand: it counts as reaching every kept-out path under its literal
+     prefix, no deny clears it, and its line says so.
+     CLEARING, by the source of the hit. A sandbox.filesystem.denyWrite entry clears the hits from
+     allowWrite only; the file tools obey permission rules, not denyWrite, so a file-tool allow rule or an
+     added directory stays a hit. An Edit(...) deny rule in permissions.deny clears the hits from every
+     source, since Claude Code applies an Edit rule to every tool that edits files and also merges it into
+     denyWrite; a deny for Write, MultiEdit or NotebookEdit alone clears nothing. A deny clears only when its
+     path is literal, or literal with only a trailing /** (the same folder), because on Linux no other
+     wildcard works in denyWrite. Against an allowWrite hit it clears only when, as written or resolved, it
+     equals the kept-out path's real path or lies above it, as the sandbox resolves it. Against a file-tool
+     hit (an allow rule or an added directory) an Edit deny counts only as written. Claude Code's permissions
+     page says a deny applies when either the requested or the resolved path matches, and an allow needs both;
+     a write may be requested by either name of the path. So the kept-out path as written and its real path must
+     each lie at or under a deny, one deny or one for each name: a deny of ~/lnk, where ~/lnk leads to ~/real,
+     does not clear ~/real/data, and denies of ~/lnk/data and ~/real/data together do. Nor does a deny of
+     ~/real clear a rule that reaches ~/real/data only through ~/lnk, such as Edit(~/lnk/**), though by that
+     page the deny matches such a write's resolved path: counting a deny only as written over-reports.
+     A deny over a name that a symlink inside it leads out of does not cover the place a write through that
+     name lands, so it clears nothing. A deny clears a hit only from an entry equal to
+     the deny or broader than it: an entry strictly inside the deny stays a hit. This is the worst-case
+     reading (provisional): if Claude Code honors an allow inside a deny for writes,
+     that entry opens the path. So the entry must lie at or above the deny both as written and resolved, and
+     a glob clears only when no match of it that reaches the kept-out path lies strictly inside the deny:
+     each {a,b} alternative that reaches the path is judged alone; a trailing /** is a grant of the folder
+     before it and clears when that folder is at or above the deny; ~/top/* clears under a deny of
+     ~/top/d, since its only match that reaches a path there is the deny itself; a mid-path ** or a
+     wildcard component followed by more components that can reach inside the deny stays a hit.
+     UNRESOLVED forms: a file-tool rule written bare or with ./ (relative to the working directory), a bare
+     Edit or Write (every path), an Edit(~user/x) or sandbox entry naming another user's home, an added directory written relative, an entry that is not a
+     string, an entry holding a NUL character (which names no path). Each is reported as EXPOSED, naming the rule
+     and the file it lives in, with the reason. The check
+     does not resolve these forms yet, so it treats each as unplaced, and no deny clears it. A bare rule is
+     the one exception: it allows every path, so it is broader than any deny, and it is dropped where an
+     Edit(...) deny covers every kept-out path. The remedy the line gives fits its case: for a bare rule,
+     narrow it to a ~/ or // path or add that Edit deny; for an entry that is not a string, remove it or
+     replace it with a path string; for any other form, write it as a ~/ or // path, or as /x for a path
+     under ~/.claude.
+     KEYS THAT OPEN EVERY PATH, each its own EXPOSED line when present in a settings source read and a keptOut
+     row exists, whatever else clears: sandbox.filesystem.default "allow", permissions.defaultMode
+     "bypassPermissions". sandbox.filesystem.disabled true is one line naming every source read that sets it:
+     the settings file, a managed file and a launch folder's repository file, a quoted "true" counting in each.
+     SANDBOX OFF is one too. Of the managed files, the last that
+     sets a boolean counts, and a quoted "true" or "false" (lower case only) counts as that boolean, as Claude
+     Code reads it; any other managed value is ignored. A managed false is a line naming the file. A managed
+     true gives no line only when the settings file says true too, else a line naming the file: under Claude
+     Code's default managedSourcesBehavior (first-wins), a server-managed setting or a macOS profile that holds
+     any policy key outranks the managed files and sets them aside, and this check cannot see either. With no
+     managed boolean, the settings file decides: false is a line, and so is a missing or non-boolean value,
+     since Claude Code's default is off. The fix is to set it to true; removing a false leaves it unset.
+     LAUNCH FOLDERS. A repository settings file outranks the user settings, so for each seat with a
+     canonicalLaunchDir in the fleet record (relative to $FLEET_ROOT, else ~/Devel, as fleet-canonicals reads
+     it), the check reads that folder's .claude/settings.json and .claude/settings.local.json, and the same two
+     in the repository root above it (the project's path in the record), in each Git root above it (every
+     folder holding a .git entry, the home folder left out above the nearest) and, where such a .git is a file naming
+     a linked worktree, in the main checkout.
+     Claude Code's settings page says a session started in a subfolder reads the root's settings.local.json,
+     and a session in a worktree reads the main checkout's; the check reads both files in each (an
+     over-report). Each is a source like the settings file: every entry and key above is read, a rule's /x and
+     a relative sandbox entry against the launch folder (the session's primary working directory, where that
+     page anchors them), the file's .claude folder and its parent, and the line names the file and the seat as
+     the place to fix. The file's own denies clear its hits, and so do the
+     settings file's denies that hold in every reading; its denies never clear the settings file's hits. Under
+     an admin-required sandbox a repository file's sandbox entries and added directories are ignored, but they
+     are still reported here (an over-report). A sandbox.enabled present and not true (false, a quoted "true",
+     any other value) is an EXPOSED line naming the file and the seat. It says whether the managed settings make
+     the file inert: a managed true outranks it, but this check cannot see server-managed settings or a macOS
+     profile, so the line stays. An admin-required sandbox sets aside a repository's sandbox.enabled false only
+     where the managed settings also set sandbox.enabled to true (Claude Code's sandbox-admin-config page). A
+     file that exists and cannot be read, is not a JSON object or is a named pipe, device or socket, a .git
+     entry that cannot be read, a failed fleet-decl call and a fleet record with no fleet-decl on PATH are each
+     a line on stderr naming it when the kept-out check reads them; a key of the wrong type in a file (an
+     allowWrite that is a string) stops the reading of that file only, the same way. The rest is still read and
+     printed, and the run exits 2. A sandbox placeholder (a link to /dev/null, an empty read-only file, an
+     empty folder) is no line: it reads as no file, with a note, and the run exits 0, or 1 with findings. The INERT
+     reading of a declared file that no launch folder holds passes over a dangling link and a file holding [1]
+     (exit 0, empty stderr). --no-repos, or no fleet record, skips them with a note.
+     LIMITS. The check over-reports rather than miss a path, except in these ways: a symlink inside a granted
+     folder that leads into or above a kept-out path (with Edit(~/**) and a deny of ~/kept, a write to
+     ~/lnk/sub, where ~/lnk leads to ~/kept, reaches a kept-out ~/kept/sub, and the hit is cleared), a symlink
+     matched by a pattern with ** (other than a trailing /**), which is not expanded against the disk,
+     sandbox.excludedCommands (a command run outside the sandbox can write any path), the session's working
+     directory and --add-dir (each a write root), and
+     a Git root found only through GIT_DIR or GIT_WORK_TREE, since the check finds it by its .git entry (the walk
+     also ignores GIT_CEILING_DIRECTORIES and a file system boundary). Four more classes are known and not fixed:
+     a malformed repository file in the INERT reading (a dangling link and a file holding [1] each exit 0, an
+     allowWrite that is a number stops the run with a TypeError, and an allowWrite that is a string is read one
+     character at a time); a parent key of the wrong type ("sandbox": "x") read as absent with no line, and a
+     key of the wrong type that hides every other grant of its source; a deny that clears a hit through a symlink,
+     which is compared as written for a file-tool hit and as written and resolved for an allowWrite hit, and
+     which the example above does not square with, so a hit cleared through a link is unverified; and a seat
+     launched in a subfolder of a linked worktree, whose main checkout's file is read against the launch folder
+     with no check that Claude Code anchors it there, and a worktree of a bare repository (a commondir that is
+     not <main>/.git), whose container has no main checkout to read.
+     FIXING. A hit from allowWrite or an added directory in the user settings: change it where the settings are
+     made (the domain's fragment, or the base data), because the apply overwrites the arrays it declares. A
+     permissions.allow rule there: also delete it from the live file, because the apply only appends to
+     permissions.allow and never removes a rule. In another --settings file the line says to change that file
+     itself, which the apply does not write; in a repository file, to change it where that file is made. A glob is matched by fleet-canonicals' matcher (*, ?, [..], {a,b} within a component, **
+     across components), loaded from that tool's file, not copied. On macOS, whose file system ignores case by
+     default, that matcher also matches a component that differs only in case, so ~/Notes/** reaches a kept-out
+     ~/notes/x there; Linux compares case exactly. Whether a deny covers a path is still compared by exact
+     case, so on macOS a deny that differs from the path in case clears nothing (an over-report). NOT READ:
+     sandbox.excludedCommands and sandbox.allowUnsandboxedCommands in the settings file (a command run outside
+     the sandbox can write any path), the session's working directory (a write root), managed settings (apart
+     from sandbox.enabled, sandbox.filesystem.disabled and the admin-required keys below), a repository
+     settings file other than those LAUNCH FOLDERS names, a Git root found only through GIT_DIR or
+     GIT_WORK_TREE, --add-dir, a symlink inside a granted folder that leads into or above a kept-out path, a
+     symlink matched by a pattern with **, and every other source of a write root;
+  4. (EXPOSED, too) each write entry that reaches the git hooks or config of another repository (GIT HOOKS AND
+     CONFIG, below), whether or not any row is keptOut;
+  5. where the sandbox is ADMIN-REQUIRED, each grant in a repository settings file
      the fleet record declares, which Claude Code then ignores (below).
+
+FOLDERS NOT CHECKED. ~/.dotlocal/sandbox-grants/skip, which the domain supplies, names folders that `check` must
+not look into, one absolute or ~/ path a line; blank lines and lines starting with # are ignored. No pattern, no . or
+.. component, no # or final } in a path, and no second path on a line (whitespace, a comma or a semicolon followed by
+/ or ~/). A declared folder that does not exist says so on its NOT CHECKED line. check opens, lists and stats nothing in such a folder, whether it gets there
+by the path, by a link, through a grant above or inside it, or through a .git file or a setting that names a place in
+it; where the folder or a parent of it is a link, the real path is declared too. It looks at the folder's own name,
+to tell a link. Each folder is a NOT CHECKED line on every run, before the other lines. That line is no finding and
+does not change the exit status; the clean summary and each git line of a grant that reaches the folder say that the
+folder was not checked. A file that exists and cannot be read, a link that leads nowhere at any part of its path, or
+a line that is not such a path, is exit 2 before anything is walked, and nothing else prints. No file means no folder.
+A managed settings file that lies in or leads into a declared folder is exit 2. LIMITS: a bind mount of the folder elsewhere is
+not told apart; a program the check starts (fleet-decl, which reads the record) is not held by this list; and a
+composed launch setting does not show a grant that the launcher makes only for a folder it finds, where that folder
+is a declared one or lies in one.
+
+COMPOSED LAUNCH SETTINGS. For each seat the fleet record gives a canonicalLaunchSettings, the check composes what a
+launch of it passes with --settings, by calling fleet-canonicals' compose_settings (the seat's launch file, the
+record's reach and the request queue's grants), and reads that as one more source, "the composed launch settings of
+seat X". Every rule of 3 and 4 applies to it. A rule's /x and a relative sandbox entry in it are read against the
+seat's launch folder and ~/.claude. Its own denies and the settings file's clear its hits; its denies never clear
+another source's. An entry the launcher added from the record is said to be. A seat whose settings cannot be composed
+is a line on stderr naming it and why, and the run exits 2. A seat with no canonicalLaunchSettings is not composed:
+one note line names each such seat of the record as not checked here, and it does not change the exit status.
+--no-repos composes nothing and names no seat.
+
+GIT HOOKS AND CONFIG. A hook, or a command named in a repository's config, runs for whoever next runs git there,
+outside any sandbox, and Claude Code protects hooks and config only in the repository a session started in. So every write entry
+of every source above (allowWrite, a file-tool allow rule, an added directory) that reaches another repository's
+hooks folder, its config, a commondir file that is there, its config.worktree (with extensions.worktreeConfig on) or
+the folder its core.hooksPath names, and is not cleared as in 3, is EXPOSED: one line for each entry, naming it, its
+file, the count of repositories it exposes and, if its path is short, one of them. A commondir file that is there has a
+line of its own. `check --all` prints one line for each entry and repository instead, with what it reaches and the
+Edit(...) deny that would close it, or says to narrow the grant where the entry lies inside what it reaches, since no
+deny clears that.
+--all changes no other line but the OPEN one's list (THE COMMONDIR FILE) and not the exit status. The tool changes
+nothing. A grant with each of them denied has no line of its own; any the check finds left out is reported.
+WHAT THE GIT PART IS. A list of what the check found, and no proof that there is nothing else: it copies Git's rules,
+and a session can change what it reads. Every run of check that gives a result says so, on a GIT PART line, with findings or without. The label and exit status 1 are
+those of the kept-out finding, which this is the same fault as: a write entry over a place no session should write.
+ANOTHER repository: for a seat's composed settings and for a repository settings file, the repository of the launch
+folder (in a linked worktree, the main repository's Git directory) is the session's own. Its hooks and config are not
+reported when it is that of every seat that reads the source; its commondir files are judged as below. The nearest .git
+at or above the launch folder decides. It exempts where it is a Git directory with a HEAD, or a file or link whose
+target lies in that folder or names it back (a worktree's gitdir file, a submodule's core.worktree); any other is
+reported (KNOWN GAPS says what this does not stop). The settings file
+reaches sessions started anywhere, so for it every repository is another.
+REPOSITORIES FOUND: every folder or file named .git, whatever is in it, a link that leads nowhere included; every
+folder that looks like a bare repository (a HEAD, whatever it is, beside objects and refs folders or a commondir); at
+or above the literal start of an entry and up to four folders below it, the folders under a Git directory's modules/
+getting the four anew; the folder a .git file names, the repository above a worktree's record and the folder a
+commondir names; and each project the fleet record names, at any depth. Nothing found ends the search below it. A .git
+entry, a config or a worktrees/ folder that cannot be read, a folder under a grant that cannot be listed, and a search
+cut off after 2000000 names are each an EXPOSED line that no deny clears, and the line says what clears it: make it
+readable, remove or narrow the grant, or name the folder in ~/.dotlocal/sandbox-grants/skip. A folder that belongs to
+another user and that this one cannot enter, where no session of this user can write, is a NOT LISTED line instead: no
+finding, exit status unchanged, and the summary beside it is not clean. The search follows no symlink below the folder it
+starts at, and lists no network mount.
+KNOWN GAPS of the git part, a list that is not complete:
+- A session can plant a .git in its launch folder, or a gitdir file, so that another repository counts as its own.
+- A folder whose mode hides what is in it, and a grant that is itself a link into a Git folder.
+- A seat's own repository, where the seat has no settings source, or its launch folder holds a planted .git.
+- A core.hooksPath folder outside its repository, reached by a grant that does not itself lead to that repository
+  (one repository is enough), and a config that starts with a byte-order mark.
+- A repository deeper than the search goes that neither the record names nor a .git file leads to, one a symlink in a
+  granted folder leads to, a network mount, and the submodules below such a depth.
+- A grant that names HEAD beside commondir is counted in the OPEN line, not reported as naming only that file.
+- A core.hooksPath set outside the repository's own config (the user's Git configuration, an include), a .git file
+  that a grant lets a session rewrite, and the config.worktree of a linked worktree.
+- A session that renames a whole .git folder and puts another in its place. That route is not measured.
+
+THE COMMONDIR FILE. A write of a repository's .git/commondir can point Git at another folder's hooks and config.
+One that is there is unusual and a sign of trouble. Each commondir, a linked worktree's record included
+(worktrees/<name>/commondir, whether or not the grant reaches its checkout), is read one way: a plain file, no link
+followed, 4096 bytes at most, and only the line ends stripped, as Git strips them.
+A record that names the repository above it, as Git writes it, is no finding.
+One that names its own Git directory (a dot, or a path to it with no .. after a name) is EXPOSED like the targets
+above, on a line of its own, until a deny covers it. Any other one, or one that is not a plain file or cannot be
+read, is EXPOSED whatever is denied, one line for each: it says where the file points, to run no Git command in that
+checkout, and to have a person look at the file. That holds for a session's own repository too, where the check finds
+it.
+A grant that names only commondir files (it reaches them, no HEAD beside them and no other target), there or
+not, is EXPOSED unless a deny covers them, with the advice to remove the grant, in a session's own repository that the check finds too.
+Where a repository's file is missing, or a record names its repository, and a wider grant reaches it, the route is not
+closed yet: the sandbox holds a deny of a missing path with an empty file, and Git fails on an empty commondir. So
+such a file that no deny clears is in no EXPOSED line. Each run prints one OPEN line in all, with the count of
+repositories and the reason; `check --all` lists them under it. The count holds the sessions' own repositories that
+the check finds, and it misses some (KNOWN GAPS); a session may be able to write one's commondir, and nobody has shown
+that it can create the file there. The line changes no exit
+status, and the summary beside it does not call the result clean. Once the route is closed, each repository is a finding again.
 
 ADMIN-REQUIRED. Claude Code's name for a sandbox whose escape hatch an administrator has closed: any
 managed source (managed-settings.json, then each managed-settings.d/*.json) setting
@@ -24,35 +249,54 @@ sandbox.allowUnsandboxedCommands to false, or sandbox.network.allowManagedDomain
 is, a repository's .claude/settings.json and .claude/settings.local.json grant nothing: their write,
 command and host entries, and permissions.additionalDirectories, are ignored; their deny rules still
 apply. A grant every seat needs belongs in the user settings (the domain's settings fragment); one a
-single seat needs, in that seat's launch file (the fleet record's canonicalLaunchSettings, passed with
---settings). A seat launched with --settings carrying allowUnsandboxedCommands: false is admin-required
-too; this tool reads only the machine's managed settings, so it cannot see that case.
+single seat needs, in that seat's launch file (the fleet record's canonicalLaunchSettings, which
+fleet-canonicals composes into the inline --settings the seat is launched with). A seat launched with --settings carrying allowUnsandboxedCommands: false is admin-required
+too, unless the managed
+settings set it true: for a seat whose composed launch settings carry it, each grant in a declared repository file
+in that seat's launch folder or above it (LAUNCH FOLDERS) is an INERT line naming the seat.
 
 THE REPOSITORY FILES are the ones claude-project-settings writes: each project's
 <path>/.claude/settings.local.json (claudeLocalSettings) and each declared directory's
 <path>/<dir>/.claude/settings.json (claudeDirSettings), found through fleet-decl from the record at
-$FLEET_RECORD (default ~/Devel/mani.yaml). No record, or no fleet-decl, skips this part with a note.
+$FLEET_RECORD (default ~/Devel/mani.yaml). No record skips this part with a note; a record with no
+fleet-decl on PATH to read it is a line on stderr, and the run exits 2.
 
     sandbox-grants list      the in-session rows, one per line: tool, kind, value
-    sandbox-grants list --all  every row, with in-session or not
+    sandbox-grants list --all  every row, with in-session or not, and `kept out of sessions` on a keptOut row
 
-Exit status: 0 nothing to report; 1 findings; 2 bad usage, or a file it must read is unreadable or
-malformed (the grants copy, the user settings, a managed file, the fleet record).
+Exit status (a NOT CHECKED, NOT LISTED or OPEN line changes none, so 0 can come with any of them): 0 nothing to report in what is read (for the kept-out check: none of the sources above reaches a
+keptOut row; the sources not read, the working directory among them, can still. For the git part: it found nothing to
+report, which does not show that there is nothing); 1 findings; 2 bad usage, a seat whose launch settings cannot be composed, or a
+file it must read is unreadable or malformed (the grants copy, the settings file, a managed file, the fleet
+record; a launch folder's file, a .git entry, the record read for the launch folders, or a missing fleet-decl
+beside a record is a line, and every other line still prints), or the kept-out check could not run because fleet-canonicals is missing or does not load (the other
+lines still print first).
 
 Files: the grants copy at $SANDBOX_GRANTS_FILE, default ~/.local/share/dotfiles/sandbox-grants.json;
 the user settings at ~/.claude/settings.json; the managed directory /etc/claude-code (Linux) or
 /Library/Application Support/ClaudeCode (macOS). Each has a flag above, for tests and for reading
-another copy. Python 3.9 standard library only.
+another copy. The list of folders not checked, ~/.dotlocal/sandbox-grants/skip, has no flag: a run cannot be pointed
+away from it. Python 3.9 standard library only.
 """
 
+import builtins
+import errno
 import glob
+import importlib.machinery
+import importlib.util
+import io
+import itertools
 import json
 import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
+
+# Loading fleet-canonicals for its matcher would otherwise write a __pycache__ directory beside it.
+sys.dont_write_bytecode = True
 
 ARRAYS = {
     "write": ("filesystem", "allowWrite"),
@@ -60,11 +304,15 @@ ARRAYS = {
     "host": ("network", "allowedDomains"),
 }
 WRITE_PATH = re.compile(r"^~/[A-Za-z0-9._/-]+$")
-USAGE = "usage: sandbox-grants check [--grants F] [--settings F] [--managed-dir D] [--no-repos] | list [--grants F] [--all]"
+USAGE = "usage: sandbox-grants check [--grants F] [--settings F] [--managed-dir D] [--no-repos] [--all] | list [--grants F] [--all]"
 
 
 class Unreadable(Exception):
     pass
+
+
+class MatcherUnavailable(Unreadable):
+    """fleet-canonicals, whose matcher the kept-out check needs, is missing or cannot be loaded."""
 
 
 def home_path(p):
@@ -72,14 +320,257 @@ def home_path(p):
     return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
 
 
+def printable(text):
+    """TEXT with every character that is not printable written as an escape, so that nothing read from a file or a
+    file name can end a line, move the cursor or stop the output: control and format characters, newlines, and
+    the bytes that are not UTF-8 (kept by surrogateescape, shown as \\xNN)."""
+    return "".join(c if c.isprintable() else
+                   "\\x%02x" % (ord(c) - 0xdc00) if "\udc80" <= c <= "\udcff" else repr(c)[1:-1] for c in text)
+
+
+def emit(text, stream=None):
+    """Print TEXT in whatever encoding the stream has; what it cannot encode is written as an escape."""
+    stream = stream or sys.stdout
+    encoding = stream.encoding or "utf-8"
+    print(text.encode(encoding, "backslashreplace").decode(encoding), file=stream)
+
+
+def say(text, stream=None):
+    """Print TEXT as one line, with everything in it that is not printable escaped."""
+    emit(printable(text), stream)
+
+
+# ---- the folders the domain declares as not checked ------------------------------------------------------------
+SKIP_FILE = "~/.dotlocal/sandbox-grants/skip"
+SKIP_PATTERN_CHARS = "*?[{"
+
+
+class Skips:
+    """The folders declared in SKIP_FILE, and the test of whether a call on a path would look into one. install()
+    puts that test under every call of this process that opens, lists or stats a path, the calls of the modules it
+    loads included, so no caller has to remember it. A turned-away call fails as on a missing path."""
+
+    def __init__(self, folders=()):
+        self.lstat, self.readlink = os.lstat, os.readlink
+        # macOS's file system ignores case by default, so there one folder has many spellings.
+        self.fold = str.casefold if sys.platform == "darwin" else str
+        self.shown = [home_path(f) for f in folders]
+        self.paths, self.parts, self.links = [], [], {}  # paths: (path, how the declaration shows it)
+        self.absent = set()  # the declarations (as shown) under which no folder exists
+        for f in folders:
+            self.add(f, home_path(f))
+        # A declared folder may be a link, or lie behind one: its real path is declared with it. This follows the
+        # folder's own name, and never goes into a folder already declared.
+        for f in folders:
+            blocked, real = self.walk(f, True, own=self.split(f))
+            # Said only where the walk got an answer: it never looks inside a folder declared beside this one.
+            if not blocked and real is None and self.gone:
+                self.absent.add(home_path(f))
+            elif real is not None:
+                self.add(real, home_path(f))
+
+    def split(self, path):
+        return [self.fold(c) for c in path.split("/") if c]
+
+    def add(self, path, shown):
+        if (path, shown) not in self.paths:
+            self.paths.append((path, shown))
+            self.parts.append(self.split(path))
+
+    def inside(self, comps, own=None):
+        comps = [self.fold(c) for c in comps]
+        return any(comps[:len(p)] == p and not comps == p == own for p in self.parts)
+
+    def walk(self, path, follow, own=None):
+        """(True, None) when a call on PATH would reach a declared folder or anything in one; else (False, the
+        real path, or None where it cannot be followed to the end). It goes a name at a time, as the kernel
+        does, and tests each step BEFORE it looks at it. FOLLOW: a link as the last name is followed. OWN is a
+        declared folder whose own name may be looked at."""
+        todo = [c for c in os.path.join(os.getcwd(), path).split("/") if c]
+        done, hops = [], 0
+        self.gone = False  # True when the walk stops at a name that is not there
+        while todo:
+            c = todo.pop(0)
+            if c == ".":
+                continue
+            if c == "..":
+                del done[-1:]
+                continue
+            done.append(c)
+            if self.inside(done, own):
+                return True, None
+            if not todo and not follow:
+                break
+            step = "/" + "/".join(done)
+            if step not in self.links:
+                try:
+                    self.links[step] = self.readlink(step) if stat.S_ISLNK(self.lstat(step).st_mode) else None
+                except OSError as e:
+                    self.gone = e.errno in (errno.ENOENT, errno.ENOTDIR)
+                    return False, None
+            target = self.links[step]
+            if target is not None:
+                hops += 1
+                if hops > 40:
+                    return False, None
+                done = [] if target.startswith("/") else done[:-1]
+                todo = [x for x in target.split("/") if x] + todo
+        return self.inside(done, own), "/" + "/".join(done)
+
+    def holds(self, path, follow=True):
+        return bool(self.parts) and self.walk(os.fsdecode(path), follow)[0]
+
+    def install(self):
+        def guarded(mod, name, follows):
+            real = getattr(mod, name)
+
+            def call(path=".", *args, **kwargs):
+                if not isinstance(path, int):
+                    follow = follows and kwargs.get("follow_symlinks", True)
+                    if name == "open" and mod is os and args and args[0] & os.O_NOFOLLOW:
+                        follow = False
+                    if self.holds(os.fspath(path), follow or os.fsdecode(path).endswith("/")):
+                        raise FileNotFoundError(errno.ENOENT, "in a folder declared as not checked", path)
+                return real(path, *args, **kwargs)
+
+            setattr(mod, name, call)
+
+        if self.parts:
+            for name, follows in (("lstat", False), ("readlink", False), ("stat", True), ("access", True),
+                                  ("listdir", True), ("scandir", True), ("open", True)):
+                guarded(os, name, follows)
+            guarded(builtins, "open", True)
+            guarded(io, "open", True)
+
+
+SKIPS = Skips()
+
+
+def skip_problem(line):
+    """Why LINE is not an entry of SKIP_FILE, or None."""
+    if not (line.startswith("/") or line.startswith("~/")):
+        return "it is not an absolute path or a ~/ path"
+    if any(c in line for c in SKIP_PATTERN_CHARS):
+        return "it holds a pattern character (%s)" % " ".join(SKIP_PATTERN_CHARS)
+    if "\0" in line:
+        return "it holds a NUL character"
+    if "#" in line:
+        return "a comment goes on its own line"
+    if re.search(r"[\s,;]~?/", line):
+        return "it holds a second path, and each path goes on its own line"
+    if line.endswith("}"):
+        return "it ends in a }"
+    if any(c in (".", "..") for c in line.split("/")):
+        return "it holds a . or .. component"
+    return None
+
+
+def load_skips():
+    """The folders SKIP_FILE declares, as absolute paths; [] when there is no such file. Anything else that stops
+    the reading, or a line that is not one path, is Unreadable: a folder left out of the list would be walked."""
+    f = os.path.expanduser(SKIP_FILE)
+    try:
+        os.lstat(f)
+    except FileNotFoundError:
+        part = os.path.dirname(f)
+        while os.path.dirname(part) != part:
+            if os.path.islink(part) and not os.path.exists(part):
+                raise Unreadable("the list of folders not checked, %s, lies behind a link that leads nowhere" % SKIP_FILE)
+            part = os.path.dirname(part)
+        return []
+    except OSError as e:
+        raise Unreadable("the list of folders not checked, %s, could not be read: %s" % (SKIP_FILE, e.strerror or e))
+    try:
+        text = read_regular(f)
+    except (OSError, ValueError) as e:
+        raise Unreadable("the list of folders not checked, %s, could not be read: %s" % (SKIP_FILE, e))
+    out = []
+    for n, line in enumerate(text.split("\n"), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        why = skip_problem(line)
+        if why:
+            raise Unreadable("%s line %d is not one folder's path (%s): %s" % (SKIP_FILE, n, why, json.dumps(line)))
+        out.append(re.sub("^/+", "/", os.path.normpath(os.path.expanduser(line))))
+    return out
+
+
+def read_regular(path, errors="strict"):
+    """The text of PATH, opened only when it is a regular file (or a link to one): a named pipe, device or socket
+    is refused before it is read, since opening a pipe waits for a writer and a device may never end."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        with os.fdopen(fd, encoding="utf-8", errors=errors) as fh:
+            fd = None
+            return fh.read()
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def load_json(path, what):
     try:
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+        return json.loads(read_regular(path))
     except FileNotFoundError:
         raise Unreadable("%s %s does not exist" % (what, home_path(path)))
     except (OSError, ValueError) as e:
         raise Unreadable("%s %s could not be read: %s" % (what, home_path(path), e))
+
+
+def file_kind(f):
+    """How F stands, by lstat and stat only (nothing is opened): "absent"; "dangling" (a link whose target is not
+    there); "placeholder" (the forms the Claude Code sandbox puts at a protected name that is missing: a link to
+    /dev/null, a 0-byte file with no write bit, an empty folder); "folder"; "special" (a named pipe, device or
+    socket, or a link to one); "file" (a regular file, or a link to one). OSError for any other failure."""
+    try:
+        st = os.lstat(f)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent"
+    if stat.S_ISLNK(st.st_mode):
+        try:
+            st = os.stat(f)
+        except (FileNotFoundError, NotADirectoryError):
+            return "dangling"
+    if stat.S_ISCHR(st.st_mode):
+        try:
+            if os.path.samestat(st, os.stat("/dev/null")):
+                return "placeholder"
+        except OSError:
+            pass
+        return "special"
+    if stat.S_ISREG(st.st_mode):
+        return "placeholder" if st.st_size == 0 and not st.st_mode & 0o222 else "file"
+    if stat.S_ISDIR(st.st_mode):
+        return "placeholder" if not os.listdir(f) else "folder"
+    return "special"
+
+
+def placeholder_note(f):
+    return ("%s is a sandbox placeholder (a link to /dev/null, an empty file with no write bit or an empty folder), "
+            "read as no file" % home_path(f))
+
+
+def note_once(notes, text):
+    if text not in notes:
+        notes.append(text)
+
+
+def not_regular(f, what):
+    return "%s %s is not a regular file (a named pipe, device or socket), so it was not opened" % (what, home_path(f))
+
+
+def is_git_dir(g):
+    """G has the look of a Git directory that has no .git name, a bare repository: a HEAD, whatever it is (a link
+    that leads nowhere included), beside objects and refs folders or a commondir. It adds repositories to what is
+    checked and never takes one away."""
+    if not os.path.lexists(os.path.join(g, "HEAD")):
+        return False
+    if os.path.isdir(os.path.join(g, "objects")) and os.path.isdir(os.path.join(g, "refs")):
+        return True
+    return os.path.lexists(os.path.join(g, "commondir"))
 
 
 def row_problem(r):
@@ -91,6 +582,11 @@ def row_problem(r):
             return "no %s" % k
     if not isinstance(r.get("inSession"), bool):
         return "inSession is not true or false"
+    if "keptOut" in r:
+        if not isinstance(r["keptOut"], bool):
+            return "keptOut is not true or false"
+        if r["keptOut"] and (r["inSession"] or r.get("kind") != "write"):
+            return "keptOut is true on a row that is in a session or is not a write path"
     v, kind = r["value"], r.get("kind")
     if kind == "write":
         if not WRITE_PATH.match(v) or ".." in v or "//" in v:
@@ -131,20 +627,38 @@ def managed_dir_default():
     return "/etc/claude-code"
 
 
-def admin_required(managed_dir):
-    """The managed sources that make the sandbox admin-required, as readable reasons; [] when none."""
-    # claude-project-settings reads the same rule for its warning; test-claude-project-settings-inert.py
-    # holds the two to one answer over the same managed files, so change both together.
+def managed_sources(managed_dir):
+    """Each managed settings file, in the order Claude Code merges them, with its data: managed-settings.json,
+    then each managed-settings.d/*.json by name, a later one overriding an earlier."""
     sources = []
     main = os.path.join(managed_dir, "managed-settings.json")
-    if os.path.exists(main):
+    dropins = os.path.join(managed_dir, "managed-settings.d")
+
+    def readable(src):
+        # A turned-away call reads as a missing file, which would pass for no managed setting.
+        if SKIPS.holds(src):
+            raise Unreadable("the managed settings %s lie in or lead into a folder declared as not checked, so they "
+                             "were not read" % home_path(src))
+        return src
+
+    if os.path.exists(readable(main)):
         sources.append(main)
-    sources += sorted(glob.glob(os.path.join(managed_dir, "managed-settings.d", "*.json")))
-    reasons = []
+    sources += [readable(src) for src in sorted(glob.glob(os.path.join(readable(dropins), "*.json")))]
+    out = []
     for src in sources:
         data = load_json(src, "the managed settings file")
         if not isinstance(data, dict):
             raise Unreadable("the managed settings file %s is not a JSON object" % src)
+        out.append((src, data))
+    return out
+
+
+def admin_required(managed_dir):
+    """The managed sources that make the sandbox admin-required, as readable reasons; [] when none."""
+    # claude-project-settings reads the same rule for its warning; test-claude-project-settings-inert.py
+    # holds the two to one answer over the same managed files, so change both together.
+    reasons = []
+    for src, data in managed_sources(managed_dir):
         if dig(data, ("sandbox", "allowUnsandboxedCommands")) is False:
             reasons.append("%s sets sandbox.allowUnsandboxedCommands to false" % src)
         if dig(data, ("sandbox", "network", "allowManagedDomainsOnly")) is True:
@@ -154,7 +668,7 @@ def admin_required(managed_dir):
 
 def fleet_decl(args):
     p = subprocess.run(["fleet-decl"] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       universal_newlines=True)
+                       encoding="utf-8", errors="surrogateescape")
     if p.returncode == 0:
         return p.stdout
     if p.returncode == 1:
@@ -163,15 +677,26 @@ def fleet_decl(args):
                      % (" ".join(args), p.returncode, p.stderr.strip()))
 
 
-def repository_files():
-    """(project, file) for each repository settings file the fleet record declares, on this machine."""
+def fleet_context():
+    """(root, None) when the fleet record and fleet-decl are there, ROOT the folder each project's path is
+    relative to; (None, why) when there is no record. A record with no fleet-decl to read it is Unreadable: the
+    repository files it names cannot be found, so the run cannot be clean."""
     record = os.environ.get("FLEET_RECORD") or os.path.expanduser("~/Devel/mani.yaml")
     root = os.environ.get("FLEET_DEVEL_ROOT") or os.path.dirname(record)
     if not os.path.exists(record):
         return None, "no fleet record at %s" % home_path(record)
     if not shutil.which("fleet-decl"):
-        return None, "fleet-decl is not on PATH"
+        raise Unreadable("the fleet record %s exists, but fleet-decl, which reads it, is not on PATH, so the "
+                         "repository settings files it names were not read" % home_path(record))
     os.environ["FLEET_RECORD"], os.environ["FLEET_DEVEL_ROOT"] = record, root
+    return root, None
+
+
+def repository_files():
+    """(project, file) for each repository settings file the fleet record declares, on this machine."""
+    root, why = fleet_context()
+    if root is None:
+        return None, why
     projects = []
     for key in ("claudeLocalSettings", "claudeDirSettings"):
         for p in fleet_decl(["--projects-with", key]).split():
@@ -192,6 +717,888 @@ def repository_files():
     return files, None
 
 
+LAUNCH_FOLDER = "the launch folder of seat %s"
+REPOSITORY_ROOT = "the repository root above the launch folder of seat %s"
+GIT_ROOT = "the Git root above the launch folder of seat %s"
+MAIN_CHECKOUT = "the main checkout of the worktree that holds the launch folder of seat %s"
+
+
+def git_roots(folder, errors, notes):
+    """(top, mains) for each folder at or above the real path of FOLDER (Git works from the working directory's real
+    path, so a launch folder that is a link walks the folders above its target) that holds a .git entry, any folder
+    or file. None ends the walk, so an entry planted below a repository root does not hide that root; the home folder
+    is left out above the first, since its .claude is the user settings'. MAINS are the main checkouts of a .git file
+    that names a linked worktree (<main>/.git/worktrees/<id>, by where it lies or by its commondir). A .git that is a
+    dangling link or a sandbox placeholder is passed over, the latter noted in NOTES. A .git entry, or a worktree's
+    commondir, that cannot be read, or is a named pipe, device or socket (never opened), is appended to ERRORS.
+    GIT_DIR, GIT_WORK_TREE, GIT_CEILING_DIRECTORIES and a file system boundary are not read."""
+    out = []
+    d, home = os.path.realpath(folder), os.path.realpath(os.path.expanduser("~"))
+    while True:
+        g = os.path.join(d, ".git")
+        try:
+            kind = file_kind(g)
+        except OSError as e:
+            errors.append("the Git entry %s could not be read: %s" % (home_path(g), e.strerror or e))
+            kind = None
+        if kind == "special":
+            errors.append(not_regular(g, "the Git entry"))
+        if kind == "placeholder":
+            note_once(notes, placeholder_note(g))
+        elif kind in ("file", "folder") and (not out or d != home):
+            out.append((d, main_checkouts(d, g, errors) if kind == "file" else []))
+        parent = os.path.dirname(d)
+        if parent == d:
+            return out
+        d = parent
+
+
+def main_checkouts(d, g, errors):
+    """The main checkouts that the .git file G, in the folder D, leads to (git_roots)."""
+    target, why = gitdir_file(g)
+    if why:
+        errors.append("the Git entry %s %s" % (home_path(g), why))
+        return []
+    gitdir = follow_path(d, target)
+    records = os.path.dirname(gitdir)
+    commons = [os.path.dirname(records)] if os.path.basename(records) == "worktrees" else []
+    kind, name = read_commondir(gitdir)
+    if kind == "ok":
+        commons.append(follow_path(gitdir, name))
+    elif kind == "bad":  # a submodule's or a plain gitfile has none
+        errors.append("the worktree record %s could not be read: it %s"
+                      % (home_path(os.path.join(gitdir, "commondir")), name))
+    mains = [os.path.dirname(c) for c in commons if os.path.basename(c) == ".git"]  # else a bare repository
+    return [m for m in dict.fromkeys(mains) if m != d]
+
+
+def read_repository_file(f, errors, notes):
+    """The settings in the repository file F; None when F is absent or a sandbox placeholder (noted in NOTES), or when
+    it exists and cannot be read, is not a regular file or is not a JSON object, which is appended to ERRORS so the
+    run cannot be clean."""
+    try:
+        kind = file_kind(f)
+    except OSError as e:
+        errors.append("the repository settings file %s could not be read: %s" % (home_path(f), e.strerror or e))
+        return None
+    if kind == "absent":
+        return None
+    if kind == "placeholder":
+        note_once(notes, placeholder_note(f))
+        return None
+    if kind == "special":
+        errors.append(not_regular(f, "the repository settings file"))
+        return None
+    if kind == "dangling":
+        errors.append("the repository settings file %s is a symlink whose target cannot be reached" % home_path(f))
+        return None
+    try:
+        data = load_json(f, "the repository settings file")
+    except Unreadable as e:
+        errors.append(str(e))
+        return None
+    if not isinstance(data, dict):
+        errors.append("the repository settings file %s is not a JSON object" % home_path(f))
+        return None
+    return data
+
+
+def launch_folder_files(errors, notes):
+    """(seat, file, data, where, launches) for each repository settings file (.claude/settings.json,
+    .claude/settings.local.json) that a seat's session may read: in its launch folder (the fleet record's
+    canonicalLaunchDir, relative to FLEET_ROOT, else ~/Devel, as fleet-canonicals reads it), in the repository root
+    above it (the project's path, read as repository_files reads it), in the Git root above it, and, in a linked
+    worktree, in the main checkout (git_roots). WHERE says which, for each seat; LAUNCHES are the launch folders of the
+    seats that read the file, each an anchor of a rule's /x and a relative sandbox entry, since Claude Code anchors
+    them at the session's primary working directory. Or (None, why) when there is no record. A repository file
+    outranks the user settings, so each is a source of the kept-out check. A file, a .git entry or a fleet-decl call
+    that cannot be read is appended to ERRORS and skipped, so the other files are still read."""
+    try:
+        root, why = fleet_context()
+    except Unreadable as e:
+        errors.append(str(e))
+        return [], None
+    if root is None:
+        return None, why
+    launch_root = os.environ.get("FLEET_ROOT") or os.path.expanduser("~/Devel")
+    try:
+        seats = {}
+        for line in fleet_decl(["--values", "canonical"]).splitlines():
+            project, _, name = line.partition("\t")
+            seats[project.strip()] = name.strip()
+        dirs = [(p.strip(), d.strip()) for p, _, d in (line.partition("\t") for line in
+                                                     fleet_decl(["--values", "canonicalLaunchDir"]).splitlines()) if d.strip()]
+    except Unreadable as e:
+        errors.append(str(e))
+        return [], None
+    found, order = {}, []
+    for project, d in dirs:
+        seat = seats.get(project) or project
+        folder = os.path.normpath(os.path.join(os.path.abspath(launch_root), d))
+        places = [(folder, LAUNCH_FOLDER)]
+        try:
+            path = fleet_decl(["--entry", project, "path"]).strip()
+        except Unreadable as e:
+            errors.append(str(e))
+            path = ""
+        if path:
+            top = os.path.normpath(path if path.startswith("/") else os.path.join(os.path.abspath(root), path))
+            if folder != top and folder.startswith(top.rstrip("/") + "/"):
+                places.append((top, REPOSITORY_ROOT))
+        roots = git_roots(folder, errors, notes)
+        for base, where in ([(top, GIT_ROOT) for top, _ in roots]
+                            + [(main, MAIN_CHECKOUT) for _, mains in roots for main in mains]):
+            if base and os.path.realpath(base) not in [os.path.realpath(b) for b, _ in places]:
+                places.append((base, where))
+        for base, where in places:
+            for name in ("settings.json", "settings.local.json"):
+                f = os.path.join(base, ".claude", name)
+                if f not in found:
+                    data = read_repository_file(f, errors, notes)
+                    found[f] = None if data is None else dict(seat=seat, data=data, wheres=[], launches=[])
+                    order.append(f)
+                e = found[f]
+                if e is None:
+                    continue
+                if where % seat not in e["wheres"]:
+                    e["wheres"].append(where % seat)
+                if folder not in e["launches"]:
+                    e["launches"].append(folder)
+    return [(found[f]["seat"], f, found[f]["data"], " and ".join(found[f]["wheres"]), found[f]["launches"])
+            for f in order if found[f]], None
+
+
+def composed_sources(fc, errors, notes):
+    """(seat, data, file_data, path, folder) for each seat the fleet record gives a canonicalLaunchSettings: DATA the
+    settings a launch of the seat passes with --settings, composed by fleet-canonicals' compose_settings itself,
+    FILE_DATA the seat's own launch file at PATH (what DATA holds beyond it, the launcher added from the record and
+    the request queue), FOLDER the folder the seat starts in. A seat whose settings cannot be composed is appended to
+    ERRORS. No record gives []; a seat with no canonicalLaunchSettings is not composed, and one line in NOTES names
+    every such seat."""
+    try:
+        root, _ = fleet_context()
+        if root is None:
+            return []
+        declared = [(p.strip(), rel.strip()) for p, _, rel in
+                    (line.partition("\t") for line in fleet_decl(["--values", "canonicalLaunchSettings"]).splitlines())
+                    if rel.strip()]
+        names, dirs = [{p.strip(): v.strip() for p, _, v in
+                        (line.partition("\t") for line in fleet_decl(["--values", key]).splitlines())}
+                       for key in ("canonical", "canonicalLaunchDir")]
+    except Unreadable as e:
+        errors.append(str(e))
+        return []
+    composable = {project for project, _ in declared}
+    unchecked = sorted(seat for project, seat in names.items() if seat and project not in composable)
+    if unchecked:
+        notes.append("launch settings not checked for the seat(s) with no canonicalLaunchSettings: %s"
+                     % ", ".join(unchecked))
+    if not declared:
+        return []
+    lacks = [n for n in COMPOSER_NAMES if not hasattr(fc, n)]
+    # Its own lines (a retired setting it drops) become notes, once each, though the file is read twice here.
+    fc.err = lambda text: note_once(notes, text.strip())
+    launch_root = os.path.abspath(os.environ.get("FLEET_ROOT") or os.path.expanduser("~/Devel"))
+    base = os.environ.get("FLEET_SEAT_SETTINGS_ROOT") or os.path.expanduser("~/.dotlocal")
+    out = []
+    for project, rel in declared:
+        seat = names.get(project) or project
+        try:
+            if lacks:
+                why = "fleet-canonicals lacks %s" % ", ".join(lacks)
+            else:
+                text, why = fc.compose_settings(seat, "/unused")
+            if why is None:
+                data = json.loads(text)
+                file_data = fc.seat_file_settings(seat)[0] or {}
+        except (Exception, SystemExit) as e:  # one seat's failure must not hide the others
+            why = "%s: %s" % (type(e).__name__, e)
+        if why is not None:
+            errors.append("the composed launch settings of seat %s could not be composed: %s" % (seat, why))
+            continue
+        folder = os.path.normpath(os.path.join(launch_root, dirs.get(project, "")))
+        out.append((seat, data, file_data, os.path.join(base, rel), folder))
+    return out
+
+
+# ---- git hooks and config that a write grant reaches ----------------------------------------------------------
+# A hook, or a command named in a repository's config, runs for whoever next runs git there, outside any sandbox.
+# Claude Code protects both only in the repository a session started in, so a write grant that reaches another
+# repository's opens a way out of the sandbox.
+GIT_WALK_DEPTH = 4     # folders below a grant that the search for repositories goes down
+GIT_WALK_CAP = 2000000 # names one search lists before it stops and says so; a large cache holds some 700000
+# A session that may write a repository's .git/commondir can point Git at another folder's hooks and config. Where
+# the file is not there, no safe way to close that is known: Git fails on the empty file the sandbox holds a deny of a
+# missing path with. While this is True, those repositories are one OPEN line in all, which changes no exit status.
+# Once the route is closed, set it to False: each repository then becomes a finding again, like every other target.
+# A commondir that is there is unusual and a sign of trouble: one that names its own Git directory is a finding until
+# a deny covers it, and any other one whatever is denied.
+COMMONDIR_ROUTE_OPEN = True
+COMMONDIR_BYTES = 4096  # the most that is read of a commondir file or a .git file
+EXAMPLE_LENGTH = 60    # the longest repository path a grant's one line shows as its example
+# Each path the search for repositories could not read, to the rest of its finding line. Filled by one run.
+UNREAD = {}
+UNREAD_WHY = ", so the check cannot say what a write grant reaches there; have a person look at it"
+# What clears a line about something not read, said on each.
+CLEARS = "to clear this line, %sremove or narrow the grant, or name the folder in " + SKIP_FILE
+# The folders that are another user's and that this one cannot enter, and so were not searched.
+NOT_LISTED = set()
+
+
+def out_of_reach(folder):
+    """The folder, FOLDER or one above it, that belongs to another user and that this one cannot enter, so that
+    nothing in it can be read or written by a session that runs as this user; else None."""
+    folder = os.path.realpath(folder)  # the folders above a link are not the ones above where it leads
+    while True:
+        try:
+            st = os.stat(folder)
+        except PermissionError:  # a folder above is closed: it is the one to name
+            folder = os.path.dirname(folder)
+            continue
+        except OSError:
+            return None
+        return folder if st.st_uid != os.geteuid() and not os.access(folder, os.X_OK) else None
+
+
+def read_bounded(path, follow):
+    """The bytes of the plain file PATH, COMMONDIR_BYTES + 1 at most. It never waits on a pipe, and with FOLLOW
+    false it opens no link. OSError for anything else."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | (0 if follow else os.O_NOFOLLOW))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a plain file")
+        return os.read(fd, COMMONDIR_BYTES + 1)
+    finally:
+        os.close(fd)
+
+
+def read_commondir(gitdir):
+    """("missing", None), ("ok", the path the file holds) or ("bad", what is wrong with it) for the commondir file of
+    GITDIR: the one reading of it. It follows no link to reach the file, reads a bounded length, and strips only
+    what Git strips, the line ends."""
+    f = os.path.join(gitdir, "commondir")
+    try:
+        mode = os.lstat(f).st_mode
+        if stat.S_ISLNK(mode):
+            return "bad", "is a link to %s" % json.dumps(os.readlink(f))
+        if not stat.S_ISREG(mode):
+            return "bad", "is not a plain file"
+        data = read_bounded(f, False)
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing", None
+    except OSError as e:
+        return "bad", "cannot be read (%s), so where it points is not known" % (e.strerror or e)
+    if len(data) > COMMONDIR_BYTES:
+        return "bad", "holds more than %d bytes, so where it points is not known" % COMMONDIR_BYTES
+    if b"\0" in data:
+        return "bad", "holds a NUL byte, so where it points is not known"
+    return "ok", os.fsdecode(data).rstrip("\r\n")
+
+
+def follow_path(base, name):
+    """NAME read from the folder BASE as the kernel reads it: normalized, or, where a .. goes back over a link and
+    the two differ, the real path."""
+    path = os.path.join(base, name)
+    plain = os.path.normpath(path)
+    if ".." in name.split("/") and os.path.realpath(plain) != os.path.realpath(path):
+        return os.path.realpath(path)
+    return plain
+
+
+def gitdir_file(path):
+    """(the folder the .git file PATH names, None), or (None, why it names none)."""
+    try:
+        data = read_bounded(path, True)
+    except OSError as e:
+        return None, "cannot be read (%s)" % (e.strerror or e)
+    text = os.fsdecode(data).rstrip("\r\n")
+    if len(data) > COMMONDIR_BYTES or "\0" in text or not text.startswith("gitdir: "):
+        return None, "is a file that names no gitdir"
+    return text[len("gitdir: "):], None
+
+
+def names_folder(name, gitdir, folder):
+    """The commondir content NAME, read from GITDIR, names FOLDER and cannot be made to name another one: it has no
+    .. after a name, and no link of the session's own choosing (the folder's path as found, its real path, and
+    either of those through a home folder that is a link)."""
+    steps = [c for c in name.split("/") if c not in ("", ".")]
+    if not name or ".." in list(itertools.dropwhile(lambda c: c == "..", steps)):
+        return False
+    target = os.path.join(gitdir, name)
+    home = os.path.expanduser("~")
+    forms = {folder, os.path.realpath(folder)}
+    for a, b in ((home, os.path.realpath(home)), (os.path.realpath(home), home)):
+        forms |= {b + f[len(a):] for f in forms if f.startswith(a + "/")}
+    if os.path.normpath(target) not in forms:
+        return False
+    try:
+        return os.path.samestat(os.stat(target), os.stat(folder))
+    except (OSError, ValueError):
+        return False
+
+
+def commondir_state(gitdir):
+    """(state, what it says) for the commondir file of GITDIR: ("missing", None); ("own", None) when it names that
+    folder itself; ("record", None) when GITDIR is a linked worktree's record, <repository>/worktrees/<name>, and it
+    names that repository; else ("elsewhere", a description), which also covers a file that is not a plain one or
+    cannot be read."""
+    kind, name = read_commondir(gitdir)
+    if kind == "missing":
+        return "missing", None
+    if kind == "bad":
+        return "elsewhere", name
+    if name == "." or names_folder(name, gitdir, gitdir):
+        return "own", None
+    records = os.path.dirname(gitdir)
+    above = os.path.dirname(records)
+    if (os.path.basename(records) == "worktrees" and os.path.lexists(os.path.join(above, "HEAD"))
+            and names_folder(name, gitdir, above)):
+        return "record", None
+    target = os.path.normpath(os.path.join(gitdir, name))
+    if os.path.realpath(target) == os.path.realpath(gitdir):
+        return "elsewhere", ("names %s, which leads to its own Git directory by a way that a write can change"
+                             % json.dumps(name))
+    return "elsewhere", "names %s (%s), which is not its own Git directory" % (json.dumps(name), home_path(target))
+
+
+def git_entry(entry):
+    """(Git directories, why) for the .git ENTRY, which is there, whatever it is. A folder, or a link to one, is the
+    Git directory. A file leads to the folder it names, to the folder that one's commondir names, and, where it lies
+    under <repository>/worktrees/, to that repository whatever its commondir says; a linked worktree's record as Git
+    writes it counts as that repository alone. WHY says why the entry leads nowhere the check can read, or is None."""
+    try:
+        mode = os.stat(entry).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return [], None if SKIPS.holds(entry) else "is a link that leads nowhere"
+    except OSError as e:
+        return [], "cannot be looked at (%s)" % (e.strerror or e)
+    if stat.S_ISDIR(mode):
+        return [os.path.normpath(entry)], None
+    if not stat.S_ISREG(mode):
+        return [], "is not a folder or a plain file"
+    target, why = gitdir_file(entry)
+    if why:
+        return [], why
+    gitdir = follow_path(os.path.dirname(entry), target)
+    if not os.path.isdir(gitdir):
+        return [], None if SKIPS.holds(gitdir) else "names %s, which is not a folder" % home_path(gitdir)
+    found = [] if commondir_state(gitdir)[0] == "record" else [gitdir]
+    records = os.path.dirname(gitdir)
+    if os.path.basename(records) == "worktrees" and os.path.lexists(os.path.join(os.path.dirname(records), "HEAD")):
+        found.append(os.path.dirname(records))
+    kind, name = read_commondir(gitdir)
+    if kind == "ok" and name:
+        common = follow_path(gitdir, name)
+        if os.path.isdir(common) and os.path.realpath(common) not in map(os.path.realpath, found):
+            found.append(common)
+    return found, None
+
+
+def add_repository(found, folder):
+    """Add to FOUND (Git directory -> working trees) the repository whose .git entry FOLDER holds, if any."""
+    entry = os.path.join(folder, ".git")
+    try:
+        os.lstat(entry)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as e:
+        closed = out_of_reach(folder)
+        if closed:
+            NOT_LISTED.add(closed)
+        else:
+            UNREAD[entry] = "cannot be looked at (%s)%s" % (e.strerror or e, UNREAD_WHY)
+        return
+    gitdirs, why = git_entry(entry)
+    if why:
+        UNREAD[entry] = why + UNREAD_WHY
+    for gitdir in gitdirs:
+        found.setdefault(gitdir, set()).add(folder)
+
+
+def add_bare(found, folder):
+    """Add to FOUND the repository that FOLDER is by its look (is_git_dir), and return whether it is one. A linked
+    worktree's record stands for the repository above it."""
+    if not is_git_dir(folder):
+        return False
+    record = commondir_state(folder)[0] == "record"
+    if record:
+        found.setdefault(os.path.dirname(os.path.dirname(folder)), set())
+    if not record or os.path.isdir(os.path.join(folder, "objects")):
+        found.setdefault(os.path.normpath(folder), set())
+    return True
+
+
+def search_down(top, found, notes):
+    """Add to FOUND each repository at or below TOP, breadth first, down GIT_WALK_DEPTH folders, following no symlink
+    and listing no network mount: each .git entry, and each folder with the look of a bare repository. Nothing found
+    ends the search below it. The folders under a Git directory's modules/ get the depth anew. A folder that cannot
+    be listed, and a search cut off after GIT_WALK_CAP names, are findings."""
+    queue, listed = [(top, 0)], 0
+    for folder, depth in queue:  # the list grows while it is read
+        if any(folder == m or folder.startswith(m.rstrip("/") + "/") for m in _MOUNTS):
+            continue
+        try:
+            with os.scandir(folder) as it:
+                entries = list(it)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            closed = out_of_reach(folder)
+            if closed:
+                NOT_LISTED.add(closed)
+            else:
+                UNREAD[folder] = ("cannot be listed (%s), so a repository in it would not be found; have a person look "
+                                  "at it" % (e.strerror or e))
+            continue
+        listed += len(entries)
+        names = {e.name for e in entries}
+        git_directory = "HEAD" in names and add_bare(found, folder)
+        if ".git" in names:
+            add_repository(found, folder)
+        if listed > GIT_WALK_CAP:
+            UNREAD[top] = ("holds more than %d names: the search for repositories stopped there, so one further in may "
+                           "not be reported" % GIT_WALK_CAP)
+            return
+        # A link there is not followed: it could lead back up, and the depth given anew would list it all again.
+        modules = ("modules" in names and (git_directory or os.path.basename(folder) == ".git")
+                   and not os.path.islink(os.path.join(folder, "modules")))
+        if modules:
+            queue.append((os.path.join(folder, "modules"), 0))
+        if depth < GIT_WALK_DEPTH:
+            queue.extend((e.path, depth + 1) for e in sorted(entries, key=lambda e: e.name)
+                         if not (modules and e.name == "modules") and not SKIPS.holds(e.path, False)
+                         and e.is_dir(follow_symlinks=False))
+
+
+def worktree_records(gitdir):
+    """The records of the linked worktrees of GITDIR, the folders under its worktrees/."""
+    top = os.path.join(gitdir, "worktrees")
+    try:
+        names = sorted(os.listdir(top))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as e:
+        UNREAD[top] = "cannot be listed (%s)%s" % (e.strerror or e, UNREAD_WHY)
+        return []
+    return [os.path.join(top, n) for n in names if os.path.isdir(os.path.join(top, n))]
+
+
+def record_checkout(record):
+    """The working tree that the record names in its gitdir file, or None."""
+    try:
+        data = read_bounded(os.path.join(record, "gitdir"), False)
+    except OSError:
+        return None
+    name = os.fsdecode(data).rstrip("\r\n")
+    if len(data) > COMMONDIR_BYTES or "\0" in name or not name:
+        return None
+    return os.path.dirname(follow_path(record, name))
+
+
+def repositories_near(fc, place, is_glob, notes, searched):
+    """Git directory -> working trees for each repository the write entry PLACE may reach: those around the literal
+    start of each of its alternatives (a grant inside a repository) and those below it. SEARCHED keeps each search."""
+    found = {}
+    for alt in entry_alts(fc, place, is_glob):
+        comps = [c for c in alt.split("/") if c]
+        k = 0
+        while k < len(comps) and not (is_glob and any(ch in comps[k] for ch in "*?[")):
+            k += 1
+        top = "/" + "/".join(comps[:k])
+        if top not in searched:
+            here = searched[top] = {}
+            if not on_network(top):
+                folder = top
+                while True:
+                    add_bare(here, folder)
+                    add_repository(here, folder)
+                    if os.path.dirname(folder) == folder:
+                        break
+                    folder = os.path.dirname(folder)
+                if os.path.isdir(top):
+                    search_down(top, here, notes)
+        for gitdir, trees in searched[top].items():
+            found.setdefault(gitdir, set()).update(trees)
+    return found
+
+
+def record_repositories(errors):
+    """Git directory -> working trees for each project the fleet record names, however deep it lies."""
+    found = {}
+    try:
+        if fleet_context()[0] is None:
+            return found
+        for line in fleet_decl(["--values", "path"]).splitlines():
+            path = line.partition("\t")[2].strip()
+            if path:
+                top = os.path.expanduser(path)
+                top = os.path.normpath(os.path.join(os.environ["FLEET_DEVEL_ROOT"], top))
+                if not on_network(top):
+                    add_repository(found, top)
+    except Unreadable as e:
+        errors.append(str(e))
+    return found
+
+
+def git_config(gitdir, section_wanted, key, name="config"):
+    """The last value of SECTION_WANTED.KEY in the file NAME of the Git directory GITDIR, or None; a key written
+    with no = is "true". Includes are not followed. A file that is there and cannot be read is a finding."""
+    path = os.path.join(gitdir, name)
+    try:
+        text = read_regular(path, errors="surrogateescape")
+    except FileNotFoundError:
+        if os.path.islink(path):
+            UNREAD[path] = "is a link that leads nowhere" + UNREAD_WHY
+        return None
+    except NotADirectoryError:
+        return None
+    except (OSError, ValueError) as e:
+        UNREAD[path] = "cannot be read (%s)%s" % (getattr(e, "strerror", None) or e, UNREAD_WHY)
+        return None
+    section, value = "", None
+    for line in text.splitlines():
+        line = line.strip()
+        head = re.match(r"\[([^\]]*)\]\s*(.*)$", line)
+        if head:
+            section, line = head.group(1).strip().lower(), head.group(2)
+        m = re.match(r"(?i)%s\s*(?:=\s*(\"[^\"]*\"|[^#;]*)|(?=[#;]|$))" % key, line)
+        if section == section_wanted and m:
+            value = "true" if m.group(1) is None else m.group(1).strip().strip('"').split("\0")[0]
+    return value
+
+
+def git_targets(gitdir, trees):
+    """(path, is a folder) for each place in the repository that git runs code from, or takes such a setting from:
+    its hooks, its config, its commondir file and that of each linked worktree's record (there or not: Git reads config
+    and hooks from the folder it names),
+    config.worktree where extensions.worktreeConfig is on and each folder a core.hooksPath names, read against each
+    working tree. The one in config.worktree replaces the shared one for the main checkout only, and linked worktrees
+    still use the shared one, so both are places."""
+    out = [(os.path.join(gitdir, "hooks"), True), (os.path.join(gitdir, "config"), False),
+           (os.path.join(gitdir, "commondir"), False)]
+    out += [(os.path.join(r, "commondir"), False) for r in worktree_records(gitdir)]
+    named = [git_config(gitdir, "core", "hooksPath")]
+    # Any value but a false one counts as on, so a spelling this does not know can only add a line.
+    if (git_config(gitdir, "extensions", "worktreeConfig") or "false").lower() not in ("false", "no", "off", "0"):
+        out.append((os.path.join(gitdir, "config.worktree"), False))
+        named.append(git_config(gitdir, "core", "hooksPath", "config.worktree"))
+    for hooks in named:
+        if not hooks or hooks == os.devnull:
+            continue
+        # Git runs a relative one in the working tree, and in the Git directory of a bare repository. A tree found
+        # by a .git file never takes the place of these.
+        trees = set(trees)
+        tree = git_config(gitdir, "core", "worktree")
+        if tree:
+            trees.add(follow_path(gitdir, tree))
+        if os.path.basename(gitdir) == ".git":
+            trees.add(os.path.dirname(gitdir))
+        if not trees or (git_config(gitdir, "core", "bare") or "").lower() == "true":
+            trees.add(gitdir)
+        for tree in sorted(trees):
+            path = norm_place(os.path.join(tree, os.path.expanduser(hooks)))
+            if (path, True) not in out:
+                out.append((path, True))
+    return out
+
+
+def own_git_dirs(folders):
+    """(exempt, written): the real Git directories of the repositories that a session started in FOLDERS belongs to.
+    EXEMPT are those that every one of them belongs to and whose hooks and config Claude Code therefore protects.
+    WRITTEN are those any of them belongs to: a session may write each one's commondir. The nearest .git entry at or
+    above a folder decides, a sandbox placeholder apart, and the walk never passes it to a repository higher up.
+    () gives neither."""
+    exempt, written = None, set()
+    for folder in folders:
+        here, d = set(), os.path.realpath(folder)
+        while True:
+            g = os.path.join(d, ".git")
+            try:
+                kind = file_kind(g)
+            except OSError:
+                break
+            if kind not in ("absent", "placeholder"):
+                gitdirs, why = git_entry(g)
+                if gitdirs and not why:
+                    written.add(os.path.realpath(gitdirs[0]))
+                    if own_for_certain(d, g):
+                        here = {os.path.realpath(gitdirs[0])}
+                break
+            if os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+        exempt = here if exempt is None else exempt & here
+    return exempt or set(), written
+
+
+def own_for_certain(d, g):
+    """The .git entry G of the folder D is one whose hooks and config Claude Code protects for a session there. A
+    session may write a .git file or link into a folder that has none, and that must not take another checkout's
+    repository out of the report by naming it. So a .git that is not a folder counts only where the folder it names
+    lies inside D, or names D back (a worktree's gitdir file, a submodule's core.worktree)."""
+    if os.path.isdir(g) and not os.path.islink(g):
+        return is_git_dir(g)
+    target = g if os.path.islink(g) else follow_path(d, gitdir_file(g)[0])
+    back = record_checkout(target)
+    tree = git_config(target, "core", "worktree")
+    return bool(os.path.realpath(target).startswith(d.rstrip("/") + "/")
+                or (back is not None and os.path.realpath(back) == d)
+                or (tree and os.path.realpath(follow_path(target, tree)) == d))
+
+
+def cleared_hit(fc, src, entry, is_glob, path, sb_denies, edit_denies):
+    """The denies of one source clear the hit of ENTRY (from SRC) on PATH. An Edit(...) deny clears a hit from every
+    source, since Claude Code also merges it into denyWrite; a sandbox denyWrite clears allowWrite hits only, since
+    the file tools obey permission rules. A deny counts only when it covers the whole path (covering_denies): against
+    an allowWrite hit as written and resolved, as the sandbox reads it, against a file-tool hit as written only. The
+    covering denies clear the hit only from an entry equal to a deny or broader than it (cleared_by): an entry
+    strictly inside the deny stays a hit, the worst-case reading, in which Claude Code honors an allow inside a deny
+    for writes. ENTRY None is a bare rule, which allows every path, so any covering deny clears it."""
+    resolved = src == ALLOW_WRITE
+    covering = covering_denies(fc, [e for _, e in edit_denies], path, resolved=resolved)
+    if resolved:
+        covering += covering_denies(fc, [e for _, e in sb_denies], path)
+    if entry is None:
+        return bool(covering)
+    return bool(covering) and cleared_by(fc, entry, is_glob, covering, path, resolved)
+
+
+def repository_name(gitdir):
+    """The repository of the Git directory GITDIR as a line names it: its working tree where GITDIR is a .git."""
+    return home_path(os.path.dirname(gitdir) if os.path.basename(gitdir) == ".git" else gitdir)
+
+
+def git_lines(a, sources, grants_read, errors, notes, writable):
+    """The EXPOSED lines for write entries that reach another repository's hooks or config: one for each entry of a
+    source, or, with --all, one for each entry and repository. GRANTS_READ holds, for
+    each source, (grants, sandbox denies, edit denies) in each of its readings. A source's own repository is the one
+    every session that reads it starts in: a seat's launch folder for its launch settings and its repository files.
+    The settings file reaches sessions started anywhere, so it has none. Of its own repository a source is held to
+    the commondir files alone. Each path that could not be read (UNREAD) is a line too. A commondir file that is there has a line of its own in either form: one that names
+    its own Git directory like any other target, and any other one for its repository, whatever is denied. A grant
+    that reaches a commondir and no other target of the repository names only that file, and has its own line.
+    While COMMONDIR_ROUTE_OPEN, a missing one that a wider grant reaches is in no line returned: WRITABLE
+    (OpenRoute) takes its repository instead."""
+    fc = a.matcher
+    named = {} if a.no_repos else record_repositories(errors)
+    searched, targets, hits = {}, {}, {}
+    short = {}  # (source index, key, entry) -> the end of its line, naming the declared folders it reaches
+    exact = {}  # (source index, key, entry) -> the commondir files that the entry names and nothing else there
+    owned = set()  # the keys of hits that are a session's own repository
+    seen = {}   # real Git directory -> (Git directory, working trees), each repository whose commondir is read
+
+    def look_at(gitdir, trees):
+        seen.setdefault(os.path.realpath(gitdir), (gitdir, set()))[1].update(trees)
+
+    for gitdir, trees in named.items():
+        look_at(gitdir, trees)
+    # A repository's targets depend on its working trees, so every grant's are gathered before any is judged.
+    trees_of = {}  # real Git directory -> working trees
+    for found in [named] + [repositories_near(fc, place, is_glob, notes, searched) for readings in grants_read
+                            for grants, _, _ in readings for _, _, place, is_glob, _ in grants]:
+        for gitdir, trees in found.items():
+            trees_of.setdefault(os.path.realpath(gitdir), set()).update(trees)
+    for i, s in enumerate(sources):
+        own, written = own_git_dirs(s.get("folders", ()))
+        for gitdir in written:
+            look_at(gitdir, ())
+            writable.own[gitdir] = repository_name(gitdir)
+        for grants, sb_denies, edit_denies in grants_read[i]:
+            for src, raw, place, is_glob, _ in grants:
+                for gitdir in sorted(set(named) | set(repositories_near(fc, place, is_glob, notes, searched))):
+                    mine = os.path.realpath(gitdir) in own
+                    trees = trees_of[os.path.realpath(gitdir)]
+                    look_at(gitdir, trees)
+                    if gitdir not in targets:
+                        targets[gitdir] = git_targets(gitdir, trees)
+                    commondirs = {p for p, is_folder in targets[gitdir]
+                                  if not is_folder and os.path.basename(p) == "commondir"}
+                    for path, folder in targets[gitdir]:
+                        commondir = path in commondirs
+                        if (mine and not commondir) or not reaches(fc, place, is_glob, path):
+                            continue
+                        cleared = cleared_hit(fc, src, place, is_glob, path, sb_denies, edit_denies)
+                        unseen = list(dict.fromkeys(shown for folder_, shown in SKIPS.paths
+                                                    if reaches(fc, place, is_glob, folder_)))
+                        if unseen and not cleared:
+                            short[(i, src, json.dumps(raw))] = (
+                                ". This grant also reaches what was not checked: %s, so there may be more"
+                                % ", ".join(unseen))
+                        state = commondir_state(os.path.dirname(path))[0] if commondir else None
+                        # A grant of the folder that holds the file (a worktree's record, say) reaches its HEAD too,
+                        # and is a wider grant.
+                        if commondir and not any(reaches(fc, place, is_glob, other)
+                                                 for other in [p for p, _ in targets[gitdir] if p not in commondirs]
+                                                 + [os.path.join(os.path.dirname(path), "HEAD")]):
+                            if not cleared:
+                                exact.setdefault((i, src, json.dumps(raw)), {})[path] = None
+                            continue
+                        # One that names another folder has its repository's own line, below.
+                        # A record that names its repository, as Git writes it, is one more commondir a write can change.
+                        if cleared or state == "elsewhere" or (mine and state in ("missing", "record")):
+                            continue
+                        there = state in ("own", "record")
+                        # The open route (COMMONDIR_ROUTE_OPEN): counted here, and reported once by cmd_check.
+                        if COMMONDIR_ROUTE_OPEN and state in ("missing", "record"):
+                            writable.repositories[os.path.realpath(gitdir)] = repository_name(gitdir)
+                            writable.unseen.update(dict.fromkeys(unseen))
+                            continue
+                        # Would a deny of the path close it? Not for an entry that lies inside it (no denies).
+                        # None: a deny would, and must not be written. The sandbox holds a deny of a missing
+                        # path with an empty placeholder, and Git fails on an empty commondir.
+                        denies = []
+                        closes = cleared_by(fc, place, is_glob, [path], path, src == ALLOW_WRITE)
+                        if closes and commondir and not there:
+                            denies = None
+                        elif closes:
+                            for form in real_forms(path, False):
+                                rule = '"Edit(%s%s)"' % (rule_path("/" + "/".join(form)), "/**" if folder else "")
+                                if rule not in denies:
+                                    denies.append(rule)
+                        hits.setdefault((i, src, json.dumps(raw), gitdir, there), {})[path] = denies
+                        if mine:
+                            owned.add((i, src, json.dumps(raw), gitdir, there))
+
+    def one_line(key, reached):
+        """The line for one entry and one repository, naming what it reaches there."""
+        i, src, raw = key[:3]
+        s = sources[i]
+        paths = sorted(reached, key=home_path)
+        denies = [d for path in paths for d in reached[path] or ()]
+        missing = [home_path(path) for path in paths if reached[path] is None]
+        fixes = []
+        if denies:
+            fixes.append("deny in permissions.deny %s: %s" % (deny_where(s, src, raw), ", ".join(denies)))
+        if [] in reached.values():
+            fixes.append("remove or narrow the grant %s, since a deny does not clear a grant inside it"
+                         % deny_where(s, src, raw))
+        if missing:
+            fixes.append("narrow the grant %s. Don't deny %s, which does not exist: the sandbox holds that deny "
+                         "with an empty file, and Git fails on an empty commondir"
+                         % (deny_where(s, src, raw), " or ".join(missing)))
+        what = ("the commondir file of the session's own repository" if key in owned
+                else "the git hooks or config of another repository")
+        return ("EXPOSED  %s %s in %s reaches %s (%s), where code "
+               "can be planted that runs outside the sandbox; %s%s"
+               % (src, raw, s["label"], what, ", ".join(home_path(x) for x in paths), "; ".join(fixes),
+                  short.get((i, src, raw), "")))
+
+    # The lines for a commondir come first in both forms: one that names another folder, then each grant of the file
+    # alone.
+    first = []
+    judged = {}  # real folder that holds a commondir -> (the folder, working trees), records included
+    for _, (gitdir, trees) in sorted(seen.items()):
+        for folder in [gitdir] + worktree_records(gitdir):
+            checkout = None if folder == gitdir else record_checkout(folder)
+            entry = judged.setdefault(os.path.realpath(folder), (folder, set()))
+            entry[1].update(trees if folder == gitdir else
+                            {checkout} if checkout else {os.path.dirname(os.path.dirname(folder))})
+    for _, (gitdir, trees) in sorted(judged.items()):
+        state, says = commondir_state(gitdir)
+        if state != "elsewhere":
+            continue
+        checkouts = " and ".join(sorted(map(home_path, trees))) or repository_name(gitdir)
+        first.append("EXPOSED  %s %s, so Git may take config and hooks from there and run code that runs outside "
+                     "the sandbox. Run no Git command in %s, and have a person look at the file; no deny clears this "
+                     "line" % (home_path(os.path.join(gitdir, "commondir")), says, checkouts))
+    first += ["EXPOSED  %s %s; %s" % (home_path(path), why, CLEARS % ("make it readable to your user, "
+                                                                     if why.startswith("cannot be") else ""))
+              for path, why in sorted(UNREAD.items())]
+    for (i, src, raw), files in exact.items():
+        s = sources[i]
+        names = sorted(map(home_path, files))
+        if not a.all and len(names) > 1:
+            names = ["%s and %d more, which check --all lists" % (names[0], len(names) - 1)]
+        first.append("EXPOSED  %s %s in %s names only a commondir file (%s), and a write there points Git at another "
+                     "folder's hooks and config, so code can run outside the sandbox; remove the grant %s%s"
+                     % (src, raw, s["label"], ", ".join(names), deny_where(s, src, raw),
+                        short.get((i, src, raw), "")))
+
+    if a.all:
+        return first + [one_line(key, reached) for key, reached in hits.items()]
+    # A commondir that is there is not folded into a count (COMMONDIR_ROUTE_OPEN).
+    lines = first + [one_line(key, reached) for key, reached in hits.items() if key[4]]
+    by_grant = {}  # (source index, key, entry) -> {Git directory: what it reaches there}
+    for (i, src, raw, gitdir, there), reached in hits.items():
+        if not there:
+            by_grant.setdefault((i, src, raw), {})[gitdir] = reached
+    for (i, src, raw), repositories in by_grant.items():
+        s = sources[i]
+        count = len(repositories)
+        example = min((repository_name(g) for g in repositories), key=lambda n: (len(n), n))
+        shown = ", e.g. %s" % example if len(example) <= EXAMPLE_LENGTH else ""
+        reached = [denies for r in repositories.values() for denies in r.values()]
+        fixes = []
+        if any(reached):
+            fixes.append("check --all prints each deny that closes it, or narrow the grant %s"
+                         % deny_where(s, src, raw))
+        if [] in reached:
+            fixes.append("remove or narrow the grant %s, since a deny does not clear a grant inside it%s"
+                         % (deny_where(s, src, raw), "" if any(reached) else " (check --all lists what it reaches)"))
+        if None in reached:
+            fixes.append("narrow the grant %s, since no deny is safe for a commondir file that does not exist "
+                         "(check --all says why)" % deny_where(s, src, raw))
+        lines.append("EXPOSED  %s %s in %s reaches the git hooks or config of another repository: %d %s%s. Code can be "
+                     "planted there that runs outside the sandbox; %s%s"
+                     % (src, raw, s["label"], count, "repository" if count == 1 else "repositories", shown,
+                        "; ".join(fixes), short.get((i, src, raw), "")))
+    return lines
+
+
+class OpenRoute:
+    """The repositories whose commondir file a session may write while COMMONDIR_ROUTE_OPEN, by real Git directory:
+    those a grant reaches where it is missing or a worktree record's, and the sessions' own repositories that are found; and the
+    declared folders (in order) that a grant reaching one also reaches."""
+
+    def __init__(self):
+        self.repositories, self.own, self.unseen = {}, {}, {}
+
+
+def open_route_lines(writable, listed):
+    """The one OPEN line for WRITABLE, followed, when LISTED, by a line for each repository; none when it is empty."""
+    every = {**writable.repositories, **writable.own}
+    count, own = len(every), len(writable.own)
+    if not count:
+        return []
+    short = (". A grant that reaches one also reaches what was not checked: %s, so there may be more"
+             % ", ".join(writable.unseen)) if writable.unseen else ""
+    whose = (" (%d of them a session's own, where nobody has shown that it can create the file)" % own) if own else ""
+    lines = ["OPEN     .git/commondir of %d %s may be written by a session%s. Such a write can point Git at another "
+             "folder's hooks and config, and this route is not closed yet, so it changes no exit status; %s%s"
+             % (count, "repository" if count == 1 else "repositories", whose,
+                "each repository is listed below" if listed else "check --all lists the repositories", short)]
+    if listed:
+        lines += ["         " + name for name in sorted(every.values())]
+    return lines
+
+
+GIT_PART = ("GIT PART  the git hooks and config lines, and the OPEN line, list what the check found; it cannot show "
+            "that there is nothing else")
+
+
+def rule_path(path):
+    """PATH as a permission rule names it: ~/ under home, else // and the absolute path."""
+    shown = home_path(path)
+    return shown if shown.startswith("~") else "/" + path
+
+
+def from_file(s, key, raw):
+    """A composed source's entry RAW (as JSON) under KEY stands in the seat's launch file, not added by the launcher."""
+    return raw in [json.dumps(e) for e in dig(s["file_data"], tuple(key.split("."))) or []]
+
+
+def deny_where(s, key, raw):
+    """Where the line for an entry of source S says to change it."""
+    if s["kind"] == "repo":
+        return "of %s, %s" % (home_path(s["file"]), MADE_WHERE)
+    if s["kind"] == "launch":
+        if from_file(s, key, raw):
+            return "of the seat's launch file %s" % home_path(s["file"])
+        return ("of the seat's launch file %s (the launcher added this grant from the fleet record)"
+                % home_path(s["file"]))
+    return "of %s" % home_path(s["file"])
+
+
 def repository_grants(data):
     """The grants a repository settings file holds, as (key, entry) pairs."""
     out = []
@@ -202,60 +1609,868 @@ def repository_grants(data):
     return out
 
 
+MATCHER_NAMES = ("GLOB_CHARS", "FILE_TOOLS", "brace_alts", "glob_consumes", "glob_matches")
+# What composed_sources also calls; a fleet-canonicals without them composes nothing, and each seat says so.
+COMPOSER_NAMES = ("compose_settings", "seat_file_settings")
+
+
+def load_matcher():
+    """fleet-canonicals' module, loaded from its file for its glob matcher (brace_alts, glob_consumes,
+    glob_matches) and its list of file tools (FILE_TOOLS), which this tool reuses
+    and does not copy. The tool's own folder is tried first (the deployed name, then the checkout's
+    executable_ one), then PATH. A file that is missing, fails to load or lacks one of MATCHER_NAMES is
+    MatcherUnavailable, which stops the kept-out check only."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for cand in (os.path.join(here, "fleet-canonicals"), os.path.join(here, "executable_fleet-canonicals"),
+                 shutil.which("fleet-canonicals")):
+        if cand and os.path.isfile(cand):
+            loader = importlib.machinery.SourceFileLoader("fleet_canonicals_matcher", cand)
+            mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_canonicals_matcher", loader))
+            try:
+                loader.exec_module(mod)
+            except (Exception, SystemExit) as e:  # a broken file must not end the run before the other lines print
+                raise MatcherUnavailable("fleet-canonicals at %s could not be loaded (%s: %s)"
+                                         % (home_path(cand), type(e).__name__, e))
+            lacks = [n for n in MATCHER_NAMES if not hasattr(mod, n)]
+            if lacks:
+                raise MatcherUnavailable("fleet-canonicals at %s lacks %s" % (home_path(cand), ", ".join(lacks)))
+            mod.ARGV0 = cand  # it finds its request queue beside its own file, as when it composes a launch
+            return mod
+    raise MatcherUnavailable("the glob matcher is in fleet-canonicals, which is not next to this tool or on PATH")
+
+
+def norm_place(p):
+    return "/" + os.path.normpath(p).lstrip("/")
+
+
+def sandbox_place(raw, root):
+    """The absolute path a sandbox path entry names: ~/x is home, // or / an absolute path, anything else
+    relative to ROOT (the settings file's folder). Always resolvable."""
+    e = raw.strip()
+    if e == "~" or e.startswith("~/"):
+        return norm_place(os.path.expanduser("~") + e[1:])
+    if e.startswith("/"):
+        return norm_place("/" + e.lstrip("/"))
+    return norm_place(root + "/" + e)
+
+
+def other_home(e):
+    e = e.strip()
+    return e.startswith("~") and e != "~" and not e.startswith("~/")
+
+
+ALLOWS_EVERY_PATH = "allows every path"
+ANOTHER_HOME = "names another user's home, which this check cannot resolve"
+CWD = "is relative to the working directory"
+NOT_A_STRING = "is not a path string"
+NUL = "holds a NUL character or a lone surrogate, which names no path"
+# Where a file-tool rule written /x in the user settings anchors (Claude Code's permissions page: ~/.claude/x). In a
+# file passed with --settings it anchors at that file's folder. The check cannot tell a seat's launch file from a
+# copy of the user settings, so it reads the --settings file against both (readings, in exposed).
+USER_SETTINGS_ANCHOR = "~/.claude"
+# The remedy an unresolved line prints, by its reason.
+PLACE_UNKNOWN = ("write it as a ~/ or // path (or /x for ~/.claude/x in the user settings), because a deny clears only an entry equal to it or broader, and this check "
+                 "treats this entry as unplaced, so no deny clears it")
+UNRESOLVED_REMEDY = {
+    ALLOWS_EVERY_PATH: ("narrow it to a ~/ or // path, or remove it; an Edit(...) deny over every kept-out path drops "
+                        "it, because a rule that allows every path is broader than that deny"),
+    NOT_A_STRING: "remove it, or replace it with a ~/ or // path string",
+    NUL: "remove it, or replace it with a ~/ or // path string",
+}
+
+
+def edit_place(arg, anchor):
+    """(absolute path, None) for the argument of a file-tool rule such as Edit(...), or (None, why) when this
+    check cannot resolve it: //x is absolute, ~/x under home, and /x under ANCHOR, the folder of the settings
+    source (~/.claude for the user settings, USER_SETTINGS_ANCHOR; its own folder for a --settings file). An
+    empty argument allows every path; ~user/x is another user's home; a bare or ./ argument is relative to the
+    working directory, which a check cannot know."""
+    e = arg.strip()
+    if not e:
+        return None, ALLOWS_EVERY_PATH
+    if e.startswith("//"):
+        return norm_place("/" + e.lstrip("/")), None
+    if e == "~" or e.startswith("~/"):
+        return norm_place(os.path.expanduser("~") + e[1:]), None
+    if other_home(e):
+        return None, ANOTHER_HOME
+    if e.startswith("/"):
+        return norm_place(anchor + e), None
+    return None, CWD
+
+
+def string_list(settings, keys, label):
+    v = dig(settings, keys)
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise Unreadable("%s holds %s that is not a list" % (label, ".".join(keys)))
+    return v
+
+
+def has_nul(e):
+    """E is a string that names no path: it holds a NUL, or a character that no file name can hold."""
+    if not isinstance(e, str):
+        return False
+    try:
+        os.fsencode(e)
+    except UnicodeError:
+        return True
+    return "\x00" in e
+
+
+ALLOW_WRITE = "sandbox.filesystem.allowWrite"
+DENY_WRITE = "sandbox.filesystem.denyWrite"
+
+
+def tool_arg(e, tools):
+    """The argument of a permission rule string for one of TOOLS (such as Edit(...)): None when E is not such
+    a rule, "" for a bare rule (Write, or Write())."""
+    m = re.match(r"^\s*(%s)\s*(?:\((.*)\))?\s*$" % "|".join(map(re.escape, tools)), e, re.S) if isinstance(e, str) else None
+    return None if not m else (m.group(2) if m.group(2) is not None else "")
+
+
+def write_roots(settings, a, perm_root, root, label):
+    """(grants, sandbox_denies, edit_denies, unresolved) from one settings source, LABEL, in one reading: a file-tool rule's
+    /x under PERM_ROOT, a relative sandbox entry under ROOT. A grant is (source, entry as written, absolute path,
+    is a glob, where it resolved: the path for an entry that depends on the reading, else ""); a deny is (entry as
+    written, absolute path), kept only when the path is literal or literal with a trailing /** (a deny with any
+    other wildcard clears nothing). An unresolved item is (source, entry as written, why). An entry holding a NUL
+    character names no path (the operating system refuses it), so it is unresolved, and such a deny is skipped."""
+    fc = a.matcher
+    grants, sb_denies, edit_denies, unresolved = [], [], [], []
+
+    def literal(place):
+        if place.endswith("/**"):
+            place = place[:-3] or "/"
+        return None if any(ch in place for ch in fc.GLOB_CHARS) else place
+
+    for src, into in ((ALLOW_WRITE, grants), (DENY_WRITE, sb_denies)):
+        for e in string_list(settings, tuple(src.split(".")), label):
+            if isinstance(e, str) and not e.strip():
+                continue  # an empty entry names no path, as fleet-canonicals reads it
+            if has_nul(e):
+                if into is grants:
+                    unresolved.append((src, json.dumps(e), NUL))
+            elif not isinstance(e, str):
+                if into is grants:
+                    unresolved.append((src, json.dumps(e), NOT_A_STRING))
+            elif other_home(e):
+                if into is grants:
+                    unresolved.append((src, e, ANOTHER_HOME))
+            else:
+                place = sandbox_place(e, root)
+                relative = not (e.strip() == "~" or e.strip().startswith(("~/", "/")))
+                if into is grants:
+                    grants.append((src, e, place, any(ch in place for ch in fc.GLOB_CHARS), home_path(place) if relative else ""))
+                elif literal(place):
+                    sb_denies.append((e, literal(place)))
+    # Every file tool's allow rule is a write root (fleet-canonicals' FILE_TOOLS: Edit, Write, MultiEdit,
+    # NotebookEdit). Only an Edit deny clears: Claude Code applies an Edit rule to every tool that edits files
+    # and merges an Edit deny into denyWrite; a deny for one other tool leaves the others open.
+    for e in string_list(settings, ("permissions", "allow"), label):
+        arg = tool_arg(e, fc.FILE_TOOLS)
+        if arg is None:
+            continue
+        if has_nul(e):
+            unresolved.append(("permissions.allow", json.dumps(e), NUL))
+            continue
+        place, why = edit_place(arg, perm_root)
+        if place:
+            one_slash = arg.strip().startswith("/") and not arg.strip().startswith("//")
+            grants.append(("permissions.allow", e, place, any(ch in place for ch in fc.GLOB_CHARS),
+                           home_path(place) if one_slash else ""))
+        else:
+            unresolved.append(("permissions.allow", e, why))
+    for e in string_list(settings, ("permissions", "deny"), label):
+        arg = tool_arg(e, ("Edit",))
+        place = edit_place(arg, perm_root)[0] if arg is not None and not has_nul(e) else None
+        if place and literal(place):
+            edit_denies.append((e, literal(place)))
+    for e in string_list(settings, ("permissions", "additionalDirectories"), label):
+        if has_nul(e):
+            unresolved.append(("permissions.additionalDirectories", json.dumps(e), NUL))
+        elif isinstance(e, str) and e.strip() and (e.strip().startswith(("~/", "/")) or e.strip() == "~"):
+            place = sandbox_place(e, root)
+            grants.append(("permissions.additionalDirectories", e, place, any(ch in place for ch in fc.GLOB_CHARS), ""))
+        else:
+            unresolved.append(("permissions.additionalDirectories", e if isinstance(e, str) else json.dumps(e),
+                               NOT_A_STRING if not isinstance(e, str) else ANOTHER_HOME if other_home(e) else CWD))
+    return grants, sb_denies, edit_denies, unresolved
+
+
+def entry_alts(fc, place, is_glob):
+    """The alternatives an entry stands for, each a normalized absolute path: a glob's {a,b} groups expanded
+    (the matcher's brace_alts), and a trailing /** dropped from each, since on Linux the sandbox reads it as
+    the folder before it (a subtree grant from that folder)."""
+    def strip(t):
+        while is_glob and t.endswith("/**"):
+            t = t[:-3] or "/"
+        return t
+    return [strip(alt) for alt in (fc.brace_alts(strip(place)) if is_glob else [place])]
+
+
+# The network mounts, from fleet-canonicals' network_mounts (the mount tables, never the mounts themselves). A
+# fleet-canonicals without it (an older copy) gives none: then no path counts as on a mount, and the walk below may
+# list a folder on one.
+_MOUNTS, _ON_NETWORK = [], None
+
+
+def load_mounts(fc):
+    global _MOUNTS, _ON_NETWORK
+    find, test = getattr(fc, "network_mounts", None), getattr(fc, "on_network", None)
+    _MOUNTS, _ON_NETWORK = (find(), test) if callable(find) and callable(test) else ([], None)
+
+
+def on_network(p):
+    """P leads onto a network mount (fleet-canonicals' on_network, which follows symlinks a name at a time and stops
+    at the mount point, so it never looks at the server)."""
+    return bool(_MOUNTS and _ON_NETWORK(p, _MOUNTS))
+
+
+def real_forms(place, is_glob):
+    """The component lists one alternative PLACE stands for: as written, and through the real path of the deepest
+    existing parent of its literal prefix (os.path.realpath, which resolves every part that exists and keeps the
+    rest), so a symlink on the way is followed before the folder under it exists. A prefix on a network mount is
+    not resolved, since a lost server holds up any look at it."""
+    comps = [c for c in place.split("/") if c]
+    k = 0
+    while is_glob and k < len(comps) and not any(ch in comps[k] for ch in "*?["):
+        k += 1
+    k = k if is_glob else len(comps)
+    out = [comps]
+    if k and not on_network("/" + "/".join(comps[:k])):
+        res = [c for c in os.path.realpath("/" + "/".join(comps[:k])).split("/") if c] + comps[k:]
+        if res != comps:
+            out.append(res)
+    return out
+
+
+# The most names the walk of one {a,b} alternative of a pattern lists (disk_matches): every name in each folder it
+# lists, matched or not. Past it the alternative is too wide to expand.
+WALK_CAP = 2000
+
+
+class TooWide(Exception):
+    """A pattern the walk did not expand: WHY says it was too wide or reached a network mount."""
+
+
+def disk_matches(fc, comps):
+    """The paths on the disk that the pattern COMPS (components with no `**`) matches, each component matched by
+    fleet-canonicals' matcher: a literal component is joined as written, a wildcard one against the names in the
+    folders matched so far. It lists at most WALK_CAP names in all (every name in each folder it lists, matched or
+    not), and lists no folder on a network mount; past the cap, or at a mount, it raises TooWide."""
+    paths, read = ["/"], 0
+    for c in comps:
+        if not any(ch in c for ch in "*?["):
+            paths = [os.path.join(p, c) for p in paths]
+            continue
+        nxt = []
+        for p in paths:
+            if on_network(p):
+                raise TooWide("it reaches the network mount at or above %s, which the check does not list" % home_path(p))
+            try:
+                names = sorted(os.listdir(p))
+            except OSError:
+                continue
+            read += len(names)
+            if read > WALK_CAP:
+                raise TooWide("its walk lists more than %d names in the folders it reads" % WALK_CAP)
+            nxt += [os.path.join(p, n) for n in names if fc.glob_matches([c], [n])]
+        paths = nxt
+        if not paths:
+            break
+    return paths
+
+
+_EXPANDED = {}
+
+
+def grant_forms(fc, alt, is_glob):
+    """(forms, wide, prefixes) for a grant alternative ALT. FORMS are the component lists it stands for: its
+    real_forms, and, for a pattern with a wildcard and no `**`, the real path of each match on the disk whose real
+    path differs from the match (a match through a symlink), so a pattern that matches a symlink reaches its
+    target. WIDE is None, or why the walk stopped (TooWide): such a pattern counts as reaching every path under
+    PREFIXES, the forms of its literal prefix. A `**` pattern is not expanded, and a symlink inside a granted folder
+    is not walked: both are named limits of the check. Kept for the run, since every reading asks again."""
+    key = (alt, is_glob)
+    if key in _EXPANDED:
+        return _EXPANDED[key]
+    out = real_forms(alt, is_glob)
+    comps = [c for c in alt.split("/") if c]
+    wide, prefixes = None, []
+    if is_glob and "**" not in comps and any(any(ch in c for ch in "*?[") for c in comps):
+        k = next(i for i, c in enumerate(comps) if any(ch in c for ch in "*?["))
+        try:
+            seen = set(map(tuple, out))
+            for m in disk_matches(fc, comps):
+                if on_network(m):
+                    raise TooWide("a match, %s, is on a network mount, which the check does not resolve" % home_path(m))
+                real = os.path.realpath(m)
+                if real != m and tuple(c for c in real.split("/") if c) not in seen:
+                    seen.add(tuple(c for c in real.split("/") if c))
+                    out.append([c for c in real.split("/") if c])
+        except TooWide as e:
+            wide = "%s, too wide to expand, so it counts as reaching every kept-out path under %s" % (
+                e, home_path("/" + "/".join(comps[:k])))
+            prefixes = [f[:k] for f in real_forms(alt, is_glob)]
+    _EXPANDED[key] = (out, wide, prefixes)
+    return _EXPANDED[key]
+
+
+def wide_reach(fc, alt, is_glob, ls):
+    """Why ALT, a pattern the walk did not expand, counts as reaching the path with forms LS, or None."""
+    _, wide, prefixes = grant_forms(fc, alt, is_glob)
+    return wide if wide and any(l[:len(p)] == p for p in prefixes for l in ls) else None
+
+
+def too_wide(fc, entry, is_glob, path):
+    """The reasons any alternative of ENTRY was not expanded and counts as reaching PATH."""
+    ls = real_forms(path, False)
+    return [w for w in (wide_reach(fc, alt, is_glob, ls) for alt in entry_alts(fc, entry, is_glob)) if w]
+
+
+def reach_form(fc, w, l):
+    """The pattern W (components) can match L, a path inside it, or a folder that holds it."""
+    return fc.glob_consumes(w, l) or any(fc.glob_matches(w, l[:k]) for k in range(len(l)))
+
+
+def reaches(fc, entry, is_glob, path):
+    """True when the write entry ENTRY (an absolute path, or a glob) equals the literal PATH, lies above it or
+    lies inside it, in any pairing of their forms (real_forms)."""
+    ls = real_forms(path, False)
+    return any(wide_reach(fc, alt, is_glob, ls) or any(reach_form(fc, w, l) for w in grant_forms(fc, alt, is_glob)[0] for l in ls)
+               for alt in entry_alts(fc, entry, is_glob))
+
+
+def matches_deeper(fc, w, base):
+    """W can match a path strictly inside BASE: a leading part of W matches BASE and the rest of W, or a `**`
+    that ends that part, matches at least one more component."""
+    return any(fc.glob_matches(w[:i], base) and (i < len(w) or (i and w[i - 1] == "**")) for i in range(len(w) + 1))
+
+
+def strictly_inside(fc, w, l, d):
+    """The pattern W has a match that reaches the kept-out path L (equals it, lies above it or inside it) and lies
+    strictly inside the deny D: a folder between D and L, or a path inside the deeper of the two."""
+    if l[:len(d)] == d:
+        return any(fc.glob_matches(w, l[:k]) for k in range(len(d) + 1, len(l) + 1)) or matches_deeper(fc, w, l)
+    return d[:len(l)] == l and matches_deeper(fc, w, d)
+
+
+def deny_forms(deny, resolved):
+    """The component lists a literal deny stands for: as written and resolved (real_forms) when RESOLVED, the
+    sandbox's reading; as written only when not, the reading for a file-tool hit."""
+    return real_forms(deny, False) if resolved else [[c for c in deny.split("/") if c]]
+
+
+def alt_clears(fc, ws, ls, deny, resolved):
+    """The alternative with forms WS, which reaches the kept-out path with forms LS, is cleared by the literal deny
+    DENY: it is at or above the deny in some pairing of forms, and in no pairing has it a match that reaches the
+    path and lies strictly inside the deny. The deny's forms are deny_forms(DENY, RESOLVED). Not RESOLVED, only the
+    alternative as written (the first of WS) counts as at or above the deny: a file-tool rule that reaches the path
+    through a symlink lets the tool write through that name, which a deny written at the real path does not cover."""
+    ds = deny_forms(deny, resolved)
+    return (any(fc.glob_matches(w, d[:k]) for w in (ws if resolved else ws[:1]) for d in ds for k in range(len(d) + 1))
+            and not any(strictly_inside(fc, w, l, d) for w in ws for l in ls for d in ds))
+
+
+def cleared_by(fc, entry, is_glob, denies, path, resolved=True):
+    """True when the literal denies DENIES, each covering PATH, clear the hit from ENTRY: every alternative of
+    ENTRY that reaches PATH is cleared by one of them (alt_clears). So an entry above a deny as written but inside
+    it once resolved stays a hit, and so does a glob with a match below the deny (a mid-path `**`, or a wildcard
+    component followed by more); a subtree grant from a folder at or above the deny (a trailing `/**`) clears, as
+    does a `*` whose only reaching match is the deny itself. A pattern the walk did not expand that counts as
+    reaching PATH (wide_reach) is never cleared, since a match it did not see may lead anywhere."""
+    ls = real_forms(path, False)
+    for alt in entry_alts(fc, entry, is_glob):
+        if wide_reach(fc, alt, is_glob, ls):
+            return False
+        ws = grant_forms(fc, alt, is_glob)[0]
+        if any(reach_form(fc, w, l) for w in ws for l in ls) and not any(alt_clears(fc, ws, ls, d, resolved) for d in denies):
+            return False
+    return True
+
+
+def covering_denies(fc, denies, path, resolved=True):
+    """The literal deny paths among DENIES that together cover PATH, so nothing at or under PATH is writable; [] when
+    they do not. RESOLVED, the sandbox's reading: each deny that, as written or resolved, equals PATH's real path (the
+    last of its real_forms) or lies above it; PATH as written does not count, since a deny over a name that a symlink
+    inside it leads out of does not cover the place a write through that name lands. Not RESOLVED, the reading for a
+    file-tool hit: a write may be requested by either name, PATH as written or its real path (a deny applies when
+    either the requested or the resolved path matches, Claude Code's permissions page), so each of those names must lie at or under one deny as written, and the covering denies are
+    every deny that covers one of them. Under a symlinked parent that takes a deny on each name."""
+    forms = real_forms(path, False)
+    if resolved:
+        return [d for d in denies if any(forms[-1][:len(f)] == f for f in real_forms(d, False))]
+    by_form = [[d for d in denies if l[:len(deny_forms(d, False)[0])] == deny_forms(d, False)[0]] for l in forms]
+    return [d for d in denies if any(d in ds for ds in by_form)] if all(by_form) else []
+
+
+OPENS_EVERY_PATH = (  # (keys, value that opens every path, what it says), read in the settings file; sandbox.enabled
+    # is sandbox_off's and the launch folders', sandbox.filesystem.disabled fs_disabled's
+    (("sandbox", "filesystem", "default"), "allow", 'sandbox.filesystem.default is "allow"'),
+    (("permissions", "defaultMode"), "bypassPermissions", 'permissions.defaultMode is "bypassPermissions"'),
+)
+FS_DISABLED = ("sandbox", "filesystem", "disabled")
+
+
+# A managed boolean as Claude Code reads it: its managed-settings page counts a quoted "true" or "false" as that
+# boolean. The page names no other spelling, so only these two lower-case strings count.
+MANAGED_BOOLEAN = {True: True, False: False, "true": True, "false": False}
+
+
+def managed_boolean(v):
+    """V as the boolean a managed file means by it, or None when it is not one (MANAGED_BOOLEAN)."""
+    return MANAGED_BOOLEAN.get(v) if isinstance(v, (bool, str)) else None
+
+
+def sandbox_off(managed_dir, settings, label):
+    """(why, fix) when the sandbox may be off, WHY the start of an EXPOSED line and FIX its remedy, or None when it
+    is on. LABEL names the settings file ("the user settings ~/.claude/settings.json", or "the settings file F" for
+    another --settings file). Of the managed files, the last that sets a boolean counts (a quoted "true" or "false"
+    counting): false is a line naming it. A managed true gives no line only when the settings file says true too.
+    Under Claude Code's default managedSourcesBehavior (first-wins), a server-managed setting or a macOS profile that
+    holds any policy key outranks the managed files and sets them aside; this check cannot see either, and the
+    settings file decides where neither sets the key. With no managed boolean, the settings file decides, where a
+    missing or non-boolean value is off, Claude Code's default. A launch folder's repository files are read for
+    this key by launch_folder_line."""
+    managed = [(src, managed_boolean(v)) for src, v in ((s, dig(d, ("sandbox", "enabled")))
+                                                        for s, d in managed_sources(managed_dir))
+               if managed_boolean(v) is not None]
+    v = dig(settings, ("sandbox", "enabled"))
+    if managed:
+        src, on = managed[-1]
+        if not on:
+            return "sandbox.enabled is false in the managed settings %s" % home_path(src), "set it to true there"
+        if v is True:
+            return None
+        return ("sandbox.enabled is true in the managed settings %s, but this check cannot see server-managed "
+                "settings or a macOS profile, either of which outranks that file and, holding any policy key, sets it "
+                "aside; %s, which then decides, does not set it to true" % (home_path(src), label),
+                "set sandbox.enabled to true in %s too" % label)
+    # Removing a false leaves the key unset, which is off too, so the remedy is true, not removal.
+    fix = "set sandbox.enabled to true"
+    if v is True:
+        return None
+    if v is False:
+        return "sandbox.enabled is false in %s" % label, fix
+    if v is None:  # missing, or null
+        return "sandbox.enabled is not set in %s, and Claude Code's default is off" % label, fix
+    return ("sandbox.enabled is set in %s, but to %s, which is not a boolean; this check does not "
+            "read it as true, and Claude Code's default is off" % (label, json.dumps(v)), fix)
+
+
+MADE_WHERE = "where the file is made (its claudeLocalSettings or claudeDirSettings declaration, if the fleet record has one)"
+
+
+def launch_folder_line(managed_dir, seat, f, v, where):
+    """(why, fix) for a repository settings file F, in WHERE (SEAT's launch folder, the repository root or the Git
+    root above it, or, for a seat in a linked worktree, the main checkout; the Git root is found by its .git entry,
+    not through GIT_DIR or GIT_WORK_TREE), whose sandbox.enabled is set to V, not true. A repository file outranks
+    the user settings, so it may turn the sandbox off for that seat. The line says whether the managed settings make the file inert: a managed true
+    outranks it, unless a source the check cannot see sets the managed files aside.
+
+    Claude Code's sandbox-admin-config page, section "Limit how a repository can loosen Bash sandboxing" (Claude
+    Code v2.1.285 or later), names one more case. When the managed settings set sandbox.enabled to true and either
+    set sandbox.network.allowManagedDomainsOnly to true or sandbox.allowUnsandboxedCommands to false (the second
+    may also be set false with the --settings flag, unless the managed settings set it true), Claude Code ignores,
+    in a repository's settings, the row "`enabled`, `failIfUnavailable` | A `false` value, when that key is `true`
+    in user settings". The page adds: "Developers might see no notice when Claude Code ignores a repository entry."
+    That case needs a managed true, which the first wording already covers, so the line does not name it. How
+    several managed sources combine for the sandbox keys was not read, so the last managed boolean counts here."""
+    managed = [(src, managed_boolean(dig(d, ("sandbox", "enabled")))) for src, d in managed_sources(managed_dir)
+               if managed_boolean(dig(d, ("sandbox", "enabled"))) is not None]
+    if managed and managed[-1][1]:
+        inert = ("the managed settings %s set sandbox.enabled to true, which outranks this file and makes this file inert, "
+                 "but %s, either of which can set that file aside" % (home_path(managed[-1][0]), UNSEEN))
+    else:
+        inert = "nothing in the managed settings makes this file inert"
+        if admin_required(managed_dir):
+            inert += (" (the sandbox is admin-required, but Claude Code sets aside a repository's sandbox.enabled false "
+                      "only where the managed settings also set sandbox.enabled to true)")
+    return ("sandbox.enabled is set to %s in the repository settings %s, in %s, and a repository "
+            "file outranks the user settings, so the sandbox may be off for that seat (%s)" % (json.dumps(v), home_path(f), where, inert),
+            "set sandbox.enabled to true in that file, or remove the key, " + MADE_WHERE)
+
+
+UNSEEN = "this check cannot see server-managed settings or a macOS profile"
+USER_SETTINGS = "~/.claude/settings.json"
+
+
+def settings_what(path):
+    """What a line calls the --settings file PATH: "the user settings" at ~/.claude/settings.json, else "the
+    settings file", since a copy of the user settings may differ from what sessions read."""
+    user = os.path.expanduser(USER_SETTINGS)
+    return "the user settings" if os.path.realpath(path) == os.path.realpath(user) else "the settings file"
+
+
+def settings_label(path):
+    return "%s %s" % (settings_what(path), home_path(path))
+
+
+def settings_sources(a, settings, launch, composed):
+    """The sources the kept-out check reads, each a dict: the --settings file first (kind "user" at
+    ~/.claude/settings.json, else "settings"), then each repository file in LAUNCH (kind "repo"). READINGS are the
+    (rule /x anchor, relative sandbox entry anchor) pairs a source is read in: for the settings file, its own folder
+    and ~/.claude (the same for the user settings); for a repository file, each launch folder of a seat that reads it
+    (the session's primary working directory, where Claude Code's settings page anchors both), its .claude folder's
+    parent (the project root Claude Code names) and the .claude folder itself. Each seat's composed launch settings
+    in COMPOSED follow (kind "launch"), read against its launch folder and ~/.claude. Where the anchor is unsure every
+    pairing is read, so a hit in any one is reported and a deny clears only where it clears in every reading.
+    FOLDERS are the launch folders of the sessions that read a source, none for the settings file, which all read."""
+    def readings(*xs):
+        anchors = []
+        for x in xs:
+            if norm_place(x) not in anchors:
+                anchors.append(norm_place(x))
+        return anchors, [(p, s) for p in anchors for s in anchors]
+
+    label = settings_label(a.settings)
+    anchors, rs = readings(os.path.dirname(os.path.abspath(a.settings)), os.path.expanduser(USER_SETTINGS_ANCHOR))
+    out = [dict(kind="user" if settings_what(a.settings) == "the user settings" else "settings", label=label, file=a.settings,
+                data=settings, anchors=anchors, readings=rs)]
+    for seat, f, data, where, launches in launch or []:
+        anchors, rs = readings(*(launches + [os.path.dirname(os.path.dirname(f)), os.path.dirname(f)]))
+        out.append(dict(kind="repo", label="the repository settings %s (%s)" % (home_path(f), where), file=f, data=data,
+                        anchors=anchors, readings=rs, seat=seat, where=where, folders=launches))
+    for seat, data, file_data, path, folder in composed:
+        anchors, rs = readings(folder, os.path.expanduser(USER_SETTINGS_ANCHOR))
+        out.append(dict(kind="launch", label="the composed launch settings of seat %s (launch file %s)"
+                        % (seat, home_path(path)), file=path, file_data=file_data, data=data, anchors=anchors,
+                        readings=rs, seat=seat, folders=[folder]))
+    return out
+
+
+def exposed(a, rows, settings, errors, writable):
+    """(lines, notes, composed): the EXPOSED lines for the rows marked keptOut and for each write entry that reaches
+    another repository's git hooks or config, and the composed launch settings read (composed_sources). A file it
+    cannot read is appended to ERRORS."""
+    kept = [r for r in rows if r.get("keptOut")]
+    a.matcher = load_matcher()
+    fc = a.matcher
+    load_mounts(fc)
+    notes = []
+    # A repository file in a seat's launch folder, in the repository root or the Git root above it, or, for a seat in
+    # a linked worktree, in the main checkout, outranks the user settings for that seat. The Git root is found by its
+    # .git entry from the launch folder's real path (GIT_DIR and GIT_WORK_TREE are not read), and a rule's /x and a
+    # relative sandbox entry in such a file are read against the launch folder, the anchor Claude Code gives them.
+    if a.no_repos:
+        launch, why = [], "launch folders' repository settings files not read (--no-repos)"
+    else:
+        launch, why = launch_folder_files(errors, notes)
+        why = why and "launch folders' repository settings files not read: " + why
+    if why:
+        notes.append(why)
+    composed = [] if a.no_repos else composed_sources(fc, errors, notes)
+    sources = settings_sources(a, settings, launch, composed)
+    grants_read = [[] for _ in sources]
+
+    def place(r):
+        return norm_place(os.path.expanduser(r["value"]))
+
+    # One group for each path, however many rows name it.
+    groups = {}
+    for r in kept:
+        groups.setdefault(place(r), []).append(r)
+    in_session = [o for o in rows if o["kind"] == "write" and o["inSession"]]
+    hits = {path: {} for path in groups}  # (source index, key, entry) -> where it resolved, and why it was not expanded
+    row_hits = {path: [] for path in groups}
+    unresolved_rows = {}
+    # The settings file's denies that hold in every one of its readings also apply in a session that reads a
+    # repository file, so they clear that file's hits too; a repository file's denies never clear the settings
+    # file's hits, which reach every session.
+    common_sb = common_edit = None
+    for i, s in enumerate(sources):
+        # A key of the wrong type (allowWrite a string) stops the reading of this source only: its line goes to ERRORS,
+        # it is read as holding no write entry or deny, and every other source is still read.
+        try:
+            parts = [write_roots(s["data"], a, perm_root, sb_root, s["label"]) for perm_root, sb_root in s["readings"]]
+        except Unreadable as e:
+            errors.append(str(e))
+            parts = [([], [], [], [])]
+        for grants, sb_denies, edit_denies, unresolved in parts:
+            if i == 0:
+                common_sb = set(sb_denies) if common_sb is None else common_sb & set(sb_denies)
+                common_edit = set(edit_denies) if common_edit is None else common_edit & set(edit_denies)
+            else:
+                sb_denies = sb_denies + sorted(common_sb - set(sb_denies))
+                edit_denies = edit_denies + sorted(common_edit - set(edit_denies))
+            grants_read[i].append((grants, sb_denies, edit_denies))
+            for path, rs in groups.items():
+                def cleared(src, entry, is_glob):
+                    return cleared_hit(fc, src, entry, is_glob, path, sb_denies, edit_denies)
+
+                for u in unresolved:
+                    # The check treats it as unplaced, so it may lie inside a deny; only a bare rule is broader than every deny.
+                    if not (u[2] == ALLOWS_EVERY_PATH and cleared(u[0], None, False)):
+                        key = (i,) + u
+                        unresolved_rows.setdefault(key, [])
+                        unresolved_rows[key] += [r for r in rs if r not in unresolved_rows[key]]
+                for src, raw, e, g, shown in grants:
+                    if reaches(fc, e, g, path) and not cleared(src, e, g):
+                        res, wide = hits[path].setdefault((i, src, json.dumps(raw)), ([], []))
+                        res += [shown] if shown and shown not in res else []
+                        wide += [w for w in too_wide(fc, e, g, path) if w not in wide]
+                # An in-session row of the base's data that reaches the path grants it to every session once applied
+                # (an allowWrite entry, so a covering denyWrite clears it too); it is reported before the apply as well.
+                if i == 0:
+                    row_hits[path] += [o for o in in_session if o not in row_hits[path]
+                                       and reaches(fc, place(o), False, path) and not cleared(ALLOW_WRITE, place(o), False)]
+    lines = []
+    for path, rs in groups.items():
+        path_hits, path_rows = hits[path], row_hits[path]
+        if not (path_hits or path_rows):
+            continue
+        fixes, held = [], []
+        for i, s in enumerate(sources):
+            mine = [(src, raw, res, wide) for (j, src, raw), (res, wide) in path_hits.items() if j == i]
+            if not mine:
+                continue
+            held.append("%s holds %s" % (s["label"] if s["kind"] in ("repo", "launch") else home_path(s["file"]), "; ".join(
+                "%s %s%s%s%s" % (src, raw, " (resolves to %s)" % ", or ".join(res) if res else "",
+                                 "".join(" (%s)" % w for w in wide),
+                                 "" if s["kind"] != "launch" or from_file(s, src, raw)
+                                 else " (added by the launcher from the fleet record)")
+                for src, raw, res, wide in mine)))
+            arrays = any(m[0] != "permissions.allow" for m in mine)
+            allow = any(m[0] == "permissions.allow" for m in mine)
+            if s["kind"] == "repo":
+                fixes.append("remove or narrow the entry in %s, %s" % (home_path(s["file"]), MADE_WHERE))
+                continue
+            if s["kind"] == "launch":
+                if any(from_file(s, m[0], m[1]) for m in mine):
+                    fixes.append("remove or narrow the entry in the seat's launch file %s" % home_path(s["file"]))
+                if not all(from_file(s, m[0], m[1]) for m in mine):
+                    fixes.append("change what the fleet record gives seat %s, which the launcher composes the entry from"
+                                 % s["seat"])
+                continue
+            if s["kind"] == "user":
+                if arrays:
+                    fixes.append("remove or narrow the entry where the settings are made (the domain's settings fragment, "
+                                 "or the base's .chezmoidata/sandbox-grants.toml), because the apply overwrites the arrays it "
+                                 "declares in %s" % home_path(s["file"]))
+                if allow:
+                    fixes.append("delete the permissions.allow rule from %s itself (and from the fragment's ensureAllow, "
+                                 "if it is listed there), because the apply only appends to permissions.allow and never "
+                                 "removes a rule" % home_path(s["file"]))
+                continue
+            # Another --settings file, a copy of the user settings: the apply writes only ~/.claude/settings.json.
+            if arrays:
+                fixes.append("remove or narrow the entry in %s itself (and in the user settings, if it was copied from them)"
+                             % s["label"])
+            if allow:
+                fixes.append("delete the permissions.allow rule from %s itself (and from the user settings, if it was "
+                             "copied from them)" % s["label"])
+        if path_rows:
+            held.append("the base's grants data has %s"
+                        % "; ".join("in-session row %s %s" % (o["tool"], json.dumps(o["value"])) for o in path_rows))
+            fixes.append("change the in-session row in the base's .chezmoidata/sandbox-grants.toml, because a path "
+                         "cannot be both granted to sessions and kept out of them")
+        lines.append("EXPOSED  %s (%s) is kept out of sessions, but %s, which %s it; %s"
+                     % (rs[0]["value"], ", ".join(r["tool"] for r in rs), " and ".join(held),
+                        "reaches" if len(path_hits) + len(path_rows) == 1 else "reach", "; ".join(fixes)))
+    for (i, src, raw, why), rs in unresolved_rows.items():
+        paths = []
+        for r in rs:
+            if r["value"] not in paths:
+                paths.append(r["value"])
+        fix = UNRESOLVED_REMEDY.get(why, PLACE_UNKNOWN)
+        if sources[i]["kind"] == "repo":
+            fix += ", " + MADE_WHERE
+        elif sources[i]["kind"] == "launch":
+            fix += ", in the seat's launch file %s" % home_path(sources[i]["file"])
+        lines.append("EXPOSED  %s %s in %s %s and cannot be resolved here, so it may reach a path kept "
+                     "out of sessions (%s); %s" % (src, raw, sources[i]["label"], why, ", ".join(paths), fix))
+
+    def remove_in(s):
+        if s["kind"] == "launch":
+            return "remove it in the seat's launch file %s" % home_path(s["file"])
+        return "remove it in %s, %s" % (home_path(s["file"]), MADE_WHERE) if s["kind"] == "repo" else "remove it"
+
+    opened = [("%s in %s" % (what, s["label"]), remove_in(s)) for s in sources for keys, bad, what in OPENS_EVERY_PATH
+              if dig(s["data"], keys) == bad and type(dig(s["data"], keys)) is type(bad)]
+    # sandbox.filesystem.disabled gives sandboxed commands the whole host filesystem. Its scope is the user or managed
+    # settings, but the docs do not rule out a --settings or repository file, so every source read here counts, and
+    # in each a quoted "true" counts, as it does in a managed file.
+    disabled = [s["label"] for s in sources[:1] if managed_boolean(dig(s["data"], FS_DISABLED)) is True] + \
+        ["the managed settings %s" % home_path(src) for src, d in managed_sources(a.managed_dir)
+         if managed_boolean(dig(d, FS_DISABLED)) is True] + \
+        [s["label"] for s in sources[1:] if managed_boolean(dig(s["data"], FS_DISABLED)) is True]
+    if disabled and kept:
+        opened.append(("sandbox.filesystem.disabled is true in %s" % " and ".join(disabled), "remove it"))
+    off = sandbox_off(a.managed_dir, settings, sources[0]["label"])
+    if off and kept:
+        opened.append(off)
+    for s in sources[1:]:
+        v = dig(s["data"], ("sandbox", "enabled"))
+        if v is None or v is True:
+            continue
+        if s["kind"] == "repo":
+            opened.append(launch_folder_line(a.managed_dir, s["seat"], s["file"], v, s["where"]))
+        else:
+            opened.append(("sandbox.enabled is set to %s in %s, so the sandbox may be off for that seat"
+                           % (json.dumps(v), s["label"]), "set it to true there, or remove the key"))
+    for why, fix in opened if kept else []:
+        lines.append("EXPOSED  %s, which opens every path to sessions, the kept-out path(s) included (%s); %s"
+                     % (why, ", ".join(r["value"] for r in kept), fix))
+    lines += git_lines(a, sources, grants_read, errors, notes, writable)
+    if not kept:
+        return lines, notes, composed
+    notes.insert(0, "kept-out path(s) (%d) checked in %s and the base's in-session rows; read "
+                 "sandbox.filesystem.allowWrite and denyWrite, permissions.allow file-tool rules (%s), permissions.deny Edit "
+                 "rules, permissions.additionalDirectories, and the keys that open every path (sandbox.enabled, "
+                 "sandbox.filesystem.default and disabled, permissions.defaultMode), with a rule's /x and a relative sandbox "
+                 "entry read against %s; the same in the repository settings files of each seat's launch folder, the "
+                 "repository root and the Git root above it and, in a worktree, the main checkout, read against the launch "
+                 "folder, the file's .claude folder and its parent; the same in the composed launch settings of each "
+                 "seat the record gives a canonicalLaunchSettings (passed inline with --settings), read against its "
+                 "launch folder and ~/.claude; not read: sandbox.excludedCommands and "
+                 "sandbox.allowUnsandboxedCommands (a command run outside the sandbox can write any path), the session's "
+                 "working directory, which is a write root, managed settings other than sandbox.enabled, "
+                 "sandbox.filesystem.disabled and the admin-required keys, other repository settings files, a Git root "
+                 "found only through GIT_DIR or GIT_WORK_TREE, --add-dir, a symlink inside a granted folder that leads into or "
+                 "above a kept-out path, a symlink matched by a pattern with **, any other source%s"
+                 % (len(kept), sources[0]["label"], ", ".join(fc.FILE_TOOLS),
+                    " and ".join(home_path(x) for x in sources[0]["anchors"]),
+                    ", and nothing in the folders declared in %s" % SKIP_FILE if SKIPS.shown else ""))
+    return lines, notes, composed
+
+
 def cmd_check(a):
-    findings = []
+    global SKIPS
+    # First of all: an entry that cannot be read ends the run here, before anything is walked.
+    SKIPS = Skips(load_skips())
+    for shown in SKIPS.shown:
+        say("NOT CHECKED  %s is declared in %s, so nothing in it is opened, listed or statted, and no grant that "
+            "reaches it is shown clean%s" % (shown, SKIP_FILE, "; no such folder exists here, so check the spelling"
+                                             if shown in SKIPS.absent else ""))
+    SKIPS.install()
+    findings, errors = [], []  # ERRORS: a repository file or a fleet-decl call that could not be read, each a line
     rows = load_grants(a.grants)
-    settings = load_json(a.settings, "the user settings")
+    label = settings_label(a.settings)
+    settings = load_json(a.settings, settings_what(a.settings))
     if not isinstance(settings, dict):
-        raise Unreadable("the user settings %s is not a JSON object" % home_path(a.settings))
+        raise Unreadable("%s is not a JSON object" % label)
     live_rows = [r for r in rows if r["inSession"]]
     for r in live_rows:
         have = dig(settings, ("sandbox",) + ARRAYS[r["kind"]]) or []
         if r["value"] not in have:
             findings.append("MISSING  %s grant %s (%s) is not in %s sandbox.%s; apply the base (chezmoi apply)"
                             % (r["kind"], r["value"], r["tool"], home_path(a.settings), ".".join(ARRAYS[r["kind"]])))
+    # A missing or broken matcher stops the kept-out check only: the other lines still print, then exit 2.
+    matcher_error = None
+    writable = OpenRoute()
+    try:
+        exposed_lines, exposed_notes, composed = exposed(a, rows, settings, errors, writable)
+    except MatcherUnavailable as e:
+        exposed_lines, exposed_notes, composed, matcher_error = [], [], [], str(e)
+    findings += exposed_lines
     if platform.system() == "Linux":
         seen = set()
         for r in live_rows:
             if r["kind"] == "write" and r["value"] not in seen:
                 seen.add(r["value"])
-                if not os.path.isdir(os.path.expanduser(r["value"])):
+                folder = os.path.expanduser(r["value"])
+                if not SKIPS.holds(folder) and not os.path.isdir(folder):
                     findings.append("NO DIR   %s (%s) does not exist, so its grant has no effect; apply the base, which creates it"
                                     % (r["value"], r["tool"]))
     reasons = admin_required(a.managed_dir)
-    notes = []
+    notes = list(exposed_notes)
+    # A seat whose own --settings close the escape hatch is admin-required too, unless the managed settings hold it
+    # open (Claude Code's sandbox-admin-config page: --settings may set false unless the managed settings set true).
+    held = [dig(d, ("sandbox", "allowUnsandboxedCommands")) for _, d in managed_sources(a.managed_dir)]
+    held = [managed_boolean(v) for v in held if managed_boolean(v) is not None]
+    closed = [] if reasons or (held and held[-1]) else [
+        (seat, folder) for seat, data, _, _, folder in composed
+        if dig(data, ("sandbox", "allowUnsandboxedCommands")) is False]
     if reasons:
         notes.append("the sandbox is admin-required: " + "; ".join(reasons))
+    if reasons or closed:
         if a.no_repos:
             notes.append("repository settings files not read (--no-repos)")
         else:
-            files, why = repository_files()
+            try:
+                files, why = repository_files()
+            except Unreadable as e:
+                files, why = [], None
+                errors.append(str(e))
             if files is None:
                 notes.append("repository settings files not read: " + why)
+            read_by = {}
+            if closed and files:
+                folders = launch_folder_files(errors, notes)[0] or []
+                for _, f, _, _, launches in folders:
+                    read_by[os.path.realpath(f)] = [seat for seat, folder in closed if folder in launches]
             for project, f in files or []:
-                if not os.path.exists(f):
+                seats = read_by.get(os.path.realpath(f), [])
+                if not (reasons or seats):
                     continue
-                data = load_json(f, "the repository settings file")
+                try:
+                    kind = file_kind(f)
+                except OSError as e:
+                    errors.append("the repository settings file %s could not be read: %s" % (home_path(f), e.strerror or e))
+                    continue
+                if kind == "placeholder":
+                    note_once(notes, placeholder_note(f))
+                if kind == "special":
+                    errors.append(not_regular(f, "the repository settings file"))
+                if kind in ("absent", "dangling", "placeholder", "special"):
+                    continue
+                try:
+                    data = load_json(f, "the repository settings file")
+                except Unreadable as e:
+                    errors.append(str(e))
+                    continue
+                under = "an admin-required sandbox" if reasons else (
+                    "the admin-required sandbox of seat %s, whose launch settings set "
+                    "sandbox.allowUnsandboxedCommands to false" % " and ".join(seats))
                 for key, entry in repository_grants(data):
-                    findings.append("INERT    %s: %s in %s %s is ignored under an admin-required sandbox; declare it in "
+                    findings.append("INERT    %s: %s in %s %s is ignored under %s; declare it in "
                                     "the user settings (every seat) or the seat's launch file (one seat)"
-                                    % (project, key, home_path(f), json.dumps(entry)))
+                                    % (project, key, home_path(f), json.dumps(entry), under))
     for n in notes:
-        print("note: " + n)
+        say("note: " + n)
     for f in findings:
-        print(f)
+        say(f)
+    for folder in sorted(NOT_LISTED):  # not a finding, and the summary beside it is not clean
+        say("NOT LISTED  %s belongs to another user and yours cannot enter it, so no session that runs as you can "
+            "write in it, and it was not searched; %s" % (home_path(folder), CLEARS % ""))
+    opened = open_route_lines(writable, a.all)  # not a finding: no exit status changes for it
+    for line in opened:
+        say(line)
+    say(GIT_PART)  # on every run that gives a result, with findings or without
+    for e in dict.fromkeys(errors):  # the kept-out reading and the admin-required one can raise the same line
+        say("sandbox-grants: %s; it was skipped, and every other line is printed" % e, sys.stderr)
+    if matcher_error:
+        say("sandbox-grants: the kept-out check could not run, so no EXPOSED line is shown: %s" % matcher_error,
+            sys.stderr)
+        return 2
+    if errors:
+        return 2
     if findings:
         return 1
-    print("sandbox-grants: every in-session grant (%d) is in %s" % (len(live_rows), home_path(a.settings)))
+    n = len(SKIPS.shown)
+    unseen = "" if not n else ("; %d declared folder%s not checked, so a grant that reaches %s is not shown clean"
+                               % (n, " was" if n == 1 else "s were", "it" if n == 1 else "one"))
+    doubts = []
+    if NOT_LISTED:
+        doubts.append("%d folder(s) could not be listed (NOT LISTED)" % len(NOT_LISTED))
+    if opened:
+        doubts.append(".git/commondir may be written (the OPEN line)")
+    say("sandbox-grants: every in-session grant (%d) is in %s%s%s" % (
+        len(live_rows), home_path(a.settings), unseen,
+        "; %s, so this is not a clean result" % " and ".join(doubts) if doubts else ""))
     return 0
 
 
 def cmd_list(a):
     for r in load_grants(a.grants):
         if a.all:
-            print("%s\t%s\t%s\t%s" % (r["tool"], r["kind"], r["value"], "in-session" if r["inSession"] else "not in a session"))
+            emit("%s\t%s\t%s\t%s%s" % (printable(r["tool"]), r["kind"], printable(r["value"]),
+                                         "in-session" if r["inSession"] else "not in a session",
+                                         "\tkept out of sessions" if r.get("keptOut") else ""))
         elif r["inSession"]:
-            print("%s\t%s\t%s" % (r["tool"], r["kind"], r["value"]))
+            emit("%s\t%s\t%s" % (printable(r["tool"]), r["kind"], printable(r["value"])))
     return 0
 
 
@@ -285,7 +2500,7 @@ def parse(argv):
             setattr(a, o[2:].replace("-", "_"), rest.pop(0))
         elif o == "--no-repos" and a.cmd == "check":
             a.no_repos = True
-        elif o == "--all" and a.cmd == "list":
+        elif o == "--all":
             a.all = True
         else:
             raise SystemExit(USAGE)
@@ -297,16 +2512,16 @@ def main(argv):
         a = parse(argv)
     except SystemExit as e:
         if e.code not in (None, 0):
-            print(e.code, file=sys.stderr)
+            say(str(e.code), sys.stderr)
             return 2
         raise
     try:
         return cmd_check(a) if a.cmd == "check" else cmd_list(a)
     except Unreadable as e:
-        print("sandbox-grants: %s" % e, file=sys.stderr)
+        say("sandbox-grants: %s" % e, sys.stderr)
         return 2
     except Exception as e:  # an uncaught exception would exit 1, which means findings here
-        print("sandbox-grants: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+        say("sandbox-grants: %s: %s" % (type(e).__name__, e), sys.stderr)
         return 2
 
 

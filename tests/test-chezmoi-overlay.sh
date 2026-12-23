@@ -55,8 +55,11 @@ echo "ok:   resolves the chezmoi binary rather than trusting inherited PATH"
 ctl="$(mktemp -d "$_TMP/test-chezmoi-overlay.XXXXXX")"
 sed 's#/opt/homebrew/bin/chezmoi /usr/local/bin/chezmoi "$HOME/.local/bin/chezmoi" /usr/bin/chezmoi#/nope/a /nope/b#' "$co" > "$ctl/co"
 mkdir -p "$ctl/emptybin"
+# The wrapper looks for a configured overlay before it looks for chezmoi, so its HOME has one.
+mkdir -p "$ctl/home/.config/chezmoi/overlay" "$ctl/home/.local/share/chezmoi-overlay"
+: > "$ctl/home/.config/chezmoi/overlay/chezmoi.toml"
 # Capture status WITHOUT letting `set -e` abort on the very non-zero exit being asserted.
-if out=$(env -i HOME="$HOME" PATH="$ctl/emptybin" /bin/sh "$ctl/co" diff 2>&1); then rc=0; else rc=$?; fi
+if out=$(env -i HOME="$ctl/home" PATH="$ctl/emptybin" /bin/sh "$ctl/co" diff 2>&1); then rc=0; else rc=$?; fi
 rm -rf "$ctl"
 [ "$rc" -eq 127 ] || { echo "FAIL: chezmoi absent everywhere gave exit $rc, not a loud 127"; exit 1; }
 case "$out" in *"not on PATH"*) ;; *) echo "FAIL: silent failure; said: $out"; exit 1 ;; esac

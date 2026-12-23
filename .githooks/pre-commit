@@ -2,10 +2,14 @@
 # dotfiles base pre-commit, run by the fleet's run-repo-gates hook (tracked, so every clone gets it).
 #
 # Reports the writing standard's limits on the staged markdown (`writing-lint --staged`, Vale with the
-# shipped rules). Report only: it prints findings and never refuses the commit, whatever they are,
-# and stays silent where Vale or the tool is missing. The tool itself exits 0 after a report.
+# shipped rules). Alerts refuse nothing: the tool exits 0 after a report of alerts, and the commit
+# goes on. The tool exits nonzero when Vale checked nothing (it rejected its config, say) or on bad
+# usage, and then the commit is refused, since a check that checked nothing must not pass. Silent
+# where the tool is missing; where Vale is missing the tool prints one line and exits 0.
 tool=$(command -v writing-lint 2>/dev/null)
 [ -n "$tool" ] || { [ -x "$HOME/.local/bin/writing-lint" ] && tool="$HOME/.local/bin/writing-lint"; }
 [ -n "$tool" ] || exit 0
-"$tool" --staged || true
-exit 0
+"$tool" --staged && exit 0
+rc=$?
+printf 'pre-commit: writing-lint could not check the staged markdown (exit %s); commit refused.\n' "$rc" >&2
+exit 1

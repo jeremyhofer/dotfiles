@@ -12,7 +12,8 @@ Only where that fails, since the cache lacks a package, does it run `uv sync --s
 UV_OFFLINE removed from uv's environment, to fetch it. A file the cache already holds never reaches
 the network: where no registry is reachable (a sandboxed session), each networked sync retries for
 about 10 seconds before it fails, which across some fifty files cost minutes on every run. It tries
-every file, names each that failed, and exits 1 if any did.
+every file, names each that failed, and exits 1 if any did. uv's message is printed with every
+package index address taken out, since a mirror's address is not for a log.
 
 --list prints the files it would seed, relative to the root, one per line, and runs nothing.
 --root DIR seeds another tree (default: the tree this file is in).
@@ -24,6 +25,7 @@ Run by tests/apply-suites.py before every apply's suites. Standard library only,
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -31,6 +33,18 @@ import sys
 from pathlib import Path
 
 DIRS = ("tests", "private_dot_local/bin")
+
+
+def small_environment():
+    """tests/small_env.py beside this file, loaded without leaving bytecode in the checkout."""
+    spec = importlib.util.spec_from_file_location("small_env", Path(__file__).resolve().parent / "small_env.py")
+    module = importlib.util.module_from_spec(spec)
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = before
+    return module
 
 
 def is_uv_script(path: Path) -> bool:
@@ -80,8 +94,8 @@ def main(argv: list) -> int:
         r = sync([], f, env)
         if r.returncode != 0:
             failed.append(str(f.relative_to(root)))
-            print(f"seed-uv-cache: {f.relative_to(root)} failed (exit {r.returncode}):\n{r.stderr.rstrip()}",
-                  file=sys.stderr)
+            said = small_environment().scrubbed(r.stderr.rstrip(), env)
+            print(f"seed-uv-cache: {f.relative_to(root)} failed (exit {r.returncode}):\n{said}", file=sys.stderr)
     if failed:
         print("seed-uv-cache: not seeded: " + " ".join(failed), file=sys.stderr)
         return 1

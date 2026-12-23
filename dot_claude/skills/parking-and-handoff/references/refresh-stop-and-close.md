@@ -19,6 +19,8 @@ inferring from the prose. The hub does that with `fleet-canonicals follow <name>
 - It refuses a handoff without the line, and one the seat recorded before its live session started (it
   has not staged its park yet: `handoff --check` says the same). So the line's exact opening,
   `**What follows this park: (N)`, within the first 15 lines, is what makes a park followable.
+- It refuses while the seat's handoff is being staged, and when the handoff changes after `follow`
+  read it. Run `follow` again: it reads the newer one.
 - A refresh is for a seat that keeps working now. Bringing a stopped seat back at its named time or
   event is the hub's, on its first sweep after it (or the human's); the handoff the seat parked with is
   still its pointer, and `up` reads it.
@@ -32,9 +34,10 @@ if the tool is unavailable, is in skill `canonical-takeover`.
 
 **Or the park hands it to the hub.** Where the domain's `request-own-verbs` leaves out `refresh` and
 `down` (`fleet-canonicals`' config), a seat outside `request-any` may not request its own refresh or
-stop: the queue refuses it at `request`. Its park's last action, after the handoff is recorded, is the
-park message to the hub, with the "what follows" line; the hub follows it (`fleet-canonicals follow
-<name>`), and "What follows" says the hub does. Only a seat on `request-any`, the hub itself, requests
+stop: the queue refuses it at `request`. Its park's last action is `stage`, which sends nothing. The hub's
+`fleet-wait` prints `event staged <file>`, and that is how the hub learns of the park. Send it a message
+only where it doesn't run `fleet-wait`. The hub follows the "What follows this park"
+line (`fleet-canonicals follow <name>`), and "What follows" says the hub does. Only a seat on `request-any`, the hub itself, requests
 its own, as the next paragraph says.
 
 **Or the park requests it.** Where the machine runs the request runner and the domain has enabled

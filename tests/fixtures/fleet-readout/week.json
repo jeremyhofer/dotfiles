@@ -160,6 +160,16 @@
    ],
    "id": "friction",
    "title": "7. Friction"
+  },
+  {
+   "blocks": [
+    {
+     "kind": "text",
+     "text": "No sittings in either week."
+    }
+   ],
+   "id": "sittings",
+   "title": "8. Sittings"
   }
  ],
  "verb": "week",

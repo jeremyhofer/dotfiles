@@ -10,6 +10,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -19,6 +20,8 @@ import time
 from pathlib import Path
 
 import pytest
+
+from own_process import bystander, signal_if_ours, survives
 
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_loop-time"
@@ -3092,22 +3095,34 @@ def test_an_orphan_is_reaped_when_it_ends_not_when_the_command_does(tmp_path):
     assert rc == 0
 
 
+def kill_orphan(pidfile, mark):
+    """Kills the orphan PIDFILE names, if its command line still holds MARK. Whether it did."""
+    return pidfile.exists() and signal_if_ours(int(pidfile.read_text()), mark, signal.SIGKILL)
+
+
+def test_the_orphan_cleanup_leaves_a_recorded_pid_that_is_another_process_now(tmp_path):
+    pidfile = tmp_path / "pid"
+    with bystander() as other:
+        pidfile.write_text(str(other.pid))
+        kill_orphan(pidfile, str(tmp_path))
+        assert survives(other)
+
+
 @pytest.mark.skipif(not LINUX, reason="the child subreaper is Linux's prctl")
 def test_an_orphan_still_running_after_the_grace_is_counted_and_left_running(tmp_path):
     pidfile = tmp_path / "pid"
     t0 = time.monotonic()
     try:
-        rc, wall, _, info = lt.measure(["sh", "-c", f"(sleep 30 & echo $! > {pidfile}); exit 0"], tmp_path,
+        # The orphan's command line holds the test's directory, by which the cleanup knows it.
+        orphan = shlex.join([sys.executable, "-c", "import time; time.sleep(30)", str(tmp_path)])
+        rc, wall, _, info = lt.measure(["sh", "-c", f"({orphan} & echo $! > {pidfile}); exit 0"], tmp_path,
                                        tmp_path / "o.log", orphan_grace=0.3)
         assert time.monotonic() - t0 < 5
         assert rc == 0 and info["orphans_left"] == 1
         os.kill(int(pidfile.read_text()), 0)  # still running: left, not killed
     finally:
-        if pidfile.exists():
-            try:
-                os.kill(int(pidfile.read_text()), signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        killed = kill_orphan(pidfile, str(tmp_path))
+    assert killed, "the orphan was not stopped"
 
 
 @pytest.mark.skipif(not LINUX, reason="the child subreaper is Linux's prctl")
@@ -3275,3 +3290,30 @@ def test_report_keeps_the_two_sides_of_a_compare_apart(tmp_path, two_commits):
     run_main("compare", p, "v", "--a", "HEAD~1", "--b", "HEAD", "--results", res, "--max-load", "9999")
     groups = lt.summarize(records(res))
     assert len(groups) == 2 and all(g["samples"] == 2 for g in groups)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the reaper is Linux only")
+def test_the_reaper_forwards_no_signal_once_its_command_is_reaped(tmp_path):
+    # A pid cannot be made to be reused on demand: the reaper's os.kill is a stand-in that only records.
+    # The orphan keeps the reaper running after it has reaped the command.
+    log, child = tmp_path / "kills", tmp_path / "child"
+    wrapper = ("import os, sys\nlog = sys.argv.pop(1)\n"
+               "os.kill = lambda pid, sig: open(log, 'a').write(f'{pid} {sig}\\n')\n"
+               "exec(sys.argv.pop(1))\n")
+    r, w = os.pipe()
+    p = subprocess.Popen([sys.executable, "-c", wrapper, str(log), lt.REAPER, "30", str(w), "sh", "-c",
+                          f"sleep 3 & echo $$ > {child}.new && mv {child}.new {child}"], pass_fds=(w,))
+    os.close(w)
+    try:
+        deadline = time.monotonic() + 30
+        while not child.exists() or Path(f"/proc/{child.read_text().strip()}").exists():
+            assert time.monotonic() < deadline, "the command was never reaped"
+            time.sleep(0.02)
+        time.sleep(0.2)
+        p.send_signal(signal.SIGTERM)
+        assert p.wait(timeout=30) == 0
+    finally:
+        p.kill()
+        p.wait()
+        os.close(r)
+    assert not log.exists(), log.read_text()

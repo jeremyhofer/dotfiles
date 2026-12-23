@@ -7,6 +7,7 @@
 stand-in shell command, so nothing depends on a real project. land runs as a subprocess, the way
 a user meets it."""
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,9 @@ def isolated_git(monkeypatch):
     monkeypatch.setenv("GIT_COMMITTER_EMAIL", "t@example.invalid")
     # Never the machine's real timing slot: `true check` answers "free".
     monkeypatch.setenv("LAND_SLOT_CMD", "true")
+    # Never the machine's leak-guard or marker files: `true range ...` finds nothing. The tests
+    # that mean the real guard use the real_guard fixture.
+    monkeypatch.setenv("LAND_LEAK_CMD", "true")
 
 
 def git(root, *args):
@@ -390,6 +394,72 @@ def test_untracked_empty_read_only_placeholders_are_not_dirty_at_check_or_merge(
     assert git(main, "rev-parse", "main") == git(feat, "rev-parse", "HEAD")
 
 
+# The names a Claude Code sandbox masks, in the order the rule lists them. Written out here, not
+# imported; test_masked_names_are_the_tools_placeholder_names holds this tuple equal to the tool's,
+# so a name added to the rule without being added here fails that test.
+MASKED_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
+                ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
+                ".claude/settings.local.json", ".idea", ".vscode",
+                ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
+                ".claude/loop.md", ".claude/output-styles", ".claude/routines",
+                ".claude/scheduled_tasks.json", ".claude/skills", ".claude/workflows")
+assert len(MASKED_NAMES) == 23
+
+
+def test_every_masked_name_as_an_empty_read_only_file_is_not_dirty(repo):
+    """All 23 names the rule lists, each an empty file of mode 444 (making .claude/ as needed),
+    read as a clean tree at check and merge."""
+    main, feat = repo
+    for name in MASKED_NAMES:
+        empty_read_only(feat / name)
+    r = land(feat, "check")
+    assert r.returncode == 0, r.stderr
+    r = land(feat, "merge")
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("name,content,mode", [
+    (".claude/workflows", "x", 0o444),    # a listed name holding one byte
+    (".claude/skills", "", 0o644),        # a listed name, empty, with a write bit
+    (".claude/unlisted.json", "", 0o444), # empty and mode 444, but a name the rule does not list
+    ("x.bashrc", "", 0o444),              # near miss: a listed name as a suffix with no "/" before it
+    (".claude/skills.json", "", 0o444),   # near miss: a listed name as a prefix of another name
+    ("base.txt", "edited\n", 0o644),      # a tracked file with an edit
+])
+def test_a_real_change_beside_every_masked_name_is_still_refused_and_named(repo, name, content, mode):
+    main, feat = repo
+    for n in MASKED_NAMES:
+        if n != name:
+            empty_read_only(feat / n)
+    (feat / name).parent.mkdir(parents=True, exist_ok=True)
+    (feat / name).write_text(content)
+    (feat / name).chmod(mode)
+    r = land(feat, "check")
+    assert r.returncode == 1, r.stderr
+    assert f"({name})" in r.stderr, r.stderr   # the planted path is the only one named
+
+
+def test_masked_names_are_the_tools_placeholder_names():
+    assert MASKED_NAMES == load_land().PLACEHOLDER_NAMES
+
+
+def test_the_editor_folders_a_sandbox_masks_are_placeholders_too(repo):
+    """A sandbox masks .idea and .vscode as well: empty and unwritable they pass, holding content
+    they refuse."""
+    main, feat = repo
+    commit(feat, "a.txt")
+    for name in (".idea", ".vscode", "sub/.idea"):
+        empty_read_only(feat / name)
+    r = land(feat, "check")
+    assert r.returncode == 0, r.stderr
+    (feat / ".idea").chmod(0o644)
+    (feat / ".idea").write_text("<project/>\n")
+    (feat / ".idea").chmod(0o444)
+    r = land(feat, "check")
+    assert r.returncode == 1, r.stderr
+    assert ".idea" in r.stderr and ".vscode" not in r.stderr
+
+
 @pytest.mark.parametrize("name,content,mode", [
     (".bashrc", "", 0o644),          # writable: a real file someone may still write
     (".zshrc", "export X=1\n", 0o444),  # not empty: it holds content
@@ -549,6 +619,174 @@ def test_never_pushes(repo, tmp_path):
     assert land(feat, "check").returncode == 0
     assert land(feat).returncode == 0
     assert git(bare, "branch", "--list") == ""
+
+
+# ---- leak-guard: `land check` refuses a commit that adds a marker, however it was made ----
+
+GUARD = HERE.parent / "private_dot_local" / "bin" / "executable_leak-guard"
+FLEET_DECL = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-decl"
+MARKER_LINE = "see ABC-0001 for details\n"
+
+
+@pytest.fixture
+def real_guard(tmp_path, monkeypatch):
+    """The leak-guard of this source tree, run against a fixture HOME whose marker file holds a
+    placeholder prefix only, and a fleet record of its own (as tests/test-leak-guard.sh builds)."""
+    home = tmp_path / "home"
+    (home / ".dotlocal").mkdir(parents=True)
+    (home / ".dotlocal" / "git-leak-markers").write_text("\\b(ABC)-(ADR-)?[0-9]+\n")
+    (home / ".dotlocal" / "git-leak-sensitive").write_text("placeholder-sensitive-term\n")
+    srcbin = tmp_path / "srcbin"
+    srcbin.mkdir()
+    (srcbin / "fleet-decl").symlink_to(FLEET_DECL)
+    record = tmp_path / "rec.yaml"
+    record.write_text("projects:\n  seed:\n    scope: seed\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{srcbin}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FLEET_RECORD", str(record))
+    monkeypatch.setenv("FLEET_DEVEL_ROOT", str(tmp_path))
+    monkeypatch.setenv("LAND_LEAK_CMD", str(GUARD))
+    return GUARD
+
+
+def ledger(main):
+    # Absolute: a bare --git-common-dir prints ".git", which Python resolves against the test's own
+    # working directory, not the fixture, and finds the real ledger of the checkout it runs from.
+    return Path(git(main, "rev-parse", "--path-format=absolute", "--git-common-dir")).joinpath(
+        "land", "passed")
+
+
+def commit_unchecked(root, name, text, msg=None):
+    (Path(root) / name).write_text(text)
+    git(root, "add", name)
+    git(root, "commit", "-q", "--no-verify", "-m", msg or f"add {name}")
+
+
+def test_a_no_verify_commit_that_adds_a_marker_is_refused_and_nothing_recorded(repo, real_guard):
+    main, feat = repo
+    commit_unchecked(feat, "a.txt", MARKER_LINE)
+    r = land(feat, "check")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "ABC-0001" in r.stderr          # leak-guard's own report reaches the user
+    assert "land check" in r.stderr        # and land says what to do
+    assert not ledger(main).exists()
+
+
+def test_a_marker_a_later_commit_removes_is_still_refused(repo, real_guard):
+    main, feat = repo
+    commit_unchecked(feat, "a.txt", MARKER_LINE)
+    commit_unchecked(feat, "a.txt", "clean now\n", msg="remove it")
+    r = land(feat, "check")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "ABC-0001" in r.stderr
+    assert not ledger(main).exists()
+
+
+def test_a_marker_only_in_a_commit_message_is_refused(repo, real_guard):
+    main, feat = repo
+    commit_unchecked(feat, "a.txt", "clean\n", msg="work on ABC-0002")
+    r = land(feat, "check")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "ABC-0002" in r.stderr
+    assert not ledger(main).exists()
+
+
+def test_a_clean_branch_passes_the_real_guard_and_lands(repo, real_guard):
+    main, feat = repo
+    commit(feat, "a.txt")
+    assert not ledger(main).exists()
+    assert land(feat, "check").returncode == 0
+    assert ledger(main).exists()           # the control: ledger() names the fixture's ledger
+    assert land(feat).returncode == 0
+
+
+def test_merge_refuses_after_a_message_is_amended_to_add_a_marker(repo, real_guard):
+    main, feat = repo
+    commit(feat, "a.txt")
+    assert land(feat, "check").returncode == 0
+    git(feat, "commit", "-q", "--amend", "--no-verify", "-m", "add a.txt for ABC-0003")
+    r = land(feat)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "leak-guard" in r.stderr
+    assert git(main, "rev-parse", "main") != git(feat, "rev-parse", "HEAD")
+    assert land(feat, "status").returncode == 1
+
+
+def test_a_missing_leak_guard_refuses_and_names_it(repo, monkeypatch, tmp_path):
+    main, feat = repo
+    monkeypatch.delenv("LAND_LEAK_CMD")
+    empty = tmp_path / "emptybin"
+    empty.mkdir()
+    (empty / "git").symlink_to(shutil.which("git"))
+    monkeypatch.setenv("PATH", str(empty))
+    commit(feat, "a.txt")
+    r = land(feat, "check")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "leak-guard" in r.stderr
+    assert not ledger(main).exists()
+
+
+def test_leak_guard_beside_land_is_found_when_not_on_path(repo, monkeypatch, tmp_path):
+    main, feat = repo
+    monkeypatch.delenv("LAND_LEAK_CMD")
+    gitbin = tmp_path / "gitbin"           # on PATH: git only
+    gitbin.mkdir()
+    (gitbin / "git").symlink_to(shutil.which("git"))
+    beside = tmp_path / "beside"           # not on PATH: land and a leak-guard beside it
+    beside.mkdir()
+    # a copy, since a symlink's real path is the source tree
+    shutil.copy(TOOL, beside / "land")
+    (beside / "leak-guard").write_text("#!/bin/sh\necho fake-guard-ran >&2\nexit 1\n")
+    (beside / "leak-guard").chmod(0o755)
+    commit(feat, "a.txt")
+    r = subprocess.run([sys.executable, str(beside / "land"), "check"], cwd=str(feat),
+                       capture_output=True, text=True,
+                       env={**os.environ, "PATH": str(gitbin)})
+    assert r.returncode == 1 and "fake-guard-ran" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_marker_added_in_a_merge_commit_itself_is_refused(repo, real_guard):
+    main, feat = repo
+    commit(main, "m.txt")                  # main moves on, so the merge below is a real one
+    commit(feat, "a.txt")
+    git(feat, "merge", "-q", "--no-commit", "--no-ff", "main")
+    (Path(feat) / "evil.txt").write_text(MARKER_LINE)
+    git(feat, "add", "evil.txt")
+    git(feat, "commit", "-q", "--no-verify", "-m", "merge main")
+    r = land(feat, "check")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "ABC-0001" in r.stderr
+    assert not ledger(main).exists()
+
+
+def write_fake_guard(tmp_path, monkeypatch, body):
+    fake = tmp_path / "fake-leak-guard"
+    fake.write_text("#!/bin/sh\n" + body)
+    fake.chmod(0o755)
+    monkeypatch.setenv("LAND_LEAK_CMD", str(fake))
+
+
+def test_an_old_leak_guard_without_range_is_named_not_blamed_on_a_marker(repo, monkeypatch, tmp_path):
+    main, feat = repo
+    write_fake_guard(tmp_path, monkeypatch, "echo \"leak-guard: unknown mode 'range'\" >&2\nexit 2\n")
+    commit(feat, "a.txt")
+    r = land(feat, "status")
+    said = r.stdout + r.stderr
+    assert r.returncode == 1, said
+    assert "no `range` mode" in said and "apply" in said, said
+    assert "unknown mode" in said          # its own report is shown, not thrown away
+    assert "rewrite those commits" not in said
+
+
+def test_status_and_merge_show_leak_guards_own_reason(repo, monkeypatch, tmp_path):
+    main, feat = repo
+    write_fake_guard(tmp_path, monkeypatch, "echo 'leak-guard: the marker file is empty' >&2\nexit 1\n")
+    commit(feat, "a.txt")
+    for args in (("status",), ()):
+        r = land(feat, *args)
+        said = r.stdout + r.stderr
+        assert r.returncode == 1, said
+        assert "the marker file is empty" in said, said
 
 
 if __name__ == "__main__":

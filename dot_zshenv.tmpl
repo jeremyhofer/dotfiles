@@ -57,5 +57,23 @@ export SOPS_AGE_KEY_FILE="{{ .sops_age_key_file | replace "${XDG_RUNTIME_DIR}" "
 {{ end -}}
 {{- end }}
 
+# pre-commit's hook folder, for a command in a Claude Code sandbox only. No session may write
+# ~/.cache/pre-commit, whose hooks a commit from a terminal runs outside every sandbox, and
+# pre-commit writes to its folder, so a sandboxed command gets one of its own, which
+# pre-commit-sandbox-sync fills. Nothing outside a sandbox may get it: a session can write it. The
+# marker is Claude Code's, set for a command it sandboxes, and not for a hook or a command run
+# outside.{{ if eq .chezmoi.os "linux" }} Process 1 must agree: a sandbox hides it or runs bubblewrap as it, and outside one it reads
+# as the init system, whatever the environment says. `read` starts no process.{{ end }}
+if [ -n "${SANDBOX_RUNTIME+set}" ]; then
+{{- if eq .chezmoi.os "linux" }}
+    _pid1=
+    { read -r _pid1 < /proc/1/comm; } 2>/dev/null || :
+    case "$_pid1" in ""|bwrap) export PRE_COMMIT_HOME="$HOME/.cache/pre-commit-sandbox" ;; esac
+    unset _pid1
+{{- else }}
+    export PRE_COMMIT_HOME="$HOME/.cache/pre-commit-sandbox"
+{{- end }}
+fi
+
 # Private env layer (overlay), if present.
 [ -f "$HOME/.dotlocal/zshenv" ] && source "$HOME/.dotlocal/zshenv"

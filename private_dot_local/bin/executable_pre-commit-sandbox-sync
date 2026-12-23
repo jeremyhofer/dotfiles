@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""pre-commit-sandbox-sync: give a sandboxed Claude Code session a working copy of the hooks the
+`pre-commit` tool has installed.
+
+    pre-commit-sandbox-sync        copy what the session's hook folder lacks
+    pre-commit-sandbox-sync -h     this text
+
+WHY. Sessions are denied writes into ~/.cache/pre-commit: a commit from a terminal runs the hook programs in it
+outside every sandbox. pre-commit writes to its folder on most commits, so ~/.zshenv points a
+sandboxed command's PRE_COMMIT_HOME at another one, ~/.cache/pre-commit-sandbox. Installing a hook
+there downloads packages from hosts a sandbox may refuse. This copies the installed hooks instead.
+Run it in a session when a commit fails while pre-commit installs a hook, and again after a hook's
+version changed and pre-commit-rebuild has installed it from a terminal.
+
+WHAT IT DOES. For each hook repository in the shared folder's db.db it copies the environments the
+session's folder does not have, and records the copy in that folder's own db.db. Every text file and
+symlink that names the old place is rewritten, so a copied hook does not lead back to the shared
+folder. A binary file is copied as it is: a compiled Python file or a Go program can name the old
+path as information, and nothing is run from there by it. The shared folder is only read. It is
+locked against a pre-commit that is installing into it, and so is the session's folder. A row of the
+session folder's db.db that leads outside that folder is not followed: a new copy replaces it.
+
+It refuses where PRE_COMMIT_HOME is unset, as in a terminal: there is no session folder to fill.
+
+Exit: 0 copied, or nothing to copy; 1 no hook is installed, or a copy failed; 2 not usable here.
+Stdlib only, Python 3.9 or later. Tests: tests/test-pre-commit-sandbox-sync.py.
+"""
+import contextlib
+import fcntl
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+
+NAME = "pre-commit-sandbox-sync"
+PARTIAL = ".partial-"
+REPOS = ("CREATE TABLE IF NOT EXISTS repos (repo TEXT NOT NULL, ref TEXT NOT NULL, path TEXT NOT NULL,"
+         " PRIMARY KEY (repo, ref))")
+
+
+def warn(text):
+    print("%s: %s" % (NAME, text), file=sys.stderr)
+
+
+@contextlib.contextmanager
+def locked(folder, how):
+    """Hold pre-commit's own lock file. A shared folder with none has no pre-commit running in it."""
+    name = os.path.join(folder, ".lock")
+    try:
+        handle = open(name, "rb" if how == fcntl.LOCK_SH else "ab")
+    except FileNotFoundError:
+        yield
+        return
+    with handle:
+        fcntl.flock(handle, how)
+        yield
+
+
+def rewrite(root, old, new):
+    """Make every symlink and text file at or under root that names the path old name new instead."""
+    old_bytes, new_bytes = os.fsencode(old), os.fsencode(new)
+    found = [root]
+    for folder, folders, files in os.walk(root):
+        found += [os.path.join(folder, name) for name in folders + files]
+    for item in found:
+        if os.path.islink(item):
+            target = os.readlink(item)
+            if target == old or target.startswith(old + os.sep):
+                os.unlink(item)
+                os.symlink(new + target[len(old):], item)
+        elif os.path.isfile(item):
+            with open(item, "rb") as handle:
+                data = handle.read()
+            if old_bytes in data and b"\0" not in data:
+                mode = os.stat(item).st_mode
+                os.chmod(item, mode | 0o200)
+                with open(item, "wb") as handle:
+                    handle.write(data.replace(old_bytes, new_bytes))
+                os.chmod(item, mode)
+
+
+def top_up(source, copy):
+    """Copy each top-level entry of source that copy lacks; one is given its name when complete."""
+    added = 0
+    for name in sorted(set(os.listdir(source)) - set(os.listdir(copy))):
+        partial = tempfile.mkdtemp(prefix=PARTIAL, dir=copy)
+        item = os.path.join(partial, name)
+        try:
+            origin = os.path.join(source, name)
+            if os.path.isdir(origin) and not os.path.islink(origin):
+                shutil.copytree(origin, item, symlinks=True)
+            else:
+                shutil.copy2(origin, item, follow_symlinks=False)
+            rewrite(item, source, copy)
+            os.rename(item, os.path.join(copy, name))
+            added += 1
+        finally:
+            shutil.rmtree(partial, ignore_errors=True)
+    return added
+
+
+def sync(shared, own):
+    with contextlib.closing(sqlite3.connect("file:%s?mode=ro" % os.path.join(shared, "db.db"), uri=True)) as db:
+        rows = db.execute("SELECT repo, ref, path FROM repos ORDER BY repo, ref").fetchall()
+    copied = 0
+    with contextlib.closing(sqlite3.connect(os.path.join(own, "db.db"))) as db:
+        db.execute(REPOS)
+        for repo, ref, source in rows:
+            if os.path.dirname(os.path.realpath(source)) != shared or not os.path.isdir(source):
+                warn("left out %s at %s: its folder is not in %s" % (repo, ref, shared))
+                continue
+            known = db.execute("SELECT path FROM repos WHERE repo = ? AND ref = ?", (repo, ref)).fetchone()
+            copy = known[0] if known else ""
+            if copy and os.path.dirname(os.path.realpath(copy)) != own:
+                warn("replaced the row for %s at %s: %s is not in %s" % (repo, ref, copy, own))
+                copy = ""
+            if not os.path.isdir(copy):
+                copy = tempfile.mkdtemp(prefix="repo", dir=own)
+            if top_up(source, copy):
+                copied += 1
+                print("copied %s at %s" % (repo, ref))
+            with db:
+                db.execute("INSERT OR REPLACE INTO repos VALUES (?, ?, ?)", (repo, ref, copy))
+    if not copied:
+        print("nothing to copy: %s has every installed hook" % own)
+
+
+def main(argv):
+    if argv in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if argv:
+        warn("takes no argument; see --help")
+        return 2
+    own = os.environ.get("PRE_COMMIT_HOME", "")
+    if not own:
+        warn("PRE_COMMIT_HOME is not set, so this is no sandboxed session and there is nothing to fill")
+        return 2
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    shared, own = os.path.realpath(os.path.join(cache, "pre-commit")), os.path.realpath(own)
+    if own == shared:
+        warn("PRE_COMMIT_HOME is %s itself, the folder to copy from" % shared)
+        return 2
+    if not os.path.isfile(os.path.join(shared, "db.db")):
+        warn("no hook is installed in %s; a person installs them from a terminal with "
+             "`pre-commit-rebuild PROJECT`" % shared)
+        return 1
+    try:
+        os.makedirs(own, exist_ok=True)
+        with locked(shared, fcntl.LOCK_SH), locked(own, fcntl.LOCK_EX):
+            sync(shared, own)
+    except (OSError, shutil.Error, sqlite3.Error) as error:
+        warn("the copy stopped: %s" % error)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

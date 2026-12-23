@@ -4,9 +4,10 @@
 # SUBCOMMANDS, one per hook event (the hook's JSON input on stdin in every case):
 #
 #   bash             PreToolUse, matcher "Bash". Refuses a raw `git worktree add` or `move` typed
-#                    by the session, naming the worktrunk command to use instead; refuses any
-#                    removal that is not the whole command (below); lets a bare raw
-#                    `git worktree remove` through with a warning naming `wt remove`.
+#                    by the session, naming the worktrunk command to use instead; refuses every
+#                    worktree removal, `git worktree remove`, `wt remove`, the base's alias
+#                    `wt done`, `wt merge` without --no-remove and `wt step prune` without
+#                    --dry-run, in any form (below), and `wt step relocate`, which moves worktrees.
 #                    `git worktree list` and the other subcommands pass silently. It never rewrites
 #                    the command.
 #   subagent-start   SubagentStart. Warns when the session's checkout has commits that are on no
@@ -24,14 +25,14 @@
 # where the machine's layout says (`.worktrees/` or `.claude/worktrees/`, by the dotfiles' per-machine
 # flag) and runs the creation hooks (among them the one that fetches the base first). A raw
 # `git worktree add` skips all of that and puts the worktree wherever the command line says.
-# A bare raw removal is only WARNED: the standard is `wt remove --no-hooks --foreground <branch>`, but
-# a plain `git worktree remove <path>` stays a sanctioned fallback where a setup exempts it from the
-# sandbox (git's own clean check still refuses a worktree holding uncommitted work), so refusing it
-# would remove a working route. Any removal that is not the whole command is refused, because no
-# setup exempts it (bare_removal, below). The refusal is a guard against habit, not a security boundary: it reads only the
+# WHY REFUSE EVERY REMOVAL. A session can't remove a worktree: the base grants no sandbox exclusion
+# for `git worktree remove` or `wt remove`, so a removal runs sandboxed and stops halfway, since
+# `.git/worktrees` is read-only there. A removal is the user's, run in their own terminal;
+# `worktree-removable` lists the commands. The refusal is a guard against habit, not a security boundary: it reads only the
 # command line the session typed, so a script, an alias or a heredoc fed to a shell is not seen, and
 # tooling that manages worktrees itself keeps calling git.
-# Where worktrunk is not installed there is no `wt` command to name, so the guard stands down.
+# Where worktrunk is not installed there is no `wt` command to name, so the add and move guard stands
+# down; the removal refusal names none and holds.
 #
 # THE UNPUSHED WARNING. A subagent given its own worktree starts from the base as fetched from the
 # remote, so commits that exist only in the session's checkout are not in it. It warns, it never
@@ -59,7 +60,7 @@ input=$(cat 2>/dev/null) || exit 0
 # Cheap exit for the hottest path: this runs before every Bash call, and almost none mention
 # worktrees or a removal. Checked on the raw JSON before anything is spawned.
 if [ "$subcommand" = bash ]; then
-  case "$input" in *worktree* | *remove*) ;; *) exit 0 ;; esac
+  case "$input" in *worktree* | *remove* | *wt*done* | *wt*merge* | *wt*prune* | *wt*relocate*) ;; *) exit 0 ;; esac
 fi
 
 command -v jq >/dev/null 2>&1 || exit 0
@@ -184,7 +185,7 @@ function subs(t, d,    L, i, j, dep, q) {
   }
 }
 function rescan(s, d) { if (d > 8) return; tokenize(s, d); scan(d) }
-function scan(d,    k, m, t, b, j, u, inner, q, fg) {
+function scan(d,    k, m, t, b, j, u, inner, q, fg, hp, st, kp) {
   m = ntok[d]
   for (k = 0; k < m; k++) {
     t = tok[d, k]
@@ -206,20 +207,29 @@ function scan(d,    k, m, t, b, j, u, inner, q, fg) {
     if (b == "wt") {
       # `wt remove` without --foreground: worktrunk moves the worktree into its trash and deletes it
       # from a detached process, which the end of a session's command can kill, leaving the trash
-      # full. The first non-option word is the subcommand; -C takes a value.
+      # full. The first non-option word is the subcommand; -C, --config and --config-set take a value.
+      # `done` is the base's own alias for `wt remove` then git-branch-gone (worktrunk's base.toml),
+      # reached as `wt done` or `wt step done`. The hook sees the alias's name, not the removal inside
+      # it, so the name is a removal here. An alias a private layer defines is not seen.
+      st = 0
       for (j = k + 1; j < m && tok[d, j] != SEP; j++) {
         u = tok[d, j]
-        if (u == "-C") { j++; continue }
+        if (u == "-C" || u == "--config" || u == "--config-set") { j++; continue }
         if (u ~ /^-/) continue
-        if (u == "remove") {
+        if (u == "step" && !st) { st = 1; continue }
+        # `wt merge` removes the source worktree after it merges, unless --no-remove. `wt step prune`
+        # removes every merged worktree, unless --dry-run. `wt step relocate` moves worktrees.
+        if (u == "remove" && !st || u == "done" || u == "merge" && !st || u == "prune" && st || u == "relocate" && st) {
           # `--help` or `-h` prints usage and removes nothing, so it is not a removal.
-          fg = 0; hp = 0
+          fg = 0; hp = 0; kp = 0
           for (q = j + 1; q < m && tok[d, q] != SEP; q++) {
             if (tok[d, q] == "--foreground") fg = 1
             if (tok[d, q] == "--help" || tok[d, q] == "-h") hp = 1
+            if (u == "merge" && tok[d, q] == "--no-remove" || u == "prune" && tok[d, q] == "--dry-run") kp = 1
           }
-          if (hp) break
-          if (!fg) print "wt-remove-bg"; else print "wt-remove-fg"
+          if (hp || kp) break
+          if (u == "relocate") print "relocate"
+          else if (!fg) print "wt-remove-bg"; else print "wt-remove-fg"
         }
         break
       }
@@ -242,67 +252,36 @@ BEGIN { SEP = "\001"; rescan(ENVIRON["HOOK_CMD"], 0) }
 AWK
 
 # What the command line does with `git worktree`: "add" or "move" if it invokes either (refused),
-# "wt-remove-bg" for a `wt remove` without --foreground (refused), else "remove" if it invokes
-# `git worktree remove` (warned when bare), else "wt-remove" for a `wt remove --foreground`
-# (allowed when bare), else nothing.
+# "remove" if it invokes `git worktree remove` or `wt remove` in any form (refused), else nothing.
 worktree_verdict() {
   HOOK_CMD=$1 awk "$SCANNER" </dev/null 2>/dev/null | {
     seen=""
     while IFS= read -r sub; do
       case "$sub" in
         add|move) printf '%s' "$sub"; exit 0 ;;
-        wt-remove-bg) printf '%s' "$sub"; exit 0 ;;
-        remove) seen=remove ;;
-        wt-remove-fg) [ -n "$seen" ] || seen=wt-remove ;;
+        remove | wt-remove-bg | wt-remove-fg) seen=remove ;;
+        relocate) [ "$seen" = remove ] || seen=relocate ;;
       esac
     done
     printf '%s' "$seen"
   }
 }
 
-# WHY A REMOVAL MUST BE THE WHOLE COMMAND. The sandbox exempts exactly two removal forms, matched
-# against the whole command string: `git worktree remove <path>` and
-# `wt remove --no-hooks --foreground <branch>`. Anything else (a `cd … &&` before it, a `| tail`
-# after it, a loop, `git -C <path> worktree remove`, an environment prefix, `wt -C`) runs inside
-# the sandbox, where the placeholders it mounts over protected paths sit in every worktree. A
-# repository that lists them in `.gitignore` then passes git's clean check and the removal stops
-# halfway, "Device or resource busy", leaving a partly deleted worktree for a person to finish
-# (measured 2026-11-19 and 2026-11-22). Refusing costs one retry; the bare
-# form works whether or not a sandbox is on.
-bare_removal() {
-  nl='
-'
-  case "$1" in *[';&|<>()$`']* | *"$nl"*) return 1 ;; esac
-  case "$1" in 'git worktree remove '?* | 'wt remove --no-hooks --foreground '?*) return 0 ;; esac
-  return 1
-}
-
-# Allows the call, and tells both the session and the person what the standard form is. No
-# permissionDecision is set, so the normal permission flow still decides.
-warn() {
-  jq -n --arg m "$1" '{systemMessage: $m, hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $m}}'
-  exit 0
-}
-
 guard_bash() {
-  command -v wt >/dev/null 2>&1 || exit 0
   cmd=$(field '.tool_input.command')
   [ -n "$cmd" ] || exit 0
   sub=$(worktree_verdict "$cmd")
+  # A removal is refused even where worktrunk is absent: the refusal names no wt command.
   case "$sub" in
-    remove | wt-remove)
-      bare_removal "$cmd" || deny 'Refused: a worktree removal must be the whole command. The sandbox exempts only two bare forms. Any other form runs sandboxed, then fails or stops halfway and leaves a partly deleted worktree.
-
-Run exactly wt remove --no-hooks --foreground <branch> from the checkout root, as a Bash call of its own. Use no cd, &&, pipe, loop, -C or variable. If this session entered the worktree, first run ExitWorktree with action "keep". For several worktrees, make one call each. The fallback is git worktree remove <path>, also as a call of its own. Never force a removal.' ;;
+    relocate) deny 'Refused: a session cannot move a worktree. wt step relocate is the user'"'"'s, run in their own terminal. Do not retry in another form.' ;;
+    remove) deny 'Refused: a session cannot remove a worktree. The removal is the user'"'"'s, run in their own terminal. When a removal list is due (skill working-in-worktrees, Removing it), hand the seat you report to the one command worktree-removable <repo> for the user to run: in a sandbox it prints no removal commands. Do not retry in another form.' ;;
   esac
+  command -v wt >/dev/null 2>&1 || exit 0
   case "$sub" in
-    wt-remove) exit 0 ;;
     add) how='worktrunk (the wt command) creates worktrees here.
 
 In a session, create one with the EnterWorktree tool and a name, or start a subagent with isolation "worktree". For an existing branch, enter by name, then run git switch <branch> in the new worktree. Do not run wt switch --create from a sandboxed session in the repository where it started: the sandbox holds .git/worktrees read-only, so it fails after it creates the branch. A person runs wt switch --create <branch> --base <base> --no-cd. Never clone the repository a second time.' ;;
-    move) how='worktrunk (the wt command) has no move command. Create the new worktree: use the EnterWorktree tool in a session, or wt switch --create <branch> outside the sandbox. Carry the work across by committing it. Then run wt remove --no-hooks --foreground <old name>.' ;;
-    wt-remove-bg) deny 'Refused: wt remove needs --foreground. A background removal moves the worktree to worktrunk'"'"'s trash and deletes it from a detached process. The end of this command can kill that process, so the trash never empties. Run wt remove --no-hooks --foreground <branch>.' ;;
-    remove) warn 'Allowed, as the fallback: git worktree remove. The standard removal is wt remove --no-hooks --foreground <branch>. Run either one after you leave the worktree, with ExitWorktree and action "keep" if this session entered it. Never force either one.' ;;
+    move) how='worktrunk (the wt command) has no move command. Create the new worktree: use the EnterWorktree tool in a session, or wt switch --create <branch> outside the sandbox. Carry the work across by committing it. Removing the old worktree is for the user, in their own terminal.' ;;
     *) exit 0 ;;
   esac
   deny "Refused: raw git worktree $sub. $how git worktree list stays allowed."

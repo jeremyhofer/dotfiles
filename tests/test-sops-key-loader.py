@@ -35,6 +35,9 @@ from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
 TOOL = SRC / "private_dot_local" / "bin" / "executable_sops-key-loader"
@@ -252,7 +255,7 @@ def chezmoi(tmp: Path, src: Path, cfg: Path, *args, stdin=None):
 
 
 def render_zshrc(tmp: Path, text: str, mise_active):
-    return chezmoi(tmp, SRC, config(tmp, mise_active), "execute-template", stdin=text)
+    return chezmoi(tmp, chezmoi_source(SRC, __file__), config(tmp, mise_active), "execute-template", stdin=text)
 
 
 def zshrc_without_loader_block(text: str) -> str:
