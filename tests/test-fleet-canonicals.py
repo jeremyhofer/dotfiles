@@ -250,7 +250,8 @@ class Fx:
         self.ftd = T / "ftd"
         self.launchlog = T / "launches.log"
         self.pids, self.proc = T / "pids", T / "proc"
-        for d in (self.state, self.hrepo, self.ftd / "proj", self.pids, self.proc, T / "tmproots", T / "home", T / "run", T / "tmp"):
+        for d in (self.state, self.hrepo, self.ftd / "proj", self.pids, self.proc, T / "tmproots", T / "home", T / "run", T / "tmp",
+                  T / "requests"):
             d.mkdir(parents=True, exist_ok=True)
         self.launchlog.write_text("")
         self.env = {k: v for k, v in os.environ.items()
@@ -345,6 +346,12 @@ class Fx:
             subprocess.run(["git", "-C", str(d), "init", "-q"], check=True, env=env, capture_output=True)
         subprocess.run(["git", "-C", str(d), "add", "--", str(file)], check=True, env=env, capture_output=True)
         subprocess.run(["git", "-C", str(d), "commit", "-q", "-m", "add %s" % file], check=True, env=env, capture_output=True)
+
+    def hmessage(self, d, message, epoch):
+        """Reword the latest commit in <d>, keeping <epoch>."""
+        env = dict(self.env, GIT_AUTHOR_DATE="@%s +0000" % epoch, GIT_COMMITTER_DATE="@%s +0000" % epoch)
+        subprocess.run(["git", "-C", str(d), "commit", "-q", "--amend", "-m", message], check=True, env=env,
+                       capture_output=True)
 
     def hdoc(self, name, epoch=None, text="orientation\n"):
         """A committed handoff in the fixture repository."""
@@ -504,6 +511,33 @@ def test_the_lock_line_blocks_no_other_verb():
         "sandbox_lock_line( appears %d times" % src.count("sandbox_lock_line("))
     chk("sandbox-lock" not in (TOOL.parent / "executable_fleet-canonicals-queue").read_text(),
         "the request queue does not read the lock", "the queue names sandbox-lock")
+
+
+def test_status_shows_what_follows_a_stopped_seat_s_park(fx):
+    # `stage` records the "What follows this park" line; `status` shows it beside a seat that is stopped, in
+    # one of three forms, and nothing for a seat that runs or a park that was a refresh.
+    def gamma():
+        r = fx.run("status", env=rost(fx))
+        return next((l for l in r.out.splitlines() if l.startswith("gamma-canonical")), ""), r.out
+
+    rec = fx.state / "gamma-canonical.follows"
+    chk("[follows:" not in gamma()[0], "a stopped seat with no record shows nothing", "gamma: %s" % gamma()[0])
+    for line, want in (("**What follows this park: (2) stop, back at 06:00.**", "[follows: back at 06:00]"),
+                       ("**What follows this park: (2) stop, brought back at 7:30 tomorrow.**", "[follows: back at 07:30]"),
+                       ("**What follows this park: (3) stop, no return planned.**", "[follows: on Jeremy]"),
+                       ("**What follows this park: (2) stop until Jeremy answers the question.**", "[follows: on Jeremy]"),
+                       ("**What follows this park: (2) stop, back when the CI run ends.**", "[follows: on the CI run ends]")):
+        rec.write_text(line + "\n")
+        got = gamma()[0]
+        chk(got.startswith("gamma-canonical") and "MISSING" in got and got.endswith(want),
+            "a stopped seat's line ends %s for: %s" % (want, line), "gamma: %s" % got)
+    rec.write_text("**What follows this park: (1) refresh now.**\n")
+    chk("[follows:" not in gamma()[0], "a refresh leaves nothing stopped, so nothing is shown", "gamma: %s" % gamma()[0])
+    rec.write_text("**What follows this park: (2) stop, back at 06:00.**\n")
+    (fx.state / "alpha-canonical.follows").write_text("**What follows this park: (2) stop, back at 06:00.**\n")
+    out = gamma()[1]
+    alpha = next((l for l in out.splitlines() if l.startswith("alpha-canonical")), "")
+    chk("[follows:" not in alpha, "a seat that is running shows no follows text, whatever the record says", "alpha: %s" % alpha)
 
 
 def test_dedupe_dry_run_targets_only_the_older_duplicate(fx):
@@ -3598,6 +3632,7 @@ def test_refresh_refuses_before_its_stop_when_the_queue_is_about_to_start_the_se
         argstub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$REFRESH_ARGSLOG\"\n")
         argstub.chmod(0o755)
         (e2e / "args.log").write_text("")
+        (e2e / "requests").mkdir(exist_ok=True)
         r = fx.run("refresh", "rf-canonical", env={"FLEET_ROOT": e2e, "FLEET_RECORD": rec, "FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": prefix, "FLEET_REQUESTS": e2e / "requests",
                                                    "FLEET_CLAUDE_CMD": argstub, "REFRESH_ARGSLOG": e2e / "args.log",
                                                    "FLEET_AGENTS_JSON_CMD": agents})
@@ -4128,6 +4163,66 @@ def test_up_refuses_a_dead_seat_whose_park_predates_its_last_session(fx, ua):
     chk(r.rc != 0 and "opposites" in r.out, "up refuses --force with --stub", "up --force --stub (rc=%s): %s" % (r.rc, r.out))
     r = ua.fc("up", "zeta-canonical", "--bogus", "--dry-run")
     chk(r.rc != 0 and "unknown option '--bogus'" in r.out, "up still refuses an unknown option", "up --bogus (rc=%s): %s" % (r.rc, r.out))
+
+
+def _placements(fx, ua, *stamped):
+    """zeta's one file in the handoffs directory, one placement commit for each (committed_at, stamped_at)."""
+    f = ua.g.gh2 / "zeta-canonical.md"
+    for n, (at, stamp) in enumerate(stamped):
+        f.write_text("park %d\n" % n)
+        fx.hcommit(ua.g.gh2, f.name, at)
+        fx.hmessage(ua.g.gh2, "docs(handoffs): place from staging\n\nplaced: %s\n" % ua.g.staged(stamp).name, at)
+    return f
+
+
+def test_up_dates_a_seats_one_file_by_its_latest_placement_not_its_first(fx, ua):
+    ua.fresh(ua.g.gh2 / "zeta-canonical.md")
+    f = _placements(fx, ua, (ua.start - 7200, ua.start - 7200), (ua.start + 700, ua.start + 600))
+    ua.g.set_ptr(fx.now - 60, state=ua.g.gs2, target=f)
+    ua.transcript(ua.start + 600, 3)
+    r = ua.fc("up", "zeta-canonical", "--dry-run")
+    chk(r.rc == 0 and seq(r.out, "would start", "zeta-canonical") and "REFUSED" not in r.out,
+        "a replaced file is dated by the park it holds", "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("how", ["committed by hand", "never committed"])
+def test_up_dates_a_replaced_file_that_no_placement_commit_describes(fx, ua, how):
+    ua.fresh(ua.g.gh2 / "zeta-canonical.md")
+    f = ua.g.gh2 / "zeta-canonical.md"
+    if how == "committed by hand":
+        _placements(fx, ua, (ua.start - 7200, ua.start - 7200))
+    f.write_text("the park of this sitting\n")
+    if how == "committed by hand":
+        fx.hcommit(ua.g.gh2, f.name, ua.start + 700)
+    else:
+        ua.g.staged(ua.start + 600).write_text("the park of this sitting\n")
+    ua.g.set_ptr(fx.now - 60, state=ua.g.gs2, target=f)
+    ua.transcript(ua.start + 600, 3)
+    r = ua.fc("up", "zeta-canonical", "--dry-run")
+    chk(r.rc == 0 and seq(r.out, "would start", "zeta-canonical") and "REFUSED" not in r.out,
+        "a replaced file %s is dated by what it holds" % how, "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_up_sees_a_newer_park_that_was_placed_as_the_seats_one_file(fx, ua):
+    ua.fresh(ua.good)
+    _placements(fx, ua, (ua.start + 1000, ua.start + 900))
+    ua.transcript(ua.start + 900, 3)
+    r = ua.fc("up", "zeta-canonical", "--dry-run")
+    chk(r.rc != 0 and "a NEWER handoff exists" in r.out, "the placed newer park refuses the older pointer",
+        "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("plant", ["fifo", "link"])
+def test_status_neither_waits_on_nor_follows_a_planted_follows_record(fx, plant):
+    rec = fx.state / "gamma-canonical.follows"
+    if plant == "fifo":
+        os.mkfifo(rec)
+    else:
+        (fx.T / "victim").write_text("**What follows this park: (2) stop, back at 06:00.**\n")
+        os.symlink(fx.T / "victim", rec)
+    r = fx.run("status", env=rost(fx))
+    line = next((l for l in r.out.splitlines() if l.startswith("gamma-canonical")), "")
+    chk("MISSING" in line and "[follows:" not in line, "status reads nothing from a planted %s" % plant, r.out)
 
 
 def test_up_with_several_seats_refuses_the_stale_one_and_starts_the_other(fx, ua):

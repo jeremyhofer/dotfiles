@@ -1,0 +1,709 @@
+#!/usr/bin/env python3
+"""fleet-stop -- the record of the holds, and of the stops a tool can obey, for every seat to read.
+
+A stop keeps every seat away from what it names: a repository, a tool, or everything. A hold is a
+stop on one tool that ends by itself at a set time. A stop is one message to each running seat; a seat
+that starts while it is on is shown it by `fleet-canonicals`, and under a stop on everything the request
+queue refuses every verb but `down`. The base's tools don't check the record before a CI run. A private layer's
+CI trigger may.
+
+FILES. Under $FLEET_REQUESTS (default ~/.local/state/fleet-requests), the same root the request
+queue uses. Each writer appends only to its own folder, <writer>/stops.jsonl: JSON Lines, one record a
+line, appended and never rewritten. The reader takes the writer from the FOLDER, never from the
+record: a record whose `by` is not its folder is ignored as forged. Records:
+  stop   {kind, id, time, at, by, covers, why, told_jeremy, asked_by?}   covers: repo:<name> | tool:<name> | all
+  hold   {kind, id, time, at, by, covers: tool:<name>, until, why}
+  end    {kind, id, time, at, by, stop: <id of the stop or hold ended>}
+An id that two folders hold is DISPUTED: each record of it is judged alone, so none hides another, and a
+stop that any of them records stays on. An end ends only the records its writer may end.
+An end counts only when its writer may end that stop; the reader checks again, so a hand-written end
+by anyone else ends nothing. A stop on `all` counts only from the director's folder, from `jeremy`,
+or with told_jeremy set; the others are kept but not counted. The director is the seat, or each seat, to which
+the fleet record gives canonicalRole director, and director-canonical where it gives none. While that record
+cannot be read, a stop on `all` from any folder counts. The queue's PAUSED file
+($FLEET_REQUESTS/PAUSED) is read as Jeremy's stop on everything, and is never written or removed here.
+
+WHO IS WRITING is decided as `fleet-canonicals request` decides it, by that file's own code
+(who_is_asking, calling_session_name): the calling session's name when it can be read, else --as,
+and --as cannot contradict it. From a terminal, say who with --as.
+
+A LINE THAT CANNOT BE READ (half a line left by a crash, text that is not a JSON object, a record with no
+`by` or no `kind` that this version knows, a stop with no usable cover or time) is named on stderr, with its
+file and line, and the record never reads as clear while it is there. The next record starts on a new line.
+The line stays until the seat whose folder holds it takes it out, or Jeremy does by hand where that seat
+isn't running: no request can start it then. Who takes it out records the stop again if it was one.
+A link under a seat's folder name, whatever it leads to, and a $FLEET_REQUESTS that can be listed but not
+entered, are named the same way. Jeremy mends both by hand: a seat's sandbox cannot write the root.
+
+NAMES are matched in any capitals: a stop on repo:a covers `check --repo A`.
+
+WHEN THE DIRECTOR ROLE MOVES to another seat, a stop on `all` that the old director recorded without
+told_jeremy stops counting. Jeremy ends each stop on `all` before the role moves, or the new director records
+it again after. `list` and `check` name one that isn't counted; a seat's start text does not.
+
+EXIT CODES. start, end, hold: 0 done, 1 refused by the rules, 2 usage, read or unexpected error. check: 0
+clear, 1 covered, 2 usage, read or unexpected error (so a caller can tell them apart). list: 0, or 2. With
+$FLEET_REQUESTS set to a folder that is not there, the record cannot be read (2). With it unset and no
+default folder, this machine has no record: check exits 0 and says so on stderr.
+
+Plain python3 (3.9 or later), standard library only.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import secrets
+import stat
+import sys
+import time
+from pathlib import Path
+
+REQUESTS = Path(os.environ.get("FLEET_REQUESTS") or
+                Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "fleet-requests")
+DEFAULT_DIRECTOR = "director-canonical"   # where the fleet record names none, as `asks` has it
+DECL = None          # the fleet record's reader; a caller that has one already sets it
+UNREAD = []          # (place, seat, why) of each line or folder the last read_all could not read
+UNREAD_SHOWN = 5
+JEREMY = "jeremy"
+FILE = "stops.jsonl"
+NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+FOLDER = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
+AUDIT = "audit.jsonl"        # the request runner's own log in the root, never a seat's folder
+WHY_MAX = 1000
+READ_MAX = 16 * 1024 * 1024
+
+RULES = """\
+Stopping work (the rule for using this tool)
+
+29. A stop keeps every seat away from what it names: repositories, tools, or everything. Your launch
+    lines say when to ask for one. The director starts it with the tool `fleet-stop`, which records why. Whoever starts a stop or a hold
+    sends a message to each running seat that it reaches. If the director isn't running, start it yourself, for your own repository or for a tool you look after. For another seat's tool,
+    ask that seat to start it. If that seat isn't running either, start the stop yourself, and tell Jeremy at once. Then leave the director a message.
+30. While a stop is on, change nothing it covers. The launcher shows a starting seat the stops that are on. It tells a running
+    seat nothing, and a CI trigger may not check the stops, so look with `fleet-stop list`.
+    You can still read, send messages, and park. If you can't write in an entry, put its state in the handoff.
+31. When you meet a stop, leave your work as it is, even if it is half done. Stop any program or subagent of
+    yours that is changing what the stop covers. Work on something it doesn't cover.
+32. The seat that asked for a stop may end it. So may the director, if it started the stop. Only Jeremy ends one that covers every
+    seat.
+33. The seat that looks after a shared tool may hold it until a set time with `fleet-stop hold`, such as the CI machine during an
+    update. Lines 30 and 31 apply to a hold too. Nobody tells Jeremy of it. If one holds up work that can't wait, ask the seat
+    that set it.
+"""
+
+HELP = """\
+usage: fleet-stop <verb> [options]
+
+  start --covers repo:<name>|tool:<name>|all --why "<text>" [--told-jeremy] [--asked-by <seat>]
+        [--as <seat>]
+        Record a stop. A stop on `all` is refused unless you are the director or `jeremy`,
+        or pass --told-jeremy (once Jeremy has been told). Where a seat asked you for the stop,
+        name it with --asked-by, so that it may end it.
+        Under a stop on `all`, or while this record cannot be read, the request queue serves `down`
+        and refuses every other verb. A PAUSED file refuses `down` too.
+  end <id> [--as <seat>]
+        End a stop or hold, as a record in your own folder. Where two folders hold the id, it ends only
+        the records that you may end. Only its starter (the director, for a
+        stop the director started), the seat named by --asked-by, or Jeremy may; only Jeremy ends a
+        stop on `all`.
+  hold --tool <name> --until <time> --why "<text>" [--as <seat>]
+        Hold a tool you keep until <time>: ISO 8601 (2026-12-18T10:00:00Z; no zone means local),
+        epoch seconds, or +30m / +2h / +1d. It ends by itself then.
+  list [--past] [--json]
+        The stops and holds that are on, and each stop on `all` that isn't counted; --past adds ended and
+        expired ones.
+  check [--repo <name>] [--tool <name>]
+        Exit 1 and print each stop or hold that covers the repository or the tool (either, or both
+        in one call; a stop on `all` covers everything), exit 0 and print nothing otherwise,
+        exit 2 on a usage, read or unexpected error. A line, folder or link that cannot be read is named, and
+        the exit is then 1 or 2, never 0; `list` then exits 2. A stop on `all` that isn't counted is named on stderr,
+        with who recorded it and why; the exit status is as without it.
+
+start and hold also print the seats that run on this machine, from the session snapshot, or say
+that they cannot be read. They send nothing.
+
+--as says who you are from a terminal; inside a named session the session's name is used and --as
+cannot contradict it. Records live in $FLEET_REQUESTS/<seat>/stops.jsonl. A PAUSED file in
+$FLEET_REQUESTS is shown, and counts, as Jeremy's stop on everything; this tool never touches it.
+
+Which record holds a stop (each stop is written in one place only)
+
+  This tool holds a stop that a tool can obey: on everything, one repository or one tool. It has no
+  cover for one seat.
+  `standing-stops.md`, the coordinating seat's file that opens every first prompt, holds the
+  precautions, and a stop that no tool can check, such as a stop on one seat. It doesn't repeat what
+  is recorded here. Where it has to mention such a stop, it names the stop and no more.
+  Both hold above any order.
+
+""" + RULES
+
+
+def die(msg, code=2):
+    print(f"fleet-stop: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def now():
+    v = os.environ.get("FLEET_STOP_NOW")
+    return int(v) if v else int(time.time())
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+# ---- who is writing --------------------------------------------------------------------------
+
+def queue_module():
+    """The request queue's own code, so the identity rule is that file's and not a copy of it."""
+    here = Path(__file__).resolve().parent
+    cands = [os.environ.get("FLEET_QUEUE_TOOL"), here / "fleet-canonicals-queue",
+             here / "executable_fleet-canonicals-queue"]
+    for c in cands:
+        if c and Path(c).is_file():
+            loader = importlib.machinery.SourceFileLoader("fleet_canonicals_queue", str(c))
+            spec = importlib.util.spec_from_loader("fleet_canonicals_queue", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            return mod
+    die("cannot find fleet-canonicals-queue, which decides who is writing; it is installed beside "
+        "fleet-stop (set FLEET_QUEUE_TOOL to its path)")
+
+
+def writer(claimed, verb):
+    mod = queue_module()
+    mod.die = lambda msg, code=2: die(msg.replace("fleet-canonicals: ", ""), code)
+    return mod.who_is_asking(claimed or "", f"fleet-stop {verb}")
+
+
+# ---- reading the record ----------------------------------------------------------------------
+
+def open_record(path, flags, mode=0o644):
+    """PATH opened without following a link and without blocking, as (descriptor, size): a regular file with
+    one link, of at most READ_MAX bytes, or OSError. Another seat can plant what is under a name here."""
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode)
+    st = os.fstat(fd)
+    why = ("it is not a regular file" if not stat.S_ISREG(st.st_mode)
+           else "it has %d links" % st.st_nlink if st.st_nlink != 1
+           else "it is over %d bytes" % READ_MAX if st.st_size > READ_MAX else "")
+    if why:
+        os.close(fd)
+        raise OSError(0, why)
+    return fd, st.st_size
+
+
+def read_record(path):
+    fd, _size = open_record(path, os.O_RDONLY)
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(READ_MAX + 1)
+    if len(data) > READ_MAX:
+        raise OSError(0, "it is over %d bytes" % READ_MAX)
+    return data
+
+
+def usable(rec):
+    """Whether a stop or a hold says what it covers, and a hold until when."""
+    if not valid_covers(rec.get("covers")):
+        return False
+    until = rec.get("until")
+    return rec["kind"] != "hold" or (isinstance(until, int) and not isinstance(until, bool) and 0 <= until < 10 ** 11
+                                     and str(rec["covers"]).startswith("tool:"))
+
+
+def seat_folders():
+    """The seats' folders under REQUESTS. Any link under a seat's name, and a REQUESTS that can be
+    listed but not entered, go to UNREAD: what stands there may hold a stop. Both are Jeremy's to mend,
+    since no seat's sandbox can write the root."""
+    found = []
+    names = sorted(n for n in os.listdir(REQUESTS) if FOLDER.fullmatch(n) and n != "PAUSED")
+    try:
+        os.stat(os.path.join(REQUESTS, "."))        # listing needs less than entering
+    except PermissionError:
+        UNREAD.append((str(REQUESTS), JEREMY, "it can be listed but not entered"))
+        return found
+    for name in names:
+        path = REQUESTS / name
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue        # removed since it was listed
+        if stat.S_ISLNK(mode):
+            if name != AUDIT:
+                UNREAD.append((str(path), JEREMY, "it is a link"))
+        elif stat.S_ISDIR(mode):
+            found.append(path)
+    return found
+
+
+def read_all():
+    """Every valid record, as (folder, record) in folder then file order. A line or a folder that cannot be
+    read goes to UNREAD, or is an error. Neither is ever read as clear."""
+    out = []
+    UNREAD.clear()
+    try:
+        folders = seat_folders()
+    except FileNotFoundError:
+        # Unset and nothing under the name: the machine has no record. Otherwise the record is missing.
+        if os.environ.get("FLEET_REQUESTS") or os.path.lexists(REQUESTS):
+            die(f"cannot read {REQUESTS}: no such folder, so the record of stops is missing")
+        return out
+    except OSError as e:
+        die(f"cannot read {REQUESTS}: {e.strerror or e}")
+    for d in folders:
+        try:
+            data = read_record(d / FILE)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            die(f"cannot read {d / FILE}: {e.strerror or e}")
+        # Split on the newline alone: a record may hold other line separators inside its text.
+        for n, raw in enumerate(data.split(b"\n"), 1):
+            if not raw.strip():
+                continue
+            try:
+                rec = json.loads(raw.decode("utf-8"))
+            except (ValueError, RecursionError):
+                UNREAD.append((f"{d / FILE}:{n}", d.name, "not a whole JSON record"))
+                continue
+            if not isinstance(rec, dict):
+                UNREAD.append((f"{d / FILE}:{n}", d.name, "not a JSON object"))
+                continue
+            by, kind = rec.get("by"), rec.get("kind")
+            if not isinstance(by, str) or not by:
+                UNREAD.append((f"{d / FILE}:{n}", d.name, "it does not say who wrote it (`by`)"))
+                continue
+            if by != d.name:
+                continue        # forged, or not a record of this folder's writer
+            if kind not in ("stop", "hold", "end"):     # a newer version's kind may be a stop too
+                UNREAD.append((f"{d / FILE}:{n}", d.name, "no `kind` that this version of fleet-stop knows"))
+                continue
+            if kind != "end" and not (isinstance(rec.get("id"), str) and usable(rec)):
+                UNREAD.append((f"{d / FILE}:{n}", d.name, "a stop or hold with no usable id, cover or time"))
+                continue
+            if isinstance(rec.get("id"), str):
+                out.append((d.name, rec))
+    return out
+
+
+def unread_lines():
+    """One sentence for each line or folder the last read could not read, the first UNREAD_SHOWN of them."""
+    out = []
+    for place, seat, why in UNREAD[:UNREAD_SHOWN]:
+        who = ("Jeremy mends it by hand" if seat == JEREMY else
+               f"{seat} mends it, or Jeremy by hand where that seat isn't running, since no request can "
+               "start it then")
+        out.append(f"{place} cannot be read ({why}): {who}")
+    if len(UNREAD) > UNREAD_SHOWN:
+        out.append(f"{len(UNREAD) - UNREAD_SHOWN} more lines, folders or links cannot be read")
+    return out
+
+
+def warn_unread():
+    for line in unread_lines():
+        print(f"fleet-stop: {line}", file=sys.stderr)
+    if UNREAD:
+        print("fleet-stop: a stop may be there, so the record is not clear. To mend a line, look at it, take "
+              "it out of the file, and record the stop again if it was one. To mend a folder or a link, "
+              "put a real folder that can be entered there, or remove the link.", file=sys.stderr)
+
+
+# ---- the fleet record ------------------------------------------------------------------------
+
+def fleet_values(*keys):
+    """[(key, project, value)] that the fleet record declares for KEYS, or None when it cannot be read."""
+    try:
+        decl = DECL or queue_module().decl
+        rc, text = decl("--values-keyed", *keys)
+    except (Exception, SystemExit):
+        return None
+    if rc == 1:
+        return []
+    if rc != 0:
+        return None
+    return [tuple(line.split("\t", 2)) for line in text.splitlines() if line.count("\t") >= 2]
+
+
+def directors():
+    """The seats the fleet record gives the director role, the default name where it gives none; None when
+    the record cannot be read."""
+    rows = fleet_values("canonical", "canonicalRole")
+    if rows is None:
+        return None
+    seats = {proj: val.strip() for key, proj, val in rows if key == "canonical"}
+    found = {seats[proj] for key, proj, val in rows
+             if key == "canonicalRole" and val.strip() == "director" and proj in seats}
+    return found or {DEFAULT_DIRECTOR}
+
+
+def known_repos():
+    """The repositories the fleet record names, or None when it cannot be read."""
+    rows = fleet_values("url", "path", "canonical", "canonicalLaunchDir")
+    return None if rows is None else {proj for _key, proj, _val in rows}
+
+
+def valid_covers(c):
+    if c == "all":
+        return True
+    kind, _, name = c.partition(":") if isinstance(c, str) else ("", "", "")
+    return kind in ("repo", "tool") and bool(NAME.fullmatch(name))
+
+
+def counts(rec):
+    """Whether a stop's coverage is allowed from its writer: `all` only from the director, Jeremy,
+    or a record saying Jeremy was told. While who directs cannot be read, it counts."""
+    if rec["covers"] != "all" or rec["by"] == JEREMY or rec.get("told_jeremy") is True:
+        return True
+    who = directors()
+    return who is None or rec["by"] in who
+
+
+def may_end(ender, target):
+    if ender == JEREMY:
+        return True
+    if target["covers"] == "all":
+        return False
+    # `asked_by` sits in the starter's own folder, so only the starter can have given the right.
+    asked = target.get("asked_by") if target["kind"] == "stop" else None
+    return ender == target["by"] or ender == asked
+
+
+def entries():
+    """Every stop and hold with its status: on, ended, expired or not counted. PAUSED comes first."""
+    t = now()
+    records = read_all()
+    # Every record of a stop or hold is judged alone, so a second one with the same id never hides or
+    # shortens the first. A line written twice is one record.
+    items, seen, held = [], set(), {}
+    for folder, rec in records:
+        if rec.get("kind") in ("stop", "hold"):
+            text = json.dumps(rec, sort_keys=True)
+            if text not in seen:
+                seen.add(text)
+                items.append({k: v for k, v in rec.items() if k != "held_in"})
+                held.setdefault(rec["id"], set()).add(folder)
+    ends = {}
+    for _folder, rec in records:
+        if rec.get("kind") == "end" and isinstance(rec.get("stop"), str):
+            ends.setdefault(rec["stop"], []).append(rec)
+    result = []
+    paused = REQUESTS / "PAUSED"
+    if os.path.lexists(paused):     # whatever is under the name pauses: only its text may go unread
+        try:
+            first = (read_record(paused).decode("utf-8", "replace").strip().splitlines() or [""])[0]
+            mt = int(paused.lstat().st_mtime)
+        except OSError:
+            first, mt = "", t
+        result.append({"id": "PAUSED", "kind": "stop", "covers": "all", "by": JEREMY, "time": mt,
+                       "at": iso(mt), "why": first or "the queue is paused (PAUSED file)",
+                       "status": "on"})
+    for rec in items:
+        if len(held[rec["id"]]) > 1:
+            rec["held_in"] = sorted(held[rec["id"]])
+        ender = next((e["by"] for e in ends.get(rec["id"], ()) if may_end(e["by"], rec)), None)
+        if ender is not None:
+            rec["status"] = "ended"
+            rec["ended_by"] = ender
+        elif rec["kind"] == "hold" and rec["until"] <= t:
+            rec["status"] = "expired"
+        elif rec["kind"] == "stop" and not counts(rec):
+            rec["status"] = "not counted"
+        else:
+            rec["status"] = "on"
+        result.append(rec)
+    return result
+
+
+def describe(e):
+    parts = [e["id"], e["kind"], e["covers"], "by " + e["by"], str(e.get("at", ""))]
+    if isinstance(e.get("asked_by"), str) and FOLDER.fullmatch(e["asked_by"]):
+        parts.insert(4, "asked by " + e["asked_by"])
+    if e.get("held_in"):
+        parts.insert(1, "DISPUTED (id held by %s)" % ", ".join(e["held_in"]))
+    if e["kind"] == "hold":
+        parts.append("until " + iso(e["until"]))
+    if e["status"] == "not counted":
+        parts.append(f"not counted: {e['by']} is not the director in the fleet record, and the stop does not "
+                     "say Jeremy was told")
+    elif e["status"] != "on":
+        parts.append(e["status"] + (" by " + e["ended_by"] if e.get("ended_by") else ""))
+    why = (str(e.get("why", "")).strip().splitlines() or [""])[0]
+    line = "  ".join(p for p in parts if p) + "  -- " + why
+    return line.encode("utf-8", "backslashreplace").decode("utf-8")     # a lone surrogate, escaped
+
+
+# ---- who to tell -----------------------------------------------------------------------------
+
+def seats_running():
+    """(running, maybe, why) from the session snapshot, which a timer writes outside every sandbox:
+    the seats it reads live, the ones it could not tell, and why the whole list is unread (then both
+    lists are empty). Every seat may write the file, so only plain names are taken from it."""
+    try:
+        mod = queue_module()
+        doc = mod.read_snapshot()
+        seats = doc.get("seats") if doc else None
+        if not isinstance(seats, dict):
+            return [], [], f"no readable session snapshot at {mod.SNAPSHOT}"
+        limit = int(os.environ.get("FLEET_SNAPSHOT_MAX_AGE") or mod.config()["snapshot-max-age"])
+        taken = doc.get("takenAt")
+        if not isinstance(taken, int) or now() - taken > limit:
+            return [], [], f"the session snapshot is older than {limit}s, or does not say when it was taken"
+        states = {n: v.get("state") for n, v in seats.items() if FOLDER.fullmatch(n) and isinstance(v, dict)}
+    except (Exception, SystemExit) as e:     # the record is written by now: this list never fails the verb
+        return [], [], f"reading the session snapshot failed ({type(e).__name__})"
+    return (sorted(n for n, s in states.items() if s == "live"),
+            sorted(n for n, s in states.items() if s == "unknown"), "")
+
+
+def print_who_to_tell():
+    running, maybe, why = seats_running()
+    if why:
+        print(f"which seats run cannot be read: {why}. The record is made; `fleet-canonicals status` may show them.")
+    else:
+        for title, names in (("running seats on this machine", running), ("may be running (not readable)", maybe)):
+            if names or names is running:
+                print(f"{title}:" + ("" if names else " none"))
+                for n in names:
+                    print("  " + n)
+    print("This tool sends no message. Whoever starts the stop or hold sends the message to each running seat "
+          "that it reaches.")
+
+
+# ---- writing ---------------------------------------------------------------------------------
+
+def new_id():
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now())) + "-" + secrets.token_hex(2)
+
+
+def append(seat, rec):
+    folder = REQUESTS / seat
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.is_symlink():
+            raise OSError(0, "its folder is a link")
+        # A lone surrogate is written as its JSON escape.
+        data = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8", "backslashreplace")
+        fd, size = open_record(folder / FILE, os.O_RDWR | os.O_APPEND | os.O_CREAT)
+        try:
+            if size and os.pread(fd, 1, size - 1) != b"\n":
+                data = b"\n" + data         # a torn last line: end it, so this record is on a line of its own
+            if size + len(data) > READ_MAX:
+                raise OSError(0, "it is full: no reader takes more than %d bytes" % READ_MAX)
+            view = memoryview(data)
+            while view:                     # a short write is continued, never dropped
+                n = os.write(fd, view)
+                if n <= 0:
+                    raise OSError(0, "the write made no progress")
+                view = view[n:]
+        finally:
+            os.close(fd)
+    except OSError as e:
+        die(f"cannot write {folder / FILE} ({e.strerror or e}). A seat writes only its own folder; a "
+            "session not launched as a seat has no grant for it, and its operator can run this from "
+            "a terminal with --as.")
+
+
+def record(seat, kind, **fields):
+    t = now()
+    rec = {"kind": kind, "id": new_id(), "time": t, "at": iso(t), "by": seat}
+    rec.update(fields)
+    append(seat, rec)
+    return rec
+
+
+def clean_why(text):
+    why = (text or "").strip()
+    if not why:
+        die("--why is required: say why, for the seat that meets it")
+    if len(why) > WHY_MAX:
+        die(f"--why is {len(why)} characters; at most {WHY_MAX}")
+    return why
+
+
+def parse_until(text):
+    t = now()
+    s = text.strip()
+    m = re.fullmatch(r"\+(\d+)([mhd])", s)
+    if m:
+        when = t + int(m.group(1)) * {"m": 60, "h": 3600, "d": 86400}[m.group(2)]
+    elif re.fullmatch(r"\d{9,}", s):
+        when = int(s)
+    else:
+        import datetime
+        if s.endswith(("Z", "z")):
+            s = s[:-1] + "+00:00"
+        try:
+            dt = datetime.datetime.fromisoformat(s)
+        except ValueError:
+            die(f"--until '{text}' is not a time: use ISO 8601, epoch seconds, or +30m / +2h / +1d")
+        when = int(dt.timestamp())   # a time with no zone is local
+    if when <= t:
+        die(f"--until '{text}' is not in the future", 1)
+    return when
+
+
+# ---- verbs -----------------------------------------------------------------------------------
+
+def cmd_start(a):
+    if not valid_covers(a.covers):
+        die(f"--covers '{a.covers}' must be repo:<name>, tool:<name> or all")
+    why = clean_why(a.why)
+    if a.asked_by is not None and not FOLDER.fullmatch(a.asked_by):
+        die(f"--asked-by '{a.asked_by}' is not a plain name")
+    seat = writer(a.as_, "start")
+    if a.covers == "all" and seat != JEREMY and not a.told_jeremy:
+        who = directors()
+        if who is None or seat not in who:
+            unread = ("The fleet record cannot be read, so who the director is cannot be checked. "
+                      if who is None else "")
+            die(unread + ("A" if unread else "a") + " stop on everything counts only from the director, from "
+                "jeremy, or once Jeremy has been told: tell him, then repeat with --told-jeremy", 1)
+    asked = {"asked_by": a.asked_by} if a.asked_by else {}
+    rec = record(seat, "stop", covers=a.covers, why=why, told_jeremy=bool(a.told_jeremy), **asked)
+    print(f"{rec['id']}  stop on {a.covers} recorded for {seat}")
+    kind, _, name = a.covers.partition(":")
+    if kind == "repo":
+        repos = known_repos()
+        if repos is None:
+            print(f"fleet-stop: warning: the fleet record cannot be read, so '{name}' was not checked "
+                  "against the known repositories", file=sys.stderr)
+        elif name.lower() not in {r.lower() for r in repos}:
+            print(f"fleet-stop: warning: no such repository is known: the fleet record names no '{name}'. "
+                  "The stop is recorded, and covers only that name, in any capitals. If it is misspelled, "
+                  "end it and start it again.", file=sys.stderr)
+    print_who_to_tell()
+    return 0
+
+
+def cmd_hold(a):
+    if not NAME.fullmatch(a.tool):
+        die(f"--tool '{a.tool}' is not a plain name")
+    why = clean_why(a.why)
+    until = parse_until(a.until)
+    seat = writer(a.as_, "hold")
+    rec = record(seat, "hold", covers="tool:" + a.tool, until=until, why=why)
+    print(f"{rec['id']}  hold on tool:{a.tool} until {iso(until)} recorded for {seat}")
+    print_who_to_tell()
+    return 0
+
+
+def cmd_end(a):
+    if a.id == "PAUSED":
+        die("PAUSED is the queue's file, and fleet-stop never removes it; Jeremy removes it himself", 1)
+    seat = writer(a.as_, "end")
+    found = [e for e in entries() if e["id"] == a.id and e["id"] != "PAUSED"]
+    warn_unread()
+    if not found:
+        die(f"no stop or hold '{a.id}' (see `fleet-stop list --past`)")
+    live = [e for e in found if e["status"] not in ("ended", "expired")]
+    if not live:
+        die(f"'{a.id}' is already {found[0]['status']}")
+    mine = [e for e in live if may_end(seat, e)]
+    others = [e for e in live if not may_end(seat, e)]
+    if not mine:
+        target = others[0]
+        asked = target.get("asked_by") if target["kind"] == "stop" else None
+        who = ("only Jeremy ends a stop on everything" if target["covers"] == "all"
+               else f"only {target['by']} (its starter)" + (f", {asked} (who asked for it)" if asked else "")
+               + " or Jeremy may end it")
+        die(f"'{seat}' may not end {a.id}: {who}", 1)
+    record(seat, "end", stop=a.id)
+    print(f"{a.id}  ended by {seat}")
+    for e in others:
+        print(f"{a.id}  is disputed: the {e['kind']} on {e['covers']} that {e['by']} recorded stays on")
+    return 0
+
+
+def note_no_record():
+    if not os.environ.get("FLEET_REQUESTS") and not os.path.lexists(REQUESTS):
+        print(f"fleet-stop: there is no record of stops on this machine ({REQUESTS})", file=sys.stderr)
+
+
+def cmd_list(a):
+    shown = [e for e in entries() if a.past or e["status"] in ("on", "not counted")]
+    note_no_record()
+    if a.json:
+        print(json.dumps(shown, ensure_ascii=False))
+    else:
+        for e in shown:
+            print(describe(e))
+    warn_unread()
+    return 2 if UNREAD else 0
+
+
+def cmd_check(a):
+    for label, v in (("--repo", a.repo), ("--tool", a.tool)):
+        if v is not None and not NAME.fullmatch(v):
+            die(f"{label} '{v}' is not a plain name")
+    if a.repo is None and a.tool is None:
+        die("check needs --repo <name>, --tool <name>, or both")
+    wanted = {"all"}
+    if a.repo is not None:
+        wanted.add("repo:" + a.repo.lower())
+    if a.tool is not None:
+        wanted.add("tool:" + a.tool.lower())
+    found = entries()
+    hit = [e for e in found if e["status"] == "on" and e["covers"].lower() in wanted]
+    note_no_record()
+    for e in hit:
+        print(describe(e))
+    # Only a stop on everything is ever not counted. It is named, and changes no exit status.
+    for e in found:
+        if e["status"] == "not counted":
+            print(f"fleet-stop: {describe(e)}", file=sys.stderr)
+    warn_unread()
+    return 1 if hit else 2 if UNREAD else 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(HELP, end="")
+        return 0 if argv else 2
+    p = argparse.ArgumentParser(prog="fleet-stop", add_help=False)
+    sub = p.add_subparsers(dest="verb", required=True)
+    s = sub.add_parser("start", add_help=False)
+    s.add_argument("--covers", required=True)
+    s.add_argument("--why", required=True)
+    s.add_argument("--told-jeremy", action="store_true")
+    s.add_argument("--asked-by")
+    s.add_argument("--as", dest="as_")
+    s.set_defaults(fn=cmd_start)
+    e = sub.add_parser("end", add_help=False)
+    e.add_argument("id")
+    e.add_argument("--as", dest="as_")
+    e.set_defaults(fn=cmd_end)
+    h = sub.add_parser("hold", add_help=False)
+    h.add_argument("--tool", required=True)
+    h.add_argument("--until", required=True)
+    h.add_argument("--why", required=True)
+    h.add_argument("--as", dest="as_")
+    h.set_defaults(fn=cmd_hold)
+    ls = sub.add_parser("list", add_help=False)
+    ls.add_argument("--past", action="store_true")
+    ls.add_argument("--json", action="store_true")
+    ls.set_defaults(fn=cmd_list)
+    c = sub.add_parser("check", add_help=False)
+    c.add_argument("--repo")
+    c.add_argument("--tool")
+    c.set_defaults(fn=cmd_check)
+    a = p.parse_args(argv)
+    return a.fn(a)
+
+
+def run(argv):
+    """main, where nothing unexpected ends with 1: to `check` and `list`'s callers 1 means covered."""
+    try:
+        for stream in (sys.stdout, sys.stderr):
+            stream.reconfigure(errors="backslashreplace")
+        status = main(argv)
+        sys.stdout.flush()
+        return status
+    except Exception as e:     # die() and argparse raise SystemExit, which is not caught here
+        print(f"fleet-stop: unexpected error ({type(e).__name__}: {e}); nothing is shown to be clear",
+              file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1:]))

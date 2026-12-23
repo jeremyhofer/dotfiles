@@ -64,7 +64,7 @@ more than once for several. The columns:
     ended        how the session finished:
                    parked     in its last 30 minutes it ran, for its own seat, `fleet-canonicals
                               stage`, `fleet-canonicals handoff --set`, or a `git commit` of a
-                              handoff named `*-<seat>-park.md`.
+                              handoff named `*-<seat>-park.md` or `<handoffs>/<seat>.md`.
                    live       its process is still running.
                    compacted  not parked and not running, and it compacted at least once.
                    exited     not parked, not running, never compacted.
@@ -227,7 +227,8 @@ by seat.
               search, task-list and monitor calls; and a broadcast (3 or more messages in one
               request). Anything else is work.
   Park starts  after work has started. The seat's own first draft of its park handoff (a file or a
-              redirect named `*park.md`, unless the name is dated for another seat), `fleet-canonicals
+              redirect named `*park.md`, unless the name is dated for another seat, or
+              `<handoffs>/<seat>.md`), `fleet-canonicals
               stage`, `fleet-canonicals handoff --set` or commit of that handoff marks the park. The
               first later load of the parking skill before that mark starts it (the LAST load before
               the mark, if several); with no load, the mark does. A load with no mark after it, or
@@ -580,11 +581,40 @@ def build(root, cutoff, home, end=float("inf"), minutes=False):
 
 # A session parked when, in its last PARK_WINDOW seconds, it ran one of these for its OWN seat:
 # `fleet-canonicals stage <seat>`, `fleet-canonicals handoff <seat> --set`, or a `git commit` of a
-# handoff named `*-<seat>-park.md` (director-canonical commits its handoff directly, 2026-11-17).
+# handoff named `*-<seat>-park.md` or the seat's one file, `<handoffs>/<seat>.md` (the hub commits its
+# own handoff directly).
 # Its own seat, because the coordinating seat commits other seats' park files when it places them;
 # its last minutes, because a park followed by more work was a checkpoint.
 PARK_WINDOW = 30 * 60
 PARK_HINTS = ("fleet-canonicals", "-park.md")
+
+
+def handoffs_folder():
+    """The name of the configured handoffs directory, `handoffs` in ~/.config/fleet-canonicals/config
+    ($FLEET_HANDOFFS_DIR over it); "handoffs" where neither names one."""
+    value = os.environ.get("FLEET_HANDOFFS_DIR") or ""
+    if not value:
+        path = os.environ.get("FLEET_CANONICALS_CONFIG") or os.path.join(
+            os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "fleet-canonicals", "config")
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    key, eq, val = line.partition("=")
+                    if eq and key.strip() == "handoffs":
+                        value = val.strip()
+        except OSError:
+            pass
+    return os.path.basename(value.rstrip("/")) or "handoffs"
+
+
+def names_one_file(text, seat):
+    """Whether a command or a path names `seat`'s one handoff file: `<handoffs>/<seat>.md`, or the bare
+    `<seat>.md`. A file of that name in another folder is not it."""
+    for m in re.finditer(r"(?<![\w.-])%s\.md(?![\w.-])" % re.escape(seat), text):
+        before = text[:m.start()]
+        if not before.endswith("/") or re.search(r"(^|[\s/\"'=])%s/$" % re.escape(handoffs_folder()), before):
+            return True
+    return False
 
 
 def usage_vals(m):
@@ -607,7 +637,8 @@ def park_commands(m):
     for c in m.get("content") or ():
         if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash":
             cmd = (c.get("input") or {}).get("command")
-            if isinstance(cmd, str) and any(h in cmd for h in PARK_HINTS):
+            if isinstance(cmd, str) and (any(h in cmd for h in PARK_HINTS)
+                                         or ("commit" in cmd and ".md" in cmd)):
                 out.append(cmd)
     return out
 
@@ -621,7 +652,7 @@ def is_park(cmd, seat):
     if re.search(r"fleet-canonicals\s+handoff\s+%s\s+(.*\s)?--set(\s|=|$)" % s, cmd):
         return True
     return bool(re.search(r"\bgit\b.*\bcommit\b", cmd, re.S)
-                and re.search(r"-%s-park\.md\b" % s, cmd))
+                and (re.search(r"-%s-park\.md\b" % s, cmd) or names_one_file(cmd, seat)))
 
 
 def parked(info, seat, end):
@@ -880,6 +911,7 @@ LOOK_TOOLS = frozenset(("ToolSearch", "Skill", "ListAgents", "TaskList", "TaskGe
 PARK_SKILL = "parking-and-handoff"
 PARK_FILE_RE = re.compile(r"park\.md$")                      # a park handoff being written
 PARK_REDIRECT_RE = re.compile(r">\s*(\S*park\.md)")          # the same, from a shell redirect
+ANY_REDIRECT_RE = re.compile(r">\s*(\S+)")                   # any redirect's target
 PARK_DATED_RE = re.compile(r"\d{4}-\d\d-\d\d(?:-\d{4})?-([^/]+?)-park\.md")   # names its seat
 
 
@@ -901,10 +933,14 @@ def marks_park(c, seat):
     if name == "Bash":
         cmd = str(inp.get("command") or "")
         m = PARK_REDIRECT_RE.search(cmd)
-        return is_park(cmd, seat) or bool(m and own_park_file(m.group(1), seat))
+        if is_park(cmd, seat) or bool(m and own_park_file(m.group(1), seat)):
+            return True
+        return any(names_one_file(t, seat) for t in ANY_REDIRECT_RE.findall(cmd))
     if name in ("Write", "Edit"):
         f = str(inp.get("file_path") or "")
-        return bool(PARK_FILE_RE.search(f)) and own_park_file(f, seat)
+        if PARK_FILE_RE.search(f):
+            return own_park_file(f, seat)
+        return names_one_file(f, seat)
     return False
 
 

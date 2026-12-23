@@ -295,6 +295,7 @@ class Fleet:
             f = self.state / "stub-handoffs" / ("2026-01-01-000000-%s-canonical-first-launch.md" % n)
             f.write_text("first-launch handoff for %s\n" % n)
             (self.state / (n + "-canonical.handoff")).write_text("%s\n# set-at %s\n" % (f, int(time.time())))
+        self.Q.mkdir()      # a request folder that is named and missing reads as a lost record of stops
         self.config.write_text("")
         self.log.write_text("")
         self.agents.write_text("[]")
@@ -749,9 +750,49 @@ def _follow(fleet, *argv):
     return fleet.call(fleet.q.cmd_follow, list(argv))
 
 
+def _placements(fleet, monkeypatch, *stamps):
+    """alpha's one file in a handoffs repository, one placement commit for each stamp, at that time."""
+    d = fleet.T / "handoffs"
+    d.mkdir()
+    f = d / "alpha-canonical.md"
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
+               GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+    subprocess.run(["git", "-C", str(d), "init", "-q"], check=True, env=env)
+    for n, stamp in enumerate(stamps):
+        f.write_text("park %d\n" % n)
+        at = dict(env, GIT_AUTHOR_DATE="@%d +0000" % stamp, GIT_COMMITTER_DATE="@%d +0000" % stamp)
+        subprocess.run(["git", "-C", str(d), "add", f.name], check=True, env=at)
+        subprocess.run(["git", "-C", str(d), "commit", "-q", "-m", "docs(handoffs): place from staging", "-m",
+                        "placed: %s-alpha-canonical-park.md" % _stamp(stamp)], check=True, env=at)
+    monkeypatch.setenv("FLEET_HANDOFFS_DIR", str(d))
+    return f
+
+
+def test_the_queue_dates_a_seats_one_file_by_its_latest_placement(fleet, monkeypatch):
+    f = _placements(fleet, monkeypatch, TRANSCRIPT_START - 7200, TRANSCRIPT_START + 600)
+    fleet.set_handoff("alpha-canonical", f)
+    _pointer_set_at(fleet, "alpha-canonical", TRANSCRIPT_START + 900)
+    fleet.transcript("s-fw", "ended")
+    why = fleet.q.handoff_since_start("alpha-canonical", "s-fw")
+    assert why is None, why
+
+
+def test_the_queue_sees_a_newer_park_placed_as_the_seats_one_file(fleet, monkeypatch):
+    _placements(fleet, monkeypatch, TRANSCRIPT_START + 900)
+    older = fleet.state / "handoff-staging" / ("%s-alpha-canonical-park.md" % _stamp(TRANSCRIPT_START + 300))
+    older.parent.mkdir(exist_ok=True)
+    older.write_text("older\n")
+    fleet.set_handoff("alpha-canonical", older)
+    _pointer_set_at(fleet, "alpha-canonical", TRANSCRIPT_START + 1200)
+    fleet.transcript("s-fw", "ended")
+    why = fleet.q.handoff_since_start("alpha-canonical", "s-fw")
+    assert why and "a newer handoff" in why, why
+
+
 def _placed_by_place(fleet, f):
-    """What a real `place` does to a staged file: copy it into the handoffs directory and repoint."""
-    dest = fleet.T / "handoffs" / f.name
+    """What a real `place` does to a staged file: copy it to the seat's one file in the handoffs directory
+    and repoint."""
+    dest = fleet.T / "handoffs" / "alpha-canonical.md"
     return "mkdir -p '%s' && cp '%s' '%s' && '%s' handoff alpha-canonical --set '%s' >/dev/null" % (
         dest.parent, f, dest, TOOL, dest)
 
@@ -814,7 +855,7 @@ def test_follow_refresh_places_queues_and_reports_the_served_result(fleet, monke
     assert r.status == 0, "follow of a (1) line, served done, exits 0: %s" % r
     assert [doc[k] for k in ("verb", "name", "requester")] == ["refresh", "alpha-canonical", HUB], \
         "follow of (1) queues a refresh from the hub: %s" % doc
-    assert doc["reason"] == "follow: %s says (1)" % f.name, "the reason names the handoff and the line: %s" % doc
+    assert doc["reason"] == "follow: alpha-canonical.md says (1)", "the reason names the handoff and the line: %s" % doc
     assert fleet.place_log.read_text().strip() == "place", "place ran once, without --dry-run"
     assert "PLACE-STUB-OUTPUT" in r.out and "new session up" in r.out, "place's output and the verb's are shown: %s" % r.out
 
@@ -1292,7 +1333,7 @@ def test_request_refresh_places_the_seats_staged_handoffs_before_writing_the_req
     assert fleet.place_log.read_text().strip() == "place --seat alpha-canonical", \
         "place ran once, for that seat only, before the request was written: %r" % fleet.place_log.read_text()
     assert "PLACE-STUB-OUTPUT" in r.out and "NOT PLACED" not in r.out, "place's output is shown: %s" % r.out
-    assert fleet.q.follow_handoff("alpha-canonical")[1].splitlines()[-1] == str(fleet.T / "handoffs" / f.name), \
+    assert fleet.q.follow_handoff("alpha-canonical")[1].splitlines()[-1] == str(fleet.T / "handoffs" / "alpha-canonical.md"), \
         "the seat's pointer names the placed copy"
 
 
@@ -2965,8 +3006,18 @@ def test_serve_refuses_a_malformed_request_or_verb(fleet):
     assert fleet.claude_calls() == "", "no refused request reached claude: %s" % fleet.claude_calls()
 
 
+def test_serve_stop_on_everything(fleet):
+    (fleet.Q / "director-canonical").mkdir(parents=True)
+    (fleet.Q / "director-canonical" / "stops.jsonl").write_text(json.dumps(
+        {"kind": "stop", "id": "s-all", "time": 0, "at": "x", "by": "director-canonical", "covers": "all",
+         "why": "everything is wrong"}) + "\n")
+    fleet.plant("r-s", "up", "alpha-canonical", "alpha-canonical")
+    fleet.serve()
+    fleet.expect("r-s", "refused", "stops", "a stop on everything refuses every request")
+
+
 def test_serve_paused(fleet):
-    fleet.Q.mkdir(parents=True)
+    fleet.Q.mkdir(parents=True, exist_ok=True)
     (fleet.Q / "PAUSED").write_text("")
     fleet.plant("r-p", "up", "alpha-canonical", "alpha-canonical")
     fleet.serve()
@@ -6207,6 +6258,7 @@ MUTANTS = [
          "test_serve_refuses_a_request_naming_another_requester_than_its_folder"),
     _off("verb", "a verb outside the four, or an option smuggled in a verb or name, is served", "test_serve_refuses_a_malformed_request_or_verb"),
     _off("paused", "a PAUSED queue is served", "test_serve_paused"),
+    _off("stops", "a request is served under a stop on everything", "test_serve_stop_on_everything"),
     _off("age", "a stale request is served", "test_serve_age"),
     _off("never_touch", "the never-touch canonical is acted on", "test_serve_never_touch"),
     _off("declared", "a canonical declared for another machine is acted on", "test_serve_declared_for_this_machine"),

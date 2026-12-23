@@ -236,10 +236,16 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     that holds the presence mark (`presence`, below) ends its line with `present Nm`,
                     N the mark's age in whole minutes. A live ad hoc session (`request adhoc`
                     below) gets an ADHOC line, which does not change the exit status. A
-                    staged handoff not yet placed gets a `handoff UNPLACED` line; one a newer
-                    staged handoff names on its Supersedes line gets `handoff SUPERSEDED`,
-                    naming the newer, since `place` places both, oldest first. Either keeps
-                    the exit status nonzero, and the count line counts the UNPLACED ones
+                    staged handoff not yet placed gets a `handoff UNPLACED` line; one that a later
+                    staged handoff of the same seat will replace gets `handoff SUPERSEDED`,
+                    naming the later, since `place` places both, oldest first. Either keeps
+                    the exit status nonzero, and the count line counts the UNPLACED ones.
+                    A stopped seat whose last park recorded what follows adds `[follows: back
+                    at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]`.
+                    A `resume-at HELD` line names the seats that `resume-at` did not start under a
+                    stop and that still do not run; it makes the exit status 1. While the fleet
+                    record cannot be read, or this machine's name cannot be told,
+                    it names every seat it kept and says so
   up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
                     launch MISSING sessions as the fleet record declares them, each behind the
                     handoff freshness gate below (compared against the seat's most recent
@@ -311,14 +317,17 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
   stage <name> <content-file> [--kind park|checkpoint]
                     write a canonical's handoff into staging under the standard dated
                     name and point the canonical at it. The parking session supplies
-                    WHAT and FOR WHOM; the tool picks WHERE. Refuses content that does
-                    not supersede the canonical's current handoff, that lacks the handoff
-                    form (every part of forms.handoff.parts as a heading of level 2 to 4, in
-                    order, none empty; at most max_lines lines; skill handing-over-work), that
-                    is a park (not --kind checkpoint) with no "What follows this park: (1|2|3)"
-                    line `follow` can read, or that the configured stage-check refuses, and
-                    never overwrites. A draft that is not in the form is refused with every
-                    problem listed, and a list of the parts that is missing refuses too.
+                    WHAT and FOR WHOM; the tool picks WHERE. Refuses content that lacks
+                    the handoff form (every part of forms.handoff.parts as a heading of
+                    level 2 to 4, in order, none empty; at most max_lines lines; skill
+                    handing-over-work), that is a park (not --kind checkpoint) with no
+                    "What follows this park: (1|2|3)" line `follow` can read, or that the
+                    configured stage-check refuses, and never overwrites. A park also
+                    records that line for the seat ($FLEET_STATE/<name>.follows), which
+                    `status` shows beside a stopped seat: "back at 06:00", "on Jeremy"
+                    or "on <event>". A draft that is not in the form is refused with
+                    every problem listed, and a list of the parts that is missing refuses
+                    too.
                     Where the stage-check runs codespell, a real word it refuses (a file
                     name, a term) passes when its line ends with the comment
                     <!-- codespell:ignore <word> -->; the word list is not the seat's to edit.
@@ -329,27 +338,37 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     `follow` placing and queueing the seat holds it too: `stage` waits 60 s at most,
                     then refuses, nothing staged. A lock file that is a link, has a second link or is
                     not a regular file refuses both.
-  place [--dry-run] [--accept-broken-chain [FILE]] [--seat NAME]
-                    copy staged handoffs into the configured handoffs directory, commit
-                    each on its own there, oldest first, when place-commit is on (never
-                    push), then repoint any canonical whose pointer names a copy placed,
-                    keeping its set-at stamp. Run by the hub, or whichever session can
-                    write that directory. A handoff the repository refuses to commit (a
-                    commit gate) is taken back and stays in staging, with any successor
-                    staged beside it (NOT-PLACED); the others are placed.
-                    Refuses a handoff whose predecessor resolves nowhere (BROKEN-CHAIN; the
-                    handoffs-search tree and the first-launch stub folder are searched).
-                    --accept-broken-chain places such handoffs anyway; given a FILE name
-                    (repeatable) it accepts only that missing predecessor, so any other
-                    gap still refuses. Also leaves non-handoff drafts for a judgment call (NEEDS-JUDGMENT);
-                    any of the three makes the exit status 1. A staged handoff edited after its
-                    placement is placed again (re-placed) when the placed copy is clean
+  place [--dry-run] [--seat NAME]
+                    copy each staged handoff into the configured handoffs directory as
+                    <name>.md, replacing the one before (Git keeps it), and commit each
+                    on its own there, oldest first, when place-commit is on (never
+                    push), then repoint any canonical whose pointer names a copy placed
+                    at that file, keeping its set-at stamp. Run by the hub, or whichever
+                    session can write that directory. A handoff the repository refuses
+                    to commit (a commit gate), or whose <name>.md has uncommitted
+                    changes or is untracked, is taken back and stays in staging, with any later handoff
+                    of the same seat staged beside it (NOT-PLACED); the others are
+                    placed. Handoffs placed earlier under dated names stay where they
+                    are, and a pointer naming one still resolves. Also leaves
+                    non-handoff drafts for a judgment call (NEEDS-JUDGMENT);
+                    either of the two makes the exit status 1. A staged handoff edited
+                    after a placement under its dated name is placed again (re-placed) there
+                    when the placed copy is clean
                     and its latest commit is a placement; otherwise NEEDS-JUDGMENT. Then removes each staging copy that
                     is no longer needed: its content is in a commit of its placed copy
                     and no pointer names it. Every other staging copy stays, counted.
                     --seat NAME places, reports and prunes only that declared canonical's
                     dated handoffs (not one of a canonical whose name extends NAME);
                     `request refresh` runs it before it writes the request.
+  leave <name> (--message TEXT | --message-file PATH) [--as REQUESTER]
+                    leave a message for a canonical that is not running. It reads it in its start
+                    text at its next `up`, `refresh` or `resume`, under "Messages left for you",
+                    after any order and before the handoff, and only once (a `resume --fork` shows
+                    it and marks nothing). At most 40 lines and 6000 characters, never cut. It is
+                    appended to the sender's own request folder (left.jsonl); who is sending is
+                    decided as for `request`. A seat the fleet record does not declare for this
+                    machine is refused. A running seat is warned about, not refused: it is not
+                    shown the message until it next starts.
   dedupe [--dry-run] [<name>]
                     enforce one session per canonical name, keeping the newest: stop the
                     older process(es), then delete their rows (transcripts are kept).
@@ -379,7 +398,13 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     it is armed" is one check.
   resume-at [--at <time>] [--dry-run]
                     same wait, then run `up`. For when no session will be alive to wake.
-                    Run it backgrounded (`fleet-canonicals resume-at &`).
+                    Run it backgrounded (`fleet-canonicals resume-at &`). While a stop on
+                    everything is on, or the record of stops cannot be read, it starts no seat,
+                    says so with the stop and the seats, by the alert hook too where the machine
+                    has one (~/.config/dotfiles/alert), and exits 1. It does not start them when
+                    the stop ends: `status` names them until they run. Where the fleet record cannot
+                    be read, or this machine's name cannot be told, it says that it cannot tell
+                    which seats wait, and names none.
 
   access <name> [--json]
   access --all [--save <file>] [--json]
@@ -622,7 +647,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     acting on another (unless the requester is on request-any), one asking
                     for itself a verb request-own-verbs leaves out, a self-refresh
                     (unless allow-self-refresh), over the rate limits (3 per canonical, 10 for
-                    the fleet, per hour), while $FLEET_REQUESTS/PAUSED exists, a request whose
+                    the fleet, per hour), while $FLEET_REQUESTS/PAUSED exists, a verb other than
+                    `down` while a stop on everything that `fleet-stop` holds is on or its
+                    record cannot be read (a `down` is served then, and its result says which;
+                    PAUSED refuses a `down` too), a request whose
                     requester field is not its folder (forged), up/refresh/resume at 85%
                     of the 7-day window (unless exempt, or while `claude-usage-override status`
                     reports an override active), up/resume in an untrusted workspace,
@@ -1002,6 +1030,54 @@ def read_regular(path: str, cap: int):
         return data if len(data) <= cap else None
     except OSError:
         return None
+    finally:
+        os.close(fd)
+
+
+HANDOFF_READ_MAX = 16 * 1024 * 1024
+
+
+def read_own(path: str, cap: int = HANDOFF_READ_MAX):
+    """PATH's bytes when it is a regular file with one link and at most CAP bytes, else None. For a file
+    another seat can plant: it is opened without following a link and without blocking."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat_mod.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return None
+        data = b""
+        while len(data) <= cap:
+            chunk = os.read(fd, cap + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        return data if len(data) <= cap else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def write_own(path: str, data: bytes) -> bool:
+    """Replace PATH's content with DATA, only where PATH is absent or a regular file with one link: a link
+    planted under the name is never written through, and a FIFO never blocks."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat_mod.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return False
+        os.ftruncate(fd, 0)
+        while data:
+            data = data[os.write(fd, data):]
+        return True
+    except OSError:
+        return False
     finally:
         os.close(fd)
 
@@ -1737,26 +1813,71 @@ def is_canonical_handoff(base: str, names: list) -> bool:
     return False
 
 
-def predecessors(path: str) -> list:
-    """The `*.md` names in backticks on a "Supersedes" line among a file's first 15 lines, as bare
-    names, sorted and without repeats. Prose that merely uses the word is not such a line."""
-    found = set()
-    try:
-        with open(path, "rb") as fh:
-            lines = [fh.readline() for _ in range(15)]
-    except OSError:
-        return []
-    for raw in lines:
-        line = raw.decode("utf-8", "surrogateescape").rstrip("\n")
-        # A Supersedes line, not prose that uses the word: "supersedes" opens the line (after list or
-        # emphasis marks) or a sentence (`**Parked.** Supersedes `x.md`.`), and a backticked name
-        # follows it directly. Names count from there on, never ones earlier on the line.
-        lead = re.search(r"(?:^[\s>*_#-]*|[.!?*_]\s+)supersedes\s+`", line, re.I | re.A)
-        if not lead:
-            continue
-        for m in re.finditer(r"`[^`]+\.md`", line[lead.end() - 1:]):
-            found.add(m.group(0).replace("`", "").rsplit("/", 1)[-1])
-    return sorted(found, key=collate_key)
+STAGED_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-(.+)-(?:park|checkpoint)\.md", re.S)
+
+
+_DECLARED: list = []
+
+
+def declared_names() -> list:
+    """The declared canonicals, read once; [] when they cannot be read."""
+    if not _DECLARED:
+        rc, text = all_canonical_names()
+        _DECLARED.append(text.split("\n") if rc == 0 and text else [])
+    return _DECLARED[0]
+
+
+def seat_of(base: str, names=None) -> str:
+    """The canonical a staged handoff's dated name belongs to, "" when it is no handoff name. With NAMES
+    (the declared canonicals) the longest name that fits wins, so a name that is the start of another
+    does not claim its files. Without them the declared canonicals are read, so every name `place`
+    accepts is recognized once placed; a name that fits none of those is read by the shape `stage`
+    writes."""
+    if names is None:
+        declared = declared_names()
+        found = seat_of(base, declared) if declared else ""
+        if found:
+            return found
+    if names:
+        fits = [n for n in names if n and re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-" + re.escape(n) + r"-.*\.md", base, re.S)]
+        return max(fits, key=len) if fits else ""
+    m = STAGED_NAME.fullmatch(base)
+    return m.group(1) if m else ""
+
+
+def placed_name(seat: str) -> str:
+    """The one file a seat's handoff is placed in, replaced by each placement; Git keeps the earlier ones."""
+    return seat + ".md"
+
+
+def placed_copy(tree, base: str, staged: str, dest: str):
+    """Where a staged handoff already is, or None. A copy under its own dated name in the handoffs tree
+    (the way handoffs were placed before there was one file for each seat) counts; so does the seat's
+    one file in DEST when some commit of it holds exactly this content."""
+    p = tree.first(base)
+    if p is not None:
+        return p
+    seat = seat_of(base)
+    one = "%s/%s" % (dest, placed_name(seat)) if seat and dest else ""
+    if not one or read_own(one) is None:
+        return None
+    if in_placed_history_one(staged, one) or (not place_commits() and one_file_holds(one, base)):
+        return one
+    return None
+
+
+def place_commits() -> bool:
+    return config_value("FLEET_PLACE_COMMIT", "place-commit") in ("true", "yes", "on", "1")
+
+
+def one_file_holds(one: str, base: str) -> bool:
+    """Where `place` commits nothing there is no history to ask: the seat's one file holds BASE, or a later
+    handoff of the seat, when it equals the staged copy of one. Without this an older staged park would be
+    placed again over the newer."""
+    data, seat = read_own(one), seat_of(base)
+    return data is not None and any(f >= base and seat_of(f) == seat and read_own(staging_dir() + "/" + f) == data
+                                    for f in staged_files())
 
 
 # ---- git, for the placing verbs ---------------------------------------------------------------------
@@ -1885,7 +2006,9 @@ def unplaced_handoffs(handoffs_search: str) -> list:
     if not staged:
         return []
     tree = tree_of(handoffs_search)
-    return [n for n in staged if tree.first(n) is None and not declares_placed(staging_dir() + "/" + n)]
+    dest = handoff_config()[0]
+    return [n for n in staged if not declares_placed(staging_dir() + "/" + n)
+            and placed_copy(tree, n, staging_dir() + "/" + n, dest) is None]
 
 
 # ---- the verbs -----------------------------------------------------------------------------------------
@@ -1974,11 +2097,15 @@ def cmd_status() -> int:
         age = marks.age_of(name) if marks is not None else None
         if age is not None:
             line += "  present %dm" % (age // 60)
-        out(line + "\n")
+        out(line + follows_suffix(name, line) + "\n")
         if any(w in line for w in ("MISSING", "DUPLICATE", "LIVE-UNLISTED", "UNKNOWN", "LISTED-STOPPED", "STARTING")):
             unhealthy = 1
     for line in adhoc_lines(rows):
         out(line + "\n")
+    held = held_line(rows)
+    if held:
+        out(held + "\n")
+        unhealthy = 1
     lock = sandbox_lock_line()
     if lock:
         out(lock + "\n")
@@ -2001,13 +2128,17 @@ def cmd_status() -> int:
 
 
 def superseded_by(orphans: list) -> dict:
-    """{older: newer} for each unplaced staged handoff that a newer unplaced staged one names on its Supersedes
-    line. `place` places both, oldest name first, so the older is not a second handoff that counts."""
+    """{older: newer} for each unplaced staged handoff that a later unplaced staged one of the same seat will
+    replace: `place` places both, oldest name first, into the seat's one file, so the older is not a second
+    handoff that counts."""
     later: dict = {}
-    for n in orphans:
-        for p in predecessors(staging_dir() + "/" + n):
-            if p != n and p in orphans:
-                later.setdefault(p, n)
+    by_seat: dict = {}
+    for n in orphans:      # in name order, which is the order of their stamps
+        seat = seat_of(n)
+        if seat in by_seat:
+            later[by_seat[seat]] = n
+        if seat:
+            by_seat[seat] = n
     return later
 
 
@@ -2155,13 +2286,19 @@ def prune_staging(dry: int, seat: str = "", names: list = ()) -> None:
         if seat and not is_seat_handoff(base, seat, list(names)):
             continue
         placed = tree.first(base) if tree is not None else None
+        owner = seat_of(base)
+        if placed is None and owner and _hdir and os.path.isfile("%s/%s" % (_hdir, placed_name(owner))):
+            placed = "%s/%s" % (_hdir, placed_name(owner))
         if placed is None or base in named:
             continue
         items.append((base, staging + "/" + base, placed))
     hist = in_placed_history_many([(f, placed) for _b, f, placed in items])
     kept = 0
+    held: set = set()    # seats with an older copy kept: where `place` commits nothing, the newer stays too
+    commits = place_commits()
     for (base, f, placed), seen in zip(items, hist):
-        if not seen:
+        if not seen or (not commits and seat_of(base) in held):
+            held.add(seat_of(base))
             kept += 1
             if dry == 1:
                 out("kept            %s  (content in no commit of %s)\n" % (base, placed))
@@ -2311,8 +2448,7 @@ def place_rollback(saved: dict, repo: str, paths: list) -> None:
             if before is None:
                 os.unlink(path)
             else:
-                with open(path, "wb") as fh:
-                    fh.write(before)
+                write_own(path, before)
         except OSError:
             pass
     tree_changed()
@@ -2362,24 +2498,14 @@ def is_seat_handoff(base: str, seat: str, names: list) -> bool:
 
 
 def cmd_place(args: list) -> int:
-    dry = accept = 0
+    dry = 0
     seat = ""                   # --seat NAME: only that seat's staged handoffs
-    accept_names: list = []     # --accept-broken-chain NAME: only these predecessors may be missing
     i = 0
     while i < len(args):
         a = args[i]
         i += 1
         if a == "--dry-run":
             dry = 1
-        elif a == "--accept-broken-chain":
-            # A following word that is not an option names one predecessor to accept; none accepts all.
-            if i < len(args) and not args[i].startswith("-"):
-                accept_names.append(args[i].rsplit("/", 1)[-1])
-                i += 1
-            else:
-                accept = 1
-        elif a.startswith("--accept-broken-chain="):
-            accept_names.append(a.split("=", 1)[1].rsplit("/", 1)[-1])
         elif a == "--seat":
             if i >= len(args) or not args[i].strip() or args[i].startswith("-"):
                 die("place: --seat needs a canonical's name")
@@ -2471,33 +2597,7 @@ def cmd_place(args: list) -> int:
         out("NEEDS-JUDGMENT  %s  (not a declared canonical's dated handoff; place it by hand)\n" % base)
         left = 1
 
-    # Resolve the chain to a fixpoint. A predecessor counts as resolved if it is anywhere in the
-    # handoffs-search tree, or is being placed in this same run -- so removing one broken handoff can
-    # break a successor that leaned on it, which is why this loops until nothing changes. A pass walks
-    # the list as it stood when the pass began, but each test reads the list as it stands.
     cur = list(cands)
-    changed, reported = True, []
-    tree = tree_of(prog)
-    preds: dict = {}
-    while changed:
-        changed = False
-        for base in list(cur):
-            if base not in preds:
-                preds[base] = predecessors("%s/%s" % (staging, base))
-            # The first-launch stub `init` writes is outside the handoffs tree, and a seat's first park
-            # names it, so a predecessor in the stub folder is resolved.
-            missing = [p for p in preds[base] if p not in cur and tree.first(p) is None
-                       and not os.path.isfile("%s/%s" % (stub_dir(), p))]
-            if not missing:
-                continue
-            if base not in reported:
-                out("BROKEN-CHAIN    %s  supersedes %s, which resolves nowhere in %s\n"
-                    % (base, " ".join(missing), prog))
-                reported.append(base)
-            if accept == 0 and any(p not in accept_names for p in missing):
-                cur = [x for x in cur if x != base]
-                left = 1
-                changed = True
 
     placing = [x for x in cur if x]
     if not placing:
@@ -2511,37 +2611,62 @@ def cmd_place(args: list) -> int:
             if base in replacing:
                 out("would re-place  %s -> %s/  (edited in staging after placement)\n" % (base, dest))
             else:
-                out("would place     %s -> %s/\n" % (base, dest))
+                out("would place     %s -> %s/%s\n" % (base, dest, placed_name(seat_of(base, names))))
         prune_staging(dry, seat, names)
         return left
 
-    # One commit per placed file, oldest name first, so a predecessor is committed before the
-    # successor that names it. A file whose copy, add or commit fails is taken back (unstaged, and the
-    # placed copy restored to what it held) and stays in staging, and so does every successor in this
-    # run that names it; the others are placed. A single commit for the whole run let one file a
+    # One commit per placed file, oldest name first, so a seat's one file ends at its newest handoff.
+    # A file whose copy, add or commit fails is taken back (unstaged, and the placed copy restored to
+    # what it held) and stays in staging, and so does every later handoff of that seat in this run; the others are placed. A single commit for the whole run let one file a
     # repository's commit gate refused block every other seat's placement (2026-12-06 22:59: codespell
     # on a song title in one handoff).
     done: list = []      # placed (and committed, where place-commit is on)
     refused: list = []   # left in staging this run
     lock_msg = ""
     for base in sorted(placing):
-        gone = [p for p in preds.get(base, []) if p in refused]
+        owner = seat_of(base, names)
+        # An earlier handoff of the same seat that was not placed holds this one back: placed first, this
+        # one would be replaced by the older one at the next place.
+        gone = [p for p in refused if seat_of(p, names) == owner and p < base]
         if gone:
-            out("NOT-PLACED      %s  (supersedes %s, which was not placed; it stays in staging)\n"
-                % (base, " ".join(gone)))
+            out("NOT-PLACED      %s  (an earlier handoff of %s, %s, was not placed; it stays in staging)\n"
+                % (base, owner, " ".join(gone)))
             refused.append(base)
             left = 1
             continue
-        target = "%s/%s" % (dest, base)
-        before = None    # what the target held before this run (None: it did not exist)
-        if os.path.isfile(target) and not os.path.islink(target):
-            try:
-                with open(target, "rb") as fh:
-                    before = fh.read()
-            except OSError:
-                before = None
+        # The seat's one file, replaced by each placement; a staged copy edited after it was placed
+        # under a dated name (a handoff placed before there was one file for each seat) goes back there.
+        target = "%s/%s" % (dest, base if base in replacing else placed_name(owner))
+        # What the target held before this run (None: it did not exist). The name is predictable, so a
+        # link or a special file planted under it is refused and left alone.
+        before = read_own(target) if os.path.lexists(target) else None
+        if before is None and os.path.lexists(target):
+            out("NOT-PLACED      %s  (%s is not a regular file with one link, at most %d bytes; it is left as "
+                "it is, and the handoff stays in staging)\n" % (base, target, HANDOFF_READ_MAX))
+            refused.append(base)
+            left = 1
+            continue
         saved = {target: before}
-        if not cp_file("%s/%s" % (staging, base), target):
+        if commit == 1 and before is not None \
+                and git_capture(["-C", repo, "diff", "--quiet", "HEAD", "--", target])[0] != 0:
+            out("NOT-PLACED      %s  (%s has uncommitted changes that placing would lose; commit or "
+                "discard them; it stays in staging)\n" % (base, target))
+            refused.append(base)
+            left = 1
+            continue
+        staged = read_bytes("%s/%s" % (staging, base))
+        # `git diff` says nothing of a file Git does not track. One that holds a handoff of this seat still
+        # in staging is what an interrupted run left, or one with place-commit off. Replacing it loses nothing,
+        # and refusing it would have a person commit it by hand, so an older handoff could replace it later.
+        if commit == 1 and before is not None \
+                and all(before != read_bytes("%s/%s" % (staging, b)) for b in placing if seat_of(b, names) == owner) \
+                and git_capture(["-C", repo, "ls-files", "--error-unmatch", "--", target])[0] != 0:
+            out("NOT-PLACED      %s  (%s is in no commit, so placing would lose it; commit it or move it "
+                "away; it stays in staging)\n" % (base, target))
+            refused.append(base)
+            left = 1
+            continue
+        if staged is None or not write_own(target, staged):
             place_rollback(saved, "", [])
             out("NOT-PLACED      %s  (could not copy it into %s; it stays in staging)\n" % (base, dest))
             refused.append(base)
@@ -2591,11 +2716,15 @@ def cmd_place(args: list) -> int:
         if cd_pwd_p(dirname(target)) != staging_abs:
             continue
         stamp = handoff_set_at(pname) or ""
+        # The pointer always names the seat's one file (a copy edited in staging after a dated placement
+        # names that dated file, where it was put back).
+        placed = base if base in replacing else placed_name(seat_of(base, names))
         # The write's status is that of its last command, so an empty stamp fails it, as it did.
-        ok = write_text(ptr, "%s/%s\n%s" % (dest, base, "# set-at %s\n" % stamp if stamp else ""))
+        text = "%s/%s\n%s" % (dest, placed, "# set-at %s\n" % stamp if stamp else "")
+        ok = write_own(ptr, text.encode("utf-8", "surrogateescape"))
         if not ok or not stamp:
             die("place: could not rewrite the pointer %s" % ptr)
-        out("repointed       %s -> %s/%s (set-at kept)\n" % (pname, dest, base))
+        out("repointed       %s -> %s/%s (set-at kept)\n" % (pname, dest, placed))
     if lock_msg:
         die(lock_msg)
     prune_staging(dry, seat, names)
@@ -2703,6 +2832,56 @@ def follow_line_fault_of(lines: list) -> tuple:
     return mod.follow_line_fault(lines), mod.FOLLOW_LINES
 
 
+def follows_path(name: str) -> str:
+    return "%s/%s.follows" % (FLEET_STATE, name)
+
+
+def follows_record(name: str, lines: list) -> None:
+    """Record what follows a park: the draft's "What follows this park" line, as `follow` reads it, in
+    one file for the seat, replaced by each park. `status` shows it for a seat that is stopped. A line the
+    queue cannot read leaves the old record alone (the form check has refused a park without one)."""
+    mod = queue_module()
+    hits = mod.follow_line_hits(lines) if mod is not None and hasattr(mod, "follow_line_hits") else []
+    if len(hits) == 1 and not write_own(follows_path(name), (hits[0][1] + "\n").encode("utf-8", "surrogateescape")):
+        err("note     could not record what follows the park in %s\n" % follows_path(name))
+
+
+FOLLOW_TIME = re.compile(r"(?<![0-9:])([01]?[0-9]|2[0-3]):([0-5][0-9])(?![0-9:])")
+FOLLOW_HUMAN = re.compile(r"\b(?:jeremy|the human)\b", re.I)
+FOLLOW_EVENT = re.compile(r"\b(?:until|when|after|once|on)\s+(.+)", re.I)
+
+
+def follows_summary(line: str) -> str:
+    """How a recorded "What follows this park" line reads in `status`: "back at 06:00" for a stop with a
+    time, "on Jeremy" for one that waits for him (or for a stop with no return planned), "on <event>" for
+    another event; "" for a refresh, which leaves nothing stopped."""
+    m = re.match(r"\*\*What follows this park: \(([123])\)(.*)$", line)
+    if not m or m.group(1) == "1":
+        return ""
+    rest = re.sub(r"[*_`]", "", m.group(2))
+    rest = re.sub(r",?\s*held:.*$", "", rest).strip(" .,;:-")
+    t = FOLLOW_TIME.search(rest)
+    if m.group(1) == "2" and t:
+        return "back at %02d:%s" % (int(t.group(1)), t.group(2))
+    if m.group(1) == "3" or FOLLOW_HUMAN.search(rest):
+        return "on Jeremy"
+    e = FOLLOW_EVENT.search(rest)
+    event = (e.group(1) if e else re.sub(r"^(?:stop\w*|brought back|back)\b[ ,:;-]*", "", rest, flags=re.I)).strip(" .,;:-")
+    event = event if len(event) <= 40 else event[:37].rstrip() + "..."
+    return "on %s" % (event or "an event")
+
+
+def follows_suffix(name: str, line: str) -> str:
+    """What `status` adds after a stopped seat's line: where it is, or "" for a seat that runs, a refresh,
+    or no record."""
+    if not any(w in line for w in ("MISSING", "LISTED-STOPPED", "off (on demand)")):
+        return ""
+    data = read_own(follows_path(name), 4096)
+    first = (data or b"").decode("utf-8", "surrogateescape").split("\n", 1)[0]
+    summary = follows_summary(first)
+    return "  [follows: %s]" % summary if summary else ""
+
+
 def held_off_follow_line_of(lines: list) -> list:
     """The (line number, line) pairs of the draft's first lines that say the seat is held while its
     "What follows this park" line does not, by the queue's own reading (`follow` holds a seat only on
@@ -2796,12 +2975,6 @@ def cmd_stage(args: list) -> int:
             "moved. Fix the draft and stage again."
             % (src, "\n".join("  - " + p for p in problems), ", ".join(parts), follow_note))
 
-    prev = read_pointer(name)
-    if prev:
-        if basename(prev) not in predecessors(src):
-            die("stage: %s does not supersede %s's current handoff.\n  Add this line near the top of it:  "
-                "Supersedes `%s`." % (src, name, basename(prev)))
-
     # THE HANDOFFS REPOSITORY'S GATES, RUN NOW. `place` commits there, and its commit hooks refuse what
     # they refuse; met at `place`, a refusal lands on the hub and holds every handoff staged with it.
     # Run here, it reaches the session that wrote the draft while the draft is still its own to fix. A
@@ -2830,6 +3003,8 @@ def cmd_stage(args: list) -> int:
     if not cp_file(src, dest):
         die("stage: could not write %s" % dest)
     handoff_set(name, dest)
+    if kind == "park":
+        follows_record(name, lines)
     hub = config_value("FLEET_HUB", "hub")
     out("staged          %s\npointer         %s -> it\nplace it with   fleet-canonicals place%s\n"
         % (dest, name, " (run by %s)" % hub if hub else ""))
@@ -4113,9 +4288,42 @@ def added_epoch(path: str):
     return int(ct) if re.fullmatch(r"[0-9]+", ct) else None
 
 
+def is_one_file(path: str, name: str) -> bool:
+    """Whether PATH is seat NAME's one file in the handoffs directory."""
+    d = handoff_config()[0]
+    return bool(d) and basename(path) == placed_name(name) and cd_pwd_p(dirname(path)) == cd_pwd_p(d)
+
+
+def one_file_epoch(path: str, name: str):
+    """The date of a seat's one file. Each placement replaces it, so the commit that added it dates only the
+    first. In order: the staged name on the `placed:` line of its latest commit; the stamp of a staged copy
+    with the same content; the time of that latest commit. An edit that is not committed is dated by a staged
+    copy only. None when none of these can be read."""
+    folder = cd_pwd_p(dirname(path))
+    if folder is None:
+        return None
+    clean = git_capture(["-C", folder, "diff", "--quiet", "HEAD", "--", basename(path)])[0] == 0
+    rc, raw = git_capture(["-C", folder, "log", "-1", "--format=%ct%n%B", "--", basename(path)])
+    lines = raw.decode("utf-8", "surrogateescape").split("\n")
+    committed = clean and rc == 0 and bool(re.fullmatch(r"[0-9]+", lines[0]))
+    if committed:
+        for line in lines[1:]:
+            if line.startswith("placed: "):
+                e = std_handoff_epoch(line[len("placed: "):], name)
+                if e is not None:
+                    return e
+    data = read_own(path)
+    if data is not None:
+        stamps = [std_handoff_epoch(f, name) for f in staged_files()
+                  if std_handoff_epoch(f, name) is not None and read_own(staging_dir() + "/" + f) == data]
+        if stamps:
+            return max(stamps)
+    return int(lines[0]) if committed else None
+
+
 def newest_standard_handoff(name: str):
-    """(epoch, path) of the newest standard-named handoff for NAME in the staging and handoffs
-    directories (top level only); None when there is none."""
+    """(epoch, path) of the newest handoff for NAME in the staging and handoffs directories (top level
+    only): a standard-named one, or the seat's one file by its date; None when there is none."""
     handoffs_dir = handoff_config()[0]
     best, best_e = None, 0
     for d in ("%s/handoff-staging" % FLEET_STATE, handoffs_dir):
@@ -4134,6 +4342,11 @@ def newest_standard_handoff(name: str):
                 continue
             if best is None or e > best_e:
                 best, best_e = f, e
+    one = "%s/%s" % (handoffs_dir, placed_name(name))
+    if handoffs_dir and os.path.isfile(one):
+        e = one_file_epoch(one, name)
+        if e is not None and (best is None or e > best_e):
+            best, best_e = one, e
     return None if best is None else (best_e, best)
 
 
@@ -4459,12 +4672,16 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
     if tgt_e is not None:
         floor_e, std_stamp = tgt_e, 1
     else:
-        # A name with no standard stamp is dated by the commit that added the file. The pointer's own
+        # A seat's one file is dated by what it holds (one_file_epoch). Any other name with no standard
+        # stamp is dated by the commit that added the file. The pointer's own
         # time is NOT a date for the document: a pointer recorded after the start can name an old file.
         floor_e = set_at_s - set_at_s % 60
         tgt_label = "document committed "
         if started_s is not None:
-            tgt_e = added_epoch(ptr_target)
+            one = is_one_file(ptr_target, name)
+            tgt_e = one_file_epoch(ptr_target, name) if one else added_epoch(ptr_target)
+            if one and tgt_e is not None:
+                floor_e = tgt_e - tgt_e % 60
             if tgt_e is None:
                 die("%s: the handoff recorded for '%s' names a document whose date cannot be read.\n"
                     "      document           %s\n"
@@ -6676,8 +6893,9 @@ def apply_override_settings(settings: str, ov: dict) -> str:
 
 
 # ---- the standing stops every first prompt opens with -------------------------------------------------
-# A sent message is no proof that a seat has the stops in force, so the launch text carries them. The seat
-# whose canonicalRole is director keeps them in `standing-stops.md` in its own request folder: its file tools
+# A sent message is no proof that a seat has the stops in force, so the launch text carries them. A stop a tool
+# can obey is `fleet-stop`'s record (stops_block, below). The precautions, and a stop no tool can check, the seat
+# whose canonicalRole is director keeps in `standing-stops.md` in its own request folder: its file tools
 # and its sandbox write there, and every other seat's settings deny that folder (request_grants). The file is
 # read at each launch, so a change needs no apply. It opens the prompt, above any order, handoff or task.
 # A file that cannot be read is said in the prompt, and the launch goes on. A record with no canonicalRole,
@@ -6883,7 +7101,93 @@ def _asks_block(name: str):
     return "Answers to your questions", body, done
 
 
-START_BLOCKS = (asks_block,)
+LEFT_BLOCK_BYTES = 30000       # the messages left, UTF-8; the oldest is shown whatever its size
+STOPS_BLOCK_MAX = 20
+
+
+def left_block(name: str):
+    """The messages `leave` holds for NAME that it has not been shown, oldest first, or None. Each line of
+    a message is set in behind a bar, so none can pass for a line of the launcher's own. A seat's start
+    never fails for this."""
+    try:
+        q = queue_module()
+        found = q.left_for(name) if q is not None else []
+        if not found:
+            return None
+        shown, parts, used = [], [], 0
+        for m in found:
+            lines = [re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", " ", x) for x in m["text"].splitlines()]
+            item = "- from %s at %s:\n%s" % (m["by"], q.stamp(m["time"]), "\n".join("  | " + x for x in lines))
+            size = len(item.encode("utf-8", "replace"))
+            if shown and used + size > LEFT_BLOCK_BYTES:
+                break
+            shown.append(m)
+            parts.append(item.encode("utf-8", "replace").decode("utf-8"))     # a lone surrogate is "?"
+            used += size
+        more = len(found) - len(shown)
+        if more:
+            parts.append("(%d more message%s; %s at the next start. Each is in %s/<sender>/left.jsonl.)"
+                         % (more, "" if more == 1 else "s", "it shows" if more == 1 else "they show", q.QUEUE))
+    except (Exception, SystemExit):
+        err("warning: could not read the messages left for %s; starting it without them\n" % name)
+        return None
+
+    def done():
+        try:
+            q.mark_left_shown(name, shown)
+        except (Exception, SystemExit):
+            err("warning: could not record that %s was shown its messages; it may be shown them again\n" % name)
+    return "Messages left for you", "\n".join(parts), done
+
+
+# What stands above the list: which record a stop is in, so that nobody writes one in both.
+STOPS_WHERE = ("Each stop is written in one place. `fleet-stop` holds those a tool can obey, and the holds. A "
+               "precaution, or a stop no tool can check, is in the standing stops that open this prompt, where "
+               "there are any. Both hold above any order.")
+
+
+def no_stop_record() -> bool:
+    """Whether this machine has no record of stops at all: no folder was named, and the default one is not
+    there."""
+    return not os.environ.get("FLEET_REQUESTS") and not os.path.lexists(request_root())
+
+
+def stops_read():
+    """(stops and holds that are on, one sentence for each unreadable line), by the queue's `stops_on`;
+    empty on a machine with no record where the queue file does not load. It raises, or exits, where the
+    record cannot be read."""
+    q = queue_module()
+    if q is None:
+        if no_stop_record():
+            return [], []
+        raise OSError("the request queue, which reads the stops, does not load")
+    return q.stops_on()
+
+
+def stops_block(name: str):
+    """The stops and holds that are on, or None. A record that cannot be read is said, never left out: a
+    seat that is told nothing would take it that nothing is stopped."""
+    heading = "Stops and holds that are on"
+    try:
+        found, unread = stops_read()
+        if not found and not unread:
+            return None
+        parts = [STOPS_WHERE] + ["- " + line for _e, line in found[:STOPS_BLOCK_MAX]]
+        if len(found) > STOPS_BLOCK_MAX:
+            parts.append("(%d more; `fleet-stop list` prints them all.)" % (len(found) - STOPS_BLOCK_MAX))
+        if found:
+            parts.append("Change nothing that they cover.")
+        if unread:
+            parts.append("Part of the record of stops could not be read: %s. Run `fleet-stop list` before "
+                         "you change anything." % "; ".join(unread))
+        body = "\n".join(parts).encode("utf-8", "replace").decode("utf-8")
+    except (Exception, SystemExit):
+        body = (STOPS_WHERE + "\nThe record of stops could not be read. "
+                "Run `fleet-stop list` before you change anything.")
+    return heading, body, lambda: None
+
+
+START_BLOCKS = (left_block, stops_block, asks_block)
 
 
 def start_blocks(name: str) -> tuple:
@@ -6993,6 +7297,8 @@ def run_launch(name: str, cwd: str, model: str, ctx_args: list, settings: str, p
         err("%s: %s: %s\n" % (ARGV0, claude_bin(), "command not found" if "/" not in claude_bin()
                               else "No such file or directory"))
         return 127
+    if p.returncode == 0:
+        held_drop(name)
     return 128 - p.returncode if p.returncode < 0 else p.returncode
 
 
@@ -7029,6 +7335,9 @@ def launch_adhoc(name: str, cwd: str, model: str, task: str, requester: str) -> 
     if not record_tmproot(name, root):
         return 1
     prompt = ADHOC_PROMPT % (name, requester or "the requester", name) + task
+    stops = stops_block(name)
+    if stops:
+        prompt += "\n\n%s:\n%s\n" % (stops[0], stops[1])
     return run_launch(name, cwd, model, [], adhoc_settings(root), prompt, fragment, 0.0)
 
 
@@ -7129,7 +7438,7 @@ def snapshot_state_fresh(name: str) -> str:
     return "\n".join(lines)
 
 
-def cmd_up(args: list, gate_done: bool = False) -> int:
+def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
     started = refused = failed = dry = 0
     order_text = runner_message_parts()[0]       # ends the verb here when over a limit
     runner_override_parts()                      # and here when an override is not one a launch may carry
@@ -7338,6 +7647,8 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
         if holder:
             err("REFUSED %-24s a live process took the name while up was checking: %s\n" % (name, holder))
             refused = 1
+            continue
+        if hold is not None and hold(name):
             continue
         out("starting %-23s %s\n" % (name, script))
         t_checks = time.monotonic() - t_seat
@@ -8281,6 +8592,7 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
                 and (holds_own_process(d) or (is_number(d.get("startedAt")) and d["startedAt"] >= since_ms))]
         if mine:
             out("up       %-24s id %s pid %s (woken in place, same id)\n" % (name, row_id, jq_str(mine[0].get("pid"))))
+            held_drop(name)
             for done in blocks_done:     # the wake is confirmed: only now were the answers seen
                 done()
             return 0
@@ -8306,6 +8618,115 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
     return 1
 
 
+# ---- what a stop on everything keeps resume-at from starting ----------------------------------------
+# The seats it did not start are kept in $FLEET_STATE/resume-held, one a line, so that `status` names them
+# to whoever ends the stop. A seat leaves the file once it runs. Nothing starts them by itself.
+
+HELD_FILE = "resume-held"
+
+
+def held_path() -> str:
+    return "%s/%s" % (FLEET_STATE, HELD_FILE)
+
+
+def held_seats() -> list:
+    data = read_own(held_path())
+    return [n for n in (data or b"").decode("utf-8", "replace").split("\n") if n]
+
+
+def held_write(names: list) -> bool:
+    try:
+        if not names:
+            os.remove(held_path())
+            return True
+        os.makedirs(FLEET_STATE, exist_ok=True)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return write_own(held_path(), "".join(n + "\n" for n in names).encode("utf-8"))
+
+
+def held_drop(name: str) -> None:
+    """NAME runs now, so it is no longer named."""
+    held = held_seats()
+    if name in held:
+        held_write([n for n in held if n != name])
+
+
+def seat_running(name: str, rows) -> bool:
+    """Whether there is evidence that NAME runs: the snapshot shows it live, or the sessions list names it
+    and the snapshot does not show it stopped."""
+    state = snapshot_seat(name)[0]
+    if state in ("live", "stopped"):
+        return state == "live"
+    return rows is not None and count_named(rows, name)[0] != "0"
+
+
+def fleet_record_unread() -> bool:
+    """Whether the seats of this machine cannot be told, so `expected_names` is empty for that alone."""
+    roster = os.environ.get("CANONICAL_ROSTER") or ""
+    if roster and os.access(roster, os.R_OK) and os.path.isfile(roster):
+        return False
+    if host_name() in ("", "unknown"):                  # no seat's canonicalMachines could be matched
+        return True
+    return DECL("--canonicals")[0] not in (0, 1)        # 1: the record declares none
+
+
+def held_line(rows) -> str:
+    """The `status` line for the seats resume-at did not start and that still do not run, or ""."""
+    held = held_seats()
+    if not held:
+        return ""
+    if fleet_record_unread():
+        return ("resume-at HELD    %s  (the fleet record cannot be read, or this machine's name cannot be "
+                "told, so which of them still do not run is not checked; all are kept)" % ", ".join(held))
+    declared = expected_names()
+    left = [n for n in held if n in declared and not seat_running(n, rows)]
+    if left != held:
+        held_write(left)
+    if not left:
+        return ""
+    return ("resume-at HELD    %s  (a stop on everything kept resume-at from starting them; once it has ended, "
+            "start them: fleet-canonicals up %s)" % (", ".join(left), " ".join(left)))
+
+
+def resume_stop() -> str:
+    """Why resume-at may start no seat, or ""."""
+    try:
+        found, unread = stops_read()
+    except (Exception, SystemExit):
+        return "the record of stops could not be read (`fleet-stop list` says why)"
+    hits = [line for e, line in found if e["covers"] == "all"]
+    if hits:
+        return "a stop on everything is on: " + "; ".join(hits)
+    if unread:
+        return "part of the record of stops could not be read: " + "; ".join(unread)
+    return ""
+
+
+def alert(message: str) -> None:
+    """The machine's alert hook, ~/.config/dotfiles/alert, with one message, where it is set up."""
+    hook = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "dotfiles", "alert")
+    if not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
+        return
+    try:
+        subprocess.run([hook, message], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=300, check=True)
+    except (OSError, subprocess.SubprocessError):
+        err("resume-at: the alert hook failed, so no alert went out\n")
+
+
+def resume_refused(why: str, names: list) -> None:
+    """Say in resume-at's log and by alert what it did not start and why, and keep the names for `status`."""
+    message = "resume-at started no seat of these: %s. %s" % (", ".join(names), why)
+    err("REFUSED resume-at: %s\n" % message)
+    held = held_seats()
+    if not held_write(held + [n for n in names if n not in held]):
+        err("resume-at: could not write %s, so `status` will not name them\n" % held_path())
+    alert("fleet-canonicals: " + message)
+
+
 def cmd_resume_at(args: list) -> int:
     """Wait until the usage window resets, then launch whatever is missing and autostarts: `up`, bare, so a
     seat that is off stays down. The out-of-session form, for when nothing will be alive to wake: the same
@@ -8321,7 +8742,36 @@ def cmd_resume_at(args: list) -> int:
     if delay is not None:
         time.sleep(delay)
     out("resume-at: reset passed at %s; launching\n" % time.strftime("%H:%M %Z"))
-    return cmd_up([])
+    why = resume_stop()
+    if why:
+        if fleet_record_unread():
+            message = ("resume-at started no seat, and could not read which seats wait to start: the fleet "
+                       "record cannot be read, or this machine's name cannot be told. " + why)
+            err("REFUSED resume-at: %s\n" % message)
+            alert("fleet-canonicals: " + message)
+            return 1
+        rows = agents_json()
+        names = [n for n in expected_names()
+                 if n and not seat_running(n, rows) and autostart_effective(n, True) != "false"]
+        if names:
+            resume_refused(why, names)
+        else:
+            err("REFUSED resume-at: no seat was waiting to start. %s\n" % why)
+        return 1
+    # A stop may start while the seats before this one are launching.
+    held: list = []
+
+    def hold(name: str) -> bool:
+        reason = resume_stop()
+        if reason:
+            held.append((name, reason))
+        return bool(reason)
+
+    status = cmd_up([], hold=hold)
+    if held:
+        resume_refused(held[-1][1], [n for n, _why in held])
+        return 1
+    return status
 
 
 def print_usage(stream) -> None:
@@ -8332,7 +8782,7 @@ def print_usage(stream) -> None:
 
 def main(argv: list) -> int:
     verb = argv[0] if argv else ""
-    if verb in ("request", "follow", "serve-requests", "snapshot", "presence"):
+    if verb in ("request", "follow", "serve-requests", "snapshot", "presence", "leave"):
         return run_queue(argv)
     if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset", "down", "stop",
                 "up", "start", "init", "refresh", "resume", "resume-at", "adhoc", "access"):

@@ -26,7 +26,7 @@ an edge the page does not cover. Headings follow the page's. Path:
   who was promised, and whether the successor re-arms it or tells that peer it ended. A watch nobody
   carries forward fails silently: the peer goes on waiting for a message that never comes.
 - **Decision procedure for what is running.** At a natural stopping point, kill it: nobody is waiting
-  for its result. Transitive or already-orphaned leftovers are residue: kill them. Meaningful work
+  for its result. A leftover that only served a finished step, or whose parent has ended, is residue: kill it. Meaningful work
   still going, when the park only protects the main session against a usage limit: let it run.
   Killing it spends finished work to save nothing.
 - **Subagents** are listed by `ListAgents` where it exists; it also lists peer sessions, which are not
@@ -38,7 +38,8 @@ an edge the page does not cover. Headings follow the page's. Path:
   seat that made a thing removes it once the work that needed it has landed, in this sitting, except
   a worktree, which a session can't remove:
   - the worktree: the removal is the person's, in their own terminal. Run `worktree-removable` in the
-    owning checkout and hand its commands to your program manager, who passes them on, so the handoff
+    owning checkout and hand its commands to the seat you report to (your launch lines name it), which passes them to the human. With no
+    such seat, give them to the human. The handoff
     names each leftover worktree with its command (skill `working-in-worktrees`);
   - the remote branch: `git-branch-gone <branch> --delete`, then confirm with `git ls-remote`;
   - one it keeps goes into the work's tracker entry with its reason; one it cannot remove goes in with
@@ -49,8 +50,8 @@ an edge the page does not cover. Headings follow the page's. Path:
   the whole session, not its last hour. Findings count whether they came from you, a reviewer or a
   peer. So do changes committed but not yet applied on every machine that consumes them. The tracker is the register where the project has one.
 - **Steps 2 and 3.** The tracker entries come before the commit, so that the commit takes them and
-  nothing is left uncommitted when you stop. The start file's standing yes covers a push in the human's
-  own repositories; any other repository's own `AGENTS.md` says whether you may push.
+  nothing is left uncommitted when you stop. A standing yes to push in the human's own repositories is the one their global instructions
+  (`~/.claude/CLAUDE.md`) give; any other repository's own `AGENTS.md` says whether you may push.
 - **Step 5.** A compaction costs about one full-history request, so it is cheap only at roughly 60%
   fill or less with a warm cache. Whether the agent view still reads a "Pending your decision" statement
   as asking is unmeasured; the record, not the phrasing, keeps the ask reachable.
@@ -71,14 +72,14 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
   --help`, "configuration"). Handoffs are committed to it so they are versioned and read cold.
 - Draft under `$TMPDIR`, never under the shared temporary root (`/tmp/claude/`, `/private/tmp/claude/`
   on macOS): every sandboxed session can write there, so one session's draft can overwrite another's.
-- `stage` writes `YYYY-MM-DD-HHMM-<name>-park.md`, or `-checkpoint.md` with `--kind checkpoint`, and
-  never overwrites a staged file. Staging needs your Bash sandbox to write `$FLEET_STATE` (default
+- `stage` writes `YYYY-MM-DD-HHMM-<name>-park.md` into staging, or `-checkpoint.md` with `--kind
+  checkpoint`, and never overwrites a staged file; `place` puts it in the handoffs directory as `<name>.md`. Staging needs your Bash sandbox to write `$FLEET_STATE` (default
   `~/.local/state/fleet-canonicals`), not the handoffs repository. Where `stage-check` is configured,
   it runs the handoffs repository's commit gates on the draft and refuses with their findings.
 - A real word the spelling check refuses, such as a file name, passes when its line ends with
   `<!-- codespell:ignore <word> -->`.
 - While the hub's `follow` places and queues your last park, `stage` waits for it, at most 60 s, then
-  refuses with nothing staged. Tell the hub the handoff changed, then stage again.
+  refuses with nothing staged. Tell the hub the handoff must change, then stage again.
 - A bare decision-record number is ambiguous where the handoffs repository cites several logs.
   `doc-lint`'s `bare-adr` check refuses it where the repository's `.doc-lint` declares `adr-owners:`,
   and with it every other handoff in the same `place` run. A configured `stage-check` catches it at
@@ -86,8 +87,8 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
 
 ## What a handoff contains
 
-- **Starting.** The launcher shows any order given at the start first, then the handoff. Do the order first. Then read the
-  entries the handoff names.
+- **Starting.** The launcher shows you any order first, then the messages left for you, then the handoff. If a message
+  cancels or changes the order, follow the message. Otherwise do the order first. Then read the entries the handoff names.
 - **The successor trusts the handoff and the entries it names.** It checks again only what could have
   changed since they were written.
 - **Renaming.** Do not rename existing handoffs to fit the time-in-name form: they form a supersession
@@ -106,7 +107,7 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
   can be one such as "when the human starts the release work".
 - **`handoff --check` runs last** because a check at staging cannot see work done after the park.
 - **Deferral is gated.** Where the handoffs repository gates it, a draft that defers (a reference to
-  another handoff, outside the `Supersedes` line) is refused at `stage` and at the commit that places it.
+  another handoff) is refused at `stage` and at the commit that places it.
 - **Scratch.** A handoff cites no scratch path for anything its successor needs: not a session's
   scratch area, an exchange folder between sessions, nor `$TMPDIR`. A draft, review note, result or
   measurement the successor will read goes into a committed document first (its initiative's
@@ -124,3 +125,35 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
   presence mark (`status` shows `present Nm`) is refused by `follow` too; the same `--human-ok` passes both.
 - **The mark and `--human-ok`.** A requester in `request-any` who has the human's OK passes it with `--human-ok` (`fleet-canonicals
   --help`, `presence`). A refused `follow` names the mark's age; ask again once it has ended.
+
+## Stamp, scratch and workarounds
+
+The full text of the three rules summarized on the page, moved from it unchanged.
+
+#### A time, not just a date
+
+Read the clock with its own command (`date +%H:%M`) before typing the header stamp; never estimate
+it. A stamp later than the staging moment dates the park before it happened. Write absolute times in
+the body ("committed at 18:32", not "earlier"), and cite when another document was written. A new
+staged file's name carries local `HHMM` after the date, as `stage` writes it.
+
+#### State goes in the entry, and nothing is deferred to another handoff
+
+Put the state of each piece of work in its register entry, with any branch that isn't merged and anything you promised another seat, and for work in phases the plan's path and current phase. Then write the handoff, which only points to the entries. **Don't copy anything from the handoff you started from.** If it still matters, put it in the entry it belongs to. If it belongs to no entry, finish it, add an entry for it, or drop it.
+
+**Never send the successor to an earlier handoff**: not "the 13:17 handoff stands except where this
+one updates it", not a file name of an earlier park. A handoff names no other handoff; Git history is
+the chain.
+
+#### Nothing the successor needs lives in scratch
+
+Cite no scratch path (session scratch, an exchange folder, `$TMPDIR`) for anything the successor
+needs: commit the draft, result or measurement first, and cite that. A scratch line nothing depends
+on carries `scratch-ok: <why nothing depends on it>`. "Held for approval" is not a reason.
+
+#### A workaround is reported as a defect, never taught as the method
+
+When the sitting got past a block by a route a standing rule forbids or never sanctions (a second
+clone, an unsigned commit, a hand-edited deployed file), the handoff names it as a defect, with the
+rule it broke and the sanctioned route; the block goes to whoever owns the rule. It never reads as
+instructions to repeat.

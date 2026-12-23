@@ -51,6 +51,144 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-22 (one handoff file for each seat, `fleet-stop`, and the handing-over skills; ACTION where the handoffs repository gates its commits, where private skill text names `Supersedes` or a dated handoff name, and where a director's `standing-stops.md` holds what `fleet-stop` now holds)
+
+`place` now writes a seat's handoff to `<handoffs>/<seat>.md`, replacing the one before, and commits it. Git history is the
+chain, so no handoff names the one it replaces. The pointer file keeps its `set-at` stamp and names that path.
+
+- `stage` no longer asks for a `Supersedes` line, and `place` no longer reports `BROKEN-CHAIN`; `place --accept-broken-chain` is
+  removed. A later handoff of a seat whose earlier one was refused stays in staging (`NOT-PLACED`), so an older park doesn't
+  replace a newer one in that run. `status` marks an unplaced handoff `SUPERSEDED` when a later one of the same seat is staged too.
+  Every other check of `stage` stays, and `place --seat` still places one seat's handoffs.
+- Handoffs placed earlier keep their dated names, and a pointer that names one still resolves. Nothing is renamed or deleted.
+- The freshness gate (`up`, `down`, `refresh`, `follow`) dates `<seat>.md` by the staged name in its placement commit, else
+  by a staged copy with the same content, else by its latest commit, never by the commit that first added the file.
+  A newer handoff placed as `<seat>.md` refuses a pointer at an older one. With `place-commit` off, `place` no longer
+  places an older staged handoff over a newer one. One case is left: an older handoff can replace a newer one after a
+  commit made by hand with `place-commit` off, once it is turned on. Git keeps both.
+- `place` and the follows record never write through a link: `place` leaves such a `<seat>.md` or pointer as it is and says
+  so, and `status` reads no follows record that is a link or a special file.
+- With `place-commit` on, `place` leaves a `<seat>.md` that Git does not track as it is, and says so. With it off, `place`
+  replaces the file, uncommitted text included.
+- `stage` records a park's "What follows this park" line in `$FLEET_STATE/<seat>.follows`. `fleet-canonicals status` adds
+  `[follows: back at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]` to a stopped seat. A refresh shows nothing.
+- **ACTION, where the handoffs repository gates its commits:** the gate now sees a changed file where it saw a new one. A check that
+  refuses a handoff for a `Supersedes` line, or only reads files that were added, needs the new shape. A dry run of `place`
+  commits nothing, so it can't show what the gate refuses. To see that before the first real run, stage a handoff. Then run a
+  real `place` in copies of the repository and of `$FLEET_STATE`, with `place-commit` on:
+
+  ```sh
+  copy=$(mktemp -d) && copy=$(CDPATH= cd -- "$copy" >/dev/null && pwd -P) &&
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY &&
+    src="<handoffs repository>" &&
+    folder="<handoffs folder in it>" &&
+    src=$(CDPATH= cd -- "$src" >/dev/null && pwd -P) &&
+    state=${FLEET_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/fleet-canonicals} &&
+    state=$(CDPATH= cd -- "$state" >/dev/null && pwd -P) &&
+    common=$(git -C "$src" rev-parse --path-format=absolute --git-common-dir) &&
+    common=$(CDPATH= cd -- "$common" >/dev/null && pwd -P) &&
+    own=$(git -C "$src" rev-parse --absolute-git-dir) &&
+    mkdir "$copy/repo" "$copy/state" &&
+    cp -a "$src/." "$copy/repo" &&
+    cp -a "$state/." "$copy/state" &&
+    rm -rf "$copy/repo/.git" &&
+    mkdir "$copy/repo/.git" &&
+    cp -a "$common/." "$copy/repo/.git" &&
+    links=$(find "$copy/state" "$copy/repo/.git" -path "$copy/repo/.git/hooks" -prune -o -type l -print) &&
+    { [ -z "$links" ] || { printf 'stopped: a write could follow a link:\n%s\n' "$links" >&2; false; }; } &&
+    { case "$(git config --file "$copy/repo/.git/config" --get extensions.refStorage)" in *:*) false ;; esac ||
+      { echo 'stopped: the repository keeps its refs in another folder' >&2; false; }; } &&
+    cp "$own/HEAD" "$own/index" "$copy/repo/.git/" &&
+    rm -rf "$copy/repo/.git/worktrees" "$copy/repo/.git/config.worktree" &&
+    { [ ! -f "$own/config.worktree" ] || cp "$own/config.worktree" "$copy/repo/.git/"; } &&
+    git config --file "$copy/repo/.git/config" core.bare false &&
+    { git config --file "$copy/repo/.git/config" --unset core.worktree || [ $? = 5 ]; } &&
+    { [ ! -f "$copy/repo/.git/config.worktree" ] ||
+      git config --file "$copy/repo/.git/config.worktree" --unset core.worktree || [ $? = 5 ]; } &&
+    dest=$(CDPATH= cd -- "$copy/repo/$folder" >/dev/null && pwd -P) &&
+    { case "$dest/" in "$copy/repo/"*) true ;; *) false ;; esac &&
+      [ "$(git -C "$dest" rev-parse --absolute-git-dir)" = "$copy/repo/.git" ] &&
+      [ "$(git -C "$dest" rev-parse --show-toplevel)" = "$copy/repo" ] ||
+      { printf 'stopped: the handoffs folder leads out of the copy: %s\n' "$dest" >&2; false; }; } &&
+    FLEET_STATE="$copy/state" FLEET_HANDOFFS_DIR="$dest" FLEET_HANDOFFS_SEARCH="$copy/repo" \
+      FLEET_PLACE_COMMIT=true fleet-canonicals place
+  ```
+
+  Fill in the repository as a full path with no `~`, and the handoffs folder as a path inside it, such as
+  `docs/handoffs`. The block follows a link to the repository or to `$FLEET_STATE`. It stops before `place`
+  where a link in the copied state, in the copy's `.git` outside `hooks`, or in the handoffs folder's path
+  could lead a write out of the copy. It also stops where `extensions.refStorage` names another folder for the
+  refs. A linked `hooks` folder is allowed. The repository's hooks run on the commit, and the block doesn't confine what they write. A
+  pointer in the copied state still names the real staging folder. `place` leaves that pointer and the
+  staged copy as they are, and writes nothing through it.
+
+- **ACTION, where private skill text tells a seat to write a `Supersedes` line or a dated handoff name:** take it out.
+
+A new tool, `fleet-stop`, deploys to `~/.local/bin`. It keeps the record of the holds, and of the stops a tool can obey (`start`,
+`end`, `hold`, `list`, `check`), in each seat's own `stops.jsonl` under the request queue's folder, and reads the queue's
+`PAUSED` file as a stop on everything without touching it. A seat's start text lists the stops and holds that are on.
+Under a stop on everything, or while the record of stops can't be read, the request runner serves `down` and refuses every
+other verb. `down` only ends work, so its result says which of the two it passed. Its handoff check stays, and a `PAUSED`
+file still refuses it.
+The CI trigger doesn't check the record yet. `fleet-stop` reads and appends only a regular file with one link, of at most 16 MiB, and follows no link.
+A stop started with `--asked-by <seat>` may be ended by that seat too.
+`start` and `hold` print the seats that run, for whoever starts the stop to send its message to.
+
+Each stop is now written in one place only, and both places hold above any order. `fleet-stop` holds a stop that a tool can
+obey: on everything, one repository or one tool. `standing-stops.md` holds the precautions, and a stop that no tool can
+check, such as a stop on one seat. **ACTION, on a machine with a director:** take out of that file what `fleet-stop` holds; a
+line that has to mention such a stop names it and no more. The fleet tools' help, the start text, skill `running-the-fleet` and
+`fleet-sessions.md` say so.
+
+Skills `fleet-messaging` and `parking-and-handoff` carry the accepted text on handing work over:
+
+- `fleet-messaging` gains "Giving a seat an order" and "Messages between seats", with four new pages in its `references/`.
+  "If the seat isn't running, send your message to the director" is gone.
+- `parking-and-handoff`: a park decides what becomes of what it leaves running, and doesn't ask first. It stops leftovers.
+  Before a refresh or a stop, it waits for its subagents or stops them. The handoff is written in `$TMPDIR` and
+  staged; a start reads the order, then the messages left, then the handoff.
+- The hub arms `fleet-wait` first and reads `fleet-canonicals status` after it: a park staged between two waits wakes
+  neither. Skill `running-the-fleet` says so too, in `fleet-messaging`'s `hub-side.md` words.
+
+A stop that is on never reads as clear, and a few more faults are fixed:
+
+- `fleet-stop`: an id that two folders hold is disputed. Each record of it is judged alone, and a stop that any of them records
+  stays on. A line that can't be read is named: `check` then never exits 0, and the runner and `resume-at` treat the record as
+  unread. The output names the file and the line. The seat whose folder holds it mends it, or the person the fleet works for,
+  by hand, where that seat isn't running. A new record starts on its own line after a torn one.
+- When the director role moves to another seat, end each stop on everything first, or have the new director record it again
+  after. One that no longer counts is named by `list` and `check`, with who recorded it and why.
+- `fleet-stop check` exits 2 where `FLEET_REQUESTS` names a folder that isn't there, and after any unexpected error. On a
+  machine with no record it exits 0 and says so. The runner refuses where there is a record and `fleet-stop` isn't installed.
+- The director that `fleet-stop` knows is the seat the fleet record gives the role `director`, so a director with another name
+  than the default is read from the record. No variable names it. `start --covers repo:<name>` warns for a name the
+  record doesn't know.
+- An ad hoc session is shown the stops too.
+- `resume-at` starts no seat while a stop on everything is on, or while the record of stops can't be read. It says which in its
+  log, and by the alert hook (`~/.config/dotfiles/alert`) where the machine has one. `status` names the seats until they run.
+  Nothing starts them when the stop ends. While the fleet record can't be read, or the machine's name can't be told,
+  `status` keeps every name and says so. `resume-at` then says that it can't read which seats wait, and adds no name for
+  `status`.
+- A line of the record of stops with no `by`, or no `kind` that this version of `fleet-stop` knows, is one that can't be
+  read. So are any link under a seat's folder name, and a request folder that can be listed but not entered.
+  The person the fleet works for mends both by hand. A hold whose `until` is `true` or `false` can't be
+  read either.
+- A stop on a repository or a tool covers its name in any capitals.
+- The text of a `PAUSED` file shows as text, and `fleet-stop list --json` works while the queue is paused.
+- `place` recognizes a placed handoff with any name it accepts, so it no longer blocks the seat's newer ones.
+- `claude-usage-report` counts a commit of `<handoffs>/<seat>.md` as that seat's park.
+- A seat that is declared on two machines shares one `<seat>.md`, and its newest commit wins.
+- Three rules are settled, each in the skill named:
+  1. One check and one read (`handing-over-work`): the `checker` checks big work, and the hub reads only its proof.
+  2. Background session (`parking-and-handoff`, `fleet-messaging`): one started with `claude --bg`. Each turn ends on a
+     statement, except one that answers the human's own prompt.
+  3. Nightly tier (`handing-over-work`): a check too slow to run before landing waits for the nightly run. Where there is
+     none, it runs before landing.
+- `fleet-canonicals leave <seat> (--message TEXT | --message-file PATH)` leaves a message, at most 40 lines, for a seat
+  that isn't running. Its next `up`, `refresh` or `resume` shows it once, under "Messages left for you". It refuses a seat
+  the fleet record doesn't declare for this machine, and warns about one that runs. Records are in each sender's
+  `left.jsonl` under the request queue's folder.
+
 ## 2026-12-22 (`wt-bootstrap` asks for a private registry's token; ACTION for a layer with such a registry)
 
 **ACTION, for a private layer whose machines give a package registry's token only to a command run

@@ -26,8 +26,10 @@ without cross-session messaging).
   another seat, and then this page's hub is the placing one. With no `hub` set, or none running, the
   human places.
 - **The human:** the person who decides, approves, and runs the verbs that start and stop sessions.
-- **Handoff:** a dated markdown file that tells a cold successor session what it needs to continue.
-  Each handoff names the one it replaces on a `Supersedes` line, so the handoffs form a chain.
+- **Handoff:** a markdown file that tells a cold successor session what it needs to continue. Each
+  seat has one, `<handoffs>/<seat>.md`, and a new handoff replaces it: Git history is the chain.
+  Handoffs placed before that stay under their dated names, and a pointer that names one still
+  resolves.
 - **Pointer:** a small per-canonical file recording which handoff that canonical's next launch reads.
 - **Staging:** a machine-local directory where a canonical that cannot write the handoffs repository
   leaves its handoff. **Placing** copies staged handoffs into the handoffs repository and repoints
@@ -45,8 +47,9 @@ without cross-session messaging).
 
 **Why only the hub writes the handoffs repository.** A canonical's sandbox grants its own checkout,
 not a shared one. One writer also means one session commits there, and placing is a checked step:
-when placement was a hand copy, one placement left two dangling `Supersedes` links, one of them on a
-live pointer. `place` refuses a handoff whose predecessor cannot be found.
+when placement was a hand copy, one placement left two dangling links between handoffs, one of them
+on a live pointer. `place` is one checked step: it commits each handoff on its own and refuses one
+that would overwrite uncommitted work.
 
 ### Before a director runs
 
@@ -80,7 +83,7 @@ that should start only when someone asks sets `canonicalAutostart: false` in its
   `STARTING` as unhealthy. A live
   on-demand seat is `OK`.
 - Nothing acts on seats without naming them and starts an off one: `resume-at` runs a bare `up` after
-  a usage reset and so skips it; `refresh`, `resume` and every queued request take a name. `dedupe`,
+  a usage reset and so skips it (under a stop on everything it starts none, "The standing stops"); `refresh`, `resume` and every queued request take a name. `dedupe`,
   `down --all`, `clean` and `wait-for-reset` start nothing, so they are unchanged.
 
 ## The lines a seat loads
@@ -107,17 +110,25 @@ seat's role, its program manager and the repositories it may write. A builder se
 
 ## The standing stops
 
-A stop is something the director has told every seat not to do until further word. A message that
-carries one is no proof that a seat has it, so the launch carries it. The director keeps the stops in
-one file, `standing-stops.md`, in its own request folder (`$FLEET_REQUESTS/<director>/`). The director
-is the seat whose `canonicalRole` is `director`.
+Each stop is written in one place only. Both places hold above any order.
+
+- `fleet-stop` holds a stop that a tool can obey: on everything, one repository or one tool. It has no
+  cover for one seat.
+- `standing-stops.md` holds the precautions, and a stop that no tool can check, such as a stop on one
+  seat. It doesn't repeat what `fleet-stop` holds. Where it has to mention such a stop, it names the
+  stop and no more.
+
+A message that carries a stop is no proof that a seat has it, so the launch carries both: the stops
+`fleet-stop` holds as a list, and `standing-stops.md` as it stands. The director keeps that file in
+its own request folder (`$FLEET_REQUESTS/<director>/`). The director is the seat whose
+`canonicalRole` is `director`.
 
 `fleet-canonicals` reads the file at every start, refresh, resume and ad hoc launch, so a change needs
 no apply. Its text opens the first prompt, above any order, handoff or task. It stands as written,
 between a BEGIN and an END line. Both carry a code drawn for that launch, so no line of the file can
 end the block early. A running session does not reread it: send it a new stop by message.
 
-With no stop on, the file says so. The prompt says that the stops could not be read when the file is:
+With nothing to hold, the file says so. The prompt says that the stops could not be read when the file is:
 
 - missing, empty or unreadable;
 - not a plain file (a symbolic link, a FIFO, a folder);
@@ -135,6 +146,31 @@ Another seat cannot write the file. Its sandbox may write only its own request f
 settings deny its file tools the director's ("Requesting a lifecycle action"). A command that the
 sandbox excludes runs outside that bound.
 
+A line of a seat's `stops.jsonl` that can't be read keeps `fleet-stop check` from exiting 0, and the
+runner refusing. So does a line with no `by`, or no `kind` that this version of the tool knows. The
+output names the file and the line. The seat whose folder holds it mends it. Where that seat isn't
+running, the human mends it by hand, since no request can start it then.
+
+A link under a seat's folder name, whatever it leads to, has the same effect. So has a request root
+that can be listed but not entered. The human mends both, since a seat's sandbox can't write the root.
+
+When the director role moves to another seat, a stop on everything that the old director recorded
+without `--told-jeremy` stops counting:
+
+1. Before the role moves, the human ends each stop on everything (`fleet-stop list` shows them).
+2. If a stop must stay on, the new director records it again after the role moves.
+
+`fleet-stop list` and `check` name a stop on everything that isn't counted, with who recorded it.
+
+Under a stop on everything, or while the record of stops can't be read, `resume-at` starts no seat.
+It names the stop and the seats in its log, and by the alert hook (`~/.config/dotfiles/alert`) where
+the machine has one. `status` names those seats on a `resume-at HELD` line until they run. Ending the
+stop starts nothing: start them with `fleet-canonicals up`.
+
+While the fleet record can't be read, or `hostname` can't tell the machine's name, `status` keeps
+every name on that line and says so. `resume-at` then can't tell which seats wait: its log and alert
+say that, and it adds no name to the line.
+
 ## Where every file lives
 
 | Path | Written by | Holds | Backed up |
@@ -142,12 +178,16 @@ sandbox excludes runs outside that bound.
 | `~/.config/fleet-canonicals/config` | the private layer | the five settings below, the request queue's keys, and `fleet-slot`'s `slot-arbiter` ("Before a director runs") | with the private layer |
 | `$FLEET_STATE/<name>.handoff` | `handoff --set`, `stage`, `place`, `--stub` | the pointer: the handoff's absolute path, then `# set-at <epoch seconds>` | no |
 | `$FLEET_STATE/handoff-staging/YYYY-MM-DD-HHMM-<name>-park.md` (or `-checkpoint.md`) | `stage` | staged handoffs; `place` removes one only when its content is in a commit of the placed copy and no pointer names it | no |
+| `$FLEET_STATE/<name>.follows` | `stage` (a park) | the draft's "What follows this park" line, replaced by each park; `status` shows it beside the seat while it is stopped | no |
 | `$FLEET_STATE/stub-handoffs/YYYY-MM-DD-HHMMSS-<name>-stub.md` | `down`/`refresh --stub` | a generated "nothing to inherit" handoff; never placed | no |
 | `$FLEET_REQUESTS/<requester>/<id>.request.json` (default `~/.local/state/fleet-requests`) | `request` (written to a temp file, then renamed) | a queued lifecycle request: `id`, `time` (epoch seconds), `verb`, `name`, `reason`, `requester`. The folder is the requester: a seat may write only its own (its `--settings`, at launch), and a `requester` field naming anyone else is refused as forged | no |
 | `$FLEET_REQUESTS/<requester>/<id>.running.json`, `<id>.served.json`, `<id>.cancelled.json` | `serve-requests`; `request cancel` | the same request, while its verb runs, once it is done with, or once withdrawn; removed after seven days | no |
 | `$FLEET_REQUESTS/<requester>/<id>.result.json` | `serve-requests`; `request cancel` | the outcome (`done`, `failed`, `refused` or `cancelled`), the check that refused it, the verb's output; or `waiting`, with the time the wait began, while a request for a working session stays queued; removed after seven days | no |
-| `$FLEET_REQUESTS/<director>/standing-stops.md` | the director | the stops every launch's first prompt shows ("The standing stops") | no |
+| `$FLEET_REQUESTS/<director>/standing-stops.md` | the director | the precautions, and the stops no tool can check, that every launch's first prompt shows ("The standing stops") | no |
 | `$FLEET_REQUESTS/PAUSED` | the human | while it exists, the runner refuses every request | no |
+| `$FLEET_REQUESTS/<writer>/stops.jsonl` | `fleet-stop` | the stops and holds that writer started or ended, appended and never rewritten. A seat's start text lists those that are on. Under a stop on everything, or while a record or a line of one can't be read, the runner serves `down` and refuses every other verb, and `resume-at` starts no seat | no |
+| `$FLEET_REQUESTS/<writer>/left.jsonl` | `leave`; the launcher, after a launch that succeeded or a `resume` that saw the woken session run | the messages that writer left. In a seat's own folder, also which messages the launcher showed the seat | no |
+| `$FLEET_STATE/resume-held` | `resume-at`; `status` and each launch take names out | the seats `resume-at` did not start under a stop on everything, until they run | no |
 | `$FLEET_REQUESTS/audit.jsonl` | `serve-requests` | one line per served or withdrawn request; the rate limits are counted from it. A line holds the id, verb, name and requester, never the reason (the request and its result keep that). Its id and name are never cut, and its other free-text fields are cut to 128 characters. Intake refuses an id or a name over 128. That refusal's line holds the first 128, and so does the line of a withdrawn file with such an id, or with such a name (a short-id request a seat wrote by hand). Each is marked `id_cut` or `name_cut`, with the whole text's sha256. In the root, which no seat may write, so a grant to write a request is not one to rewrite the history. Until 2026-12-05 it was `$FLEET_STATE/requests-audit.jsonl`, which the first pass copies here | no |
 | `$FLEET_STATE/seat-lines/<name>.md` | each launch of a seat that has role lines or duties | the one file handed to `claude` as `--append-system-prompt-file`: role lines, then duties | no |
 | `~/.local/share/fleet-canonicals/seat-lines.md` | the apply | the text of the role lines, with its `<...>` placeholders | with the dotfiles |
@@ -163,7 +203,7 @@ The settings in the config file, each overridable by an environment variable for
 | Key | Variable | Meaning | Unset |
 | --- | --- | --- | --- |
 | `handoffs` | `FLEET_HANDOFFS_DIR` | where `place` copies staged handoffs | `place` refuses; `status` skips its unplaced check |
-| `handoffs-search` | `FLEET_HANDOFFS_SEARCH` | the tree searched for a placed copy (and for a predecessor) | the `handoffs` directory |
+| `handoffs-search` | `FLEET_HANDOFFS_SEARCH` | the tree searched for a placed copy | the `handoffs` directory |
 | `hub` | `FLEET_HUB` | the session that places; `stage` names it in its output | not named |
 | `remote-control` | `FLEET_REMOTE_CONTROL` | `true`: `up`, `refresh` and `resume --fork` launch each canonical with `--remote-control <name>`, so it is reachable from the Claude app under its name; a canonical's manifest `canonicalRemoteControl` overrides it. A queued `resume` runs `claude respawn <id>`, which takes no other argument (Claude Code 2.1.319); whether a respawned session keeps Remote Control is unmeasured | `false`: no Remote Control |
 | `autostart-default` | `FLEET_AUTOSTART_DEFAULT` | `true` or `false`: whether a bare `up` (and `resume-at`) starts a canonical whose fleet-record entry sets no `canonicalAutostart`. A value other than true or false is reported and treated as true, so a typo never keeps a critical seat down | `true`: every canonical autostarts, as before the key existed |
@@ -324,10 +364,11 @@ than the launch directory and its repository root.
 ### The hub's own handoff
 
 1. Read the current pointer: `fleet-canonicals handoff <hub>` prints the file the hub started from.
-2. Write `<handoffs>/YYYY-MM-DD-HHMM-<hub>-park.md`, with a header stamp (`**Parked <date> <time>
-   <zone>.**`) and, in the first 15 lines, ``Supersedes `<basename from step 1>`.``
-3. Commit it in the handoffs repository; push as that repository's policy allows.
-4. Record it: `fleet-canonicals handoff <hub> --set <handoffs>/<file>`. Type the path; `--set`
+2. Write `<handoffs>/<hub>.md`, replacing the one before, with a header stamp (`**Parked <date> <time>
+   <zone>.**`) and the "What follows this park" line.
+3. Commit it in the handoffs repository; push as that repository's policy allows. Git keeps the
+   one it replaced.
+4. Record it: `fleet-canonicals handoff <hub> --set <handoffs>/<hub>.md`. Type the path; `--set`
    checks only that the file exists, so a glob that matches several records the wrong one silently.
 5. Read it back: `fleet-canonicals handoff <hub>` must print that path.
 6. The human runs `fleet-canonicals refresh <hub>` from a terminal. `refresh` refuses inside the
@@ -337,19 +378,19 @@ than the launch directory and its repository root.
 
 1. Read the current pointer: `fleet-canonicals handoff <name>`.
 2. Write a draft anywhere the session can write, normally `$TMPDIR/handoff.md`, with the header
-   stamp and ``Supersedes `<basename from step 1>` `` in its first 15 lines. Say in it that the
-   handoff is staged and not yet placed.
+   stamp. Say in it that the handoff is staged and not yet placed.
 3. Stage it: `fleet-canonicals stage <name> "$TMPDIR/handoff.md"` (add `--kind checkpoint` for a
    checkpoint). The tool copies it to `$FLEET_STATE/handoff-staging/<stamp>-<name>-park.md`, points
    `<name>` at that copy with a fresh `set-at`, and prints `staged`, `pointer` and `place it with`
-   lines. It refuses a draft with no `Supersedes` line naming the current handoff, printing the
-   line to add, and never overwrites a staged file. It also refuses a draft that is not in the
-   handoff form, listing every problem at once: each part named in `forms.handoff.parts` must be a
+   lines. It never overwrites a staged file, and asks for no line naming the handoff it replaces.
+   It refuses a draft that is not in the handoff form, listing every problem at once: each part named in `forms.handoff.parts` must be a
    heading of level 2 to 4 (any case, not inside a fenced block), in that order, with something
    under it ("none" will do), and the draft may have at most `forms.handoff.max_lines` lines,
    trailing blank lines not counted. A park (not `--kind checkpoint`) must also carry a
    "What follows this park: (1|2|3)" line that begins a line in its first 15 lines, read by the parser
-   `follow` uses. The names and the limit come from
+   `follow` uses; `stage` records that line in `$FLEET_STATE/<name>.follows`, and `status` shows
+   it beside the seat while it is stopped (`[follows: back at 06:00]`, `[follows: on Jeremy]` or
+   `[follows: on <event>]`; a refresh shows nothing). The names and the limit come from
    `~/.config/handing-over-work/forms.json` (`HANDING_OVER_WORK_FORMS` names another); a list that is
    missing or unusable refuses every `stage`, naming the file. The skill `handing-over-work`
    explains the form. When `stage-check` is configured it runs that
@@ -362,22 +403,26 @@ than the launch directory and its repository root.
    before and after placing, and refuses when it changed. `stage` waits 60 s for the lock, then
    refuses with nothing staged. A lock file that is a symlink, has two links or is not a regular
    file refuses both. `request refresh` and a `place` run by hand take no lock.
-4. The human runs `fleet-canonicals refresh <name>`. The successor reads the staged copy: placing
-   is not a prerequisite for continuity.
-5. Later, on **the same machine**, the hub runs `fleet-canonicals place --dry-run`, then `place`.
-   It copies each staged handoff of a declared canonical into `handoffs` under the same name,
-   commits them when `place-commit` is on, and repoints every pointer that named the staging copy,
-   keeping its `set-at` (a fresh stamp would let the next `refresh` accept a handoff that does not
-   describe the successor's work). It reports `BROKEN-CHAIN` for a handoff whose predecessor is
-   neither in `handoffs-search` nor placed in the same run, and `NEEDS-JUDGMENT` for a staged file
-   that is not a canonical's dated handoff; either leaves exit status 1, and the file in staging.
-   A staged handoff edited after its placement (content in no commit of the placed copy, and the
-   staging copy newer than that copy's latest commit) is placed again over it, `re-placed`, when
-   the placed copy has no uncommitted change and its latest commit is a placement; otherwise it is
-   `NEEDS-JUDGMENT`, for the hub to merge, since something written in the repository would be lost.
+4. Where the hub acts on parks, it runs `fleet-canonicals follow <name>`. `follow` places the
+   handoff, then requests a `refresh` for (1) or a `down` for (2) and (3). Where the human acts on
+   them, the human runs `fleet-canonicals refresh <name>`. The successor then reads the staged copy:
+   placing is not a prerequisite for continuity.
+5. A handoff that `follow` did not place is placed later, on **the same machine**: the hub runs `fleet-canonicals place --dry-run`, then `place`.
+   It copies each staged handoff of a declared canonical into `handoffs` as `<name>.md`, replacing
+   the one before, commits each on its own when `place-commit` is on, and repoints every pointer
+   that named the staging copy at that file, keeping its `set-at` (a fresh stamp would let the next
+   `refresh` accept a handoff that does not describe the successor's work). It reports
+   `NOT-PLACED` for a handoff the repository's commit gate refused, or whose `<name>.md` has
+   uncommitted changes or is untracked, and for every later handoff of the same seat staged beside it, and
+   `NEEDS-JUDGMENT` for a staged file that is not a canonical's dated handoff; either leaves exit
+   status 1, and the file in staging. A handoff placed under its dated name before there was one
+   file for each seat stays there; a staged copy of it edited since (content in no commit of the
+   placed copy, and the staging copy newer than that copy's latest commit) is placed again over
+   it, `re-placed`, when the placed copy has no uncommitted change and its latest commit is a
+   placement; otherwise it is `NEEDS-JUDGMENT`, for the hub to merge.
    Last, on every run, it removes each staging copy that nothing can need: one whose exact content
-   is in a commit of its same-named placed copy (any commit, so a placed copy amended later still
-   counts) and that no pointer names. It prints `removed` per file (`would remove` on a dry run)
+   is in a commit of its placed copy (`<name>.md` or the dated file; any commit, so a file that was
+   replaced or amended later still counts) and that no pointer names. It prints `removed` per file (`would remove` on a dry run)
    and one `kept <n>` line for copies whose content is in no commit, which a dry run lists one by
    one. Those hold text the handoffs repository never received, usually edits a canonical made to
    its staged handoff after it was placed; the hub judges them.
@@ -424,19 +469,15 @@ wait on the hub's `place`.
 Everything in `$FLEET_STATE`: pointers, staged handoffs and stubs, on one disk and in no backup.
 A staged handoff survives a session recycle, not a lost disk. So a park whose handoff is staged
 says so in the handoff itself, and the hub's sitting includes placing. `fleet-canonicals status`
-prints a `handoff UNPLACED` line for each staged handoff with no same-named copy in
-`handoffs-search` (or a `> **PLACED**` or `> **SUPERSEDED**` blockquote in its first 20 lines,
+prints a `handoff UNPLACED` line for each staged handoff that is in no commit of `<name>.md` in
+`handoffs` and has no same-named copy in `handoffs-search` (or a `> **PLACED**` or `> **SUPERSEDED**` blockquote in its first 20 lines,
 written by whoever placed it under another name), and exits 1 while any remain.
 
-### Stubs are a resolved link
+### Stubs
 
 `init`, and `down` or `refresh` with `--stub`, point the canonical at a stub in
-`$FLEET_STATE/stub-handoffs/`. The next staged handoff names that stub on its `Supersedes` line.
-Stubs are never placed, but `place` looks in that folder as well as the handoffs-search tree, so the
-stub is a resolved predecessor and not a `BROKEN-CHAIN`. A predecessor found in neither is still
-reported. `--accept-broken-chain` places such a handoff anyway and still prints the gap; bare it
-accepts every broken link in that run, so read `place --dry-run` first, and given a file name
-(`--accept-broken-chain <file>.md`, repeatable) it accepts only that missing predecessor.
+`$FLEET_STATE/stub-handoffs/`. Stubs are never placed. The seat's first staged handoff replaces
+nothing in `handoffs`, and needs no line naming the stub.
 
 ## Sandbox and permissions
 
@@ -657,6 +698,8 @@ No notification is sent. The runner refuses, in this order, a request that:
   its file name), names a verb other than the six (`up`, `down`, `refresh`, `resume`, `init`, `adhoc`), or
   carries an option such as `--force` or `--stub`;
 - arrives while `requests/PAUSED` exists, or is older than `request-max-age`;
+- arrives under a stop on everything, or while the record of stops can't be read (`fleet-stop list`), unless its verb is
+  `down`. A `down` only ends work, so it is served, and its result says which of the two it passed. Its handoff check stays;
 - names a canonical on `never-touch`, or one the fleet record does not declare for this machine (an
   `adhoc-` name is checked instead as "An ad hoc session" below says);
 - names a canonical other than its requester, from a requester not on `request-any` (an ad hoc

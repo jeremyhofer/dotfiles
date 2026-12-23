@@ -25,7 +25,8 @@ A part means the same in every form.
 - **Why**: what the work is for, with the human's own words if they spoke about it.
 - **Done when**: what will be true at the end, so that someone can check it. Name each project and machine it must reach.
 - **Limits**: what the work may change, and what it must leave alone.
-- **Entry**: the id of the register entry the work belongs to.
+- **Entry**: the id of the register entry the work belongs to. With no register, the one committed file that holds the work's state, as for Read first. With no such file,
+  write "none" and put the state in the order itself.
 - **Left out**: what the plan won't do.
 - **Steps**: in order, with who does each.
 - **Result**: what is true now, for each "done when".
@@ -34,7 +35,7 @@ A part means the same in every form.
 - **Put off**: each thing left for later, why, and when it will be done.
 - **Verdict**: "done", "not done" or "can't tell" for each "done when", and what you saw.
 - **Faults**: the worst first, each with its place, what goes wrong, and how sure you are. A report that names a mutant gives its file:line and the change it makes.
-- **What follows**: open it with `**What follows this park: (1) refresh now.**`. (1) is refresh now, (2) stop until a named time or event, (3) stop. A seat the human is working with writes `held: the human is working live with this seat` on that line. Skill `parking-and-handoff` has the rest.
+- **What follows**: open it with `**What follows this park: (N)` and then say which, as in `(N) refresh now.**`. N is 1 (refresh now), 2 (stop until a named time or event) or 3 (stop). A seat the human is working with writes `held: the human is working live with this seat` on that line. Skill `parking-and-handoff` has the rest.
 - **Read first**: the register entries to open, by id. With no register, the one committed file that holds the state.
 - **Next step**: the next thing to do in each of those entries.
 - **Not written elsewhere**: what no entry holds, such as a step the human is in the middle of.
@@ -97,7 +98,7 @@ Each thing is checked once, by one named session, which writes down the proof. T
 
 - Whoever builds it tests it, sees it working, and writes the proof.
 - Whoever ordered it reads the proof, and confirms that the result is what was asked for. They don't run the tests again.
-- The coordinating session, where there is one, checks that the result of a big piece of work meets the human's goals.
+- Where there is a coordinating session, it reads the `checker`'s proof for a big piece of work against the human's goals. It doesn't check the work again. That session is the hub of skill `fleet-messaging`: the director, or the seat that coordinates across projects.
 - The human never has to check work for correctness.
 
 Check again only when the proof is missing, when something has changed since, or when the result looks wrong.
@@ -105,7 +106,7 @@ Check again only when the proof is missing, when something has changed since, or
 A fresh subagent that didn't do the work reads four things, and nothing else: a major design, a change that affects other
 projects, the end of a big piece of work, and a message that puts decisions to the human, where "The check" above asks for it.
 
-- A major design, before it goes to the human or is built: the `critic`. A design is major when it needs a full decision record.
+- A major design, before it goes to the human or is built: the `critic`. A design is major when it needs a decision record filed in `docs/adr/` (skill `project-documentation`).
   An old decision that is only written again in a new form needs no reader.
 - A change that alters how something works for other projects, before it lands: the `critic`. If the change is only text that
   other sessions follow, use the `cold-reader` instead.
@@ -115,8 +116,11 @@ projects, the end of a big piece of work, and a message that puts decisions to t
   "Putting a decision to the human", says what to give it.
 
 Except for such a message, give it the order and the work, and not your opinion of it. Fix what it finds, or
-write down why not. Look yourself at each "can't tell". If a fix changed what was decided or how the thing works, it reads that
-part once more. Then stop. If that read finds another such fault, the work isn't ready. Say so in your report.
+write down why not. Look yourself at each "can't tell".
+
+If a fix changed what was decided or how the thing works, it reads that
+part once more. Then stop. If that read finds another such fault, the work isn't ready. Your report says so,
+names the fault, and goes to whoever ordered the work.
 
 The cost is known and accepted: a small mistake will sometimes get through.
 
@@ -138,18 +142,20 @@ The cost is known and accepted: a small mistake will sometimes get through.
   - A small change whose result you can see directly needs no deliberate break.
   - Security, data that could be lost, money and releases need more. There, break it yourself before you rely on the check, in the
     smallest way that it has to catch.
-- A check that takes seconds runs at every commit, and one that takes minutes runs before the change lands. Only the slowest
-  waits for the nightly run. Don't make one check wait behind another: when the first fails, the second doesn't run, and nobody
+- A check that takes under 60 seconds runs at every commit. One that takes longer runs before the change lands. A check too
+  slow for that waits for the nightly run. In the dotfiles base, those are the mutant tests and the input audit. Where there
+  is no nightly run, the slow check runs before the change lands, with the others.
+  The 60 seconds is the line the dotfiles base's `tests/coverage.map` and `tests/apply-suites.py` use for the fast and the slow tier. Don't make one check wait behind another: when the first fails, the second doesn't run, and nobody
   is told.
 
 ## What the tools check
 
-A tool sees that a part is there, and not that it is true. The one named check judges that.
+A tool sees that a part is there, and not that it is true. The one named session that checks each thing (above) judges that.
 
 - `fleet-canonicals stage` refuses a handoff with a part missing or empty, or with more than 40 lines. It also refuses a park with no
-  "What follows this park" line that `follow` can read. A checkpoint needs no such line.
-- `register-lint` refuses an active entry with no real "done when", and a closed one with no real proof, from the date that the
-  register's README sets. Text that is only `none`, `TBD` or `n/a` is not real.
+  "What follows this park" line that `fleet-canonicals follow` can read (the hub's command that acts on a park). A checkpoint needs no such line.
+- `register-lint` refuses an active entry with no real "done when", and a closed one with no real proof, from the date on the register README's line
+  `Done when and proof required from: YYYY-MM-DD`. Text that is only `none`, `TBD` or `n/a` is not real.
 - `claude-dispatch-hook` refuses a dispatch whose prompt lacks the words "Done when", where the domain's settings turn that on.
   It does not see the prompts that a Workflow script starts, or a later message to a running subagent.
 - `fleet-readout` shows each seat's "Next step", for a handoff that has every part.

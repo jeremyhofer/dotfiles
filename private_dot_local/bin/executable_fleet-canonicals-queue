@@ -53,6 +53,10 @@ directory $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals) that every sea
   <requester>/presence.jsonl      the writer's `set` and `clear` records of the presence mark, appended and
                                   never rewritten; opened without following a link (the section "the
                                   presence mark", above CHECKS, has the rules)
+  <requester>/stops.jsonl         `fleet-stop`'s records; under a stop on everything, or while the record
+                                  cannot be read, the runner serves `down` and refuses every other verb
+  <requester>/left.jsonl          `leave`'s messages, and which of them a seat was shown (the section
+                                  "messages left for a seat", above CHECKS)
   PAUSED                          while it exists, every request is refused
   audit.jsonl                     one line per served or withdrawn request, appended by the runner
                                   alone. In the root, which no seat may write, so a grant to write a
@@ -146,6 +150,8 @@ import contextlib
 import errno
 import fcntl
 import hashlib
+import importlib.machinery
+import importlib.util
 import io
 import json
 import math
@@ -1397,9 +1403,10 @@ def follow_read(name: str) -> tuple[Path, bytes]:
 
 def follow_unchanged(name: str, seen: tuple[Path, bytes], done: str, placed: bool = False) -> Path:
     """Die unless the seat's handoff is still the one SEEN: the same bytes under the same path, or, once
-    PLACED, under the same file name (place repoints a staged handoff at its copy). Returns its path."""
+    PLACED, under the same file name or the seat's one file, NAME.md (place repoints a staged handoff at
+    its copy there). Returns its path."""
     handoff, data = follow_read(name)
-    if data != seen[1] or (handoff.name != seen[0].name if placed else handoff != seen[0]):
+    if data != seen[1] or (handoff.name not in (seen[0].name, name + ".md") if placed else handoff != seen[0]):
         die(f"follow: '{name}' changed after follow read it: the handoff was {seen[0]} and is now {handoff}"
             f"{' with other content' if handoff == seen[0] else ''}. Nothing was {done}. Follow again, "
             "which reads the newer one.", 1)
@@ -2099,6 +2106,172 @@ def follow_wait(verb: str, name: str, num: str, wait: float, result: Path) -> in
         time.sleep(FOLLOW_POLL)
 
 
+# ---- the stops -------------------------------------------------------------------------------
+
+STOP_LINE_MAX = 300
+
+
+def stops_on() -> tuple[list[tuple[dict, str]], list[str]]:
+    """((entry, one printable line) for each stop and hold that is on, one sentence for each line of the
+    record that cannot be read), by `fleet-stop`'s own code from this queue's root. Both are empty on a
+    machine with no record. It raises, or exits as that tool does, when the record cannot be read, and
+    when there is a record and that tool is not installed."""
+    cands = [os.environ.get("FLEET_STOP_TOOL"), HERE / "fleet-stop", HERE / "executable_fleet-stop"]
+    tool = next((Path(c) for c in cands if c and Path(c).is_file()), None)
+    if tool is None:
+        if os.environ.get("FLEET_REQUESTS") or os.path.lexists(QUEUE):
+            raise OSError("fleet-stop is not installed, so the record of stops is unread")
+        return [], []
+    loader = importlib.machinery.SourceFileLoader("fleet_stop", str(tool))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_stop", loader))
+    loader.exec_module(mod)
+    mod.REQUESTS = QUEUE
+    mod.DECL = decl
+    out = []
+    for e in mod.entries():
+        if e["status"] == "on":
+            line = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", mod.describe(e))
+            out.append((e, line if len(line) <= STOP_LINE_MAX else line[:STOP_LINE_MAX] + "\u2026"))
+    return out, mod.unread_lines()
+
+
+# ---- messages left for a seat ----------------------------------------------------------------
+#
+# Each sender appends to its own folder, <sender>/left.jsonl, and the launcher records what it showed a
+# seat in that seat's folder, in the same file name. The sender and the reader of a record are its
+# FOLDER, as a request's requester is: a record whose `by` is another name counts for nothing.
+
+LEFT_FILE = "left.jsonl"
+LEFT_MAX = 16 * 1024 * 1024
+LEAVE_USAGE = "usage: fleet-canonicals leave <seat> (--message TEXT | --message-file PATH) [--as <name>]"
+
+
+def open_left(path: Path, flags: int) -> tuple[int, int]:
+    """PATH opened without following a link and without blocking, as (descriptor, size): a regular
+    file with one link, of at most LEFT_MAX bytes, or OSError."""
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+    st = os.fstat(fd)
+    why = ("it is not a regular file" if not stat.S_ISREG(st.st_mode)
+           else "it has %d links" % st.st_nlink if st.st_nlink != 1
+           else "it is over %d bytes" % LEFT_MAX if st.st_size > LEFT_MAX else "")
+    if why:
+        os.close(fd)
+        raise OSError(0, why)
+    return fd, st.st_size
+
+
+def left_records() -> list[tuple[str, dict]]:
+    """(folder, record) for every record in every folder's left.jsonl. A file that cannot be read is
+    named on stderr and skipped, so that one seat's folder holds up no other seat's messages."""
+    out: list[tuple[str, dict]] = []
+    try:
+        folders = sorted(p for p in QUEUE.iterdir()
+                         if REQUESTER_SHAPE.fullmatch(p.name) and not p.is_symlink() and p.is_dir())
+    except OSError:
+        return out
+    for folder in folders:
+        try:
+            fd, _size = open_left(folder / LEFT_FILE, os.O_RDONLY)
+            with os.fdopen(fd, "rb") as fh:
+                data = fh.read(LEFT_MAX)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            print(f"warning: cannot read {folder / LEFT_FILE} ({exc.strerror or exc}); skipped", file=sys.stderr)
+            continue
+        for raw in data.split(b"\n"):
+            try:
+                rec = json.loads(raw.decode("utf-8", "replace"))
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(rec, dict) and rec.get("by") == folder.name and isinstance(rec.get("id"), str):
+                out.append((folder.name, rec))
+    return out
+
+
+def left_for(seat: str) -> list[dict]:
+    """The messages left for SEAT that it has not been shown, oldest first."""
+    records = left_records()
+    shown = {(r.get("from"), r.get("left")) for folder, r in records
+             if folder == seat and r.get("kind") == "shown"
+             and isinstance(r.get("from"), str) and isinstance(r.get("left"), str)}
+    out = [r for folder, r in records
+           if r.get("kind") == "left" and r.get("to") == seat and (folder, r["id"]) not in shown
+           and type(r.get("time")) is int and 0 <= r["time"] < 10 ** 11
+           and isinstance(r.get("text"), str) and r["text"].strip() and not message_problem(r["text"])]
+    # `ns` orders two messages left within one second: the later may cancel the earlier.
+    return sorted(out, key=lambda r: (r["time"], r["ns"] if type(r.get("ns")) is int else 0, r["id"]))
+
+
+def append_left(writer: str, rec: dict) -> None:
+    """Append REC to WRITER's own left.jsonl; OSError where it cannot."""
+    folder = QUEUE / writer
+    folder.mkdir(parents=True, exist_ok=True)
+    if folder.is_symlink():
+        raise OSError(0, "its folder is a link")
+    data = (json.dumps(rec) + "\n").encode("utf-8")     # ASCII, so no character of a message splits a line
+    fd, size = open_left(folder / LEFT_FILE, os.O_RDWR | os.O_APPEND | os.O_CREAT)
+    try:
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            data = b"\n" + data                          # end a torn line, so this record is on its own
+        if size + len(data) > LEFT_MAX:
+            raise OSError(0, "it is full: no reader takes more than %d bytes" % LEFT_MAX)
+        while data:
+            data = data[os.write(fd, data):]
+    finally:
+        os.close(fd)
+
+
+def left_record(writer: str, kind: str, **fields) -> dict:
+    t = now()
+    return dict({"kind": kind, "id": f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(t))}-{secrets.token_hex(4)}",
+                 "time": t, "ns": time.time_ns(), "at": stamp(t), "by": writer}, **fields)
+
+
+def mark_left_shown(seat: str, messages: list[dict]) -> None:
+    """Record, in SEAT's own folder, that it was shown each of MESSAGES."""
+    for m in messages:
+        append_left(seat, left_record(seat, "shown", **{"from": m["by"], "left": m["id"]}))
+
+
+def cmd_leave(argv: list[str]) -> int:
+    pos: list[str] = []
+    given = {"--message": "", "--message-file": "", "--as": ""}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-h", "--help"):
+            print(LEAVE_USAGE)
+            return 0
+        if a in given:
+            if i + 1 >= len(argv) or not argv[i + 1].strip():
+                die(f"leave: {a} needs a value\n{LEAVE_USAGE}")
+            given[a] = argv[i + 1].strip()
+            i += 2
+            continue
+        if a.startswith("-"):
+            die(f"leave: unknown option '{a}'\n{LEAVE_USAGE}")
+        pos.append(a)
+        i += 1
+    if len(pos) != 1 or not (given["--message"] or given["--message-file"]):
+        die(f"leave: need one seat and a message\n{LEAVE_USAGE}")
+    seat = pos[0]
+    text = message_given(given["--message"], given["--message-file"], "leave", LEAVE_USAGE, "Nothing was left.")
+    ok, why = declared_here(seat)
+    if not ok:
+        die(f"leave: {why}. Nothing was left: no start on this machine would show it.", 1)
+    writer = who_is_asking(given["--as"], "leave")
+    try:
+        append_left(writer, left_record(writer, "left", to=seat, text=text))
+    except OSError as exc:
+        die(no_grant("leave", QUEUE / writer, exc), 1)
+    print(f"left     a message for {seat} (from {writer}); it is shown when the seat next starts")
+    entry = park_seat(seat, config())
+    if (entry and entry.get("state") == "live") or live_pid_records(seat):
+        print(f"warning  {seat} is running, and a running seat is not shown it; to reach it now, send it a message")
+    return 0
+
+
 # ---- the checks ------------------------------------------------------------------------------
 # Each takes the request and the pass context and returns None to pass, or the reason it refuses.
 # They run in this order and the first refusal is the one recorded, so the cheap and certain ones
@@ -2234,6 +2407,30 @@ def check_paused(req: dict, ctx: Pass, path: Path) -> str | None:
     if (QUEUE / "PAUSED").exists():
         return f"the queue is paused ({QUEUE / 'PAUSED'} exists)"
     return None
+
+
+def check_stops(req: dict, ctx: Pass, path: Path) -> str | None:
+    """A stop on everything refuses every verb but `down`. One that covers less refuses none here: the
+    queue does not know what a seat will change. A record that cannot be read refuses too, as `fleet-stop
+    check` never reads one as clear. `down` only ends work, so it passes both, and its result says which
+    (serve_one): one broken record must not keep a seat running. PAUSED is check_paused's, which lets no
+    verb through."""
+    unread = "the record of stops could not be read (`fleet-stop list` says why)"
+    try:
+        found, bad = stops_on()
+    except (Exception, SystemExit):     # fleet-stop's own die has said why on stderr
+        why, hits = unread, []
+    else:
+        hits = [line for e, line in found if e["covers"] == "all"]
+        why = f"{unread}: {bad[0]}" if bad else None
+    if hits:
+        why = refusal = f"a stop on everything is on: {hits[0]}"
+    else:
+        refusal = why + ", and an unread record is never taken as clear" if why else None
+    if why and req["verb"] == "down":
+        req["_stops"] = why
+        return None
+    return refusal
 
 
 def check_age(req: dict, ctx: Pass, path: Path) -> str | None:
@@ -3093,6 +3290,61 @@ def added_epoch(path: str) -> int | None:
     return int(out) if rc == 0 and out.isdigit() else None
 
 
+HANDOFF_READ_MAX = 16 * 1024 * 1024
+
+
+def read_own(path, cap: int) -> bytes | None:
+    """read_bounded that follows no link and takes a file with one link only, for a handoff another seat
+    can plant; fleet-canonicals has the same reader (read_own)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return None
+        data = b""
+        while len(data) <= cap:
+            chunk = os.read(fd, cap + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        return data if len(data) <= cap else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def one_file_epoch(path: str, name: str) -> int | None:
+    """The date of a seat's one file <handoffs>/<name>.md, which each placement replaces; the gate in
+    fleet-canonicals (one_file_epoch) reads the same: the staged name on the `placed:` line of its latest
+    commit, else the stamp of a staged copy with the same content, else that commit's time."""
+    p = Path(path)
+    folder = str(p.resolve().parent)
+    clean = run(["git", "-C", folder, "diff", "--quiet", "HEAD", "--", p.name])[0] == 0
+    rc, out = run(["git", "-C", folder, "log", "-1", "--format=%ct%n%B", "--", p.name])
+    lines = out.split("\n")
+    committed = clean and rc == 0 and lines[0].isdigit()
+    if committed:
+        for line in lines[1:]:
+            if line.startswith("placed: "):
+                stamp = standard_handoff_stamp(line[len("placed: "):], name)
+                if stamp is not None:
+                    return stamp
+    data = read_own(path, HANDOFF_READ_MAX)
+    if data is not None:
+        stamps = []
+        for f in (STATE / "handoff-staging").glob("*.md"):
+            stamp = standard_handoff_stamp(f.name, name)
+            if stamp is not None and read_own(f, HANDOFF_READ_MAX) == data:
+                stamps.append(stamp)
+        if stamps:
+            return max(stamps)
+    return int(lines[0]) if committed else None
+
+
 def handoff_dirs(placed_under: str = "") -> list[Path]:
     """Where a seat's handoff files live: the staging directory, the placed handoffs directory
     (FLEET_HANDOFFS_DIR or the config's `handoffs`) and, when given, `placed_under`."""
@@ -3143,11 +3395,15 @@ def handoff_since_start(name: str, session_id: str, placed_under: str = "") -> s
                 f"recorded ({time.strftime('%Y-%m-%d %H:%M', time.localtime(set_at))}), so its date is not "
                 f"trustworthy ({target}); stage a fresh park, or `fleet-canonicals refresh {name} --force "
                 f"'<why>'` keeps the pointer and skips the comparison")
-    # A name with no standard stamp is dated by the commit that added the file, never by the
+    # A seat's one file is dated by what it holds (one_file_epoch). Any other name with no standard stamp
+    # is dated by the commit that added the file, never by the
     # pointer's own time (which only says when the pointer was recorded).
     dated, how = target_stamp, "stamped"
+    placed_dirs = ({os.path.realpath(d) for d in handoff_dirs(placed_under)}
+                   - {os.path.realpath(STATE / "handoff-staging")})
+    one = os.path.basename(target) == name + ".md" and os.path.realpath(os.path.dirname(target)) in placed_dirs
     if target_stamp is None:
-        dated, how = added_epoch(target), "committed"
+        dated, how = (one_file_epoch(target, name) if one else added_epoch(target)), "committed"
         if dated is None:
             return (f"the handoff pointer names a document that cannot be dated ({target}): its name "
                     f"carries no standard stamp and no commit that added it was found (not in a git "
@@ -3158,10 +3414,13 @@ def handoff_since_start(name: str, session_id: str, placed_under: str = "") -> s
                 f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(dated))}, written before the session "
                 f"started ({time.strftime('%Y-%m-%d %H:%M', time.localtime(start_min))}): {target}")
     floor = target_stamp if target_stamp is not None else set_at - set_at % 60
+    if one:
+        floor = dated - dated % 60
     newest: tuple[int, Path] | None = None
     for d in handoff_dirs(placed_under):
         for f in sorted(d.glob("*.md")):
-            stamp = standard_handoff_stamp(f.name, name)
+            stamp = (one_file_epoch(str(f), name) if f.name == name + ".md" and os.path.realpath(d) in placed_dirs
+                     else standard_handoff_stamp(f.name, name))
             if (stamp is not None and f.is_file() and f.name != os.path.basename(target)
                     and stamp > floor and (newest is None or stamp > newest[0])):
                 newest = (stamp, f)
@@ -3689,6 +3948,7 @@ CHECKS = [
     ("folder", check_folder),
     ("verb", check_verb),
     ("paused", check_paused),
+    ("stops", check_stops),
     ("age", check_age),
     ("never-touch", check_never_touch),
     ("declared", check_declared),
@@ -3902,6 +4162,9 @@ def serve_one(path: Path, ctx: Pass) -> None:
     if not check:
         outcome, detail = execute(req, ctx)
         os.replace(claimed, served)
+        if req.get("_stops"):
+            # Last, so that `follow`, which prints a done result's last lines, shows it.
+            detail = f"{detail.rstrip()}\nThe queue lets `down` through: {req['_stops']}"
     result = {"id": rid, "at": now(), "verb": req.get("verb"), "name": req.get("name"),
               "requester": req.get("requester"), "reason": req.get("reason"),
               "outcome": outcome, "check": check or None}
@@ -4366,12 +4629,14 @@ def cmd_snapshot(argv: list[str]) -> int:
 
 
 def main() -> int:
-    verbs = ("request", "follow", "serve-requests", "live-holders", "snapshot", "presence")
+    verbs = ("request", "follow", "serve-requests", "live-holders", "snapshot", "presence", "leave")
     if len(sys.argv) < 2 or sys.argv[1] not in verbs:
-        die("usage: fleet-canonicals-queue request|follow|serve-requests|live-holders|snapshot|presence ... (run it as `fleet-canonicals`)")
+        die("usage: fleet-canonicals-queue request|follow|serve-requests|live-holders|snapshot|presence|leave ... (run it as `fleet-canonicals`)")
     verb, rest = sys.argv[1], sys.argv[2:]
     if verb == "presence":
         return cmd_presence(rest)
+    if verb == "leave":
+        return cmd_leave(rest)
     if verb == "live-holders":
         return cmd_live_holders(rest)
     if verb == "snapshot":
