@@ -186,8 +186,9 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
 
 - The director sends it as a message to each running seat, at least 30 minutes before its start time. It says in a
   second message when the hold ends: once the apply's suites have ended too. It is not a `fleet-stop hold`.
+  Until then it also stands in `standing-stops.md`, for a seat that starts during the hold.
 - From the notice, a seat starts no builder that can't finish before the hold.
-- A seat's running builders commit on their branches before the hold starts.
+- A seat's running builders commit on their branches before the hold starts, or stage where the commit fails.
 - Every suite of the private dotfiles repository runs against the base commit about to be applied, before the hold
   starts. The apply waits for that run to pass.
 - A hold for a security fault or lost data starts at once.

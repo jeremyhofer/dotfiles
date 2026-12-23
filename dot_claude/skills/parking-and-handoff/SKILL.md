@@ -73,8 +73,8 @@ every turn of a background session. Update the tracker before the commit.
    Kill residue, orphans, and anything at a natural stopping point. You may stop a subagent whose
    result you no longer need. A park ends your session so that a fresh one can go on; a checkpoint,
    where the session stays up, does not. A refresh or a stop that follows a park ends every subagent,
-   builders included, so wait for them or stop them first. Let meaningful work run on only where
-   neither follows. Park only when ending the session loses no running work.
+   builders included, so wait for them or stop them first. Let meaningful work run on only at a
+   checkpoint. Park only when ending the session loses no running work.
 
    Below the critical level, wait for a subagent whose result you need. At the critical level wait
    for no result. Before you stop a builder, needed or not, have it commit what it has. Where the
@@ -89,8 +89,8 @@ every turn of a background session. Update the tracker before the commit.
 
    **Then, with no subagent still running, leave any worktree this session entered**: a canonical
    parks from its primary checkout (the directory its declared launch starts in, `canonicalLaunchDir`
-   in the fleet record). Merge the branch if done (skill `working-in-worktrees`), or keep it and say
-   so in its tracker entry; then `ExitWorktree` either way. A stream that goes on keeps one branch
+   in the fleet record). Run `ExitWorktree` with `keep`. Then merge the branch if done (skill
+   `working-in-worktrees`), or keep it and say so in its tracker entry. A stream that goes on keeps one branch
    name (same skill, "A stream across sessions"). Left undecided, the stop can fail
    (`references/refresh-stop-and-close.md`, "A worktree wedges the stop").
 
@@ -122,7 +122,7 @@ every turn of a background session. Update the tracker before the commit.
    fill; a fresh session beats it.
 
    **Clear the presence mark when the human ordered the park or said he is leaving.** Run
-   `fleet-canonicals presence clear <your name>` before the last `handoff --check`. Do not clear it at the context
+   `fleet-canonicals presence clear <your name>` before `stage`: `stage` wakes the hub, and a live mark refuses its `follow`. Do not clear it at the context
    gate: only his word, to park or that he is leaving, clears it. A pointer you record does not end
    the mark. What the mark is: `references/handoff-details.md`, "The presence mark".
 
@@ -139,7 +139,8 @@ Each seat has one handoff file, `<handoffs>/<name>.md`. A new handoff replaces i
 handoff there: `references/placing-and-pointers.md`.
 
 **Any other seat stages.** Write the handoff in `$TMPDIR`, never the shared temporary root (`/tmp/claude/`),
-and run `fleet-canonicals stage <seat> <file> [--kind checkpoint]`. `stage` sends nothing. The hub learns of a park from
+and run `fleet-canonicals stage <seat> <file> [--kind checkpoint]`. Write no "What follows this park" line in a
+checkpoint: `follow` would take it for a park. `stage` sends nothing. The hub learns of a park from
 `fleet-wait`, which prints `event staged <file>` for a file staged while it waits. Send the hub a message only where it
 doesn't run `fleet-wait`. To tell, run `fleet-wait --armed`: the hub runs it when the hub's name is listed under `armed:`.
 When you can't tell, send the message. Run the check below, then end your turn. `stage` copies the draft to
@@ -164,7 +165,7 @@ The launcher shows you any order first, then the messages left for you, then the
 ## Check it before calling it ready
 
 **A handoff is not ready until `fleet-canonicals handoff --check <own name>` prints `READY`.** It
-changes nothing. Run it last, after `stage`, any work done since and `presence clear` (step 5), then end your turn. Where you
+changes nothing. Run it last, after `presence clear` (step 5), `stage` and any work done since, then end your turn. Where you
 tell the human yourself that the park is ready, run it first. The commonest refusal is work
 done after the park. `NOT READY` prints the
 refusal a refresh would print and exits nonzero; answer it with a new park (a fresh `stage`, so a

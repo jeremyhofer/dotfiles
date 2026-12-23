@@ -59,8 +59,8 @@ Where one long-running session owns a repository, and subagents or a person work
     path.
   - **Never enter, leave or switch worktrees while a subagent of the session runs**: its next write
     or commit fails. Wait for every report first.
-  - **A subagent started inside an entered worktree is held to it**: dispatch a delegate that must
-    run git in the checkout before entering or after leaving.
+  - **A subagent started inside an entered worktree is held to it**: a delegate that must run git
+    in the checkout reports before you enter, or starts after you leave.
 - **By path, a session reads and edits another branch's worktree without moving** (`git -C
   <worktree> …`; a bare `cd` moves the session). When a COMMIT there fails with `index.lock:
   Read-only file system`, enter that worktree with EnterWorktree by path. The other fixes and the
@@ -114,7 +114,7 @@ on by its branch:
      branch there: `git reset --keep origin/<stream>`. Where the push was not allowed, it uses the
      local commit id in place of `origin/<stream>`.
    - Work that is only staged is not on the branch. A person or session that can commit in the old
-     worktree commits it. Otherwise the next builder reads it as a patch and applies it in its own:
+     worktree commits it, and pushes it to `<stream>` or records its commit id. Otherwise the next builder reads it as a patch and applies it in its own:
      `git -C <old worktree> diff --cached --binary | git apply --index`.
    - When that push is refused after a rebase, push to `<stream>-2`, and name `<stream>` in the
      report.
@@ -219,8 +219,9 @@ free a worktree whose branch holds work that isn't on the target. Stand where th
    - The seat then hands the one command, `worktree-removable <repo>`, to the seat (long-running
      session) it reports to. Its launch lines name it; with none, it hands the command to the person.
    - It does so once for each repository, and doesn't send it again while the last one hasn't been run.
-     Its handoff says that it sent the command, and for which worktrees; a successor reads it there.
-     The command counts as run when `git worktree list` shows none of them.
+     Its register entry says that it sent the command, and for which worktrees; a successor reads it there.
+     The command counts as run when the person says so, or when `git worktree list` no longer shows
+     one of them. What is left then goes on the next list.
    - Not at each land, because seats land many times a day. "An earlier one" too, because a worktree
      often lands after the session that made it has ended.
    - A sandbox prints no removal. Outside one, run the tool (read-only) first, and send its "reflog

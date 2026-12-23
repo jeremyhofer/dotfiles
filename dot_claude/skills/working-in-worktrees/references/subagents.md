@@ -1,6 +1,6 @@
 # Subagents in worktrees, in full
 
-This page holds the section 'Subagents in worktrees' of the skill, whole, moved from SKILL.md without rewording. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
+This page holds the section 'Subagents and the sandbox' of the skill, whole, moved from SKILL.md without rewording. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
 
 Giving a subagent `isolation: worktree` creates a worktree on a fresh branch for it.
 

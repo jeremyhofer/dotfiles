@@ -28,7 +28,7 @@ an edge the page does not cover. Headings follow the page's. Path:
   carries forward fails silently: the peer goes on waiting for a message that never comes.
 - **Decision procedure for what is running.** At a natural stopping point, kill it: nobody is waiting
   for its result. A leftover that only served a finished step, or whose parent has ended, is residue: kill it. Meaningful work
-  still going, when no refresh or stop follows the park, so the session stays up: let it run.
+  still going at a checkpoint, where the session stays up: let it run.
   Killing it spends finished work to save nothing. A refresh or a stop ends it, a builder included.
 - **Subagents** are listed by `ListAgents` where it exists; it also lists peer sessions, which are not
   yours to stop. Background jobs (`run_in_background`, `Workflow`) are ones you issued and hold ids
