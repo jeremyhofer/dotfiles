@@ -586,6 +586,44 @@ miserc holds the two lists only. The file's changes reach the miserc through the
 override_tool_versions_filenames = ["none"]
 ```
 
+## A private registry's token: `~/.dotlocal/wt-bootstrap/registry-env`
+
+For a domain where only a command run with a named mise environment (`MISE_ENV=<name>`, which loads
+mise's `config.<name>.toml`) gets a package registry's read token. `wt-bootstrap`, which installs a
+new worktree's dependencies, then asks for it, for the installs that need it. The path is
+`$WT_BOOTSTRAP_REGISTRY_ENV`, else the file above. One entry per line, three fields separated by
+spaces or tabs; blank lines and `#` comments are ignored:
+
+```text
+# <mise environment> <registry host> <token variable>
+example registry.example.test EXAMPLE_REGISTRY_TOKEN
+```
+
+Without the file, or with no entry, nothing changes. Any other line stops `wt-bootstrap` with a
+message, before anything installs: a wrong number of fields, an environment name outside letters,
+digits, `.`, `_` and `-`, a host that is not a bare host name, or a name no variable can have.
+
+**Which install is asked for.** The one whose own lockfile holds a URL on the host, as `://host/` or
+`://host:port/` (letter case ignored): `package-lock.json` (or `npm-shrinkwrap.json`),
+`pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`. Only that install gets `MISE_ENV`, added to the
+caller's own if set. A lockfile that matches entries of two environments is refused. Two cases are
+not detected, and such an install runs as it would without the file:
+
+- a binary `bun.lockb`, which is said in one line;
+- a lockfile that records no URL for a registry's packages: yarn berry records none, and pnpm omits a
+  tarball URL of the registry's standard form. Nothing is said.
+
+**What it needs.** The install runs as mise's shim by its full path (`$DOTFILES_MISE_SHIMS`, else
+`${MISE_DATA_DIR:-~/.local/share/mise}/shims`), because a plain command gets no environment inside a
+program that mise started. Before it, the variable must be non-empty: already so in the caller, or so
+under `mise -C / x`. The check therefore reads mise's global configuration only, so keep
+`config.<name>.toml` there, not in a project or a parent directory of one. A missing shim, a missing
+`mise` or no value stops the run, nothing installed. mise's own message is not shown by the check,
+because it can quote a line of the token file. The value is never read into the script.
+
+**The token is inherited.** Everything the install starts gets it, a dependency's install scripts
+included. That is accepted for now.
+
 ## Task-name allowances: `~/.dotlocal/lint-tasknames/allowances.toml`
 
 `lint-tasknames` warns about a task name outside the shared vocabulary. A domain that has a project

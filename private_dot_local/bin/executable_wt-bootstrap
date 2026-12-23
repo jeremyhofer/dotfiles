@@ -38,9 +38,9 @@
 #   The directories are DECLARED, never discovered: a repository may track lockfiles inside
 #   test fixtures that must never be installed. wt-config-gen writes them from the manifest's
 #   worktrunk.bootstrapDirs. Prints nothing on success beyond one line per
-#   action, to stderr, each prefixed "wt-bootstrap: ". Never reads or writes .env files or
-#   any other secret material -- it only checks for lockfiles by name and runs the installer
-#   that matches.
+#   action, to stderr, each prefixed "wt-bootstrap: ". It reads no .env file, token file or other
+#   secret store and writes none. It reads the lockfiles and the setting below, and where a token
+#   is asked for it learns only WHETHER the variable is set, never its value.
 #
 # WHAT RUNS, KEYED BY LOCKFILE:
 #   pnpm-lock.yaml        -> pnpm install --frozen-lockfile
@@ -58,6 +58,27 @@
 # is also the one wiring git hooks, so it goes before anything else that might depend on
 # them being in place).
 #
+# A PRIVATE REGISTRY'S TOKEN, ASKED FOR PER INSTALL. A machine may give a registry's read token only
+# to a command run with a named mise environment (MISE_ENV=<name>, which loads mise's
+# config.<name>.toml). A domain says so in ~/.dotlocal/wt-bootstrap/registry-env
+# ($WT_BOOTSTRAP_REGISTRY_ENV names another file), one entry per line:
+#     <mise environment> <registry host> <token variable>
+# Blank lines and # comments are ignored; any other line stops the run before anything installs. No
+# file, or no entry, and nothing here changes. An install is given the environment when the lockfile
+# IT is about to use holds a URL on an entry's host (://host/ or ://host:port/). Only that install
+# gets it, added to the caller's MISE_ENV if set; two environments for one lockfile are refused.
+# A binary bun.lockb cannot be read for URLs: that is said, and nothing is asked. A lockfile that
+# records no URL for a registry's packages (yarn berry; pnpm for standard tarball paths) never
+# matches. Such an install runs as mise's SHIM by its full path ($DOTFILES_MISE_SHIMS when it names
+# a directory, else ${MISE_DATA_DIR:-~/.local/share/mise}/shims): inside a program that mise
+# started, mise's install directories precede the shims on PATH, and a plain `npm` there gets no
+# environment. First the variable is checked to be non-empty, unless the caller already has it so:
+# `mise -C / x` runs a test that expands to nothing but "set or not". From / so that only mise's
+# global configuration is read and no project is trusted or recorded (`mise x` in a fresh clone
+# records trust, which fails in a sandbox). mise's own output there is discarded, because its
+# parse errors quote the line of the token file. No value: the run stops, nothing installed.
+# Everything the install starts inherits the token, a dependency's install scripts included.
+#
 # TOOL VERSIONS, ON A MACHINE SWITCHED TO MISE. A machine is switched when the [data] of its
 # generated base chezmoi config (${XDG_CONFIG_HOME:-~/.config}/chezmoi/chezmoi.toml) says
 # `miseActive = true`; absent or false, nothing below about mise runs and mise is never called.
@@ -69,8 +90,8 @@
 # install below that needs a missing version then fails through mise, with its own status.
 #
 # Switched, the installs run with mise's shim directory ($DOTFILES_MISE_SHIMS, when it names one)
-# first on PATH, so each resolves the worktree's pinned version and mise's environment (the forge
-# registry's token among it) even when the caller's PATH put mise's install directories first.
+# first on PATH, so each resolves the worktree's pinned version and mise's environment even when
+# the caller's PATH put mise's install directories first.
 #
 # HUSKY WIRING, WARNED ABOUT. After the installs, a directory whose package.json declares husky
 # (a `"husky":` key anywhere in it: dependency, devDependency or the old top-level config) is
@@ -94,7 +115,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -C) dirs="$dirs${dirs:+
 }${2:-.}"; count=$((count + 1)); shift 2 ;;
-    -h|--help) sed -n '2,85p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,106p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf 'wt-bootstrap: unknown argument: %s\n' "$1" >&2; exit 1 ;;
   esac
 done
@@ -108,6 +129,98 @@ require_cmd() {
   command -v "$1" >/dev/null 2>&1 && return 0
   printf 'wt-bootstrap: %s%s not found on PATH (needed for %s)\n' "$tag" "$1" "$2" >&2
   exit 1
+}
+
+refuse() { printf 'wt-bootstrap: %s%s\n' "$tag" "$1" >&2; exit 1; }
+
+# --- The registry setting: read once, before anything installs --------------------------------
+# entries holds one "<environment> <host as a regular expression> <variable>" per line.
+entries=""
+read_registry_env() {
+  file="${WT_BOOTSTRAP_REGISTRY_ENV:-$HOME/.dotlocal/wt-bootstrap/registry-env}"
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  [ -f "$file" ] && [ -r "$file" ] || refuse "$file is not a readable file"
+  n=0
+  while read -r name host var extra || [ -n "$name" ]; do
+    n=$((n + 1))
+    case "$name" in ''|'#'*) continue ;; esac
+    case "$extra" in ''|'#'*) ;; *) bad_line "more than three fields" ;; esac
+    case "$host" in ''|'#'*) bad_line "fewer than three fields" ;; esac
+    case "$var" in ''|'#'*) bad_line "fewer than three fields" ;; esac
+    case "$name" in -*|.*|*[!A-Za-z0-9._-]*) bad_line "unsafe environment name" ;; esac
+    case "$host" in *[!A-Za-z0-9.-]*) bad_line "not a host name" ;; esac
+    case "$var" in [0-9]*|*[!A-Za-z0-9_]*) bad_line "not a variable name" ;; esac
+    re="" rest="$host."
+    while [ -n "$rest" ]; do
+      re="$re${re:+[.]}${rest%%.*}"
+      rest=${rest#*.}
+    done
+    entries="$entries${entries:+
+}$name $re $var"
+  done < "$file"
+}
+bad_line() { refuse "$file line $n: $1 (expected: <mise environment> <registry host> <token variable>)"; }
+
+# match_entries LOCKFILE: sets reg_name (the environment its URLs call for, or empty) and
+# reg_vars (the variables that must then be set).
+match_entries() {
+  reg_name="" reg_vars=""
+  [ -n "$entries" ] || return 0
+  if [ "$1" = bun.lockb ]; then
+    printf 'wt-bootstrap: %sbun.lockb is binary, so its registries are not read and no mise environment is asked for (a text bun.lock is read)\n' "$tag" >&2
+    return 0
+  fi
+  require_cmd grep "$1"
+  while read -r name re var <&4; do
+    found=0
+    LC_ALL=C grep -qiE "://$re(:[0-9]+)?/" "$1" || found=$?
+    case "$found" in
+      0)
+        [ -z "$reg_name" ] || [ "$reg_name" = "$name" ] ||
+          refuse "$1 matches entries of two mise environments ($reg_name and $name) -- refusing to guess"
+        reg_name=$name
+        reg_vars="$reg_vars $var"
+        ;;
+      1) ;;
+      *) refuse "could not read $1" ;;
+    esac
+  done 4<<EOF
+$entries
+EOF
+}
+
+# frozen_install LOCKFILE COMMAND...: the frozen install, through mise's shim with the registry's
+# environment where the lockfile calls for it.
+frozen_install() {
+  lock=$1; shift
+  match_entries "$lock"
+  if [ -z "$reg_name" ]; then
+    require_cmd "$1" "$lock"
+    printf 'wt-bootstrap: %s%s\n' "$tag" "$*" >&2
+    "$@"
+    return
+  fi
+  shims="${DOTFILES_MISE_SHIMS:-}"
+  [ -n "$shims" ] && [ -d "$shims" ] || shims="${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims"
+  shim="$shims/$1"
+  [ -f "$shim" ] && [ -x "$shim" ] ||
+    refuse "$lock needs mise environment $reg_name, but there is no mise shim at $shim; $* was not run"
+  case ",${MISE_ENV:-}," in
+    *",$reg_name,"*) envs=$MISE_ENV ;;
+    *) envs="${MISE_ENV:+$MISE_ENV,}$reg_name" ;;
+  esac
+  for var in $reg_vars; do
+    # ${VAR:+x} is "x" or nothing: the value is never expanded into anything.
+    eval "held=\${$var:+x}"
+    [ -z "$held" ] || continue
+    command -v mise >/dev/null 2>&1 || refuse "mise not found on PATH (needed for mise environment $reg_name); $* was not run"
+    MISE_ENV="$envs" MISE_OFFLINE=1 MISE_EXEC_AUTO_INSTALL=false \
+      mise -C / x -- /bin/sh -c 'eval "test -n \"\${$1:+x}\""' sh "$var" </dev/null >/dev/null 2>&1 ||
+      refuse "mise environment $reg_name gave no value for $var, so $* was not run; check mise's config.$reg_name.toml and the token file it names, and that 'mise' runs here (its message is not shown: it can quote the token file)"
+  done
+  printf 'wt-bootstrap: %s%s with mise environment %s\n' "$tag" "$*" "$reg_name" >&2
+  shift
+  MISE_ENV="$envs" "$shim" "$@"
 }
 
 bootstrap_dir() {
@@ -177,34 +290,20 @@ EOF
 
   if [ "$js_count" -eq 1 ]; then
     case "$js_manager" in
-      pnpm)
-        require_cmd pnpm "$js_lock"
-        printf 'wt-bootstrap: %spnpm install --frozen-lockfile\n' "$tag" >&2
-        pnpm install --frozen-lockfile
-        ;;
+      pnpm) frozen_install "$js_lock" pnpm install --frozen-lockfile ;;
       npm)
-        require_cmd npm "$js_lock"
-        printf 'wt-bootstrap: %snpm ci\n' "$tag" >&2
-        npm ci
+        # npm ci reads a shrinkwrap file in preference to package-lock.json.
+        [ -f npm-shrinkwrap.json ] && js_lock=npm-shrinkwrap.json
+        frozen_install "$js_lock" npm ci
         ;;
-      yarn)
-        require_cmd yarn "$js_lock"
-        printf 'wt-bootstrap: %syarn install --immutable\n' "$tag" >&2
-        yarn install --immutable
-        ;;
-      bun)
-        require_cmd bun "$js_lock"
-        printf 'wt-bootstrap: %sbun install --frozen-lockfile\n' "$tag" >&2
-        bun install --frozen-lockfile
-        ;;
+      yarn) frozen_install "$js_lock" yarn install --immutable ;;
+      bun) frozen_install "$js_lock" bun install --frozen-lockfile ;;
     esac
   fi
 
   # --- Python (uv): independent of the JavaScript branch above, runs after it -----------
   if [ -f uv.lock ]; then
-    require_cmd uv uv.lock
-    printf 'wt-bootstrap: %suv sync --frozen\n' "$tag" >&2
-    uv sync --frozen
+    frozen_install uv.lock uv sync --frozen
   fi
 
   # --- husky: declared, and is it wired? Builtins and git only, like the rest of the script ------
@@ -227,6 +326,8 @@ EOF
   fi
   printf "wt-bootstrap: %shusky is declared in package.json but its hooks are not wired here (git's hooks directory is %s, not .husky/_): lint and commit-message checks will not run; run the dependency install, whose prepare script wires them\n" "$tag" "$raw" >&2
 }
+
+read_registry_env
 
 # Each directory runs in its own subshell, in the order given, and the first failure stops the
 # run with that failure's own status. `set +e` around the subshell is deliberate: on the left of

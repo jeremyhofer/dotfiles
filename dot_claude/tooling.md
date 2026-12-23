@@ -41,7 +41,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
 - Worktrees and repos: `fleet-repo` (make a repo on disk match its manifest entry) · `fleet-decl`
   (read one declaration from the manifest; exit 2 = unreadable) · `mise-fleet-trust` (trust the
   mise configurations the manifest opts in; writes mise's miserc) · `wt-bootstrap` (a fresh
-  worktree's frozen install) · `wt-fetch-base` (a new worktree starts from a fetched base) ·
+  worktree's frozen install; asks for a private registry's token where a domain says so) · `wt-fetch-base` (a new worktree starts from a fetched base) ·
   `wt-config-gen` (worktrunk's user config) · `worktrees-subvolume` (a clone's `.claude/worktrees` as
   a btrfs subvolume, so snapshots skip worktrees).
 - The fleet. `fleet-canonicals`: the long-running named sessions (status, up/down, refresh,
