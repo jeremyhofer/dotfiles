@@ -229,8 +229,8 @@ test-install-test-gate.sh           private_dot_local/bin/executable_install-tes
 test-pre-commit-trigger.sh          private_dot_local/bin/executable_install-test-gate run_onchange_install-git-hooks.sh.tmpl
 test-land.py                        private_dot_local/bin/executable_land private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
 test-worktree-removable.py          private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_land
-# The text of the changelog's entries, in the root file and every monthly archive: no other line names
-# the changelog, so an edit to it re-runs none of the tools' suites.
+# The text of the changelog's entries, in the root file and every monthly archive: only these two lines
+# name the changelog, so an edit to it re-runs none of the tools' other suites.
 test-changelog-rehearsal.py         CHANGELOG*.md private_dot_local/bin/executable_fleet-canonicals
 test-changelog-entries.py           CHANGELOG*.md tests/test-sandbox-lock.py
 test-nested-data-cli.py             tests/apply-suites.py

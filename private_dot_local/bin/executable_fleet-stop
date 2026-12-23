@@ -70,6 +70,7 @@ JEREMY = "jeremy"
 FILE = "stops.jsonl"
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 FOLDER = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
+AUDIT = "audit.jsonl"        # the request runner's own log in the root, never a seat's folder
 WHY_MAX = 1000
 READ_MAX = 16 * 1024 * 1024
 
@@ -229,7 +230,8 @@ def seat_folders():
         except FileNotFoundError:
             continue        # removed since it was listed
         if stat.S_ISLNK(mode):
-            UNREAD.append((str(path), JEREMY, "it is a link"))
+            if name != AUDIT:
+                UNREAD.append((str(path), JEREMY, "it is a link"))
         elif stat.S_ISDIR(mode):
             found.append(path)
     return found

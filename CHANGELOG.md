@@ -93,6 +93,8 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
     cp -a "$common/." "$copy/repo/.git" &&
     links=$(find "$copy/state" "$copy/repo/.git" -path "$copy/repo/.git/hooks" -prune -o -type l -print) &&
     { [ -z "$links" ] || { printf 'stopped: a write could follow a link:\n%s\n' "$links" >&2; false; }; } &&
+    { case "$(git config --file "$copy/repo/.git/config" --get extensions.refStorage)" in *:*) false ;; esac ||
+      { echo 'stopped: the repository keeps its refs in another folder' >&2; false; }; } &&
     cp "$own/HEAD" "$own/index" "$copy/repo/.git/" &&
     rm -rf "$copy/repo/.git/worktrees" "$copy/repo/.git/config.worktree" &&
     { [ ! -f "$own/config.worktree" ] || cp "$own/config.worktree" "$copy/repo/.git/"; } &&
@@ -109,10 +111,11 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
       FLEET_PLACE_COMMIT=true fleet-canonicals place
   ```
 
-  Fill in the two names with full paths and no `~`. The block follows a link to the repository or to
-  `$FLEET_STATE`. It stops before `place` where a link in the copied state, in the copy's `.git` outside
-  `hooks`, or in the handoffs folder's path could lead a write out of the copy. A linked `hooks` folder is
-  allowed. The repository's hooks run on the commit, and the block doesn't confine what they write. A
+  Fill in the repository as a full path with no `~`, and the handoffs folder as a path inside it, such as
+  `docs/handoffs`. The block follows a link to the repository or to `$FLEET_STATE`. It stops before `place`
+  where a link in the copied state, in the copy's `.git` outside `hooks`, or in the handoffs folder's path
+  could lead a write out of the copy. It also stops where `extensions.refStorage` names another folder for the
+  refs. A linked `hooks` folder is allowed. The repository's hooks run on the commit, and the block doesn't confine what they write. A
   pointer in the copied state still names the real staging folder. `place` leaves that pointer and the
   staged copy as they are, and writes nothing through it.
 
