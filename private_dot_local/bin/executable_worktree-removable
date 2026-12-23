@@ -15,8 +15,11 @@ A linked worktree may be removed when all of these hold. In a doubtful case it i
   - its tree is clean: `git status` shows no staged, unstaged or untracked entry, an untracked
     sandbox placeholder aside (the rule `land` applies: a device file of any name, or an empty
     unwritable file under a name a Claude Code sandbox masks);
-  - `git status` overlooks no edit in it: no file is marked assume-unchanged, and none marked
-    skip-worktree is there (a sparse checkout leaves such files out, which is no hindrance);
+  - no file in it is marked so that `git status` passes over its edits: none is marked
+    assume-unchanged, and none marked skip-worktree is there (a sparse checkout leaves such files out,
+    which is no hindrance). Known limit: a submodule that Git is told to ignore (`ignore` in
+    .gitmodules or the configuration, `diff.ignoreSubmodules`) can hold edits, new commits or untracked
+    files that neither this rule nor the one above sees;
   - it holds no ignored file or folder, which its removal would delete unseen, other than what is
     always rebuilt: node_modules, .nx, __pycache__, .pytest_cache, .ruff_cache and .mypy_cache. An
     ignored folder with no file in it, at any depth, is no hindrance;
@@ -24,9 +27,9 @@ A linked worktree may be removed when all of these hold. In a doubtful case it i
     of it, or `git cherry` finds every commit of its branch there (a cherry-picked or rebased
     landing), with the same patch id when whitespace counts (`git patch-id --verbatim`; `git cherry`
     alone passes over whitespace), as many times as the branch has it. A submodule that Git is told to
-    ignore counts, a patch that holds a NUL byte proves nothing, and no replace ref is read. Known
-    limit: a patch id says nothing about line numbers, so the same patch made at another place in the
-    file counts.
+    ignore counts, a patch that holds a NUL byte proves nothing, and no replace ref and no grafts
+    file is read. Known limit: a patch id says nothing about line numbers, so the same patch made at
+    another place in the file counts.
     A branch that is only pushed is not removable. Neither is a branch squashed from
     several commits, or one with a merge commit that the default branch lacks, which the reason
     names: `git cherry` does not read it. git-branch-gone judges by the same code;
@@ -71,6 +74,7 @@ repository. The default branch is origin's HEAD where it is set, else `main`.
 import collections
 import ctypes
 import os
+import queue
 import re
 import shlex
 import shutil
@@ -112,9 +116,11 @@ MISDIRECTING = ("GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX
                 "GIT_NAMESPACE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
                 "GIT_REPLACE_REF_BASE")
 
-# What every judgment of landed work runs Git with: no replace ref, which shows one commit as another, and
-# none of the caller's pathspec settings. git-branch-gone takes these too.
-JUDGING = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "0", "GIT_ICASE_PATHSPECS": "0"}
+# What every judgment of landed work runs Git with: no replace ref, which shows one commit as another, no
+# grafts file, which gives a commit other parents, and none of the caller's pathspec settings.
+# git-branch-gone takes these too.
+JUDGING = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull, "GIT_LITERAL_PATHSPECS": "0",
+           "GIT_ICASE_PATHSPECS": "0"}
 
 
 class NotARepo(Exception):
@@ -387,30 +393,70 @@ def bounded(call, seconds):
     return result
 
 
+class Stats:
+    """The stats of one scan of /proc, made by one thread that the caller watches: a thread for each
+    stat costs hundreds of times what the stat does. After one stat with no answer it asks for no
+    more; its thread is left, and ends with the process."""
+
+    def __init__(self):
+        self.jobs, self.thread = queue.SimpleQueue(), None
+        self.moved = 0.0  # when the thread last finished an item
+        self.unanswered, self.error = False, None
+
+    def work(self):
+        while (job := self.jobs.get()) is not None:
+            items, got, done = job
+            try:
+                for at, path in items:
+                    if self.unanswered:
+                        break
+                    answer = [None, None]
+                    got.append(answer)
+                    try:
+                        # the identity right after the link: a descriptor can be reused
+                        answer[0] = path or os.readlink(at)
+                        st = os.stat(at)
+                        answer[1] = st.st_dev, st.st_ino
+                    except OSError:
+                        pass
+                    self.moved = time.monotonic()
+            except BaseException as e:  # raised again by the caller
+                self.error = e
+            done.set()
+
+    def read(self, items):
+        """[(path, (device, inode) or None)] for each (at, path): the identity of what `at` leads
+        to, and `path`, or where that is None what the link at `at` says (None if it cannot be
+        read). The path is as the process sees it; the identity is the same from anywhere."""
+        got = []
+        if items and not self.unanswered:
+            if not self.thread:
+                self.thread = threading.Thread(target=self.work, daemon=True)
+                self.thread.start()
+            done = threading.Event()
+            self.moved = time.monotonic()
+            self.jobs.put((items, got, done))
+            # STAT_TIMEOUT bounds each item, not the batch: a slow scan that goes on is no hang
+            while not done.wait(max(0, self.moved + STAT_TIMEOUT - time.monotonic())):
+                if time.monotonic() - self.moved >= STAT_TIMEOUT:
+                    self.unanswered = True
+                    break
+            if self.error:
+                raise self.error
+        answers = [tuple(answer) for answer in got]
+        for at, path in items[len(answers):]:  # no more stats: the paths alone
+            try:
+                answers.append((path or os.readlink(at), None))
+            except OSError:
+                answers.append((None, None))
+        return answers
+
+    def close(self):
+        self.jobs.put(None)
+
+
 def proc_processes():
-    unanswered = []
-
-    def identity(path):
-        """(device, inode) of what `path` leads to, or None. After one stat with no answer it asks
-        for no more, and the view is partial."""
-        if unanswered:
-            return None
-        try:
-            st = bounded(lambda: os.stat(path), STAT_TIMEOUT)
-        except TimeoutError:
-            unanswered.append(path)
-            return None
-        except OSError:
-            return None
-        return st.st_dev, st.st_ino
-
-    def read(path):
-        """(what the link at `path` says, the identity of what it leads to). The path is as the
-        process sees it; the identity is the same from anywhere."""
-        try:
-            return os.readlink(path), identity(path)
-        except OSError:
-            return None, None
+    stats = Stats()
 
     found = []
     try:
@@ -419,17 +465,20 @@ def proc_processes():
         return [], "/proc cannot be read"
     for pid in pids:
         base = f"/proc/{pid}"
-        links = [("cwd", *read(f"{base}/cwd")), ("txt", *read(f"{base}/exe"))]
+        ats = [("cwd", f"{base}/cwd"), ("txt", f"{base}/exe")]
         try:
-            links += [("fd", *read(f"{base}/fd/{n}")) for n in os.listdir(f"{base}/fd")]
+            ats += [("fd", f"{base}/fd/{n}") for n in os.listdir(f"{base}/fd")]
         except OSError:
             pass  # gone, or not ours to read
+        answers = stats.read([(at, None) for _, at in ats])
+        links = [(fd, *answer) for (fd, _), answer in zip(ats, answers)]
         try:
             with open(f"{base}/maps", errors="replace") as f:
                 mapped = {parts[5] for parts in (l.rstrip("\n").split(None, 5) for l in f)
                           if len(parts) == 6 and parts[5].startswith("/")}
             # not the device and inode that maps prints: on btrfs they are not what stat gives
-            links += [("mem", path, identity(f"{base}/root{path}")) for path in mapped]
+            links += [("mem", *answer)
+                      for answer in stats.read([(f"{base}/root{path}", path) for path in mapped])]
         except OSError:
             pass
         # maps names a file once for each mapping: one entry for each path is enough
@@ -443,7 +492,8 @@ def proc_processes():
         except OSError:
             command = "?"
         found += [(pid, command, *link) for link in links]
-    if unanswered:
+    stats.close()
+    if stats.unanswered:
         return found, "a process's file gave no answer to a stat"
     return found, None if sees_itself() else "/proc does not show this process its own files"
 

@@ -20,8 +20,19 @@ HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_git-branch-gone"
 
 
+class Env(dict):
+    """An environment that a failure's traceback prints by its variables' names alone."""
+    def __repr__(self) -> str:
+        return "Env(%s)" % ", ".join(sorted(self))
+
+
 @pytest.fixture(autouse=True)
 def isolated_git(monkeypatch):
+    # a small environment of the suite's own: none of the caller's variables or Git configuration reaches a
+    # fixture. HOME stays, so a personal Git attributes file still does
+    for name in list(os.environ):
+        if name not in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE") and not name.startswith("PYTEST_"):
+            monkeypatch.delenv(name)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for k in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
@@ -523,6 +534,7 @@ def test_a_remote_that_pushes_somewhere_it_was_not_read_from_is_refused(repo, tm
         git(work, "remote", "set-url", "--add", "origin", str(other))
     r = gone(work, "feat", "--delete")
     assert r.returncode == 1 and "origin: refused" in r.stderr and "push URL" in r.stderr, r.stdout + r.stderr
+    assert "differ" in r.stderr and ".git" not in r.stderr, r.stderr    # says so, and prints no address
     assert "feat" in heads(origin) and git(other, "rev-parse", "refs/heads/feat") == late
     assert "feat" not in heads(github)
 
@@ -575,7 +587,7 @@ def load_tool():
 
 
 def small_env():
-    return {k: os.environ[k] for k in ("PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
+    return Env({k: os.environ[k] for k in ("PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")})
 
 
 def test_a_replace_ref_is_not_honored_for_a_caller_with_its_own_environment(repo):
@@ -660,8 +672,11 @@ def test_a_branch_of_which_only_part_can_be_shown_is_refused(repo, landed):
 # -- where a merge driver could hide an edit --------------------------------------------------------
 
 def squash_merged(work):
+    """feat squashed into main, which then moves on: the two trees differ, so only a merge can show it."""
     feature(work, files=("a.txt", "b.txt"))
     land_on_main(work, "squash")
+    commit(work, "since.txt")
+    push_main(work)
 
 
 def driver_setting(work, tmp_path, monkeypatch, level):
@@ -669,6 +684,9 @@ def driver_setting(work, tmp_path, monkeypatch, level):
     if level == "local-driver":
         git(work, "config", "merge.mine.driver", "true")
         return "merge.mine.driver"
+    if level == "other-driver":     # any name, one with a dot in it too
+        git(work, "config", "merge.Keep.theirs.driver", "true")
+        return "merge.Keep.theirs.driver"
     if level == "local":
         git(work, "config", "merge.default", "text")
     elif level == "worktree":
@@ -689,7 +707,7 @@ def driver_setting(work, tmp_path, monkeypatch, level):
 
 
 @pytest.mark.parametrize("level", ["system", "global", "local", "worktree", "count", "parameters",
-                                   "local-driver"])
+                                   "local-driver", "other-driver"])
 def test_a_merge_setting_at_any_level_stops_the_merge_tree_test(repo, tmp_path, monkeypatch, level):
     work, origin, github = repo
     squash_merged(work)
@@ -757,6 +775,265 @@ def test_union_on_a_path_the_branch_does_not_change_leaves_a_squash_merge_accept
     squash_merged(work)
     r = gone(work, "feat", "--delete")
     assert r.returncode == 0 and r.stdout.count("integrated: merge-tree") == 2, r.stderr
+
+# -- grafts, which give a commit other parents in this clone only -----------------------------------
+
+def grafted_to_look_merged(work):
+    """The line of a grafts file that gives main's tip the unmerged feat as a second parent."""
+    feature(work)
+    commit(work, "unrelated.txt")
+    push_main(work)
+    return " ".join(git(work, "rev-parse", x) for x in ("main", "main~1", "feat")) + "\n"
+
+
+@pytest.mark.parametrize("where", ["info", "variable"])
+def test_a_graft_does_not_make_a_branch_merged(repo, tmp_path, monkeypatch, where):
+    work, origin, github = repo
+    line = grafted_to_look_merged(work)
+    if where == "info":
+        (work / ".git" / "info").mkdir(exist_ok=True)
+        (work / ".git" / "info" / "grafts").write_text(line)
+    else:
+        (tmp_path / "grafts").write_text(line)
+        monkeypatch.setenv("GIT_GRAFT_FILE", str(tmp_path / "grafts"))
+    refused(gone(work, "feat", "--delete"))
+    assert "feat" in heads(origin) and "feat" in heads(github)
+
+
+def test_a_graft_is_not_honored_for_a_caller_with_its_own_environment(repo, tmp_path):
+    work, _, _ = repo
+    (tmp_path / "grafts").write_text(grafted_to_look_merged(work))
+    tip, target = git(work, "rev-parse", "feat"), git(work, "rev-parse", "main")
+    env = Env({**small_env(), "GIT_GRAFT_FILE": str(tmp_path / "grafts")})
+    assert load_tool().integrated(tip, target, repo=str(work), env=env) is None
+
+
+# -- settings that change what a merge yields --------------------------------------------------------
+
+@pytest.mark.parametrize("target", ["edits", "deletes"])
+def test_merge_renormalize_does_not_hide_an_edit(repo, target):
+    work, origin, github = repo
+    commit(work, "f.txt", "one\ntwo\nthree\n")
+    push_main(work)
+    git(work, "checkout", "-q", "-b", "feat", "main")
+    commit(work, "f.txt", "one\nOUT an edit\ntwo\nthree\n")
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    if target == "edits":
+        commit(work, "f.txt", "one\ntwo\nthree\nfour\n")
+    else:
+        git(work, "rm", "-q", "f.txt")
+        git(work, "commit", "-q", "-m", "remove f.txt")
+    push_main(work)
+    # the fixture's own file alone names the command
+    (work / ".git" / "info").mkdir(exist_ok=True)
+    (work / ".git" / "info" / "attributes").write_text("f.txt filter=strip\n")
+    git(work, "config", "filter.strip.clean", "sed /^OUT/d")
+    git(work, "config", "merge.renormalize", "true")
+    refused(gone(work, "feat", "--delete"))
+    assert "feat" in heads(origin) and "feat" in heads(github)
+
+
+@pytest.mark.parametrize("setting", ["merge.renames", "diff.renames"])
+def test_renames_are_detected_whatever_the_clone_says(repo, setting):
+    work, origin, github = repo
+    commit(work, "f.txt", "1\n2\n3\n4\n5\n6\n7\n8\n")
+    push_main(work)
+    git(work, "checkout", "-q", "-b", "feat", "main")
+    git(work, "rm", "-q", "f.txt")
+    git(work, "commit", "-q", "-m", "remove f.txt")
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    git(work, "mv", "f.txt", "g.txt")
+    git(work, "commit", "-q", "-m", "rename f.txt")
+    push_main(work)
+    git(work, "config", setting, "false")
+    refused(gone(work, "feat", "--delete"))
+    assert "feat" in heads(origin) and "feat" in heads(github)
+
+
+@pytest.mark.parametrize("setting", ["merge.renameLimit", "diff.renameLimit"])
+def test_a_low_rename_limit_does_not_hide_a_deletion(repo, setting):
+    work, origin, github = repo
+    old = {n: "".join(f"{n} {i}\n" for i in range(9)) for n in ("f1", "f2")}
+    for name, text in old.items():
+        commit(work, name, text)
+    push_main(work)
+    git(work, "checkout", "-q", "-b", "feat", "main")
+    git(work, "rm", "-q", "f1", "f2")
+    git(work, "commit", "-q", "-m", "remove both")
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    git(work, "mv", "f1", "g1")
+    git(work, "mv", "f2", "g2")
+    for name, text in old.items():      # edited too: an exact rename is found under any limit
+        (work / name.replace("f", "g")).write_text(text + "more\n")
+    git(work, "commit", "-q", "-a", "-m", "rename both")
+    push_main(work)
+    git(work, "config", setting, "1")
+    refused(gone(work, "feat", "--delete"))
+    assert "feat" in heads(origin) and "feat" in heads(github)
+
+
+# -- a remote branch that is another branch's name ---------------------------------------------------
+
+@pytest.mark.parametrize("args", [(), ("--delete",)], ids=["report", "delete"])
+@pytest.mark.parametrize("to,protocol", [("main", None), ("other", None), ("main", "0")],
+                         ids=["main", "another", "main-clone-says-protocol-0"])
+def test_a_symbolic_ref_is_refused_and_what_it_names_stays(repo, to, protocol, args):
+    work, origin, github = repo
+    if to == "other":
+        feature(work, name="other")
+        land_on_main(work, "ff", name="other")
+    git(origin, "symbolic-ref", "refs/heads/feat", f"refs/heads/{to}")
+    if protocol:
+        git(work, "config", "protocol.version", protocol)
+    r = gone(work, "feat", *args)
+    assert r.returncode == 1 and r.stdout == "", r.stdout + r.stderr
+    assert f"origin: refused: feat is a symbolic ref to refs/heads/{to}" in r.stderr, r.stderr
+    assert to in heads(origin) and git(origin, "symbolic-ref", "refs/heads/feat") == f"refs/heads/{to}"
+
+
+def test_the_deletion_sends_no_tag(repo):
+    work, origin, github = repo
+    feature(work)
+    land_on_main(work, "ff")
+    git(work, "tag", "-a", "-m", "local only", "v1", "main")
+    git(work, "config", "push.followTags", "true")
+    r = gone(work, "feat", "--delete")
+    assert r.returncode == 0 and r.stdout.count("deleted feat") == 2, r.stderr
+    assert git(origin, "tag") == "" and git(github, "tag") == ""
+
+
+# -- the same tree as the integration branch ---------------------------------------------------------
+
+def squashed_with_a_driver(work, driver):
+    """feat edits list.txt in two commits and is squashed into main, under a merge driver."""
+    if driver == "union":
+        commit(work, ".gitattributes", "list.txt merge=union\n")
+    else:
+        git(work, "config", "merge.default", "text")
+    commit(work, "list.txt", "1\n2\n3\n")
+    push_main(work)
+    git(work, "checkout", "-q", "-b", "feat", "main")
+    commit(work, "list.txt", "1\n3\n")
+    commit(work, "list.txt", "1\n3\n4\n")
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    land_on_main(work, "squash")
+
+
+@pytest.mark.parametrize("driver", ["union", "default"])
+def test_equal_trees_are_proof_whatever_merge_driver_is_set(repo, driver):
+    work, origin, github = repo
+    squashed_with_a_driver(work, driver)
+    r = gone(work, "feat", "--delete")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("integrated: same tree") == 2, r.stdout
+    assert "feat" not in heads(origin) and "feat" not in heads(github)
+
+
+@pytest.mark.parametrize("driver", ["union", "default"])
+def test_once_the_trees_differ_the_merge_driver_counts_again(repo, driver):
+    work, origin, github = repo
+    squashed_with_a_driver(work, driver)
+    commit(work, "since.txt")
+    push_main(work)
+    r = gone(work, "feat", "--delete")
+    refused(r)
+    assert r.stderr.count("merge-tree test does not count") == 2, r.stderr
+    assert "feat" in heads(origin) and "feat" in heads(github)
+
+
+def test_equal_trees_are_judged_on_the_remotes_tip_not_the_local_branch(repo):
+    work, origin, github = repo
+    squashed_with_a_driver(work, "union")
+    git(work, "checkout", "-q", "-b", "late", "feat")
+    commit(work, "late.txt")
+    git(work, "push", "-q", "origin", "late:refs/heads/feat")     # origin's feat moves on; local feat does not
+    git(work, "checkout", "-q", "feat")
+    commit(work, "unpushed.txt")                                  # local feat differs from github's
+    git(work, "checkout", "-q", "main")
+    r = gone(work, "feat", "--delete")
+    assert r.returncode == 1 and "origin: refused" in r.stderr, r.stdout + r.stderr
+    assert "github: deleted feat" in r.stdout and "integrated: same tree" in r.stdout, r.stdout
+    assert "feat" in heads(origin) and "feat" not in heads(github)
+
+
+# -- rules that nothing else holds -------------------------------------------------------------------
+
+def test_the_deletion_names_the_judged_tip_though_another_fetch_came_between(repo, tmp_path, monkeypatch):
+    work, origin, github = repo
+    feature(work)
+    land_on_main(work, "ff")
+    late = late_commit(work)
+    # before the push, the branch moves on origin and another session's fetch updates the tracking ref
+    shim(tmp_path, monkeypatch,
+         "if 'push' in sys.argv and 'origin' in sys.argv:\n"
+         f"    subprocess.run([REAL, '-C', {str(origin)!r}, 'update-ref', 'refs/heads/feat', {late!r}], check=True)\n"
+         f"    subprocess.run([REAL, 'update-ref', 'refs/remotes/origin/feat', {late!r}], check=True)")
+    r = gone(work, "feat", "--delete")
+    assert r.returncode == 1 and "the deletion did not take" in r.stderr, r.stdout + r.stderr
+    assert git(origin, "rev-parse", "refs/heads/feat") == late
+
+
+def test_union_on_a_file_in_a_subfolder_is_found(repo):
+    work, origin, github = repo
+    lines = "1\n2\n3\n4\n5\n6\n7\n8\n"
+    (work / "deep").mkdir()
+    commit(work, "deep/list.txt", lines)
+    git(work, "checkout", "-q", "-b", "feat", "main")
+    commit(work, "deep/list.txt", lines.replace("2\n", ""))
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    commit(work, "deep/list.txt", lines.replace("2\n", "two\n"))
+    commit(work, ".gitattributes", "deep/list.txt merge=union\n")
+    push_main(work)
+    r = gone(work, "feat", "--delete")
+    refused(r)
+    assert r.stderr.count("deep/list.txt has merge=union") == 2, r.stderr
+
+
+@pytest.mark.parametrize("fails", ["'check-attr' in sys.argv",
+                                   "'merge-base' in sys.argv and '--is-ancestor' not in sys.argv",
+                                   "'diff-tree' in sys.argv and '--stdin' not in sys.argv"],
+                         ids=["check-attr", "merge-base", "diff-tree"])
+def test_a_git_error_while_looking_for_union_stops_the_merge_tree_test(repo, tmp_path, monkeypatch, fails):
+    work, origin, github = repo
+    squash_merged(work)
+    shim(tmp_path, monkeypatch, f"if {fails}:\n    sys.exit(128)")
+    r = gone(work, "feat", "--delete")
+    refused(r)
+    assert r.stderr.count("which paths have merge=union could not be read") == 2, r.stderr
+    assert "feat" in heads(origin) and "feat" in heads(github)
+
+
+@pytest.mark.parametrize("changes", ["first", "second"])
+def test_union_is_looked_for_from_every_merge_base(repo, changes):
+    """feat and main each merge the other's side, so they have two merge bases, and u.txt differs from the
+    tip against one of them alone."""
+    work, origin, github = repo
+    commit(work, "u.txt", "1\n2\n3\n4\n")
+    commit(work, ".gitattributes", "u.txt merge=union\n")
+    push_main(work)
+    for side in ("first", "second"):
+        git(work, "checkout", "-q", "-b", side, "main")
+        if side == changes:
+            commit(work, "u.txt", "1\n3\n4\n")
+        else:
+            commit(work, f"{side}.txt")
+    git(work, "checkout", "-q", "-b", "feat", "second")
+    git(work, "merge", "-q", "--no-ff", "-m", "take first", "first")
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    git(work, "merge", "-q", "--ff-only", "first")
+    git(work, "merge", "-q", "--no-ff", "-m", "take second", "second")
+    commit(work, "since.txt")
+    push_main(work)
+    assert len(git(work, "merge-base", "--all", "main", "feat").split()) == 2
+    r = gone(work, "feat", "--delete")
+    assert r.stderr.count("u.txt has merge=union") == 2, r.stdout + r.stderr
+    assert "feat" in heads(origin) and "feat" in heads(github)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -67,9 +68,36 @@ def commit(where: Path, name: str) -> None:
     git("commit", "-q", "-m", name, cwd=where)
 
 
-def lister(*repos: Path, **env: str) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(TOOL), *map(str, repos)], capture_output=True,
-                          text=True, env=Env({**ENV, **env}), stdin=subprocess.DEVNULL)
+# The tool run as a program, its /proc reduced to the suite's own processes (this one's parent and what
+# descends from it): reading every process of the machine for each run takes long on a busy one. Only
+# here: the tool itself has no setting that narrows what it reads. macOS asks lsof, which this leaves.
+OWN_PROCESSES = """
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("worktree_removable", sys.argv.pop(1))
+tool = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(tool)
+listdir, suite = os.listdir, os.getppid()
+
+def own(pid):
+    while pid > 1 and pid != suite:
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                pid = int(f.read().rsplit(b")", 1)[1].split()[1])
+        except OSError:
+            return False
+    return pid == suite
+
+os.listdir = lambda path=".": ([n for n in listdir(path) if n.isdigit() and own(int(n))]
+                               if path == "/proc" else listdir(path))
+sys.exit(tool.main(sys.argv[1:]))
+"""
+
+
+def lister(*repos: Path, every_process: bool = False, timeout: int | None = None,
+           **env: str) -> subprocess.CompletedProcess:
+    run = [str(TOOL)] if every_process else ["-c", OWN_PROCESSES, str(TOOL)]
+    return subprocess.run([sys.executable, *run, *map(str, repos)], capture_output=True,
+                          text=True, env=Env({**ENV, **env}), stdin=subprocess.DEVNULL, timeout=timeout)
 
 
 def landed(repo: Path, name: str) -> Path:
@@ -181,6 +209,20 @@ def test_a_detached_landed_worktree_gets_the_git_removal(repo: Path) -> None:
     r = lister(repo)
     out = lines(r)
     assert out[out.index(entry(r, "removable", "detached")) + 1] == f"git worktree remove {path}"
+
+
+@pytest.mark.parametrize("where", ["info", "variable"])
+def test_a_graft_does_not_make_a_branch_landed(repo: Path, tmp_path: Path, where: str) -> None:
+    wt = add(repo, "grafted")
+    commit(wt, "g")
+    commit(repo, "main-moved-on")
+    # gives main's tip the unmerged branch as a second parent, in this clone only
+    line = " ".join(git("rev-parse", x, cwd=repo) for x in ("main", "main~1", "grafted")) + "\n"
+    path = repo / ".git" / "info" / "grafts" if where == "info" else tmp_path / "grafts"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(line)
+    r = lister(repo, **({} if where == "info" else {"GIT_GRAFT_FILE": str(path)}))
+    assert "its work is not on main" in entry(r, "kept", "grafted")
 
 
 def test_an_unpushed_worktree_is_kept(repo: Path) -> None:
@@ -370,7 +412,7 @@ def test_an_old_record_does_not_speak_for_a_new_branch_of_the_same_name(repo: Pa
 def test_a_live_process_keeps_a_fresh_worktree(repo: Path) -> None:
     wt = add(repo, "building")
     with process_in(wt) as p:
-        got = entry(lister(repo), "kept", "building")
+        got = entry(lister(repo, every_process=True), "kept", "building")
     assert f"in use: process {p.pid} " in got and "working folder" in got, got
 
 
@@ -1082,6 +1124,108 @@ def test_a_stat_that_gets_no_answer_makes_the_view_partial(monkeypatch) -> None:
         released.set()
 
 
+@contextlib.contextmanager
+def holder(tmp_path: Path, monkeypatch, mod, files: int = 12):
+    """A process of this test's own that holds `files` open, and a scan that reads no other."""
+    paths = [tmp_path / f"held-{i}" for i in range(files)]
+    for path in paths:
+        path.touch()
+    code = ("import sys\nf = [open(p) for p in sys.argv[1:]]\nprint(flush=True)\n"
+            "sys.stdin.read()")
+    p = subprocess.Popen([sys.executable, "-c", code, *map(str, paths)], cwd=tmp_path,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         text=True)
+    try:
+        p.stdout.readline()
+        real = os.listdir
+        monkeypatch.setattr(mod.os, "listdir",
+                            lambda path=".": [str(p.pid)] if path == "/proc" else real(path))
+        yield p
+    finally:
+        p.communicate("")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_scan_starts_few_threads_however_many_files_there_are(tmp_path: Path, monkeypatch) -> None:
+    mod = load(TOOL, "worktree_removable_threads")
+    started, start = [], threading.Thread.start
+    with holder(tmp_path, monkeypatch, mod, files=200):
+        monkeypatch.setattr(mod.threading.Thread, "start",
+                            lambda thread: started.append(thread) or start(thread))
+        found = mod.proc_processes()[0]
+    assert len([e for e in found if "/held-" in e[3]]) == 200, "control: the files were read"
+    assert len(started) <= 3, len(started)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_each_links_identity_is_read_right_after_the_link(tmp_path: Path, monkeypatch) -> None:
+    """A descriptor that is reused between the two must not pair one file's path with another's identity."""
+    mod = load(TOOL, "worktree_removable_order")
+    calls, readlink, stat = [], os.readlink, os.stat
+    with holder(tmp_path, monkeypatch, mod) as p:
+        monkeypatch.setattr(mod.os, "readlink",
+                            lambda path, *a, **k: calls.append(("link", str(path))) or readlink(path, *a, **k))
+        monkeypatch.setattr(mod.os, "stat",
+                            lambda path, *a, **k: calls.append(("stat", str(path))) or stat(path, *a, **k))
+        found = mod.proc_processes()[0]
+    for pid, _, fd, path, ident in found:
+        st = stat(path)
+        assert ident == (st.st_dev, st.st_ino), (fd, path)
+    links = [i for i, (kind, path) in enumerate(calls)
+             if kind == "stat" and path.startswith(f"/proc/{p.pid}/") and "/root/" not in path]
+    assert len(links) >= 14, calls
+    for i in links:
+        assert calls[i - 1] == ("link", calls[i][1]), calls[i - 1:i + 1]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_after_a_stat_with_no_answer_every_path_is_still_listed(tmp_path: Path, monkeypatch) -> None:
+    mod = load(TOOL, "worktree_removable_hung_paths")
+    released, real, asked = threading.Event(), os.stat, []
+    with holder(tmp_path, monkeypatch, mod):
+        whole = mod.proc_processes()[0]
+
+        def stat(path, *a, **k):
+            if str(path).startswith("/proc/"):
+                asked.append(path)
+                if len(asked) == 5:
+                    released.wait(30)
+            return real(path, *a, **k)
+
+        monkeypatch.setattr(mod.os, "stat", stat)
+        monkeypatch.setattr(mod, "STAT_TIMEOUT", 0.2)
+        try:
+            found, why = mod.proc_processes()
+        finally:
+            released.set()
+    assert why == "a process's file gave no answer to a stat"
+    assert len(asked) == 5, "no stat is asked for after the one with no answer"
+    # a path is listed once with its identity and once without, where only one of its stats was made
+    assert {(e[0], e[3]) for e in found} == {(e[0], e[3]) for e in whole}
+    # the four stats that answered: the working folder, the program and two pipes, which name no path
+    identified = [e for e in found if e[4]]
+    assert sorted(e[2] for e in identified) == ["cwd", "txt"] and set(identified) <= set(whole), found
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_slow_scan_that_makes_progress_is_not_taken_for_a_hang(tmp_path: Path, monkeypatch) -> None:
+    mod = load(TOOL, "worktree_removable_slow")
+    real, asked = os.stat, []
+
+    def stat(path, *a, **k):
+        if str(path).startswith("/proc/"):
+            asked.append(path)
+            if len(asked) <= 30:
+                time.sleep(0.05)  # 1.5 s in all, past the timeout; each far within it
+        return real(path, *a, **k)
+
+    with holder(tmp_path, monkeypatch, mod, files=40):
+        monkeypatch.setattr(mod.os, "stat", stat)
+        monkeypatch.setattr(mod, "STAT_TIMEOUT", 1)
+        found, why = mod.proc_processes()
+    assert why is None and len(asked) > 30 and all(e[4] for e in found if "/held-" in e[3]), why
+
+
 def test_a_worktree_whose_files_give_no_answer_is_kept(repo: Path, monkeypatch) -> None:
     mod = load(TOOL, "worktree_removable_hung_walk")
     monkeypatch.setenv("WORKTREE_REMOVABLE_VIEW", "whole")
@@ -1123,9 +1267,7 @@ def test_a_planted_record_is_not_read(repo: Path, tmp_path: Path, what: str) -> 
     landed_by_land(repo, "planted")
     entry(lister(repo), "removable", "planted")
     plant(record_of(repo), what, tmp_path)
-    r = subprocess.run([sys.executable, str(TOOL), str(repo)], capture_output=True, text=True, env=ENV,
-                       stdin=subprocess.DEVNULL, timeout=60)
-    assert "no commit of its own" in entry(r, "kept", "planted")
+    assert "no commit of its own" in entry(lister(repo, timeout=60), "kept", "planted")
 
 
 @pytest.mark.parametrize("what", ["link", "fifo", "linked-folder"])

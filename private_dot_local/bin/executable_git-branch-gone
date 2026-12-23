@@ -12,6 +12,7 @@ The local branch is not consulted: a remote can hold a commit the local branch n
 commit would be lost.
 
 Integrated means any one of:
+  same tree  the tip and the integration branch hold the same tree, so no merge setting can matter
   ancestor   the tip is an ancestor of the integration branch (a merge, fast-forward or rebase
              that kept the commits)
   cherry     `git cherry` finds no patch of the tip missing from the integration branch (the
@@ -24,14 +25,22 @@ Integrated means any one of:
              --write-tree` yields the integration branch's own tree), which covers a squash merge. It does
              not count where a merge driver could hide an edit: Git's configuration sets
              merge.<name>.driver or merge.default, or a path that the tip changes or the integration
-             branch added has merge=union
+             branch added has merge=union. It runs with merge.renormalize off, rename detection on and
+             Git's default rename limit, whatever the clone says. Known limit: where the integration
+             branch renamed and rewrote a file that the tip deleted, it can pass though the integration
+             branch never had the deletion; no added line is lost
 Anything else is refused, whatever the branch's age or name. A branch kept on purpose (an
-experiment arm, a declined option) is never integrated, so it stays. The cherry test is
-worktree-removable's own code, loaded from the file beside this one. No replace ref is read.
+experiment arm, a declined option) stays while its tip holds work of its own. The tests judge what the
+tip holds, not its history: a branch whose work was reverted on it, or that holds only empty commits, is
+integrated. The cherry test is
+worktree-removable's own code, loaded from the file beside this one. No replace ref and no grafts
+file is read.
 
 The tip is read from a remote's fetch URL, so a remote whose push URLs are not exactly that one URL is
-refused. The deletion names the tip that was judged (`--force-with-lease`): a branch that has moved since
-stays.
+refused. A remote branch that is a symbolic ref is refused too, since deleting it deletes the branch it
+names; a server too old for protocol version 2 does not say that a branch is one, so there it is not seen.
+The deletion names the tip that was judged (`--force-with-lease`), so a branch that has moved since
+stays, and it sends no tags.
 
 It is a named step on purpose, never a hook: each deletion is a command a person or a guardrail can
 see, and its refusal is printed rather than written to a log nobody reads.
@@ -65,6 +74,7 @@ outright: main, master, devel, develop, the integration branch, the remote's def
 the repository's land.branch.
 
 A remote's tip is integrated when any one of these holds:
+  same tree   its tree is the integration branch's tree, whatever merge driver is set
   ancestor    it is an ancestor of the integration branch
   cherry      `git cherry` finds no patch of it missing there, each patch id is there as often as
               the branch has it when whitespace counts too, and it has no merge commit that the
@@ -73,24 +83,31 @@ A remote's tip is integrated when any one of these holds:
   merge-tree  merging it into the integration branch changes nothing (a squash merge). It does not
               count where a merge driver could hide an edit: a configured merge.<name>.driver or
               merge.default, or merge=union on a path that the branch changes or the integration
-              branch added. The refusal names which
+              branch added. The refusal names which. merge.renormalize is off, rename
+              detection on and the rename limit Git's default for it, whatever the clone says. Known
+              limit: where the integration branch renamed and rewrote a file that the branch deleted,
+              the deletion can be lost
+The tests judge what the tip holds, not its history: a branch whose work was reverted on it, or that
+holds only empty commits, is integrated. No replace ref and no grafts file is read.
 A refusal over such a merge commit names it: what the commit itself changed is for a person to
 read, and the deletion is that person's call.
 
-Also refused: a remote whose push URLs are not exactly its one fetch URL, since a tip there was never
-read; and a branch that moved between the judgment and the deletion, since the push deletes only the
-judged tip.
+Also refused: a remote whose push URLs differ from the one URL its tip is read from, since a tip there
+was never read; a remote branch that is a symbolic ref, with the branch it names (a server too old for
+protocol version 2 does not show one); and a branch that moved between the judgment and the deletion,
+since the push deletes only the judged tip. The push sends no tags.
 
 A branch SUPERSEDED rather than merged (its work rebased onto another branch, under new commit ids)
 is checked with --into naming the branch that carries the work: `git-branch-gone old --into new`.
-The three tests run against `new` as they would against the integration branch, and the third (a
+The same tests run against `new` as they would against the integration branch, and merge-tree (a
 merge that changes nothing) passes when a rebase changed every patch id but kept the content. It
 fails when `new` also changed lines `old` had touched (a dependency bump replaced by a later one, a
 section rewritten), because that merge conflicts. A refusal then means only that the tool cannot
 prove the work is there: the deletion is a person's call, made on the report-only output.
 
 exit status: 0 nothing refused (deleted, would delete, or no remote has it); 1 a remote's tip is
-not integrated, a remote's push URLs differ, a deletion did not take, or the branch is protected; 2
+not integrated, a remote's push URLs differ, its branch is a symbolic ref, a deletion did not take, or
+the branch is protected; 2
 usage, a remote or git could not be read, or the worktree-removable beside this file is missing or not
 the one that belongs to it (a half-done apply).
 """
@@ -109,10 +126,21 @@ def git(*args: str, check: bool = True, repo: str | None = None,
     return p
 
 
-def remote_tip(remote: str, branch: str) -> str | None:
-    """The remote's own tip of the branch, by asking it (a tracking ref can be stale)."""
-    out = git("ls-remote", "--heads", remote, f"refs/heads/{branch}").stdout.split()
-    return out[0] if out else None
+def remote_tip(remote: str, branch: str) -> tuple[str | None, str | None]:
+    """The remote's own tip of the branch, by asking it (a tracking ref can be stale), and the ref the branch
+    names where it is a symbolic ref. Only protocol version 2 tells that, so it is asked for."""
+    ref = f"refs/heads/{branch}"
+    out = git("-c", "protocol.version=2", "ls-remote", "--symref", "--heads", remote, ref).stdout
+    tip = names = None
+    for line in out.splitlines():
+        value, _, name = line.partition("\t")
+        if name != ref:
+            continue
+        if value.startswith("ref: "):
+            names = value[len("ref: "):]
+        else:
+            tip = value
+    return tip, names
 
 
 def default_branch(remote: str) -> str:
@@ -214,20 +242,24 @@ def merge_hidden(tip: str, target: str, repo: str | None = None,
 def integrated(tip: str, target: str, repo: str | None = None,
                env: dict[str, str] | None = None) -> str | None:
     """Which test shows the tip is in the target, or None. `repo` and `env` are for a caller that asks about
-    another repository than the current one (`fleet-readout unlanded`); merge-tree writes objects, so `env`
-    is where such a caller says where they go."""
+    another repository than the current one; merge-tree writes objects, so `env` is where such a caller says
+    where they go."""
     at = {"repo": repo, "env": judging(env)}
     if git("merge-base", "--is-ancestor", tip, target, check=False, **at).returncode == 0:
         return "ancestor"
     if rule().picked(runner(**at), target, tip):
         return "cherry"
-    if merge_hidden(tip, target, **at):
-        return None
-    mt = git("merge-tree", "--write-tree", target, tip, check=False, **at)
-    if mt.returncode == 0:
-        tree = mt.stdout.split("\n", 1)[0].strip()
-        if tree and tree == git("rev-parse", f"{target}^{{tree}}", **at).stdout.strip():
+    wanted = git("rev-parse", f"{target}^{{tree}}", **at).stdout.strip()
+    if not merge_hidden(tip, target, **at):
+        # what the clone says about renormalizing or renames can make a merge drop an edit
+        mt = git("-c", "merge.renormalize=false", "-c", "merge.renames=true", "-c", "diff.renames=true",
+                 "-c", "merge.renameLimit=7000",      # Git's own default; a lower one finds fewer renames
+                 "merge-tree", "--write-tree", target, tip, check=False, **at)
+        if mt.returncode == 0 and mt.stdout.split("\n", 1)[0].strip() == wanted:
             return "merge-tree"
+    # no merge runs here, so no setting touches this one
+    if git("rev-parse", f"{tip}^{{tree}}", **at).stdout.strip() == wanted:
+        return "same tree"
     return None
 
 
@@ -241,9 +273,9 @@ def remotes() -> list[tuple[str, str | None]]:
         fetched = git("remote", "get-url", "--all", name, check=False).stdout.splitlines()
         pushed = git("remote", "get-url", "--push", "--all", name, check=False).stdout.splitlines()
         if len(fetched) != 1 or pushed != fetched:
-            found.append((name, f"its push URLs are not exactly its one fetch URL ({len(fetched)} to fetch "
-                          f"from, {len(pushed)} to push to), so a deletion could reach a tip that was never "
-                          "read; a person decides"))
+            found.append((name, f"its push URLs differ from the one URL its tip is read from ({len(fetched)} "
+                          f"to fetch from, {len(pushed)} to push to), so a deletion could reach a tip that was "
+                          "never read; a person decides"))
         elif fetched[0] not in seen:
             seen.add(fetched[0])
             found.append((name, None))
@@ -282,10 +314,15 @@ def main(argv: list[str]) -> int:
                 print(f"{remote}: refused: {unsafe}", file=sys.stderr)
                 refused += 1
                 continue
-            tip = remote_tip(remote, branch)
+            tip, names = remote_tip(remote, branch)
             if tip is None:
                 continue
             found += 1
+            if names:
+                print(f"{remote}: refused: {branch} is a symbolic ref to {names}; deleting it would delete "
+                      "that ref, so a person decides", file=sys.stderr)
+                refused += 1
+                continue
             fetched = fetch(remote, branch, f"{mine}/tip")
             if fetched != tip:
                 print(f"{remote}: refused: the branch moved while it was read ({tip[:12]} then "
@@ -315,9 +352,9 @@ def main(argv: list[str]) -> int:
                       "pass --delete to delete it")
                 continue
             # deletes only the tip that was judged: the remote refuses if the branch has moved since
-            p = git("push", "-q", f"--force-with-lease=refs/heads/{branch}:{tip}", remote,
+            p = git("push", "-q", "--no-follow-tags", f"--force-with-lease=refs/heads/{branch}:{tip}", remote,
                     f":refs/heads/{branch}", check=False)
-            if p.returncode != 0 or remote_tip(remote, branch) is not None:
+            if p.returncode != 0 or remote_tip(remote, branch)[0] is not None:
                 print(f"{remote}: refused: the deletion did not take: "
                       f"{(p.stderr or p.stdout).strip() or 'the branch is still listed'}", file=sys.stderr)
                 refused += 1
