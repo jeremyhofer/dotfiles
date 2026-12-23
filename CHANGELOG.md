@@ -55,14 +55,21 @@ entry that names another entry "below" can mean one in an archive.
 
 - **New tool, `~/.local/bin/env-copy-lint`.** It refuses a test that hands a child program a copy of
   the whole environment, or prints or asserts on the whole of one. A failing test can put such a copy,
-  secrets among them, into a log.
+  secrets among them, into a log. It reads Python, JavaScript, TypeScript and shell. A test that it
+  cannot parse or follow is refused. A test in a language it cannot read (`.bats`, `.fish` and others)
+  is refused unless the list names it.
 - **Nothing changes until a repository turns it on.** No `~/.gitconfig` entry runs it.
 - **To turn it on in a repository**, run `env-copy-lint --init` at its root. Commit what it
-  writes. `.env-copy-allow` lists the files that still do it. `.githooks/pre-commit` calls the
-  check, and `run-repo-gates` runs it for a repository in the fleet manifest. Where the repository
-  has a commit gate already, add `env-copy-lint --staged` to it, as `--init` says. A repository that
-  keeps tests elsewhere passes `--include '<glob>'`.
-- **After that**, the list may only shrink. `env-copy-lint --help` has the patterns and the rules.
+  writes. `.env-copy-allow` lists the files that still do it, each line `path kind count`.
+  `.githooks/pre-commit` calls the check, and `run-repo-gates` runs it for a repository in the
+  fleet manifest. Where the repository has a commit gate already, add `env-copy-lint --staged` to it, as `--init` says. A repository that
+  keeps tests elsewhere passes `--include '<glob>'`. Where Git does not run `.githooks/pre-commit` in
+  that clone, `--init` says so and names the step.
+- **After that**, the list may only shrink, and it keeps no room: a commit that fixes a finding also
+  lowers its line, and the refusal names the line to write.
+- **It is a second defense.** It misses a copy made in a helper outside the test paths, a child that
+  inherits everything without being handed it, and a merge without conflicts, which runs no commit
+  hook. `env-copy-lint --help` has all its limits, the forms that pass and the rules.
 
 ## 2026-12-22 (one handoff file for each seat, `fleet-stop`, and the handing-over skills; ACTION where the handoffs repository gates its commits, where private skill text names `Supersedes` or a dated handoff name, and where a director's `standing-stops.md` holds what `fleet-stop` now holds)
 

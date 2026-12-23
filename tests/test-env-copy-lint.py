@@ -99,7 +99,9 @@ PYTHON_BAD = {
     "assert-not-in": "assert ZZ not in os.environ",
     "assert-in-message": "assert ZZ, os.environ.get(ZZ)",
     "unittest-in": "self.assertIn(ZZ, os.environ)",
-    "unittest-get": "self.assertEqual(os.environ.get(ZZ), '1')",
+    "unittest-names": "self.assertEqual({}, os.environ, ZZ)",
+    "read-under-an-f-string": "e = [os.environ[f'{k}'] for k in os.environ]; ZZ",
+    "getenv-loop": "e = [os.getenv(k) for k in os.environ]; ZZ",
     "splat-call": "dict(**os.environ); ZZ",
     "splat-second": "dict({}, **os.environ); ZZ",
     "update-splat": "e = {}; e.update(**os.environ); ZZ",
@@ -124,6 +126,9 @@ PYTHON_BAD = {
     "shell-true": "subprocess.check_output('set; true', shell=True, input=ZZ)",
     "python-c": "subprocess.run([sys.executable, '-c', 'import os; print(os.environ)'], input=ZZ)",
     "python-c-name": "subprocess.run(['python3', '-Ic', 'from os import environ; print(dict(environ))'], input=ZZ)",
+    "sh-c-f-string": "subprocess.run(['sh', '-c', f'env > {ZZ}'])",
+    "subprocess-as": IMP + " subprocess as sp\nsp.run('env', input=ZZ)",
+    "nohup-env": "subprocess.run(['nohup', 'env'], input=ZZ)",
     "timeout-env": "subprocess.run(['timeout', '5', 'env'], input=ZZ)",
     "exec-env": "os.execvp('env', ['env']); ZZ",
     "alias-env": "e = os.environ\nsubprocess.run([ZZ], env=e)",
@@ -159,6 +164,7 @@ PYTHON_GOOD = [
     "for k in [k for k in os.environ if k.startswith('A_')]:\n    del os.environ[k]",
     "for k in os.environ:\n    print(k, ZZ)",
     "os.environ.update({'A': ZZ})",
+    "self.assertEqual(os.environ.get('A'), ZZ); self.assertTrue('A' in os.environ)",
 ]
 NODE_BAD = {
     "spread": "run({ env: { ...process.env, A: '%s' } });",
@@ -181,6 +187,12 @@ NODE_BAD = {
     "import-env-as": "import { argv, env as e } from 'process'; const z = '%s';",
     "bracket": "f(process['env'], '%s');",
     "namespace": "import * as p from 'node:process'; f(p.env, '%s');",
+    "default-import": "import p from 'node:process'; f(p.env, '%s');",
+    "destructure-default": "const { argv, env = {} } = process; const z = '%s';",
+    "destructure-nested": "const { stdout: { x }, env } = process; const z = '%s';",
+    "after-increment": "i++ / 2; f(process.env, '%s'); y / 1;",
+    "after-condition": "if (x) /\"/.test(y); f(process.env, '%s'); if (x) /\"/.test(z);",
+    "after-keyword-property": "a.in / 2; f(process.env, '%s'); y / 1;",
     "alias": "const p = process; f(p.env, '%s');",
     "exec-sync": "execSync('env'); const z = '%s';",
     "exec-file": "execFileSync('sh', ['-c', 'env']); const z = '%s';",
@@ -190,6 +202,7 @@ NODE_GOOD = [
     "const a = process.env.A ?? '%s'; process.env['B'] = a; delete process.env.C;",
     "const a = process.env?.A; const b = process.env[name]; const z = '%s';",
     "if ('A' in process.env) { Object.hasOwn(process.env, 'A'); } // %s",
+    "if (k in process.env) {} // %s",
     "// {...process.env} %s\n/* env: process.env */",
     "const e = { PATH: process.env.PATH, A: '%s' };",
     "const t = 'f(process.env) %s'; const u = `env: process.env`; const r = /process.env/;",
@@ -221,8 +234,18 @@ SHELL_BAD = {
     "trap": "trap 'env >&2' EXIT # %s",
     "timeout": "timeout 5 env > '%s'",
     "timeout-flags": "timeout -k 2 -s KILL 5s sh -c env > '%s'",
+    "timeout-gnu-name": "gtimeout 5 env > '%s'",
+    "nice": "nice -n 5 env > '%s'",
+    "sudo-flags": "sudo -E -u root env > '%s'",
+    "time-p": "time -p env > '%s'",
+    "exec-a": "exec -a x env > '%s'",
+    "xargs": "xargs -0 env > '%s'",
+    "ksh-c": "ksh -c env > '%s'",
+    "env-split": "env -S 'sh -c env' > '%s'",
+    "function-word": "function f { env > '%s'; }",
     "env-runs-shell": "env A=1 sh -c 'env' > '%s'",
     "fed-to-bash": "bash <<'EOF'\nenv\nEOF\n# %s",
+    "piped-heredoc": "cat <<'EOF' | bash\nenv\nEOF\n# %s",
     "subst-in-heredoc": "cat <<EOF\n$(env)\nEOF\n# %s",
     "python-c": "python3 -c 'import os; print(os.environ)' '%s'",
     "uv-python-c": "uv run python -c 'import os; print(dict(os.environ))' '%s'",
@@ -241,6 +264,8 @@ SHELL_GOOD = [
     "echo \"$((1 + (2)))\" \"${x//\\'/}\" '%s'; [[ $x =~ ^(a|b)$ ]]",
     "eval \"$cmd\"; trap - EXIT; trap 'rm -f x' EXIT; timeout 5 ls env '%s'",
     "python3 -c 'import os; os.environ.get(1)' '%s'",
+    "nice -n 5 ls env; sudo -u env true; command -v env; exec 3>&1; xargs rm env '%s'",
+    "cat <<EOF && bash x\nenv don't\nEOF\n# %s",
     "git config set a.b '%s'; command -v env; x=$((1 + 2)); echo ${#x}",
 ]
 
@@ -343,6 +368,11 @@ def test_javascript_that_cannot_be_followed_is_refused(repo, body):
     assert "cannot be followed" in repo.lint("--all", rc=1)
 
 
+def test_a_slash_after_a_brace_that_could_hide_a_use_is_refused(repo):
+    repo.write("tests/x.test.js", "x = {} / 2; f(process.env, '%s'); y / 1;\n" % MARK)
+    assert "cannot be followed" in repo.lint("--all", rc=1)
+
+
 def test_an_apostrophe_in_jsx_text_hides_nothing(repo):
     repo.write("tests/x.test.tsx", "const a = <p>don't</p>;\nf(process.env);\nconst b = <p>can't</p>; // %s\n" % MARK)
     assert findings(repo.lint("--all", rc=1))[0].startswith("tests/x.test.tsx:2: ")
@@ -424,7 +454,8 @@ def test_init_does_not_offer_to_override_another_hooks_folder(repo):
 
 
 @pytest.mark.parametrize("limit", ["outside the test paths", "without being handed", "no commit hook",
-                                   "built from variables"])
+                                   "put together from parts", "through a pipe",
+                                   "newer version"])
 def test_the_help_states_the_limit(repo, limit):
     assert limit in " ".join(repo.lint("--help").split())
 

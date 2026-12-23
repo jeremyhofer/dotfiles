@@ -10,72 +10,81 @@ from a log: test tools print a failed call's arguments and a failed assertion's 
 This check is a second defense. The first is to run the tests in a small environment.
 
 WHAT IT FINDS, in the test files (below). Each finding has a kind.
-  Python, read with `ast`. Every use of `os.environ` or `os.environb` (also `environ` imported from
-  os, `getattr(os, "environ")`, and a plain name assigned either) is a `use`, but for these forms,
-  which read or set single names, or take only names: `[...]`, `.get()`, `.pop()`, `.setdefault()`,
-  `.update()`, `in`, `not in`, `patch.dict(os.environ, ...)` without `as`, `sorted()`, `list()` or
-  `set()` of it or of `.keys()`, and a loop over its names that does not read each one's value.
-  Inside an `assert` statement or an argument of an `assert*` method each of these but `[...]` is an
-  `assert` finding: pytest prints the mapping when such an assert fails.
-  JavaScript and TypeScript, read as tokens (text in a string, a comment or a regular expression is
-  no code). Every use of `process.env` (also `process["env"]`, `env` taken or imported from
-  process) is a `use`, but for `.NAME`, `[...]` (read, assigned or deleted),
-  `Object.hasOwn(process.env, ...)` and `"A" in process.env`. A destructuring is a `use`.
-  Commands written as literals (`command`): `env` with no command, `printenv` with no name,
-  `export -p`, `declare -x`/`-p`, `typeset` the same, bare `set`; behind `timeout`, `env`,
-  `sh -c` (also `-lc`, `-ec`), `eval` and `trap`; and `python -c` text that uses the environment as
-  above. Read in: shell files, their `$(...)`, `${...:-$(...)}`, arrays, here-documents fed to a
-  shell or Python; Python argument lists, `os.system`, `os.popen`, `subprocess.run("...")` and
-  `shell=True`; JavaScript `exec`, `execSync`, `spawn`, `execFile` and their forms; a script held in
-  a Python string that starts with `#!`, or Python source that imports what it uses.
-  `unread`: a test in a language it cannot read (.bats .csh .fish .ksh .nu .pl .ps1 .rb .tcsh, or
-  such a `#!` line).
+  use      Python, read with `ast`: every use of `os.environ` or `os.environb` (also imported from
+           os, `getattr(os, "environ")`, and a plain name assigned either), but for these forms,
+           which read or set single names or take only names: `[...]`, `.get()`, `.pop()`,
+           `.setdefault()`, `.update()`, `in`, `not in`, `patch.dict(os.environ, ...)` without
+           `as`, `sorted()`, `list()` or `set()` of it or of `.keys()`, and a loop over its names
+           that does not read the value under each.
+           JavaScript and TypeScript, read as tokens (text in a string, a comment or a regular
+           expression is no code): every use of `process.env` (also `process["env"]`, and `env`
+           taken or imported from process), but for `.NAME`, `[...]` (read, assigned or deleted),
+           `Object.hasOwn(process.env, ...)` and `"A" in process.env`. A destructuring is a use.
+  assert   Python: each of those forms but `[...]` inside an `assert` statement, where pytest prints
+           the mapping on failure; and any other use there or in an argument of an `assert*` method.
+  command  A literal command that lists it: `env` with no command, `printenv` with no name,
+           `export -p`, `declare` or `typeset` bare or with `-x` or `-p`, bare `set`; also behind
+           `timeout`, `sudo`, `nice`, `xargs` and the like, in `sh -c` (`-lc`, `-ec`), `eval` and
+           `trap`; and `python -c` text with a use as above. Read in: shell files, their `$(...)`,
+           `${...:-$(...)}`, arrays, and here-documents fed to a shell or Python; Python argument
+           lists, `os.system`, `os.popen`, `subprocess.run("...")` and `shell=True`; JavaScript
+           `exec`, `spawn`, `execFile`, `execa` and their `Sync` forms; a script in a Python string
+           or a here-document that starts with `#!`; Python source in a Python string that imports
+           what it uses.
+  unread   A test in a language it cannot read (.bats .csh .fish .ksh .nu .pl .ps1 .rb .tcsh, or
+           such a `#!` line).
 A file it cannot parse or follow (a quote that never closes, a shell form it does not know) is
-refused by name, and no line of the list allows it.
+refused by name, and no line of the list allows it. That covers Python syntax newer than the python3
+that runs this check.
 
 WHAT IT MISSES. A pass does not show that no test copies the environment:
   - a copy made in a helper outside the test paths, or in a module it imports from one;
   - a child that inherits everything without being handed it (no `env=`);
   - a merge without conflicts, which runs no commit hook;
-  - a command built from variables, or a list made before the call that runs it;
-  - the values read one by one under names taken earlier (`names = list(os.environ)`, then
+  - a command built from variables or put together from parts (`+`, `%`, `.format`), a list made
+    before the call that runs it, and a program named outside a list (`os.execlp("env", ...)`);
+  - text that reaches a shell through a pipe (`echo env | sh`), `<<<`, `input=`, a file with no
+    `#!`, or another program (`ssh`, `find -exec`);
+  - values read one by one under names taken earlier (`names = list(os.environ)`, then
     `os.environ[n]` for each);
-  - other routes to the mapping: `process[key]`, `console.log(process)`, `/proc/self/environ`,
-    `os.__dict__`, a copy kept in an attribute, a second name for an alias;
-  - a command in a JavaScript string other than in the calls above, and `node -e` text;
+  - other routes to the mapping: `os.__dict__`, a copy kept in an attribute, `(process).env`,
+    `process[key]`, `console.log(process)`, `Bun.env`, `Deno.env`, `/proc/self/environ`;
+  - a command in a JavaScript string other than in the calls above; `node -e` or `perl -e` text;
+    Python text run by `exec()` that imports nothing;
   - test files in other languages (Go, Rust and the rest), and a `#!` line it does not know;
-  - in .tsx and .jsx, a brace expression between two quotation marks in the text of one line.
+  - in .tsx and .jsx, a brace expression in an element's text after `//`, or between two quotation
+    marks or backquotes.
 
 A finding is `path:line: what; cure: ...`. No value and no source line is ever printed.
 The cure: build the child's environment from a list of names, and print names only.
 
 THE LIST. `.env-copy-allow` at the repository root turns the check on; without it `--staged` passes
-and says nothing. Each line is `path kind count`: that file holds that many findings of that kind.
-    include: <glob>   also read these files as tests. A glob without a slash matches the file name
-                      at any depth; `*` in one with a slash also crosses slashes.
-    <path> <kind> <count>    the path may hold spaces.
-The list keeps no room. Refused: a finding in a file that is not listed; a count that is not the
-file's own today (above or below, or a line for a file that is gone), with the line to write; a
-file that cannot be followed; and a list that grew against the last commit (a new line, a higher
-count, an include line taken away) or is gone from a commit that had it. A renamed file takes its
-count to its new line. In a merge, a count that either side lowered stays lowered. The first list
-holds exactly today's findings, as does the repair of a committed list that cannot be read.
+and says nothing.
+    <path> <kind> <count>    that file holds that many findings of that kind. The path may hold spaces.
+    include: <glob>          also read these files as tests. A glob without a slash matches the file
+                             name at any depth; `*` in one with a slash also crosses slashes.
+The list keeps no room. Refused: a finding that is not listed; a count that is not the file's own
+today (above or below, or a line for a file that is gone), with the line to write; and a list that
+grew against the last commit (a new line, a higher count, an include line taken away) or is gone
+from a commit that had it. A renamed file takes its count to its new line. In a merge, a count that
+either side lowered stays lowered. The first list holds exactly today's findings, as does the
+repair of a committed list that cannot be read. Where a newer version of this check finds more in
+a listed file, the list does not grow for it: fix those findings.
 Two branches that each fix one finding of the same kind in one file both write the same lower
 count, so Git merges them with no conflict and the list claims one finding too many. The next
 commit is refused, whatever it changes, and names the line to write: put that line in it.
 
 TEST FILES: any file below a folder `tests`, `test`, `__tests__` or `e2e`, one named `test_*`,
 `test-*`, `*_test.*`, `*.test.*`, `*.spec.*` or `conftest.py`, and what an include line adds.
-Its language is told by its suffix, else by its `#!` line.
+Its language is told by its suffix, else by its `#!` line. Links are not followed.
 
-MODES. --staged reads the list and the test files from the index, so it judges what is committed.
-It reads every listed file, and the test files staged against HEAD; every test file where HEAD has
-no list it can read or an include line changed.
---all (the default) reads the working tree, tracked and untracked files that Git does not ignore;
-with no list it reports every finding. --init writes the list from today's findings, writes
-.githooks/pre-commit where the repository has no pre-commit gate of its own to add the call to, and
-says when Git does not run that hook. The hook it writes passes with a warning where the tool is not
-installed.
+MODES. --staged reads the list and the test files from the index, so it judges what is committed:
+every listed file, and the test files staged against HEAD; every test file where HEAD has no list
+it can read or an include line changed. --all (the default) reads the working tree, tracked and
+untracked files that Git does not ignore; with no list it reports every finding.
+--init writes the list from today's findings. Where the repository has a pre-commit gate it names
+the call to add; else it writes .githooks/pre-commit, which passes with a warning where the tool is
+not installed. It says when Git does not run .githooks/pre-commit in this clone, with the step.
 
 Exit 0 passed or off, 1 refused, 2 error (a check that did not run must not read as a pass).
 Python 3.9 syntax, standard library only.
@@ -83,22 +92,24 @@ Python 3.9 syntax, standard library only.
 from __future__ import annotations
 
 import ast
+import collections
 import fnmatch
 import os
 import re
+import shlex
 import subprocess
 import sys
 import textwrap
 import warnings
+from pathlib import Path
 
 SCRIPT = "env-copy-lint"
 LIST = ".env-copy-allow"
 TEST_DIRS = {"tests", "test", "__tests__", "e2e"}
 TEST_NAMES = ("test_*", "test-*", "*_test.*", "*.test.*", "*.spec.*", "conftest.py")
-SUFFIXES = dict.fromkeys((".py", ".pyi"), "python")
-SUFFIXES.update(dict.fromkeys((".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx"), "node"))
-SUFFIXES.update(dict.fromkeys((".sh", ".bash", ".zsh"), "shell"))
-SUFFIXES.update(dict.fromkeys((".bats", ".csh", ".fish", ".ksh", ".nu", ".pl", ".ps1", ".rb", ".tcsh"), "unread"))
+SUFFIXES = {suffix: language for language, suffixes in (
+    ("python", ".py .pyi"), ("node", ".js .mjs .cjs .ts .mts .cts .tsx .jsx"), ("shell", ".sh .bash .zsh"),
+    ("unread", ".bats .csh .fish .ksh .nu .pl .ps1 .rb .tcsh")) for suffix in suffixes.split()}
 KINDS = ("use", "assert", "command", "unread")
 CURE = "cure: build the environment from a list of names, and print names only"
 GATE = """#!/bin/sh
@@ -130,56 +141,58 @@ def shown(path):
 
 # --- commands, as a list of words ---------------------------------------------------------------
 
-SHELL_NAMES = {"sh", "bash", "zsh", "dash"}
+SHELL_NAMES = {"sh", "bash", "zsh", "dash", "ksh", "ash"}
 PYTHON_NAME = re.compile(r"python[\d.]*\Z")
+# Words of the shell that stand before a command, and programs that run the command given to them.
+KEYWORDS = {"!", "then", "do", "else", "elif", "if", "while", "until", "{", "}", "done", "fi", "coproc"}
+WRAPPERS = {"env", "builtin", "command", "doas", "exec", "gtimeout", "nice", "noglob", "nohup", "setsid", "stdbuf",
+            "sudo", "time", "timeout", "xargs"}
+FLAGS_WITH_A_VALUE = {"-a", "-C", "-g", "-I", "-k", "-s", "-u", "--chdir", "--group", "--kill-after", "--signal",
+                      "--unset", "--user"}
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(\[[^]]*\])?\+?=")
 
 
 def listing(words):
     """Does this command (name first) print the whole environment by itself?"""
-    name, args = os.path.basename(words[0]), words[1:]
-    if name == "env":
-        rest = env_command(args)
-        return rest == []
+    name, args = words[0], words[1:]
     flags = "".join(a[1:] for a in args if a[:1] in "-+")
     bare = all(a[:1] in "-+" for a in args)
-    if name == "printenv" or words[0] == "export":
+    if os.path.basename(name) == "printenv" or name == "export":
         return bare
-    if words[0] == "set":
+    if name == "set":
         return not args
-    return words[0] in ("declare", "typeset") and bare and (not args or "x" in flags or "p" in flags)
+    return name in ("declare", "typeset") and bare and (not args or "x" in flags or "p" in flags)
 
 
-def env_command(args):
-    """What `env ARGS` runs: the words of the command, [] where it lists, None where it starts
-    from a small environment or cannot be told."""
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg in ("-", "-i", "--ignore-environment") or arg.startswith("-S"):
+def wrapped(name, args):
+    """The words of the command that the wrapper NAME runs, None where it runs none or where `env`
+    starts from an empty environment."""
+    if name == "command" and args and re.match(r"-\w*[vV]", args[0]):
+        return None
+    i, timed = 0, name.endswith("timeout")
+    while i < len(args) and re.match(r"-|[^=\s]+=" if timed else r"-|[^=\s]+=|\d+\Z", args[i]):
+        if name == "env" and args[i] in ("-", "-i", "--ignore-environment"):
             return None
-        if arg in ("-u", "-C", "--unset", "--chdir"):
-            i += 2
-        elif arg.startswith("-") or re.match(r"[^=\s]+=", arg):
-            i += 1
-        else:
-            return args[i:]
-    return []
+        if name == "env" and args[i].startswith("-S"):
+            split = args[i][2:], args[i + 1:]
+            return wrapped(name, shlex.split(split[0] or "".join(split[1][:1])) + split[1][not split[0]:])
+        i += 2 if args[i] in FLAGS_WITH_A_VALUE else 1
+    return args[i + timed:]
 
 
 def command_findings(words, depth=0):
     """[what] for one command whose words are literal ("$" stands for one that is not)."""
+    while words and (words[0] in KEYWORDS or words[0] == "function" or ASSIGNMENT.match(words[0])):
+        words = words[2 if words[0] == "function" else 1:]
     if not words or depth > 20:
         return []
     name, args = os.path.basename(words[0]), words[1:]
-    if listing(words):
+    if name in WRAPPERS:
+        rest = wrapped(name, args)
+        if rest or name != "env" or rest is None:
+            return command_findings(rest or [], depth + 1)
+    if name == "env" or listing(words):
         return ["`{}` lists the whole environment".format(name)]
-    if name == "env":
-        return command_findings(env_command(args) or [], depth + 1)
-    if name == "timeout":
-        i = 0
-        while i < len(args) and args[i].startswith("-"):
-            i += 2 if args[i] in ("-k", "-s", "--kill-after", "--signal") else 1
-        return command_findings(args[i + 1:], depth + 1)
     code = None
     if name == "eval":
         code = " ".join(args)
@@ -192,8 +205,7 @@ def command_findings(words, depth=0):
         return [what for _line, _kind, what in shell_findings(code)]
     for at, word in enumerate(words):
         if PYTHON_NAME.match(os.path.basename(word)):
-            code = after_c(words[at + 1:])
-            return [what for _line, _kind, what in python_text(code)] if code is not None else []
+            return [what for _line, _kind, what in python_text(after_c(words[at + 1:]) or "")]
     return []
 
 
@@ -236,6 +248,7 @@ def literal(node):
 class Python:
     def __init__(self, tree):
         self.os_names, self.imported, self.subprocess_names = set(), set(), set()
+        self.runner_modules = {"subprocess", "asyncio"}
         self.judged = set()  # strings a command's finding already covers
         self.parents, self.scope_of, self.outer = {}, {}, {tree: None}
         stack = [(tree, tree)]
@@ -250,7 +263,11 @@ class Python:
                 self.parents[child] = node
                 stack.append((child, inner))
             if isinstance(node, ast.Import):
-                self.os_names.update(a.asname or a.name for a in node.names if a.name in ("os", "posix"))
+                for a in node.names:
+                    if a.name in ("os", "posix") or a.name == "os.path" and not a.asname:
+                        self.os_names.add(a.asname or a.name.split(".")[0])
+                    elif a.name in self.runner_modules:
+                        self.runner_modules.add(a.asname or a.name)
             elif isinstance(node, ast.ImportFrom) and node.module in ("os", "posix"):
                 for a in node.names:
                     if a.name in ("environ", "environb", "*"):
@@ -309,13 +326,13 @@ class Python:
         for read in ast.walk(loop):
             if isinstance(read, ast.Subscript) and isinstance(read.ctx, ast.Load):
                 holder, key = read.value, read.slice
-                key = getattr(key, "value", key) if type(key).__name__ == "Index" else key  # Python < 3.9
-            elif isinstance(read, ast.Call) and isinstance(read.func, ast.Attribute) and read.args \
-                    and read.func.attr in ("get", "pop", "setdefault") and not isinstance(self.parents[read], ast.Expr):
-                holder, key = read.func.value, read.args[0]
+            elif isinstance(read, ast.Call) and read.args and not isinstance(self.parents[read], ast.Expr) \
+                    and called(read) in ("get", "getenv", "pop", "setdefault"):
+                holder = self if called(read) == "getenv" else getattr(read.func, "value", read)
+                key = read.args[0]
             else:
                 continue
-            if self.is_environ(holder) and getattr(key, "id", None) in names:
+            if (holder is self or self.is_environ(holder)) and names & {getattr(n, "id", None) for n in ast.walk(key)}:
                 return False
         return True
 
@@ -341,13 +358,12 @@ class Python:
                 return None if isinstance(item, ast.withitem) and item.optional_vars else "other"
         return None
 
-    def asserted(self, node):
+    def asserted(self, node, methods):
+        """Is NODE inside an `assert` statement, or with METHODS an argument of an assert* method?"""
         while node in self.parents:
             node = self.parents[node]
-            if isinstance(node, ast.Assert):
-                return True
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
-                    and re.match(r"assert[A-Z]", node.func.attr):
+            if isinstance(node, ast.Assert) or methods and isinstance(node, ast.Call) \
+                    and isinstance(node.func, ast.Attribute) and re.match(r"assert[A-Z]", node.func.attr):
                 return True
         return False
 
@@ -355,7 +371,7 @@ class Python:
         for node in self.scope_of:
             if self.is_environ(node):
                 form = self.form(node)
-                if form != "subscript" and self.asserted(node):
+                if form != "subscript" and self.asserted(node, methods=form is None):
                     yield (node.lineno,) + ASSERT
                 elif form is None:
                     yield (node.lineno,) + USE
@@ -390,7 +406,7 @@ class Python:
         shell = any(w.arg == "shell" and getattr(w.value, "value", None) for w in node.keywords)
         if isinstance(func, ast.Attribute):
             module = getattr(func.value, "id", None)
-            runs = name in RUNNERS and (module in self.os_names or module in ("subprocess", "asyncio"))
+            runs = name in RUNNERS and (module in self.os_names or module in self.runner_modules)
         else:
             runs = name in self.subprocess_names
         text = literal(first) if first is not None else None
@@ -402,13 +418,13 @@ class Python:
             if isinstance(argv, (ast.List, ast.Tuple)) and argv.elts:
                 words = []
                 for element in argv.elts:
-                    word = element.value if isinstance(element, ast.Constant) else None
+                    word = literal(element)
                     if isinstance(element, ast.Attribute) and element.attr == "executable" \
                             and getattr(element.value, "id", None) == "sys":
                         word = "python3"
-                    words.append(word if isinstance(word, str) else "$")
+                    words.append("$" if word is None else word)
                 program = os.path.basename(words[0])
-                if program in ("env", "printenv", "timeout") or program in SHELL_NAMES \
+                if program in WRAPPERS or program in SHELL_NAMES or program == "printenv" \
                         or PYTHON_NAME.match(program):
                     for what in command_findings(words):
                         self.judged.update(argv.elts)
@@ -431,7 +447,7 @@ JS_SPACE = re.compile(r"\s+|//[^\n]*|/\*[\s\S]*?\*/")
 JS_QUOTED = re.compile(r"'((?:[^'\\\n]|\\[\s\S])*)'|\"((?:[^\"\\\n]|\\[\s\S])*)\"")
 JS_REGEX = re.compile(r"/(?![*/])(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
 JS_WORD = re.compile(r"[\w$]+")
-JS_PUNCT = re.compile(r"\.\.\.|\?\.|=>|[=!]==?|[\s\S]")
+JS_PUNCT = re.compile(r"\+\+|--|\.\.\.|\?\.|=>|[=!]==?|[\s\S]")
 
 
 class Script:
@@ -441,6 +457,7 @@ class Script:
     def __init__(self, text, jsx=False):
         self.text, self.jsx, self.at, self.line = text, jsx, 0, 1
         self.tokens = []
+        self.parens, self.condition = [], False  # for each open `(`, and the last closed: of an `if (`?
         if text.startswith("#!"):
             self.at = len(text.split("\n", 1)[0])
         self.read()
@@ -454,10 +471,11 @@ class Script:
         if not self.tokens:
             return False
         kind, value, _line = self.tokens[-1]
-        if kind == "punct":
-            return value in (")", "]") or (value == "!" and len(self.tokens) > 1
-                                           and self.tokens[-2][0] == "word")
-        return kind != "word" or value not in JS_WORDS
+        before = self.tokens[-2][:2] if len(self.tokens) > 1 else ("", "")
+        if kind == "word":
+            return value not in JS_WORDS or before in (("punct", "."), ("punct", "?."))
+        return kind != "punct" or value in ("]", "++", "--") or (value == ")" and not self.condition) \
+            or (value == "!" and before[0] == "word")
 
     def read(self, template=False, depth=0):
         """Tokens up to the end of the text, or in a template to the `}` that ends a `${`."""
@@ -488,6 +506,8 @@ class Script:
             elif char == "/" and not self.operator_next():
                 found = JS_REGEX.match(text, self.at)
                 if found:
+                    if self.tokens and self.tokens[-1][:2] == ("punct", "}") and "process" in found.group(0):
+                        raise Unfollowed  # after a block a regular expression, after an object a division
                     self.take(found.group(0))
                     self.tokens.append(("regex", "", line))
                     continue
@@ -501,6 +521,10 @@ class Script:
             if template and punct == "}" and not braces:
                 return
             braces += (punct == "{") - (punct == "}")
+            if punct == "(":
+                self.parens.append(self.tokens[-1:] and self.tokens[-1][1] in ("if", "while", "for", "with"))
+            elif punct == ")":
+                self.condition = bool(self.parens and self.parens.pop())
             self.tokens.append(("punct", punct, line))
         if template:
             raise Unfollowed
@@ -536,28 +560,33 @@ def node_findings(text, jsx=False):
 
     def process_end(i):
         """Where the expression for `process` that starts at I ends, or None."""
-        if value(i) in names and value(i - 1) not in ("as", "*"):
+        if value(i) in names:
             return i + 1
-        if value(i) == "require" and value(i + 1) == "(" and string(i + 2) in ("process", "node:process"):
+        if value(i) == "require" and value(i + 1) == "(" and string(i + 2) in modules:
             return i + 4
         return None
 
-    names = {"process"}
-    for i in range(len(tokens)):  # other names for the module
-        if value(i) == "as" and value(i - 1) == "*" and string(i + 3) in ("process", "node:process"):
-            names.add(value(i + 1))
+    names, modules, closes, opened = {"process"}, ("process", "node:process"), {}, []
+    for i in range(len(tokens)):
+        if value(i) == "{":
+            opened.append(i)
+        elif value(i) == "}" and opened:
+            closes[opened.pop()] = i
+        elif value(i) == "from" and string(i + 1) in modules:  # other names for the module
+            names.add(value(i - 1))
         elif value(i) == "=" and value(i + 1) == "process" and value(i + 2) not in (".", "[", "?."):
             names.add(value(i - 1))
+    names -= {"}", "*", None}
     for i, (kind, word, line) in enumerate(tokens):
         if word == "{" and kind == "punct":
             # `{ env } = process` and `import { env } from "process"`
-            close = next((j for j in range(i + 1, len(tokens)) if value(j) in ("{", "}")), None)
-            if close is None or value(close) != "}":
+            close = closes.get(i)
+            if close is None:
                 continue
             taken = any(value(j) == "env" and value(j - 1) in ("{", ",") for j in range(i + 1, close))
             source = (value(close + 1) == "=" and process_end(close + 2) is not None
                       and value(process_end(close + 2)) not in (".", "[", "?.")) \
-                or (value(close + 1) == "from" and string(close + 2) in ("process", "node:process"))
+                or (value(close + 1) == "from" and string(close + 2) in modules)
             if taken and source:
                 yield line, USE[0], "the whole of process.env"
             continue
@@ -579,7 +608,8 @@ def node_findings(text, jsx=False):
             continue
         before = i - 2 if value(i - 1) == "." and value(i - 2) in ("globalThis", "global") else i
         if value(before - 1) == "in" and (string(before - 2) is not None or (
-                value(before - 2) is not None and value(before - 3) not in ("const", "let", "var", "("))):
+                value(before - 2) is not None and value(before - 3) not in ("const", "let", "var")
+                and (value(before - 4), value(before - 3)) != ("for", "("))):
             continue
         if value(before - 1) == "(" and value(before - 2) == "hasOwn" and value(before - 4) == "Object" \
                 and value(end) == ",":
@@ -589,9 +619,7 @@ def node_findings(text, jsx=False):
 
 def node_command(name, tokens, at):
     """The findings of a call that runs a literal command."""
-    if name not in ("exec", "execSync", "spawn", "spawnSync", "execFile", "execFileSync", "execa", "execaSync"):
-        return []
-    if at >= len(tokens) or tokens[at][0] != "str":
+    if not re.match(r"(exec|spawn|execFile|execa)(Sync)?\Z", name) or at >= len(tokens) or tokens[at][0] != "str":
         return []
     if name in ("exec", "execSync"):
         return [what for _line, _kind, what in shell_findings(tokens[at][1])]
@@ -607,9 +635,6 @@ def node_command(name, tokens, at):
 
 # --- shell --------------------------------------------------------------------------------------
 
-KEYWORDS = {"!", "then", "do", "else", "elif", "if", "while", "until", "{", "}", "time", "exec", "command",
-            "sudo", "nohup", "noglob", "builtin", "done", "fi"}
-ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(\[[^]]*\])?\+?=")
 HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([\w.-]+))(?=[\s;&|<>()`]|\Z)")
 
 
@@ -630,6 +655,11 @@ class Shell:
         self.at += count
         self.line += piece.count("\n")
         return piece
+
+    def line_end(self):
+        """Take what is left of the line, without its newline."""
+        end = self.text.find("\n", self.at)
+        return self.take((len(self.text) if end < 0 else end) - self.at)
 
     def single(self, escapes=False):
         """The rest of a '...' string, or of $'...' where a backslash escapes."""
@@ -670,8 +700,7 @@ class Shell:
                 self.take()
                 self.group(")", depth + 1, comments, in_quotes)
             elif char == "#" and comments and start:
-                end = self.text.find("\n", self.at)
-                self.take((len(self.text) if end < 0 else end) - self.at)
+                self.line_end()
             else:
                 self.take()
             start = space
@@ -697,9 +726,10 @@ class Shell:
             self.take()
         return "$"
 
-    def quoted(self, depth):
+    def quoted(self, depth, end='"'):
+        """The rest of a "..." string, or with no END of a here-document's text."""
         out = []
-        while self.at < len(self.text) and not self.peek('"'):
+        while self.at < len(self.text) and not (end and self.peek(end)):
             if self.peek("\\"):
                 out.append(self.take(2)[1:])
             elif self.peek("$"):
@@ -710,16 +740,12 @@ class Shell:
                 out.append("$")
             else:
                 out.append(self.take())
-        if self.at >= len(self.text):
+        if end and self.at >= len(self.text):
             raise Unfollowed
-        self.take()
+        self.take(len(end))
         return "".join(out)
 
     def judge(self, words, line, documents):
-        while words and (words[0] in KEYWORDS or ASSIGNMENT.match(words[0])):
-            words = words[1:]
-        if not words:
-            return
         self.found += [(line, "command", what) for what in command_findings(words)]
         names = [os.path.basename(w) for w in words]
         for document in documents:
@@ -734,8 +760,7 @@ class Shell:
             while True:
                 if self.at >= len(self.text):
                     raise Unfollowed
-                end = self.text.find("\n", self.at)
-                row = self.take((len(self.text) if end < 0 else end) - self.at)
+                row = self.line_end()
                 self.take()
                 if (row.lstrip("\t") if document["tabs"] else row) == document["end"]:
                     break
@@ -751,16 +776,7 @@ class Shell:
             if not document["literal"] and not text.startswith("#!"):
                 # The outer shell runs what it substitutes, whoever reads the text.
                 inner = Shell(text)
-                while inner.at < len(text):
-                    if inner.peek("\\"):
-                        inner.take(2)
-                    elif inner.peek("$"):
-                        inner.dollar(0, True)
-                    elif inner.peek("`"):
-                        inner.take()
-                        inner.commands("`", 1)
-                    else:
-                        inner.take()
+                inner.quoted(0, end="")
                 found = found + inner.found
             self.found += [(start + line - 1, kind, what) for line, kind, what in found]
 
@@ -784,13 +800,14 @@ class Shell:
                     cases, pattern, words = cases + 1, True, []
             word = None
 
-        def end_command():
+        def end_command(piped=False):
             nonlocal words
             end_word()
             if not pattern:
                 mine = [d for d in waiting if d not in unjudged]
                 self.judge(words, line, mine)
-                unjudged.extend(mine)
+                if not piped:  # else the text may pass on to the next command
+                    unjudged.extend(mine)
                 words = []
 
         def add(piece):
@@ -821,8 +838,7 @@ class Shell:
                     self.documents(waiting)
                     waiting, unjudged = [], []
             elif char == "#" and word is None:
-                end = self.text.find("\n", self.at)
-                self.take((len(self.text) if end < 0 else end) - self.at)
+                self.line_end()
             elif char == "'":
                 add("")
                 self.take()
@@ -867,7 +883,7 @@ class Shell:
                 self.take(2)
                 pattern, words = cases > 0, []
             elif char in ";&|":
-                end_command()
+                end_command(piped=char == "|" and not self.peek("||"))
                 self.take()
             elif char == "(":
                 if word is None and self.peek("((") and not words:
@@ -907,14 +923,13 @@ def shell_findings(text):
     return reader.found
 
 
+READERS = {"python": python_findings, "node": node_findings, "shell": shell_findings}
+
+
 def script(text):
     """The findings of a script that starts with `#!`, by the interpreter that line names."""
     language = shebang(text)
-    if language == "shell":
-        return shell_findings(text)
-    if language == "python":
-        return python_text(text)
-    return list(node_findings(text)) if language == "node" else []
+    return python_text(text) if language == "python" else list(READERS.get(language, lambda _text: [])(text))
 
 
 def shebang(text):
@@ -935,18 +950,13 @@ def findings(path, data):
     text = data.decode("utf-8", errors="replace").lstrip("\ufeff")
     suffix = os.path.splitext(path)[1].lower()
     language = SUFFIXES.get(suffix) or shebang(text)
+    if language == "unread":
+        return [(1, "unread", "a test in a language this check cannot read")]
+    if not language:
+        return []
     try:
-        if language == "python":
-            found = python_findings(text)
-        elif language == "node":
-            found = node_findings(text, suffix in (".tsx", ".jsx"))
-        elif language == "shell":
-            found = shell_findings(text)
-        elif language == "unread":
-            found = [(1, "unread", "a test in a language this check cannot read")]
-        else:
-            return []
-        return sorted(found)
+        jsx = {"jsx": True} if suffix in (".tsx", ".jsx") else {}
+        return sorted(READERS[language](text, **jsx))
     except SyntaxError as e:
         return [(e.lineno or 1, None, UNPARSED)]
     except (ValueError, RecursionError, MemoryError):
@@ -1018,31 +1028,24 @@ def tree_files(staged, includes, only=None):
     out = {}
     for path in records(git("ls-files", "-z", "-co", "--exclude-standard")):
         if is_test(path, includes) and os.path.isfile(path) and not os.path.islink(path):
-            with open(path, "rb") as handle:
-                out[path] = handle.read()
+            out[path] = Path(path).read_bytes()
     return out
 
 
 def current_list(staged):
     """The list's text, None where there is none."""
-    if staged:
-        files = index_files()
-        if LIST not in files:
-            return None
-        if files[LIST] is None:
-            raise Refusal("{} is not a regular file".format(LIST))
-        return read_blobs([files[LIST]])[0].decode("utf-8", errors="replace")
-    if not os.path.lexists(LIST):
-        return None
-    if os.path.islink(LIST) or not os.path.isfile(LIST):
+    blob = index_files().get(LIST, "") if staged else ""
+    if blob is None or not staged and os.path.lexists(LIST) and (os.path.islink(LIST) or not os.path.isfile(LIST)):
         raise Refusal("{} is not a regular file".format(LIST))
-    with open(LIST, "rb") as handle:
-        return handle.read().decode("utf-8", errors="replace")
+    if staged:
+        data = read_blobs([blob])[0] if blob else None
+    else:
+        data = Path(LIST).read_bytes() if os.path.exists(LIST) else None
+    return None if data is None else data.decode("utf-8", errors="replace")
 
 
-def parse_list(text, strict=True):
-    """(include globs, {(path, kind): count}), or None for a list that cannot be read where not
-    STRICT. A line that cannot be read is named by its number only."""
+def parse_list(text):
+    """(include globs, {(path, kind): count}). A line that cannot be read is named by its number only."""
     includes, counts = [], {}
     for number, line in enumerate(text.split("\n"), 1):
         line = line.strip()
@@ -1053,8 +1056,6 @@ def parse_list(text, strict=True):
             continue
         found = re.match(r"(.*\S)\s+({})\s+([1-9]\d{{0,8}})\Z".format("|".join(KINDS)), line)
         if not found or (found.group(1), found.group(2)) in counts:
-            if not strict:
-                return None
             raise Refusal("{} line {}: not `include: <glob>` or `path kind count` (kinds: {}), or listed "
                           "twice".format(LIST, number, ", ".join(KINDS)))
         counts[found.group(1), found.group(2)] = int(found.group(3))
@@ -1065,7 +1066,10 @@ def committed_list(rev):
     """The list at REV, or None where it has none or one that cannot be read: a normal commit can
     then repair it, under the rules for a first list."""
     data = git("cat-file", "blob", "{}:{}".format(rev, LIST), check=False)
-    return None if data is None else parse_list(data.decode("utf-8", errors="replace"), strict=False)
+    try:
+        return None if data is None else parse_list(data.decode("utf-8", errors="replace"))
+    except Refusal:
+        return None
 
 
 def had_list():
@@ -1099,8 +1103,7 @@ def parents():
         revs.append("HEAD")
     merge = git("rev-parse", "--git-path", "MERGE_HEAD").decode().strip()
     if os.path.isfile(merge):
-        with open(merge) as handle:
-            revs += handle.read().split()
+        revs += Path(merge).read_text().split()
     return revs
 
 
@@ -1144,12 +1147,8 @@ def say(message):
 
 
 def scan(files):
-    out = {}
-    for path, data in files.items():
-        found = findings(path, data)
-        if found:
-            out[path] = found
-    return out
+    found = {path: findings(path, data) for path, data in files.items()}
+    return {path: here for path, here in found.items() if here}
 
 
 def check(staged):
@@ -1220,11 +1219,7 @@ def init(includes):
     broken = {p: v for p, v in found.items() if v[0][1] is None}
     for path in sorted(broken):
         report(path, broken[path])
-    counts = {}
-    for path, here in found.items():
-        for _line, kind, _what in here:
-            if kind:
-                counts[path, kind] = counts.get((path, kind), 0) + 1
+    counts = collections.Counter((path, f[1]) for path, here in found.items() for f in here if f[1])
     with open(LIST, "x", encoding="utf-8", errors="surrogateescape") as handle:
         handle.write("# env-copy-lint: the test files that still take the whole environment: path, kind, count.\n"
                      "# A line or a count may only go away or go down. `env-copy-lint --help` has the rest.\n")
@@ -1238,8 +1233,7 @@ def init(includes):
         say("add this to the commit gate in {}: env-copy-lint --staged".format(gates[0]))
     else:
         os.makedirs(".githooks", exist_ok=True)
-        with open(".githooks/pre-commit", "x", encoding="utf-8") as handle:
-            handle.write(GATE)
+        Path(".githooks/pre-commit").write_text(GATE, encoding="utf-8")
         os.chmod(".githooks/pre-commit", 0o755)
         say("wrote .githooks/pre-commit, which calls env-copy-lint --staged. Commit it too.")
     inactive = hook_state() if not gates or gates[0] == ".githooks/pre-commit" else None
