@@ -324,6 +324,39 @@ def test_working_since_is_never_later_than_the_spells_start(fleet, status, at, w
     assert snap(fleet, T0 + 30)["workingSince"] == want, "and it stays there"
 
 
+def shell_turn(fleet):
+    """A turn that began at T0-100, seen working, whose record then says `shell`."""
+    record(fleet, "busy", at=T0 - 100); interrupted(fleet, 100)
+    assert snap(fleet, T0 - 99)["workingSince"] == T0 - 100
+    record(fleet, "shell", at=T0 - 60)
+    assert snap(fleet, T0 - 45)["activity"] == "working"
+
+
+@pytest.mark.parametrize("unread", [False, True], ids=["read-throughout", "an-unread-pass-between"])
+def test_quiet_time_inside_an_open_turn_does_not_move_working_since(fleet, unread):
+    shell_turn(fleet)
+    assert snap(fleet, T0 + 75)["activity"] == "tasks"
+    assert snap(fleet, T0 + 80)["activity"] == "tasks"
+    if unread:
+        bad_record(fleet)
+        record(fleet, "compacting", at=T0 - 60)
+        assert snap(fleet, T0 + 90)["activity"] == "unknown"
+        (fleet.pids / "7.json").unlink()
+        record(fleet, "shell", at=T0 - 60)
+    interrupted(fleet, -95)
+    seat = snap(fleet, T0 + 100)
+    assert (seat["activity"], seat["workingSince"]) == ("working", T0 - 100), seat
+
+
+def test_a_turn_after_an_ended_one_moves_working_since_under_a_shell_record(fleet):
+    shell_turn(fleet)
+    fleet.transcript("s-a", "ended")
+    assert snap(fleet, T0 + 75)["activity"] == "tasks"
+    interrupted(fleet, -95)
+    seat = snap(fleet, T0 + 100)
+    assert (seat["activity"], seat["workingSince"]) == ("working", T0 + 75), seat
+
+
 # ================================================================= one spell, one rule
 
 READ, UNREAD, UNREAD_SEAT = "read", "unread-pass", "seat-unknown-pass"
@@ -886,14 +919,14 @@ def test_a_shell_record_beside_a_turn_with_no_end_reads_as_the_turn_does(fleet, 
     assert snap(fleet)["activity"] == want
 
 
-def test_status_and_the_notice_do_not_call_a_running_turn_tasks(fleet):
+def test_status_calls_a_running_turn_working_and_the_notice_still_names_its_shell(fleet):
     seat_with_tasks(fleet, "shell", "idle")
     (fleet.transcripts / (JOB_SESSION + ".jsonl")).write_text(json.dumps(
         {"type": "user", "timestamp": stamp(int(time.time())), "message": {"content": "go"}}) + "\n")
     assert now_snap(fleet)["activity"] == "working"
     _r, line = status_line(fleet)
     assert "  working " in line, line
-    assert SAYS not in fleet.fc("down", "--dry-run", SEAT).out
+    assert SAYS in fleet.fc("down", "--dry-run", SEAT).out
 
 
 def test_a_shell_record_with_no_transcript_is_unknown(fleet):
@@ -910,12 +943,42 @@ def test_a_shell_records_time_never_dates_the_start_of_work(fleet):
     assert seat["activity"] == "working" and seat["workingSince"] <= T0, seat
 
 
-@pytest.mark.parametrize("name", ["\u00b2", "1\u00b2", "9" * 30], ids=["superscript", "digit-and-superscript", "huge"])
+@pytest.mark.parametrize("name", ["\u00b2", "1\u00b2"], ids=["superscript", "digit-and-superscript"])
 def test_an_odd_record_name_ends_no_pass(fleet, name):
     record(fleet, "idle"); fleet.transcript("s-a", "ended")
     (fleet.pids / (name + ".json")).write_text("{not json")
     seat = snap(fleet)
     assert seat["activity"] == "unknown" and "cannot be read" in seat["activityWhy"], seat
+
+
+@pytest.mark.parametrize("name", ["4999999999", "9" * 30], ids=["ten-digits", "huge"])
+def test_a_bad_record_whose_number_no_process_can_have_is_passed_over(fleet, name):
+    record(fleet, "idle"); fleet.transcript("s-a", "ended")
+    (fleet.pids / (name + ".json")).write_text("{not json")
+    assert snap(fleet)["activity"] == "idle"
+
+
+@pytest.mark.parametrize("name", ["4999999999", "9" * 30], ids=["ten-digits", "huge"])
+def test_a_number_no_process_can_have_is_never_asked_of_the_system(fleet, name):
+    """With no /proc, as on macOS, asking whether such a process runs raises OverflowError."""
+    fleet.mp.setattr(fleet.q, "PROC", fleet.pids / "no-proc")
+    assert fleet.q.may_hold(fleet.pids / (name + ".json")) is False
+
+
+def test_a_record_nested_too_deep_to_parse_is_unreadable_and_ends_no_snapshot(fleet):
+    record(fleet, "idle"); fleet.transcript("s-a", "ended")
+    (fleet.pids / "7.json").write_text("[" * 200000)
+    fleet.proc_alive(7, 555)
+    seat = snap(fleet)
+    assert seat["activity"] == "unknown" and "cannot be read" in seat["activityWhy"], seat
+    assert json.loads(fleet.snap.read_text())["sources"]["pidRecords"] == "error"
+
+
+def test_the_runner_reads_a_record_nested_too_deep_as_before(fleet):
+    """A stop's own reading is not changed: the record ends the pass, so nothing is stopped on it."""
+    (fleet.pids / "7.json").write_text("[" * 200000)
+    with pytest.raises(RecursionError):
+        fleet.q.read_pid_records_checked()
 
 
 def second_record(fleet, status, session):
@@ -941,6 +1004,20 @@ def test_subagent_transcripts_with_no_main_transcript_are_not_idle(fleet, entrie
     record(fleet, "idle", JOB_SESSION)
     subagent(fleet, entries)
     unknown_everywhere(fleet, "no transcript", "subagent")
+
+
+def test_an_empty_subagents_folder_is_not_called_subagent_transcripts(fleet):
+    record(fleet, "idle")
+    (fleet.transcripts / "s-a" / "subagents").mkdir(parents=True)
+    seat = snap(fleet)
+    assert seat["activity"] == "unknown" and "has a subagents folder" in seat["activityWhy"], seat
+
+
+def test_a_newest_line_longer_than_the_reader_reads_is_named_so(fleet):
+    record(fleet, "idle")
+    (fleet.transcripts / "s-a.jsonl").write_text(json.dumps({"type": "user", "x": "y" * 600_000}) + "\n")
+    seat = snap(fleet)
+    assert seat["activity"] == "unknown" and "longer than 512 KB" in seat["activityWhy"], seat
 
 
 def test_a_token_count_that_is_no_number_ends_no_snapshot(fleet):
@@ -1034,6 +1111,14 @@ def test_an_odd_reply_in_the_seats_transcript_refuses_its_stop_and_ends_no_pass(
     fleet.expect("r-b3", "refused", "working", "a reply that cannot be read lets no stop through")
 
 
+def test_a_reply_too_deep_to_parse_refuses_the_stop(fleet, too_deep):
+    stoppable(fleet)
+    add_line(fleet, '{"type": "assistant", "x": "DEEP-MARK"}\n')
+    fleet.plant("r-b6", "down", SEAT, HUB)
+    fleet.serve()
+    fleet.expect("r-b6", "refused", "working", "a turn that cannot be read lets no stop through")
+
+
 def breaks_on_read(fleet, session):
     """The transcript of SESSION opens and then fails to read."""
     real = fleet.q.open_transcript
@@ -1106,6 +1191,162 @@ def test_by_hand_the_verb_says_nothing_of_a_seat_without_tasks_or_for_the_runner
     assert SAYS not in fleet.fc(verb, "--dry-run", SEAT).out
     record(fleet, "shell", JOB_SESSION)
     assert SAYS not in fleet.fc(verb, "--dry-run", SEAT, env={"FLEET_VERB_FROM_RUNNER": "1"}).out
+
+
+@pytest.mark.parametrize("turn", ["ended", "open", "half-written", "none"])
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+def test_by_hand_the_verb_names_a_shell_record_whatever_the_transcript_says(fleet, verb, turn):
+    fleet.live_row("aaaa1111", SEAT, "done", JOB_SESSION)
+    record(fleet, "shell", JOB_SESSION)
+    path = fleet.transcripts / (JOB_SESSION + ".jsonl")
+    if turn == "open":
+        path.write_text(json.dumps({"type": "user", "timestamp": stamp(int(time.time())),
+                                    "message": {"content": "go"}}) + "\n")
+    elif turn != "none":
+        fleet.transcript(JOB_SESSION, "ended")
+    if turn == "half-written":
+        add_line(fleet, '{"type": "user", "mess', JOB_SESSION)
+    r = fleet.fc(verb, "--dry-run", SEAT)
+    assert SAYS in r.out, r
+
+
+# ================================================================= a prompt that may have been skipped
+
+def typed_at(age, content="hello"):
+    return {"type": "user", "timestamp": stamp(int(time.time()) - age), "message": {"content": content}}
+
+
+def reply_at(age):
+    return {"type": "assistant", "timestamp": stamp(int(time.time()) - age), "message": {"stop_reason": "end_turn"}}
+
+
+def odd(shape, age=60):
+    """The two shapes a runner pass could not read: a `message` that is no object, and a line too deep to
+    parse (too_deep). AGE is the string shape's own time; None leaves it out."""
+    if shape == "too-deep":
+        return ODD_LINES["too-deep"]
+    line = {"type": "user", "message": "please wait, I am typing"}
+    if age is not None:
+        line["timestamp"] = stamp(int(time.time()) - age)
+    return line
+
+
+def held_seat(fleet, *lines, seat=SEAT, session="s-a"):
+    """SEAT listed idle with LINES in its transcript, after a first line a day old. That one dates the
+    session's start before the suite's handoff pointer, which the handoff gate asks for."""
+    lines = (reply_at(86400), *lines)
+    fleet.live_row(seat[:4] + "1111", seat, "idle", session)
+    (fleet.transcripts / (session + ".jsonl")).write_text(
+        "".join((x if isinstance(x, str) else json.dumps(x)) + "\n" for x in lines))
+
+
+def ask(fleet, rid, requester=HUB, verb="down", **more):
+    fleet.plant(rid, verb, SEAT, requester)
+    path = fleet.qp(rid, "request", requester)
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), **more)))
+    fleet.serve()
+
+
+SHAPES = ["a-string", "too-deep"]
+
+
+@pytest.mark.parametrize("requester, more", [(HUB, {}), (HUB, {"human_ok": True}), (SEAT, {})],
+                         ids=["by-the-hub", "with-human-ok", "by-itself"])
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_line_that_may_be_a_prompt_refuses_the_stop(fleet, too_deep, shape, requester, more):
+    held_seat(fleet, reply_at(70), odd(shape), reply_at(50))
+    ask(fleet, "r-s1", requester, **more)
+    fleet.expect("r-s1", "refused", "presence", "a human may have typed it")
+    detail = fleet.result("r-s1", "detail")
+    assert "s-a.jsonl line 3 " in detail and "fleet-canonicals down %s" % SEAT in detail, detail
+    assert "--human-ok does not pass" in detail, detail
+
+
+def test_a_refresh_is_refused_as_a_down_is(fleet):
+    held_seat(fleet, odd("a-string"), reply_at(50))
+    ask(fleet, "r-s2", verb="refresh")
+    fleet.expect("r-s2", "refused", "presence", "a refresh ends the session too")
+
+
+@pytest.mark.parametrize("age", [400, 800, None, -600], ids=["past-the-hold", "inside-the-mark", "no-time", "ahead"])
+def test_a_line_holds_for_as_long_as_a_typed_prompt_protects(fleet, age):
+    held_seat(fleet, odd("a-string", age), reply_at(50))
+    ask(fleet, "r-s3")
+    fleet.expect("r-s3", "refused", "presence", "15 minutes, and a time that cannot be read counts as now")
+
+
+def test_a_line_whose_own_time_is_old_holds_nothing(fleet):
+    held_seat(fleet, odd("a-string", 1000), reply_at(50))
+    ask(fleet, "r-s4")
+    fleet.expect("r-s4", "done", "", "one old odd line never refuses every stop")
+
+
+@pytest.mark.parametrize("shape, age", [("a-string", None), ("too-deep", None), ("a-string", 60)],
+                         ids=["a-string-no-time", "too-deep", "a-string-fresh"])
+def test_a_line_before_an_old_line_holds_nothing(fleet, too_deep, shape, age):
+    held_seat(fleet, odd(shape, age), reply_at(1000))
+    ask(fleet, "r-s5")
+    fleet.expect("r-s5", "done", "", "a later line that old shows the odd one is older")
+
+
+def test_an_old_line_before_the_odd_one_releases_nothing(fleet, too_deep):
+    held_seat(fleet, reply_at(1000), odd("too-deep"), reply_at(50))
+    ask(fleet, "r-s6")
+    fleet.expect("r-s6", "refused", "presence", "only a later line dates it")
+
+
+def test_a_readable_prompt_after_the_line_rules_as_it_always_does(fleet, too_deep):
+    held_seat(fleet, odd("too-deep"), typed_at(400), reply_at(50))
+    ask(fleet, "r-s7")
+    assert "holds a live presence mark" in fleet.result("r-s7", "detail"), fleet.result_doc("r-s7")
+    ask(fleet, "r-s8", human_ok=True)
+    fleet.expect("r-s8", "done", "", "the readable prompt lets --human-ok pass")
+
+
+@pytest.mark.parametrize("line", [
+    {"type": "user", "message": ""}, {"type": "user", "message": None},
+    {"type": "user", "isMeta": True, "message": "x"}, {"type": "user", "isSidechain": True, "message": "x"},
+    {"type": "user", "isCompactSummary": True, "message": "x"}, {"type": "assistant", "message": {"user": 1},
+                                                              "stop_reason": "user"},
+    '{"x": "DEEP-MARK"}',
+], ids=["empty", "null", "meta", "sidechain", "compaction", "a-reply", "too-deep-without-the-word"])
+def test_a_line_the_runner_read_before_holds_nothing(fleet, too_deep, line):
+    held_seat(fleet, line, reply_at(50))
+    ask(fleet, "r-s9")
+    fleet.expect("r-s9", "done", "", "no pass failed on such a line")
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_the_way_the_refusal_names_still_stops_the_seat(fleet, shape):
+    """A line this deep for real, so that the terminal verb, a process of its own, meets it too."""
+    line = json.dumps(odd("a-string")) if shape == "a-string" else '{"type": "user", "x": ' + "[" * 200000
+    held_seat(fleet, typed_at(2000), line, reply_at(50))
+    r = fleet.fc("down", "--dry-run", SEAT)
+    assert r.status == 0 and "would stop" in r.out, r
+
+
+def test_the_human_recent_check_refuses_a_line_that_may_be_a_prompt(fleet):
+    held_seat(fleet, odd("a-string"), reply_at(50))
+    ctx = fleet.q.Pass(fleet.q.config())
+    why = fleet.q.check_human_recent({"verb": "down", "name": SEAT, "requester": HUB}, ctx, fleet.T)
+    assert why and "s-a.jsonl line 2 " in why and not isinstance(why, fleet.q.Wait), why
+
+
+def test_presence_show_names_each_seat_whose_stop_the_mark_cannot_clear(fleet):
+    held_seat(fleet, odd("a-string"), reply_at(50))
+    held_seat(fleet, typed_at(60), seat=OTHER, session="s-b")
+    breaks_on_read(fleet, "s-b")
+    problems = fleet.q.presence_here().problems
+    assert any(SEAT in x and "s-a.jsonl line 2 " in x for x in problems), problems
+    assert any(OTHER in x and "cannot be read" in x for x in problems), problems
+
+
+def test_the_refusal_of_an_unreadable_transcript_says_human_ok_cannot_pass_it(fleet):
+    stoppable(fleet)
+    breaks_on_read(fleet, "s-a")
+    ask(fleet, "r-s10", human_ok=True)
+    detail = fleet.result("r-s10", "detail")
+    assert "--human-ok does not pass" in detail and "fleet-canonicals down %s" % SEAT in detail, detail
 
 
 if __name__ == "__main__":

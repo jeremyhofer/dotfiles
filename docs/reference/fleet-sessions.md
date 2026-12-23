@@ -601,7 +601,7 @@ seat's line with both, such as `idle 34m`. The first row that matches a process 
 | any status but `waiting`, `busy`, `shell` and `idle`, or none | `unknown` |
 | a subagent transcript that cannot be read | `unknown` |
 | `waiting` | `blocked` (a permission prompt or an open question); `waitingFor` is kept as one short line |
-| `busy`, `idle` or `shell`, with a missing or unreadable transcript, or a newest line that cannot be parsed | `unknown` |
+| `busy`, `idle` or `shell`, with a missing or unreadable transcript, or a newest line that cannot be parsed or is longer than 512 KB | `unknown` |
 | `busy`, the turn ended | `tasks`: a subagent of the seat still runs |
 | `busy`, the turn not ended | `working` |
 | `idle` or `shell`, the turn ended, or not ended and its last line over 120 seconds old (interrupted, refused or cut off) | `shell`: `tasks`, since its background command still runs. `idle`: `tasks` beside an unfinished subagent, else `idle` |
@@ -627,11 +627,13 @@ said `busy` while a subagent ran a background command of its own.
 Of two live processes of one seat the busiest counts: `working`, `blocked`, `tasks`, then `idle`. With one
 `unknown` and none `working`, the seat is `unknown`. A seat that reads `idle` turns `unknown` while
 some pid record cannot be read. An unread source never reads as idle. The activity passes over such a record
-when no process has its number. It also does so when the number was reused: its process started after the
-file was last written. Two record files that give one `pid` count as two processes, so the busier shows.
+when no process has its number, or none can have it (ten digits or more). It also does so when the number
+was reused: its process started after the file was last written. A record nested too deep to parse counts as
+unreadable in the snapshot. A queued request's check that reads it ends the runner's pass, so it stops
+nothing. Two record files that give one `pid` count as two processes, so the busier shows.
 
-A `down` or `refresh` typed in a terminal first prints a `tasks` line for each seat whose activity is
-`tasks`, and goes on.
+A `down` or `refresh` typed in a terminal first prints a `tasks` line for each seat whose process record
+says `shell`, whatever its turn does. It does the same for each seat whose activity is `tasks`. It then goes on.
 
 A spell is one session, one activity and one `statusUpdatedAt`, which the snapshot keeps as
 `statusTime`. `activitySince` is carried while the session and the activity stay the same and that time
@@ -647,7 +649,10 @@ can go unseen. Its record time still shows that it happened. Like the rest of th
 snapshot, the activity is advisory. Measured on Claude Code 2.1.357: with only a subagent running, the
 record stayed `busy` for at least 112 seconds after the turn ended. `workingSince` is never later than
 the spell's real start. Where the record's time cannot date the start, it is the time of the last snapshot
-that read the seat. An `idle` or `shell` record's time never dates it. The runner's own stop checks do not apply the 120-second rule.
+that read the seat. An `idle` or `shell` record's time never dates that start by itself. A record's time
+can move on during a turn already seen. The earlier time then counts, which is not after the start. A
+`shell` record whose turn is quiet for over 120 seconds reads `tasks`; when the turn writes again under the
+same record, `workingSince` stays. The runner's own stop checks do not apply the 120-second rule.
 
 **Why a seat is idle.** A seat that stops with nothing of its own running records why, with
 `fleet-canonicals idle set` (its `--help` has the refusals and the events). The record is
@@ -958,8 +963,22 @@ and `presence show` names it:
 - a `presence.jsonl` that is a link or not a regular file.
 
 Where one seat's transcript opens and then fails to read, its typed prompts do not count, and the other
-seats are read as before. The runner refuses a `down` or `refresh` of that seat. A `message` or line of an
-odd shape counts as no typed prompt, and ends no runner pass.
+seats are read as before. The runner refuses a `down` or `refresh` of that seat.
+
+Two shapes of line may be a prompt and cannot be read. One is a `user` line whose `message` is no object.
+The other is a
+line with the word `user` that is nested too deep to parse. Neither ends a runner pass. The runner refuses a
+`down` or `refresh` of that seat, and serves the others. The refusal names the file and the line. The line
+holds for 15 minutes, the longest a typed prompt protects a seat:
+
+- a line whose own time is older than that holds nothing;
+- nor does a line followed by a line that is older than that;
+- a readable typed prompt after the line rules in its place, as any prompt does;
+- a line whose time cannot be read holds until one of these is true.
+
+`--human-ok` and a seat's own request do not pass it. A person can still stop the seat from a terminal with
+`fleet-canonicals down <name>`. `presence show` names each such seat, and each whose transcript fails to
+read.
 
 While a seat holds a live mark, `follow`, `request refresh` and `request down` for it are refused, with
 nothing queued. The runner refuses the same at take-up, whenever the request was queued. None is held to

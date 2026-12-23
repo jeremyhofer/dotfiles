@@ -235,7 +235,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     command still runs), `blocked 12m: permission prompt`, `idle 34m: waits for ...,
                     look again 06:00` or `idle 34m, NO REASON` (`idle`, below), or `activity ?
                     (<cause>)` where a source cannot be read, the newest line of a transcript cannot
-                    be parsed, or no process record names the seat. It changes no exit status.
+                    be parsed or is longer than 512 KB, or no process record names the seat. A seat
+                    that has run no turn shows a bare `activity ?`. It changes no exit status.
                     A live seat's line also shows its context use and its
                     Claude Code build (`claude 2.1.319`), flagged VERSION-DIFFERS when that is
                     not the build `claude --version` reports (advisory: refresh the seat), and
@@ -279,8 +280,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     ended, or started after the session did, and then nothing is signaled); its temp
                     root is kept. A stopped session whose row `claude rm` cannot delete is reported
                     and exits 0.
-                    Run from a terminal, `down` and `refresh` first name each seat whose own subagent
-                    or background command still runs, which they end (`tasks <name> ...`).
+                    Run from a terminal, `down` and `refresh` first name each seat that runs work of its
+                    own, which they end (`tasks <name> ...`): its process record says `shell` (a
+                    background command), or its turn has ended and its subagent or command still runs.
   refresh [--dry-run] [--stub [reason] | --force [reason]] <name>
                     stop that canonical and start it again as the fleet record declares it,
                     verifying BETWEEN the halves that its row really went away. Pre-flights
@@ -689,7 +691,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     mark and each clock start it read, and names every record it ignored and each file
                     it could not read. While a seat holds a live mark, `follow`, `request down` and
                     `request refresh` for it are refused (and the runner refuses the same at take-up;
-                    none is held to run when the mark ends); `--human-ok` passes it. A `refresh` or
+                    none is held to run when the mark ends); `--human-ok` passes it. The runner also
+                    refuses a `down` or `refresh` of a seat whose transcript fails to read, or holds a
+                    line of the last 15 minutes that may be a prompt and cannot be read; `--human-ok`
+                    does not pass that, and `show` names the seat. A `refresh` or
                     `down` typed in a plain terminal is never refused by it, and prints a line naming
                     the seat and the age. A seat clears its own mark when the human orders its park or
                     says he is leaving.
@@ -2306,8 +2311,8 @@ def activity_suffix(name: str) -> str:
 
 
 def tasks_notice(names: list, rows, verb: str) -> None:
-    """Before a `down` or `refresh` run from a terminal: one line for each of NAMES whose own subagent or
-    background command still runs, which the verb ends. It changes nothing the verb does. Skipped for the
+    """Before a `down` or `refresh` run from a terminal: one line for each of NAMES that runs work of its
+    own (the queue's seat_runs_tasks), which the verb ends. It changes nothing the verb does. Skipped for the
     runner's own run, which has already decided; inside a sandbox the processes cannot be seen."""
     q = queue_module()
     if os.environ.get("FLEET_VERB_FROM_RUNNER") or q is None:

@@ -291,7 +291,8 @@ the seat that recorded the wait, else `no-seat`. Lines are grouped by seat, with
 Left out: a branch `land` recorded as landed at that commit, a repository tagged `upstream`
 (--skip-tag replaces that tag), and a branch already integrated into the default branch. That last is
 decided by `git-branch-gone`'s own code, and any one of these tests finds it: its tree is the default
-branch's tree; it is an ancestor of the default branch; `git cherry` finds no patch of it missing, with no
+branch's tree; it is an ancestor of the default branch; `git cherry` finds no patch of it missing, with each
+patch there as often as the branch has it, no
 merge commit that the default branch lacks and the same patch ids when whitespace counts; or merging it
 changes nothing. The merge test does not count where a merge driver could hide an edit: Git's configuration
 sets merge.<name>.driver or merge.default, or a path that the branch changes or the default branch added

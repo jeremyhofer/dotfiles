@@ -3313,7 +3313,7 @@ def transcript_lines_backward(session_id: str, chunk: int = 512 * 1024):
 
 def last_typed_prompt_at(session_id: str) -> int | None:
     """Epoch seconds of the session's last typed prompt, however far back, or None when the
-    transcript holds none or cannot be read."""
+    transcript holds none or cannot be found. A read that fails raises OSError."""
     lines = transcript_lines_backward(session_id)
     return None if lines is None else last_typed_prompt_in_raw(lines)
 
@@ -3365,12 +3365,67 @@ def last_typed_prompt_in(tail: list[str]) -> int | None:
     return None
 
 
+def prompt_line_skipped(session_id: str, t: int) -> str:
+    """Where a line that may be a human's prompt is passed over, as "<file> line <n>", else "". Such a line
+    ended the runner's pass before the readers passed over it: a `user` line whose `message` is no object,
+    or a line with the word "user" that is nested too deep to parse. Read from the newest line back, to
+    the first of: such a line; a typed prompt that can be read, which rules as any prompt does; a time
+    older than a typed prompt protects a seat, since no earlier line is newer than that. So a line whose
+    own time cannot be read counts as new until a later line is that old. A read that fails raises
+    OSError."""
+    lines = transcript_lines_backward(session_id)
+    if lines is None:
+        return ""
+    protects = max(HUMAN_RECENT_SECONDS, PRESENCE_SECONDS)
+    for raw in lines:
+        try:
+            e = json.loads(raw.decode("utf-8", errors="replace"))
+        except RecursionError:
+            if b'"user"' in raw:
+                return transcript_place(session_id, raw)
+            continue
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        at = iso_epoch(e.get("timestamp"))
+        if at is not None and t - at > protects:
+            return ""
+        message = e.get("message")
+        if (e.get("type") == "user" and message and not isinstance(message, dict)
+                and not (e.get("isCompactSummary") or e.get("isMeta") or e.get("isSidechain"))):
+            return transcript_place(session_id, raw)
+        if at is not None and typed_prompt_text(e):
+            return ""
+    return ""
+
+
+def transcript_place(session_id: str, raw: bytes) -> str:
+    """"<file> line <n>" for the last line of the session's transcript that is RAW."""
+    path = transcript_hits(session_id)[0]
+    fh = open_transcript(path)
+    if fh is None:
+        return str(path)
+    with fh:
+        found = [n for n, line in enumerate(fh, 1) if line.rstrip(b"\n") == raw]
+    return f"{path} line {found[-1]}" if found else str(path)
+
+
+def skipped_refusal(name: str, where: str) -> str:
+    """Why a queued stop or refresh of NAME is refused where WHERE (prompt_line_skipped) may be a prompt."""
+    return (f"{where} cannot be read as a prompt (a `user` line whose `message` is no object, or a line nested "
+            f"too deep to parse), so it cannot be ruled out that a human just typed to '{name}'. --human-ok does "
+            f"not pass this. A person can still stop the seat from a terminal: `fleet-canonicals down {name}`. Or "
+            f"ask again once that line, or a later one, is more than {PRESENCE_SECONDS // 60} minutes old")
+
+
 def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
     """Hold a `down` or `refresh` while a human prompted the target within HUMAN_RECENT_SECONDS. No
     signal says a human is attached (the session record has no such field), so the age of the
     session's LAST TYPED PROMPT stands in for one; replace this with the real signal if one appears.
-    Where the session or its transcript cannot be found or read, nothing is held on this account: the
-    working check has already refused what it cannot read. Where the target's handoff pointer was
+    Where the session or its transcript cannot be found, nothing is held on this account: the
+    working check has already refused what it cannot read. A transcript that fails to read, and a line that
+    may be a prompt and cannot be read (prompt_line_skipped), refuse the request. Where the target's handoff pointer was
     recorded after that prompt, nothing is held either: the seat parked on what its human last said, so
     a stop carrying out that park (`follow`'s) is the human's own decision. A pointer that cannot be
     read, or whose stamp is not after the prompt, leaves the hold in place."""
@@ -3385,8 +3440,11 @@ def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
         return None
     try:
         at = last_typed_prompt_at(str(row.get("sessionId") or ""))
+        skipped = prompt_line_skipped(str(row.get("sessionId") or ""), ctx.t)
     except OSError:
         return (f"'{req['name']}''s transcript cannot be read, so a human's recent prompt cannot be ruled out")
+    if skipped:
+        return skipped_refusal(req["name"], skipped)
     if at is None:
         return None
     pointer = handoff_set_at(req["name"])
@@ -3589,8 +3647,10 @@ def may_hold(path: Path) -> bool:
     """May the pid record at PATH, which cannot be read, belong to a running process? The file's name is
     the process number. No when no process has that number, or the one that has it started after the file
     was last written: the number was then reused. A name that is no number cannot be ruled out."""
-    if not re.fullmatch(r"[0-9]{1,9}", path.stem):      # `isdigit` takes `²`, which `int` refuses
+    if not re.fullmatch(r"[0-9]+", path.stem):      # `isdigit` takes `²`, which `int` refuses
         return True
+    if len(path.stem.lstrip("0")) > 9:
+        return False        # no process has such a number
     if not pid_alive(int(path.stem), ""):
         return False
     born = started_epoch(int(path.stem))
@@ -3634,7 +3694,8 @@ def read_pid_records_checked(skip_special: bool = False) -> tuple[list[tuple[Pat
     cannot be read or parsed (it could be the one that names a seat). A record that vanishes between
     the listing and the read is not unread: Claude Code removes it when its process ends. With SKIP_SPECIAL,
     for the snapshot, a record that is not a regular file is not opened and counts as unread. A queued
-    request's checks leave it False."""
+    request's checks leave it False. With it, a record nested too deep to parse counts as unread too; without
+    it, such a record raises and ends the runner's pass, so no stop rests on a list that leaves it out."""
     records: list[tuple[Path, object]] = []
     try:
         files = sorted(PID_RECORDS.glob("*.json"))
@@ -3650,6 +3711,10 @@ def read_pid_records_checked(skip_special: bool = False) -> tuple[list[tuple[Pat
         except FileNotFoundError:
             continue
         except (OSError, ValueError):
+            complete = False
+        except RecursionError:
+            if not skip_special:
+                raise
             complete = False
     return records, complete
 
@@ -3779,9 +3844,9 @@ def unreadable_cause(ev: dict) -> str:
         return f"pid {pid}'s record gives {said}, which is not one this reads"
     if status != "waiting" and ev["ended"] is None:
         if ev["torn"]:
-            return f"the newest line of the transcript of pid {pid}'s session cannot be parsed"
+            return f"the newest line of the transcript of pid {pid}'s session cannot be parsed, or is longer than 512 KB"
         if ev["alone"]:
-            return f"pid {pid}'s session has no transcript, but has subagent transcripts"
+            return f"pid {pid}'s session has no transcript, but has a subagents folder"
         return f"the transcript of pid {pid}'s session cannot be read" + folder_cause(ev["lost"])
     if ev["subagents"] == "unread":
         return f"a subagent's transcript of pid {pid}'s session cannot be read" + folder_cause(ev["unread_at"])
@@ -3816,7 +3881,8 @@ def seat_activity(records: list[dict], unread: list[str], t: int) -> tuple[str, 
     """(the seat's activity, the records that show it, what could not be read) from the records of its live
     processes: the busiest of them. With one unknown and none working it is unknown; so is an `idle` where
     some pid record could not be read (UNREAD), since it could be a second process at work."""
-    rated = [(*process_activity(seat_evidence(r["pid"], r, t), t), r) for r in records]
+    seen = [(r, seat_evidence(r["pid"], r, t)) for r in records]
+    rated = [(*process_activity(ev, t), dict(r, openTurn=ev["ended"] is False)) for r, ev in seen]
     kinds = {a for a, _c, _r in rated}
     if "working" in kinds:
         activity = "working"
@@ -3841,11 +3907,12 @@ def seat_records(name: str, records: list[tuple[Path, object]], listed: tuple | 
 
 
 def seat_runs_tasks(name: str, listed: tuple | set | None = ()) -> bool:
-    """Is the seat's activity, read now, `tasks`? False where its processes cannot be seen (inside a
-    sandbox)."""
+    """Does a stop of the seat end work of its own, read now: a process record that says `shell`, whatever
+    the transcript says of the turn, or the activity `tasks`? False where its processes cannot be seen
+    (inside a sandbox)."""
     records, unread = scan_pid_records()
     live = seat_records(name, records, listed)
-    return seat_activity(live, unread, now())[0] == "tasks"
+    return any(r.get("status") == "shell" for r in live) or seat_activity(live, unread, now())[0] == "tasks"
 
 
 # How long a subagent transcript whose end does not read as finished counts as a running subagent,
@@ -3974,7 +4041,8 @@ def activity_fields(records: list[dict], unread: list[str], before: dict, taken:
 
     `workingSince` is when the session's last `working` spell began, as far as the snapshots can tell.
     It is never later than that spell's real start, since a reason for being idle that is written in
-    the spell must not read as older than it. Where the record's time cannot date the start, it is the
+    the spell must not read as older than it. A `shell` record whose turn stays open reads `tasks` while it is
+    quiet (`openTurn` keeps that), and the spell goes on when the turn writes again. Where the record's time cannot date the start, it is the
     time of the last pass that read the seat. An `idle` or `shell` record's time never dates it. Where a record
     that was `idle` or `blocked` has a later time, the seat worked after the earlier one."""
     activity, shown, cause = seat_activity(records, unread, t)
@@ -3996,7 +4064,7 @@ def activity_fields(records: list[dict], unread: list[str], before: dict, taken:
         if cause:
             fields["activityWhy"] = one_line(cause, WHY_MAX)
         if last:
-            kept = {k: last[k] for k in ("activity", "activitySince", "statusTime") if k in last}
+            kept = {k: last[k] for k in ("activity", "activitySince", "statusTime", "openTurn") if k in last}
             fields["lastRead"] = dict(kept, takenAt=last_taken)
     else:
         previous = last.get("activity")
@@ -4014,9 +4082,13 @@ def activity_fields(records: list[dict], unread: list[str], before: dict, taken:
         fields = {"activity": activity, "activitySince": since, "activitySessionId": session}
         if now_ms is not None:
             fields["statusTime"] = now_ms
+        if activity == "tasks" and any(r["openTurn"] and r.get("status") == "shell" for r in shown):
+            fields["openTurn"] = True
+        resumed = (previous == "tasks" and last.get("openTurn") is True and newest.get("status") == "shell"
+                   and not moved)
         if moved and (previous in ("idle", "blocked") or previous == activity == "working"):
             working = max(working or 0, min(last_ms // 1000, t))
-        if activity == "working" and (previous != "working" or working is None):
+        if activity == "working" and (working is None or (previous != "working" and not resumed)):
             if newest.get("status") in ("idle", "shell"):
                 dated = None
             first = dated if dated is not None else last_taken if last_taken is not None else t
@@ -4669,6 +4741,7 @@ class Presence:
         self.ignored: list[str] = []
         self.problems: list[str] = []
         self.unread: set[str] = set()       # seats whose transcript failed to read
+        self.skipped: dict[str, str] = {}   # seats with a line that may be a prompt (prompt_line_skipped)
 
     def age_of(self, name: str) -> int | None:
         """The age in seconds of NAME's mark when it holds the live one, else None."""
@@ -4768,6 +4841,7 @@ def presence_now(t: int, seats: list[str], rows: list[dict], cfg: dict[str, str]
 
     prompts: dict[str, int | None] = {}
     unread: set[str] = set()
+    skipped: dict[str, str] = {}
     for name in seats:
         ids = [str(r["sessionId"]) for r in rows or [] if isinstance(r, dict) and r.get("name") == name and r.get("sessionId")]
         ids = ids or snap.get(name, [])
@@ -4780,14 +4854,21 @@ def presence_now(t: int, seats: list[str], rows: list[dict], cfg: dict[str, str]
         for sid in dict.fromkeys(ids):
             try:
                 at = last_typed_prompt_at(sid)
+                where = prompt_line_skipped(sid, t)
             except Exception:       # noqa: BLE001 -- one seat's transcript never stops the others being read
                 unread.add(name)
                 continue
+            if where:
+                skipped[name] = where
             if at is not None and (best is None or at > best):
                 best = at
         prompts[name] = best
     mark = presence_scan(t, seats, prompts, as_list(cfg["request-any"]))
-    mark.unread = unread
+    mark.unread, mark.skipped = unread, skipped
+    mark.problems += [f"'{n}''s transcript cannot be read, so a queued down or refresh of it is refused"
+                      for n in sorted(unread)]
+    mark.problems += [f"'{n}': {w} may be a prompt that cannot be read, so a queued down or refresh of it is refused"
+                      for n, w in sorted(skipped.items())]
     return mark
 
 
@@ -4838,7 +4919,10 @@ def check_presence(req: dict, ctx: Pass, path: Path) -> str | None:
     P = ctx.presence()
     if req["name"] in P.unread:
         return (f"'{req['name']}''s transcript cannot be read, so it cannot be ruled out that the human is in "
-                "that seat")
+                "that seat. --human-ok does not pass this. A person can still stop the seat from a terminal: "
+                f"`fleet-canonicals down {req['name']}`")
+    if req["name"] in P.skipped:
+        return skipped_refusal(req["name"], P.skipped[req["name"]])
     age = P.age_of(req["name"])
     if age is None:
         return None

@@ -60,17 +60,22 @@ name that seats write for you>`. Without it, `idle set` and `land waits` accept 
 whole reason. Nothing else is needed: the snapshot's timer records the new keys once the apply has run.
 
 - **Activity.** Each live seat's line in `fleet-canonicals status` ends with `working`, `tasks`, `blocked`
-  or `idle` and for how long. `activity ?` means a source could not be read, and names it. Examples: a
-  half-written last line, a folder that cannot be read, no process record for the seat. A turn that ended
+  or `idle` and for how long. `activity ?` with a cause means a source could not be read, and names it.
+  Examples: a half-written last line, a folder that cannot be read, no process record for the seat. A bare
+  `activity ?` is a seat that has run no turn. A turn that ended
   with no end mark (interrupted, refused or cut off) reads as ended after 2 minutes.
 - **Spells.** A turn that no snapshot saw still starts a new spell. The activity is advisory, and the exit
   status is unchanged.
 - **Tasks.** A seat is in `tasks` when its turn has ended and its own subagent or background command still
   runs.
-- **`down` and `refresh`.** Which queued request goes ahead does not change. From a terminal, both first name
-  each seat whose own subagent or background command still runs, which they end.
+- **`down` and `refresh`.** A queued one goes ahead as before,
+  apart from the odd transcripts below. From a terminal, both first name each seat that runs work of its own,
+  which they end. That is a seat whose process record says `shell` (a background command). It is also one
+  whose turn has ended while its subagent still runs.
 - **Odd transcripts.** A line of an odd shape, or a transcript that fails to read, no longer ends the
-  runner's pass for every seat. A `down` or `refresh` of the seat that cannot be read is refused.
+  runner's pass for every seat. A queued `down` or `refresh` of a seat whose transcript cannot be read is
+  refused. So is one of a seat with a line of the last 15 minutes that may be a prompt and cannot be read. The
+  refusal names the line, and a person can still stop the seat from a terminal.
 - **Unread activity.** `status` shows `activity ?` with its cause, and `fleet-wait` says `idle seats NOT all
   watched`, also for a seat with no process record. The activity passes over the unreadable pid record of a process that no longer runs.
 - **A FIFO** under a transcript's name no longer hangs a reader. It reads as unreadable. A FIFO under a pid
