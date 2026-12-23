@@ -497,7 +497,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
 
   snapshot          write each seat's state (live, dead or unknown), and a live seat's context
                     use and activity (working, tasks, blocked, idle or unknown, and since when; a turn
-                    the human interrupted reads idle once it has been so for 2 minutes),
+                    with no end mark, as an interrupted one, reads idle once its last line is 2 minutes
+                    old),
                     to $FLEET_STATE/sessions.json, from the sessions list, Claude Code's
                     pid records, the daemon roster and the transcripts. Run every 15 s OUTSIDE
                     every sandbox by fleet-canonicals-snapshot.timer (macOS: the
@@ -651,8 +652,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     own running: its task, what it waits for, what it tried instead, and when it looks
                     again. `set` writes it to the caller's own $FLEET_REQUESTS/<seat>/idle.jsonl (the
                     folder says whose it is). Refused: a missing or empty part, one over 500 characters,
-                    a --tried that says only `none`, `nothing` or `n/a`, a --waits-for that names only
-                    the person (the configuration key `person-name`; "the human" and "the user" too),
+                    a --tried that says only `none`, `nothing` or `n/a` (with `yet` or `so far` too), a
+                    --waits-for that names the person (the configuration key `person-name`; "the human"
+                    and "the user" too) with fewer than two other words, a hyphenated one counting once,
                     and a --look-again that has passed or is more than 24 hours away. TIME is HH:MM, the
                     next time the clock here reads it, or YYYY-MM-DD HH:MM; `set` prints the day and
                     time it understood. EVENT ends the reason early, and is one a tool can check:
@@ -710,7 +712,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     reports an override active), up/resume in an untrusted workspace,
                     and any verb for a name a live process holds that the sessions list omits.
                     A stop of a session that is working waits, queued, until it is idle or
-                    stale. A down or refresh also waits while the seat's own subagent still runs
+                    stale. So does a down or refresh of a seat whose activity cannot be read (a pid
+                    record, a status word or a transcript). A down or refresh also waits while the seat's own subagent still runs
                     after its turn (activity `tasks`), and while its own background command does,
                     unless the seat has parked: then it goes ahead, and the result says that a
                     background command of the seat ended with it. Parked is the runner's handoff
@@ -761,8 +764,9 @@ configuration (file, then the variable that overrides each key):
   place-commit = true|false  FLEET_PLACE_COMMIT     commit placed files in the repository holding
                                                     the handoffs directory (default false)
   the request queue's keys (no variable overrides them; defaults in brackets):
-  person-name = <name>         the human's name; `idle set` and `land waits` refuse a wait that says no more [none]
-  unlanded-limit = <n>  [2]    `fleet-readout unlanded` marks a seat with more unlanded branches than this
+  person-name = <name>         the human's name; `idle set` and `land waits` refuse a wait that names only it [none]
+  unlanded-limit = <n>  [2]    `fleet-readout unlanded` marks a seat with more unlanded branches than this;
+                                     a branch contained in another doesn't count
   snapshot-max-age = <secs>  [45]    a session snapshot older than this is refused (FLEET_SNAPSHOT_MAX_AGE)
   context-window = <tokens>  [200000]  a seat's context window when its status line recorded none (the
                                      base's status line records the measured window per session, which

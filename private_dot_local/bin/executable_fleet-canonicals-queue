@@ -228,7 +228,8 @@ DEFAULTS = {
     "request-adhoc-max": "3",             # ad hoc sessions live at once; `none` (or empty): no cap
     "snapshot-max-age": "45",             # seconds before the session snapshot is too old to use
     "person-name": "",                    # the human's name: a wait that says no more than it is refused
-    "unlanded-limit": "2",                # `fleet-readout unlanded` marks a seat with more branches than this
+    # `fleet-readout unlanded` marks a seat with more branches than this; one contained in another doesn't count
+    "unlanded-limit": "2",
     "context-window": "200000",           # a seat's context window in tokens when its status line
                                           # recorded none and its launch model does not end in [1m]
                                           # (then 1,000,000)
@@ -2310,7 +2311,8 @@ IDLE_FILE = "idle.jsonl"
 WAITS_FILE = "waits.jsonl"
 PART_MAX = 500                   # characters of one part
 LOOK_AGAIN_SECONDS = 24 * 3600
-TRIED_NOTHING = ("", "none", "nothing", "n/a", "na")
+TRIED_NOTHING = ("", "none", "nothing", "na")     # a --tried, its words joined and TRIED_FILLER left out
+TRIED_FILLER = ("yet", "so", "far")
 # Words that, with the person's name, name no act, question or page.
 PERSON_WORDS = ("human", "person", "user", "operator")
 EMPTY_WORDS = frozenset("""a an and answer approval are am be blocked by decision for from go her his i in input is
@@ -2324,7 +2326,8 @@ TIME is HH:MM (the next time the clock reads it) or YYYY-MM-DD HH:MM, at most 24
 EVENT is answered:<question id>, landed:[<repository folder>:]<branch> or stop-ended:<id>."""
 WAITS_USAGE = """usage: land waits <branch> --for TEXT --look-again TIME [--as SEAT]
        land waits <branch> --clear [--as SEAT]
-TIME is HH:MM (the next time the clock reads it) or YYYY-MM-DD HH:MM, at most 24 hours away."""
+TIME is HH:MM (the next time the clock reads it) or YYYY-MM-DD HH:MM, at most 24 hours away.
+--clear ends the wait recorded from the same folder, and no other."""
 
 
 def idle_now() -> int:
@@ -2334,11 +2337,14 @@ def idle_now() -> int:
 
 
 def names_only_person(text: str, name: str) -> bool:
-    def words(s: str) -> list[str]:
-        return re.findall(r"[^\W_]+", re.sub(r"['\u2019]s\b", "", s.casefold()))
-    person = set(words(name)) | set(PERSON_WORDS)
-    said = words(text)
-    return any(w in person for w in said) and all(w in person or w in EMPTY_WORDS for w in said)
+    """Does TEXT name the person with fewer than two other words beside, a hyphenated one counting once?
+    One word ("to decide", "sign-off") does not say which act, question or page."""
+    def phrases(s: str) -> list[set[str]]:
+        found = re.findall(r"[^\W_]+(?:-[^\W_]+)*", re.sub(r"['\u2019]s\b", "", s.casefold()))
+        return [set(p.split("-")) for p in found]
+    person = set().union(set(PERSON_WORDS), *phrases(name))
+    said = phrases(text)
+    return any(p & person for p in said) and sum(not p <= person | EMPTY_WORDS for p in said) < 2
 
 
 def reason_problem(parts: dict, written: int, look_again: int, cfg: dict[str, str]) -> str | None:
@@ -2349,7 +2355,8 @@ def reason_problem(parts: dict, written: int, look_again: int, cfg: dict[str, st
             return f"{flag} is missing or empty"
         if len(text) > PART_MAX:
             return f"{flag} is over {PART_MAX} characters"
-        if flag == "--tried" and re.sub(r"[^a-z/]+", "", text.lower()).strip("/") in TRIED_NOTHING:
+        if flag == "--tried" and "".join(w for w in re.findall(r"[^\W_]+", text.casefold())
+                                         if w not in TRIED_FILLER) in TRIED_NOTHING:
             return "--tried says nothing was tried: say what else you looked at or did instead of waiting"
         if flag in ("--waits-for", "--for") and names_only_person(text, cfg.get("person-name", "")):
             return (f"{flag} names only the person: add the act, the question or the page that is waited for")
@@ -3167,7 +3174,7 @@ def transcript_tail(session_id: str) -> list[str] | None:
     if not session_id:
         return None
     hits = transcript_hits(session_id)
-    if not hits:
+    if not hits or not hits[0].is_file():      # a FIFO under the name is no transcript, and would block
         return None
     try:
         with open(hits[0], "rb") as fh:
@@ -3369,9 +3376,12 @@ def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
     return None
 
 
-def last_turn_entry(session_id: str) -> dict | None:
+def last_turn_entry(session_id: str, skip_asides: bool = False) -> dict | None:
     """The last main-thread entry that says where a turn stands: the turn's closing system line, an
-    assistant message or a user entry. {} when the transcript holds none, None when it cannot be read."""
+    assistant message or a user entry. {} when the transcript holds none, None when it cannot be read.
+    SKIP_ASIDES passes over a `user` line that starts no turn: one marked `isMeta` or
+    `queueTranscriptOnly` that names no `turnOrigin` (measured on Claude Code 2.1.357: a meta line that
+    does start a turn, such as a delivered message, names one)."""
     tail = transcript_tail(session_id)
     if tail is None:
         return None
@@ -3383,18 +3393,22 @@ def last_turn_entry(session_id: str) -> dict | None:
         if not isinstance(e, dict) or e.get("isSidechain"):
             continue
         typ = e.get("type")
+        if (skip_asides and typ == "user" and (e.get("isMeta") or e.get("queueTranscriptOnly"))
+                and not e.get("turnOrigin")):
+            continue
         if typ in ("assistant", "user") or (typ == "system" and e.get("subtype") in ("turn_duration",
                                                                                    "stop_hook_summary")):
             return e
     return {}
 
 
-def transcript_turn_ended(session_id: str) -> bool | None:
+def transcript_turn_ended(session_id: str, skip_asides: bool = False) -> bool | None:
     """True when the session's last turn ended, False when one is in progress, None when its
     transcript cannot be read. A turn has ended when the last main-thread entry is the turn's
     closing system line or an assistant message that stopped on end_turn; a user entry (a prompt or
-    a tool result) or an assistant tool call last means a turn is in progress."""
-    e = last_turn_entry(session_id)
+    a tool result) or an assistant tool call last means a turn is in progress. SKIP_ASIDES is
+    last_turn_entry's: the snapshot's activity asks it, and no stop check does."""
+    e = last_turn_entry(session_id, skip_asides)
     if not e:
         return None
     if e["type"] == "assistant":
@@ -3536,15 +3550,16 @@ ACTIVITIES = ("working", "blocked", "tasks", "idle")
 WAITING_FOR_MAX = 80
 
 
-# An interrupted turn writes a `user` line and no turn end, and the record says `idle` from then on. The
-# lag of an `idle` record behind a new turn lasts seconds, so past this age such a line is no new turn.
+# A turn that was interrupted, refused or cut off at a limit writes no turn end, and the record says
+# `idle` from then on. The lag of an `idle` record behind a new turn lasts seconds, so past this age no
+# line is a new turn's.
 INTERRUPT_SECONDS = 120
 
 
 def process_activity(record: dict, t: int | None = None) -> str:
     """One live process's activity, by the first rule that matches its record. T, the time now, is given
-    by the snapshot alone: it reads an old interrupted turn as `idle`, and the runner's stop checks
-    do not."""
+    by the snapshot alone: it passes over a line that starts no turn and reads an old turn with no end
+    as `idle`, and the runner's stop checks do neither."""
     status = record.get("status")
     if status == "waiting":
         return "blocked"
@@ -3552,19 +3567,19 @@ def process_activity(record: dict, t: int | None = None) -> str:
         return "tasks"
     if status not in ("busy", "idle"):
         return "unknown"
+    session, asides = str(record.get("sessionId") or ""), t is not None
     try:
-        ended = transcript_turn_ended(str(record.get("sessionId") or ""))
+        ended = transcript_turn_ended(session, asides)
     except Exception:       # noqa: BLE001 -- an entry of a shape the reader does not expect
         ended = None
-    if status == "busy":
-        return "tasks" if ended is True else "working"
     if ended is None:
         return "unknown"
+    if status == "busy":
+        return "tasks" if ended else "working"
     if ended:
         return "idle"
-    last = last_turn_entry(str(record.get("sessionId") or "")) if t is not None else None
-    if last and last.get("type") == "user":
-        at = iso_epoch(last.get("timestamp"))
+    if t is not None:
+        at = iso_epoch((last_turn_entry(session, asides) or {}).get("timestamp"))
         if at is None:
             return "unknown"
         if t - at > INTERRUPT_SECONDS:
@@ -3750,39 +3765,103 @@ def past_time(v, t: int, per_second: int = 1) -> int | None:
     return int(min(v, t * per_second) // per_second)
 
 
+def status_ms(v) -> int | None:
+    """A record's statusUpdatedAt as it is compared, in milliseconds; None when it is no time."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < math.inf:
+        return None
+    return int(v)
+
+
 def activity_fields(records: list[dict], complete: bool, before: dict, taken: int | None, t: int) -> dict:
     """A live seat's activity keys in the snapshot. BEFORE is its entry in the previous snapshot,
     taken at TAKEN; every value read from it is checked, since any seat can write that file.
 
-    `activitySince` is the record's statusUpdatedAt, carried while the session and the activity stay
-    the same, so a restart of the timer changes nothing. `busy` covers a turn and the tasks after it,
-    and `idle` lags behind a new turn: where the activity has changed and the status time is older
-    than the previous snapshot, the spell starts now. `workingSince` is when the session's last
-    `working` spell began, as far as the snapshots saw one. It is never later than the spell's real
-    start, since a reason for being idle that is written in the spell must not read as older than it:
-    where the record's time cannot date the start, it is the previous snapshot's time."""
+    A spell is one (session, activity, record's status time). The last pass that read the seat keeps
+    all three, as `activitySessionId`, `activity` with `activitySince`, and `statusTime`. A pass that
+    cannot read the activity (`unknown`) carries them on in `lastRead`, so one spell stays one spell
+    whatever single passes miss. A pass that reads it continues the spell while the session and the
+    activity are the same and the record's status time has not moved on. Otherwise a new spell
+    begins: at the record's time, or now where that time is older than the last pass that read the
+    seat, which makes it the time of an earlier change. So a restart of the timer changes nothing,
+    and a turn that no pass saw still starts a new spell.
+
+    `workingSince` is when the session's last `working` spell began, as far as the snapshots can tell.
+    It is never later than that spell's real start, since a reason for being idle that is written in
+    the spell must not read as older than it. Where the record's time cannot date the start, it is the
+    time of the last pass that read the seat. An `idle` record's time never dates it. Where a record
+    that was `idle` or `blocked` has a later time, the seat worked after the earlier one."""
     activity, shown = combined_activity(records, complete, t)
     newest = max(shown, key=lambda r: past_time(r.get("statusUpdatedAt"), t, 1000) or 0, default=None)
-    session = str((before.get("activitySessionId") if newest is None else newest.get("sessionId")) or "")
-    same = bool(session) and before.get("activitySessionId") == session
-    previous = before.get("activity") if same else None
-    since = past_time(before.get("activitySince"), t) if previous == activity else None
-    dated = None if newest is None else past_time(newest.get("statusUpdatedAt"), t, 1000)
-    changed = previous in ACTIVITIES and previous != activity
-    if changed and dated is not None and taken is not None and dated < taken:
-        dated = None                # the time of an earlier change, not of this one
-    if since is None:
-        since = t if dated is None else dated
-    fields = {"activity": activity, "activitySince": since, "activitySessionId": session}
+    read = activity in ACTIVITIES
+    held = str(before.get("activitySessionId") or "")
+    # A pass that cannot read the seat does not change whose spell it is.
+    session = held if held and not read else str((newest or {}).get("sessionId") or held)
+    same = bool(session) and held == session
+    last, last_taken = {}, None
+    if same and before.get("activity") in ACTIVITIES:
+        last, last_taken = before, taken
+    elif same and isinstance(before.get("lastRead"), dict):
+        last, last_taken = before["lastRead"], past_time(before["lastRead"].get("takenAt"), t)
     working = past_time(before.get("workingSince"), t) if same else None
-    if activity == "working" and (previous != "working" or working is None):
-        first = dated if dated is not None else taken if taken is not None else t
-        working = since if previous == "working" else first
+    if not read:
+        since = past_time(before.get("activitySince"), t) if same and before.get("activity") == activity else None
+        fields = {"activity": activity, "activitySince": t if since is None else since, "activitySessionId": session}
+        if last:
+            kept = {k: last[k] for k in ("activity", "activitySince", "statusTime") if k in last}
+            fields["lastRead"] = dict(kept, takenAt=last_taken)
+    else:
+        previous = last.get("activity")
+        now_ms, last_ms = status_ms(newest.get("statusUpdatedAt")), status_ms(last.get("statusTime"))
+        moved = now_ms is not None and last_ms is not None and now_ms > last_ms
+        since = past_time(last.get("activitySince"), t) if previous == activity and not moved else None
+        dated = past_time(newest.get("statusUpdatedAt"), t, 1000)
+        changed = previous in ACTIVITIES and previous != activity
+        if changed and dated is not None and last_taken is not None and dated < last_taken:
+            dated = None            # the time of an earlier change, not of this one
+        if previous == activity and since is not None:
+            now_ms = max(filter(None, (now_ms, last_ms)), default=None)
+        if since is None:
+            since = t if dated is None else dated
+        fields = {"activity": activity, "activitySince": since, "activitySessionId": session}
+        if now_ms is not None:
+            fields["statusTime"] = now_ms
+        if moved and (previous in ("idle", "blocked") or previous == activity == "working"):
+            working = max(working or 0, min(last_ms // 1000, t))
+        if activity == "working" and (previous != "working" or working is None):
+            if newest.get("status") == "idle":
+                dated = None
+            first = dated if dated is not None else last_taken if last_taken is not None else t
+            working = since if previous == "working" else first
     if working is not None:
         fields["workingSince"] = working
     if activity == "blocked":
         fields["waitingFor"] = one_line(newest.get("waitingFor"))
     return fields
+
+
+def unread_activity(name: str, listed: tuple = ()) -> "Wait | None":
+    """For a `down` or `refresh`: a Wait that names what keeps the seat's activity from being read, or
+    None when every pid record and each live process of the seat can be read. The turn's rules alone
+    would not see a running subagent, so the request waits. A seat whose process is gone, with every
+    record read, has nothing unread. Nor has an `idle` process whose session has no transcript file: it
+    has run no turn, and the turn's rules decide. LISTED holds the session ids of its live rows."""
+    records, complete = read_pid_records_checked()
+    why = ""
+    if not complete:
+        read = {f for f, _d in records}
+        bad = sorted(str(f) for f in PID_RECORDS.glob("*.json") if f not in read)
+        why = f"a pid record cannot be read ({bad[0] if bad else PID_RECORDS})"
+    by_pid = {d["pid"]: d for _f, d in records if isinstance(d, dict) and isinstance(d.get("pid"), int)}
+    for pid, _sid, _desc in live_pid_entries(name, records, listed):
+        record = by_pid[pid]
+        status = record.get("status")
+        unrun = status == "idle" and not transcript_hits(str(record.get("sessionId") or ""))
+        if not why and not unrun and process_activity(record) == "unknown":
+            why = (f"the transcript of pid {pid}'s session cannot be read" if status in ("busy", "idle")
+                   else f"pid {pid}'s record gives the status '{one_line(str(status))}', which is not one this reads")
+    if not why:
+        return None
+    return Wait(f"'{name}''s activity cannot be read, so work in flight cannot be ruled out: {why}")
 
 
 def check_live_process(req: dict, ctx: Pass, path: Path) -> str | None:
@@ -3798,6 +3877,9 @@ def check_live_process(req: dict, ctx: Pass, path: Path) -> str | None:
     if not holders:
         return None
     if req["verb"] in STOPPING:
+        unread = unread_activity(req["name"])
+        if unread:
+            return unread
         session = tasks_session(req["name"])
         running = None
         if session is not None:
@@ -4275,10 +4357,14 @@ def stuck_working_signals(name: str, session_id: str) -> str | None:
 
 
 def check_working(req: dict, ctx: Pass, path: Path) -> str | None:
-    """The turn's signals (turn_signals), and for a `down` or `refresh` the seat's own tasks."""
+    """The turn's signals (turn_signals), and for a `down` or `refresh` the seat's own tasks. Either
+    one first waits where the seat's activity cannot be read (unread_activity)."""
     live = ctx.live() if req["verb"] in STOPPING else None
     row = newest_row(live, req["name"]) if live else None
     listed = () if row is None else tuple(str(r.get("sessionId") or "") for r in live if r.get("name") == req["name"])
+    unread = unread_activity(req["name"], listed) if req["verb"] in STOPPING else None
+    if unread:
+        return unread
     session = None if row is None else tasks_session(req["name"], listed)
     if session is None:
         return turn_signals(req, ctx)
@@ -5211,7 +5297,7 @@ def transcript_context(session_id: str) -> tuple[float, int, str] | None:
     hits = transcript_hits(session_id)
     try:
         path = max(hits, key=lambda p: p.stat().st_mtime) if hits else None
-        if path is None:
+        if path is None or not path.is_file():
             return None
         mtime = path.stat().st_mtime
         with open(path, "rb") as fh:
@@ -5397,8 +5483,10 @@ def take_snapshot(host: str, seat_list: list[str], models: dict[str, str]) -> di
         if state == "live":
             seats[name].update(activity_fields([by_pid[p] for p, _s, _d in entries], complete, before, taken, t))
         elif state == "unknown":
-            # A pass that could not read the sources forgets nothing about the seat's last working spell.
-            seats[name].update({k: before[k] for k in ("activitySessionId", "workingSince") if k in before})
+            # A pass that could not read the sources forgets nothing about the seat's spells.
+            fields = activity_fields([], False, before, taken, t)
+            seats[name].update({k: fields[k] for k in ("activitySessionId", "workingSince", "lastRead")
+                                if k in fields})
     return {"version": SNAPSHOT_VERSION, "takenAt": t, "takenAtIso": stamp(t), "host": host,
             "claudeInstalled": installed_claude_version(),
             "sources": {"agents": "ok" if live is not None else "error",

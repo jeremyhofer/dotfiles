@@ -123,6 +123,32 @@ def test_a_wait_that_names_an_act_of_the_person_is_accepted(fleet):
     assert set_(fleet, waits_for="%s's word to land the fixture branch" % PERSON).status == 0
 
 
+@pytest.mark.parametrize("waits", ["%s to respond", "%s to decide", "%s's go-ahead", "%s's sign-off",
+                                   "waits on %s's sign-off.", "waits-on-%s"])
+def test_a_wait_for_the_person_with_one_word_beside_names_only_the_person(fleet, waits):
+    r = set_(fleet, waits_for=waits % PERSON)
+    assert r.status == 1 and "the act, the question or the page" in r.out and records(fleet) == [], r
+
+
+@pytest.mark.parametrize("waits", ["%s to reboot the workstation", "%s's review of page 3",
+                                   "a sign-off"])
+def test_a_wait_that_says_what_is_waited_for_is_accepted(fleet, waits):
+    assert set_(fleet, waits_for=waits.replace("%s", PERSON)).status == 0
+
+
+@pytest.mark.parametrize("tried", ["nothing yet", "None so far.", "n/a yet", "..."])
+def test_a_tried_that_says_nothing_in_more_words_is_refused(fleet, tried):
+    r = set_(fleet, tried=tried)
+    assert r.status == 1 and "--tried" in r.out and records(fleet) == [], r
+
+
+@pytest.mark.parametrize("tried", ["306 307", "\u043f\u0440\u043e\u0447\u0438\u0442\u0430\u043b",
+                                   "\u8aad\u3093\u3060", "asked so far nobody"])
+def test_a_tried_in_digits_or_another_script_is_accepted(fleet, tried):
+    r = set_(fleet, tried=tried)
+    assert r.status == 0 and records(fleet)[0]["tried"] == tried, r
+
+
 def test_with_no_name_configured_no_name_is_taken_for_the_person(fleet):
     fleet.config.write_text("")
     assert set_(fleet, waits_for=PERSON).status == 0
@@ -299,6 +325,16 @@ def test_a_landed_branch_ends_the_reason(fleet, clock, repo):
     assert ended_by_event(fleet), listed(fleet)
     r = set_(fleet, event="landed:%s:topic" % repo, look_again=again)
     assert r.status == 1 and "already" in r.out, r
+
+
+def test_a_landing_from_before_the_reason_does_not_end_it(fleet, repo):
+    (repo / ".git" / "land").mkdir()
+    (repo / ".git" / "land" / "landed").write_text("%s %d topic\n" % ("0" * 40, T0 - 3600))
+    assert set_(fleet, event="landed:%s:topic" % repo).status == 0
+    assert counts(fleet), listed(fleet)
+    with open(repo / ".git" / "land" / "landed", "a") as fh:
+        fh.write("%s %d topic\n" % ("1" * 40, T0 + 5))
+    assert ended_by_event(fleet), listed(fleet)
 
 
 def test_a_ledger_that_cannot_be_read_never_says_landed(fleet, repo):

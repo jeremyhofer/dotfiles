@@ -32,7 +32,7 @@ ONCE = ("--heartbeat", "30m", "--interval", "0.05s", "--once")
 
 DECL_STUB = """#!%s
 import sys
-seats = {"hub": "director-canonical", "alpha": "alpha-canonical", "beta": "beta-canonical",
+seats = {"hub": "director-canonical", "Alpha": "alpha-canonical", "beta": "beta-canonical",
          "gamma": "gamma-canonical"}
 roles = %r
 if sys.argv[1:] == ["--values-keyed", "canonical", "canonicalRole"]:
@@ -222,6 +222,23 @@ def test_a_spell_wakes_once_more_when_its_reason_ends_and_no_more(fl):
     assert fl.woken() == []
 
 
+def test_a_blocked_spell_is_said_once(fl):
+    fl.snapshot(alpha=spell("blocked", 600))
+    assert len(fl.woken()) == 1
+    fl.snapshot(alpha=spell("blocked", 600))
+    assert fl.woken() == []
+
+
+def test_at_the_marks_limit_the_snapshots_own_seats_are_kept_first(fl):
+    """The marks of seats that are gone sort before the present seat's name."""
+    fl.mark().write_text(json.dumps({"seats": {"a%03d" % i: ["s-1", 1, ["spell"]] for i in range(200)}}))
+    fl.snapshot(**{"zulu": spell("idle", 1200)})
+    assert len(fl.woken()) == 1
+    fl.snapshot(**{"zulu": spell("idle", 1200)})
+    assert fl.woken() == []
+    assert len(json.loads(fl.mark().read_text())["seats"]) == 200
+
+
 def test_the_mark_is_a_file_of_its_own_in_the_waiting_seats_folder(fl):
     fl.snapshot(alpha=spell("idle", 1200))
     assert fl.woken() == [NO_REASON]
@@ -401,9 +418,19 @@ def test_the_seat_that_holds_the_presence_mark_never_wakes_it_while_it_does(fl):
     assert fl.woken() == [NO_REASON]                        # not marked while it was held
 
 
+def test_the_presence_mark_is_sought_among_all_seats_not_only_the_due(fl):
+    """Alpha is due and was marked first; beta, which is at work, was marked later and holds the mark."""
+    presence = fl.requests / HUB / "presence.jsonl"
+    presence.write_text("".join(json.dumps({"verb": "set", "name": n, "time": T0 - age}) + "\n"
+                                for n, age in ((ALPHA, 300), (BETA, 60))))
+    fl.snapshot(alpha=spell("idle", 1200), beta=spell("working", 60))
+    assert fl.woken() == [NO_REASON]
+
+
 @pytest.mark.parametrize("covers,lines", [
     ("all", []), ("repo:alpha", ["event seat-idle beta-canonical idle 20m, NO REASON"]),
-    ("tool:alpha", [NO_REASON, "event seat-idle beta-canonical idle 20m, NO REASON"])])
+    ("tool:alpha", [NO_REASON, "event seat-idle beta-canonical idle 20m, NO REASON"]),
+    ("repo:ALPHA", ["event seat-idle beta-canonical idle 20m, NO REASON"])])
 def test_a_seat_a_stop_covers_never_wakes_it(fl, covers, lines):
     fl.stop(covers)
     fl.snapshot(alpha=spell("idle", 1200), beta=spell("idle", 1200))
@@ -435,6 +462,17 @@ def test_an_unread_record_of_stops_or_presence_mark_still_wakes(fl, broken):
 
 
 # ---- a stale or missing snapshot -----------------------------------------------------------------
+
+@pytest.mark.parametrize("how", ["current", "stale", "missing", "unreadable"])
+def test_the_first_line_says_idle_seats_are_watched_only_when_a_snapshot_can_be_read(fl, how):
+    if how == "unreadable":
+        (fl.state / "sessions.json").write_text("{not json")
+    elif how != "missing":
+        fl.snapshot(taken=int(time.time()) - (101 if how == "stale" else 0), alpha=spell("working", 5))
+    header = fl.wait()[2]
+    assert ("idle seats watched" in header) is (how == "current"), header
+    assert ("no current snapshot can be read" in header) is (how != "current"), header
+
 
 @pytest.mark.parametrize("how", ["stale", "missing", "no-time"])
 def test_a_stale_or_missing_snapshot_gives_no_seat_line(fl, how):

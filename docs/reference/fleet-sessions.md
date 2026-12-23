@@ -597,29 +597,37 @@ such as `idle 34m`. The first rule that matches a process wins:
 |---|---|
 | `waiting` | `blocked` (a permission prompt or an open question); `waitingFor` is kept as one short line |
 | `busy`, the transcript's last turn ended | `tasks`: a subagent of the seat still runs |
-| `busy`, otherwise | `working` |
+| `busy`, the turn not ended | `working` |
+| `busy` with a missing or unreadable transcript | `unknown` |
 | `shell` | `tasks`: a background command of the seat still runs |
 | `idle`, the turn ended | `idle` |
-| `idle`, the last entry a `user` line over 120 seconds old | `idle`: the human interrupted the turn |
+| `idle`, the turn not ended and its last line over 120 seconds old | `idle`: the turn was interrupted, refused or cut off |
 | `idle`, the same with no readable time | `unknown` |
 | `idle`, the turn otherwise not ended | `working`: a turn has begun and the record lags |
 | `idle` with an unreadable transcript, another status, or no live record | `unknown` |
+
+For an `idle` record the snapshot passes over a `user` line that starts no turn. That is one marked
+`isMeta` or `queueTranscriptOnly` that names no `turnOrigin`. The runner's stop checks pass over none.
 
 Of two live processes of one seat the busiest counts: `working`, `blocked`, `tasks`, then `idle`. With one
 `unknown` and none `working`, the seat is `unknown`. A seat that would read `idle` is also `unknown` while
 some pid record cannot be read: an unread source never reads as idle.
 
-`activitySince` is carried from the previous snapshot while the session and the activity stay the same.
-So a restart of the timer resets nothing. A new session starts a new spell, and a time in the future is
-cut to now. `busy` covers both a turn and the tasks after it. So where the activity changed under an
-unchanged record time, the spell starts at the snapshot that saw the change.
+A spell is one session, one activity and one `statusUpdatedAt`, which the snapshot keeps as
+`statusTime`. `activitySince` is carried while the session and the activity stay the same and that time
+has not moved on. So a restart of the timer resets nothing. A new session starts a new spell. So does a
+record time that has moved on, as after a turn that no pass saw. A time in the future is cut to now. `busy` covers
+both a turn and the tasks after it. So where the activity changed under an unchanged record time, the
+spell starts at the snapshot that saw the change. A pass that cannot read the seat keeps the last spell in
+`lastRead`, so one spell stays one spell.
 
-`workingSince` keeps when the session's last `working` spell began. `activitySessionId` names the session
-all of this is about. A spell shorter than the timer's interval can go unseen. Like the rest of the
+`workingSince` keeps when the session's last `working` spell began, or a time before work that no pass
+saw. `activitySessionId` names the session all of this is about. A turn shorter than the timer's interval
+can go unseen. Its record time still shows that it happened. Like the rest of the
 snapshot, the activity is advisory. Measured on Claude Code 2.1.357: with only a subagent running, the
-record stayed `busy` for at least 112 seconds after the turn ended. It is never later than the spell's real
-start: where the record's time cannot date the start, it is the time of the previous snapshot. The
-runner's own stop checks do not apply the interrupted-turn rows.
+record stayed `busy` for at least 112 seconds after the turn ended. `workingSince` is never later than
+the spell's real start. Where the record's time cannot date the start, it is the time of the last snapshot
+that read the seat. The runner's own stop checks do not apply the 120-second row.
 
 **Why a seat is idle.** A seat that stops with nothing of its own running records why, with
 `fleet-canonicals idle set` (its `--help` has the refusals and the events). The record is
@@ -627,10 +635,10 @@ runner's own stop checks do not apply the interrupted-turn rows.
 `idle 34m: waits for <...>, look again 06:00` while it counts, and `idle 34m, NO REASON` otherwise. It
 stops counting when its time passes, its event happens, the seat begins a spell of work after it,
 another session holds the name, or the seat clears it. `land waits` records what a branch waits for in
-`waits.jsonl` beside it: one JSON object a line, the last for a `repo` and `branch` counting. A `wait`
-line holds `repo` (the repository's common Git folder), `url` (origin's address, without a user name),
+`waits.jsonl` beside it. That file holds one JSON object a line, and the last for a `repo` and `branch`
+counts. A `wait` line holds `repo` (the repository's common Git folder), `url` (origin's address, without a user name),
 `branch` (without `refs/heads/`), `for`, `written` and `lookAgain` (epoch seconds); a `clear` line ends
-it. Both records are advisory: no permission rests on them.
+it, and ends only a wait from the same folder. Both records are advisory: no permission rests on them.
 
 **Who is told.** `idle-wake-seats` names the seats. The wait of such a seat ends with a line for each
 of these:
@@ -656,7 +664,8 @@ recorded, or `NO REASON`. A branch that another waiting branch of the repository
 under that one. A seat with more than `unlanded-limit` of the other branches (default 2) is marked. A branch
 `land` recorded as landed, a branch that `git-branch-gone`'s tests find integrated into the default branch,
 and a repository tagged `upstream` are left out. It reads the local copies of the remotes and says when each
-was last fetched. It fetches nothing and writes to no repository. Its `--help` has the rules.
+was last fetched. A seat's count line names each copy it rests on that was fetched over 24 hours ago, or
+never. It fetches nothing and writes to no repository. Its `--help` has the rules.
 
 **Context use.** For each live seat the snapshot also records `context`: the prompt size of the
 seat's last main-thread reply, read from its transcript (`input_tokens` + `cache_read_input_tokens` +
@@ -844,6 +853,11 @@ A background command alone does not hold a parked seat. One forgotten command wo
 refresh waiting until it went stale. The request goes ahead, and its result says that a background command
 of the seat ended with it. The command is not named. Its text is only in process arguments and the
 transcript, and either can hold a secret. Every seat can read a result.
+
+A request also waits while the activity cannot be read. The causes are a pid record that does not parse,
+a status word the runner does not know, and a transcript it cannot read. This holds for the seat's own request too, and
+the result names what could not be read. A seat whose process is gone, with every record read, is not held. Nor is one
+for an `idle` process with no transcript file, which has run no turn.
 
 All of these must hold, and whatever cannot be read waits:
 

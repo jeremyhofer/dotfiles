@@ -282,7 +282,8 @@ tool or a file is cleaned as in closure. The sources, by section:
 UNLANDED BRANCHES. `unlanded` is not a skeleton either: it prints one plain list, with no data file and no
 `lint`. For each repository of the manifest it lists the branches of the local copy of `origin` that
 are not merged into `origin/<default branch>` (`fleet-decl --values branch`, default `main`). It
-fetches nothing and writes to no repository; it says when each copy was last fetched. A line holds the project,
+fetches nothing and writes to no repository; it says when each copy was last fetched, and a seat's count line
+names each copy it rests on that was fetched over 24 hours ago, or never. A line holds the project,
 the branch, the commit, the commit's age, the seat, and what the branch waits for or `NO REASON`. The
 seat is the one whose `canonicalWrites` names the repository, else the repository's own `canonical`, else
 the seat that recorded the wait, else `no-seat`. Lines are grouped by seat, with a count; a count over
@@ -301,7 +302,7 @@ A chain prints under its end. A branch that several contain prints once, under t
 branches at one commit, the first by name is the outer one. A branch left out is never the outer one.
 What a branch waits for is what `land waits` wrote to
 $FLEET_REQUESTS/<seat>/waits.jsonl, read by `fleet-canonicals-queue`'s own code: the last record for a
-repository and branch counts, and `clear` ends it. A record matches by the repository's common Git
+repository and branch counts, and `clear` ends only a wait from the same folder. A record matches by the repository's common Git
 folder, or by origin's address for another clone. A wait whose time to look again has passed prints
 `NO REASON` and says what it waited for. A record that `land waits` would refuse counts for nothing.
 A repository that cannot be read is named with its reason under `Not read`, and the rest print. Exit 2:
@@ -1684,7 +1685,7 @@ def _age(seconds):
 
 def _waits_for(q, found, seat, t):
     """What a line says after its seat. `found` is the branch's last record that counts, or None."""
-    if found is None or found[1]["kind"] == "clear":
+    if found is None:
         return "NO REASON"
     folder, rec = found
     by = "" if folder == seat else " (recorded by %s)" % folder
@@ -1717,6 +1718,7 @@ def unlanded(now, skip_tags=("upstream",)):
     seats = _repo_seats()
     records = q.wait_records(t)
     by_seat, fetched, unread, seen, nskip = {}, [], [], set(), 0
+    old = {}            # seat: the copies its lines rest on that are over a day old
     left_out = {}       # git-branch-gone's test: how many branches it found in the default branch
     for proj, repo in repos:
         if proj in skipped:
@@ -1745,7 +1747,13 @@ def unlanded(now, skip_tags=("upstream",)):
         except CollectError as exc:
             unread.append("%s: not read: %s" % (proj, _clean(str(exc))))
             continue
-        fetched.append("%s: last fetch %s" % (proj, _fetch_time(repo)))
+        fetch = _fetch_time(repo)
+        fetched.append("%s: last fetch %s" % (proj, fetch))
+        stale = None
+        if fetch == "never":
+            stale = "%s, never fetched" % proj
+        elif t - _parse_iso(fetch).timestamp() > 86400:
+            stale = "%s, last fetched %s" % (proj, fetch)
         waiting = []
         for ref, commit, date in tips:
             branch = ref[len("refs/remotes/origin/"):]
@@ -1767,12 +1775,17 @@ def unlanded(now, skip_tags=("upstream",)):
         lines, seat_of = {}, {}
         for branch, commit, date in waiting:
             seat = seats.get(proj)
-            found = None
+            waits = {}          # folder: its wait; a `clear` ends only the wait of its own folder
             for folder, rec in records:     # oldest first, so the last match holds
                 if rec["branch"] == branch and (rec["repo"] == common or (url and rec.get("url") == url)):
-                    found = (folder, rec)
+                    waits.pop(folder, None)
+                    if rec["kind"] == "wait":
+                        waits[folder] = rec
+            found = list(waits.items())[-1] if waits else None
             seat = seat or (found[0] if found else "no-seat")
             seat_of[branch] = seat
+            if stale:
+                old.setdefault(seat, set()).add(stale)
             lines[branch] = "%s %s %s %s %s: %s" % (
                 proj, q.one_line(branch, 200), commit[:8], _age(t - int(date)), seat,
                 _waits_for(q, found, seat, t))
@@ -1787,9 +1800,10 @@ def unlanded(now, skip_tags=("upstream",)):
         out += ["", seat]
         for line, held in by_seat[seat]:
             out += ["  " + line] + ["    " + ln for ln in held]
-        out.append("  %d %s%s%s" % (n, "branch" if n == 1 else "branches",
-                                    ", %d contained and not counted" % inside if inside else "",
-                                    ": MORE THAN %d" % limit if n > limit else ""))
+        out.append("  %d %s%s%s%s" % (n, "branch" if n == 1 else "branches",
+                                      ", %d contained and not counted" % inside if inside else "",
+                                      ": MORE THAN %d" % limit if n > limit else "",
+                                      "; old copy: " + "; ".join(sorted(old[seat])) if seat in old else ""))
     if not by_seat:
         out += ["", "No unlanded branch in the repositories read."]
     if left_out:
