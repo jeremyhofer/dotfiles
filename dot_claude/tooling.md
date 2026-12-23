@@ -29,7 +29,8 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   added Python or Node declaration below the fleet floor) · `python39-lint` (refuses what Python 3.9
   cannot load in a tool: `match`, a bare `X | Y` annotation, a top-level `tomllib`) · `git-lockfile-lint`
   (refuses a commit staging an npm lockfile that lockfile-lint rejects; refuses where it is not
-  installed) · `commit-msg-lint` (a commit message against commitlint's config-conventional rules,
+  installed) · `env-copy-lint` (refuses a test that takes the whole environment, where a
+  repository has a `.env-copy-allow`) · `commit-msg-lint` (a commit message against commitlint's config-conventional rules,
   in Python, where a repository has no commitlint of its own) · `leak-guard` (refuses a domain's
   private vocabulary outside its allowed repos) · `run-repo-gates` (a repo's tracked
   `.githooks/<event>`) ·

@@ -1034,6 +1034,15 @@ them, and each has a seam. Both only report; neither refuses anything.
 `WRITING_LINT_CONFIG` overrides the Vale config path (the suites use it). Without Vale installed,
 `writing-lint` prints one line saying the check did not run, and the hook prints nothing.
 
+## The whole-environment check: `.env-copy-allow`
+
+A repository's own file, not a private layer's: nothing is supplied from `~/.dotlocal/`. At a
+repository's root it turns `env-copy-lint --staged` on; without it that call passes. Each line is
+`path count`. That test file may still take the whole environment that number of times. An
+`include: <glob>` line adds test paths to the ones the tool knows. The list may only shrink against
+the last commit. `env-copy-lint --init` writes it, and `env-copy-lint --help` has the rules. The
+repository's own commit gate must call the tool; the base's `.githooks/pre-commit` does.
+
 ## Mutant tests: `tests/mutants.map`
 
 A mutant test replaces one piece of a tool's text in a copy and expects a suite to fail against it.

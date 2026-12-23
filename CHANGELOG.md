@@ -51,6 +51,19 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-23 (`env-copy-lint`, a commit check against tests that take the whole environment; off until a repository turns it on)
+
+- **New tool, `~/.local/bin/env-copy-lint`.** It refuses a test that hands a child program a copy of
+  the whole environment, or prints or asserts on the whole of one. A failing test can put such a copy,
+  secrets among them, into a log.
+- **Nothing changes until a repository turns it on.** No `~/.gitconfig` entry runs it.
+- **To turn it on in a repository**, run `env-copy-lint --init` at its root. Commit what it
+  writes. `.env-copy-allow` lists the files that still do it. `.githooks/pre-commit` calls the
+  check, and `run-repo-gates` runs it for a repository in the fleet manifest. Where the repository
+  has a commit gate already, add `env-copy-lint --staged` to it, as `--init` says. A repository that
+  keeps tests elsewhere passes `--include '<glob>'`.
+- **After that**, the list may only shrink. `env-copy-lint --help` has the patterns and the rules.
+
 ## 2026-12-22 (one handoff file for each seat, `fleet-stop`, and the handing-over skills; ACTION where the handoffs repository gates its commits, where private skill text names `Supersedes` or a dated handoff name, and where a director's `standing-stops.md` holds what `fleet-stop` now holds)
 
 `place` now writes a seat's handoff to `<handoffs>/<seat>.md`, replacing the one before, and commits it. Git history is the
