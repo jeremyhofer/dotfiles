@@ -53,6 +53,14 @@ directory, so nothing is downloaded. Its `mise reshim` runs with MISE_OFFLINE=1:
 every tool the machine's global config names against the empty scratch cache, which fetched the
 tool's version list (with retries and back-off) on every call, about 12 s of the suite's 13 s.
 
+WHAT IT ASKS OF THE RUNNER (`env` line in tests/coverage.map). It checks this machine, so it needs
+the caller's HOME, XDG_CONFIG_HOME and MISE_CONFIG_DIR: they say where the drop-ins, the listed files
+and the default key paths are. Under a new HOME every machine check would skip.
+
+A FAILURE PRINTS NO ENVIRONMENT. The probes run without MISE_NO_ENV, since they test how mise loads
+a variable. So no assertion holds an environment mapping, only names, and pytest runs with
+--tb=short, whose frames print no arguments (a timeout's `env` among them).
+
 THE PROBES' ENVIRONMENT. Every MISE_*, __MISE_* and SOPS_* variable of the caller is dropped, and so
 is CI, then only the check's own are set: so a machine key (SOPS_AGE_KEY_FILE, SOPS_AGE_KEY,
 SOPS_AGE_KEY_CMD) never reaches a probe, the decrypt check uses its throwaway key alone, and neither a
@@ -205,7 +213,7 @@ class Rig:
         for d in ("data", "state", "cache", "sys", "fixtures", "neutral"):
             (root / d).mkdir(parents=True, exist_ok=True)
         self.env = probe_env(caller, config_dir, root, home)
-        assert "MISE_GLOBAL_CONFIG_FILE" not in self.env
+        assert "MISE_GLOBAL_CONFIG_FILE" not in sorted(self.env)
         self.mise = shutil.which("mise", path=caller.get("PATH", ""))
         # A stand-in for the machine's own node, after the shims on PATH: a probe that reaches it
         # fell back to the system.
@@ -475,10 +483,10 @@ def test_the_domains_required_files_exist():
 
 def test_no_probe_sets_the_global_config_file(tmp_path):
     caller = dict(os.environ, MISE_GLOBAL_CONFIG_FILE=str(tmp_path / "elsewhere.toml"), CI="1")
-    env = probe_env(caller, tmp_path / "cfg", tmp_path, tmp_path)
-    assert "MISE_GLOBAL_CONFIG_FILE" not in env
-    assert not [k for k in env if k.startswith("SOPS_")]
-    assert "CI" not in env
+    names = sorted(probe_env(caller, tmp_path / "cfg", tmp_path, tmp_path))
+    assert "MISE_GLOBAL_CONFIG_FILE" not in names
+    assert [k for k in names if k.startswith("SOPS_")] == []
+    assert "CI" not in names
 
 
 # --- each check against a planted defect, in a scratch world --------------------------------------------
@@ -542,7 +550,7 @@ def test_a_callers_ci_does_not_trust_the_untrusted_fixture(scratch, tmp_path):
     probe_env is what the control depends on)."""
     caller = dict(os.environ, CI="true", XDG_CONFIG_HOME=str(scratch.home / ".config"))
     rig = Rig(tmp_path / "rig-ci", Path(scratch.env["MISE_CONFIG_DIR"]), scratch.home, caller)
-    assert "CI" not in rig.env
+    assert "CI" not in sorted(rig.env)
     proj = setup_untrusted(rig)
     assert probe_untrusted(rig, proj) == []
     rig.env["CI"] = "true"
@@ -610,4 +618,4 @@ def test_plant_required_file_missing(tmp_path):
 
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+    sys.exit(pytest.main([__file__, "-q", "--tb=short", *sys.argv[1:]]))

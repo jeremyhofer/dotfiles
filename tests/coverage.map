@@ -15,6 +15,11 @@
 #                             its own (a tree check that matches still runs)
 #   refs <suite>  <glob>...   the suite NAMES these paths without reading them (fixture text), so
 #                             the literal-reference check below does not require a claim
+#   env <suite file> NAME...  the suite gets these variables of the caller's too, where the caller
+#                             holds them; every other suite starts with the small environment that
+#                             tests/small_env.py builds. The suite's code says why it asks. An asked
+#                             HOME is the caller's own, in place of the new one. A name that looks
+#                             like a secret is refused.
 #   slow <suite file>...      the suites named are SLOW (over 60 s on the workstation, a reviewed list
 #                             and not a runtime guess): they take the Nx tag `tier:slow`, the commit
 #                             hook (`apply-suites.py check`) leaves them to `land`, which runs both
@@ -39,6 +44,7 @@
 # --- the shared core: what every suite runs through -------------------------------------------
 core tests/git-isolate.sh tests/git-isolated.gitconfig
 core dot_gitconfig
+core tests/small_env.py
 core private_dot_local/bin/executable_install-test-gate private_dot_local/bin/executable_git-staged-run
 core run_onchange_install-git-hooks.sh.tmpl
 
@@ -115,6 +121,14 @@ critical test-apply-suites.py test-fleet-canonicals.py test-fleet-canonicals-req
 # hook-doctor's suite (2026-12-07) builds a home from dot_gitconfig's shipped hook entries and commits
 # through them: a fault it alone would catch refuses every commit on every machine.
 critical test-hook-doctor.sh
+
+# Each asks for the reason its own header gives.
+env test-mise-installed.py      HOME XDG_CONFIG_HOME MISE_CONFIG_DIR
+env test-mise-strict.py         HOME XDG_CONFIG_HOME MISE_CONFIG_DIR
+env test-wt-fetch-base.sh       HOME
+env test-worktrees-subvolume.py HOME XDG_CACHE_HOME WORKTREES_SUBVOLUME_TEST_ROOT
+env test-fleet-canonicals.py    HOME XDG_STATE_HOME
+env test-zshrc-omz-cache.py     HOME
 
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/**

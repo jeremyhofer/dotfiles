@@ -33,6 +33,10 @@ drop-in. Without it every machine test SKIPs, naming the path; the plant tests b
 mise is installed, so the checks are seen to fail on every machine that runs the suite. With the
 drop-in and no mise on PATH, the suite fails.
 
+WHAT IT ASKS OF THE RUNNER (`env` line in tests/coverage.map): the caller's HOME, XDG_CONFIG_HOME
+and MISE_CONFIG_DIR, which say where this machine's strict drop-in is; under a new HOME every machine
+test would skip. A failure prints no environment, as that suite says for its own.
+
 THE SCRATCH WORLD IS test-mise-installed.py's. Every probe runs through that suite's Rig: mise's data,
 state and cache directories in a temporary directory, the machine's config dir read and never
 written, the caller's MISE_*, __MISE_*, SOPS_* and CI variables dropped, installing switched off for
@@ -248,4 +252,4 @@ def test_plant_plugins_left_out(scratch):
 
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+    sys.exit(pytest.main([__file__, "-q", "--tb=short", *sys.argv[1:]]))

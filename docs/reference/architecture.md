@@ -104,7 +104,8 @@ The pre-commit hook runs the fast tier of the suites through Nx (`tests/apply-su
 suites `tests/coverage.map` declares `slow` wait for `land`), replaying from
 Nx's cache each suite whose inputs (its paths in `tests/coverage.map`) the commit did not change, and
 the pre-push hook is a floor against pushing a private key or the private layer's address. The
-suites run around an apply through Nx too: the
+suites run around an apply through Nx too. Every one of these starts each suite in a small environment
+that `tests/small_env.py` builds: a named list of the caller's variables and a `HOME` of its own. The
 generated chezmoi config carries a `hooks.apply.pre` that runs `tests/pre-apply.sh` (the fast tier and the slow suites declared `critical`, replayed from Nx's cache where their inputs did not change; a failure aborts the apply) and a
 `hooks.apply.post` that runs `tests/post-apply.sh` (the other slow suites, uncached, in the background; it alerts on a failure). So an apply needs the Node version the repository pins: `[tools] node` in
 `mise.toml` (a `.nvmrc` beside it, if one is ever added back, must agree). It runs through

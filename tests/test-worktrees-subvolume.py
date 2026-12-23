@@ -33,6 +33,10 @@ nothing printed, exit 0. The mount table's octal escapes are decoded (a mount po
 The btrfs cases need Linux, btrfs-progs and a writable btrfs directory: WORKTREES_SUBVOLUME_TEST_ROOT,
 else $XDG_CACHE_HOME or ~/.cache. Each is a visible skip when absent. Their scratch is removed after
 each case (`rmdir` removes an empty subvolume, so an ordinary recursive delete does).
+
+So it asks the runner for the caller's HOME, XDG_CACHE_HOME and WORKTREES_SUBVOLUME_TEST_ROOT (`env`
+line in tests/coverage.map): the new HOME a suite gets is in the temporary directory, which is not
+btrfs, and every btrfs case would skip.
 """
 import os
 import shutil

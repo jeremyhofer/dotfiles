@@ -19,6 +19,11 @@ No task runner beyond Nx; the commands are plain.
     `tests/coverage.map` (those that took over 60 s on the workstation), each replayed from Nx's
     cache when its inputs did not change. The pre-commit hook runs this on what is staged; the slow
     tier waits for `land`, except a slow suite whose own file is staged. `check --all` runs both tiers, as `setup/publish-check` does.
+  - Each suite starts in a small environment (`tests/small_env.py`): a named list of the caller's
+    variables, a new `HOME` removed afterwards, and none of mise's configured variables. It gets
+    another only by an `env <suite file> NAME...` line in `tests/coverage.map`, with the reason in its
+    code. So a hand override (`..._TOOL=`, `..._REGEN=1`) reaches a suite only when its file is run
+    directly, not through the runner.
   - `python3 tests/apply-suites.py run <suite>...` (`test-x.sh`, `suite-x` or `x`): one suite or a
     few, uncached, with their whole output. Not `npx nx run` or a bare `sh tests/test-x.sh`: both
     take the caller's `PATH`, and where mise's shims come first (every Claude Code session on a

@@ -29,6 +29,9 @@ upstream does (a file sourced, a function autoloaded from fpath):
 Each zsh gets an empty environment apart from HOME, PATH and TMPDIR, so nothing of the machine's own
 shell setup is read. Cases skip where chezmoi or zsh is not installed; the unwritable case skips for
 root, for whom no mode makes a folder unwritable.
+
+It asks the runner for the caller's HOME (`env` line in tests/coverage.map): one test holds the
+stand-in to the oh-my-zsh installed there, and would skip under a new HOME. The shells get their own.
 """
 import os
 import shutil

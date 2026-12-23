@@ -12,6 +12,9 @@
 # fallback removed, the refusal removed.
 #
 # Needs worktrunk (`wt`) and chezmoi; SKIPs without either. Run: sh tests/test-wt-fetch-base.sh
+#
+# It asks the runner for the caller's HOME (`env` line in tests/coverage.map): one check reads the hooks
+# of the worktrunk plugin installed under it, and would skip under a new HOME. The fixtures set their own.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/git-isolate.sh"

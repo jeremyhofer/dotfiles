@@ -43,6 +43,10 @@ HERMETIC
 * A launch makes a temp root under $FLEET_TMPROOT_PREFIX (a fixture). When this file runs through
   its own entry point it also compares the real /tmp before and after the whole run, across every
   worker, and fails if a `c-<name>-XXXXXX` directory appeared that no running session owns.
+* That comparison reads the fleet's own record of the live sessions' temp roots, so the suite asks
+  the runner for the caller's HOME and XDG_STATE_HOME (`env` line in tests/coverage.map): under a new
+  HOME the record would read as empty, and a session refreshed during the run as a leak. The cases
+  still get directories of their own.
 * No case waits on a clock: a real wait is only the tool's own `sleep 1` while a signaled test
   process is still exiting.
 

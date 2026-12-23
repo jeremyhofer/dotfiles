@@ -98,6 +98,8 @@ nmise=$(node -e '
 # The interpreter each suite's shebang names, read here independently of the plugin. The deadline
 # wrapper's perl text is the plugin's own (its behavior is held by the hang test below); the default
 # and the variable's name are written here independently.
+# The variables a suite asks for in the map, one a line, in the map's order.
+asked() { awk -v s="$1" '{ sub(/#.*/, "") } $1 == "env" && $2 == s { for (i = 3; i <= NF; i++) print $i }' "$here/coverage.map"; }
 dlperl=$(node -e 'process.stdout.write(require(process.argv[1]).DEADLINE_PERL)' "$plugin")
 nbadcmd=0; ncmd=0
 for t in "$here"/test-*.sh "$here"/test-*.py; do
@@ -109,7 +111,8 @@ for t in "$here"/test-*.sh "$here"/test-*.py; do
   # zsh reads ~/.zshenv even non-interactively, which can put mise's shims back on PATH.
   [ "$interp" = zsh ] && interp="zsh -f"
   ncmd=$((ncmd + 1))
-  expect="GIT_CONFIG_GLOBAL=\"\$PWD/tests/git-isolated.gitconfig\" PYTHONPYCACHEPREFIX=\"\${TMPDIR:-/tmp}/suites-pycache\" exec perl -e '$dlperl' $s \"\${SUITE_DEADLINE_SECONDS:-900}\" $interp tests/$s < /dev/null"
+  asks=$(asked "$s" | sed 's/^/--ask /' | tr '\n' ' ')
+  expect="GIT_CONFIG_GLOBAL=\"\$PWD/tests/git-isolated.gitconfig\" PYTHONPYCACHEPREFIX=\"\${TMPDIR:-/tmp}/suites-pycache\" exec python3 -I tests/small_env.py $asks-- perl -e '$dlperl' $s \"\${SUITE_DEADLINE_SECONDS:-900}\" $interp tests/$s < /dev/null"
   [ "$(field "$(proj "$t")" 2)" = "$expect" ] || { nbadcmd=$((nbadcmd + 1)); printf '        %s: %s\n' "$s" "$(field "$(proj "$t")" 2)"; }
 done
 [ "$nbadcmd" = 0 ] && ok "each of $ncmd targets runs its suite under the shebang's interpreter, git isolated" \
@@ -121,9 +124,16 @@ done
 # Every suite is cached but the three no input can describe at all (tools/nx/suites.js, UNCACHED):
 # test-mise-installed.py and test-mise-strict.py check this machine's mise and files under $HOME, and
 # test-cache-deny-rename.py measures what its kernel and bwrap do.
-nenv=$(awk -F '\t' '$5 == "DOTFILES_SUITE_SESSION,RUN_MUTANTS,SANDBOX_RUNTIME"' "$tmp/targets" | wc -l | tr -d ' ')
-[ "$nenv" = "$nwant" ] && ok "all $nwant suite targets hash SANDBOX_RUNTIME, RUN_MUTANTS and DOTFILES_SUITE_SESSION" \
-  || bad "suite targets hashing all three variables" "$nenv of $nwant"
+# A suite that asks for a variable also hashes it, so a pass recorded without it, a skip among its
+# tests perhaps, never replays where it is set.
+nenv=0
+for t in "$here"/test-*.sh "$here"/test-*.py; do
+  s=$(basename "$t")
+  hashed=$({ printf '%s\n' DOTFILES_SUITE_SESSION RUN_MUTANTS SANDBOX_RUNTIME; asked "$s"; } | LC_ALL=C sort | paste -sd, -)
+  [ "$(field "$(proj "$t")" 5)" = "$hashed" ] && nenv=$((nenv + 1))
+done
+[ "$nenv" = "$nwant" ] && ok "all $nwant suite targets hash SANDBOX_RUNTIME, RUN_MUTANTS, DOTFILES_SUITE_SESSION and what they ask for" \
+  || bad "suite targets hashing those variables" "$nenv of $nwant"
 for s in suite-mise-installed suite-mise-strict; do
   [ "$(field "$s" 3)" = false ] && ok "$s runs every time (cache false)" \
     || bad "$s is cached" "its verdict depends on the machine's mise and files under HOME"
@@ -168,7 +178,7 @@ done
 # the core. Every other tracked path is an empty file of the same name, which is all the plugin
 # needs of it (that it is tracked), so this suite reads nothing it does not hash.
 ws="$tmp/ws"; mkdir -p "$ws"
-copied() { case "$1" in tests/test-*|tests/coverage.map|tools/nx/suites.js|nx.json|package.json|package-lock.json|tests/git-isolate.sh|tests/git-isolated.gitconfig) return 0 ;; esac; return 1; }
+copied() { case "$1" in tests/test-*|tests/coverage.map|tools/nx/suites.js|tests/small_env.py|nx.json|package.json|package-lock.json|tests/git-isolate.sh|tests/git-isolated.gitconfig) return 0 ;; esac; return 1; }
 scratch_ok=1
 git -C "$root" ls-files > "$tmp/tracked" || scratch_ok=0
 while IFS= read -r f; do
@@ -210,14 +220,25 @@ ls "$PYTHONPYCACHEPREFIX$phys"/zz_probe_mod.*.pyc >/dev/null 2>&1 || { echo "pro
 case "${FLEET_SLOT_STATE:-}" in /nonexistent/*) [ ! -e "$FLEET_SLOT_STATE" ] || { echo "probe: the slot state exists: $FLEET_SLOT_STATE"; exit 1; } ;;
   *) echo "probe: the machine's timing slot is reachable: FLEET_SLOT_STATE=${FLEET_SLOT_STATE:-unset}"; exit 1 ;; esac
 [ ! -t 0 ] && [ -z "$(cat)" ] || { echo "probe: stdin is not empty"; exit 1; }
+[ -z "${ZZ_MADE_UP+x}" ] || { echo "probe: a variable of the caller reached the suite: ZZ_MADE_UP"; exit 1; }
+[ "${ZZ_ASKED:-}" = asked ] || { echo "probe: the variable the map asks for did not reach the suite: ZZ_ASKED"; exit 1; }
+[ "${MISE_NO_ENV:-}" = 1 ] && [ "${TERM:-}" = dumb ] || { echo "probe: MISE_NO_ENV or TERM is not set as promised"; exit 1; }
+printf '%s\n' "$HOME" > "$here/probe-home"
+[ -d "$HOME" ] && touch "$HOME/left-behind" || { echo "probe: HOME is no directory it can write"; exit 1; }
 echo probe-ran
 EOF
 printf 'X = 1\n' > "$ws/tests/zz_probe_mod.py"
-printf 'test-zz-probe.sh tests/git-isolate.sh\n' >> "$ws/tests/coverage.map"
+printf 'test-zz-probe.sh tests/git-isolate.sh\nenv test-zz-probe.sh ZZ_ASKED\n' >> "$ws/tests/coverage.map"
 git -C "$ws" add -A
-if nxin "$ws" run suite-zz-probe:test --outputStyle=static && grep -q probe-ran "$tmp/out"; then
+if ( ZZ_MADE_UP=made-up ZZ_ASKED=asked; export ZZ_MADE_UP ZZ_ASKED
+     nxin "$ws" run suite-zz-probe:test --outputStyle=static ) && grep -q probe-ran "$tmp/out"; then
   ok "a probe suite run through Nx sees isolated git, bytecode outside the checkout, no color, no timing slot, an empty stdin"
 else bad "the probe suite through Nx" "$(grep '^probe:' "$tmp/out") $(grep -v '^$' "$tmp/out" | tail -5) $(errs)"; fi
+# The suite's HOME was one of its own, and it is gone.
+probehome=$(cat "$ws/tests/probe-home" 2>/dev/null)
+[ -n "$probehome" ] && [ "$probehome" != "$HOME" ] && [ ! -e "$probehome" ] \
+  && ok "the suite had a HOME of its own, removed after it passed" || bad "the suite's HOME" "it is the caller's, still there, or never written"
+rm -f "$ws/tests/probe-home"
 
 echo "== a suite past its deadline is killed with its whole process group"
 # A suite that sleeps forever and leaves a background child that sleeps too (which holds Nx's output
@@ -250,6 +271,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 perl -e 'sleep 3000' "$here/child-mark" &
 echo $! > "$here/child.pid"
 echo $$ > "$here/leader.pid"
+printf '%s\n' "$HOME" > "$here/hang-home"
 while :; do sleep 1000; done
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$ws/tests/test-zz-quick.sh"
@@ -280,7 +302,10 @@ done
 [ -s "$ws/tests/child.pid" ] || alive="$alive (the suite never started)"
 [ -z "$alive" ] && ok "neither the suite nor its background child survives" \
   || { bad "no process of the suite survives" "alive:$alive"; for f in child leader; do kill_if_ours "$(cat "$ws/tests/$f.pid" 2>/dev/null)" "$mark"; done; }
-rm -f "$ws/tests/test-zz-hang.sh" "$ws/tests/test-zz-quick.sh" "$ws/tests/child.pid" "$ws/tests/leader.pid"
+hanghome=$(cat "$ws/tests/hang-home" 2>/dev/null)
+[ -n "$hanghome" ] && [ "$hanghome" != "$HOME" ] && [ ! -e "$hanghome" ] \
+  && ok "the HOME of a suite past its deadline is removed" || bad "the HOME of a suite past its deadline" "it is the caller's, still there, or never written"
+rm -f "$ws/tests/hang-home" "$ws/tests/test-zz-hang.sh" "$ws/tests/test-zz-quick.sh" "$ws/tests/child.pid" "$ws/tests/leader.pid"
 grep -vE '^(test-zz-hang.sh|test-zz-quick.sh) ' "$ws/tests/coverage.map" > "$tmp/map.ws" && cp "$tmp/map.ws" "$ws/tests/coverage.map"
 git -C "$ws" add -A
 
@@ -440,6 +465,9 @@ trymap "a line naming no suite is refused" "test-nope.sh tests/git-isolate.sh" "
 trymap "a line with no globs is refused" "test-fleet-decl.sh" "a line with no globs"
 trymap "a tree line with no globs is refused" "tree test-fleet-decl.sh" "a line with no globs"
 trymap "a glob outside the translated subset is refused" "test-fleet-decl.sh tests/test-fleet-dec[l].sh" "outside the subset"
+trymap "an env line naming no suite is refused" "env test-nope.sh ZZ_ASKED" "names no suite"
+trymap "an env line with no names is refused" "env test-fleet-decl.sh" "an env line with no names"
+trymap "an env line with something that is no variable name is refused" "env test-fleet-decl.sh tests/x" "not a variable name"
 trymap "** away from the end of a glob is refused" "test-fleet-decl.sh private_dot_local/**/executable_fleet-decl" "uses **"
 # And through Nx, in the scratch copy: the plugin's throw fails the Nx command, with its message,
 # rather than leaving a partial graph. Nx's project-graph cache is off so a cached good graph cannot
