@@ -66,8 +66,10 @@ class Usage(Exception):
     pass
 
 
-def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    p = subprocess.run(["git", *args], capture_output=True, text=True)
+def git(*args: str, check: bool = True, repo: str | None = None,
+        env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    where = ["-C", repo] if repo else []
+    p = subprocess.run(["git", *where, *args], capture_output=True, text=True, env=env)
     if check and p.returncode != 0:
         raise Usage(f"git {' '.join(args)} failed: {(p.stderr or p.stdout).strip()}")
     return p
@@ -92,17 +94,21 @@ def fetch(remote: str, branch: str, ref: str) -> str:
     return git("rev-parse", ref).stdout.strip()
 
 
-def integrated(tip: str, target: str) -> str | None:
-    """Which test shows the tip is in the target, or None."""
-    if git("merge-base", "--is-ancestor", tip, target, check=False).returncode == 0:
+def integrated(tip: str, target: str, repo: str | None = None,
+               env: dict[str, str] | None = None) -> str | None:
+    """Which test shows the tip is in the target, or None. `repo` and `env` are for a caller that asks about
+    another repository than the current one (`fleet-readout unlanded`); merge-tree writes objects, so `env`
+    is where such a caller says where they go."""
+    at = {"repo": repo, "env": env}
+    if git("merge-base", "--is-ancestor", tip, target, check=False, **at).returncode == 0:
         return "ancestor"
-    cherry = git("cherry", target, tip, check=False)
+    cherry = git("cherry", target, tip, check=False, **at)
     if cherry.returncode == 0 and not any(l.startswith("+") for l in cherry.stdout.splitlines()):
         return "cherry"
-    mt = git("merge-tree", "--write-tree", target, tip, check=False)
+    mt = git("merge-tree", "--write-tree", target, tip, check=False, **at)
     if mt.returncode == 0:
         tree = mt.stdout.split("\n", 1)[0].strip()
-        if tree and tree == git("rev-parse", f"{target}^{{tree}}").stdout.strip():
+        if tree and tree == git("rev-parse", f"{target}^{{tree}}", **at).stdout.strip():
             return "merge-tree"
     return None
 

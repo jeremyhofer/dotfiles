@@ -282,20 +282,30 @@ tool or a file is cleaned as in closure. The sources, by section:
 UNLANDED BRANCHES. `unlanded` is not a skeleton either: it prints one plain list, with no data file and no
 `lint`. For each repository of the manifest it lists the branches of the local copy of `origin` that
 are not merged into `origin/<default branch>` (`fleet-decl --values branch`, default `main`). It
-fetches nothing and writes nothing; it says when each copy was last fetched. A line holds the project,
+fetches nothing and writes to no repository; it says when each copy was last fetched. A line holds the project,
 the branch, the commit, the commit's age, the seat, and what the branch waits for or `NO REASON`. The
 seat is the one whose `canonicalWrites` names the repository, else the repository's own `canonical`, else
 the seat that recorded the wait, else `no-seat`. Lines are grouped by seat, with a count; a count over
 `unlanded-limit` (the fleet-canonicals configuration, default 2) is marked `MORE THAN <limit>`.
-Left out: a branch `land` recorded as landed at that commit, and a repository tagged `upstream`
-(--skip-tag replaces that tag). What a branch waits for is what `land waits` wrote to
+Left out: a branch `land` recorded as landed at that commit, a repository tagged `upstream`
+(--skip-tag replaces that tag), and a branch already integrated into the default branch. That last is
+decided by `git-branch-gone`'s own code (`git cherry` finds no patch missing, or merging the tip changes
+nothing), and their number is printed with the test that found each. A test that ends in a Git error
+finds nothing, so the branch stays. The merge writes its objects to a temporary folder that reads the
+repository's own, so a read-only repository works, and a missing object is not fetched. Git may renew the
+file time of an object the repository already holds.
+A listed branch whose tip another listed branch of the repository contains is printed indented under
+that one, with its own facts. It does not count toward the limit; the count line says how many there are.
+A chain prints under its end. A branch that several contain prints once, under the first by name. Of
+branches at one commit, the first by name is the outer one. A branch left out is never the outer one.
+What a branch waits for is what `land waits` wrote to
 $FLEET_REQUESTS/<seat>/waits.jsonl, read by `fleet-canonicals-queue`'s own code: the last record for a
 repository and branch counts, and `clear` ends it. A record matches by the repository's common Git
 folder, or by origin's address for another clone. A wait whose time to look again has passed prints
 `NO REASON` and says what it waited for. A record that `land waits` would refuse counts for nothing.
 A repository that cannot be read is named with its reason under `Not read`, and the rest print. Exit 2:
-the manifest is unusable, the queue's code is missing, the request folders cannot be listed, or
-`unlanded-limit` is not a whole number.
+the manifest is unusable, the code of the queue or of git-branch-gone is missing, the request folders
+cannot be listed, or `unlanded-limit` is not a whole number.
 
 TREND COLLECTION. `trend` is not one of the four skeletons: it prints one section, with no judged slots,
 so `lint` does not apply to it. It is the usage over a series of days, weeks or months. Without
@@ -1557,16 +1567,15 @@ def collect_fleet(now, alerts, applies, nodes, skip_tags=("external",)):
 
 # --- unlanded branches -------------------------------------------------------------------------
 
-def _queue():
-    """`fleet-canonicals-queue` as a module, so that the rules for what a branch waits for, and the reading
-    of `land`'s record, are that file's own and not copies. No bytecode is written beside it."""
+def _sibling(tool, override, unread):
+    """The tool beside this one, loaded as a module; `override` names another copy. No bytecode is written
+    beside it."""
     here = os.path.dirname(os.path.realpath(__file__))
-    cands = [os.environ.get("FLEET_QUEUE_TOOL"), os.path.join(here, "fleet-canonicals-queue"),
-             os.path.join(here, "executable_fleet-canonicals-queue")]
+    cands = [os.environ.get(override), os.path.join(here, tool), os.path.join(here, "executable_" + tool)]
     path = next((c for c in cands if c and os.path.isfile(c)), None)
     if path is None:
-        raise CollectError("fleet-canonicals-queue is not installed, so what branches wait for is unread")
-    loader = importlib.machinery.SourceFileLoader("fleet_canonicals_queue", path)
+        raise CollectError("%s is not installed, so %s" % (tool, unread))
+    loader = importlib.machinery.SourceFileLoader(tool.replace("-", "_"), path)
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
     try:
@@ -1574,6 +1583,69 @@ def _queue():
     finally:
         sys.dont_write_bytecode = before
     return mod
+
+
+def _queue():
+    """`fleet-canonicals-queue`: the rules for what a branch waits for, and the reading of `land`'s record,
+    are that file's own and not copies."""
+    return _sibling("fleet-canonicals-queue", "FLEET_QUEUE_TOOL", "what branches wait for is unread")
+
+
+def _branch_gone():
+    """`git-branch-gone`: the tests for a branch the default branch already holds are that file's own."""
+    return _sibling("git-branch-gone", "FLEET_BRANCH_GONE_TOOL",
+                    "which branches are already in the default branch is unknown")
+
+
+def _integrated(gone, repo, common, base, commits):
+    """{commit: the test of git-branch-gone that finds it in `base`}; a commit no test finds, or whose test
+    ends in an error, is not there. merge-tree writes objects, and the repository may be read-only or not
+    ours to write: they go to a temporary folder that reads the repository's own, and a missing object is
+    never fetched."""
+    found = {}
+    with tempfile.TemporaryDirectory(prefix="fleet-readout-objects-") as scratch:
+        objects = os.path.join(common, "objects")
+        if os.pathsep in objects or objects.startswith('"'):      # Git reads a quoted entry of the list
+            objects = '"%s"' % objects.replace("\\", "\\\\").replace('"', '\\"')
+        env = dict(os.environ, GIT_OBJECT_DIRECTORY=scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES=objects,
+                   GIT_NO_LAZY_FETCH="1")
+        for commit in commits:
+            try:
+                how = gone.integrated(commit, base, repo=repo, env=env)
+            except (gone.Usage, OSError, ValueError):
+                continue
+            if how:
+                found[commit] = how
+    return found
+
+
+def _outer_of(repo, tips):
+    """{branch: the branch it is printed under} for each of `tips` ([(branch, commit)], sorted by branch)
+    whose commit another one holds. Branches at one commit go by name: the first is the outer one. The
+    outer one is held by no further branch, so a chain prints under its end; of several, the first by name.
+    A commit Git cannot answer for is under none."""
+    names = dict(tips)
+    holders = {}
+    for commit in set(names.values()):
+        r = _run(["git", "-C", repo, "for-each-ref", "--contains=" + commit, "--format=%(refname)",
+                  "refs/remotes/origin"])
+        held = {ref[len("refs/remotes/origin/"):] for ref in r.stdout.splitlines()} if r.returncode == 0 else ()
+        holders[commit] = [b for b, _c in tips if b in held]
+    first = {}
+    for branch, commit in tips:
+        first.setdefault(commit, branch)
+
+    def outermost(branch):
+        commit = names[branch]
+        return first[commit] == branch and all(names[h] == commit for h in holders[commit])
+
+    under = {}
+    for branch, commit in tips:
+        if not outermost(branch):
+            over = next((h for h in holders[commit] if h != branch and outermost(h)), None)
+            if over is not None:
+                under[branch] = over
+    return under
 
 
 def _pairs(form, key):
@@ -1618,9 +1690,10 @@ def _waits_for(q, found, seat, t):
 
 
 def unlanded(now, skip_tags=("upstream",)):
-    """The text of the list. It runs only Git's reading commands, and fetches nothing."""
+    """The text of the list. It writes to no repository, and fetches nothing."""
     t = int(_parse_iso(now).timestamp())
     q = _queue()
+    gone = _branch_gone()
     raw = q.config()["unlanded-limit"]
     if not raw.isdigit():
         raise CollectError("the configuration key unlanded-limit is not a whole number: %r" % raw)
@@ -1638,6 +1711,7 @@ def unlanded(now, skip_tags=("upstream",)):
     seats = _repo_seats()
     records = q.wait_records(t)
     by_seat, fetched, unread, seen, nskip = {}, [], [], set(), 0
+    left_out = {}       # git-branch-gone's test: how many branches it found in the default branch
     for proj, repo in repos:
         if proj in skipped:
             nskip += 1
@@ -1666,6 +1740,7 @@ def unlanded(now, skip_tags=("upstream",)):
             unread.append("%s: not read: %s" % (proj, _clean(str(exc))))
             continue
         fetched.append("%s: last fetch %s" % (proj, _fetch_time(repo)))
+        waiting = []
         for ref, commit, date in tips:
             branch = ref[len("refs/remotes/origin/"):]
             try:
@@ -1675,25 +1750,47 @@ def unlanded(now, skip_tags=("upstream",)):
                 note = "%s: its record of landed branches is not read (%s)" % (proj, exc.strerror or exc)
                 if note not in unread:
                     unread.append(note)
-            if landed:
-                continue
+            if not landed:
+                waiting.append((branch, commit, date))
+        held = _integrated(gone, repo, common, base, [commit for _branch, commit, _date in waiting])
+        for _branch, commit, _date in waiting:
+            if commit in held:
+                left_out[held[commit]] = left_out.get(held[commit], 0) + 1
+        waiting = [w for w in waiting if w[1] not in held]
+        under = _outer_of(repo, [(branch, commit) for branch, commit, _date in waiting])
+        lines, seat_of = {}, {}
+        for branch, commit, date in waiting:
             seat = seats.get(proj)
             found = None
             for folder, rec in records:     # oldest first, so the last match holds
                 if rec["branch"] == branch and (rec["repo"] == common or (url and rec.get("url") == url)):
                     found = (folder, rec)
             seat = seat or (found[0] if found else "no-seat")
-            by_seat.setdefault(seat, []).append("%s %s %s %s %s: %s" % (
+            seat_of[branch] = seat
+            lines[branch] = "%s %s %s %s %s: %s" % (
                 proj, q.one_line(branch, 200), commit[:8], _age(t - int(date)), seat,
-                _waits_for(q, found, seat, t)))
+                _waits_for(q, found, seat, t))
+        for branch, _commit, _date in waiting:
+            if branch not in under:
+                by_seat.setdefault(seat_of[branch], []).append(
+                    (lines[branch], [lines[b] for b, over in under.items() if over == branch]))
     out = ["Unlanded branches on origin at %s. Nothing was fetched." % _minutes(now)]
     for seat in sorted(by_seat, key=lambda s: (s == "no-seat", s)):
         n = len(by_seat[seat])
-        out += ["", seat] + ["  " + ln for ln in by_seat[seat]]
-        out.append("  %d %s%s" % (n, "branch" if n == 1 else "branches",
-                                  ": MORE THAN %d" % limit if n > limit else ""))
+        inside = sum(len(held) for _line, held in by_seat[seat])
+        out += ["", seat]
+        for line, held in by_seat[seat]:
+            out += ["  " + line] + ["    " + ln for ln in held]
+        out.append("  %d %s%s%s" % (n, "branch" if n == 1 else "branches",
+                                    ", %d contained and not counted" % inside if inside else "",
+                                    ": MORE THAN %d" % limit if n > limit else ""))
     if not by_seat:
         out += ["", "No unlanded branch in the repositories read."]
+    if left_out:
+        n = sum(left_out.values())
+        out += ["", "%d %s left out, integrated into the default branch by git-branch-gone's tests: %s" % (
+            n, "branch" if n == 1 else "branches",
+            ", ".join("%s %d" % (how, left_out[how]) for how in sorted(left_out)))]
     if fetched:
         out += ["", "Local copies of the remotes"] + ["  " + ln for ln in fetched]
     if nskip:
@@ -3551,7 +3648,8 @@ def main(argv):
                     "priced, as schema trend/3 (at most 31 days)")
     tp.add_argument("--from-json", metavar="FILE", help="render this series instead of collecting")
     tp.add_argument("--svg", metavar="FILE", help="write the chart here, and link it from the markdown")
-    up = sub.add_parser("unlanded", help="the branches on each forge remote that wait to land, by seat")
+    up = sub.add_parser("unlanded", help="the branches on each forge remote that wait to land, by seat, "
+                        "without those already integrated")
     up.add_argument("--now", metavar="ISO", help="the time ages and waits are judged at (default: now, UTC)")
     up.add_argument("--skip-tag", action="append", metavar="TAG",
                     help="leave out repositories with this manifest tag (repeatable; default: upstream, the "

@@ -58,7 +58,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
 - `fleet-readout`: the fixed format of the week, usage, fleet and closure readouts. It fills the
   mechanical values and leaves the judged ones as `[judge: ...]` slots; `lint` checks a finished
   readout, and `trend` charts usage by day, week or month. `unlanded` lists the pushed branches that wait to
-  land, by seat.
+  land, by seat, without those already integrated, and with a branch another one contains under that one.
 - `disk-audit`: read-only, where the disk is going, down to the size of each home directory
   (`report`, `record`, `history`). `scratch-expiring`: scratch-area files about to age out, by
   folder.

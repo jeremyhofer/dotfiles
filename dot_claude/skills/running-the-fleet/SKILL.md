@@ -315,8 +315,9 @@ finds no reason, it asks the idle seat.
 - `fleet-readout <week|usage|fleet|closure|trend>` prints the fixed form of a readout. Each mechanical value is filled. Each
   judged value is a slot, `[judge: <what to write>]`, that you fill. `fleet-readout lint READOUT.md` checks the finished
   readout against its form. Run the verb, fill every slot, then lint.
-- `fleet-readout unlanded` lists each seat's pushed branches that wait to land, and what each waits for. It has no
-  slots and no lint.
+- `fleet-readout unlanded` lists each seat's pushed branches that wait to land, and what each waits for. A branch
+  already integrated into the default branch is left out. A branch another one contains is indented under it and
+  does not count toward the seat's limit. It has no slots and no lint.
 
 `fleet-readout week` has a `Sittings` section: how each seat's sittings split into start, resume, work and park, against
 the week before (`claude-usage-report --phases`). It adds a ninth section for each register in the new form (an entry as a folder with `state.md`). It

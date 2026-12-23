@@ -11,7 +11,7 @@ Run: python3 tests/apply-suites.py run test-fleet-readout-unlanded.py
 
 The fleet is a fixture: a made-up record, repositories whose `refs/remotes/origin/*` are written by hand
 (nothing is fetched), a request folder of its own and a clock of its own (--now, FLEET_IDLE_NOW).
-FLEET_READOUT_TOOL and FLEET_QUEUE_TOOL point the suite at modified copies."""
+FLEET_READOUT_TOOL, FLEET_QUEUE_TOOL and FLEET_BRANCH_GONE_TOOL point the suite at modified copies."""
 import datetime
 import json
 import os
@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "private_dot_local" / "bin"
 TOOL = Path(os.environ.get("FLEET_READOUT_TOOL") or BIN / "executable_fleet-readout")
 QUEUE_TOOL = Path(os.environ.get("FLEET_QUEUE_TOOL") or BIN / "executable_fleet-canonicals-queue")
+GONE_TOOL = Path(os.environ.get("FLEET_BRANCH_GONE_TOOL") or BIN / "executable_git-branch-gone")
 NOW = "2026-12-01T10:00:00Z"
 T = int(datetime.datetime(2026, 12, 1, 10, tzinfo=datetime.timezone.utc).timestamp())
 HOUR, DAY = 3600, 86400
@@ -46,7 +47,7 @@ class World:
         self.env = dict(env, HOME=str(self.tmp / "home"), TZ="UTC", PATH=str(self.bin) + os.pathsep + env["PATH"],
                         FLEET_RECORD=str(self.tmp / "mani.yaml"), FLEET_DEVEL_ROOT=str(self.devel),
                         FLEET_REQUESTS=str(self.requests), FLEET_CANONICALS_CONFIG=str(self.config),
-                        FLEET_QUEUE_TOOL=str(QUEUE_TOOL), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+                        FLEET_QUEUE_TOOL=str(QUEUE_TOOL), FLEET_BRANCH_GONE_TOOL=str(GONE_TOOL), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
                         GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
 
@@ -54,10 +55,10 @@ class World:
         self.projects[name] = keys
         return self.devel / name
 
-    def git(self, repo, *args, at=T - DAY):
-        env = dict(self.env, GIT_AUTHOR_DATE="%d +0000" % at, GIT_COMMITTER_DATE="%d +0000" % at)
+    def git(self, repo, *args, at=T - DAY, stdin=None, **more):
+        env = dict(self.env, GIT_AUTHOR_DATE="%d +0000" % at, GIT_COMMITTER_DATE="%d +0000" % at, **more)
         p = subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=repo, env=env,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, input=stdin)
         assert p.returncode == 0, p.stderr
         return p.stdout.strip()
 
@@ -70,9 +71,23 @@ class World:
         self.git(path, "update-ref", "refs/remotes/origin/" + default, "HEAD")
         return path
 
+    def commit(self, repo, parents, files, at=T - DAY):
+        """A commit on PARENTS: the first one's tree with FILES ({name: text}) written over it."""
+        index = {"GIT_INDEX_FILE": str(self.tmp / "index")}
+        self.git(repo, "read-tree", parents[0], **index)
+        for name, text in files.items():
+            blob = self.git(repo, "hash-object", "-w", "--stdin", stdin=text)
+            self.git(repo, "update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, name), **index)
+        tree = self.git(repo, "write-tree", **index)
+        return self.git(repo, "commit-tree", *(x for p in parents for x in ("-p", p)), "-m", "c", tree, at=at)
+
+    def forge(self, repo, branch, sha):
+        self.git(repo, "update-ref", "refs/remotes/origin/" + branch, sha)
+        return sha
+
     def pushed(self, repo, branch, at=T - DAY, default="main"):
-        """A commit on the default branch's tip that only origin/BRANCH holds."""
-        sha = self.git(repo, "commit-tree", "-p", default, "-m", branch, default + "^{tree}", at=at)
+        """A commit on the default branch's tip, with a file of its own, that only origin/BRANCH holds."""
+        sha = self.commit(repo, [default], {branch.replace("/", "-"): branch}, at=at)
         self.git(repo, "update-ref", "refs/remotes/origin/" + branch, sha)
         return sha
 
@@ -94,9 +109,9 @@ class World:
             lines += ["    %s: %s" % (k, v) for k, v in keys.items()]
         (self.tmp / "mani.yaml").write_text("\n".join(lines) + "\n")
 
-    def run(self, *args):
+    def run(self, *args, tool=TOOL):
         self.write_record()
-        return subprocess.run([sys.executable, str(TOOL), "unlanded", "--now", NOW, *args], cwd=self.tmp,
+        return subprocess.run([sys.executable, str(tool), "unlanded", "--now", NOW, *args], cwd=self.tmp,
                               env=self.env, capture_output=True, text=True)
 
     def out(self, *args):
@@ -160,11 +175,13 @@ def test_the_seat_is_the_one_that_writes_the_repository_and_the_default_branch_i
 def test_it_changes_nothing(w):
     a = w.repo("alpha", canonical="alpha-canonical")
     w.pushed(a, "feat")
+    w.forge(a, "main", w.commit(a, ["main"], {"later": "main moved too"}))
     w.record("alpha-canonical", w.wait(a, "feat", "the review page"))
     w.write_record()
 
     def state():
-        return {str(p): p.lstat().st_mtime_ns for p in w.tmp.rglob("*")
+        # Git renews the time of an object it was about to write and found, so an object's time is not compared.
+        return {str(p): 0 if "objects" in p.parts else p.lstat().st_mtime_ns for p in w.tmp.rglob("*")
                 if p.name not in ("mani.yaml",)}
     before = state()
     w.out()
@@ -192,6 +209,187 @@ def test_an_upstream_clone_is_left_out_and_said(w):
     out = w.out()
     assert "theirs" not in out and "1 repository left out, tagged upstream" in out
     assert "theirs" in w.out("--skip-tag", "nothing")
+
+
+# -- 2b: what is already in the default branch ----------------------------------------------------
+
+def squashed(w, repo, branch="squashed"):
+    """origin/BRANCH holds two commits; origin/main holds both as one, and then more."""
+    one = w.commit(repo, ["refs/remotes/origin/main"], {branch: "1\n"})
+    two = w.forge(repo, branch, w.commit(repo, [one], {branch: "1\n2\n"}))
+    main = w.commit(repo, ["refs/remotes/origin/main"], {branch: "1\n2\n"})
+    w.forge(repo, "main", w.commit(repo, [main], {"after-" + branch: "later\n"}))
+    return two
+
+
+def picked(w, repo):
+    """origin/picked holds one commit; origin/main holds the same patch, and then changed the same line."""
+    w.forge(repo, "picked", w.commit(repo, ["refs/remotes/origin/main"], {"picked": "theirs\n"}))
+    main = w.commit(repo, ["refs/remotes/origin/main"], {"picked": "theirs\n"}, at=T - HOUR)
+    w.forge(repo, "main", w.commit(repo, [main], {"picked": "changed since\n"}))
+
+
+def test_a_branch_the_default_branch_already_holds_is_left_out_and_counted(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    squashed(w, a)
+    picked(w, a)
+    w.pushed(a, "feat")
+    out = w.out()
+    assert "squashed " not in out and " picked " not in out
+    assert under(out, "alpha-canonical")[-1] == "1 branch"
+    assert ("2 branches left out, integrated into the default branch by git-branch-gone's tests: "
+            "cherry 1, merge-tree 1") in out, out
+
+
+def test_a_squash_merged_branch_is_found_where_the_object_folder_is_read_only(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    squashed(w, a)
+    # Two merge bases, so that Git has to write an object of its own to merge: the branch and the default
+    # branch each merged the same two commits, and the default branch then took the branch's work as one.
+    root = w.commit(a, ["refs/remotes/origin/main"], {"a": "1", "b": "1"})
+    left, right = w.commit(a, [root], {"a": "2"}), w.commit(a, [root], {"b": "2"})
+    ours = w.commit(a, [left, right, "refs/remotes/origin/main"], {"b": "2", "ours": "x"})
+    theirs = w.commit(a, [right, left], {"a": "2", "theirs": "x"})
+    one = w.commit(a, [theirs], {"c": "1"})
+    w.forge(a, "crossed", w.commit(a, [one], {"d": "2"}))
+    main = w.commit(a, [ours], dict({"c": "1", "d": "2", "theirs": "x", "a": "2"}))
+    w.forge(a, "main", main)
+    objects = a / ".git" / "objects"
+    folders = [objects, *(p for p in objects.rglob("*") if p.is_dir())]
+    for d in folders:
+        d.chmod(0o555)
+    try:
+        out = w.out()
+    finally:
+        for d in folders:
+            d.chmod(0o755)
+    assert "crossed " not in out and "squashed " not in out, out
+    assert "2 branches left out" in out, out
+
+
+def failing_git(w, word):
+    """A `git` first on PATH that fails as Git does on a fatal error when an argument holds WORD."""
+    real = shutil.which("git", path=w.env["PATH"])
+    fake = w.bin / "git"
+    fake.write_text("#!%s\nimport os, sys\nif any(%r in a for a in sys.argv[1:]):\n    sys.exit(128)\n"
+                    "os.execv(%r, ['git', *sys.argv[1:]])\n" % (sys.executable, word, real))
+    fake.chmod(0o755)
+
+
+@pytest.mark.parametrize("word,make,branch", [
+    ("cherry", picked, "picked"), ("merge-tree", squashed, "squashed"), ("^{tree}", squashed, "squashed"),
+], ids=["cherry", "merge-tree", "tree"])
+def test_a_git_error_in_a_test_never_counts_as_integrated(w, word, make, branch):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    make(w, a)
+    w.write_record()
+    failing_git(w, word)
+    out = w.out()
+    assert line(out, branch) and "left out, integrated" not in out
+
+
+def test_a_missing_object_is_not_fetched_and_the_branch_stays(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    # Both sides changed one file, in lines far apart, so merging it takes the text of the branch's copy.
+    start = w.forge(a, "main", w.commit(a, ["main"], {"f": "a\nb\nc\nd\ne\nf\ng\n"}))
+    w.forge(a, "squashed", w.commit(a, [start], {"f": "A\nb\nc\nd\ne\nf\ng\n"}))
+    w.forge(a, "main", w.commit(a, [start], {"f": "A\nb\nc\nd\ne\nf\nG\n"}))
+    w.write_record()
+    assert "1 branch left out" in w.out()
+    copy = w.tmp / "promisor"
+    shutil.copytree(a, copy)
+    for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "lazy"),
+                       ("remote.lazy.url", str(copy)), ("remote.lazy.promisor", "true")):
+        w.git(a, "config", key, value)
+    blob = w.git(a, "rev-parse", "refs/remotes/origin/squashed:f")
+    (a / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    w.git(copy, "config", "uploadpack.allowAnySHA1InWant", "true")
+    assert line(w.out(), "squashed")
+
+
+def test_without_git_branch_gones_code_it_says_so_and_lists_nothing(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    w.pushed(a, "feat")
+    (w.tmp / "alone").mkdir()
+    shutil.copy(TOOL, w.tmp / "alone" / "fleet-readout")
+    del w.env["FLEET_BRANCH_GONE_TOOL"]
+    p = w.run(tool=w.tmp / "alone" / "fleet-readout")
+    assert p.returncode == 2 and p.stdout == "" and "git-branch-gone is not installed" in p.stderr, p.stderr
+
+
+# -- 2c: a branch another waiting branch contains ------------------------------------------------
+
+def stack(w, repo, *branches, on="refs/remotes/origin/main"):
+    """Each branch one commit on the one before it."""
+    for b in branches:
+        on = w.forge(repo, b, w.commit(repo, [on], {b: b}))
+    return on
+
+
+def shape(out, seat):
+    """SEAT's lines as (depth, branch), then its count line."""
+    lines = out.splitlines()
+    got = []
+    for x in lines[lines.index(seat) + 1:]:
+        if not x.startswith("  "):
+            break
+        words = x.split()
+        if words[0] == "alpha":
+            got.append(((len(x) - len(x.lstrip())) // 2, words[1]))
+        else:
+            got.append(x.strip())
+    return got
+
+
+def test_a_chain_prints_under_the_outermost_and_only_that_one_counts(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    stack(w, a, "c-bottom", "a-middle", "b-top")      # the middle one is first by name
+    w.config.write_text("unlanded-limit = 1\n")
+    assert shape(w.out(), "alpha-canonical") == [
+        (1, "b-top"), (2, "a-middle"), (2, "c-bottom"), "1 branch, 2 contained and not counted"]
+    w.pushed(a, "other")
+    assert shape(w.out(), "alpha-canonical")[-1] == "2 branches, 2 contained and not counted: MORE THAN 1"
+
+
+def test_a_branch_two_waiting_branches_contain_prints_once(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    base = stack(w, a, "base")
+    stack(w, a, "right", on=base)
+    stack(w, a, "left", on=base)
+    assert shape(w.out(), "alpha-canonical") == [
+        (1, "left"), (2, "base"), (1, "right"), "2 branches, 1 contained and not counted"]
+
+
+def test_of_two_branches_at_one_commit_the_first_by_name_is_the_outer_one(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    sha = stack(w, a, "zeta")
+    w.forge(a, "eta", sha)
+    assert shape(w.out(), "alpha-canonical") == [
+        (1, "eta"), (2, "zeta"), "1 branch, 1 contained and not counted"]
+
+
+def test_a_branch_left_out_is_never_the_one_another_prints_under(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    done = stack(w, a, "inner-of-landed", "landed")
+    (a / ".git" / "land").mkdir()
+    (a / ".git" / "land" / "landed").write_text("%s %d landed\n" % (done, T - HOUR))
+    inner = w.forge(a, "inner", w.commit(a, ["refs/remotes/origin/main"], {"f": "first"}))
+    w.forge(a, "outer", w.commit(a, [inner], {"f": "second"}))
+    main = w.commit(a, ["refs/remotes/origin/main"], {"f": "second"})
+    w.forge(a, "main", main)
+    out = w.out()
+    assert shape(out, "alpha-canonical") == [(1, "inner"), (1, "inner-of-landed"), "2 branches"], out
+
+
+def test_a_contained_branch_keeps_its_own_facts(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    inner = w.forge(a, "inner", w.commit(a, ["main"], {"i": "i"}, at=T - 3 * DAY))
+    w.forge(a, "outer", w.commit(a, [inner], {"o": "o"}, at=T - 5 * HOUR))
+    w.record("alpha-canonical", w.wait(a, "inner", "the review page"))
+    out = w.out()
+    assert line(out, "inner") == ("    alpha inner %s 3d alpha-canonical: waits for the review page, look again "
+                                  "Tue 2026-12-01 11:00 UTC" % inner[:8])
+    assert line(out, "outer").endswith("5h alpha-canonical: NO REASON")
 
 
 # -- 3: the count ---------------------------------------------------------------------------------

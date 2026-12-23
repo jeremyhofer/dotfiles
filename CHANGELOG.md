@@ -50,7 +50,9 @@ Nothing to do. The session snapshot's timer records the new keys once the apply 
   over, and for a seat blocked for `blocked-wake-minutes` (5). Each spell wakes it once, and once more when
   its reason ends. `fleet-wait --help` has the rules.
 - **The list.** `fleet-readout unlanded` lists, by seat, the branches on each repository's `origin` that are
-  not on its default branch, with what each waits for.
+  not on its default branch, with what each waits for. It leaves out, and counts, a branch that
+  `git-branch-gone`'s tests find integrated. A branch that another waiting branch contains prints under that
+  one and does not count toward `unlanded-limit`.
 - **The texts.** The last step of a waiting seat's lines, and skill `running-the-fleet`, name these commands.
 - **Optional keys** in `~/.config/fleet-canonicals/config`: `person-name` (a wait that says no more than
   that name is refused) and `unlanded-limit` (2).
