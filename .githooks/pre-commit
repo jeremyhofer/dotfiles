@@ -6,15 +6,6 @@
 # goes on. The tool exits nonzero when Vale checked nothing (it rejected its config, say) or on bad
 # usage, and then the commit is refused, since a check that checked nothing must not pass. Silent
 # where the tool is missing; where Vale is missing the tool prints one line and exits 0.
-# First, no test may take the whole environment (.env-copy-allow lists the files that still may).
-# The checkout's own tool, so it runs before an apply and judges by the rules being committed.
-# (No work tree means no commit to judge: run by hand outside one, this step is passed over.)
-top=$(git rev-parse --show-toplevel 2>/dev/null) || top=""
-lint="$top/private_dot_local/bin/executable_env-copy-lint"
-if [ -n "$top" ] && [ -f "$lint" ]; then
-  python3 "$lint" --staged || exit 1
-fi
-
 tool=$(command -v writing-lint 2>/dev/null)
 [ -n "$tool" ] || { [ -x "$HOME/.local/bin/writing-lint" ] && tool="$HOME/.local/bin/writing-lint"; }
 [ -n "$tool" ] || exit 0

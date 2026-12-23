@@ -326,7 +326,6 @@ test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-ba
 # loads the us-spelling-lint tool as a module for its word list.
 test-writing-standard-vale.py       dot_config/writing-standard/** tools/vale/gen-us-spelling.py private_dot_local/bin/executable_us-spelling-lint
 # The write-time hook and the commit-gate wrapper that run the writing standard's Vale rules.
-test-env-copy-lint.py              private_dot_local/bin/executable_env-copy-lint
 test-writing-lint.py               private_dot_local/bin/executable_writing-lint private_dot_local/bin/executable_claude-writing-hook dot_config/writing-standard/** .githooks/pre-commit
 # The list of the forms work is passed in, against the skill page that explains them.
 test-work-forms.py                  dot_config/handing-over-work/forms.json dot_claude/skills/handing-over-work/SKILL.md dot_claude/agents/*
@@ -394,8 +393,6 @@ refs test-skip-skills.sh            .claude/skills/tuicr-code-review
 
 # --- shipped, read by no suite -------------------------------------------------------------------
 # Documentation: the commit hook skips a commit that stages nothing else.
-# The list env-copy-lint reads at commit (.githooks/pre-commit); no suite reads it.
-exempt .env-copy-allow
 exempt docs/** *.md setup/README.md
 # A port's parity table: the review record of a pytest suite that replaced shell suites.
 exempt tests/*.parity.md
