@@ -51,6 +51,7 @@ cache before this file could set another. Tests: tests/test-pre-commit-rebuild.p
 import contextlib
 import errno
 import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -201,10 +202,12 @@ KEEP = ("HOME USER LOGNAME LANG LANGUAGE LC_ALL LC_CTYPE TERM PATH SSH_AUTH_SOCK
 
 # What a build tool takes as configuration when it stands directly in ~/.cache, a folder above every
 # hook repository. The suite traces a build and fails on a lookup there that no name here covers.
+# A name with a * covers mise's files for one machine or one platform (mise.local.toml, mise.linux-x64.toml):
+# mise 2026.12.14 looks for the second kind, and says that it loads them unasked from 2027.6.0.
 STEERS = (
     "rust-toolchain", "rust-toolchain.toml", ".cargo", "Cargo.toml",
-    "mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", ".mise", "mise/config.toml",
-    "mise/config.local.toml", "mise/conf.d", ".miserc.toml", ".miserc.local.toml", ".config", ".tool-versions",
+    "mise.toml", ".mise.toml", "mise.*.toml", ".mise.*.toml", ".mise", "mise/config.toml",
+    "mise/config.*.toml", "mise/conf.d", ".miserc.toml", ".miserc.local.toml", ".config", ".tool-versions",
     "go.work", "go.mod", ".go-version",
     "package.json", "node_modules", ".npmrc", ".nvmrc", ".node-version",
     "pyproject.toml", "uv.toml", "setup.cfg", ".venv", ".python-version", ".python-versions",
@@ -323,8 +326,23 @@ def check_hook_folder():
         raise Refused("%s is not a folder; the apply replaces an empty file there" % HOOKS)
 
 
+def standing(name):
+    """The paths in ~/.cache that a name of STEERS covers. A * is allowed in the last part of the name."""
+    folder, last = os.path.split(os.path.join(CACHE, name))
+    if "*" not in last:
+        return [os.path.join(folder, last)] if os.path.lexists(os.path.join(folder, last)) else []
+    try:
+        entries = sorted(os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as error:
+        raise Refused("can't list %s, so can't tell if a build would take configuration from it: %s" % (folder, error))
+    # The disk of a Mac takes MISE.unix.toml for mise.unix.toml, so capitals don't count.
+    return [os.path.join(folder, entry) for entry in entries if fnmatch.fnmatchcase(entry.casefold(), last)]
+
+
 def check_steering():
-    found = [os.path.join(CACHE, name) for name in STEERS if os.path.lexists(os.path.join(CACHE, name))]
+    found = [item for name in STEERS for item in standing(name)]
     if found:
         raise Refused("a build would take configuration from here, and any session can write it: %s. Look at it, "
                       "then move it out of %s" % (", ".join(found), CACHE))
