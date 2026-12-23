@@ -30,6 +30,20 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (`asks`: a seat's `--spoke-to-me` answer is a report to every other seat, not a yes; nothing to do)
+
+Nothing to do.
+
+A seat may record the human's answer to its own question with `--spoke-to-me`. Another seat that the question
+named was shown those words as his own, on that seat's word alone, and could take them for his yes.
+
+- To the seat that recorded it, the answer prints as before.
+- Every other seat reads "<seat> reports that Jeremy said", with the words and the time, at its start. The next
+  line says that this is information and not his yes, and that a seat which needs a yes asks the director.
+- `asks show` prints the same to every reader but the recording seat's own session, and where it cannot tell who
+  reads. `asks list` shows only open questions, so it prints no answer.
+- The director's answers, and the note about a replaced answer, print as before. Who may answer is unchanged.
+
 ## 2026-12-23 (`asks`: every copy of a question id that two folders hold counts for who is involved; nothing to do)
 
 Nothing to do.

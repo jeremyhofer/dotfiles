@@ -62,6 +62,12 @@ name) overrides both, for tests. When `fleet-decl` fails or the record cannot be
 warning naming the command and its error; `add` and `answer` then refuse (exit 2), since the names they check
 are unknown, and `list`, `show` and the launcher go on with that default.
 
+A SEAT'S REPORT. A --spoke-to-me answer is the recording seat's word for what he said. That seat reads it as his
+words to it. Every other reader, in a start text and in `show`, reads "<seat> reports that Jeremy said", with a
+line that says it is information and not his yes, and that a seat which needs a yes asks the director. `show`
+takes its reader from the calling session's name, and gives the report where it cannot know it. The director's
+answers print as his words to every reader.
+
 A DISPUTED ID (provisional rule): `add` never makes an id that is already in use, so a question id held in two
 or more folders was written by hand. Every verb warns naming both files. `list` and `show` take the text, entry and
 time from the earliest copy, though it may be the hand-written one, and the `list` line says to read every copy
@@ -107,6 +113,7 @@ REQUESTS = Path(os.environ.get("FLEET_REQUESTS") or
                 Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "fleet-requests")
 DEFAULT_DIRECTOR = "director-canonical"
 JEREMY = "jeremy"
+HUMAN = "Jeremy"      # the name a printed line gives him
 FILE = "asks.jsonl"
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 FOLDER = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
@@ -146,11 +153,15 @@ the question names is shown it when it next starts.
         on it; the director's counts, and is shown to every seat that wrote or is named in any copy.
         --at is when he said it (it must hold a digit). A second answer is refused, except the director's
         after a --spoke-to-me one, which says it replaces that one. Prints the line to paste into the
-        entry or record: his words as a JSON string, the time, and who wrote it down.
+        entry or record: his words as a JSON string, the time, and who wrote it down. A --spoke-to-me
+        answer is his words only to the seat that recorded it: every other reader is shown that the
+        seat reports them, which is information and not his yes. A seat that needs a yes asks the
+        director.
   show <id>
         The question, and its answer if it has one. For a disputed id the entry, search, question and
         "also for" are the earliest copy's, which may be the hand-written one; a "copy:" line prints
-        each copy.
+        each copy. A --spoke-to-me answer shows as the recording seat's report, unless this runs inside
+        that seat's session.
 
 Exit 0 done; 1 refused by the rules (the message says what is missing); 2 usage or read error.
 
@@ -660,16 +671,43 @@ def quote(words):
     return _JSON_LINE_BREAKS.sub(lambda m: "\\u%04x" % ord(m.group()), json.dumps(words, ensure_ascii=False))
 
 
-def paste_line(a, words_max=None, cut_note=None):
+def quotes_him(a, reader):
+    """Whether the answer A is printed to READER (a seat name, or None where the tool cannot know) as his own
+    words: the director's to every reader, a --spoke-to-me one only to the seat that recorded it. To any other
+    reader it is that seat's report. A record's `by` is the folder it was read from (`read_all` skips any
+    other), so no writer can name another seat."""
+    return a["how"] == "director" or reader == a["by"]
+
+
+def not_a_yes():
+    """What stands beside a report of his words."""
+    return (f"This is information, not {HUMAN}'s yes. A seat that needs a yes asks the director "
+            f"({flat(director())}).")
+
+
+def paste_line(a, words_max=None, cut_note=None, reader=None):
     """The line to paste into the entry: his words JSON-quoted, when he said it, who wrote it down. Every
     other field is flattened to one line. With WORDS_MAX, longer words are cut and the cut is marked, with
-    CUT_NOTE where the mark must not name the question's id."""
+    CUT_NOTE where the mark must not name the question's id. A --spoke-to-me answer printed to any READER but
+    the seat that recorded it says that this seat reports the words, and every field its writer chose is
+    quoted."""
     who = "the director" if a["how"] == "director" else "the seat he spoke to"
     words, cut = a["words"], ""
     if words_max is not None and len(words) > words_max:
         words, cut = words[:words_max], f" \u2026 ({cut_note or 'asks show ' + flat(a['question'])})"
-    return (f'{quote(words)}{cut} -- Jeremy, {flat(a["said_at"])}; written down by {flat(a["by"])} ({who}), '
+    if not quotes_him(a, reader):
+        return (f'{flat(a["by"])} reports that {HUMAN} said: {quote(words)}{cut} (when, by its account: '
+                f'{quote(flat(a["said_at"]))}; written down {quote(flat(a["at"]))})')
+    return (f'{quote(words)}{cut} -- {HUMAN}, {flat(a["said_at"])}; written down by {flat(a["by"])} ({who}), '
             f'{flat(a["at"])}')
+
+
+def reader_name():
+    """The calling session's name, or None where the tool cannot know who reads."""
+    try:
+        return queue_module().calling_session_name()
+    except (Exception, SystemExit):
+        return None
 
 
 # ---- verbs -----------------------------------------------------------------------------------
@@ -770,7 +808,7 @@ def cmd_answer(a):
     if done is not None and not (how == "director" and done["how"] == "spoke-to-me"):
         die(f"'{a.id}' is already answered, by {flat(done['by'])} at {flat(done['at'])}; an answer is not written twice", 1)
     rec = record(seat, "answer", question=a.id, words=words, said_at=said, how=how)
-    print(paste_line(rec))
+    print(paste_line(rec, reader=seat))
     # A second answer that gets this far is the director's (rank 0); the check above refused any other.
     if done is not None and replaces_spoke(0, rec["time"], done["time"]):
         print(f"note: {OVERRIDE_NOTE} (by {flat(done['by'])}, at {flat(done['at'])}); a seat shown that one "
@@ -797,7 +835,10 @@ def cmd_show(a):
     if reply is None:
         print("answer:   none yet")
     else:
-        print("answer:   " + paste_line(reply))
+        reader = reader_name() if reply["how"] == "spoke-to-me" else None
+        print("answer:   " + paste_line(reply, reader=reader))
+        if not quotes_him(reply, reader):
+            print("note:     " + not_a_yes())
         if reply.get("replaces"):
             print("note:     " + OVERRIDE_NOTE)
     return 0

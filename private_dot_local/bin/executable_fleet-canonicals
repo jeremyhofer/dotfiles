@@ -7536,14 +7536,18 @@ def _asks_block(name: str):
             # No copy's text or entry: which one the director answered cannot be told.
             read = "in the asks.jsonl of each folder named" if hidden else "with `asks show %s`" % qid
             line = (mod.paste_line(a_view, ASKS_WORDS_CHARS, cut_note="cut: " + qid) if hidden
-                    else mod.paste_line(a_view, ASKS_WORDS_CHARS))
+                    else mod.paste_line(a_view, ASKS_WORDS_CHARS))      # only the director's counts here
             item = ("- %s (disputed, held in %s): which question the director answered cannot be told from here. "
                     "Read each copy %s before you rely on the answer.\n  Answer: %s" % (
                         qid, ", ".join(field(f) for f in q["held_in"]), read, line))
         else:
+            # A --spoke-to-me answer is the recording seat's report to every other seat, not his words to it.
+            spoken = a.get("how") == "spoke-to-me"
             item = "- %s (entry %s, asked by %s): %s\n  Answer: %s" % (
                 qid, field(q["entry"]), field(q["by"]), mod.clip(q["text"], ASKS_QUESTION_CHARS, qid),
-                mod.paste_line(a_view, ASKS_WORDS_CHARS))
+                mod.paste_line(a_view, ASKS_WORDS_CHARS, **({"reader": name} if spoken else {})))
+            if spoken and not mod.quotes_him(a_view, name):
+                item += "\n  " + mod.not_a_yes()
         if a.get("replaces"):
             item += "\n  Note: %s." % mod.OVERRIDE_NOTE
         size = len(item.encode("utf-8")) + (1 if shown else 0)
