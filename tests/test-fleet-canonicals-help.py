@@ -37,7 +37,7 @@ def chk(cond, label, detail=""):
     assert cond, "%s: %s" % (label, detail) if detail != "" else label
 
 
-USAGE_SHA256 = "126e881f31076855a0e310291c66dd7095b6bd0122c4e2a08daf0e5d4885d172"
+USAGE_SHA256 = "018417e97d7574e1e243eabe55f42e2c0033c0d278349e40695c92897bc498e3"
 
 
 def _help_run(*args):
@@ -57,7 +57,7 @@ def test_help_forms_print_the_usage_on_stdout():
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 633, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 638, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)

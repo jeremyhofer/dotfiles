@@ -795,9 +795,31 @@ No notification is sent. The runner refuses, in this order, a request that:
   process again (a copy under a new id is `failed`, and nothing is closed).
 
 **A `down` or `refresh` waits for a seat's own tasks.** The runner reads the seat's activity afresh, by
-the rules under "The session-state snapshot" above. While it is `tasks`, the request waits as for a turn.
-Its result file says that the seat's own subagent or background command still runs, beside any other
-reason to wait.
+the rules under "The session-state snapshot" above. While it is `tasks`, a request by another seat waits
+as for a turn while a subagent runs. Its result file says which still runs, the subagent or the background
+command, beside any other reason to wait. A request that goes stale repeats that.
+
+A background command alone does not hold a parked seat. One forgotten command would otherwise keep every
+refresh waiting until it went stale. The request goes ahead, and its result says that a background command
+of the seat ended with it. The command is not named. Its text is only in process arguments and the
+transcript, and either can hold a secret. Every seat can read a result.
+
+All of these must hold, and whatever cannot be read waits:
+
+- every live record of the seat that shows tasks says `shell`, all for one session, and every pid record
+  can be read;
+- the session's transcript shows that its last turn ended, and its listed row waits on no prompt or
+  question;
+- the seat has parked: the handoff pointer passes the check the runner already applies to a parked seat,
+  recorded after the session began, with no newer handoff and at most 40 main-thread tool calls after it;
+- no subagent transcript of the session that was written in the last 15 minutes is unfinished. Finished
+  means that its last reply ended the turn or handed the report back. Only entry types, stop reasons, tool
+  names, ids and file times are read.
+
+The last check is there because the record alone may not show a subagent. Measured on Claude Code
+2.1.357, a record said `busy` while a subagent ran a background command of its own. A command started by
+the seat itself beside a subagent was not measured. A risk remains: a subagent that writes nothing for
+over 15 minutes, while the record says `shell`, would be ended with the seat.
 
 A seat's request for its own stop or refresh goes ahead once its turn has ended. It does not where its
 listed row waits on a prompt or a question. The result says that its running tasks end with it. `down`

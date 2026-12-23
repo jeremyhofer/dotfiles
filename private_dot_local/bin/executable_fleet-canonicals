@@ -686,9 +686,14 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     reports an override active), up/resume in an untrusted workspace,
                     and any verb for a name a live process holds that the sessions list omits.
                     A stop of a session that is working waits, queued, until it is idle or
-                    stale. A down or refresh also waits while the seat's own subagent or background
-                    command still runs after its turn (activity `tasks`). A seat's request for
-                    itself goes ahead then, once its turn has ended, and the result says that its
+                    stale. A down or refresh also waits while the seat's own subagent still runs
+                    after its turn (activity `tasks`), and while its own background command does,
+                    unless the seat has parked: then it goes ahead, and the result says that a
+                    background command of the seat ended with it. Parked is the runner's handoff
+                    check (recorded after the session began, and no more than 40 tool calls
+                    past); a subagent transcript written in the last 15 minutes that does not
+                    show it finished also waits. A seat's request for itself goes ahead over
+                    either, once its turn has ended, and the result says that its
                     running tasks end with it. So does a down or refresh of a session a human prompted within the last
                     5 minutes, unless the session recorded its handoff after that prompt: its last
                     typed prompt in the transcript is a stand-in for "a human is attached", a

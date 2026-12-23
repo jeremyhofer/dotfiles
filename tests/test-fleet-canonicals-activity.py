@@ -315,36 +315,195 @@ def test_status_shows_activity_on_a_listed_seats_line(fleet):
 
 # ================================================================= the runner's down and refresh
 
-WAITS = "own subagent or background command still runs"
+SUBAGENT = "the seat's own subagent still runs"
+BACKGROUND = "the seat's own background command still runs"
+ENDED = "a background command of '%s' ended with it" % SEAT
 ENDS = "running tasks end with it"
 JOB_SESSION = "aaaa1111-sess"
 
 
-def seat_with_tasks(fleet, how, listed="done"):
+def seat_with_tasks(fleet, how, listed="done", parked=True, **row):
     """A seat whose turn has ended while its own work runs: a `shell` record, or a `busy` one. Its
-    session id begins with its job id, as a real one does."""
+    session id begins with its job id, as a real one does. PARKED keeps the world's handoff, recorded
+    after the session began; else the pointer is one recorded as the session started."""
     if listed:
-        fleet.live_row("aaaa1111", SEAT, listed, JOB_SESSION)
+        fleet.live_row("aaaa1111", SEAT, listed, JOB_SESSION, **row)
     else:
         fleet.done_row("aaaa1111", SEAT, JOB_SESSION)        # left out of the live listing
     record(fleet, how, JOB_SESSION)
     fleet.transcript(JOB_SESSION, "ended")
     fleet.set_config("allow-self-refresh = true")
+    if not parked:
+        fcq._park_pointer_at(fleet, fcq.TRANSCRIPT_START)
+
+
+def stranger(fleet, rid, verb="down"):
+    """Another seat's request for SEAT, served once."""
+    fleet.plant(rid, verb, SEAT, HUB)
+    fleet.serve()
+
+
+def waits(fleet, rid, listed, says):
+    fleet.expect(rid, "waiting", "working" if listed else "live-process", "it waits")
+    assert says in fleet.result(rid, "detail") and fleet.claude_calls() == "", fleet.result_doc(rid)
 
 
 @pytest.mark.parametrize("verb", ["down", "refresh"])
-@pytest.mark.parametrize("how, listed", [("shell", "done"), ("busy", "done"), ("shell", "working"),
-                                         ("shell", None), ("busy", None)])
-def test_the_runner_waits_for_a_seats_own_tasks(fleet, verb, how, listed):
-    seat_with_tasks(fleet, how, listed)
-    fleet.plant("r-t1", verb, SEAT, HUB)
-    fleet.serve()
-    fleet.expect("r-t1", "waiting", "working" if listed else "live-process", "it waits for the seat's tasks")
-    assert WAITS in fleet.result("r-t1", "detail") and fleet.claude_calls() == "", fleet.result_doc("r-t1")
+@pytest.mark.parametrize("listed", ["done", "working", None])
+def test_the_runner_waits_for_a_parked_seats_subagent(fleet, verb, listed):
+    seat_with_tasks(fleet, "busy", listed)
+    stranger(fleet, "r-t1", verb)
+    waits(fleet, "r-t1", listed, SUBAGENT)
     record(fleet, "idle", JOB_SESSION)
     fleet.serve()
-    fleet.expect("r-t1", "done", "", "and is served once they are over")
-    assert ENDS not in fleet.result("r-t1", "output"), fleet.result("r-t1", "output")
+    fleet.expect("r-t1", "done", "", "and is served once it is over")
+    assert ENDED not in fleet.result("r-t1", "output"), fleet.result("r-t1", "output")
+
+
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+@pytest.mark.parametrize("listed", ["done", "working", "blocked", None])
+def test_a_parked_seats_background_command_does_not_hold_another_seats_request(fleet, verb, listed):
+    seat_with_tasks(fleet, "shell", listed)
+    stranger(fleet, "r-b1", verb)
+    fleet.expect("r-b1", "done", "", "the seat has parked")
+    assert ENDED in fleet.result("r-b1", "output"), fleet.result("r-b1", "output")
+    assert "background command" in fleet.result("r-b1", "admitted"), fleet.result_doc("r-b1")
+    assert "rm aaaa1111" in fleet.claude_calls()
+
+
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+@pytest.mark.parametrize("listed", ["done", "working", None])
+def test_the_runner_waits_for_the_background_command_of_a_seat_that_has_not_parked(fleet, verb, listed):
+    seat_with_tasks(fleet, "shell", listed, parked=False)
+    stranger(fleet, "r-b2", verb)
+    waits(fleet, "r-b2", listed, BACKGROUND)
+    assert "has not parked: its handoff was recorded before" in fleet.result("r-b2", "detail")
+
+
+@pytest.mark.parametrize("how, says", [("busy", SUBAGENT), ("shell", BACKGROUND)])
+def test_a_request_that_goes_stale_names_what_it_waited_for(fleet, how, says):
+    seat_with_tasks(fleet, how, "working", parked=False)
+    stranger(fleet, "r-s1")
+    path = fleet.qp("r-s1", "request")
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), time=int(time.time()) - 700)))
+    fleet.serve()
+    fleet.expect("r-s1", "refused", "age", "it went stale")
+    assert says in fleet.result("r-s1", "detail"), fleet.result("r-s1", "detail")
+
+
+def test_a_seat_that_worked_on_past_its_park_has_not_parked(fleet):
+    fleet.live_row("pk100001", SEAT, "working", "s-pk")
+    record(fleet, "shell", "s-pk")
+    fcq._work_after_park(fleet, fleet.q.WORK_SINCE_PARK_MAX + 1)
+    stranger(fleet, "r-b3")
+    waits(fleet, "r-b3", "working", "kept working after")
+
+
+@pytest.mark.parametrize("turn, check", [("working", "working"), (None, "working")])
+def test_a_turn_not_seen_to_end_is_not_passed_over(fleet, turn, check):
+    seat_with_tasks(fleet, "shell", "working")
+    path = fleet.transcripts / (JOB_SESSION + ".jsonl")
+    path.unlink()
+    if turn:
+        fleet.transcript(JOB_SESSION, turn)
+    stranger(fleet, "r-b4")
+    assert fleet.result("r-b4", "outcome") != "done" and fleet.claude_calls() == "", fleet.result_doc("r-b4")
+
+
+def test_a_parked_seat_that_waits_on_a_prompt_is_not_passed_over(fleet):
+    seat_with_tasks(fleet, "shell", "working", waitingFor="permission prompt")
+    stranger(fleet, "r-b5")
+    waits(fleet, "r-b5", "working", "waiting for permission prompt")
+
+
+def test_a_second_process_running_a_subagent_holds_the_request(fleet):
+    seat_with_tasks(fleet, "shell", "working")
+    record(fleet, "busy", JOB_SESSION, PID + 1)
+    stranger(fleet, "r-b6")
+    waits(fleet, "r-b6", "working", SUBAGENT)
+
+
+@pytest.mark.parametrize("listed", ["working", None])
+def test_two_sessions_with_a_background_command_are_not_passed_over(fleet, listed):
+    seat_with_tasks(fleet, "shell", listed)
+    record(fleet, "shell", "s-other", PID + 1)
+    fleet.transcript("s-other", "ended")
+    stranger(fleet, "r-b7")
+    waits(fleet, "r-b7", listed, "more than one session")
+
+
+def test_a_record_of_another_session_than_the_listed_one_is_not_passed_over(fleet):
+    seat_with_tasks(fleet, "shell", "working")
+    record(fleet, "shell", "s-other")
+    fleet.transcript("s-other", "ended")
+    stranger(fleet, "r-b9")
+    waits(fleet, "r-b9", "working", "more than one session")
+
+
+def test_an_unread_pid_record_keeps_the_request_waiting(fleet):
+    seat_with_tasks(fleet, "shell", "working")
+    (fleet.pids / "7.json").write_text("{not json")
+    stranger(fleet, "r-b8")
+    waits(fleet, "r-b8", "working", "a pid record cannot be read")
+
+
+# ---- a subagent the record does not show: the subagent transcripts, by entry types and times
+
+def _agent(*blocks, stop="tool_use"):
+    return {"type": "assistant", "isSidechain": True, "message": {"stop_reason": stop, "content": list(blocks)}}
+
+
+def _result(tool_id, **extra):
+    return {"type": "user", "isSidechain": True,
+            "message": {"content": [dict({"type": "tool_result", "tool_use_id": tool_id}, **extra)]}}
+
+
+HANDBACK = {"type": "tool_use", "id": "h1", "name": "SubagentHandback"}
+BASH = {"type": "tool_use", "id": "b1", "name": "Bash"}
+
+
+def subagent(fleet, entries, age=0):
+    d = fleet.transcripts / JOB_SESSION / "subagents"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / "agent-a1.jsonl"
+    f.write_text("".join(json.dumps(e) + "\n" for e in entries))
+    os.utime(f, (time.time() - age, time.time() - age))
+    return f
+
+
+@pytest.mark.parametrize("entries", [
+    [_agent(BASH)],
+    [_agent(BASH), _result("b1")],
+    [_agent(stop="end_turn"), {"type": "user", "message": {"content": "go on"}}],
+    [_agent(HANDBACK), _result("h1", is_error=True)],
+    [],
+], ids=["a-tool-running", "after-a-tool", "asked-again", "handback-refused", "nothing"])
+def test_an_unfinished_subagent_transcript_keeps_the_request_waiting(fleet, entries):
+    seat_with_tasks(fleet, "shell", "working")
+    subagent(fleet, entries)
+    stranger(fleet, "r-a1")
+    waits(fleet, "r-a1", "working", "a subagent's transcript")
+
+
+@pytest.mark.parametrize("entries, age", [
+    ([_agent(stop="end_turn")], 0),
+    ([_agent(stop="stop_sequence")], 0),
+    ([_agent(HANDBACK)], 0),
+    ([_agent(HANDBACK), _result("h1")], 0),
+    ([_agent(BASH)], 3600),
+], ids=["ended", "stop-sequence", "handing-back", "handed-back", "long-quiet"])
+def test_a_finished_or_long_quiet_subagent_holds_nothing(fleet, entries, age):
+    seat_with_tasks(fleet, "shell", "working")
+    subagent(fleet, entries, age)
+    stranger(fleet, "r-a2")
+    fleet.expect("r-a2", "done", "", "no subagent runs")
+
+
+def test_a_subagent_transcript_that_cannot_be_read_keeps_the_request_waiting(fleet):
+    seat_with_tasks(fleet, "shell", "working")
+    os.mkfifo(subagent(fleet, [_agent(stop="end_turn")]).parent / "agent-a2.jsonl")
+    stranger(fleet, "r-a3")
+    waits(fleet, "r-a3", "working", "a subagent's transcript")
 
 
 @pytest.mark.parametrize("verb", ["down", "refresh"])
