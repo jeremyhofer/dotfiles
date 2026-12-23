@@ -84,14 +84,18 @@ Work in a worktree when **either** holds:
 Otherwise work in the checkout directly (background or interactive is not the test).
 
 **One worktree per stream of work, not one per change.** A stream is one tracked item or one thing
-asked for. Land from it as often as the work needs and remove it once, when the stream is finished.
-Many short-lived worktrees each leave a removal behind, often a person's job. A stream that never
-ends, such as a daily log, keeps one standing worktree, and says so. A new session does not write
-in an earlier session's worktree (A stream across sessions).
+asked for. Land from it as often as the work needs. Many short-lived worktrees each leave a removal
+behind, often a person's job. A new session does not write in an earlier session's worktree (A stream
+across sessions).
+
+A stream that never ends, such as a daily log, has no standing worktree in a sandboxed session. Each
+session makes its own: from the stream's branch when that holds work that hasn't landed, and otherwise
+from the target branch, freshly fetched. The old one goes on the removal list (Removing it, step 4). A
+person, or a session with no sandbox, may keep a standing one.
 
 **Reading or comparing code is not a stream.** Review a branch with `git diff <base>...<branch>`,
-`git log -p` or `git show`. Hand over the removal of a worktree made only to run an older commit in
-the sitting that made it.
+`git log -p` or `git show`. A worktree made only to run an older commit goes on the removal list
+(Removing it, step 4).
 
 ## A stream across sessions
 
@@ -187,8 +191,9 @@ To go on, re-enter the worktree. If its branch is an ancestor of the target, `gi
 
 ## Removing it
 
-Only when its stream is finished (under a pull request route, when it merges), its work is on the
-target, and you are not inside it. Stand where the layout says.
+Only when its work is on the target, you are not inside it, and no session will write in it again:
+its stream is finished (under a pull request route, when it merges), or you park. Stand where the
+layout says.
 
 1. **Prove the work landed**: `git branch --merged <target>`; for cherry-picked work
    `git cherry -v <target> <branch>` (`-` already on the target, `+` not). Ancestry reports every
@@ -199,11 +204,17 @@ target, and you are not inside it. Stand where the layout says.
    Resolve every line in a worktree you made; in another session's, revert nothing you did not write.
 4. **Leave it (ExitWorktree `keep`, never its `remove`), then hand the removal over.** A session
    can't remove a worktree: `claude-worktree-hook` refuses it (why: `references/removing.md`).
-   The removal is the person's, run in their
-   own terminal. Hand over to the seat (long-running session) you report to. Your launch lines name it; with none, hand to
-   the person. Do it when a list is due, not after each land:
-   - In a sandbox, the one command `worktree-removable <repo>`. It prints no removal there.
-   - Outside one, the commands that `worktree-removable` (read-only) prints.
+   The removal is the person's, run in their own terminal.
+
+   **A removal list is due at a park, when a worktree that the seat made, in this session or an
+   earlier one, has its work on the target branch.**
+   - The seat then hands the one command, `worktree-removable <repo>`, to the seat (long-running
+     session) it reports to. Its launch lines name it; with none, it hands the command to the person.
+   - It does so once for each repository, and doesn't send it again while the last one hasn't been run.
+   - Not at each land, because seats land many times a day. "An earlier one" too, because a worktree
+     often lands after the session that made it has ended.
+   - A sandbox prints no removal. Outside one, run the tool (read-only) first, and send its "reflog
+     alone holds" lines with the command (`references/removing.md`).
 
    The command is `wt remove --no-hooks --foreground <branch>`,
    or `git worktree remove <path>` for a worktree with no branch. Never `-y`, `-D`,

@@ -61,7 +61,7 @@ Nothing to do. `worktree-removable` listed worktrees that still held work.
 - **Sandbox.** A sandbox hides processes. There the tool prints NO REMOVAL COMMANDS and why, names
   the worktrees it could not check, and gives the command for your own terminal. An empty list there
   does not mean that there is nothing to remove. A session hands you that one command, when a list is
-  due.
+  due (skill `working-in-worktrees`, "Removing it").
 - **Pushed only.** A branch that is on a remote and not on the default branch is kept. So is a
   branch whose two or more commits were squashed into one, and one with a merge commit that the
   default branch lacks.

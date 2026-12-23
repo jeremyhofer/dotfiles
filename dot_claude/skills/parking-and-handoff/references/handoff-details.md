@@ -38,10 +38,9 @@ an edge the page does not cover. Headings follow the page's. Path:
   seat that made a thing removes it once the work that needed it has landed, in this sitting, except
   a worktree, which a session can't remove:
   - the worktree: the removal is the person's, in their own terminal (skill `working-in-worktrees`).
-    The handoff names each leftover worktree. When a removal list is due, hand one command,
-    `worktree-removable <repo>`, to the seat you report to. Your launch lines name that seat. It
-    passes the command to the human. With no such seat, give it to the human. In a sandbox the tool
-    prints no removal command.
+    The handoff names each leftover worktree. When a removal list is due, what to hand over and to
+    whom: skill `working-in-worktrees`, "Removing it", step 4. The seat you report to passes the
+    command to the human.
   - the remote branch: `git-branch-gone <branch> --delete`, then confirm with `git ls-remote`;
   - one it keeps goes into the work's tracker entry with its reason; one it cannot remove goes in with
     what blocks it, for whoever can;

@@ -2,7 +2,8 @@
 
 This page holds the section 'Removing it' of the skill, whole, with the scripts and the measurements, moved from SKILL.md without rewording. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
 
-Only when its stream is finished, its work is on the target branch, and you are not inside it.
+Only when its work is on the target branch, you are not inside it, and no session will write in it
+again: its stream is finished, or you park.
 Under a pull-request route the stream finishes when the pull request merges; keep the worktree until
 then for review changes, and expect the server may already have deleted the remote branch. Run these
 from where the layout says to stand.
@@ -39,15 +40,14 @@ from where the layout says to stand.
    removal. A removal run sandboxed stops halfway, since `.git/worktrees` is read-only there and git
    counts an ignored placeholder as clean. `claude-worktree-hook` refuses it in every form.
 
-   The removal is the person's, run in their own terminal. Hand over to the seat you report to, which
-   your launch lines name; with none, to the person. Hand over what `worktree-removable` (read-only)
-   gives when a list is due, not after each land:
+   The removal is the person's, run in their own terminal. SKILL.md, Removing it, step 4, says when a
+   removal list is due, what to hand over and to whom. What `worktree-removable` (read-only) prints:
 
    - A sandbox hides processes. There it prints NO REMOVAL COMMANDS, names what it could not check,
-     and gives `worktree-removable <repo>`. Hand over that one command.
-   - Outside a sandbox, it lists each removable worktree with its command. Hand over the commands.
+     and gives `worktree-removable <repo>`.
+   - Outside a sandbox, it lists each removable worktree with its command.
    - Under a command, "its reflog alone holds N commits" names what the branch's removal loses. Read
-     those commits (`git show <id>`), and hand the line over with the command.
+     those commits (`git show <id>`), and send the line with `worktree-removable <repo>`.
 
    The commands it prints in the person's terminal:
 

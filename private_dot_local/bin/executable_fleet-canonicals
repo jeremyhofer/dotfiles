@@ -760,9 +760,10 @@ configuration (file, then the variable that overrides each key):
   context-high-pct = <pct>   [25]    ... CONTEXT-HIGH from this: finish the current step, then park
   context-critical-pct = <pct> [35]  ... CONTEXT-CRITICAL from this, the hard limit: stop the step at
                                      once in a clean state, wait for no new result, and park. Stop
-                                     every subagent; a builder stages its work first. The variables are
-                                     FLEET_CONTEXT_WATCH_PCT, _HIGH_PCT and _CRITICAL_PCT; advisory,
-                                     the exit code ignores the flags
+                                     every subagent; a builder commits its work first, or stages it
+                                     where the commit fails. The variables are FLEET_CONTEXT_WATCH_PCT,
+                                     _HIGH_PCT and _CRITICAL_PCT; advisory, the exit code ignores the
+                                     flags
   park-early-pct = <pct> [the high level]  park signal (a) of follow and request refresh: a
                                      park under this context use (FLEET_PARK_EARLY_PCT)
   park-short-minutes = <min> [15]    park signal (b): a session that parked sooner than this

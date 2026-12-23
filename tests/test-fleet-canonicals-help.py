@@ -37,7 +37,7 @@ def chk(cond, label, detail=""):
     assert cond, "%s: %s" % (label, detail) if detail != "" else label
 
 
-USAGE_SHA256 = "ce35e644a919693fdf02ab348f9f580d3bf6bc83bf47b60ccd482442079ea591"
+USAGE_SHA256 = "a198be7088dcbe2f908df29ee85ff00fdd988829ac203f1cf5b42f9dc4c598b6"
 
 
 def _help_run(*args):
@@ -57,7 +57,7 @@ def test_help_forms_print_the_usage_on_stdout():
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 650, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 651, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
@@ -74,6 +74,14 @@ def test_stage_help_names_the_way_through_a_spelling_refusal():
     block = usage[start:usage.index("\n  place ", start)]
     chk("<!-- codespell:ignore <word> -->" in block, "the help of stage names the inline codespell comment",
         "stage's help: %r" % block)
+
+
+def test_help_says_a_builder_commits_before_a_park():
+    # A stream is carried past a park by its branch and commit, so staging is only the fallback.
+    words = " ".join(_help_run("help")[1].split())
+    chk("a builder commits its work first, or stages it where the commit fails." in words,
+        "the critical level says what a builder does with its work",
+        words[words.find("context-critical-pct"):][:400])
 
 
 def test_an_unknown_word_prints_the_usage_on_stderr_and_exits_2():

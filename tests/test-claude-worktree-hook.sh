@@ -257,7 +257,7 @@ text_is() { # <label> <want> <got>
   if [ "$2" = "$3" ] && [ "${#3}" -le 600 ]; then ok "$1 (${#3} characters)"; else no "$1: $3"; fi
 }
 reason_of() { run "$HOOK" bash "$(bash_payload "$1")" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
-text_is "removal" "Refused: a session cannot remove a worktree. The removal is the user's, run in their own terminal. When a removal list is due, hand the seat you report to the one command worktree-removable <repo> for the user to run: in a sandbox it prints no removal commands. Do not retry in another form." "$(reason_of 'cd /r && wt remove --no-hooks --foreground x')"
+text_is "removal" "Refused: a session cannot remove a worktree. The removal is the user's, run in their own terminal. When a removal list is due (skill working-in-worktrees, Removing it), hand the seat you report to the one command worktree-removable <repo> for the user to run: in a sandbox it prints no removal commands. Do not retry in another form." "$(reason_of 'cd /r && wt remove --no-hooks --foreground x')"
 text_is "raw add" 'Refused: raw git worktree add. worktrunk (the wt command) creates worktrees here.
 
 In a session, create one with the EnterWorktree tool and a name, or start a subagent with isolation "worktree". For an existing branch, enter by name, then run git switch <branch> in the new worktree. Do not run wt switch --create from a sandboxed session in the repository where it started: the sandbox holds .git/worktrees read-only, so it fails after it creates the branch. A person runs wt switch --create <branch> --base <base> --no-cd. Never clone the repository a second time. git worktree list stays allowed.' "$(reason_of 'git worktree add x')"
