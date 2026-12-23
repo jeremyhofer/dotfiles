@@ -232,8 +232,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     (SANDBOX_LOCK_CMD names another program than `sandbox-lock`, for a test).
                     A live seat's line ends with its activity and for how long, from the snapshot:
                     `working 3m`, `tasks 5m` (its turn ended and its own subagent or background
-                    command still runs), `blocked 12m: permission prompt`, `idle 34m`, or
-                    `activity ?` where a source cannot be read. It changes no exit status.
+                    command still runs), `blocked 12m: permission prompt`, `idle 34m: waits for ...,
+                    look again 06:00` or `idle 34m, NO REASON` (`idle`, below), or `activity ?`
+                    where a source cannot be read. It changes no exit status.
                     A live seat's line also shows its context use and its
                     Claude Code build (`claude 2.1.319`), flagged VERSION-DIFFERS when that is
                     not the build `claude --version` reports (advisory: refresh the seat), and
@@ -495,7 +496,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     rather than refused; a pointer naming any other file is still refused.
 
   snapshot          write each seat's state (live, dead or unknown), and a live seat's context
-                    use and activity (working, tasks, blocked, idle or unknown, and since when),
+                    use and activity (working, tasks, blocked, idle or unknown, and since when; a turn
+                    the human interrupted reads idle once it has been so for 2 minutes),
                     to $FLEET_STATE/sessions.json, from the sessions list, Claude Code's
                     pid records, the daemon roster and the transcripts. Run every 15 s OUTSIDE
                     every sandbox by fleet-canonicals-snapshot.timer (macOS: the
@@ -642,6 +644,28 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     they are not proof. The snapshot is read only as a regular file, and the session
                     id it names must be a safe id. The mark's lock is waited for 2 s at most; another
                     seat can delay a mark that long, and cannot write one.
+  idle set --task TEXT --waits-for TEXT --tried TEXT --look-again TIME [--event EVENT] [--as SEAT]
+  idle clear [--as SEAT]
+  idle list
+                    a seat's reason for being idle, which it records when it stops with nothing of its
+                    own running: its task, what it waits for, what it tried instead, and when it looks
+                    again. `set` writes it to the caller's own $FLEET_REQUESTS/<seat>/idle.jsonl (the
+                    folder says whose it is). Refused: a missing or empty part, one over 500 characters,
+                    a --tried that says only `none`, `nothing` or `n/a`, a --waits-for that names only
+                    the person (the configuration key `person-name`; "the human" and "the user" too),
+                    and a --look-again that has passed or is more than 24 hours away. TIME is HH:MM, the
+                    next time the clock here reads it, or YYYY-MM-DD HH:MM; `set` prints the day and
+                    time it understood. EVENT ends the reason early, and is one a tool can check:
+                    `answered:<question id>` (`asks`), `landed:<branch>` or
+                    `landed:<repository folder>:<branch>` (`land`), or `stop-ended:<id>` (`fleet-stop`).
+                    One that cannot be checked, or has already happened, is refused; one whose record
+                    cannot be read later never counts as happened. A reason counts from the moment it
+                    is written until its time passes, its event happens, the snapshot shows that the
+                    seat began a spell of work after it or that another session holds the name, or
+                    `clear`. `list` prints each seat's, whether it counts and why it does not.
+                    `status` shows the one that counts on the line of an idle seat. It is advisory: it
+                    grants nothing and starts, stops and orders nothing. What a waiting branch waits
+                    for is recorded with `land waits`.
   presence set <name> [--as REQUESTER]
   presence clear <name> [--as REQUESTER]
   presence show
@@ -732,6 +756,7 @@ configuration (file, then the variable that overrides each key):
   place-commit = true|false  FLEET_PLACE_COMMIT     commit placed files in the repository holding
                                                     the handoffs directory (default false)
   the request queue's keys (no variable overrides them; defaults in brackets):
+  person-name = <name>         the human's name; `idle set` and `land waits` refuse a wait that says no more [none]
   snapshot-max-age = <secs>  [45]    a session snapshot older than this is refused (FLEET_SNAPSHOT_MAX_AGE)
   context-window = <tokens>  [200000]  a seat's context window when its status line recorded none (the
                                      base's status line records the measured window per session, which
@@ -2265,6 +2290,8 @@ def activity_suffix(name: str) -> str:
         t = time.time()
         text += " %dm" % ((t - min(since, t)) // 60)
     q = queue_module()
+    if activity == "idle" and q is not None:
+        return text + q.idle_suffix(name, seat)
     waiting = q.one_line(seat.get("waitingFor")) if activity == "blocked" and q is not None else ""
     return text + ": " + waiting if waiting else text
 
@@ -9230,7 +9257,7 @@ def print_usage(stream) -> None:
 
 def main(argv: list) -> int:
     verb = argv[0] if argv else ""
-    if verb in ("request", "follow", "serve-requests", "snapshot", "presence", "leave"):
+    if verb in ("request", "follow", "serve-requests", "snapshot", "presence", "leave", "idle"):
         return run_queue(argv)
     if verb in ("list", "status", "handoff", "place", "stage", "dedupe", "clean", "wait-for-reset", "down", "stop",
                 "up", "start", "init", "refresh", "resume", "resume-at", "adhoc", "access"):

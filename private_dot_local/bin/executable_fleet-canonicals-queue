@@ -147,6 +147,7 @@ from __future__ import annotations
 
 import calendar
 import contextlib
+import datetime
 import errno
 import fcntl
 import hashlib
@@ -226,6 +227,7 @@ DEFAULTS = {
     "request-idle-states": "done,idle,waiting",  # agents-listing states that are not working
     "request-adhoc-max": "3",             # ad hoc sessions live at once; `none` (or empty): no cap
     "snapshot-max-age": "45",             # seconds before the session snapshot is too old to use
+    "person-name": "",                    # the human's name: a wait that says no more than it is refused
     "context-window": "200000",           # a seat's context window in tokens when its status line
                                           # recorded none and its launch model does not end in [1m]
                                           # (then 1,000,000)
@@ -2112,21 +2114,31 @@ def follow_wait(verb: str, name: str, num: str, wait: float, result: Path) -> in
 STOP_LINE_MAX = 300
 
 
+def sibling_module(name: str, env: str):
+    """A companion Python tool (`fleet-stop`, `asks`) as a module that reads this queue's root, so that
+    its records are read by its own code; None when it is not installed."""
+    cands = [os.environ.get(env), HERE / name, HERE / f"executable_{name}"]
+    tool = next((Path(c) for c in cands if c and Path(c).is_file()), None)
+    if tool is None:
+        return None
+    mod_name = name.replace("-", "_")
+    loader = importlib.machinery.SourceFileLoader(mod_name, str(tool))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(mod_name, loader))
+    loader.exec_module(mod)
+    mod.REQUESTS = QUEUE
+    return mod
+
+
 def stops_on() -> tuple[list[tuple[dict, str]], list[str]]:
     """((entry, one printable line) for each stop and hold that is on, one sentence for each line of the
     record that cannot be read), by `fleet-stop`'s own code from this queue's root. Both are empty on a
     machine with no record. It raises, or exits as that tool does, when the record cannot be read, and
     when there is a record and that tool is not installed."""
-    cands = [os.environ.get("FLEET_STOP_TOOL"), HERE / "fleet-stop", HERE / "executable_fleet-stop"]
-    tool = next((Path(c) for c in cands if c and Path(c).is_file()), None)
-    if tool is None:
+    mod = sibling_module("fleet-stop", "FLEET_STOP_TOOL")
+    if mod is None:
         if os.environ.get("FLEET_REQUESTS") or os.path.lexists(QUEUE):
             raise OSError("fleet-stop is not installed, so the record of stops is unread")
         return [], []
-    loader = importlib.machinery.SourceFileLoader("fleet_stop", str(tool))
-    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_stop", loader))
-    loader.exec_module(mod)
-    mod.REQUESTS = QUEUE
     mod.DECL = decl
     out = []
     for e in mod.entries():
@@ -2161,9 +2173,11 @@ def open_left(path: Path, flags: int) -> tuple[int, int]:
     return fd, st.st_size
 
 
-def left_records() -> list[tuple[str, dict]]:
-    """(folder, record) for every record in every folder's left.jsonl. A file that cannot be read is
-    named on stderr and skipped, so that one seat's folder holds up no other seat's messages."""
+def folder_records(name: str) -> list[tuple[str, dict]]:
+    """(folder, record) for each JSON object, one a line, in every request folder's file NAME, in the
+    file's order. A file is read only as open_left opens it, and a folder that is a link is passed over.
+    A file that cannot be read is named on stderr and skipped, so that one seat's folder holds up no
+    other seat's records."""
     out: list[tuple[str, dict]] = []
     try:
         folders = sorted(p for p in QUEUE.iterdir()
@@ -2172,22 +2186,28 @@ def left_records() -> list[tuple[str, dict]]:
         return out
     for folder in folders:
         try:
-            fd, _size = open_left(folder / LEFT_FILE, os.O_RDONLY)
+            fd, _size = open_left(folder / name, os.O_RDONLY)
             with os.fdopen(fd, "rb") as fh:
                 data = fh.read(LEFT_MAX)
         except FileNotFoundError:
             continue
         except OSError as exc:
-            print(f"warning: cannot read {folder / LEFT_FILE} ({exc.strerror or exc}); skipped", file=sys.stderr)
+            print(f"warning: cannot read {folder / name} ({exc.strerror or exc}); skipped", file=sys.stderr)
             continue
         for raw in data.split(b"\n"):
             try:
                 rec = json.loads(raw.decode("utf-8", "replace"))
             except (ValueError, RecursionError):
                 continue
-            if isinstance(rec, dict) and rec.get("by") == folder.name and isinstance(rec.get("id"), str):
+            if isinstance(rec, dict):
                 out.append((folder.name, rec))
     return out
+
+
+def left_records() -> list[tuple[str, dict]]:
+    """(folder, record) for every message record whose `by` is its folder."""
+    return [(folder, rec) for folder, rec in folder_records(LEFT_FILE)
+            if rec.get("by") == folder and isinstance(rec.get("id"), str)]
 
 
 def left_for(seat: str) -> list[dict]:
@@ -2204,14 +2224,14 @@ def left_for(seat: str) -> list[dict]:
     return sorted(out, key=lambda r: (r["time"], r["ns"] if type(r.get("ns")) is int else 0, r["id"]))
 
 
-def append_left(writer: str, rec: dict) -> None:
-    """Append REC to WRITER's own left.jsonl; OSError where it cannot."""
+def append_left(writer: str, rec: dict, name: str = LEFT_FILE) -> None:
+    """Append REC to WRITER's own file NAME (left.jsonl); OSError where it cannot."""
     folder = QUEUE / writer
     folder.mkdir(parents=True, exist_ok=True)
     if folder.is_symlink():
         raise OSError(0, "its folder is a link")
     data = (json.dumps(rec) + "\n").encode("utf-8")     # ASCII, so no character of a message splits a line
-    fd, size = open_left(folder / LEFT_FILE, os.O_RDWR | os.O_APPEND | os.O_CREAT)
+    fd, size = open_left(folder / name, os.O_RDWR | os.O_APPEND | os.O_CREAT)
     try:
         if size and os.pread(fd, 1, size - 1) != b"\n":
             data = b"\n" + data                          # end a torn line, so this record is on its own
@@ -2278,6 +2298,384 @@ def cmd_leave(argv: list[str]) -> int:
 # They run in this order and the first refusal is the one recorded, so the cheap and certain ones
 # come first and the ones that read the live session list come last. A reason returned as a Wait
 # leaves the request queued for the next pass instead of consuming it.
+
+# ---- why a seat is idle, and what a branch waits for ------------------------------------------
+#
+# A seat records why it is idle in its own folder's idle.jsonl, and what a waiting branch waits for in
+# waits.jsonl (`land waits`). Each is append-only, one JSON object a line, and the last record counts.
+# Whose it is, is the FOLDER. Both are advisory: nothing rests on them but what a reader is told.
+
+IDLE_FILE = "idle.jsonl"
+WAITS_FILE = "waits.jsonl"
+PART_MAX = 500                   # characters of one part
+LOOK_AGAIN_SECONDS = 24 * 3600
+TRIED_NOTHING = ("", "none", "nothing", "n/a", "na")
+# Words that, with the person's name, name no act, question or page.
+PERSON_WORDS = ("human", "person", "user", "operator")
+EMPTY_WORDS = frozenset("""a an and answer approval are am be blocked by decision for from go her his i in input is
+    it me my need needed needs of ok on pending reply response the their them to until wait waiting waits we
+    word yes""".split())
+IDLE_USAGE = """usage: fleet-canonicals idle set --task TEXT --waits-for TEXT --tried TEXT --look-again TIME
+                                  [--event EVENT] [--as SEAT]
+       fleet-canonicals idle clear [--as SEAT]
+       fleet-canonicals idle list
+TIME is HH:MM (the next time the clock reads it) or YYYY-MM-DD HH:MM, at most 24 hours away.
+EVENT is answered:<question id>, landed:[<repository folder>:]<branch> or stop-ended:<id>."""
+WAITS_USAGE = """usage: land waits <branch> --for TEXT --look-again TIME [--as SEAT]
+       land waits <branch> --clear [--as SEAT]
+TIME is HH:MM (the next time the clock reads it) or YYYY-MM-DD HH:MM, at most 24 hours away."""
+
+
+def idle_now() -> int:
+    """$FLEET_IDLE_NOW, for a test's own clock, else now."""
+    v = os.environ.get("FLEET_IDLE_NOW")
+    return int(v) if v else now()
+
+
+def names_only_person(text: str, name: str) -> bool:
+    def words(s: str) -> list[str]:
+        return re.findall(r"[^\W_]+", re.sub(r"['\u2019]s\b", "", s.casefold()))
+    person = set(words(name)) | set(PERSON_WORDS)
+    said = words(text)
+    return any(w in person for w in said) and all(w in person or w in EMPTY_WORDS for w in said)
+
+
+def reason_problem(parts: dict, written: int, look_again: int, cfg: dict[str, str]) -> str | None:
+    """Why a wait is not one to record, or None: the one rule of `idle set` and `land waits`, asked again of
+    a record that is read. PARTS is each part's flag and text."""
+    for flag, text in parts.items():
+        if not isinstance(text, str) or not one_line(text):
+            return f"{flag} is missing or empty"
+        if len(text) > PART_MAX:
+            return f"{flag} is over {PART_MAX} characters"
+        if flag == "--tried" and re.sub(r"[^a-z/]+", "", text.lower()).strip("/") in TRIED_NOTHING:
+            return "--tried says nothing was tried: say what else you looked at or did instead of waiting"
+        if flag in ("--waits-for", "--for") and names_only_person(text, cfg.get("person-name", "")):
+            return (f"{flag} names only the person: add the act, the question or the page that is waited for")
+    if look_again <= written:
+        return f"--look-again has passed ({when(look_again)})"
+    if look_again - written > LOOK_AGAIN_SECONDS:
+        return f"--look-again is more than 24 hours away ({when(look_again)})"
+    return None
+
+
+def when(t: int) -> str:
+    return time.strftime("%a %Y-%m-%d %H:%M %Z", time.localtime(t))
+
+
+def wall_times(year: int, month: int, day: int, hour: int, minute: int) -> list[int]:
+    """The epoch seconds at which the clock here reads this time: none where the change to summer time
+    skips it, two where the change back repeats it."""
+    found = set()
+    for dst in (0, 1):
+        t = int(time.mktime((year, month, day, hour, minute, 0, 0, 0, dst)))
+        if tuple(time.localtime(t))[:5] == (year, month, day, hour, minute):
+            found.add(t)
+    return sorted(found)
+
+
+def look_again_time(text: str, t: int) -> tuple[int, str]:
+    """(the epoch second TEXT names, "") or (0, why it names none). HH:MM is the next time after T that the
+    clock reads it; a full date and time that the clock reads twice is the first still ahead."""
+    m = re.fullmatch(r"(?:(\d{4})-(\d\d)-(\d\d)[ T])?(\d{1,2}):(\d\d)", text.strip())
+    bad = f"--look-again '{one_line(text)}' is not HH:MM or YYYY-MM-DD HH:MM"
+    if not m or int(m[4]) > 23 or int(m[5]) > 59:
+        return 0, bad
+    hour, minute = int(m[4]), int(m[5])
+    if m[1] is None:
+        today = datetime.date(*time.localtime(t)[:3])
+        for ahead in range(3):
+            d = today + datetime.timedelta(days=ahead)
+            later = [x for x in wall_times(d.year, d.month, d.day, hour, minute) if x > t]
+            if later:
+                return later[0], ""
+        return 0, bad
+    try:
+        datetime.date(int(m[1]), int(m[2]), int(m[3]))
+    except ValueError:
+        return 0, bad
+    found = wall_times(int(m[1]), int(m[2]), int(m[3]), hour, minute)
+    if not found:
+        return 0, f"--look-again {one_line(text)}: the clock here never reads that (summer time skips it)"
+    return next((x for x in found if x > t), found[-1]), ""
+
+
+def wait_time(parts: dict, given: str, t: int, who: str) -> int:
+    """The time to look again, once PARTS and GIVEN pass the one rule; else die."""
+    if not given.strip():
+        die(f"{who}: --look-again is missing or empty", 1)
+    look_again, why = look_again_time(given, t)
+    why = why or reason_problem(parts, t, look_again, config())
+    if why:
+        die(f"{who}: {why}. Nothing was written.", 1)
+    return look_again
+
+
+# ---- the events a tool can check
+
+def repository(where: str) -> str:
+    """The Git common folder of the repository at WHERE, which its worktrees share; "" when there is none."""
+    rc, out = run(["git", "-C", where, "rev-parse", "--git-common-dir"], timeout=20)
+    return os.path.realpath(os.path.join(where, out.strip())) if rc == 0 and out.strip() else ""
+
+
+def landed_lines(common: str, branch: str) -> list[tuple[str, int]]:
+    """(commit, time) for each time `land` recorded BRANCH as landed in this repository (its ledger
+    `land/landed`), read as any planted file is. OSError when it cannot be read."""
+    path = Path(common) / "land" / "landed"
+    if path.parent.is_symlink():
+        raise OSError(0, "its folder is a link")
+    try:
+        fd, _size = open_left(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return []
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(LEFT_MAX)
+    out = []
+    for line in data.decode("utf-8", "surrogateescape").split("\n"):
+        f = line.split(" ", 2)
+        if len(f) == 3 and f[2] == branch and f[1].isdigit():
+            out.append((f[0], int(f[1])))
+    return out
+
+
+def question_answered(qid: str) -> bool | None:
+    """Has question QID an answer that counts, by `asks`'s own reading? None when there is no such question."""
+    mod = sibling_module("asks", "FLEET_ASKS_TOOL")
+    if mod is None:
+        return None
+    with contextlib.redirect_stderr(io.StringIO()):    # its warnings are about other records
+        questions, answers, _shown = mod.state()
+    return None if qid not in questions else qid in answers
+
+
+def stop_is_on(sid: str) -> bool | None:
+    """Is the stop or hold SID still on, by `fleet-stop`'s own reading? None when there is no such one."""
+    mod = sibling_module("fleet-stop", "FLEET_STOP_TOOL")
+    if mod is None:
+        return None
+    mod.DECL = decl
+    found = [e["status"] for e in mod.entries() if e["id"] == sid and sid != "PAUSED"]
+    if not found:
+        return None
+    return not all(s in ("ended", "expired") for s in found)
+
+
+def event_given(spec: str) -> dict:
+    """The event SPEC names, as it is recorded; die when no tool can check it, or it has happened."""
+    kind, _, what = spec.strip().partition(":")
+    refuse = f"idle set: --event '{one_line(spec)}'"
+    try:
+        if kind in ("answered", "stop-ended") and what:
+            state = question_answered(what) if kind == "answered" else stop_is_on(what)
+            if state is None:
+                die(f"{refuse}: there is no such {'question' if kind == 'answered' else 'stop or hold'}", 1)
+            if state is (kind == "answered"):
+                die(f"{refuse} has already happened", 1)
+            return {"kind": kind, "id": what}
+        if kind == "landed" and what:
+            where, _, branch = what.rpartition(":")
+            common = repository(os.path.expanduser(where or "."))
+            if not common:
+                die(f"{refuse}: '{one_line(where or '.')}' is not in a Git repository", 1)
+            rc, tip = run(["git", "--git-dir", common, "rev-parse", "--verify", "-q", f"refs/heads/{branch}"], timeout=20)
+            if rc != 0:
+                die(f"{refuse}: the repository has no branch '{one_line(branch)}'", 1)
+            if run(["git", "--git-dir", common, "config", "--get", "land.gate"], timeout=20)[0] != 0:
+                die(f"{refuse}: the repository has no land.gate, so `land` records no landing there", 1)
+            if any(head == tip.strip() for head, _t in landed_lines(common, branch)):
+                die(f"{refuse} has already happened", 1)
+            return {"kind": kind, "repo": common, "branch": branch}
+    except SystemExit as exc:
+        if exc.code == 1:
+            raise
+        die(f"{refuse}: its record cannot be read", 1)
+    except Exception as exc:        # noqa: BLE001 -- whatever the other tool raises, the event is unchecked
+        die(f"{refuse}: its record cannot be read ({type(exc).__name__})", 1)
+    die(f"{refuse} is not an event a tool can check: answered:<question id>, "
+        "landed:[<repository folder>:]<branch> or stop-ended:<id>", 1)
+
+
+def event_happened(event: object, since: int) -> bool:
+    """Has EVENT, a recorded one, happened? False for one that cannot be read."""
+    if not isinstance(event, dict):
+        return False
+    try:
+        if event.get("kind") == "answered":
+            return question_answered(str(event.get("id"))) is True
+        if event.get("kind") == "stop-ended":
+            return stop_is_on(str(event.get("id"))) is False
+        if event.get("kind") == "landed":
+            return any(t >= since for _h, t in landed_lines(str(event.get("repo")), str(event.get("branch"))))
+    except (Exception, SystemExit):     # noqa: BLE001 -- unread is never happened
+        return False
+    return False
+
+
+def event_words(event: object) -> str:
+    if not isinstance(event, dict):
+        return ""
+    what = f"{event.get('repo')}:{event.get('branch')}" if event.get("kind") == "landed" else event.get("id")
+    return one_line(f"{event.get('kind')}:{what}", 200)
+
+
+# ---- reasons
+
+def idle_reasons() -> dict[str, dict]:
+    """Each seat's last reason record, `set` or `clear`."""
+    return {folder: rec for folder, rec in folder_records(IDLE_FILE) if rec.get("kind") in ("set", "clear")}
+
+
+def reason_ended(rec: dict, seat: object, taken: object, t: int) -> str:
+    """Why REC does not count at T, or "" while it does. SEAT is its seat's entry in the snapshot taken at
+    TAKEN; every value read from either is checked."""
+    if rec["kind"] == "clear":
+        return "cleared by hand"
+    written, look_again = rec.get("written"), rec.get("lookAgain")
+    if not all(type(v) is int and 0 < v < 10 ** 11 for v in (written, look_again)):
+        return "malformed: it has no times"
+    if written > t + 60:
+        return "malformed: it is dated ahead of the clock"
+    parts = {"--task": rec.get("task"), "--waits-for": rec.get("waitsFor"), "--tried": rec.get("tried")}
+    if reason_problem(parts, written, written + 1, config()) or not 0 < look_again - written <= LOOK_AGAIN_SECONDS:
+        return "malformed: `idle set` would refuse it"
+    if t >= look_again:
+        return "its time has passed"
+    if event_happened(rec.get("event"), written):
+        return "its event has happened: " + event_words(rec.get("event"))
+    if not isinstance(seat, dict):
+        return ""
+    session = rec.get("session") if isinstance(rec.get("session"), str) else ""
+    held = seat.get("sessionIds")
+    if session and isinstance(held, list) and held and session not in held and (past_time(taken, t) or 0) > written:
+        return "a new session holds the seat's name"
+    began = past_time(seat.get("workingSince"), t)
+    if began is not None and began > written and (not session or seat.get("activitySessionId") == session):
+        return "the seat started work after it"
+    return ""
+
+
+def idle_suffix(name: str, seat: dict) -> str:
+    """What `status` adds to an idle seat's activity: the reason that counts, or NO REASON."""
+    try:
+        rec = idle_reasons().get(name)
+        if rec is not None and not reason_ended(rec, seat, (read_snapshot() or {}).get("takenAt"), idle_now()):
+            return (f": waits for {one_line(rec['waitsFor'])}, look again "
+                    + time.strftime("%H:%M", time.localtime(rec["lookAgain"])))
+    except (Exception, SystemExit):     # noqa: BLE001 -- `status` goes on, and an unread reason does not count
+        pass
+    return ", NO REASON"
+
+
+def idle_list() -> int:
+    snap = read_snapshot() or {}
+    seats = snap.get("seats") if isinstance(snap.get("seats"), dict) else {}
+    t = idle_now()
+    for name, rec in sorted(idle_reasons().items()):
+        why = reason_ended(rec, seats.get(name), snap.get("takenAt"), t)
+        line = f"{name:<24} " + (f"ENDED ({why})" if why else "counts ")
+        if rec["kind"] == "set" and not why.startswith("malformed"):
+            line += (f" waits for {one_line(rec.get('waitsFor'), 200)}, look again {when(rec['lookAgain'])};"
+                     f" task: {one_line(rec.get('task'), 200)}; tried: {one_line(rec.get('tried'), 200)}")
+            if rec.get("event"):
+                line += f"; event: {event_words(rec['event'])}"
+        print(line)
+    return 0
+
+
+def wait_options(argv: list[str], flags: tuple, switches: tuple, usage: str, who: str) -> tuple[list[str], dict]:
+    """(the positional words, {flag: its value}); a switch's value is "yes". An empty value is kept, so
+    that the one rule refuses it as it does a missing part."""
+    pos: list[str] = []
+    given: dict[str, str] = {}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in switches:
+            given[a] = "yes"
+        elif a in flags:
+            if i + 1 >= len(argv):
+                die(f"{who}: {a} needs a value\n{usage}")
+            given[a] = argv[i + 1]
+            i += 1
+        elif a.startswith("-"):
+            die(f"{who}: unknown option '{a}'\n{usage}")
+        else:
+            pos.append(a)
+        i += 1
+    return pos, given
+
+
+def append_wait(writer: str, name: str, rec: dict, who: str) -> None:
+    try:
+        append_left(writer, rec, name)
+    except OSError as exc:
+        die(no_grant(who, QUEUE / writer, exc), 1)
+
+
+def cmd_idle(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help") or "--help" in argv:
+        print(IDLE_USAGE)
+        return 0 if argv else 2
+    sub, flags = argv[0], ("--task", "--waits-for", "--tried", "--look-again", "--event", "--as")
+    if sub not in ("set", "clear", "list"):
+        die(f"idle: unknown verb '{sub}'\n{IDLE_USAGE}")
+    pos, given = wait_options(argv[1:], flags if sub == "set" else ("--as",) if sub == "clear" else (), (),
+                              IDLE_USAGE, f"idle {sub}")
+    if pos:
+        die(f"idle {sub}: takes no argument '{pos[0]}'\n{IDLE_USAGE}")
+    if sub == "list":
+        return idle_list()
+    writer = who_is_asking(given.get("--as", "").strip(), "idle")
+    t = idle_now()
+    if sub == "clear":
+        append_wait(writer, IDLE_FILE, {"kind": "clear", "written": t}, "idle clear")
+        print(f"cleared  idle reason of {writer}")
+        return 0
+    parts = {f: given.get(f, "") for f in ("--task", "--waits-for", "--tried")}
+    look_again = wait_time(parts, given.get("--look-again", ""), t, "idle set")
+    event = event_given(given["--event"]) if "--event" in given else None
+    rec = {"kind": "set", "written": t, "lookAgain": look_again, "task": parts["--task"].strip(),
+           "waitsFor": parts["--waits-for"].strip(), "tried": parts["--tried"].strip(),
+           "session": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}
+    if event:
+        rec["event"] = event
+    append_wait(writer, IDLE_FILE, rec, "idle set")
+    print(f"set      idle reason of {writer}\nlook again {when(look_again)}")
+    return 0
+
+
+def cmd_waits(argv: list[str]) -> int:
+    """`land waits`: what a branch of the repository here waits for, in the caller's own folder."""
+    if "-h" in argv or "--help" in argv:
+        print(WAITS_USAGE)
+        return 0
+    pos, given = wait_options(argv, ("--for", "--look-again", "--as"), ("--clear",), WAITS_USAGE, "waits")
+    if len(pos) != 1 or ("--clear" in given and ("--for" in given or "--look-again" in given)):
+        die(f"waits: need one branch, with --for and --look-again, or with --clear\n{WAITS_USAGE}")
+    branch = pos[0].removeprefix("refs/heads/")
+    common = repository(".")
+    if not common:
+        die("waits: not inside a git repository", 1)
+    writer = who_is_asking(given.get("--as", "").strip(), "waits")
+    t = idle_now()
+    rec = {"kind": "clear", "written": t, "repo": common, "branch": branch}
+    if "--clear" not in given:
+        look_again = wait_time({"--for": given.get("--for", "")}, given.get("--look-again", ""), t, "waits")
+        refs = (f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
+        if not any(run(["git", "rev-parse", "--verify", "-q", r], timeout=20)[0] == 0 for r in refs):
+            die(f"waits: there is no branch '{one_line(branch)}' here or on origin. Nothing was written.", 1)
+        rc, url = run(["git", "remote", "get-url", "origin"], timeout=20)
+        # A user name or token in the address is no part of the repository's name.
+        rec.update({"kind": "wait", "for": given["--for"].strip(), "lookAgain": look_again,
+                    "url": re.sub(r"^([a-z+]+://)[^/@]*@", r"\1", url.strip()) if rc == 0 else ""})
+    append_wait(writer, WAITS_FILE, rec, "waits")
+    if rec["kind"] == "clear":
+        print(f"cleared  what '{branch}' waits for")
+    else:
+        print(f"waits    '{branch}' for {one_line(rec['for'], 200)}\nlook again {when(rec['lookAgain'])}")
+    return 0
+
 
 class Wait(str):
     """A refusal that may clear by itself: the request stays queued and is checked again."""
@@ -2930,11 +3328,9 @@ def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
     return None
 
 
-def transcript_turn_ended(session_id: str) -> bool | None:
-    """True when the session's last turn ended, False when one is in progress, None when its
-    transcript cannot be read. A turn has ended when the last main-thread entry is the turn's
-    closing system line or an assistant message that stopped on end_turn; a user entry (a prompt or
-    a tool result) or an assistant tool call last means a turn is in progress."""
+def last_turn_entry(session_id: str) -> dict | None:
+    """The last main-thread entry that says where a turn stands: the turn's closing system line, an
+    assistant message or a user entry. {} when the transcript holds none, None when it cannot be read."""
     tail = transcript_tail(session_id)
     if tail is None:
         return None
@@ -2946,13 +3342,23 @@ def transcript_turn_ended(session_id: str) -> bool | None:
         if not isinstance(e, dict) or e.get("isSidechain"):
             continue
         typ = e.get("type")
-        if typ == "system" and e.get("subtype") in ("turn_duration", "stop_hook_summary"):
-            return True
-        if typ == "assistant":
-            return (e.get("message") or {}).get("stop_reason") in ("end_turn", "stop_sequence")
-        if typ == "user":
-            return False
-    return None
+        if typ in ("assistant", "user") or (typ == "system" and e.get("subtype") in ("turn_duration",
+                                                                                   "stop_hook_summary")):
+            return e
+    return {}
+
+
+def transcript_turn_ended(session_id: str) -> bool | None:
+    """True when the session's last turn ended, False when one is in progress, None when its
+    transcript cannot be read. A turn has ended when the last main-thread entry is the turn's
+    closing system line or an assistant message that stopped on end_turn; a user entry (a prompt or
+    a tool result) or an assistant tool call last means a turn is in progress."""
+    e = last_turn_entry(session_id)
+    if not e:
+        return None
+    if e["type"] == "assistant":
+        return (e.get("message") or {}).get("stop_reason") in ("end_turn", "stop_sequence")
+    return e["type"] == "system"
 
 
 def pid_alive(pid: int, proc_start: str) -> bool:
@@ -3087,8 +3493,15 @@ ACTIVITIES = ("working", "blocked", "tasks", "idle")
 WAITING_FOR_MAX = 80
 
 
-def process_activity(record: dict) -> str:
-    """One live process's activity, by the first rule that matches its record."""
+# An interrupted turn writes a `user` line and no turn end, and the record says `idle` from then on. The
+# lag of an `idle` record behind a new turn lasts seconds, so past this age such a line is no new turn.
+INTERRUPT_SECONDS = 120
+
+
+def process_activity(record: dict, t: int | None = None) -> str:
+    """One live process's activity, by the first rule that matches its record. T, the time now, is given
+    by the snapshot alone: it reads an old interrupted turn as `idle`, and the runner's stop checks
+    do not."""
     status = record.get("status")
     if status == "waiting":
         return "blocked"
@@ -3104,14 +3517,23 @@ def process_activity(record: dict) -> str:
         return "tasks" if ended is True else "working"
     if ended is None:
         return "unknown"
-    return "idle" if ended else "working"      # not ended: a turn has begun and the record lags
+    if ended:
+        return "idle"
+    last = last_turn_entry(str(record.get("sessionId") or "")) if t is not None else None
+    if last and last.get("type") == "user":
+        at = iso_epoch(last.get("timestamp"))
+        if at is None:
+            return "unknown"
+        if t - at > INTERRUPT_SECONDS:
+            return "idle"
+    return "working"      # not ended: a turn has begun and the record lags
 
 
-def combined_activity(records: list[dict], complete: bool) -> tuple[str, list[dict]]:
+def combined_activity(records: list[dict], complete: bool, t: int | None = None) -> tuple[str, list[dict]]:
     """(the seat's activity, the records that show it) from the records of its live processes: the
     busiest of them. With one unknown and none working it is unknown; so is an `idle` where some pid
     record could not be read (COMPLETE False), since it could be a second process at work."""
-    rated = [(process_activity(r), r) for r in records]
+    rated = [(process_activity(r, t), r) for r in records]
     kinds = {a for a, _r in rated}
     if "working" in kinds:
         activity = "working"
@@ -3158,13 +3580,13 @@ def with_tasks(why: str | None, name: str) -> str | None:
     return Wait(f"{why}; {running}") if isinstance(why, Wait) else why
 
 
-def one_line(v) -> str:
+def one_line(v, cap: int = WAITING_FOR_MAX) -> str:
     """V as one short printable line: "" for anything but a string; control and format characters out,
-    runs of whitespace as one space, cut to WAITING_FOR_MAX characters."""
+    runs of whitespace as one space, cut to CAP characters."""
     if not isinstance(v, str):
         return ""
     kept = "".join(c for c in v[:4096] if c.isspace() or unicodedata.category(c)[0] != "C")
-    return " ".join(kept.split())[:WAITING_FOR_MAX].rstrip()
+    return " ".join(kept.split())[:cap].rstrip()
 
 
 def past_time(v, t: int, per_second: int = 1) -> int | None:
@@ -3183,20 +3605,26 @@ def activity_fields(records: list[dict], complete: bool, before: dict, taken: in
     the same, so a restart of the timer changes nothing. `busy` covers a turn and the tasks after it,
     and `idle` lags behind a new turn: where the activity has changed and the status time is older
     than the previous snapshot, the spell starts now. `workingSince` is when the session's last
-    `working` spell began, as far as the snapshots saw one."""
-    activity, shown = combined_activity(records, complete)
+    `working` spell began, as far as the snapshots saw one. It is never later than the spell's real
+    start, since a reason for being idle that is written in the spell must not read as older than it:
+    where the record's time cannot date the start, it is the previous snapshot's time."""
+    activity, shown = combined_activity(records, complete, t)
     newest = max(shown, key=lambda r: past_time(r.get("statusUpdatedAt"), t, 1000) or 0, default=None)
     session = str((before.get("activitySessionId") if newest is None else newest.get("sessionId")) or "")
     same = bool(session) and before.get("activitySessionId") == session
     previous = before.get("activity") if same else None
     since = past_time(before.get("activitySince"), t) if previous == activity else None
+    dated = None if newest is None else past_time(newest.get("statusUpdatedAt"), t, 1000)
+    changed = previous in ACTIVITIES and previous != activity
+    if changed and dated is not None and taken is not None and dated < taken:
+        dated = None                # the time of an earlier change, not of this one
     if since is None:
-        since = None if newest is None else past_time(newest.get("statusUpdatedAt"), t, 1000)
-        changed = previous in ACTIVITIES and previous != activity
-        if since is None or (changed and taken is not None and since < taken):
-            since = t
+        since = t if dated is None else dated
     fields = {"activity": activity, "activitySince": since, "activitySessionId": session}
-    working = since if activity == "working" else past_time(before.get("workingSince"), t) if same else None
+    working = past_time(before.get("workingSince"), t) if same else None
+    if activity == "working" and (previous != "working" or working is None):
+        first = dated if dated is not None else taken if taken is not None else t
+        working = since if previous == "working" else first
     if working is not None:
         fields["workingSince"] = working
     if activity == "blocked":
@@ -4831,14 +5259,16 @@ def cmd_snapshot(argv: list[str]) -> int:
 
 
 def main() -> int:
-    verbs = ("request", "follow", "serve-requests", "live-holders", "snapshot", "presence", "leave")
+    verbs = ("request", "follow", "serve-requests", "live-holders", "snapshot", "presence", "leave", "idle")
     if len(sys.argv) < 2 or sys.argv[1] not in verbs:
-        die("usage: fleet-canonicals-queue request|follow|serve-requests|live-holders|snapshot|presence|leave ... (run it as `fleet-canonicals`)")
+        die("usage: fleet-canonicals-queue request|follow|serve-requests|live-holders|snapshot|presence|leave|idle ... (run it as `fleet-canonicals`)")
     verb, rest = sys.argv[1], sys.argv[2:]
     if verb == "presence":
         return cmd_presence(rest)
     if verb == "leave":
         return cmd_leave(rest)
+    if verb == "idle":
+        return cmd_idle(rest)
     if verb == "live-holders":
         return cmd_live_holders(rest)
     if verb == "snapshot":

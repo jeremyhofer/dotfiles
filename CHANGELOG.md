@@ -51,6 +51,16 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-23 (a seat records why it is idle, and what a waiting branch waits for; nothing to do)
+
+- `fleet-canonicals idle set|clear|list` records why a seat is idle, in its own request folder. `status`
+  ends an idle seat's line with the reason that counts, or `NO REASON`.
+- `land waits <branch> --for TEXT --look-again TIME` records what a branch waits for.
+- A new optional key `person-name` in `~/.config/fleet-canonicals/config`: a wait that says no more than
+  that name is refused. Unset, no name is taken for the person.
+- The snapshot reads a turn the human interrupted as `idle` after 2 minutes, not `working` for ever, and
+  `workingSince` is never later than the spell's start.
+
 ## 2026-12-23 (`fleet-canonicals status` shows each live seat's activity; `down` and `refresh` wait for its tasks; nothing to do)
 
 Nothing to do. The session snapshot's timer records the new keys once the apply has run.

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import importlib.machinery
+import importlib.util
 import os
 import shutil
 import stat
@@ -36,6 +38,9 @@ commands:
             the gate with a warning; it never refuses over the slot, but it can block that long
   merge     move the integration branch onto HEAD (the default when no command is given)
   status    say whether HEAD's tree has a recorded pass and what `merge` would do
+  waits     record what a branch of this repository waits for, in the caller's own request folder:
+            `land waits <branch> --for "<what>" --look-again <time>` records or replaces it, and
+            `land waits <branch> --clear` ends it (`land waits --help`). It lands and checks nothing
 
 configuration (git config; nothing is committed):
   land.gate     the gate command, run by the shell in the repository root (required)
@@ -471,7 +476,31 @@ def cmd_merge(repo):
     return 0
 
 
+def cmd_waits(argv):
+    """`land waits`, run by the request queue's own code (beside this file), so that its refusals and its
+    identity rule are those of `fleet-canonicals idle set` and no copy of them."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    cands = [os.environ.get("FLEET_QUEUE_TOOL"), os.path.join(here, "fleet-canonicals-queue"),
+             os.path.join(here, "executable_fleet-canonicals-queue")]
+    path = next((c for c in cands if c and os.path.isfile(c)), None)
+    if path is None:
+        print("land: waits: fleet-canonicals-queue is not installed beside land", file=sys.stderr)
+        return EXIT_USAGE
+    loader = importlib.machinery.SourceFileLoader("fleet_canonicals_queue", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_canonicals_queue", loader))
+    loader.exec_module(mod)
+
+    def die(msg, code=2):
+        print(f"land: {msg}", file=sys.stderr)
+        sys.exit(code)
+    mod.die = die
+    return mod.cmd_waits(argv)
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["waits"]:
+        return cmd_waits(argv[1:])
     ap = argparse.ArgumentParser(prog="land", description=__doc__.split("\n\n")[0],
                                  epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", nargs="?", default="merge", choices=["check", "merge", "status"])

@@ -600,7 +600,9 @@ such as `idle 34m`. The first rule that matches a process wins:
 | `busy`, otherwise | `working` |
 | `shell` | `tasks`: a background command of the seat still runs |
 | `idle`, the turn ended | `idle` |
-| `idle`, the turn not ended | `working`: a turn has begun and the record lags |
+| `idle`, the last entry a `user` line over 120 seconds old | `idle`: the human interrupted the turn |
+| `idle`, the same with no readable time | `unknown` |
+| `idle`, the turn otherwise not ended | `working`: a turn has begun and the record lags |
 | `idle` with an unreadable transcript, another status, or no live record | `unknown` |
 
 Of two live processes of one seat the busiest counts: `working`, `blocked`, `tasks`, then `idle`. With one
@@ -615,7 +617,20 @@ unchanged record time, the spell starts at the snapshot that saw the change.
 `workingSince` keeps when the session's last `working` spell began. `activitySessionId` names the session
 all of this is about. A spell shorter than the timer's interval can go unseen. Like the rest of the
 snapshot, the activity is advisory. Measured on Claude Code 2.1.357: with only a subagent running, the
-record stayed `busy` for at least 112 seconds after the turn ended.
+record stayed `busy` for at least 112 seconds after the turn ended. It is never later than the spell's real
+start: where the record's time cannot date the start, it is the time of the previous snapshot. The
+runner's own stop checks do not apply the interrupted-turn rows.
+
+**Why a seat is idle.** A seat that stops with nothing of its own running records why, with
+`fleet-canonicals idle set` (its `--help` has the refusals and the events). The record is
+`idle.jsonl` in the seat's own request folder, and the folder says whose it is. `status` shows
+`idle 34m: waits for <...>, look again 06:00` while it counts, and `idle 34m, NO REASON` otherwise. It
+stops counting when its time passes, its event happens, the seat begins a spell of work after it,
+another session holds the name, or the seat clears it. `land waits` records what a branch waits for in
+`waits.jsonl` beside it: one JSON object a line, the last for a `repo` and `branch` counting. A `wait`
+line holds `repo` (the repository's common Git folder), `url` (origin's address, without a user name),
+`branch` (without `refs/heads/`), `for`, `written` and `lookAgain` (epoch seconds); a `clear` line ends
+it. Both records are advisory: no permission rests on them.
 
 **Context use.** For each live seat the snapshot also records `context`: the prompt size of the
 seat's last main-thread reply, read from its transcript (`input_tokens` + `cache_read_input_tokens` +

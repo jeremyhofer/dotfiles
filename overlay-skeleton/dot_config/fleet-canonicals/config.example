@@ -8,6 +8,10 @@
 # the context flags fire early. A model whose name ends in [1m] is read as 1M either way.
 # context-window = 1000000
 #
+# person-name: your name, as seats write it. `fleet-canonicals idle set` and `land waits` refuse a wait
+# that names only you, without the act, the question or the page. Unset, no name is taken for yours.
+# person-name = Alex
+#
 # context-watch-pct, context-high-pct, context-critical-pct: the context levels, each a percent of
 # that window. `fleet-canonicals --help` has their defaults.
 #   - From the watch level a seat starts no new subagent and no long step, and goes on with the work

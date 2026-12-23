@@ -127,7 +127,9 @@ def test_shell_is_tasks(fleet):
 @pytest.mark.parametrize("turn, want", [("ended", "idle"), ("working", "working"), (None, "unknown")])
 def test_idle_needs_a_turn_that_has_ended(fleet, turn, want):
     record(fleet, "idle")
-    if turn:
+    if turn == "working":
+        interrupted(fleet, 5)       # a turn that has just begun
+    elif turn:
         fleet.transcript("s-a", turn)
     assert snap(fleet)["activity"] == want
 
@@ -186,7 +188,10 @@ def test_an_activity_that_changes_under_an_unchanged_status_starts_then(fleet, b
     record(fleet, status, at=T0 - 900)
     fleet.transcript("s-a", before)
     first = snap(fleet)["activity"]
-    fleet.transcript("s-a", after)
+    if after == "working":
+        interrupted(fleet, -10)     # the new turn's prompt, after the first snapshot
+    else:
+        fleet.transcript("s-a", after)
     seat = snap(fleet, T0 + 15)
     assert seat["activity"] != first and seat["activitySince"] == T0 + 15, seat
     assert snap(fleet, T0 + 30)["activitySince"] == T0 + 15, "and it stays there"
@@ -250,6 +255,56 @@ def test_the_last_working_spell_is_kept_for_the_same_session(fleet):
     assert snap(fleet, T0 + 60).get("workingSince") is None, "a new session has had no working spell seen"
 
 
+# ================================================================= an interrupted turn
+
+def stamp(at):
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at))
+
+
+def interrupted(fleet, age, kind="user", when=None, side=False):
+    """A transcript whose last main-thread entry is a KIND line AGE seconds before T0."""
+    entry = {"type": kind, "timestamp": stamp(T0 - age) if when is None else when,
+             "message": {"stop_reason": "tool_use"}}
+    after = {"type": "user", "isSidechain": True, "timestamp": stamp(T0)}
+    lines = [entry] + ([after] if side else [])
+    (fleet.transcripts / "s-a.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+
+@pytest.mark.parametrize("age, kind, when, side, want", [
+    (121, "user", None, False, "idle"),
+    (121, "user", None, True, "idle"),          # a subagent's later line is not the main thread
+    (120, "user", None, False, "working"),      # the record may only lag behind a new turn
+    (5, "user", None, False, "working"),
+    (900, "assistant", None, False, "working"), # a tool call still out
+    (900, "user", "", False, "unknown"),
+    (900, "user", "soon", False, "unknown"),
+])
+def test_an_interrupted_turn_does_not_read_working_for_ever(fleet, age, kind, when, side, want):
+    record(fleet, "idle"); interrupted(fleet, age, kind, when, side)
+    assert snap(fleet)["activity"] == want
+
+
+def test_the_runner_reads_an_interrupted_turn_as_before(fleet):
+    record(fleet, "idle"); interrupted(fleet, 900)
+    assert fleet.q.transcript_turn_ended("s-a") is False
+
+
+# ================================================================= when a working spell began
+
+@pytest.mark.parametrize("status, at, want", [
+    ("busy", T0 - 900, T0),           # a turn after the seat's own tasks: the record's time is older
+    ("busy", None, T0),               # no time in the record
+    ("busy", T0 + 7, T0 + 7),         # a record that dates the start
+])
+def test_working_since_is_never_later_than_the_spells_start(fleet, status, at, want):
+    record(fleet, "busy", at=T0 - 900); fleet.transcript("s-a", "ended")
+    assert snap(fleet)["activity"] == "tasks"
+    record(fleet, status, at=at); fleet.transcript("s-a", "working")
+    seat = snap(fleet, T0 + 15)
+    assert (seat["activity"], seat["workingSince"]) == ("working", want), seat
+    assert snap(fleet, T0 + 30)["workingSince"] == want, "and it stays there"
+
+
 # ================================================================= status
 
 def status_line(fleet, name=SEAT):
@@ -263,7 +318,7 @@ def shown(fleet, age=5, state="live", **seat):
 
 
 @pytest.mark.parametrize("activity, minutes, extra, want", [
-    ("idle", 34, {}, "  idle 34m"),
+    ("idle", 34, {}, "  idle 34m, NO REASON"),
     ("tasks", 5, {}, "  tasks 5m"),
     ("working", 0, {}, "  working 0m"),
     ("blocked", 12, {"waitingFor": "permission prompt"}, "  blocked 12m: permission prompt"),
@@ -282,7 +337,7 @@ def test_status_cleans_a_planted_snapshot_and_keeps_its_exit_status(fleet):
     assert line.endswith("  blocked 0m: MISSING [2J UNKNOWN"), r.out
     assert r.status == plain and "\x1b" not in r.out, r.out
     r, line = shown(fleet, activity="idle", activitySince="soon")
-    assert line.endswith("  idle"), r.out
+    assert line.endswith("  idle, NO REASON"), r.out
     r, line = shown(fleet, activity="asleep", activitySince=0)
     assert "asleep" not in r.out, r.out
 
