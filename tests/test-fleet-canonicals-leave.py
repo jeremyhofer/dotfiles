@@ -454,6 +454,51 @@ def test_resume_at_starts_no_further_seat_once_a_stop_begins(fleet, tmp_path):
     assert r.status != 0 and fleet.log.read_text().count("--bg") == 1 and "mid" in r.out, r
 
 
+def unreadable_fleet_record(fleet):
+    broken = fleet.T / "broken-rec.yaml"
+    broken.write_text("repos: [\n")
+    fleet.mp.setenv("FLEET_RECORD", str(broken))
+
+
+def test_status_keeps_the_held_seats_while_the_fleet_record_cannot_be_read(fleet):
+    stop(fleet, ASKER, "start", "--covers", "all", "--why", "everything is wrong")
+    resume_at(fleet)
+    kept = (fleet.state / "resume-held").read_text()
+    assert set(SEATS) <= set(kept.split())
+    unreadable_fleet_record(fleet)
+    line = held_line(fleet)
+    assert all(s in line for s in kept.split()) and "fleet record cannot be read" in line, line
+    assert (fleet.state / "resume-held").read_text() == kept
+
+
+def test_resume_at_says_it_cannot_read_which_seats_wait(fleet):
+    said = alert_hook(fleet)
+    sid = stop(fleet, ASKER, "start", "--covers", "all", "--why", "everything is wrong")
+    unreadable_fleet_record(fleet)
+    r = resume_at(fleet)
+    assert r.status != 0 and "--bg" not in fleet.log.read_text(), r
+    assert said.exists(), r
+    for text in (r.out, said.read_text()):
+        assert sid in text and "could not read which seats wait" in text, text
+        assert "no seat was waiting" not in text, text
+
+
+@pytest.mark.parametrize("damage", ["kind", "link"])
+def test_a_damaged_stop_record_refuses_in_the_runner_and_is_said_at_a_start(fleet, tmp_path, damage):
+    if damage == "kind":
+        (fleet.Q / SENDER).mkdir()
+        (fleet.Q / SENDER / "stops.jsonl").write_text(json.dumps(
+            {"id": "d1", "by": SENDER, "covers": "all", "why": "no kind"}) + "\n")
+        named = SENDER + "/stops.jsonl:1 cannot be read"
+    else:
+        os.symlink(tmp_path / "nowhere", fleet.Q / "beta-canonical")
+        named = "/beta-canonical cannot be read"
+    doc = ask(fleet, "up")
+    assert (doc["outcome"], doc["check"]) == ("refused", "stops") and named in doc["detail"], doc
+    p = up(fleet)
+    assert "could not be read" in p and named in p, p
+
+
 def test_the_cases_send_every_verb_the_queue_takes(fleet):
     assert VERBS == fleet.q.VERBS
 

@@ -607,6 +607,73 @@ def test_paused_is_jeremys_stop_on_everything_and_is_never_touched(fleet):
     assert fleet.run("check", "--repo", "a").returncode == 0 and "PAUSED" not in fleet.run("list").stdout
 
 
+@pytest.mark.parametrize("data,why", [(b"maintenance\n", "maintenance"), (b"off \xff today\nmore\n", "off \ufffd today")],
+                         ids=["text", "not-utf-8"])
+def test_the_text_of_a_paused_file_is_shown_as_text(fleet, data, why):
+    (fleet.req / "PAUSED").write_bytes(data)
+    r = fleet.run("list", "--json")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)[0]["why"] == why
+    for verb in (("list",), ("check", "--repo", "a")):
+        r = fleet.run(*verb)
+        assert r.stdout.splitlines()[0].endswith("  -- " + why), r
+
+
+# ---- a damaged record never reads as clear ---------------------------------------------------
+
+def _stop(**change):
+    rec = {"kind": "stop", "id": "d1", "time": T0, "at": "x", "by": "s1", "covers": "repo:a", "why": "w"}
+    rec.update(change)
+    return {k: v for k, v in rec.items() if v is not None}
+
+
+DAMAGED = {"no-kind": _stop(kind=None), "misspelled-kind": _stop(kind="stpo"),  # codespell:ignore stpo
+           "newer-kind": _stop(kind="freeze"), "misspelled-kind-key": _stop(kind=None, knd="stop"),
+           "no-by": _stop(by=None), "misspelled-by-key": _stop(by=None, bye="s1")}
+
+
+def _refused(fleet, named, mender):
+    r = fleet.run("check", "--repo", "a")
+    assert r.returncode == 2 and named + " cannot be read" in r.stderr and mender in r.stderr, r
+    r = fleet.run("list")
+    assert r.returncode == 2 and named in r.stderr, r
+
+
+@pytest.mark.parametrize("rec", DAMAGED.values(), ids=DAMAGED)
+def test_a_line_with_no_usable_kind_or_writer_is_not_clear(fleet, rec):
+    fleet.plant("s1", rec)
+    _refused(fleet, f"{fleet.file('s1')}:1", "s1 mends it, or Jeremy by hand")
+
+
+def test_a_record_folder_that_can_be_listed_but_not_entered_is_not_clear(fleet):
+    fleet.start("s1", "repo:a")
+    fleet.req.chmod(0o600)
+    try:
+        if os.access(fleet.req, os.X_OK):
+            pytest.skip("permissions not enforced (root)")
+        _refused(fleet, str(fleet.req), "Jeremy mends it by hand")
+    finally:
+        fleet.req.chmod(0o755)
+
+
+def test_a_seat_folder_that_is_a_broken_link_is_not_clear(fleet, tmp_path):
+    os.symlink(tmp_path / "nowhere", fleet.req / "x-canonical")
+    _refused(fleet, str(fleet.req / "x-canonical"), "x-canonical mends it, or Jeremy by hand")
+
+
+# ---- names in any capitals -------------------------------------------------------------------
+
+def test_a_stop_covers_its_name_in_any_capitals(fleet):
+    sid = fleet.start("s1", "repo:a")
+    hid = fleet.as_seat("s1", "hold", "--tool", "CI", "--until", "+1h", "--why", "u").stdout.split()[0]
+    r = fleet.run("check", "--repo", "A")
+    assert r.returncode == 1 and sid in r.stdout, r
+    r = fleet.run("check", "--tool", "ci")
+    assert r.returncode == 1 and hid in r.stdout, r
+    r = fleet.as_seat("s1", "start", "--covers", "repo:Alpha", "--why", "x")
+    assert r.returncode == 0 and "warning" not in r.stderr, r
+
+
 # ---- list and help ---------------------------------------------------------------------------
 
 def test_list_shows_what_is_on_and_json_is_parseable(fleet):

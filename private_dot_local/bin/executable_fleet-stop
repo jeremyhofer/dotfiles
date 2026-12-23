@@ -27,15 +27,19 @@ WHO IS WRITING is decided as `fleet-canonicals request` decides it, by that file
 (who_is_asking, calling_session_name): the calling session's name when it can be read, else --as,
 and --as cannot contradict it. From a terminal, say who with --as.
 
-A LINE THAT CANNOT BE READ (half a line left by a crash, text that is not a JSON object, a stop with no
-usable cover or time) is named on stderr, with its file and line, and the record never reads as clear while
-it is there. The next record starts on a new line. The line stays until the seat whose folder holds it takes
-it out, or Jeremy does by hand where that seat isn't running: no request can start it then. Who takes it out
-records the stop again if it was one.
+A LINE THAT CANNOT BE READ (half a line left by a crash, text that is not a JSON object, a record with no
+`by` or no `kind` that this version knows, a stop with no usable cover or time) is named on stderr, with its
+file and line, and the record never reads as clear while it is there. The next record starts on a new line.
+The line stays until the seat whose folder holds it takes it out, or Jeremy does by hand where that seat
+isn't running: no request can start it then. Who takes it out records the stop again if it was one.
+A seat's folder that is a broken link, and a $FLEET_REQUESTS that can be listed but not entered, are named
+the same way.
+
+NAMES are matched in any capitals: a stop on repo:a covers `check --repo A`.
 
 WHEN THE DIRECTOR ROLE MOVES to another seat, a stop on `all` that the old director recorded without
 told_jeremy stops counting. Jeremy ends each stop on `all` before the role moves, or the new director records
-it again after. `list` and `check` name one that isn't counted, so it is never silent.
+it again after. `list` and `check` name one that isn't counted; a seat's start text does not.
 
 EXIT CODES. start, end, hold: 0 done, 1 refused by the rules, 2 usage, read or unexpected error. check: 0
 clear, 1 covered, 2 usage, read or unexpected error (so a caller can tell them apart). list: 0, or 2. With
@@ -60,7 +64,7 @@ REQUESTS = Path(os.environ.get("FLEET_REQUESTS") or
                 Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "fleet-requests")
 DEFAULT_DIRECTOR = "director-canonical"   # where the fleet record names none, as `asks` has it
 DECL = None          # the fleet record's reader; a caller that has one already sets it
-UNREAD = []          # (file, line number, why) of each line the last read_all could not read
+UNREAD = []          # (place, seat, why) of each line or folder the last read_all could not read
 UNREAD_SHOWN = 5
 JEREMY = "jeremy"
 FILE = "stops.jsonl"
@@ -112,8 +116,8 @@ usage: fleet-stop <verb> [options]
   check [--repo <name>] [--tool <name>]
         Exit 1 and print each stop or hold that covers the repository or the tool (either, or both
         in one call; a stop on `all` covers everything), exit 0 and print nothing otherwise,
-        exit 2 on a usage, read or unexpected error. A line that cannot be read is named, and the exit is
-        then 1 or 2, never 0; `list` then exits 2. A stop on `all` that isn't counted is named on stderr,
+        exit 2 on a usage, read or unexpected error. A line or folder that cannot be read is named, and
+        the exit is then 1 or 2, never 0; `list` then exits 2. A stop on `all` that isn't counted is named on stderr,
         with who recorded it and why; the exit status is as without it.
 
 start and hold also print the seats that run on this machine, from the session snapshot, or say
@@ -206,13 +210,40 @@ def usable(rec):
                                      and str(rec["covers"]).startswith("tool:"))
 
 
+def seat_folders():
+    """The seats' folders under REQUESTS. A broken link under a seat's name, and a REQUESTS that can be
+    listed but not entered, go to UNREAD: what stands there may hold a stop."""
+    found = []
+    names = sorted(n for n in os.listdir(REQUESTS) if FOLDER.fullmatch(n) and n != "PAUSED")
+    try:
+        os.stat(os.path.join(REQUESTS, "."))        # listing needs less than entering
+    except PermissionError:
+        UNREAD.append((str(REQUESTS), JEREMY, "it can be listed but not entered"))
+        return found
+    for name in names:
+        path = REQUESTS / name
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue        # removed since it was listed
+        if stat.S_ISLNK(mode):
+            try:
+                if stat.S_ISDIR(os.stat(path).st_mode):
+                    die(f"cannot read {path}: it is a link")
+            except OSError:
+                UNREAD.append((str(path), name, "it is a link that leads nowhere"))
+        elif stat.S_ISDIR(mode):
+            found.append(path)
+    return found
+
+
 def read_all():
-    """Every valid record, as (folder, record) in folder then file order. A line that cannot be read goes
-    to UNREAD; a folder that cannot be read is an error. Neither is ever read as clear."""
+    """Every valid record, as (folder, record) in folder then file order. A line or a folder that cannot be
+    read goes to UNREAD, or is an error. Neither is ever read as clear."""
     out = []
     UNREAD.clear()
     try:
-        folders = sorted(p for p in REQUESTS.iterdir() if p.is_dir() and FOLDER.fullmatch(p.name))
+        folders = seat_folders()
     except FileNotFoundError:
         # Unset and nothing under the name: the machine has no record. Otherwise the record is missing.
         if os.environ.get("FLEET_REQUESTS") or os.path.lexists(REQUESTS):
@@ -221,8 +252,6 @@ def read_all():
     except OSError as e:
         die(f"cannot read {REQUESTS}: {e.strerror or e}")
     for d in folders:
-        if d.is_symlink():
-            die(f"cannot read {d}: it is a link")
         try:
             data = read_record(d / FILE)
         except FileNotFoundError:
@@ -236,15 +265,22 @@ def read_all():
             try:
                 rec = json.loads(raw.decode("utf-8"))
             except (ValueError, RecursionError):
-                UNREAD.append((d / FILE, n, "not a whole JSON record"))
+                UNREAD.append((f"{d / FILE}:{n}", d.name, "not a whole JSON record"))
                 continue
             if not isinstance(rec, dict):
-                UNREAD.append((d / FILE, n, "not a JSON object"))
+                UNREAD.append((f"{d / FILE}:{n}", d.name, "not a JSON object"))
                 continue
-            if rec.get("by") != d.name:
+            by, kind = rec.get("by"), rec.get("kind")
+            if not isinstance(by, str) or not by:
+                UNREAD.append((f"{d / FILE}:{n}", d.name, "it does not say who wrote it (`by`)"))
+                continue
+            if by != d.name:
                 continue        # forged, or not a record of this folder's writer
-            if rec.get("kind") in ("stop", "hold") and not (isinstance(rec.get("id"), str) and usable(rec)):
-                UNREAD.append((d / FILE, n, "a stop or hold with no usable id, cover or time"))
+            if kind not in ("stop", "hold", "end"):     # a newer version's kind may be a stop too
+                UNREAD.append((f"{d / FILE}:{n}", d.name, "no `kind` that this version of fleet-stop knows"))
+                continue
+            if kind != "end" and not (isinstance(rec.get("id"), str) and usable(rec)):
+                UNREAD.append((f"{d / FILE}:{n}", d.name, "a stop or hold with no usable id, cover or time"))
                 continue
             if isinstance(rec.get("id"), str):
                 out.append((d.name, rec))
@@ -252,16 +288,15 @@ def read_all():
 
 
 def unread_lines():
-    """One sentence for each line the last read could not read, the first UNREAD_SHOWN of them."""
+    """One sentence for each line or folder the last read could not read, the first UNREAD_SHOWN of them."""
     out = []
-    for path, n, why in UNREAD[:UNREAD_SHOWN]:
-        seat = path.parent.name
+    for place, seat, why in UNREAD[:UNREAD_SHOWN]:
         who = ("Jeremy mends it by hand" if seat == JEREMY else
                f"{seat} mends it, or Jeremy by hand where that seat isn't running, since no request can "
                "start it then")
-        out.append(f"{path}:{n} cannot be read ({why}): {who}")
+        out.append(f"{place} cannot be read ({why}): {who}")
     if len(UNREAD) > UNREAD_SHOWN:
-        out.append(f"{len(UNREAD) - UNREAD_SHOWN} more lines cannot be read")
+        out.append(f"{len(UNREAD) - UNREAD_SHOWN} more lines or folders cannot be read")
     return out
 
 
@@ -269,8 +304,9 @@ def warn_unread():
     for line in unread_lines():
         print(f"fleet-stop: {line}", file=sys.stderr)
     if UNREAD:
-        print("fleet-stop: a stop may be on such a line, so the record is not clear. To mend it, look at "
-              "the line, take it out of the file, and record the stop again if it was one.", file=sys.stderr)
+        print("fleet-stop: a stop may be there, so the record is not clear. To mend a line, look at it, take "
+              "it out of the file, and record the stop again if it was one. To mend a folder, put back a "
+              "folder that can be entered.", file=sys.stderr)
 
 
 # ---- the fleet record ------------------------------------------------------------------------
@@ -355,9 +391,9 @@ def entries():
     paused = REQUESTS / "PAUSED"
     if os.path.lexists(paused):     # whatever is under the name pauses: only its text may go unread
         try:
-            first = (read_record(paused).strip().splitlines() or [""])[0]
+            first = (read_record(paused).decode("utf-8", "replace").strip().splitlines() or [""])[0]
             mt = int(paused.lstat().st_mtime)
-        except (OSError, UnicodeDecodeError):
+        except OSError:
             first, mt = "", t
         result.append({"id": "PAUSED", "kind": "stop", "covers": "all", "by": JEREMY, "time": mt,
                        "at": iso(mt), "why": first or "the queue is paused (PAUSED file)",
@@ -532,10 +568,10 @@ def cmd_start(a):
         if repos is None:
             print(f"fleet-stop: warning: the fleet record cannot be read, so '{name}' was not checked "
                   "against the known repositories", file=sys.stderr)
-        elif name not in repos:
+        elif name.lower() not in {r.lower() for r in repos}:
             print(f"fleet-stop: warning: no such repository is known: the fleet record names no '{name}'. "
-                  "The stop is recorded, and covers only that exact name. If it is misspelled, end it and "
-                  "start it again.", file=sys.stderr)
+                  "The stop is recorded, and covers only that name, in any capitals. If it is misspelled, "
+                  "end it and start it again.", file=sys.stderr)
     print_who_to_tell()
     return 0
 
@@ -604,11 +640,11 @@ def cmd_check(a):
         die("check needs --repo <name>, --tool <name>, or both")
     wanted = {"all"}
     if a.repo is not None:
-        wanted.add("repo:" + a.repo)
+        wanted.add("repo:" + a.repo.lower())
     if a.tool is not None:
-        wanted.add("tool:" + a.tool)
+        wanted.add("tool:" + a.tool.lower())
     found = entries()
-    hit = [e for e in found if e["status"] == "on" and e["covers"] in wanted]
+    hit = [e for e in found if e["status"] == "on" and e["covers"].lower() in wanted]
     note_no_record()
     for e in hit:
         print(describe(e))

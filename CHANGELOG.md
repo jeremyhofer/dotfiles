@@ -76,10 +76,23 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
 
   ```sh
   copy=$(mktemp -d)
-  cp -a <handoffs repository> "$copy/repo"
-  cp -a "${FLEET_STATE:-$HOME/.local/state/fleet-canonicals}" "$copy/state"
-  FLEET_STATE="$copy/state" FLEET_HANDOFFS_DIR="$copy/repo/<handoffs folder in it>" \
-    FLEET_HANDOFFS_SEARCH="$copy/repo" FLEET_PLACE_COMMIT=true fleet-canonicals place
+  src=<handoffs repository>
+  # In a linked worktree `.git` is a file that points at the original, so the copy gets a `.git` folder
+  # of its own. Each line runs only if the ones before it did.
+  cp -a "$src" "$copy/repo" &&
+    rm -rf "$copy/repo/.git" &&
+    cp -a "$(git -C "$src" rev-parse --path-format=absolute --git-common-dir)" "$copy/repo/.git" &&
+    own=$(git -C "$src" rev-parse --absolute-git-dir) &&
+    cp "$own/HEAD" "$own/index" "$copy/repo/.git/" &&
+    rm -rf "$copy/repo/.git/worktrees" "$copy/repo/.git/config.worktree" &&
+    { [ ! -f "$own/config.worktree" ] || cp "$own/config.worktree" "$copy/repo/.git/"; } &&
+    git config --file "$copy/repo/.git/config" core.bare false &&
+    { git config --file "$copy/repo/.git/config" --unset core.worktree || [ $? = 5 ]; } &&
+    { [ ! -f "$copy/repo/.git/config.worktree" ] ||
+      git config --file "$copy/repo/.git/config.worktree" --unset core.worktree || [ $? = 5 ]; } &&
+    cp -a "${FLEET_STATE:-$HOME/.local/state/fleet-canonicals}" "$copy/state" &&
+    FLEET_STATE="$copy/state" FLEET_HANDOFFS_DIR="$copy/repo/<handoffs folder in it>" \
+      FLEET_HANDOFFS_SEARCH="$copy/repo" FLEET_PLACE_COMMIT=true fleet-canonicals place
   ```
 
 - **ACTION, where private skill text tells a seat to write a `Supersedes` line or a dated handoff name:** take it out.
@@ -126,7 +139,12 @@ A stop that is on never reads as clear, and a few more faults are fixed:
 - An ad hoc session is shown the stops too.
 - `resume-at` starts no seat while a stop on everything is on, or while the record of stops can't be read. It says which in its
   log, and by the alert hook (`~/.config/dotfiles/alert`) where the machine has one. `status` names the seats until they run.
-  Nothing starts them when the stop ends.
+  Nothing starts them when the stop ends. While the fleet record can't be read, `status` keeps every name and says so.
+  `resume-at` then says that it can't read which seats wait, and adds no name for `status`.
+- A line of the record of stops with no `by`, or no `kind` that this version of `fleet-stop` knows, is one that can't be
+  read. So are a seat's folder that is a broken link, and a request folder that can be listed but not entered.
+- A stop on a repository or a tool covers its name in any capitals.
+- The text of a `PAUSED` file shows as text, and `fleet-stop list --json` works while the queue is paused.
 - `place` recognizes a placed handoff with any name it accepts, so it no longer blocks the seat's newer ones.
 - `claude-usage-report` counts a commit of `<handoffs>/<seat>.md` as that seat's park.
 - A seat that is declared on two machines shares one `<seat>.md`, and its newest commit wins.
