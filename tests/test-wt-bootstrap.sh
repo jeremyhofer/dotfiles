@@ -224,7 +224,7 @@ esac
 # --- mise: a switched machine installs through mise's shims, ahead of the PATH it was given ---
 # A process started through a mise shim hands its children a PATH with mise's install directories
 # AHEAD of the shims, so a plain `npm` skips the shim and with it the project's pinned version and
-# mise's environment (the forge registry's read token among it: a 401). The shim stub records
+# mise's environment. The shim stub records
 # itself as "shim-npm", the plain one as "npm".
 # runs SHIMS -- like run, with DOTFILES_MISE_SHIMS=SHIMS exported.
 runs() {

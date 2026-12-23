@@ -159,6 +159,20 @@ A stop that is on never reads as clear, and a few more faults are fixed:
   the fleet record doesn't declare for this machine, and warns about one that runs. Records are in each sender's
   `left.jsonl` under the request queue's folder.
 
+## 2026-12-22 (`wt-bootstrap` asks for a private registry's token; ACTION for a layer with such a registry)
+
+**ACTION, for a private layer whose machines give a package registry's token only to a command run
+with a named mise environment:** ship `dot_dotlocal/wt-bootstrap/registry-env`, one line per registry,
+`<mise environment> <registry host> <token variable>`. Without it, `wt-bootstrap` runs a plain
+install, which fails with E401 in a new worktree once the token is no longer in every program's
+environment. `docs/reference/private-layer.md` has the form and what is not detected. Keep
+`config.<name>.toml` in mise's global configuration directory.
+
+With the file, the install whose lockfile names the host runs through mise's shim with that
+environment. It stops, with nothing installed, when the shim is missing or the variable gets no value.
+Everything that install starts inherits the token, a dependency's install scripts included. Without
+the file, nothing changes.
+
 ## 2026-12-22 (sandbox-grants check skips the folders a domain lists; ACTION where a domain has a private one)
 
 - **ACTION, before the apply, where a machine holds a folder that sessions may not look into.** The private
