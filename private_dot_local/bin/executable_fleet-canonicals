@@ -8468,13 +8468,24 @@ def relaunch_preflight(name: str) -> str:
     return script
 
 
+def refuse_queued_refresh(name: str) -> None:
+    """`refresh` beside a start that the request queue is about to make ends here, before the stop."""
+    queued = queued_start(name)
+    if queued:
+        die("refresh: the request queue is about to start '%s' (%s, a %s %s); a refresh beside it would run "
+            "the seat twice.\n  Refusing to stop it. Wait for that request's result, or withdraw it first: "
+            "fleet-canonicals request cancel %s" % (name, queued[0], queued[1], queued[2], queued[0]))
+
+
 def update_for_refresh(name: str, dry: int) -> str:
     """The update `refresh` makes before its handoff check, then the pre-flight again, on what the update
-    brought; where the seat would start. A dry run updates nothing and says so."""
+    brought; where the seat would start. The queue is read again too, since a start can be queued while the
+    update runs. A dry run updates nothing and says so."""
     if dry == 1:
         dry_run_note(name)
     else:
         update_for_start(name)
+        refuse_queued_refresh(name)
     return relaunch_preflight(name)
 
 
@@ -8526,11 +8537,7 @@ def cmd_refresh(args: list) -> int:
     # stop, rather than stop the seat and then refuse to start it again.
     snapshot_gate("refresh")
     # The relaunch also refuses a seat the request queue is about to start; refuse here, before the stop.
-    queued = queued_start(name)
-    if queued:
-        die("refresh: the request queue is about to start '%s' (%s, a %s %s); a refresh beside it would run "
-            "the seat twice.\n  Refusing to stop it. Wait for that request's result, or withdraw it first: "
-            "fleet-canonicals request cancel %s" % (name, queued[0], queued[1], queued[2], queued[0]))
+    refuse_queued_refresh(name)
 
     rows = agents_json()         # None: the body's `die` ended only its command substitution
     presence_notice([name], rows, "refresh")

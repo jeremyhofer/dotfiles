@@ -320,6 +320,21 @@ def test_a_seat_that_is_skipped_or_refused_for_another_reason_gets_no_update(w, 
     assert "update proj" not in w.lines(), "%s\n%s" % (w.lines(), r.out)
 
 
+@pytest.mark.parametrize("seat_runs", [True, False], ids=["running", "not-running"])
+def test_a_start_queued_during_the_update_refuses_the_refresh_before_the_stop(w, seat_runs):
+    w.history()
+    if seat_runs:
+        w.running()
+    queue_up(w)
+    request = w.fx.T / "requests" / "director-canonical" / "q-1.request.json"
+    body = request.read_text()
+    request.unlink()
+    w.update.write_text(w.update.read_text() + "open(%r, 'w').write(%r)\n" % (str(request), body))
+    r = w.run("refresh", SEAT)
+    assert r.rc != 0 and "the request queue is about to start" in r.out, r.out
+    assert w.kinds() == ["update"], "%s\n%s" % (w.lines(), r.out)
+
+
 def test_a_refresh_of_its_own_session_moves_nothing(w):
     w.history()
     w.running()
