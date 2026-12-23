@@ -5,9 +5,6 @@
 # or only the 7-day one, in which case the payload's rate_limits.five_hour arrives null. The
 # failure this test exists to prevent is the segment rendering NOTHING when the 5-hour value is
 # absent, which hides the only limit still in force.
-#
-# It asks the runner for the caller's TMPPREFIX (`env` line in tests/coverage.map): zsh writes a
-# here-document's temporary file under it, and under /tmp without it, which an agent sandbox refuses.
 set -u
 HERE=${0:A:h}
 LINE="$HERE/../dot_claude/statusline-command.sh"

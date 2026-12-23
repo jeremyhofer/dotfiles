@@ -5,9 +5,6 @@
 # fails instead of hanging the suite. A bound is wall-clock, so this suite runs serially (the
 # suites' rule: a threshold is never loosened to cope with load). It is its own file so that
 # test-fleet-canonicals.py, which has no other bound, runs in the concurrent batch.
-#
-# It asks the runner for the caller's TMPPREFIX (`env` line in tests/coverage.map): zsh writes a
-# here-document's temporary file under it, and under /tmp without it, which an agent sandbox refuses.
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}
 set -u
 HERE=${0:A:h}

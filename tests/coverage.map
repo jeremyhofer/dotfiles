@@ -129,9 +129,6 @@ env test-wt-fetch-base.sh       HOME
 env test-worktrees-subvolume.py HOME XDG_CACHE_HOME WORKTREES_SUBVOLUME_TEST_ROOT
 env test-fleet-canonicals.py    HOME XDG_STATE_HOME
 env test-zshrc-omz-cache.py     HOME
-env test-context-footprint.sh        TMPPREFIX
-env test-fleet-canonicals-bounds.sh  TMPPREFIX
-env test-statusline-usage.sh         TMPPREFIX
 
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/**
@@ -153,7 +150,7 @@ tree test-mise-literals.py      **
 
 # --- the map, and the runs of the suites ---------------------------------------------------------
 test-coverage-map.py   tests/coverage.map tools/nx/suites.js
-test-small-env.py      tests/small_env.py
+test-small-env.py      tests/small_env.py tests/seed-uv-cache.py
 test-apply-suites.py   tests/apply-suites.py tests/test-chezmoi-skips-worktrees.py tests/seed-uv-cache.py tests/pre-apply.sh tests/post-apply.sh .chezmoi.toml.tmpl private_dot_local/bin/executable_apply-status private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl private_Library/LaunchAgents/local.dotfiles.nightly-audit.plist.tmpl .chezmoiignore tests/source_copy.py setup/publish-check tools/nx/suites.js private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_install-test-gate private_dot_local/bin/executable_git-staged-run
 test-apply-status.py   private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_land
 test-local-context-sync.py   private_dot_local/bin/executable_local-context-sync   .chezmoiignore   overlay-skeleton/dot-chezmoiignore.example

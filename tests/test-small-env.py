@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -75,7 +76,7 @@ def test_only_named_variables_reach_the_command(tmp_path):
     want = {"PATH", "TMPDIR", "HOME", "LANG", "LC_ALL", "USER", "SANDBOX_RUNTIME",
             "DOTFILES_SUITE_WORKERS", "SUITE_CPU_DIR", "FORCE_COLOR", "TERM", "UV_CACHE_DIR",
             "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE", "MISE_NO_ENV", "MISE_CEILING_PATHS", "MISE_OFFLINE",
-            "MISE_AUTO_INSTALL", "MISE_EXEC_AUTO_INSTALL", "MISE_NOT_FOUND_AUTO_INSTALL"}
+            "MISE_AUTO_INSTALL", "MISE_EXEC_AUTO_INSTALL", "MISE_NOT_FOUND_AUTO_INSTALL", "TMPPREFIX"}
     assert sorted(names - want) == []
     assert sorted(want - names) == []
 
@@ -132,7 +133,8 @@ def test_the_home_is_removed_when_the_step_is_signalled(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["SOPS_AGE_KEY_FILE", "ZZ_API_TOKEN", "ZZ_CLIENT_SECRET", "ZZ_PASSWORD",
-                                  "SSH_AUTH_SOCK", "HTTPS_PROXY", "MISE_NO_ENV", "not-a-name"])
+                                  "SSH_AUTH_SOCK", "HTTPS_PROXY", "MISE_NO_ENV", "TMPPREFIX", "UV_INDEX_URL",
+                                  "UV_CONFIG_FILE", "not-a-name"])
 def test_a_name_that_cannot_be_asked_for_is_refused(tmp_path, name):
     ran = tmp_path / "ran"
     done = subprocess.run([sys.executable, str(TOOL), "--ask", name, "--", sys.executable, "-c",
@@ -174,6 +176,147 @@ def test_a_variable_mise_would_add_does_not_reach_a_program_started_through_it(t
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "0"
+
+
+def test_zsh_writes_its_here_documents_under_tmpdir(tmp_path):
+    env = caller(tmp_path, TMPPREFIX=str(tmp_path / "elsewhere" / "zsh"))
+    got = small_env.build(env, tmp_path)
+    assert got["TMPPREFIX"] == os.path.join(str(tmp_path), "zsh")
+    del env["TMPDIR"]
+    assert "TMPPREFIX" not in small_env.build(env, tmp_path)
+
+
+# --- a package mirror -------------------------------------------------------------------------
+# A mirror here is a local folder, so nothing reaches a network. Its address is a made-up path (or
+# host) that no output may hold, so each assertion on it is a boolean worked out beforehand.
+
+PACKAGE = "zzmirroronly"
+
+
+def mirror(tmp_path):
+    """A local package index holding one made-up package, and the folder of its files."""
+    files = tmp_path / "zz-secret-mirror" / "files"
+    simple = tmp_path / "zz-secret-mirror" / "simple" / PACKAGE
+    files.mkdir(parents=True)
+    simple.mkdir(parents=True)
+    wheel = PACKAGE + "-1.0-py3-none-any.whl"
+    info = PACKAGE + "-1.0.dist-info/"
+    with zipfile.ZipFile(files / wheel, "w") as z:
+        z.writestr(PACKAGE + "/__init__.py", "")
+        z.writestr(info + "METADATA", "Metadata-Version: 2.1\nName: %s\nVersion: 1.0\n" % PACKAGE)
+        z.writestr(info + "WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        z.writestr(info + "RECORD", "")
+    (simple / "index.html").write_text('<a href="../../files/%s">%s</a>\n' % (wheel, wheel))
+    return (tmp_path / "zz-secret-mirror" / "simple").as_uri(), str(files)
+
+
+def fixture_tree(tmp_path, package=PACKAGE):
+    """A source tree with one `uv run --script` file, which needs PACKAGE."""
+    tests = tmp_path / "tree" / "tests"
+    tests.mkdir(parents=True, exist_ok=True)
+    script = tests / "needs-the-mirror.py"
+    script.write_text("#!/usr/bin/env -S uv run --script\n# /// script\n# requires-python = \">=3.9\"\n"
+                      "# dependencies = [\"%s==1.0\"]\n# ///\nimport %s\nprint('imported')\n"
+                      % (package, package))
+    return script
+
+
+def mirror_caller(tmp_path, **extra):
+    return caller(tmp_path, UV_CACHE_DIR=str(tmp_path / "uv-cache"), UV_PYTHON_DOWNLOADS="never", **extra)
+
+
+def seed(tmp_path, env):
+    return subprocess.run([sys.executable, str(HERE / "seed-uv-cache.py"), "--root", str(tmp_path / "tree")],
+                          env=env, capture_output=True, text=True, timeout=120)
+
+
+def run_offline(script, env):
+    return subprocess.run([sys.executable, str(TOOL), "--", "uv", "run", "--script", str(script)],
+                          env=env, capture_output=True, text=True, timeout=120)
+
+
+def toml(path, url):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[[index]]\nurl = "%s"\ndefault = true\n' % url)
+
+
+@pytest.mark.parametrize("how", ["home", "xdg", "UV_CONFIG_FILE", "UV_DEFAULT_INDEX", "UV_INDEX",
+                                 "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS"])
+def test_a_mirror_seeded_for_the_caller_is_found_offline(tmp_path, how):
+    url, files = mirror(tmp_path)
+    env = mirror_caller(tmp_path)
+    if how == "home":
+        toml(Path(env["HOME"]) / ".config" / "uv" / "uv.toml", url)
+    elif how == "xdg":
+        env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+        toml(tmp_path / "xdg" / "uv" / "uv.toml", url)
+    elif how == "UV_CONFIG_FILE":
+        env[how] = str(tmp_path / "named.toml")
+        toml(tmp_path / "named.toml", url)
+    else:
+        env[how] = files if how == "UV_FIND_LINKS" else url
+    script = fixture_tree(tmp_path)
+    seeded = seed(tmp_path, env)
+    assert seeded.returncode == 0, "the fixture's mirror could not be seeded"
+    # Run from another path, as a suite that copies a tool into its fixture does. uv reuses the
+    # environment it made for the seeded path without looking at any index.
+    elsewhere = tmp_path / "elsewhere" / script.name
+    elsewhere.parent.mkdir()
+    shutil.copy(script, elsewhere)
+    done = run_offline(elsewhere, env)
+    named = "zz-secret-mirror" in done.stdout + done.stderr
+    assert (done.returncode, done.stdout.strip(), named) == (0, "imported", False)
+
+
+def test_a_package_the_mirror_lacks_fails_without_naming_the_mirror(tmp_path):
+    url, _files = mirror(tmp_path)
+    done = run_offline(fixture_tree(tmp_path, "zznotthere"), mirror_caller(tmp_path, UV_DEFAULT_INDEX=url))
+    named = "zz-secret-mirror" in done.stdout + done.stderr
+    assert (done.returncode != 0, named) == (True, False)
+
+
+@pytest.mark.parametrize("name", ["UV_INDEX", "UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL",
+                                  "UV_FIND_LINKS", "UV_PROXY_INDEX"])
+def test_an_address_with_a_login_is_not_passed_and_only_its_name_is_said(tmp_path, name):
+    address = "https://" + "made-up-user" + ":" + "made-up-login" + "@zz-secret-mirror.invalid/simple"
+    env = caller(tmp_path, **{name: "https://plain.invalid/simple " + address})
+    out = tmp_path / "probe.json"
+    done = subprocess.run([sys.executable, str(TOOL), "--", sys.executable, "-c", PROBE, str(out), "0"],
+                          env=env, capture_output=True, text=True, timeout=60)
+    names = json.loads(out.read_text())["names"]
+    said = done.stdout + done.stderr
+    assert (done.returncode, name in names, name in said) == (0, False, True)
+    assert ("zz-secret-mirror" in said, "made-up-login" in said, "plain.invalid" in said) == (False,) * 3
+
+
+def test_a_config_file_with_a_login_is_not_passed_and_only_the_setting_is_said(tmp_path):
+    address = "https://" + "made-up-user" + ":" + "made-up-login" + "@zz-secret-mirror.invalid/simple"
+    env = caller(tmp_path)
+    toml(Path(env["HOME"]) / ".config" / "uv" / "uv.toml", address)
+    out = tmp_path / "probe.json"
+    done = subprocess.run([sys.executable, str(TOOL), "--", sys.executable, "-c", PROBE, str(out), "0"],
+                          env=env, capture_output=True, text=True, timeout=60)
+    names = json.loads(out.read_text())["names"]
+    said = done.stdout + done.stderr
+    assert (done.returncode, "UV_CONFIG_FILE" in names, "UV_CONFIG_FILE" in said) == (0, False, True)
+    assert ("zz-secret-mirror" in said, "made-up-login" in said, "uv.toml" in said) == (False,) * 3
+
+
+def test_a_failed_seed_never_prints_a_mirrors_address(tmp_path):
+    """A stand-in for uv fails and names the addresses, as uv's own errors can."""
+    fake = tmp_path / "bin" / "uv"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\necho \"error: Failed to fetch: $UV_DEFAULT_INDEX/x/ and "
+                    "https://zz-from-a-file.invalid/simple/x/; dns error for zz-secret-mirror.invalid\" >&2\n"
+                    "exit 1\n")
+    fake.chmod(0o755)
+    env = caller(tmp_path, UV_DEFAULT_INDEX="https://zz-secret-mirror.invalid/simple")
+    env["PATH"] = str(fake.parent) + os.pathsep + env["PATH"]
+    fixture_tree(tmp_path)
+    done = seed(tmp_path, env)
+    said = done.stdout + done.stderr
+    assert (done.returncode, "UV_DEFAULT_INDEX" in said, "Failed to fetch" in said) == (1, True, True)
+    assert ("zz-secret-mirror" in said, "zz-from-a-file" in said) == (False, False)
 
 
 if __name__ == "__main__":

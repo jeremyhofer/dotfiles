@@ -12,6 +12,12 @@ as it did (128 + the signal for a signal). --ask adds one of the caller's variab
 by a line `env <suite file> NAME...` in tests/coverage.map, with its reason in the suite's code.
 A name that looks like a secret is refused (exit 2). Nothing here prints a value.
 
+uv keys its cache by package index, and tests/seed-uv-cache.py fills it with the caller's settings,
+so the suite gets the same ones: UV_CONFIG_FILE naming the caller's own uv config file (its
+UV_CONFIG_FILE, else uv/uv.toml under XDG_CONFIG_HOME or ~/.config), and uv's index variables. A
+setting whose address holds a user name or password is withheld, and only its name is printed.
+UV_CONFIG_FILE replaces every file uv would find, a system-wide one included.
+
 As a module: build(caller, home, ask) returns the environment; fresh(caller, ask) does the same
 with a new HOME for the length of a `with` block.
 
@@ -27,6 +33,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -48,7 +55,17 @@ FIXED = {
     "MISE_NOT_FOUND_AUTO_INSTALL": "false",
     "MISE_OFFLINE": "1",
 }
-COMPUTED = ("UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE", "MISE_CEILING_PATHS")
+COMPUTED = ("UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE", "MISE_CEILING_PATHS", "TMPPREFIX",
+            "UV_CONFIG_FILE", "UV_NO_CONFIG")
+# uv's variables that say which index it reads (`uv help run`, and uv's page on package indexes).
+# Not the UV_INDEX_<NAME>_USERNAME and _PASSWORD pair: a cached package needs no login.
+INDEX = re.compile(r"(?:UV_INDEX|UV_DEFAULT_INDEX|UV_DEFAULT_INDEX_IS_PROXY|UV_INDEX_URL"
+                   r"|UV_EXTRA_INDEX_URL|UV_FIND_LINKS|UV_INDEX_STRATEGY|UV_PROXY_INDEX"
+                   r"|UV_PROXY_INDEX_\w+_(?:PROXY_FOR|ARTIFACT_BASE_URL)"
+                   r"|UV_INDEX_\w+_ARTIFACT_BASE_URL)\Z")
+# A user name or password in front of a host. It may hold anything but a slash or a space.
+LOGIN = re.compile(r"://[^/\s\"']*@")
+URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'`<>)\]]+")
 
 # A name that may hold a secret, or a way to one (a key file, an agent's socket, a proxy address
 # with a password in it). SOPS_AGE_KEY_FILE is one.
@@ -65,11 +82,76 @@ def refusal(name):
     """Why NAME cannot be asked for, or "" where it can."""
     if not NAME.match(name):
         return "not a variable name"
+    if name in FIXED or name in COMPUTED or INDEX.match(name):
+        return "every suite's value is set here"
     if SECRET.search(name):
         return "it looks like a secret"
-    if name in FIXED or name in COMPUTED:
-        return "every suite's value is set here"
     return ""
+
+
+def real_home(caller):
+    return caller.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir
+
+
+def read_text(file):
+    try:
+        with open(file, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def config_file(caller):
+    """The uv config file CALLER's uv reads in place of a user's, absolute, or "" where none."""
+    if caller.get("UV_NO_CONFIG"):
+        return ""
+    named = caller.get("UV_CONFIG_FILE") or os.path.join(
+        caller.get("XDG_CONFIG_HOME") or os.path.join(real_home(caller), ".config"), "uv", "uv.toml")
+    return os.path.abspath(named) if os.path.isfile(named) else ""
+
+
+def index_settings(caller):
+    """(passed, withheld): the uv settings a suite gets, and the names of those it does not."""
+    passed, withheld = {}, []
+    if caller.get("UV_NO_CONFIG"):
+        passed["UV_NO_CONFIG"] = caller["UV_NO_CONFIG"]
+    config = config_file(caller)
+    if config:
+        if LOGIN.search(read_text(config)):
+            withheld.append("UV_CONFIG_FILE")
+        else:
+            passed["UV_CONFIG_FILE"] = config
+    for name in sorted(n for n in caller if INDEX.match(n)):
+        if LOGIN.search(caller[name]):
+            withheld.append(name)
+        else:
+            passed[name] = caller[name]
+    return passed, withheld
+
+
+def scrubbed(text, caller):
+    """TEXT, a message of uv's, with every package index address taken out, and the names of the
+    settings here that may have given one."""
+    settings = {n: v for n, v in caller.items() if INDEX.match(n)}
+    for file in (config_file(caller), "/etc/uv/uv.toml"):
+        found = URL.findall(read_text(file)) if file else []
+        if found:
+            settings["UV_CONFIG_FILE" if file != "/etc/uv/uv.toml" else "the system uv config"] = " ".join(found)
+    addresses = set()
+    for value in settings.values():
+        for word in re.split(r"[\s,]+", value):
+            word = word[word.find("=") + 1:] if re.match(r"[\w.-]+=", word) else word
+            if "/" in word:
+                addresses.add(word.rstrip("/"))
+                with contextlib.suppress(ValueError):
+                    addresses.add(urllib.parse.urlsplit(word).hostname or "")
+    out = URL.sub("<address>", text)
+    for address in sorted(addresses, key=len, reverse=True):
+        if len(address) > 3:
+            out = out.replace(address, "<address>")
+    if out != text:
+        out += "\n(an address is left out; index settings here: {})".format(", ".join(sorted(settings)) or "none")
+    return out
 
 
 def build(caller, home, ask=()):
@@ -81,14 +163,18 @@ def build(caller, home, ask=()):
             raise Refused("a suite cannot ask for {}: {}".format(name, why))
     out = {k: v for k, v in caller.items() if k in KEPT or k in RUNNER or k.startswith("LC_")}
     out.update(FIXED)
-    real = caller.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir
+    real = real_home(caller)
     out["HOME"] = str(home)
+    # zsh writes its here-documents under TMPPREFIX, by default outside TMPDIR.
+    if caller.get("TMPDIR"):
+        out["TMPPREFIX"] = os.path.join(caller["TMPDIR"], "zsh")
     # uv's packages and Pythons stay the real home's: the suites run offline, against what is there.
     out["UV_CACHE_DIR"] = caller.get("UV_CACHE_DIR") or os.path.join(
         caller.get("XDG_CACHE_HOME") or os.path.join(real, ".cache"), "uv")
     out["UV_PYTHON_INSTALL_DIR"] = caller.get("UV_PYTHON_INSTALL_DIR") or os.path.join(
         caller.get("XDG_DATA_HOME") or os.path.join(real, ".local", "share"), "uv", "python")
     out["UV_OFFLINE"] = caller.get("UV_OFFLINE", "1")
+    out.update(index_settings(caller)[0])
     # MISE_NO_ENV leaves mise the tools and tasks of the configuration it finds above the working
     # directory; the ceiling ends that search below the real home and above this checkout.
     ceilings = [real, os.path.dirname(ROOT)] + caller.get("MISE_CEILING_PATHS", "").split(os.pathsep)
@@ -134,6 +220,9 @@ def run(command, caller, ask=()):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, forward)
     with fresh(caller, ask) as env:
+        for name in index_settings(caller)[1]:
+            print("small_env: {} holds an address with a user name or password, so no suite gets "
+                  "it".format(name), file=sys.stderr)
         if pending:
             return 128 + pending[0]
         try:
