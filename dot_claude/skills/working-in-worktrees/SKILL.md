@@ -178,9 +178,11 @@ target, and you are not inside it. Stand where the layout says.
 4. **Leave it (ExitWorktree `keep`, never its `remove`), then hand the removal over.** A session
    can't remove a worktree: `claude-worktree-hook` refuses it, and a removal there runs sandboxed
    and stops halfway, since `.git/worktrees` is read-only. The removal is the person's, run in their
-   own terminal. Run `worktree-removable` (it
-   lists each removable worktree and the command for their terminal; read-only), and hand its
-   commands to your program manager (the session that gives you your work; with none, the person).
+   own terminal. Your program manager is the session that
+   gives you your work, else the person. Hand over when a list is due, not after each land:
+   - In a sandbox, the one command `worktree-removable <repo>`. It prints no removal there.
+   - Outside one, the commands that `worktree-removable` (read-only) prints.
+
    The command is `wt remove --no-hooks --foreground <branch>`,
    or `git worktree remove <path>` for a worktree with no branch. Never `-y`, `-D`,
    `-f`/`--force`, `--reap` or `rm -rf`.

@@ -2749,9 +2749,11 @@ def typed_prompt_text(e: dict) -> str:
     `<task-notification>`, `<command-name>`, `<local-command-stdout>`, `<system-reminder>`) or with the
     prefix a delivered cross-session message carries. A HUMAN WHO TYPES A LINE STARTING WITH `<` AND A
     LETTER (pasted markup) IS NOT COUNTED: the hold is then absent, which is the unsafe direction, taken
-    because no field separates a typed tag from a system one. A seat's kickoff, the launch prompt `up`
-    and `refresh` compose (LAUNCH_PROMPT), is not counted: nobody typed it, and counting it read every
-    freshly launched seat as one a human had just prompted."""
+    because no field separates a typed tag from a system one. The line Claude Code writes for an
+    interrupted turn (INTERRUPTED) is not counted when it is the whole text. A seat's launch text is not
+    counted: nobody typed it, and counting it read every freshly launched seat as one a human had just
+    prompted. It is known by the record of launches (recorded_launch), and a launch prompt with no stops
+    above it by its opening too."""
     if e.get("type") != "user" or e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
         return ""
     content = (e.get("message") or {}).get("content")
@@ -2766,11 +2768,48 @@ def typed_prompt_text(e: dict) -> str:
     text = text.strip()
     if not text or re.match(r"<[A-Za-z]", text) or text.startswith("Another Claude session sent a message:"):
         return ""
-    if LAUNCH_PROMPT.match(text) or ADHOC_LAUNCH_PROMPT.match(text):
+    if (INTERRUPTED.fullmatch(text) or LAUNCH_PROMPT.match(text) or ADHOC_LAUNCH_PROMPT.match(text)
+            or recorded_launch(text)):
         return ""
     return text
 
 
+def recorded_launch(text: str) -> bool:
+    """Whether TEXT is, to the byte, a launch text that `fleet-canonicals` recorded (record_launch there).
+    Only a text that opens as one does is looked up: any seat can write the state folder, and a record must
+    not hide a word that a person types. A record that cannot be read counts for nothing, said once."""
+    if not text.startswith(LAUNCH_OPENINGS):
+        return False
+    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest().encode()
+    for path in sorted(STATE.glob("*.launches")):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+                    raise OSError(errno.EINVAL, "not a plain file of one name")
+                held = os.read(fd, 65536)
+            finally:
+                os.close(fd)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            if path not in UNREAD_RECORDS:
+                UNREAD_RECORDS.add(path)
+                print("warning: the record of launch texts %s cannot be read (%s), so a text it names counts "
+                      "as typed" % (path, e.strerror), file=sys.stderr)
+            continue
+        if digest in held.split():
+            return True
+    return False
+
+
+# The line Claude Code writes as a `user` entry when a turn is interrupted, with or without "for tool use".
+INTERRUPTED = re.compile(r"\[Request interrupted by [^\]\n]*\]")
+# How every text in the record of launches opens: the standing stops, or with none the launch prompt, the ad hoc
+# one, or `resume`'s.
+LAUNCH_OPENINGS = ("Standing stops. ", "This session is ", "Resumed by fleet-canonicals. ")
+UNREAD_RECORDS: set = set()      # said once each
 # The opening of the kickoff `fleet-canonicals` composes for `up` and `refresh` (its launch prompt).
 LAUNCH_PROMPT = re.compile(r"This session is [^\s,]+, .*? The previous session's handoff is at ", re.S)
 # The opening of the kickoff `fleet-canonicals adhoc` composes for an ad hoc session (ADHOC_PROMPT there).

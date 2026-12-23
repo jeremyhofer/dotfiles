@@ -37,10 +37,11 @@ an edge the page does not cover. Headings follow the page's. Path:
   pushed; each scratch tree outside its temporary root (a scratch clone, a probe run directory). The
   seat that made a thing removes it once the work that needed it has landed, in this sitting, except
   a worktree, which a session can't remove:
-  - the worktree: the removal is the person's, in their own terminal. Run `worktree-removable` in the
-    owning checkout and hand its commands to the seat you report to (your launch lines name it), which passes them to the human. With no
-    such seat, give them to the human. The handoff
-    names each leftover worktree with its command (skill `working-in-worktrees`);
+  - the worktree: the removal is the person's, in their own terminal (skill `working-in-worktrees`).
+    The handoff names each leftover worktree. When a removal list is due, hand one command,
+    `worktree-removable <repo>`, to the seat you report to. Your launch lines name that seat. It
+    passes the command to the human. With no such seat, give it to the human. In a sandbox the tool
+    prints no removal command.
   - the remote branch: `git-branch-gone <branch> --delete`, then confirm with `git ls-remote`;
   - one it keeps goes into the work's tracker entry with its reason; one it cannot remove goes in with
     what blocks it, for whoever can;
@@ -76,6 +77,9 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
   checkpoint`, and never overwrites a staged file; `place` puts it in the handoffs directory as `<name>.md`. Staging needs your Bash sandbox to write `$FLEET_STATE` (default
   `~/.local/state/fleet-canonicals`), not the handoffs repository. Where `stage-check` is configured,
   it runs the handoffs repository's commit gates on the draft and refuses with their findings.
+- When `stage`, `handoff --set` or `place` refuses a link, look at the path it names (`ls -li`). Tell
+  the human who made it, if you can tell. Remove it when nobody meant it, then run the command again.
+  `place` stops only that seat (NOT-PLACED) and places the others.
 - A real word the spelling check refuses, such as a file name, passes when its line ends with
   `<!-- codespell:ignore <word> -->`.
 - While the hub's `follow` places and queues your last park, `stage` waits for it, at most 60 s, then
