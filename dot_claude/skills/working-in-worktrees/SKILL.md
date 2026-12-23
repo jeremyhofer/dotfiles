@@ -191,9 +191,9 @@ To go on, re-enter the worktree. If its branch is an ancestor of the target, `gi
 
 ## Removing it
 
-Only when its work is on the target, you are not inside it, and no session will write in it again:
-its stream is finished (under a pull request route, when it merges), or you park. Stand where the
-layout says.
+Only when its work is on the target, you are not inside it, and no session will write in it again.
+That is when its stream is finished (under a pull request route, when it merges), or you park. Stand
+where the layout says.
 
 1. **Prove the work landed**: `git branch --merged <target>`; for cherry-picked work
    `git cherry -v <target> <branch>` (`-` already on the target, `+` not). Ancestry reports every

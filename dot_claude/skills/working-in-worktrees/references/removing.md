@@ -3,7 +3,7 @@
 This page holds the section 'Removing it' of the skill, whole, with the scripts and the measurements, moved from SKILL.md without rewording. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
 
 Only when its work is on the target branch, you are not inside it, and no session will write in it
-again: its stream is finished, or you park.
+again. That is when its stream is finished, or you park.
 Under a pull-request route the stream finishes when the pull request merges; keep the worktree until
 then for review changes, and expect the server may already have deleted the remote branch. Run these
 from where the layout says to stand.
