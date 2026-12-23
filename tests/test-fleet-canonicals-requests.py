@@ -295,6 +295,7 @@ class Fleet:
             f = self.state / "stub-handoffs" / ("2026-01-01-000000-%s-canonical-first-launch.md" % n)
             f.write_text("first-launch handoff for %s\n" % n)
             (self.state / (n + "-canonical.handoff")).write_text("%s\n# set-at %s\n" % (f, int(time.time())))
+        self.Q.mkdir()      # a request folder that is named and missing reads as a lost record of stops
         self.config.write_text("")
         self.log.write_text("")
         self.agents.write_text("[]")
@@ -3016,7 +3017,7 @@ def test_serve_stop_on_everything(fleet):
 
 
 def test_serve_paused(fleet):
-    fleet.Q.mkdir(parents=True)
+    fleet.Q.mkdir(parents=True, exist_ok=True)
     (fleet.Q / "PAUSED").write_text("")
     fleet.plant("r-p", "up", "alpha-canonical", "alpha-canonical")
     fleet.serve()

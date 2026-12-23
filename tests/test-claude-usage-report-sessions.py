@@ -179,6 +179,16 @@ def test_parked_by_committing_its_own_park_handoff(tree):
     assert rows(tree)["seat-e"]["ended"] == "parked"
 
 
+@pytest.mark.parametrize("command,ended", [
+    ("git add handoffs/seat-e.md && git commit -q -m park -- handoffs/seat-e.md", "parked"),
+    ("cd /h/handoffs && git commit -q -m park -- seat-e.md", "parked"),
+    ("git commit -q -m notes -- docs/seat-e.md", "exited"),
+    ("git commit -q -m place -- handoffs/seat-x.md", "exited")])
+def test_parked_by_committing_its_one_handoff_file(tree, command, ended):
+    one_seat(tree, "eeeeeeee-5", "seat-e", [("2026-10-16T13:50:00Z", command)])
+    assert rows(tree)["seat-e"]["ended"] == ended
+
+
 def test_parked_by_recording_its_pointer(tree):
     one_seat(tree, "ffffffff-6", "seat-f", [("2026-10-16T13:55:00Z",
              "fleet-canonicals handoff seat-f --set /h/2026-10-16-1355-seat-f-checkpoint.md")])

@@ -75,8 +75,8 @@ every turn of a background session. Update the tracker before the commit.
    decide its fate silently. List its subagents (`ListAgents` where it exists; peers are not yours
    to stop), its background jobs, work dispatched to a peer still expected to report, and every
    watch it promised a peer (the tracker entry names each). Mark each meaningful work or residue.
-   Kill residue, orphans, and anything at a natural stopping point; let meaningful work run when the
-   park only protects the session against a usage limit. You may stop a subagent whose result you
+   Kill residue, orphans, and anything at a natural stopping point. Let meaningful work run only where no
+   refresh or stop follows this park, so the session stays up. You may stop a subagent whose result you
    no longer need. Park only when that is safe. A park ends your session so that
    a fresh one can go on; a checkpoint, where the session stays up, does not. When a refresh or a
    stop follows this park, wait for your subagents or stop them first, because it ends them. Below
@@ -88,8 +88,9 @@ every turn of a background session. Update the tracker before the commit.
    the machine is quiet.
 
    **Then audit what this session made and leaves behind:** each worktree, pushed branch and scratch
-   tree outside its temporary root. Remove each once the work that needed it has landed, in this
-   sitting; record one you keep or cannot remove in the tracker entry with the reason. Commands and
+   tree outside its temporary root. Remove each branch and scratch tree once the work that needed it has
+   landed, in this sitting. A session can't remove a worktree: hand its removal commands on, as
+   `references/handoff-details.md` says. Record one you keep or cannot remove in the tracker entry with the reason. Commands and
    the watch rule: `references/handoff-details.md`.
 
 1b. **Sweep for loose ends and give each a durable home.** Walk the whole session: unanswered
@@ -132,7 +133,8 @@ handoff there: `references/placing-and-pointers.md`.
 **Any other seat stages.** Write the handoff in `$TMPDIR`, never the shared temporary root (`/tmp/claude/`),
 and run `fleet-canonicals stage <seat> <file> [--kind checkpoint]`. `stage` sends nothing. The hub learns of a park from
 `fleet-wait`, which prints `event staged <file>` for a file staged while it waits. Send the hub a message only where it
-doesn't run `fleet-wait`. Run the check below, then end your turn. `stage` copies the draft to
+doesn't run `fleet-wait`. To tell, run `fleet-wait --armed`: the hub runs it when the hub's name is listed under `armed:`.
+When you can't tell, send the message. Run the check below, then end your turn. `stage` copies the draft to
 `$FLEET_STATE/handoff-staging/` and records the pointer. A refusal means nothing was staged: fix the
 draft and stage again. Where `stage-check` is configured (a check the domain sets, run on the draft at `stage`), `stage`
 refuses a draft that fails the handoffs repository's commit gates (a refused real word: `references/handoff-details.md`). It
@@ -201,7 +203,7 @@ It opens exactly `**What follows this park: (N)` and names one of three:
 For example: `**What follows this park: (2) stop, brought back up tomorrow morning.**`
 
 **A seat the human is working with live says so on the line, whichever of the three it names.** Say it
-in every report to the hub too: `**What follows this park: (1) refresh now, held: the human is working
+too in each message to the hub that reports the park or says it is ready: `**What follows this park: (1) refresh now, held: the human is working
 live with this seat.**` A prose note does not count: the hub follows the line.
 
 **A seat the human is in is refused a refresh or a stop while its presence mark is live**, whatever its line
@@ -214,8 +216,10 @@ word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` sen
 
 - **A seat that changes its handoff restages before it reports "parked".**
 - Stage after your last work. A handoff that must change is staged again.
-- Where the hub doesn't run `fleet-wait`, send it a message that says you parked, after your last
-  staging. When the handoff must change after that message, tell the hub before you stage again.
+- Where the hub doesn't run `fleet-wait` (the test is under "Where the handoff goes"), send it a message that says you
+  parked, after your last staging.
+- When your handoff must change after the hub has your park, by your message or its `fleet-wait`, tell the hub before
+  you stage again.
 
 ## When the coordinating seat parks
 

@@ -18,7 +18,8 @@ What it must do:
   * the launcher shows each message once, under "Messages left for you", after any order and before the
     handoff, and records it as shown only when the start worked;
   * the launcher shows the stops that are on, and under a stop on everything, or when the record of
-    stops cannot be read, the runner serves `down` and refuses every other verb.
+    stops cannot be read, the runner serves `down` and refuses every other verb;
+  * `resume-at` starts no seat then, says which, and `status` names them until they run.
 """
 import importlib.util
 import json
@@ -26,6 +27,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -219,6 +221,23 @@ def test_the_help_names_leave(fleet):
     assert "leave <name> (--message TEXT | --message-file PATH)" in out
 
 
+# ---- a placed handoff of any name `place` accepts ----------------------------------------------
+
+def test_a_placed_handoff_of_any_name_is_recognized_as_placed(fleet):
+    handoffs = fleet.T / "handoffs"
+    handoffs.mkdir()
+    staging = fleet.state / "handoff-staging"
+    staging.mkdir(exist_ok=True)
+    name = "2026-11-19-0500-alpha-canonical-notes.md"       # neither -park nor -checkpoint
+    (staging / name).write_text("notes\n")
+    fleet.set_config("handoffs = %s\nplace-commit = false" % handoffs)
+    env = {"FLEET_HANDOFFS_SEARCH": str(handoffs)}
+    r = fleet.fc("place", env=env)
+    assert r.status == 0 and (handoffs / "alpha-canonical.md").read_text() == "notes\n", r
+    out = fleet.fc("status", env=env).out
+    assert "UNPLACED" not in out, out
+
+
 # ---- the stops -------------------------------------------------------------------------------
 
 def test_a_starting_seat_is_shown_the_stops_that_are_on(fleet):
@@ -315,6 +334,126 @@ def ask(fleet, verb, name=SEAT):
     return fleet.result_doc("r1")
 
 
+def test_an_ad_hoc_session_is_shown_the_stops_that_are_on(fleet):
+    on = stop(fleet, SENDER, "start", "--covers", "repo:alpha", "--why", "a broken hook")
+    _root, proj = fcq._adhoc_root(fleet)
+    fcq._plant_adhoc(fleet, "r1", proj, requester=ASKER)
+    fleet.serve()
+    assert fleet.result_doc("r1")["outcome"] == "done", fleet.result_doc("r1")
+    p = prompt(fleet)
+    assert STOPS in p and on in p and p.index(fcq.ADHOC_TASK) < p.index(STOPS), p
+
+
+def test_a_second_record_with_the_same_id_keeps_the_stop_for_the_runner_and_the_start_text(fleet):
+    sid = stop(fleet, ASKER, "start", "--covers", "all", "--why", "everything is wrong")
+    (fleet.Q / "alpha-canonical").mkdir(exist_ok=True)      # read before the director's folder
+    (fleet.Q / "alpha-canonical" / "stops.jsonl").write_text(json.dumps(
+        {"kind": "hold", "id": sid, "by": "alpha-canonical", "covers": "tool:x", "until": 1, "why": "no"}) + "\n")
+    doc = ask(fleet, "up")
+    assert (doc["outcome"], doc["check"]) == ("refused", "stops") and sid in doc["detail"], doc
+    assert "DISPUTED" in doc["detail"], doc
+    p = up(fleet)
+    assert sid in p[p.index(STOPS):] and "everything is wrong" in p, p
+
+
+def test_an_unreadable_line_refuses_in_the_runner_and_is_said_at_a_start(fleet):
+    (fleet.Q / SENDER).mkdir()
+    (fleet.Q / SENDER / "stops.jsonl").write_text("half a li")
+    doc = ask(fleet, "up")
+    assert (doc["outcome"], doc["check"]) == ("refused", "stops"), doc
+    said = (SENDER + "/stops.jsonl:1 cannot be read", SENDER + " mends it, or Jeremy by hand")
+    assert all(x in doc["detail"] for x in said), doc
+    p = up(fleet)
+    assert "could not be read" in p and all(x in p for x in said), p
+
+
+def test_the_runner_refuses_where_there_is_a_record_and_no_tool_to_read_it(fleet, monkeypatch, tmp_path):
+    monkeypatch.setattr(fleet.q, "HERE", tmp_path)          # an install with no fleet-stop beside the queue
+    monkeypatch.delenv("FLEET_STOP_TOOL", raising=False)
+    refusal = fleet.q.check_stops({"verb": "up"}, None, None)
+    assert refusal and "could not be read" in refusal, refusal
+    req = {"verb": "down"}
+    assert fleet.q.check_stops(req, None, None) is None and "could not be read" in req["_stops"]
+
+
+def test_a_start_says_so_when_the_queue_file_does_not_load(fleet, tmp_path):
+    broken = tmp_path / "queue.py"
+    broken.write_text("this is not python (\n")
+    p = up(fleet, env={"FLEET_CANONICALS_QUEUE": str(broken)})
+    assert STOPS in p and "could not be read" in p, p
+    again(fleet)
+    # A machine with no fleet: no folder is named, and the default one is not there.
+    p = up(fleet, env={"FLEET_CANONICALS_QUEUE": str(broken), "FLEET_REQUESTS": ""})
+    assert STOPS not in p, p
+
+
+# ---- resume-at under a stop on everything ------------------------------------------------------
+
+SEATS = ("alpha-canonical", "beta-canonical", "gamma-canonical")
+HELD = "resume-at HELD"
+
+
+def alert_hook(fleet):
+    """An alert hook of the fixture's own, which only writes down what it is given."""
+    hook = fleet.T / "xdg-config" / "dotfiles" / "alert"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    said = fleet.T / "alerted"
+    hook.write_text("#!/bin/sh\nprintf '%%s\\n' \"$1\" >> '%s'\n" % said)
+    hook.chmod(0o755)
+    return said
+
+
+def resume_at(fleet, env=None):
+    past = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 3600))
+    return fleet.fc("resume-at", "--at", past, env=env)
+
+
+def held_line(fleet):
+    return next((x for x in fleet.fc("status").out.splitlines() if x.startswith(HELD)), "")
+
+
+def test_resume_at_starts_no_seat_under_a_stop_on_everything(fleet):
+    said = alert_hook(fleet)
+    sid = stop(fleet, ASKER, "start", "--covers", "all", "--why", "everything is wrong")
+    r = resume_at(fleet)
+    assert r.status != 0 and "--bg" not in fleet.log.read_text(), r
+    alerted = said.read_text()
+    for text in (r.out, alerted):
+        assert sid in text and all(s in text for s in SEATS), text
+    assert all(s in held_line(fleet) for s in SEATS)
+    stop(fleet, "jeremy", "end", sid)
+    assert all(s in held_line(fleet) for s in SEATS), "named until they run"
+    assert "--bg" not in fleet.log.read_text(), "nothing starts by itself"
+    up(fleet)
+    line = held_line(fleet)
+    assert SEAT not in line and "alpha-canonical" in line, line
+    fleet.fc("up", "--all")
+    assert held_line(fleet) == ""
+
+
+def test_resume_at_refuses_where_the_record_cannot_be_read(fleet):
+    (fleet.Q / SENDER).mkdir()
+    (fleet.Q / SENDER / "stops.jsonl").write_text("half a li")
+    r = resume_at(fleet)            # with no alert hook set up
+    assert r.status != 0 and "could not be read" in r.out and "--bg" not in fleet.log.read_text(), r
+
+
+def test_resume_at_starts_the_seats_where_no_record_was_ever_made(fleet):
+    r = resume_at(fleet, env={"FLEET_REQUESTS": ""})
+    assert r.status == 0 and "--bg" in fleet.log.read_text(), r
+
+
+def test_resume_at_starts_no_further_seat_once_a_stop_begins(fleet, tmp_path):
+    # The checkout update runs inside the first launch: a stop begins while that seat starts.
+    hook = tmp_path / "update"
+    hook.write_text("#!%s\nimport json\nfrom pathlib import Path\nd = Path(%r)\nd.mkdir(exist_ok=True)\n"
+                    "(d / 'stops.jsonl').write_text(json.dumps({'kind': 'stop', 'id': 'mid', 'by': 'jeremy',\n"
+                    "    'covers': 'all', 'why': 'x'}) + chr(10))\n" % (sys.executable, str(fleet.Q / "jeremy")))
+    hook.chmod(0o755)
+    r = resume_at(fleet, env={"FLEET_REPO_CMD": str(hook)})
+    assert r.status != 0 and fleet.log.read_text().count("--bg") == 1 and "mid" in r.out, r
+
+
 def test_the_cases_send_every_verb_the_queue_takes(fleet):
     assert VERBS == fleet.q.VERBS
 
@@ -360,7 +499,7 @@ def test_a_down_with_no_stop_says_nothing_of_one(fleet):
 
 
 def test_a_paused_queue_still_refuses_down(fleet):
-    fleet.Q.mkdir(parents=True)
+    fleet.Q.mkdir(parents=True, exist_ok=True)
     (fleet.Q / "PAUSED").write_text("")
     doc = ask(fleet, "down")
     assert (doc["outcome"], doc["check"]) == ("refused", "paused"), doc

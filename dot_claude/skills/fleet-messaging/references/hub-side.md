@@ -7,7 +7,7 @@ Open this when you are the hub: relaying a cross-project question, receiving an 
 
 Seats file their questions for the human with `asks add`, which refuses one with no search recorded. The hub reads them from `asks list`. It takes them to the human grouped by topic, and asks once for a question that more than one seat shares. It finishes one topic before it starts another, and tells the human when it changes topic.
 
-It records each answer with `asks answer`, in the human's words with the time. Each seat the question names is shown the answer at its next start. When the decision is the seat's own, the hub tells the seat to decide.
+It records each answer with `asks answer`, in the human's words with the time. Each seat the question names is shown the answer when it next starts. A session that stays up is told nothing: it runs `asks show <id>` at each wake and before it takes up the work that waits. When the decision is the seat's own, the hub tells the seat to decide.
 
 ### Staying awake: the hub's heartbeat
 

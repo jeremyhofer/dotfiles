@@ -24,6 +24,7 @@ export FLEET_HANDOFFS_SEARCH="$TMPROOT" FLEET_TMPROOT_PREFIX="$TMPROOT/tmproots"
 # A launch makes each seat's request-queue folder. Unset, the root is the machine's own
 # $XDG_STATE_HOME/fleet-requests, where case h once left a folder per fixture seat.
 export FLEET_REQUESTS="$TMPROOT/requests"
+mkdir -p "$FLEET_REQUESTS"   # named and missing would read as a lost record of stops
 # No launch fragment, and no SSH_CONNECTION from the session this runs in (on macOS a launch over
 # SSH is refused).
 export FLEET_LAUNCH_ENV="$_srcbin/no-launch-env"; unset SSH_CONNECTION

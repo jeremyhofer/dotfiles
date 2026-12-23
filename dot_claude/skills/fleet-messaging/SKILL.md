@@ -83,11 +83,11 @@ This section is for a seat that has launch lines. If you have none, ask the huma
 - **Send a message when the other seat has to do something or would decide differently, or when you finish something it asked you for.** Don't send one to say that you got a message, recorded an answer, parked or started again.
 - **Put what you need in the first line.** Write about one subject, and say which entry it belongs to. To pass a file that nobody needs afterward, use the folder `~/.local/state/fleet-exchange/<from>-to-<to>/`. Its files are deleted after seven days. <!-- scratch-ok: the rule names the area; nothing here depends on a file in it -->
 - **`asks` is the tool that carries the questions for the human and their answers.**
-  - Send them a question with `asks add`, and name the entry or the record it belongs to. The director sees it there, so don't send a message as well. `asks list` is the one list of what waits on them.
-  - The director, or the seat they are talking to, writes their answer there once with `asks answer`, in their words with the time. Every seat the question names gets it.
+  - Send them a question with `asks add --entry <id> --searched "<where you looked>" "<question>"`. `--entry` names the entry or record it belongs to. `asks add` refuses a question with no recorded search. The director sees it there, so don't send a message as well. `asks list` is the one list of what waits on them.
+  - The director, or the seat they are talking to, writes their answer there once with `asks answer`, in their words with the time. Every seat the question names is shown it when it next starts. `asks` tells a session that stays up nothing: while its work waits on the answer, it runs `asks show <id>` at each wake and before it takes that work up.
   - If they are talking to you, ask them yourself, once they have finished the topic they are on. A background session is one started with `claude --bg`, as every seat is. In one, ask them yourself only in a turn that answers their own prompt there. Every other turn ends on a statement (skill `parking-and-handoff`, step 5). If another seat needs the answer too, record the question with `asks add`. Then record their answer with `asks answer <id> --words "<their words>" --at <time> --spoke-to-me`.
   - Write their answer in the entry or the record, because `asks` isn't kept for good. `asks answer` prints the line to paste.
-- **Send a message to a seat by its name.** If the message tool says that it isn't running, leave the message with `fleet-canonicals leave <seat>`. The seat gets it when it next starts.
+- **Send a message to a seat by its name.** If the message tool says that it isn't running, leave the message with `fleet-canonicals leave <seat> --message "<text>"` (or `--message-file <path>`), at most 40 lines and 6,000 characters. The seat gets it when it next starts.
 
 ## 8. The hub's side
 

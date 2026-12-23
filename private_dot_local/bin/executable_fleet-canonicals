@@ -241,7 +241,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     naming the later, since `place` places both, oldest first. Either keeps
                     the exit status nonzero, and the count line counts the UNPLACED ones.
                     A stopped seat whose last park recorded what follows adds `[follows: back
-                    at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]`
+                    at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]`.
+                    A `resume-at HELD` line names the seats that `resume-at` did not start under a
+                    stop and that still do not run; it makes the exit status 1
   up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
                     launch MISSING sessions as the fleet record declares them, each behind the
                     handoff freshness gate below (compared against the seat's most recent
@@ -394,7 +396,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     it is armed" is one check.
   resume-at [--at <time>] [--dry-run]
                     same wait, then run `up`. For when no session will be alive to wake.
-                    Run it backgrounded (`fleet-canonicals resume-at &`).
+                    Run it backgrounded (`fleet-canonicals resume-at &`). While a stop on
+                    everything is on, or the record of stops cannot be read, it starts no seat,
+                    says so with the stop and the seats, by the alert hook too where the machine
+                    has one (~/.config/dotfiles/alert), and exits 1. It does not start them when
+                    the stop ends: `status` names them until they run.
 
   access <name> [--json]
   access --all [--save <file>] [--json]
@@ -1806,10 +1812,28 @@ def is_canonical_handoff(base: str, names: list) -> bool:
 STAGED_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-(.+)-(?:park|checkpoint)\.md", re.S)
 
 
+_DECLARED: list = []
+
+
+def declared_names() -> list:
+    """The declared canonicals, read once; [] when they cannot be read."""
+    if not _DECLARED:
+        rc, text = all_canonical_names()
+        _DECLARED.append(text.split("\n") if rc == 0 and text else [])
+    return _DECLARED[0]
+
+
 def seat_of(base: str, names=None) -> str:
     """The canonical a staged handoff's dated name belongs to, "" when it is no handoff name. With NAMES
     (the declared canonicals) the longest name that fits wins, so a name that is the start of another
-    does not claim its files; without them the shape `stage` writes is read."""
+    does not claim its files. Without them the declared canonicals are read, so every name `place`
+    accepts is recognized once placed; a name that fits none of those is read by the shape `stage`
+    writes."""
+    if names is None:
+        declared = declared_names()
+        found = seat_of(base, declared) if declared else ""
+        if found:
+            return found
     if names:
         fits = [n for n in names if n and re.fullmatch(
             r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-" + re.escape(n) + r"-.*\.md", base, re.S)]
@@ -2074,6 +2098,10 @@ def cmd_status() -> int:
             unhealthy = 1
     for line in adhoc_lines(rows):
         out(line + "\n")
+    held = held_line(rows)
+    if held:
+        out(held + "\n")
+        unhealthy = 1
     lock = sandbox_lock_line()
     if lock:
         out(lock + "\n")
@@ -7103,19 +7131,40 @@ STOPS_WHERE = ("Each stop is written in one place. `fleet-stop` holds those a to
                "there are any. Both hold above any order.")
 
 
+def no_stop_record() -> bool:
+    """Whether this machine has no record of stops at all: no folder was named, and the default one is not
+    there."""
+    return not os.environ.get("FLEET_REQUESTS") and not os.path.lexists(request_root())
+
+
+def stops_read():
+    """(stops and holds that are on, one sentence for each unreadable line), by the queue's `stops_on`;
+    empty on a machine with no record where the queue file does not load. It raises, or exits, where the
+    record cannot be read."""
+    q = queue_module()
+    if q is None:
+        if no_stop_record():
+            return [], []
+        raise OSError("the request queue, which reads the stops, does not load")
+    return q.stops_on()
+
+
 def stops_block(name: str):
     """The stops and holds that are on, or None. A record that cannot be read is said, never left out: a
     seat that is told nothing would take it that nothing is stopped."""
     heading = "Stops and holds that are on"
     try:
-        q = queue_module()
-        found = q.stops_on() if q is not None else []
-        if not found:
+        found, unread = stops_read()
+        if not found and not unread:
             return None
         parts = [STOPS_WHERE] + ["- " + line for _e, line in found[:STOPS_BLOCK_MAX]]
         if len(found) > STOPS_BLOCK_MAX:
             parts.append("(%d more; `fleet-stop list` prints them all.)" % (len(found) - STOPS_BLOCK_MAX))
-        parts.append("Change nothing that they cover.")
+        if found:
+            parts.append("Change nothing that they cover.")
+        if unread:
+            parts.append("Part of the record of stops could not be read: %s. Run `fleet-stop list` before "
+                         "you change anything." % "; ".join(unread))
         body = "\n".join(parts).encode("utf-8", "replace").decode("utf-8")
     except (Exception, SystemExit):
         body = (STOPS_WHERE + "\nThe record of stops could not be read. "
@@ -7233,6 +7282,8 @@ def run_launch(name: str, cwd: str, model: str, ctx_args: list, settings: str, p
         err("%s: %s: %s\n" % (ARGV0, claude_bin(), "command not found" if "/" not in claude_bin()
                               else "No such file or directory"))
         return 127
+    if p.returncode == 0:
+        held_drop(name)
     return 128 - p.returncode if p.returncode < 0 else p.returncode
 
 
@@ -7269,6 +7320,9 @@ def launch_adhoc(name: str, cwd: str, model: str, task: str, requester: str) -> 
     if not record_tmproot(name, root):
         return 1
     prompt = ADHOC_PROMPT % (name, requester or "the requester", name) + task
+    stops = stops_block(name)
+    if stops:
+        prompt += "\n\n%s:\n%s\n" % (stops[0], stops[1])
     return run_launch(name, cwd, model, [], adhoc_settings(root), prompt, fragment, 0.0)
 
 
@@ -7369,7 +7423,7 @@ def snapshot_state_fresh(name: str) -> str:
     return "\n".join(lines)
 
 
-def cmd_up(args: list, gate_done: bool = False) -> int:
+def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
     started = refused = failed = dry = 0
     order_text = runner_message_parts()[0]       # ends the verb here when over a limit
     runner_override_parts()                      # and here when an override is not one a launch may carry
@@ -7578,6 +7632,8 @@ def cmd_up(args: list, gate_done: bool = False) -> int:
         if holder:
             err("REFUSED %-24s a live process took the name while up was checking: %s\n" % (name, holder))
             refused = 1
+            continue
+        if hold is not None and hold(name):
             continue
         out("starting %-23s %s\n" % (name, script))
         t_checks = time.monotonic() - t_seat
@@ -8521,6 +8577,7 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
                 and (holds_own_process(d) or (is_number(d.get("startedAt")) and d["startedAt"] >= since_ms))]
         if mine:
             out("up       %-24s id %s pid %s (woken in place, same id)\n" % (name, row_id, jq_str(mine[0].get("pid"))))
+            held_drop(name)
             for done in blocks_done:     # the wake is confirmed: only now were the answers seen
                 done()
             return 0
@@ -8546,6 +8603,102 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
     return 1
 
 
+# ---- what a stop on everything keeps resume-at from starting ----------------------------------------
+# The seats it did not start are kept in $FLEET_STATE/resume-held, one a line, so that `status` names them
+# to whoever ends the stop. A seat leaves the file once it runs. Nothing starts them by itself.
+
+HELD_FILE = "resume-held"
+
+
+def held_path() -> str:
+    return "%s/%s" % (FLEET_STATE, HELD_FILE)
+
+
+def held_seats() -> list:
+    data = read_own(held_path())
+    return [n for n in (data or b"").decode("utf-8", "replace").split("\n") if n]
+
+
+def held_write(names: list) -> bool:
+    try:
+        if not names:
+            os.remove(held_path())
+            return True
+        os.makedirs(FLEET_STATE, exist_ok=True)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return write_own(held_path(), "".join(n + "\n" for n in names).encode("utf-8"))
+
+
+def held_drop(name: str) -> None:
+    """NAME runs now, so it is no longer named."""
+    held = held_seats()
+    if name in held:
+        held_write([n for n in held if n != name])
+
+
+def seat_running(name: str, rows) -> bool:
+    """Whether there is evidence that NAME runs: the snapshot shows it live, or the sessions list names it
+    and the snapshot does not show it stopped."""
+    state = snapshot_seat(name)[0]
+    if state in ("live", "stopped"):
+        return state == "live"
+    return rows is not None and count_named(rows, name)[0] != "0"
+
+
+def held_line(rows) -> str:
+    """The `status` line for the seats resume-at did not start and that still do not run, or ""."""
+    held = held_seats()
+    if not held:
+        return ""
+    declared = expected_names()
+    left = [n for n in held if n in declared and not seat_running(n, rows)]
+    if left != held:
+        held_write(left)
+    if not left:
+        return ""
+    return ("resume-at HELD    %s  (a stop on everything kept resume-at from starting them; once it has ended, "
+            "start them: fleet-canonicals up %s)" % (", ".join(left), " ".join(left)))
+
+
+def resume_stop() -> str:
+    """Why resume-at may start no seat, or ""."""
+    try:
+        found, unread = stops_read()
+    except (Exception, SystemExit):
+        return "the record of stops could not be read (`fleet-stop list` says why)"
+    hits = [line for e, line in found if e["covers"] == "all"]
+    if hits:
+        return "a stop on everything is on: " + "; ".join(hits)
+    if unread:
+        return "part of the record of stops could not be read: " + "; ".join(unread)
+    return ""
+
+
+def alert(message: str) -> None:
+    """The machine's alert hook, ~/.config/dotfiles/alert, with one message, where it is set up."""
+    hook = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "dotfiles", "alert")
+    if not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
+        return
+    try:
+        subprocess.run([hook, message], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=300, check=True)
+    except (OSError, subprocess.SubprocessError):
+        err("resume-at: the alert hook failed, so no alert went out\n")
+
+
+def resume_refused(why: str, names: list) -> None:
+    """Say in resume-at's log and by alert what it did not start and why, and keep the names for `status`."""
+    message = "resume-at started no seat of these: %s. %s" % (", ".join(names), why)
+    err("REFUSED resume-at: %s\n" % message)
+    held = held_seats()
+    if not held_write(held + [n for n in names if n not in held]):
+        err("resume-at: could not write %s, so `status` will not name them\n" % held_path())
+    alert("fleet-canonicals: " + message)
+
+
 def cmd_resume_at(args: list) -> int:
     """Wait until the usage window resets, then launch whatever is missing and autostarts: `up`, bare, so a
     seat that is off stays down. The out-of-session form, for when nothing will be alive to wake: the same
@@ -8561,7 +8714,30 @@ def cmd_resume_at(args: list) -> int:
     if delay is not None:
         time.sleep(delay)
     out("resume-at: reset passed at %s; launching\n" % time.strftime("%H:%M %Z"))
-    return cmd_up([])
+    why = resume_stop()
+    if why:
+        rows = agents_json()
+        names = [n for n in expected_names()
+                 if n and not seat_running(n, rows) and autostart_effective(n, True) != "false"]
+        if names:
+            resume_refused(why, names)
+        else:
+            err("REFUSED resume-at: no seat was waiting to start. %s\n" % why)
+        return 1
+    # A stop may start while the seats before this one are launching.
+    held: list = []
+
+    def hold(name: str) -> bool:
+        reason = resume_stop()
+        if reason:
+            held.append((name, reason))
+        return bool(reason)
+
+    status = cmd_up([], hold=hold)
+    if held:
+        resume_refused(held[-1][1], [n for n, _why in held])
+        return 1
+    return status
 
 
 def print_usage(stream) -> None:

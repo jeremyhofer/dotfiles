@@ -2111,24 +2111,28 @@ def follow_wait(verb: str, name: str, num: str, wait: float, result: Path) -> in
 STOP_LINE_MAX = 300
 
 
-def stops_on() -> list[tuple[dict, str]]:
-    """(entry, one printable line) for each stop and hold that is on, read by `fleet-stop`'s own code
-    from this queue's root; empty where that tool is not installed. It raises, or exits as that tool
-    does, when the record cannot be read."""
+def stops_on() -> tuple[list[tuple[dict, str]], list[str]]:
+    """((entry, one printable line) for each stop and hold that is on, one sentence for each line of the
+    record that cannot be read), by `fleet-stop`'s own code from this queue's root. Both are empty on a
+    machine with no record. It raises, or exits as that tool does, when the record cannot be read, and
+    when there is a record and that tool is not installed."""
     cands = [os.environ.get("FLEET_STOP_TOOL"), HERE / "fleet-stop", HERE / "executable_fleet-stop"]
     tool = next((Path(c) for c in cands if c and Path(c).is_file()), None)
     if tool is None:
-        return []
+        if os.environ.get("FLEET_REQUESTS") or os.path.lexists(QUEUE):
+            raise OSError("fleet-stop is not installed, so the record of stops is unread")
+        return [], []
     loader = importlib.machinery.SourceFileLoader("fleet_stop", str(tool))
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_stop", loader))
     loader.exec_module(mod)
     mod.REQUESTS = QUEUE
+    mod.DECL = decl
     out = []
     for e in mod.entries():
         if e["status"] == "on":
             line = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", mod.describe(e))
             out.append((e, line if len(line) <= STOP_LINE_MAX else line[:STOP_LINE_MAX] + "\u2026"))
-    return out
+    return out, mod.unread_lines()
 
 
 # ---- messages left for a seat ----------------------------------------------------------------
@@ -2411,13 +2415,18 @@ def check_stops(req: dict, ctx: Pass, path: Path) -> str | None:
     check` never reads one as clear. `down` only ends work, so it passes both, and its result says which
     (serve_one): one broken record must not keep a seat running. PAUSED is check_paused's, which lets no
     verb through."""
+    unread = "the record of stops could not be read (`fleet-stop list` says why)"
     try:
-        hits = [line for e, line in stops_on() if e["covers"] == "all"]
+        found, bad = stops_on()
     except (Exception, SystemExit):     # fleet-stop's own die has said why on stderr
-        why = "the record of stops could not be read (`fleet-stop list` says why)"
-        refusal = why + ", and an unread record is never taken as clear"
+        why, hits = unread, []
     else:
-        why = refusal = f"a stop on everything is on: {hits[0]}" if hits else None
+        hits = [line for e, line in found if e["covers"] == "all"]
+        why = f"{unread}: {bad[0]}" if bad else None
+    if hits:
+        why = refusal = f"a stop on everything is on: {hits[0]}"
+    else:
+        refusal = why + ", and an unread record is never taken as clear" if why else None
     if why and req["verb"] == "down":
         req["_stops"] = why
         return None

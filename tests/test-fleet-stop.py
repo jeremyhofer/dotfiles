@@ -34,6 +34,18 @@ QUEUE = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-canonicals
 DIRECTOR = "director-canonical"
 T0 = 1_800_000_000  # the fixed "now" of the cases that need a clock
 
+# Stands for `fleet-decl --values-keyed`, answering from the fixture's record.
+DECL_STUB = """import sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+rc = here / "record.rc"
+if rc.exists():
+    sys.exit(int(rc.read_text()))
+rows = [r for r in (here / "record.tsv").read_text().splitlines() if r.split(chr(9))[0] in sys.argv[2:]]
+print(chr(10).join(rows))
+sys.exit(0 if rows else 1)
+"""
+
 
 class Fleet:
     def __init__(self, root: Path):
@@ -43,12 +55,23 @@ class Fleet:
         self.run_dir = root / "run"
         (self.run_dir / "claude-usage").mkdir(parents=True)
         self.now = None
+        (root / "decl.py").write_text(DECL_STUB)
+        self.record(DIRECTOR)
+
+    def record(self, *directors, repos=("alpha", "a", "b", "proj")):
+        """The fleet record: these seats have the director role, and it names these repositories."""
+        rows = []
+        for i, seat in enumerate(directors):
+            rows += [f"canonical\tlead{i}\t{seat}", f"canonicalRole\tlead{i}\tdirector"]
+        rows += [f"path\t{r}\twork/{r}" for r in repos]
+        (self.root / "record.tsv").write_text("".join(r + "\n" for r in rows))
 
     def env(self, session=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CODE", "FLEET_"))}
         env.update(FLEET_REQUESTS=str(self.req), XDG_RUNTIME_DIR=str(self.run_dir), HOME=str(self.root),
                    FLEET_QUEUE_TOOL=str(QUEUE), FLEET_STATE=str(self.root / "state"),
-                   FLEET_CANONICALS_CONFIG=str(self.root / "no-config"))
+                   FLEET_CANONICALS_CONFIG=str(self.root / "no-config"),
+                   FLEET_DECL_CMD=f"{sys.executable} {self.root / 'decl.py'}")
         if self.now is not None:
             env["FLEET_STOP_NOW"] = str(self.now)
         if session:
@@ -181,7 +204,8 @@ def test_a_hand_planted_all_that_does_not_count_is_ignored_but_shown_in_past(fle
     fleet.plant("s1", {"kind": "stop", "id": "p1", "time": T0, "at": "x", "by": "s1", "covers": "all",
                        "why": "planted", "told_jeremy": False})
     assert fleet.run("check", "--repo", "a").returncode == 0
-    assert "p1" not in fleet.run("list").stdout
+    listed = fleet.run("list").stdout
+    assert "p1" in listed and "not counted: s1 is not the director" in listed
     past = fleet.run("list", "--past").stdout
     assert "p1" in past and "not counted" in past
 
@@ -287,9 +311,11 @@ def test_asked_by_must_be_a_plain_name_and_the_help_says_who_may_end(fleet):
                          ids=["stop-not-a-name", "at-not-text", "until-past-any-clock"])
 def test_a_record_with_a_field_of_the_wrong_shape_crashes_no_reader(fleet, bad):
     fleet.plant("s1", dict(bad, by="s1"))
+    # A hold with no usable time cannot be read as a hold, so the record is not clear.
+    status = 2 if bad["kind"] == "hold" else 0
     for verb in (("list", "--past"), ("check", "--repo", "a")):
         r = fleet.run(*verb)
-        assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr[-300:])
+        assert r.returncode == status and "Traceback" not in r.stderr, (r.returncode, r.stderr[-300:])
 
 
 # ---- who to tell -----------------------------------------------------------------------------
@@ -391,11 +417,161 @@ def test_check_usage_errors_exit_2_not_1(fleet):
         assert fleet.run(*argv).returncode == 2, argv
 
 
-def test_a_corrupt_line_is_skipped_not_fatal(fleet):
+@pytest.mark.parametrize("line", [b"{not json", b"[1]", b"\xff\xfe", b'{"kind": "stop", "by": "s1"}'],
+                         ids=["not-json", "not-an-object", "not-utf8", "stop-with-nothing"])
+def test_a_line_that_cannot_be_read_is_said_and_never_reads_as_clear(fleet, line):
     sid = fleet.start("s1", "repo:a")
-    with fleet.file("s1").open("a") as f:
-        f.write("{not json\n[1]\n\n")
-    assert fleet.run("check", "--repo", "a").returncode == 1 and sid in fleet.run("list").stdout
+    with fleet.file("s1").open("ab") as f:
+        f.write(line + b"\n\n")
+    r = fleet.run("check", "--repo", "a")
+    assert r.returncode == 1 and sid in r.stdout and "stops.jsonl:2 cannot be read" in r.stderr, r
+    assert "s1 mends it, or Jeremy by hand where that seat isn't running" in r.stderr, r
+    r = fleet.run("check", "--repo", "other")
+    assert r.returncode == 2 and "stops.jsonl:2 cannot be read" in r.stderr, r
+    r = fleet.run("list")
+    assert r.returncode == 2 and sid in r.stdout and "cannot be read" in r.stderr, r
+    # A stop can still be ended.
+    assert fleet.as_seat("s1", "end", sid).returncode == 0
+
+
+def test_a_torn_last_line_is_ended_before_the_next_record(fleet):
+    (fleet.req / "s1").mkdir()
+    fleet.file("s1").write_bytes(b'{"kind": "stop", "id": "half')
+    sid = fleet.start("s1", "repo:a")
+    r = fleet.run("check", "--repo", "a")
+    assert r.returncode == 1 and sid in r.stdout and "stops.jsonl:1 cannot be read" in r.stderr, r
+
+
+def test_a_line_separator_inside_a_reason_does_not_split_its_record(fleet):
+    sid = fleet.start("s1", "repo:a", "one\u2028two")
+    r = fleet.run("check", "--repo", "a")
+    assert r.returncode == 1 and sid in r.stdout and "cannot be read" not in r.stderr, r
+
+
+# ---- one id in two folders -------------------------------------------------------------------
+
+def _second(sid, seat, **fields):
+    rec = {"kind": "stop", "id": sid, "time": T0, "at": "x", "by": seat, "covers": "repo:a", "why": "second"}
+    rec.update(fields)
+    return rec
+
+
+@pytest.mark.parametrize("fields", [{"kind": "hold", "covers": "tool:x", "until": T0 - 10},
+                                    {"covers": "all"}, {"covers": "repo:other"}],
+                         ids=["expired-hold", "not-counted", "other-cover"])
+def test_a_second_record_with_the_same_id_never_hides_the_first(fleet, fields):
+    sid = fleet.start("s1", "repo:a")
+    fleet.plant("a0", _second(sid, "a0", **fields))        # a folder read before the first one's
+    r = fleet.run("check", "--repo", "a")
+    assert r.returncode == 1 and sid in r.stdout and "DISPUTED" in r.stdout and "s1" in r.stdout, r
+    assert "DISPUTED" in fleet.run("list").stdout
+
+
+def test_a_second_record_ends_and_shortens_only_itself(fleet):
+    fleet.now = T0
+    hid = fleet.as_seat("s1", "hold", "--tool", "ci", "--until", "+2h", "--why", "u").stdout.split()[0]
+    fleet.plant("a0", _second(hid, "a0", kind="hold", covers="tool:ci", until=T0 + 60))
+    fleet.now = T0 + 120
+    assert fleet.run("check", "--tool", "ci").returncode == 1, "a shorter hold shortens nothing"
+    fleet.now = T0
+    r = fleet.as_seat("a0", "end", hid)
+    assert r.returncode == 0 and "stays on" in r.stdout, r
+    r = fleet.run("check", "--tool", "ci")
+    # Its own record is gone; the line that stays still names a0 as holding the id.
+    assert r.returncode == 1 and "  by s1  " in r.stdout and "  by a0  " not in r.stdout, r
+    assert fleet.as_seat("a0", "end", hid).returncode == 1, "its own copy is ended, and s1's is not its own"
+    assert fleet.as_seat("s1", "end", hid).returncode == 0
+    assert fleet.run("check", "--tool", "ci").returncode == 0
+
+
+# ---- a missing record ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("verb", [("check", "--repo", "a"), ("list",)], ids=["check", "list"])
+def test_a_named_folder_that_is_not_there_is_not_clear(fleet, verb):
+    fleet.req.rmdir()
+    r = fleet.run(*verb)
+    assert r.returncode == 2 and "no such folder" in r.stderr, r
+
+
+def test_a_machine_with_no_record_is_clear_and_says_so(fleet):
+    env = fleet.env()
+    del env["FLEET_REQUESTS"]
+    env.pop("XDG_STATE_HOME", None)
+    r = subprocess.run([sys.executable, str(TOOL), "check", "--repo", "a"], env=env, capture_output=True,
+                       text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout == "" and "no record of stops on this machine" in r.stderr, r
+
+
+# ---- who the director is ---------------------------------------------------------------------
+
+def test_the_director_is_the_seat_the_fleet_record_gives_the_role(fleet):
+    fleet.record("boss-canonical")
+    assert fleet.as_seat(DIRECTOR, "start", "--covers", "all", "--why", "x").returncode == 1
+    sid = fleet.start("boss-canonical", "all")
+    r = fleet.run("check", "--repo", "a")
+    assert r.returncode == 1 and sid in r.stdout
+
+
+def test_a_stop_on_all_that_the_role_has_moved_from_is_named_not_silent(fleet):
+    sid = fleet.start(DIRECTOR, "all")
+    fleet.record("boss-canonical")
+    r = fleet.run("check", "--repo", "a")
+    assert r.returncode == 0 and r.stdout == "", r
+    assert sid in r.stderr and "by " + DIRECTOR in r.stderr and "not counted: " in r.stderr, r
+    r = fleet.run("list")
+    assert r.returncode == 0 and sid in r.stdout and "not counted: " + DIRECTOR in r.stdout, r
+    assert fleet.as_terminal("jeremy", "end", sid).returncode == 0
+    assert sid not in fleet.run("check", "--repo", "a").stderr and sid not in fleet.run("list").stdout
+
+
+def test_the_help_gives_the_step_for_a_moving_director_role(fleet):
+    out = " ".join(fleet.run("--help").stdout.split())
+    assert "isn't counted" in out
+
+
+def test_no_variable_names_the_director(fleet, monkeypatch):
+    env = dict(fleet.env("s1"), FLEET_STOP_DIRECTOR="s1")
+    r = subprocess.run([sys.executable, str(TOOL), "start", "--covers", "all", "--why", "x"], env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1 and not fleet.file("s1").exists(), r
+
+
+def test_while_the_record_cannot_be_read_a_stop_on_all_counts_from_anyone(fleet):
+    fleet.plant("s1", _second("p1", "s1", covers="all"))
+    assert fleet.run("check", "--repo", "a").returncode == 0
+    (fleet.root / "record.rc").write_text("2")
+    assert fleet.run("check", "--repo", "a").returncode == 1
+    r = fleet.as_seat(DIRECTOR, "start", "--covers", "all", "--why", "x")
+    assert r.returncode == 1 and "cannot be read" in r.stderr, r
+    assert fleet.as_seat(DIRECTOR, "start", "--covers", "all", "--why", "x", "--told-jeremy").returncode == 0
+
+
+# ---- never 1 for a crash ---------------------------------------------------------------------
+
+def test_a_lone_surrogate_is_escaped_not_a_crash(fleet):
+    fleet.plant("s1", _second("u1", "s1", why="bad \ud800 text"))
+    r = fleet.run("check", "--repo", "a")
+    assert r.returncode == 1 and "\\ud800" in r.stdout and "Traceback" not in r.stderr, r
+    for verb in (("list",), ("list", "--json")):
+        r = fleet.run(*verb)
+        assert r.returncode == 0 and "u1" in r.stdout, r
+    r = fleet.as_seat("s1", "start", "--covers", "repo:b", "--why", b"raw \xff byte")
+    assert r.returncode == 0 and len(fleet.lines("s1")) == 2, r
+
+
+@pytest.mark.parametrize("verb", [("check", "--repo", "a"), ("list",)], ids=["check", "list"])
+def test_an_unexpected_error_ends_with_2(fleet, verb):
+    fleet.now = "not-a-number"
+    r = fleet.run(*verb)
+    assert r.returncode == 2 and "unexpected error" in r.stderr, r
+
+
+def test_a_stop_on_an_unknown_repository_is_recorded_with_a_warning(fleet):
+    r = fleet.as_seat("s1", "start", "--covers", "repo:alpah", "--why", "x")  # codespell:ignore alpah
+    assert r.returncode == 0 and "no such repository is known" in r.stderr, r
+    assert fleet.run("check", "--repo", "alpah").returncode == 1  # codespell:ignore alpah
+    r = fleet.as_seat("s1", "start", "--covers", "repo:alpha", "--why", "x")
+    assert r.returncode == 0 and "warning" not in r.stderr, r
 
 
 def test_an_unreadable_record_folder_is_a_read_error_not_clear(fleet):
@@ -461,7 +637,7 @@ def test_help_carries_the_rule_lines_29_to_33(fleet):
 def test_help_claims_no_reader_that_does_not_exist(fleet):
     out = " ".join(fleet.run("--help").stdout.split())
     assert "The launcher shows each stop" not in out and "`ci-trigger` refuses a run" not in out
-    assert "shows a starting seat the stops that are on" in out and "doesn't refuse a run yet" in out
+    assert "shows a starting seat the stops that are on" in out and "a CI trigger may not check the stops" in out
 
 
 # ---- a file another seat can plant -----------------------------------------------------------
@@ -509,7 +685,7 @@ def test_a_line_nested_past_the_parser_is_skipped_not_a_crash(fleet):
     (fleet.req / "x-canonical").mkdir()
     fleet.file("x-canonical").write_text("[" * 200000 + "\n")
     r = fleet.run("check", "--repo", "alpha")
-    assert r.returncode == 0, (r.returncode, r.stderr[-300:])
+    assert r.returncode == 2 and "Traceback" not in r.stderr, (r.returncode, r.stderr[-300:])
 
 
 @pytest.mark.parametrize("kind", ["fifo", "dangling"])

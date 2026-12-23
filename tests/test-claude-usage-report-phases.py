@@ -228,6 +228,8 @@ def test_the_last_parking_load_before_the_own_stage_starts_an_early_park(tree):
     bash("cat > /tmp/s/seat-a-park.md <<'E'\nx\nE"),
     bash("fleet-canonicals handoff seat-a --set /h/x.md"),
     bash("git add h && git commit -m p handoffs/2026-10-16-1200-seat-a-park.md"),
+    bash("git commit -m p -- handoffs/seat-a.md"),
+    use("Write", file_path="/h/handoffs/seat-a.md", content=SECRET),
 ])
 def test_each_way_a_park_starts_without_a_load(tree, call):
     tree.sitting("aaaaaaaa-1", [(10, []), (20, [WORK]), (50, [call]), (60, [])])

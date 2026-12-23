@@ -26,7 +26,7 @@ an edge the page does not cover. Headings follow the page's. Path:
   who was promised, and whether the successor re-arms it or tells that peer it ended. A watch nobody
   carries forward fails silently: the peer goes on waiting for a message that never comes.
 - **Decision procedure for what is running.** At a natural stopping point, kill it: nobody is waiting
-  for its result. Transitive or already-orphaned leftovers are residue: kill them. Meaningful work
+  for its result. A leftover that only served a finished step, or whose parent has ended, is residue: kill it. Meaningful work
   still going, when the park only protects the main session against a usage limit: let it run.
   Killing it spends finished work to save nothing.
 - **Subagents** are listed by `ListAgents` where it exists; it also lists peer sessions, which are not
@@ -38,7 +38,8 @@ an edge the page does not cover. Headings follow the page's. Path:
   seat that made a thing removes it once the work that needed it has landed, in this sitting, except
   a worktree, which a session can't remove:
   - the worktree: the removal is the person's, in their own terminal. Run `worktree-removable` in the
-    owning checkout and hand its commands to your program manager, who passes them on, so the handoff
+    owning checkout and hand its commands to the seat you report to (your launch lines name it), which passes them to the human. With no
+    such seat, give them to the human. The handoff
     names each leftover worktree with its command (skill `working-in-worktrees`);
   - the remote branch: `git-branch-gone <branch> --delete`, then confirm with `git ls-remote`;
   - one it keeps goes into the work's tracker entry with its reason; one it cannot remove goes in with
@@ -49,8 +50,8 @@ an edge the page does not cover. Headings follow the page's. Path:
   the whole session, not its last hour. Findings count whether they came from you, a reviewer or a
   peer. So do changes committed but not yet applied on every machine that consumes them. The tracker is the register where the project has one.
 - **Steps 2 and 3.** The tracker entries come before the commit, so that the commit takes them and
-  nothing is left uncommitted when you stop. The start file's standing yes covers a push in the human's
-  own repositories; any other repository's own `AGENTS.md` says whether you may push.
+  nothing is left uncommitted when you stop. A standing yes to push in the human's own repositories is the one their global instructions
+  (`~/.claude/CLAUDE.md`) give; any other repository's own `AGENTS.md` says whether you may push.
 - **Step 5.** A compaction costs about one full-history request, so it is cheap only at roughly 60%
   fill or less with a warm cache. Whether the agent view still reads a "Pending your decision" statement
   as asking is unmeasured; the record, not the phrasing, keeps the ask reachable.
@@ -78,7 +79,7 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
 - A real word the spelling check refuses, such as a file name, passes when its line ends with
   `<!-- codespell:ignore <word> -->`.
 - While the hub's `follow` places and queues your last park, `stage` waits for it, at most 60 s, then
-  refuses with nothing staged. Tell the hub the handoff changed, then stage again.
+  refuses with nothing staged. Tell the hub the handoff must change, then stage again.
 - A bare decision-record number is ambiguous where the handoffs repository cites several logs.
   `doc-lint`'s `bare-adr` check refuses it where the repository's `.doc-lint` declares `adr-owners:`,
   and with it every other handoff in the same `place` run. A configured `stage-check` catches it at
@@ -86,8 +87,8 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
 
 ## What a handoff contains
 
-- **Starting.** The launcher shows any order given at the start first, then the handoff. Do the order first. Then read the
-  entries the handoff names.
+- **Starting.** The launcher shows you any order first, then the messages left for you, then the handoff. If a message
+  cancels or changes the order, follow the message. Otherwise do the order first. Then read the entries the handoff names.
 - **The successor trusts the handoff and the entries it names.** It checks again only what could have
   changed since they were written.
 - **Renaming.** Do not rename existing handoffs to fit the time-in-name form: they form a supersession

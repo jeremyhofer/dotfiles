@@ -250,7 +250,8 @@ class Fx:
         self.ftd = T / "ftd"
         self.launchlog = T / "launches.log"
         self.pids, self.proc = T / "pids", T / "proc"
-        for d in (self.state, self.hrepo, self.ftd / "proj", self.pids, self.proc, T / "tmproots", T / "home", T / "run", T / "tmp"):
+        for d in (self.state, self.hrepo, self.ftd / "proj", self.pids, self.proc, T / "tmproots", T / "home", T / "run", T / "tmp",
+                  T / "requests"):
             d.mkdir(parents=True, exist_ok=True)
         self.launchlog.write_text("")
         self.env = {k: v for k, v in os.environ.items()
@@ -3631,6 +3632,7 @@ def test_refresh_refuses_before_its_stop_when_the_queue_is_about_to_start_the_se
         argstub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$REFRESH_ARGSLOG\"\n")
         argstub.chmod(0o755)
         (e2e / "args.log").write_text("")
+        (e2e / "requests").mkdir(exist_ok=True)
         r = fx.run("refresh", "rf-canonical", env={"FLEET_ROOT": e2e, "FLEET_RECORD": rec, "FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": prefix, "FLEET_REQUESTS": e2e / "requests",
                                                    "FLEET_CLAUDE_CMD": argstub, "REFRESH_ARGSLOG": e2e / "args.log",
                                                    "FLEET_AGENTS_JSON_CMD": agents})

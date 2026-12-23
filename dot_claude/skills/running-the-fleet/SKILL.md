@@ -144,11 +144,30 @@ Write each stop in one place only. Both places hold above any order.
 `fleet-stop start` records a stop, and `fleet-stop hold` a hold on a tool until a set time. Its help has the rules.
 
 Name what to stop (one repository, one tool or everything) and why. Where a seat asked you for the stop, pass
-`--asked-by <seat>`, so that it may end it too. Both verbs print the seats that run. The tool sends nothing: send the
-message to each running seat that the stop reaches. A seat that starts during the stop is shown it.
+`--asked-by <seat>`, so that it may end it too. Both verbs print the seats that run. The tool sends nothing. A seat that
+starts during the stop is shown it.
 
-Tell the human at once, except for the smaller stop that line 6 of your seat's lines leaves for the weekly report.
-A seat or tool that the stop does not reach keeps working.
+For a stop in either record, one on a single seat included, send a message to each running seat that it reaches.
+
+Tell the human at once. The exception is a smaller stop that a seat can fix itself, such as a broken shared tool: list that
+one in the weekly report. A seat or tool that the stop does not reach keeps working.
+
+**Who may end a stop.** Only the human ends a stop that covers every seat. The seat that asked for a smaller one may end it,
+and so may the director, if it started it. The seat that looks after a shared tool may end its own hold.
+
+- A stop or hold in `fleet-stop`: take its id from `fleet-stop list`, then run `fleet-stop end <id>`. A hold also ends by
+  itself at its time. The human ends the `PAUSED` file's stop by removing the file.
+- A stop in `standing-stops.md`: the director takes its line out, on the word of someone who may end it.
+
+**Before the director role moves to another seat,** have the human end each stop on everything, or have the new director
+record it again after. A stop on everything from the old director stops counting, unless it says the human was told.
+`fleet-stop list` names one that isn't counted.
+
+**A line of the record that can't be read** keeps the runner refusing. The output names the file and the line. The seat
+whose folder holds it mends it. Where that seat isn't running, the human mends it by hand.
+
+`fleet-canonicals resume-at` starts no seat under a stop on everything. After you end that stop, start the seats that
+`fleet-canonicals status` names on its `resume-at HELD` line.
 
 ## 5. Wait, and be woken
 
@@ -181,8 +200,8 @@ A seat or tool that the stop does not reach keeps working.
   - `context-critical-pct` (default 35), the critical level, is the hard limit. Get a seat parked before it reaches
     this level. A seat at this level stops its step at once in a clean state, waits for no new result, and parks. If the
     human is working in the seat now, ask first. Stop every subagent; a builder stages its work first.
-  - Never refresh a seat with live delegates, since a refresh ends them. Before the context maximum, name the
-    human's `/compact` for that seat.
+  - Never refresh a seat with live delegates, since a refresh ends them. When such a seat nears its context maximum,
+    tell the human to run `/compact` in it.
   - A private layer may set its own values for these keys. The defaults hold where it sets none.
 - On each wake, read its lines, sweep what they name, then arm the next one. Keep one armed at a time, and stop it
   (`TaskStop`) before you park or refresh. `fleet-wait --armed` lists what is armed.
