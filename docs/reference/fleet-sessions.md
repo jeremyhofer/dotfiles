@@ -636,7 +636,7 @@ it holds after that day too until he has decided.
   park.
 - **High:** finish the current step, then park.
 - **Critical:** the hard limit. Stop the step at once in a clean state, wait for no new result, and park.
-  Stop every subagent; a builder stages its work first.
+  Stop every subagent; a builder commits its work first, or stages it where the commit fails.
 
 Before 2026-12-21 a seat parked from the watch level, at its next natural break. The director's sweep
 acts on the words of the three levels above. `fleet-wait` wakes at high and critical only, since watch

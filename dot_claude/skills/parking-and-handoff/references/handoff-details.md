@@ -145,6 +145,8 @@ staged file's name carries local `HHMM` after the date, as `stage` writes it.
 
 Put the state of each piece of work in its register entry, with any branch that isn't merged and anything you promised another seat, and for work in phases the plan's path and current phase. Then write the handoff, which only points to the entries. **Don't copy anything from the handoff you started from.** If it still matters, put it in the entry it belongs to. If it belongs to no entry, finish it, add an entry for it, or drop it.
 
+For a branch that isn't merged, the handoff names the branch and its commit. It never names a worktree as the place to go on. A next step that publishes, sends or deletes names the check that shows it is still to do.
+
 **Never send the successor to an earlier handoff**: not "the 13:17 handoff stands except where this
 one updates it", not a file name of an earlier park. A handoff names no other handoff; Git history is
 the chain.

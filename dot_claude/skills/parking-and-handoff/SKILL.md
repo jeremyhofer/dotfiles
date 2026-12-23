@@ -68,7 +68,8 @@ every turn of a background session. Update the tracker before the commit.
 
    **Leave any worktree this session entered**: a canonical parks from its primary checkout
    (the directory its declared launch starts in, `canonicalLaunchDir` in the fleet record). Merge the branch if done (skill `working-in-worktrees`), or keep it and say
-   so in its tracker entry; then `ExitWorktree` either way. Left undecided, the stop can fail
+   so in its tracker entry; then `ExitWorktree` either way. A stream that goes on keeps one branch name
+   (skill `working-in-worktrees`, "A stream across sessions"). Left undecided, the stop can fail
    (`references/refresh-stop-and-close.md`, "A worktree wedges the stop").
 
    **Audit what this session leaves running, decide what becomes of each, and report it**; never
@@ -81,11 +82,12 @@ every turn of a background session. Update the tracker before the commit.
    a fresh one can go on; a checkpoint, where the session stays up, does not. When a refresh or a
    stop follows this park, wait for your subagents or stop them first, because it ends them. Below
    the critical level, wait for one whose result you need. Stop the others, because the fresh session
-   can't reach them. At the critical level wait for no result. Tell each builder to stage its work
-   now, wait only for that, then stop it. Stop every other subagent. Name each one's order and
-   worktree in the handoff. **State the audit's limit:** the
-   Bash sandbox hides other processes from `ps`, so the list is what the session started, not proof
-   the machine is quiet.
+   can't reach them. At the critical level wait for no result. Before a park, each builder commits
+   what it has. At the critical level, tell each builder to commit now, wait only for that, then stop
+   it. Where its commit fails, it leaves the work staged. Stop every other subagent. Name each one's
+   order, branch and commit in the handoff. For work that is only staged, name the worktree too, as
+   the place to read it from. **State the audit's limit:** the Bash sandbox hides other processes
+   from `ps`, so the list is what the session started, not proof the machine is quiet.
 
    **Then audit what this session made and leaves behind:** each worktree, pushed branch and scratch
    tree outside its temporary root. Remove each branch and scratch tree once the work that needed it has
@@ -104,7 +106,8 @@ every turn of a background session. Update the tracker before the commit.
 2. **Update the tracker entries you touched**, including those from step 1b.
 
 3. **Commit everything**, then push only where the repository's push policy allows. Where it needs
-   the human first, commit and do not push; a park still takes steps 4 and 5.
+   the human first, commit and do not push; a park still takes steps 4 and 5. Where the policy
+   allows the push, push each unfinished stream's branch under the stream's name.
 
 4. **Write or refresh the handoff and record it as the pointer**, when recycling or handing over.
    It is not ready until `fleet-canonicals handoff --check <name>` prints `READY`. A pause that ends
@@ -189,7 +192,7 @@ Four parts, as headings, in this order (skill `handing-over-work`), on one page 
 
 ### Stamp, scratch and workarounds
 
-Read the clock with its own command (`date +%H:%M`) before typing the header stamp; never estimate it. Cite no scratch path for anything the successor needs: commit the draft, result or measurement first. Name a workaround past a block as a defect, never as the method. Full rules: `references/handoff-details.md`, "Stamp, scratch and workarounds".
+Read the clock with its own command (`date +%H:%M`) before typing the header stamp; never estimate it. For an unmerged branch, name the branch and its commit, never a worktree as the place to go on. A next step that publishes, sends or deletes names the check that shows it is still to do. Cite no scratch path for anything the successor needs: commit the draft, result or measurement first. Name a workaround past a block as a defect, never as the method. Full rules: `references/handoff-details.md`, "Stamp, scratch and workarounds".
 
 ### What follows the park
 
@@ -216,6 +219,7 @@ word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` sen
 
 - **A seat that changes its handoff restages before it reports "parked".**
 - Stage after your last work. A handoff that must change is staged again.
+- When you act on a message after you staged, stage again before you stop.
 - Where the hub doesn't run `fleet-wait` (the test is under "Where the handoff goes"), send it a message that says you
   parked, after your last staging.
 - When your handoff must change after the hub has your park, by your message or its `fleet-wait`, tell the hub before

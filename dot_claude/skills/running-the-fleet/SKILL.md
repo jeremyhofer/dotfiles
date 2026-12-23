@@ -10,6 +10,11 @@ coordinates the others. This page is sorted by what the director needs to do. Fo
 the tool does today. Read a tool's `--help` before you use it for the first time: it is the full reference, and this page
 only says where to start.
 
+A deny rule matches how a command starts, not what it does. So it denies `--help` too, as for
+`dotfiles-apply --help` or `wt remove --help`. Read the help text in the tool's own file instead, as a
+command by itself. For a compiled program such as `wt`, read its documentation. The deny rules stay
+as they are.
+
 Where a job has its own skill, the line points to it: `canonical-takeover` (starting and stopping a seat),
 `parking-and-handoff` (following a park), `fleet-messaging` (messages and the wake-up) and `handing-over-work` (the form of an
 order). Where the machine has a skill for alerts or for CI runs, use it for those.
@@ -107,6 +112,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   and queues a refresh for (1) or a stop for (2) and (3). It refuses a seat that has not parked yet, and a seat whose line
   says the human is working live with it. It also refuses a seat that holds a live presence mark (section 2). Pass `--human-ok` only on
   the human's own word: it passes both.
+- `follow` waits for the request's result, up to 900 s by default, and a seat that is working delays it.
+  That is longer than a command's 120-second limit, so run `follow` with `run_in_background: true`.
 - `follow` takes `--model`, `--effort` and `--compact-window` for the refresh, as `request refresh` does. Where the
   seat's last launch carried such an override and you give none, it refuses and names the flags that keep it.
   It refuses a partial set too, and names each flag left out. To refresh on the declared values, pass
@@ -170,6 +177,15 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
 `fleet-canonicals resume-at` starts no seat under a stop on everything. After you end that stop, start the seats that
 `fleet-canonicals status` names on its `resume-at HELD` line.
 
+**A hold for a dotfiles apply** is announced ahead.
+
+- The director names its start time at least 30 minutes ahead.
+- From the notice, a seat starts no builder that can't finish before the hold.
+- A seat's running builders commit on their branches before the hold starts.
+- A private layer's full gate runs against the base commit that is about to be applied. It runs before the hold starts.
+- The apply waits for that gate's pass.
+- A hold for a security fault or lost data starts at once.
+
 ## 5. Wait, and be woken
 
 - A session that has no scheduling tool arms one `fleet-wait` through its Bash tool's background mode, since a background
@@ -200,7 +216,8 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
     subagent running, parks and refreshes now. A working seat finishes its current step, then parks, never mid-run.
   - `context-critical-pct` (default 35), the critical level, is the hard limit. Get a seat parked before it reaches
     this level. A seat at this level stops its step at once in a clean state, waits for no new result, and parks. If the
-    human is working in the seat now, ask first. Stop every subagent; a builder stages its work first.
+    human is working in the seat now, ask first. Stop every subagent; a builder commits its work first, or stages it
+    where the commit fails.
   - Never refresh a seat with live delegates, since a refresh ends them. When such a seat nears its context maximum,
     tell the human to run `/compact` in it.
   - A private layer may set its own values for these keys. The defaults hold where it sets none.

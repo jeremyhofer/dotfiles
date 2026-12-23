@@ -21,6 +21,7 @@ Giving a subagent `isolation: worktree` creates a worktree on a fresh branch for
   - First do the checks in Removing it.
   - When a removal list is due, not after each land, hand your program manager
     `worktree-removable <repo>`. In a sandbox the tool prints no removal.
-  - A session that ends with unlanded work in a worktree it created names it in its handoff.
+  - A session that ends with unlanded work in a worktree it created names the branch and its commit
+    in its handoff.
 
 No session runs a removal, its subagents included.

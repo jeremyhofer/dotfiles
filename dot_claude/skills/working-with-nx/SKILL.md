@@ -92,6 +92,10 @@ Read `references/cache-and-graph.md` to check whether a checkout's graph is stal
 An *input* is anything whose change must invalidate the cache; an *output* is what Nx stores and
 restores. An undeclared input is not an error: the task replays a stale result.
 
+**A cached check that reads a setting outside the workspace names it as a runtime input**. Without that
+input, the task replays an old pass after the setting changes. For a registry in the user's npm
+config, the input is `{"runtime": "npm config get @scope:registry"}`.
+
 **Legacy `affected` (`affected.legacy: true`) selects a project when the changed file is under its
 root, or matches a `{workspaceRoot}` input declared by any of its targets.** A file that changes
 the output of a task but selects nothing is a missing input. Plant a change in a file the input

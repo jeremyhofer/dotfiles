@@ -118,5 +118,6 @@ the sandbox it works, but it still changes the shared repository config, which i
 - `rm -rf "$work"` once the numbers, diffs or logs you needed are written down somewhere durable.
   If it held a worktree, run `git worktree prune` in the repository afterwards.
 - If a parent agent may need to re-check your result, keep only the smallest thing that lets it do
-  so (a manifest, a log, a report), say where it is, and say who deletes it.
+  so (a manifest, a log, a report), say where it is, and say who deletes it. Where your agent definition
+  says that a report names no scratch path, keep it in the folder your order names, and give its file name.
 - Check your footprint before handing back: `du -sh "$work"`.

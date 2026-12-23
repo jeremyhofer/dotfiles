@@ -95,6 +95,10 @@ that directory: a skill stored there cannot be edited by the project's own sandb
 user creates the symlink once, outside the sandbox. After that, sessions edit the skill at
 `skills/<name>/` like any other file in the repository.
 
+To move an existing skill from `.claude/skills/` to `skills/`, make two commits. First commit the
+removed file and the link. Then commit the moved files. In one commit, `lint-staged` fails with
+"beyond a symbolic link".
+
 A nested context file adds to the root file and never overrides it: Claude Code loads both, and
 other tools resolve nesting differently. It carries only its own content, not the root's six
 sections. Check one with `context-lint --nested <subdirectory>`.
