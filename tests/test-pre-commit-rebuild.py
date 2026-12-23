@@ -20,6 +20,7 @@ Where `strace` exists, a trace also shows that the real tool opens nothing in an
 import base64
 import csv
 import fcntl
+import fnmatch
 import hashlib
 import importlib.metadata
 import io
@@ -569,15 +570,40 @@ def test_no_planted_program_runs(poisoned):
     assert not at.ran.exists()
 
 
+def harmless(line: str, own: str, home: str) -> bool:
+    """A line of the trace that reads nothing a session could have planted. The tool's own process (own) asks
+    whether names exist, and lists ~/.cache/mise to refuse a planted file. Any program may ask for the metadata
+    of the folder ~/.cache/mise itself: mise does, on its way to the names in it. Nothing else is harmless."""
+    asks = r"(lstat|stat|newfstatat|statx)\("
+    folder = r'(AT_FDCWD, )?"%s/\.cache/mise"' % re.escape(home)
+    return bool(re.match(r"%s +(%s|readlink\(|openat\(%s, [A-Z_|]*O_DIRECTORY)" % (own, asks, folder), line)
+                or re.match(r"\d+ +%s%s" % (asks, folder), line))
+
+
 def lookups(at: World, tool: Path) -> set:
-    """Every path under the scratch home that a run of the tool looked up, opened or not. The tool's own
-    process asking whether a name exists (its checks of PATH and of ~/.cache) reads nothing, so is left out."""
+    """Every path under the scratch home that a run of the tool looked up, opened or not, but for `harmless`."""
     log = at.tmp / "trace"
     done = at.rebuild(tool=tool, before=["strace", "-f", "-qq", "-s", "4096", "-e", "trace=%file", "-o", str(log)])
     assert done.returncode == 0, done.stdout + done.stderr
     lines = log.read_text(errors="replace").splitlines()
-    own = re.compile(r"^%s +(lstat|stat|newfstatat|statx|readlink)\(" % lines[0].split()[0])
-    return set(re.findall(r'"%s/([^"]+)"' % re.escape(str(at.home)), "\n".join(x for x in lines if not own.match(x))))
+    own = lines[0].split()[0]
+    return set(re.findall(r'"%s/([^"]+)"' % re.escape(str(at.home)),
+                          "\n".join(x for x in lines if not harmless(x, own, str(at.home)))))
+
+
+@pytest.mark.parametrize("line, expected", [
+    ('7  statx(AT_FDCWD, "/h/.cache/mise", AT_STATX_SYNC_AS_STAT, STATX_ALL, {}) = 0', True),
+    ('7  lstat("/h/.cache/mise", {}) = 0', True),
+    ('7  openat(AT_FDCWD, "/h/.cache/mise", O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_DIRECTORY) = 3', False),
+    ('7  readlink("/h/.cache/mise", "x", 9) = 1', False),
+    ('7  statx(AT_FDCWD, "/h/.cache/mise/lockfiles", AT_STATX_SYNC_AS_STAT, STATX_ALL, {}) = 0', False),
+    ('7  statx(AT_FDCWD, "/h/.cache/uv", AT_STATX_SYNC_AS_STAT, STATX_ALL, {}) = 0', False),
+    ('1  openat(AT_FDCWD, "/h/.cache/mise", O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_DIRECTORY) = 3', True),
+    ('1  openat(AT_FDCWD, "/h/.cache/mise/config.unix.toml", O_RDONLY|O_CLOEXEC) = 3', False),
+    ('1  openat(AT_FDCWD, "/h/.cache/uv", O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_DIRECTORY) = 3', False),
+])
+def test_the_trace_leaves_out_only_metadata_of_the_mise_folder_and_the_tools_own_checks(line, expected):
+    assert harmless(line, "1", "/h") is expected
 
 
 CACHES = re.compile(r"\.cache/(virtualenv|go-build|pip|uv|mise(?!/config|/conf\.d)|node-gyp|npm)(/|$)|\.npm(/|$)|go/pkg|Library/Caches")
@@ -599,10 +625,18 @@ def test_nothing_in_any_cache_folder_is_read(poisoned):
     above = {p for p in above if p.split("/")[0] != "pre-commit"}
     assert "rust-toolchain.toml" in above or not shutil.which("rustc", path=PATH)
     names = re.findall(r'"([^"]+)"', re.search(r"^STEERS = \((.*?)^\)", TOOL.read_text(), re.M | re.S).group(1))
-    assert sorted(p for p in above if not any(p == n or p.startswith(n + "/") for n in names)) == []
+    assert sorted(p for p in above if not any(
+        p == n or p.startswith(n + "/") or p.count("/") == n.count("/") and fnmatch.fnmatchcase(p, n)
+        for n in names)) == []
 
 
-@pytest.mark.parametrize("name", ["rust-toolchain.toml", ".tool-versions", "go.work", "mise/config.toml", ".git"])
+@pytest.mark.parametrize("name", [
+    "rust-toolchain.toml", ".tool-versions", "go.work", "mise/config.toml", ".git",
+    # one machine's file, as before
+    "mise.local.toml", ".mise.local.toml", "mise/config.local.toml",
+    # one platform's file, which mise looks for since 2026.12.14
+    "mise.unix.toml", ".mise.linux-x64.toml", "mise.macos-arm64.local.toml", "mise/config.linux.toml",
+    "mise/config.macos.local.toml", "MISE.unix.toml"])
 def test_it_refuses_a_file_in_the_cache_folder_that_a_build_would_take_as_configuration(at, name):
     at.used()
     planted = at.home / ".cache" / name
@@ -610,6 +644,38 @@ def test_it_refuses_a_file_in_the_cache_folder_that_a_build_would_take_as_config
     planted.write_text("x")
     done = at.rebuild()
     assert done.returncode == 2 and str(planted) in done.stderr
+    assert (at.hooks / "patch1").exists() and not at.old.exists()
+
+
+def test_it_refuses_a_platforms_mise_file_in_a_config_folder_by_the_folder(at):
+    at.used()
+    planted = at.home / ".cache/.config/mise.unix.toml"
+    planted.parent.mkdir()
+    planted.write_text("x")
+    done = at.rebuild()
+    assert done.returncode == 2 and "%s. Look at it" % planted.parent in done.stderr
+    assert (at.hooks / "patch1").exists() and not at.old.exists()
+
+
+def test_it_refuses_a_platforms_mise_file_also_where_the_terminal_turns_those_on(at):
+    at.used()
+    planted = at.home / ".cache/mise.unix.toml"
+    planted.write_text("x")
+    done = at.rebuild(MISE_AUTO_ENV="true")
+    assert done.returncode == 2 and str(planted) in done.stderr
+    assert (at.hooks / "patch1").exists() and not at.old.exists()
+
+
+def test_it_refuses_where_it_cannot_list_the_mise_folder(at):
+    at.used()
+    folder = at.home / ".cache/mise"
+    folder.mkdir()
+    folder.chmod(0)
+    try:
+        done = at.rebuild()
+    finally:
+        folder.chmod(0o755)
+    assert done.returncode == 2 and "can't list %s" % folder in done.stderr
     assert (at.hooks / "patch1").exists() and not at.old.exists()
 
 
@@ -621,7 +687,7 @@ def test_a_mark_that_a_session_left_in_the_folder_does_not_stop_the_move(at):
 
 
 @pytest.mark.parametrize("name", ["PIP_CONFIG_FILE", "GOFLAGS", "PYTHONPATH", "NODE_OPTIONS", "VIRTUALENV_SEEDER",
-                                  "SOPS_AGE_KEY_FILE"])
+                                  "SOPS_AGE_KEY_FILE", "MISE_AUTO_ENV"])
 def test_a_variable_of_the_terminal_that_steers_a_build_does_not_reach_it(at, name):
     done = at.rebuild(**{name: "/nowhere"}, tool=copy_of(
         at, ("    env.update(caches(work))\n", "    env.update(caches(work))\n    print('ENV', sorted(env))\n")))
