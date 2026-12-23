@@ -154,6 +154,7 @@ class Rig:
         shutil.copy(HERE / "pre-apply.sh", self.src / "tests" / "pre-apply.sh")
         shutil.copy(HERE / "post-apply.sh", self.src / "tests" / "post-apply.sh")
         shutil.copy(HERE / "seed-uv-cache.py", self.src / "tests" / "seed-uv-cache.py")
+        shutil.copy(HERE / "small_env.py", self.src / "tests" / "small_env.py")
         (self.src / "tests" / "test-uv.py").write_text("#!/usr/bin/env -S uv run --script\n")
         tool = self.src / "private_dot_local" / "bin"
         tool.mkdir(parents=True)
@@ -1590,6 +1591,24 @@ def test_a_failing_pin_refuses_the_apply_with_every_tool_present(rig):
     assert out.returncode == 1
     assert rig.nx_calls() == [], "the suites ran although the apply was refused"
     assert rig.events() == ["start", "refused"]
+
+
+def test_the_pin_runs_in_the_small_environment_not_the_callers(rig):
+    """A stand-in for the pinning test records the names it was given, and its HOME. Names only: a
+    failure here must print no value."""
+    seen = rig.rec / "pin-env.json"
+    (rig.src / "tests" / "test-chezmoi-skips-worktrees.py").write_text(
+        "import json, os\n"
+        f"json.dump({{'names': sorted(os.environ), 'home': os.environ.get('HOME')}}, open({str(seen)!r}, 'w'))\n")
+    stub(rig.bin / "chezmoi", "sys.exit(0)\n")
+    out = rig.run("pre", ZZ_PIN_MADE_UP="made-up-value")
+    assert out.returncode == 0, out.stderr
+    got = json.loads(seen.read_text())
+    assert "ZZ_PIN_MADE_UP" not in got["names"]
+    assert "MISE_NO_ENV" in got["names"]
+    assert got["home"] != str(rig.root / "home")
+    assert not os.path.exists(got["home"])
+    assert not (rig.src / "tests" / "__pycache__").exists(), "loading the builder left bytecode in the checkout"
 
 
 def test_without_chezmoi_the_pin_does_not_run_and_a_missing_tool_still_skips(rig):

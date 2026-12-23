@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+import small_env
 from own_process import command_of, signal_if_ours
 
 
@@ -145,16 +146,19 @@ def env(tmp_path, monkeypatch):
     # handful of objects and was still about 380 of the suite's launches (launch-count, 2026-12-04).
     empty_git = tmp_path / "empty-gitconfig"
     empty_git.write_text("[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
-    e = dict(os.environ, SEAM_PROBE_SUITES=str(suites), SEAM_PROBE_SANDBOX=str(sandbox),
-             SEAM_PROBE_STATE=str(state), HOME=os.environ.get("HOME", str(tmp_path)),
+    # The small environment every suite runs in, built again for the tool and its cases: a run by hand
+    # of one of these files has the whole environment of whoever runs it.
+    home = tmp_path / "home"
+    home.mkdir()
+    e = small_env.build(os.environ, home)
+    e.update(SEAM_PROBE_SUITES=str(suites), SEAM_PROBE_SANDBOX=str(sandbox),
+             SEAM_PROBE_STATE=str(state),
              FLEET_SLOT_STATE=str(tmp_path / "fleet-slot"),
              GIT_CONFIG_GLOBAL=str(empty_git), GIT_CONFIG_NOSYSTEM="1",
              # Never the machine's own managed settings: the preflight reads them, and a test must
              # not pass or fail by what the host's /etc/claude-code holds. A directory that is not
              # there has none; a test that needs some writes them under it.
              SEAM_PROBE_MANAGED_SETTINGS_DIR=str(tmp_path / "managed"))
-    e.pop("CLAUDECODE", None)
-    e.pop("FLEET_SLOT_AS", None)
     return {"suites": suites, "sandbox": sandbox, "state": state, "env": e, "tmp": tmp_path}
 
 

@@ -167,6 +167,8 @@ suite took on disk. A passing run deletes its log, so without the profile nothin
 profile, pass or fail, is also copied to
 ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nx-profiles/profile-<mode>-<utc time>.json, the
 newest 30 of each mode kept, so a suite's time can be followed across applies.
+Nx's environment is not a suite's: each suite starts in the small one tests/small_env.py builds
+(tools/nx/suites.js), and so does the pre-apply's pinning test.
 
 CPU SECONDS PER SUITE. Each run sets SUITE_CPU_DIR (unless the caller set it) to a new directory
 under $TMPDIR, where each suite's wrapper writes its wall seconds and the user and system CPU seconds
@@ -360,6 +362,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import importlib.util
 import json
 import os
 import re
@@ -1849,19 +1852,34 @@ PIN_TEST = SRC / "tests" / "test-chezmoi-skips-worktrees.py"
 PIN_TOOLS = ("chezmoi", "python3")
 
 
+def small_environment():
+    """tests/small_env.py of this source tree, loaded without leaving bytecode in the checkout."""
+    spec = importlib.util.spec_from_file_location("small_env", SRC / "tests" / "small_env.py")
+    module = importlib.util.module_from_spec(spec)
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = before
+    return module
+
+
 def pin_worktrees(env: dict):
     """Run the pinning test of what the nested-data guard assumes (the chezmoi on this machine skips a
     worktree below a dot folder), in its `--plain` mode that needs python3 and chezmoi and nothing
     else, and return (exit status, its output); an exit status that is not 0 is a failure. None when
     it does not run: a tool of PIN_TOOLS is missing from the hook's PATH (chezmoi among them is
     today's behavior: the other suites decide), or the file is absent. It does not wait for the
-    other tools `missing_tools` names, so a machine without one still tests its chezmoi."""
+    other tools `missing_tools` names, so a machine without one still tests its chezmoi. It runs in the
+    small environment every suite runs in (tests/small_env.py)."""
     if not PIN_TEST.is_file() or any(shutil.which(t, path=env.get("PATH", "")) is None for t in PIN_TOOLS):
         return None
     try:
-        done = subprocess.run([sys.executable, str(PIN_TEST), "--plain"], env=env, cwd=str(SRC),
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              universal_newlines=True, errors="replace", timeout=120)
+        with small_environment().fresh(env) as small:
+            done = subprocess.run([sys.executable, str(PIN_TEST), "--plain"], env=small, cwd=str(SRC),
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, universal_newlines=True, errors="replace",
+                                  timeout=120)
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, f"the pinning test could not run: {e}"
     return done.returncode, done.stdout

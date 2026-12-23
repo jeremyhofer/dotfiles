@@ -1937,6 +1937,22 @@ def test_builtin_subagent_case(fake):
     assert r.returncode == 4 and bw_summary(fake).count("ran in its own worktree") == 2, r.stdout + bw_summary(fake)
 
 
+@pytest.fixture
+def made_up(monkeypatch):
+    monkeypatch.setenv("ZZ_SEAM_MADE_UP", "made-up-value")
+
+
+def test_the_fixtures_environment_is_the_small_one(made_up, request, tmp_path):
+    """The `env` fixture builds from tests/small_env.py's named list, not from the caller's whole
+    environment. The mapping never reaches an assertion or an argument, so a failure prints no value."""
+    built = request.getfixturevalue("env")["env"]
+    names, home = sorted(built), built.get("HOME")
+    del built
+    assert "ZZ_SEAM_MADE_UP" not in names
+    assert "MISE_NO_ENV" in names
+    assert home == str(tmp_path / "home")
+
+
 if __name__ == "__main__":
     # pytest-xdist runs the tests on several workers. Most of this suite's time is waiting on the
     # fake claude's idle caps and polls, not CPU: run one at a time it was 515 s of the base's 684 s
