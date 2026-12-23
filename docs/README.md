@@ -43,3 +43,6 @@
   [`reporting-feedback.md`](reference/reporting-feedback.md): how to draft a feedback document
   about using this base, with or without an overlay: its parts, the fields that make an item useful
   to build from, where each seam is documented, and what to leave out.
+  [`writing-for-colleagues.md`](reference/writing-for-colleagues.md): setting up a Claude Code session
+  to draft what colleagues read (pull requests, stories, epics, design docs, documentation, updates),
+  what to give it, and how to review many drafts with little effort.

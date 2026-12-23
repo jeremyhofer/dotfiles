@@ -219,6 +219,9 @@ from the rewrite tests only the facts those questions ask for.
 This covers anything a colleague will read: a pull request description, a comment, a document, a
 spec, an epic, an update.
 
+For a pull request description, a review comment, a story, an epic, a design doc, documentation or an
+update, first read its section in `~/.claude/skills/writing-standard/references/situations.md`.
+
 Before writing:
 
 1. Decide who reads it and what they will do or decide after reading it.

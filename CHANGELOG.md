@@ -30,6 +30,17 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (writing that colleagues read: a page to point a session to, and direction for each kind; nothing to do)
+
+Nothing to do.
+
+- `docs/reference/writing-for-colleagues.md` is new. It sets a Claude Code session up to draft pull request
+  descriptions, stories, epics, design docs, documentation and updates, on a machine that hasn't applied
+  this version too. Its rules file, `~/.claude/rules/drafts.md`, is written only by the page's own block. No
+  apply writes it.
+- Skill `writing-standard` has a new page, `references/situations.md`: who reads each kind of text, what it
+  must hold, what to leave out and how long it is. Section 11 of the skill points to it.
+
 ## 2026-12-23 (`git-branch-gone` and `worktree-removable` refuse more; nothing to do)
 
 Nothing to do. An apply deploys both tools together, and `git-branch-gone` needs `worktree-removable`
