@@ -228,6 +228,17 @@ def test_direct_mode_exit_codes_and_output(tmp_path):
     assert run_tool(["--hook", "pre-commit", str(f)], tmp_path).returncode == 2
 
 
+def test_a_refused_merge_message_is_told_the_form_that_passes(tmp_path):
+    f = tmp_path / "m"
+    f.write_text("Merge the two lots\n")
+    p = run_tool([str(f)], tmp_path)
+    assert p.returncode == 1 and '"Merge ... into ..."' in p.stderr, p.stderr
+    f.write_text("Merge the two lots into main\n")
+    assert run_tool([str(f)], tmp_path).returncode == 0, "the form the hint names must pass"
+    f.write_text("Add things.\n")
+    assert "Merge" not in run_tool([str(f)], tmp_path).stderr, "only a merge is told about merges"
+
+
 @pytest.fixture
 def fleet(tmp_path):
     """A repository, a stub fleet-decl that answers from STUB_* variables, and a manifest file."""

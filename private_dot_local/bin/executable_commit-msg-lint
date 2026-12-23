@@ -85,7 +85,8 @@ USAGE
     commit-msg-lint --hook commit-msg <message-file>   the git hook: applicability, skip, then lint
     commit-msg-lint <message-file>                     lint a file (`-` for stdin), in any repository
     commit-msg-lint -h
-    Output: one line per finding on stderr, `rule: text`, then a hint line. Exit: 0 clean (warnings
+    Output: one line per finding on stderr, `rule: text`, then a hint line, and for a refused message
+    that starts `Merge ` a second one with the form the default ignores pass. Exit: 0 clean (warnings
     do not fail), 1 findings, 2 error.
 """
 from __future__ import annotations  # PEP 604 unions in annotations, on Python 3.9 (macOS's own)
@@ -510,6 +511,9 @@ def main(argv: list) -> int:
         print("hint: write `type(scope): description`, the type one of %s, the description lower-case "
               "and at most 100 characters on the line, no trailing full stop; a body line is at most "
               "100 characters." % " ".join(TYPES), file=sys.stderr)
+        if text.lstrip().startswith("Merge "):
+            print('hint: a merge commit passes unchecked in the form "Merge ... into ..." (or '
+                  '"Merge branch ...").', file=sys.stderr)
         return 1
     return 0
 
