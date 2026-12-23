@@ -692,8 +692,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     it could not read. While a seat holds a live mark, `follow`, `request down` and
                     `request refresh` for it are refused (and the runner refuses the same at take-up;
                     none is held to run when the mark ends); `--human-ok` passes it. The runner also
-                    refuses a `down` or `refresh` of a seat whose transcript fails to read, or holds a
-                    line of the last 15 minutes that may be a prompt and cannot be read; `--human-ok`
+                    refuses a `down` or `refresh` of a seat whose transcript fails to read; `--human-ok`
                     does not pass that, and `show` names the seat. A `refresh` or
                     `down` typed in a plain terminal is never refused by it, and prints a line naming
                     the seat and the age. A seat clears its own mark when the human orders its park or

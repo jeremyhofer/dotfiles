@@ -3222,8 +3222,7 @@ def typed_prompt_text(e: dict) -> str:
     above it by its opening too."""
     if e.get("type") != "user" or e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
         return ""
-    message = e.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
+    content = (e.get("message") or {}).get("content")
     if isinstance(content, str):
         text = content
     elif isinstance(content, list):
@@ -3351,7 +3350,7 @@ def last_typed_prompt_in(tail: list[str]) -> int | None:
     for line in reversed(tail):
         try:
             e = json.loads(line)
-        except (ValueError, RecursionError):
+        except ValueError:
             continue
         if not isinstance(e, dict) or not typed_prompt_text(e):
             continue
@@ -3365,68 +3364,14 @@ def last_typed_prompt_in(tail: list[str]) -> int | None:
     return None
 
 
-def prompt_line_skipped(session_id: str, t: int) -> str:
-    """Where a line that may be a human's prompt is passed over, as "<file> line <n>", else "". Such a line
-    ended the runner's pass before the readers passed over it: a `user` line whose `message` is no object,
-    or a line with the word "user" that is nested too deep to parse. Read from the newest line back, to
-    the first of: such a line; a typed prompt that can be read, which rules as any prompt does; a time
-    older than a typed prompt protects a seat, since no earlier line is newer than that. So a line whose
-    own time cannot be read counts as new until a later line is that old. A read that fails raises
-    OSError."""
-    lines = transcript_lines_backward(session_id)
-    if lines is None:
-        return ""
-    protects = max(HUMAN_RECENT_SECONDS, PRESENCE_SECONDS)
-    for raw in lines:
-        try:
-            e = json.loads(raw.decode("utf-8", errors="replace"))
-        except RecursionError:
-            if b'"user"' in raw:
-                return transcript_place(session_id, raw)
-            continue
-        except ValueError:
-            continue
-        if not isinstance(e, dict):
-            continue
-        at = iso_epoch(e.get("timestamp"))
-        if at is not None and t - at > protects:
-            return ""
-        message = e.get("message")
-        if (e.get("type") == "user" and message and not isinstance(message, dict)
-                and not (e.get("isCompactSummary") or e.get("isMeta") or e.get("isSidechain"))):
-            return transcript_place(session_id, raw)
-        if at is not None and typed_prompt_text(e):
-            return ""
-    return ""
-
-
-def transcript_place(session_id: str, raw: bytes) -> str:
-    """"<file> line <n>" for the last line of the session's transcript that is RAW."""
-    path = transcript_hits(session_id)[0]
-    fh = open_transcript(path)
-    if fh is None:
-        return str(path)
-    with fh:
-        found = [n for n, line in enumerate(fh, 1) if line.rstrip(b"\n") == raw]
-    return f"{path} line {found[-1]}" if found else str(path)
-
-
-def skipped_refusal(name: str, where: str) -> str:
-    """Why a queued stop or refresh of NAME is refused where WHERE (prompt_line_skipped) may be a prompt."""
-    return (f"{where} cannot be read as a prompt (a `user` line whose `message` is no object, or a line nested "
-            f"too deep to parse), so it cannot be ruled out that a human just typed to '{name}'. --human-ok does "
-            f"not pass this. A person can still stop the seat from a terminal: `fleet-canonicals down {name}`. Or "
-            f"ask again once that line, or a later one, is more than {PRESENCE_SECONDS // 60} minutes old")
-
-
 def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
     """Hold a `down` or `refresh` while a human prompted the target within HUMAN_RECENT_SECONDS. No
     signal says a human is attached (the session record has no such field), so the age of the
     session's LAST TYPED PROMPT stands in for one; replace this with the real signal if one appears.
     Where the session or its transcript cannot be found, nothing is held on this account: the
-    working check has already refused what it cannot read. A transcript that fails to read, and a line that
-    may be a prompt and cannot be read (prompt_line_skipped), refuse the request. Where the target's handoff pointer was
-    recorded after that prompt, nothing is held either: the seat parked on what its human last said, so
+    working check has already refused what it cannot read. A transcript that fails to read refuses the
+    request. A line of a shape typed_prompt_text does not expect raises, and ends the runner's pass: it may
+    be a prompt, so no stop goes past it. Where the target's handoff pointer was recorded after that prompt, nothing is held either: the seat parked on what its human last said, so
     a stop carrying out that park (`follow`'s) is the human's own decision. A pointer that cannot be
     read, or whose stamp is not after the prompt, leaves the hold in place."""
     if req["verb"] not in HOLD_VERBS:
@@ -3440,11 +3385,8 @@ def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
         return None
     try:
         at = last_typed_prompt_at(str(row.get("sessionId") or ""))
-        skipped = prompt_line_skipped(str(row.get("sessionId") or ""), ctx.t)
     except OSError:
         return (f"'{req['name']}''s transcript cannot be read, so a human's recent prompt cannot be ruled out")
-    if skipped:
-        return skipped_refusal(req["name"], skipped)
     if at is None:
         return None
     pointer = handoff_set_at(req["name"])
@@ -4741,7 +4683,6 @@ class Presence:
         self.ignored: list[str] = []
         self.problems: list[str] = []
         self.unread: set[str] = set()       # seats whose transcript failed to read
-        self.skipped: dict[str, str] = {}   # seats with a line that may be a prompt (prompt_line_skipped)
 
     def age_of(self, name: str) -> int | None:
         """The age in seconds of NAME's mark when it holds the live one, else None."""
@@ -4841,7 +4782,6 @@ def presence_now(t: int, seats: list[str], rows: list[dict], cfg: dict[str, str]
 
     prompts: dict[str, int | None] = {}
     unread: set[str] = set()
-    skipped: dict[str, str] = {}
     for name in seats:
         ids = [str(r["sessionId"]) for r in rows or [] if isinstance(r, dict) and r.get("name") == name and r.get("sessionId")]
         ids = ids or snap.get(name, [])
@@ -4854,21 +4794,16 @@ def presence_now(t: int, seats: list[str], rows: list[dict], cfg: dict[str, str]
         for sid in dict.fromkeys(ids):
             try:
                 at = last_typed_prompt_at(sid)
-                where = prompt_line_skipped(sid, t)
-            except Exception:       # noqa: BLE001 -- one seat's transcript never stops the others being read
+            except OSError:     # nothing wider: a line that may be a prompt and cannot be read ends the pass
                 unread.add(name)
                 continue
-            if where:
-                skipped[name] = where
             if at is not None and (best is None or at > best):
                 best = at
         prompts[name] = best
     mark = presence_scan(t, seats, prompts, as_list(cfg["request-any"]))
-    mark.unread, mark.skipped = unread, skipped
+    mark.unread = unread
     mark.problems += [f"'{n}''s transcript cannot be read, so a queued down or refresh of it is refused"
                       for n in sorted(unread)]
-    mark.problems += [f"'{n}': {w} may be a prompt that cannot be read, so a queued down or refresh of it is refused"
-                      for n, w in sorted(skipped.items())]
     return mark
 
 
@@ -4921,8 +4856,6 @@ def check_presence(req: dict, ctx: Pass, path: Path) -> str | None:
         return (f"'{req['name']}''s transcript cannot be read, so it cannot be ruled out that the human is in "
                 "that seat. --human-ok does not pass this. A person can still stop the seat from a terminal: "
                 f"`fleet-canonicals down {req['name']}`")
-    if req["name"] in P.skipped:
-        return skipped_refusal(req["name"], P.skipped[req["name"]])
     age = P.age_of(req["name"])
     if age is None:
         return None

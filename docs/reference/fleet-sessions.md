@@ -965,20 +965,13 @@ and `presence show` names it:
 Where one seat's transcript opens and then fails to read, its typed prompts do not count, and the other
 seats are read as before. The runner refuses a `down` or `refresh` of that seat.
 
+`--human-ok` and a seat's own request do not pass that refusal. A person can still stop the seat from a
+terminal with `fleet-canonicals down <name>`. `presence show` names each such seat.
+
 Two shapes of line may be a prompt and cannot be read. One is a `user` line whose `message` is no object.
-The other is a
-line with the word `user` that is nested too deep to parse. Neither ends a runner pass. The runner refuses a
-`down` or `refresh` of that seat, and serves the others. The refusal names the file and the line. The line
-holds for 15 minutes, the longest a typed prompt protects a seat:
-
-- a line whose own time is older than that holds nothing;
-- nor does a line followed by a line that is older than that;
-- a readable typed prompt after the line rules in its place, as any prompt does;
-- a line whose time cannot be read holds until one of these is true.
-
-`--human-ok` and a seat's own request do not pass it. A person can still stop the seat from a terminal with
-`fleet-canonicals down <name>`. `presence show` names each such seat, and each whose transcript fails to
-read.
+The other is a line with the word `user` that is nested too deep to parse. Such a line in any seat's
+transcript, with no later typed prompt, ends the runner's pass: no queued request is served, and nothing is
+stopped. That holds until someone types to that seat, or its session is replaced from a terminal.
 
 While a seat holds a live mark, `follow`, `request refresh` and `request down` for it are refused, with
 nothing queued. The runner refuses the same at take-up, whenever the request was queued. None is held to

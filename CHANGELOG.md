@@ -68,14 +68,13 @@ whole reason. Nothing else is needed: the snapshot's timer records the new keys 
   status is unchanged.
 - **Tasks.** A seat is in `tasks` when its turn has ended and its own subagent or background command still
   runs.
-- **`down` and `refresh`.** A queued one goes ahead as before,
-  apart from the odd transcripts below. From a terminal, both first name each seat that runs work of its own,
-  which they end. That is a seat whose process record says `shell` (a background command). It is also one
-  whose turn has ended while its subagent still runs.
-- **Odd transcripts.** A line of an odd shape, or a transcript that fails to read, no longer ends the
-  runner's pass for every seat. A queued `down` or `refresh` of a seat whose transcript cannot be read is
-  refused. So is one of a seat with a line of the last 15 minutes that may be a prompt and cannot be read. The
-  refusal names the line, and a person can still stop the seat from a terminal.
+- **`down` and `refresh`.** A queued one goes ahead as before, apart from the unreadable transcript below.
+  From a terminal, both first name each seat that runs work of its own, which they end. That is a seat whose
+  process record says `shell` (a background command). It is also one whose turn has ended while its subagent
+  still runs. A subagent is not named while the newest line of the seat's transcript is half-written.
+- **Unreadable transcripts.** A transcript that opens and then fails to read no longer ends the runner's pass
+  for every seat. A queued `down` or `refresh` of that seat is refused, and a person can still stop it from a
+  terminal. A line that may be a prompt and has an odd shape still ends the pass, so it stops nothing.
 - **Unread activity.** `status` shows `activity ?` with its cause, and `fleet-wait` says `idle seats NOT all
   watched`, also for a seat with no process record. The activity passes over the unreadable pid record of a process that no longer runs.
 - **A FIFO** under a transcript's name no longer hangs a reader. It reads as unreadable. A FIFO under a pid

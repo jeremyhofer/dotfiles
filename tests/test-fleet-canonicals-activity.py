@@ -1047,7 +1047,7 @@ def test_a_transcripts_root_that_cannot_be_read_is_named(fleet, locked):
     unknown_everywhere(fleet, "transcripts root cannot be read")
 
 
-# ================================================================= one odd transcript ends no runner pass
+# ================================================================= an unreadable transcript, and an odd line
 
 OTHER = "beta-canonical"
 ODD_LINES = {
@@ -1083,23 +1083,19 @@ def other_seat(fleet, line):
     add_line(fleet, (line if isinstance(line, str) else json.dumps(line)) + "\n", "s-b")
 
 
+def served_nothing(fleet, rid):
+    """The pass fails on a line that may be a prompt, and leaves the request as it was."""
+    with pytest.raises((AttributeError, RecursionError)):
+        fleet.serve()
+    assert fleet.result_doc(rid) == {}, fleet.result_doc(rid)
+
+
 @pytest.mark.parametrize("line", ODD_LINES.values(), ids=ODD_LINES)
-def test_an_odd_line_in_another_seats_transcript_ends_no_pass(fleet, too_deep, line):
+def test_an_odd_line_in_another_seats_transcript_stops_nothing(fleet, too_deep, line):
     stoppable(fleet)
     other_seat(fleet, line)
     fleet.plant("r-b1", "down", SEAT, HUB)
-    fleet.serve()
-    fleet.expect("r-b1", "done", "", "the other seat's line is no typed prompt")
-    assert fleet.q.user_active("s-b", time.time()) != "user-active ?"
-
-
-@pytest.mark.parametrize("line", ODD_LINES.values(), ids=ODD_LINES)
-def test_an_odd_line_in_the_seats_own_transcript_ends_no_pass(fleet, too_deep, line):
-    stoppable(fleet)
-    add_line(fleet, (line if isinstance(line, str) else json.dumps(line)) + "\n")
-    fleet.plant("r-b2", "down", SEAT, HUB)
-    fleet.serve()
-    assert fleet.result("r-b2", "outcome") in ("waiting", "refused"), fleet.result_doc("r-b2")
+    served_nothing(fleet, "r-b1")
 
 
 @pytest.mark.parametrize("message", ["text", ["x"], 7], ids=["a-string", "a-list", "a-number"])
@@ -1210,7 +1206,7 @@ def test_by_hand_the_verb_names_a_shell_record_whatever_the_transcript_says(flee
     assert SAYS in r.out, r
 
 
-# ================================================================= a prompt that may have been skipped
+# ================================================================= a line that may be a prompt
 
 def typed_at(age, content="hello"):
     return {"type": "user", "timestamp": stamp(int(time.time()) - age), "message": {"content": content}}
@@ -1244,7 +1240,6 @@ def ask(fleet, rid, requester=HUB, verb="down", **more):
     fleet.plant(rid, verb, SEAT, requester)
     path = fleet.qp(rid, "request", requester)
     path.write_text(json.dumps(dict(json.loads(path.read_text()), **more)))
-    fleet.serve()
 
 
 SHAPES = ["a-string", "too-deep"]
@@ -1253,54 +1248,20 @@ SHAPES = ["a-string", "too-deep"]
 @pytest.mark.parametrize("requester, more", [(HUB, {}), (HUB, {"human_ok": True}), (SEAT, {})],
                          ids=["by-the-hub", "with-human-ok", "by-itself"])
 @pytest.mark.parametrize("shape", SHAPES)
-def test_a_line_that_may_be_a_prompt_refuses_the_stop(fleet, too_deep, shape, requester, more):
+def test_a_line_that_may_be_a_prompt_ends_the_pass_and_stops_nothing(fleet, too_deep, shape, requester, more):
     held_seat(fleet, reply_at(70), odd(shape), reply_at(50))
     ask(fleet, "r-s1", requester, **more)
-    fleet.expect("r-s1", "refused", "presence", "a human may have typed it")
-    detail = fleet.result("r-s1", "detail")
-    assert "s-a.jsonl line 3 " in detail and "fleet-canonicals down %s" % SEAT in detail, detail
-    assert "--human-ok does not pass" in detail, detail
+    served_nothing(fleet, "r-s1")
 
 
-def test_a_refresh_is_refused_as_a_down_is(fleet):
-    held_seat(fleet, odd("a-string"), reply_at(50))
-    ask(fleet, "r-s2", verb="refresh")
-    fleet.expect("r-s2", "refused", "presence", "a refresh ends the session too")
-
-
-@pytest.mark.parametrize("age", [400, 800, None, -600], ids=["past-the-hold", "inside-the-mark", "no-time", "ahead"])
-def test_a_line_holds_for_as_long_as_a_typed_prompt_protects(fleet, age):
-    held_seat(fleet, odd("a-string", age), reply_at(50))
-    ask(fleet, "r-s3")
-    fleet.expect("r-s3", "refused", "presence", "15 minutes, and a time that cannot be read counts as now")
-
-
-def test_a_line_whose_own_time_is_old_holds_nothing(fleet):
-    held_seat(fleet, odd("a-string", 1000), reply_at(50))
-    ask(fleet, "r-s4")
-    fleet.expect("r-s4", "done", "", "one old odd line never refuses every stop")
-
-
-@pytest.mark.parametrize("shape, age", [("a-string", None), ("too-deep", None), ("a-string", 60)],
-                         ids=["a-string-no-time", "too-deep", "a-string-fresh"])
-def test_a_line_before_an_old_line_holds_nothing(fleet, too_deep, shape, age):
-    held_seat(fleet, odd(shape, age), reply_at(1000))
-    ask(fleet, "r-s5")
-    fleet.expect("r-s5", "done", "", "a later line that old shows the odd one is older")
-
-
-def test_an_old_line_before_the_odd_one_releases_nothing(fleet, too_deep):
-    held_seat(fleet, reply_at(1000), odd("too-deep"), reply_at(50))
-    ask(fleet, "r-s6")
-    fleet.expect("r-s6", "refused", "presence", "only a later line dates it")
-
-
-def test_a_readable_prompt_after_the_line_rules_as_it_always_does(fleet, too_deep):
-    held_seat(fleet, odd("too-deep"), typed_at(400), reply_at(50))
-    ask(fleet, "r-s7")
-    assert "holds a live presence mark" in fleet.result("r-s7", "detail"), fleet.result_doc("r-s7")
-    ask(fleet, "r-s8", human_ok=True)
-    fleet.expect("r-s8", "done", "", "the readable prompt lets --human-ok pass")
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_late_line_with_an_old_time_frees_no_stop(fleet, too_deep, shape, verb):
+    """Claude Code writes some lines late, with the time at which their event began."""
+    late = {"type": "attachment", "timestamp": stamp(int(time.time()) - 4266)}
+    held_seat(fleet, odd(shape), late, reply_at(50))
+    ask(fleet, "r-s2", verb=verb)
+    served_nothing(fleet, "r-s2")
 
 
 @pytest.mark.parametrize("line", [
@@ -1313,11 +1274,12 @@ def test_a_readable_prompt_after_the_line_rules_as_it_always_does(fleet, too_dee
 def test_a_line_the_runner_read_before_holds_nothing(fleet, too_deep, line):
     held_seat(fleet, line, reply_at(50))
     ask(fleet, "r-s9")
+    fleet.serve()
     fleet.expect("r-s9", "done", "", "no pass failed on such a line")
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-def test_the_way_the_refusal_names_still_stops_the_seat(fleet, shape):
+def test_a_terminal_stops_a_seat_past_an_odd_line(fleet, shape):
     """A line this deep for real, so that the terminal verb, a process of its own, meets it too."""
     line = json.dumps(odd("a-string")) if shape == "a-string" else '{"type": "user", "x": ' + "[" * 200000
     held_seat(fleet, typed_at(2000), line, reply_at(50))
@@ -1325,19 +1287,10 @@ def test_the_way_the_refusal_names_still_stops_the_seat(fleet, shape):
     assert r.status == 0 and "would stop" in r.out, r
 
 
-def test_the_human_recent_check_refuses_a_line_that_may_be_a_prompt(fleet):
-    held_seat(fleet, odd("a-string"), reply_at(50))
-    ctx = fleet.q.Pass(fleet.q.config())
-    why = fleet.q.check_human_recent({"verb": "down", "name": SEAT, "requester": HUB}, ctx, fleet.T)
-    assert why and "s-a.jsonl line 2 " in why and not isinstance(why, fleet.q.Wait), why
-
-
-def test_presence_show_names_each_seat_whose_stop_the_mark_cannot_clear(fleet):
-    held_seat(fleet, odd("a-string"), reply_at(50))
+def test_presence_show_names_a_seat_whose_transcript_cannot_be_read(fleet):
     held_seat(fleet, typed_at(60), seat=OTHER, session="s-b")
     breaks_on_read(fleet, "s-b")
     problems = fleet.q.presence_here().problems
-    assert any(SEAT in x and "s-a.jsonl line 2 " in x for x in problems), problems
     assert any(OTHER in x and "cannot be read" in x for x in problems), problems
 
 
@@ -1345,6 +1298,7 @@ def test_the_refusal_of_an_unreadable_transcript_says_human_ok_cannot_pass_it(fl
     stoppable(fleet)
     breaks_on_read(fleet, "s-a")
     ask(fleet, "r-s10", human_ok=True)
+    fleet.serve()
     detail = fleet.result("r-s10", "detail")
     assert "--human-ok does not pass" in detail and "fleet-canonicals down %s" % SEAT in detail, detail
 
