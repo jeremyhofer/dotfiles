@@ -69,6 +69,7 @@ class World:
         self.git(path, "commit", "-qm", "base", "--allow-empty", at=T - 30 * DAY)
         self.git(path, "remote", "add", "origin", "https://someone@forge.example.invalid/%s.git" % name)
         self.git(path, "update-ref", "refs/remotes/origin/" + default, "HEAD")
+        fetched(path, HOUR)
         return path
 
     def commit(self, repo, parents, files, at=T - DAY):
@@ -120,6 +121,12 @@ class World:
         return p.stdout
 
 
+def fetched(repo, ago):
+    """REPO's copy of its remote, as last fetched AGO seconds before the clock."""
+    (repo / ".git" / "FETCH_HEAD").write_text("")
+    os.utime(repo / ".git" / "FETCH_HEAD", (T - ago, T - ago))
+
+
 @pytest.fixture
 def w(tmp_path):
     return World(tmp_path)
@@ -155,7 +162,8 @@ def test_lists_each_forge_branch_off_the_default_with_commit_age_seat_and_no_rea
     os.utime(a / ".git" / "FETCH_HEAD", (T - 2 * DAY, T - 2 * DAY))
     out = w.out()
     assert under(out, "alpha-canonical") == [
-        "alpha feat %s 3d alpha-canonical: NO REASON" % sha[:8], "1 branch"]
+        "alpha feat %s 3d alpha-canonical: NO REASON" % sha[:8],
+        "1 branch; old copy: alpha, last fetched 2026-11-29T10:00Z"]
     assert "alpha: last fetch 2026-11-29T10:00Z" in out
 
 
@@ -166,6 +174,7 @@ def test_the_seat_is_the_one_that_writes_the_repository_and_the_default_branch_i
     w.repo("hub", canonical="hub-canonical", canonicalWrites="[alpha]")
     b = w.repo("beta")
     w.pushed(b, "lone", at=T - 90)
+    (b / ".git" / "FETCH_HEAD").unlink()
     out = w.out()
     assert line(out, "feat").endswith("5h hub-canonical: NO REASON")
     assert line(out, "lone").endswith("1m no-seat: NO REASON")
@@ -443,6 +452,41 @@ def test_the_latest_record_counts_across_folders_and_names_another_writer(w):
                                  url="https://forge.example.invalid/alpha.git"))
     got = line(w.out(), "feat")
     assert "waits for the newer page" in got and got.endswith("(recorded by builder-a)")
+
+
+def clear(at, branch, written=T - 60, **extra):
+    return dict({"kind": "clear", "repo": str(at / ".git"), "branch": branch, "written": written, "url": ""}, **extra)
+
+
+def test_a_clear_ends_only_a_wait_from_the_same_folder(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    w.pushed(a, "feat")
+    w.record("alpha-canonical", w.wait(a, "feat", "the older page", written=T - 2 * HOUR))
+    w.record("beta-canonical", clear(a, "feat"))
+    got = line(w.out(), "feat")
+    assert "waits for the older page" in got and "recorded by" not in got, got
+    w.record("builder-a", w.wait(a, "feat", "the newer page", written=T - 30 * 60))
+    assert "waits for the newer page" in line(w.out(), "feat")
+    w.record("builder-a", clear(a, "feat", written=T - 20))
+    assert "waits for the older page" in line(w.out(), "feat")
+    w.record("alpha-canonical", clear(a, "feat", written=T - 10))
+    assert line(w.out(), "feat").endswith("alpha-canonical: NO REASON")
+
+
+def test_a_seats_count_says_when_a_copy_it_rests_on_is_old(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    b = w.repo("beta", canonicalWrites="[]")
+    w.repo("hub", canonical="hub-canonical", canonicalWrites="[beta]")
+    n = w.repo("never", canonical="never-canonical")
+    for repo in (a, b, n):
+        w.pushed(repo, "feat")
+    (n / ".git" / "FETCH_HEAD").unlink()
+    fetched(a, DAY - 60)
+    fetched(b, DAY + 60)
+    out = w.out()
+    assert under(out, "alpha-canonical")[-1] == "1 branch"
+    assert under(out, "hub-canonical")[-1] == "1 branch; old copy: beta, last fetched 2026-11-30T09:59Z"
+    assert under(out, "never-canonical")[-1] == "1 branch; old copy: never, never fetched"
 
 
 def test_a_wait_of_another_repository_or_branch_is_not_this_ones(w):

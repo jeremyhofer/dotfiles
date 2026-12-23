@@ -40,7 +40,7 @@ commands:
   status    say whether HEAD's tree has a recorded pass and what `merge` would do
   waits     record what a branch of this repository waits for, in the caller's own request folder:
             `land waits <branch> --for "<what>" --look-again <time>` records or replaces it, and
-            `land waits <branch> --clear` ends it (`land waits --help`). It lands and checks nothing
+            `land waits <branch> --clear` ends one recorded from that folder (`land waits --help`). It lands and checks nothing
 
 configuration (git config; nothing is committed):
   land.gate     the gate command, run by the shell in the repository root (required)

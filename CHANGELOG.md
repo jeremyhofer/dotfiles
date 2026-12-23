@@ -30,32 +30,37 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-23 (a seat's idleness is seen, explained and reported, and so is a branch that waits; nothing to do)
+## 2026-12-23 (a seat's idleness is seen, explained and reported, and so is a branch that waits; ACTION for a private layer with a `fleet-canonicals` config)
 
-Nothing to do. The session snapshot's timer records the new keys once the apply has run.
+**ACTION, for a private layer that ships `~/.config/fleet-canonicals/config`:** add `person-name = <the
+name that seats write for you>`. Without it, `idle set` and `land waits` accept `waits on <your name>` as a
+whole reason. Nothing else is needed: the snapshot's timer records the new keys once the apply has run.
 
 - **Activity.** Each live seat's line in `fleet-canonicals status` ends with `working`, `tasks`, `blocked`
-  or `idle` and for how long. `activity ?` means a source could not be read. A turn the human interrupted
-  reads `idle` after 2 minutes. It is advisory, and the exit status is unchanged.
+  or `idle` and for how long. `activity ?` means a source could not be read. A turn that ended with no end mark
+  (interrupted, refused or cut off) reads `idle` after 2 minutes. A turn that no snapshot saw still starts
+  a new spell. It is advisory, and the exit status is unchanged.
 - **Tasks.** A seat is in `tasks` when its turn has ended and its own subagent or background command still
   runs.
 - **`down` and `refresh`.** A request by another seat waits while the subagent runs. It is refused as stale
   at `request-max-age`, and names what it waited for. A background command holds it too until the seat has
   parked. A seat's request for itself goes ahead. From a terminal, both first name the tasks they will end.
+- **Unread activity.** A request also waits while a seat's activity cannot be read.
 - **Reasons.** `fleet-canonicals idle set|clear|list` records why a seat is idle, and `status` ends an idle
   seat's line with the reason that counts, or `NO REASON`. `land waits <branch> --for TEXT --look-again
-  TIME` records what a branch waits for.
+  TIME` records what a branch waits for, and `--clear` ends the wait of the folder that runs it.
 - **The wake.** `idle-wake-seats` names who is told, by default the director. Their `fleet-wait` also ends
   for a seat idle for `idle-wake-minutes` (20) with no reason. It ends for an idle seat whose reason is
   over, and for a seat blocked for `blocked-wake-minutes` (5). Each spell wakes it once, and once more when
-  its reason ends. `fleet-wait --help` has the rules.
+  its reason ends, and its first line says whether idle seats can be read now; `fleet-wait --help` has the rules.
 - **The list.** `fleet-readout unlanded` lists, by seat, the branches on each repository's `origin` that are
   not on its default branch, with what each waits for. It leaves out, and counts, a branch that
   `git-branch-gone`'s tests find integrated. A branch that another waiting branch contains prints under that
-  one and does not count toward `unlanded-limit`.
+  one and does not count toward `unlanded-limit`. A seat's count line names each copy of a remote that was
+  fetched over 24 hours ago, or never.
 - **The texts.** The last step of a waiting seat's lines, and skill `running-the-fleet`, name these commands.
-- **Optional keys** in `~/.config/fleet-canonicals/config`: `person-name` (a wait that says no more than
-  that name is refused) and `unlanded-limit` (2).
+- **Optional keys** in `~/.config/fleet-canonicals/config`: `unlanded-limit` (2) and the three `*-wake-*`
+  keys. `person-name` is the ACTION above.
 
 **Older entries.** This file starts at 2026-12-01. Older entries are in one file for each month,
 beside this one:

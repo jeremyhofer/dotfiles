@@ -71,7 +71,8 @@ seat's activity from the session snapshot, and wakes for:
     the seat is still idle, however short the spell;
   - a seat blocked for blocked-wake-minutes (5).
 Whether a reason counts is decided by `fleet-canonicals-queue`'s own code. Each spell (seat, session,
-start) wakes once, and once more when its reason ends. A spell due before the wait started wakes it
+start) wakes once, and once more when its reason ends. The first line says `idle seats NOT watched` while no
+current snapshot can be read; a current one that arrives during the wait is still read. A spell due before the wait started wakes it
 at the start. It never wakes for itself, a seat that is not live, the seat that holds the presence
 mark, or a seat under a stop on everything or on its own repository (`repo:<project>`; a stop on a
 tool covers no seat). A record of stops or a presence mark that cannot be read excludes nobody, since
@@ -726,7 +727,9 @@ class Watch:
         elif self.alerts_sig is not None:
             seats += ", alerts watched" + ("" if self.alerts_were_live else " (ntfy-inbox is not saving them now)")
         if self.idle:
-            seats += ", idle seats watched"
+            readable = self.seats is not None and not self.stale_at_start
+            seats += (", idle seats watched" if readable
+                      else ", idle seats NOT watched (no current snapshot can be read)")
             if not self.idle.kept:
                 seats += (f" (no mark can be kept in {REQUESTS / self.holder}: only a seat that falls due "
                           "during this wait wakes it)")
