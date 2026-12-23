@@ -95,8 +95,8 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
   cancels or changes the order, follow the message. Otherwise do the order first. Then read the entries the handoff names.
 - **The successor trusts the handoff and the entries it names.** It checks again only what could have
   changed since they were written.
-- **Renaming.** Do not rename existing handoffs to fit the time-in-name form: they are pointer
-  targets, and a pointer validates only existence. Before describing a file's
+- **Renaming.** Do not rename existing handoffs to fit the time-in-name form: they form a supersession
+  chain and are pointer targets, and a pointer validates only existence. Before describing a file's
   age, run `git log -1 --format=%ci -- <path>`; a date stamp is evidence of when it was written, not of
   how long ago that was.
 - **Stamp and name.** The `HHMM` after the date sorts chronologically, unlike adjective suffixes

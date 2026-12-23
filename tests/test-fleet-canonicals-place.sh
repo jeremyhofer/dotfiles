@@ -113,21 +113,28 @@ out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ ! -e "$STG/$A" ] && [ ! -e "$STG/$B" ] && has "$out" 'nothing to place' && grep -q 'second park' "$AO" \
   && ok "staging copies whose content is in the file's history are removed, and the file is not touched" || bad "staging not pruned" "$(ls "$STG")"
 
-printf '\n== of several parks staged together only the newest is placed ==\n'
+printf '\n== several parks staged together are placed oldest first, one commit each ==\n'
 setup
 handoff "$STG/2026-09-27-1200-alpha-canonical-park.md" ''; printf 'one\n' >> "$STG/2026-09-27-1200-alpha-canonical-park.md"
 handoff "$STG/2026-09-27-1300-alpha-canonical-park.md" ''; printf 'two\n' >> "$STG/2026-09-27-1300-alpha-canonical-park.md"
 handoff "$STG/2026-09-27-1400-alpha-canonical-park.md" ''; printf 'three\n' >> "$STG/2026-09-27-1400-alpha-canonical-park.md"
 before=$(commits)
 out=$("$TOOL" place 2>&1); rc=$?
-subjects=$(git -C "$R" log -1 --format=%s)
-[ "$rc" -eq 0 ] && [ "$(commits)" = $((before + 1)) ] \
-  && [ "$subjects" = 'docs(handoffs): place 2026-09-27-1400-alpha-canonical-park.md from staging' ] && grep -q three "$AO" \
-  && ok "one commit, of the newest park" || bad "an older park was placed too" "rc=$rc: $out"
-lint_head && ok "the placement commit passes commit-msg-lint" || bad "the placement commit fails commit-msg-lint" "$subjects"
-[ -f "$STG/2026-09-27-1200-alpha-canonical-park.md" ] && [ -f "$STG/2026-09-27-1300-alpha-canonical-park.md" ] \
-  && has "$out" 'older           alpha-canonical: 2026-09-27-1200-alpha-canonical-park.md 2026-09-27-1300' \
-  && ok "the older parks stay in staging, named on one line" || bad "the older parks are gone or unnamed" "$out"
+subjects=$(git -C "$R" log -3 --reverse --format=%s)
+expect=$(printf 'docs(handoffs): place %s from staging\n' 2026-09-27-1200-alpha-canonical-park.md \
+  2026-09-27-1300-alpha-canonical-park.md 2026-09-27-1400-alpha-canonical-park.md)
+[ "$rc" -eq 0 ] && [ "$(commits)" = $((before + 3)) ] && [ "$subjects" = "$expect" ] \
+  && ok "three parks, three commits, oldest first, each naming its staged file" \
+  || bad "a many-file placement is not one commit per file in order" "rc=$rc: $subjects"
+lint_ok=1
+for i in 0 1 2; do
+  git -C "$R" log -1 --skip="$i" --format=%B | python3 "$LINT" - >/dev/null 2>&1 || lint_ok=0
+done
+[ "$lint_ok" = 1 ] && ok "each placement commit passes commit-msg-lint" \
+  || bad "a placement commit fails commit-msg-lint" "$subjects"
+names=$(git -C "$R" show --name-only --format= HEAD)
+[ "$names" = "program/handoffs/alpha-canonical.md" ] && grep -q three "$AO" \
+  && ok "each commit holds only the seat's file, and the last park is what it holds" || bad "a placement commit holds other files" "$names"
 
 printf '\n== a commit the repository refuses for one handoff places the others ==\n'
 # 2026-12-06 22:59: the notes repository's codespell gate refused one seat's handoff, and the single
@@ -165,7 +172,8 @@ out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -f "$AO" ] && [ "$(first_line "$STATE/alpha-canonical.handoff")" = "$AO" ] \
   && ok "...and once fixed, a later place places it" || bad "later place after a refusal" "rc=$rc: $out"
 
-printf '\n== a refused newest park does not let an older one in ==\n'
+printf '\n== a later park of a seat whose earlier park was refused stays in staging too ==\n'
+# Placed alone, it would be replaced by the earlier park at the next place.
 setup
 cat > "$TMP/case/nohooks/pre-commit" <<'HOOK'
 #!/bin/sh
@@ -175,14 +183,14 @@ done
 HOOK
 chmod +x "$TMP/case/nohooks/pre-commit"
 C=2026-09-27-1200-alpha-canonical-park.md; D=2026-09-27-1300-alpha-canonical-park.md
-handoff "$STG/$C" ''
-handoff "$STG/$D" ''; printf 'REFUSE-ME\n' >> "$STG/$D"
+handoff "$STG/$C" ''; printf 'REFUSE-ME\n' >> "$STG/$C"
+handoff "$STG/$D" ''
 before=$(commits)
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 1 ] && [ ! -e "$AO" ] && [ -f "$STG/$C" ] && [ "$(commits)" = "$before" ] \
-  && has "$out" "NOT-PLACED.*$D" && has "$out" "older .*$C" \
-  && ok "nothing is placed; the refused park and the older one are named" \
-  || bad "an older park came in behind a refused one" "rc=$rc: $out"
+[ "$rc" -eq 1 ] && [ ! -e "$AO" ] && [ -f "$STG/$D" ] && [ "$(commits)" = "$before" ] \
+  && has "$out" "NOT-PLACED.*$D.*earlier handoff of alpha-canonical, $C" \
+  && ok "the later park is not placed, and says which earlier one held it back" \
+  || bad "a later park of a refused one was placed" "rc=$rc: $out"
 
 printf '\n== the chain is Git history: no Supersedes line, no BROKEN-CHAIN ==\n'
 setup
@@ -240,9 +248,8 @@ handoff "$STG/$NEWER" ''; printf 'the newer one\n' >> "$STG/$NEWER"
 cp "$STG/$NEWER" "$AO"
 out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && grep -q 'the newer one' "$AO" && git -C "$R" diff --quiet HEAD -- "$AO" \
-  && [ "$(git -C "$R" log --format=%h -- "$AO" | wc -l)" -eq 1 ] && [ -f "$STG/$A" ] \
-  && ok "a newer placement made with place-commit off is committed once it is on; the older stays in staging" \
-  || bad "stuck on, or put the older over, its own placement" "rc=$rc: $out"
+  && [ "$(git -C "$R" log --format=%h -- "$AO" | wc -l)" -eq 2 ] \
+  && ok "placements made with place-commit off are committed in order once it is on" || bad "stuck on, or reordered, its own placements" "rc=$rc: $out"
 
 printf '\n== leaves a non-handoff draft for a judgment call ==\n'
 setup
@@ -844,8 +851,7 @@ out=$("$TOOL" place 2>&1); rc=$?
 
 # A placement that cannot commit restores the file it replaced, not just removes the new copy.
 lockcase; E2=2026-09-28-1300-alpha-canonical-park.md
-printf 'earlier park\n' > "$AO"; git -C "$R" add "$AO"
-GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" git -C "$R" commit -q -m 'docs(handoffs): earlier park'
+printf 'earlier park\n' > "$AO"; git -C "$R" add "$AO"; git -C "$R" commit -q -m 'docs(handoffs): earlier park'
 handoff "$STG/$E2" ''
 lockshim commit 99
 out=$(PATH="$TMP/case/shim:$PATH" "$TOOL" place 2>&1); rc=$?
@@ -870,8 +876,8 @@ printf '%s\n# set-at 1111111111\n' "$STG/$S2" > "$STATE/alpha-canonical.handoff"
 printf '%s\n# set-at 1111111112\n' "$STG/$SB" > "$STATE/beta-canonical.handoff"
 before=$(commits)
 out=$("$TOOL" place --seat alpha-canonical 2>&1); rc=$?
-[ "$rc" -eq 0 ] && has "$out" "older .*$S1" && has "$(git -C "$R" log -1 --format=%B -- program/handoffs/alpha-canonical.md)" "placed: $S2" && [ "$(commits)" = $((before + 1)) ] \
-  && ok "places the seat's newest staged handoff only" || bad "the seat's handoffs were not placed as ruled" "rc=$rc: $out"
+[ "$rc" -eq 0 ] && has "$out" "placed .*$S1" && has "$(git -C "$R" log -1 --format=%B -- program/handoffs/alpha-canonical.md)" "placed: $S2" && [ "$(commits)" = $((before + 2)) ] \
+  && ok "places the seat's two staged handoffs, in order" || bad "the seat's handoffs were not placed" "rc=$rc: $out"
 [ ! -e "$HO/alpha-canonical-extra.md" ] && [ ! -e "$HO/beta-canonical.md" ] && ! has "$out" 'NEEDS-JUDGMENT' \
   && ok "leaves another seat's handoff, a longer name's and a draft alone, unreported" \
   || bad "place --seat touched or reported another file" "$out"

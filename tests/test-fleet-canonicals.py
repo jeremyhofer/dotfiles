@@ -3292,9 +3292,9 @@ def test_status_reports_staged_handoffs_nobody_placed(fx):
     chk("2 staged handoff(s)" in out, "the count reflects real orphans only", "orphan count wrong: %s" % out)
 
 
-# A seat that stages twice in a few minutes leaves two staged handoffs. `place` places the newest only.
-# `status` names the older ones on one SUPERSEDED line, so the hub does not read them as handoffs that still
-# count, and they are no fault.
+# A seat that stages twice in a few minutes leaves two staged handoffs, the newer naming the older on its
+# Supersedes line. `place` places both, older first. `status` marks the older SUPERSEDED, naming the newer, so
+# the hub does not read it as a second handoff that still counts (2026-12-19: it asked the seat).
 def test_status_marks_a_staged_handoff_a_newer_staged_one_supersedes(fx):
     up = fx.T / "fc-superseded"
     staging = up / "state" / "handoff-staging"
@@ -3306,21 +3306,24 @@ def test_status_marks_a_staged_handoff_a_newer_staged_one_supersedes(fx):
                                   "FLEET_HANDOFFS_SEARCH": up / "prog"})
         return r, [l for l in r.out.splitlines() if l.startswith("handoff")]
 
-    tail = "  (older than the newest of the seat; place never places them)"
     old, mid, new = ("2026-12-19-23%02d-alpha-canonical-park.md" % m for m in (10, 20, 30))
-    (staging / old).write_text("# Park\n")
-    (staging / mid).write_text("# Park, again\n")
+    (staging / old).write_text("# Park\n\nSupersedes `2026-12-18-0900-alpha-canonical-park.md`\n")
+    (staging / mid).write_text("# Park\n\nSupersedes `%s`.\n" % old)
     r, lines = ufc()
-    chk("handoff SUPERSEDED  alpha-canonical: %s%s" % (old, tail) in lines,
-        "the older of two staged handoffs is named superseded", "\n".join(lines))
+    chk("handoff SUPERSEDED  %s  (by %s, also staged; place places both, oldest first)" % (old, mid) in lines,
+        "the older of two staged handoffs is marked superseded and names the newer", "\n".join(lines))
     chk("handoff UNPLACED  %s" % mid in lines and not any(l.startswith("handoff UNPLACED  %s" % old) for l in lines),
         "the newer is UNPLACED and the older is not", "\n".join(lines))
-    chk("handoff UNPLACED  1 staged handoff(s) are machine-local only -- place them in %s"
-        % (up / "prog" / "handoffs") in lines, "the count holds the one that counts", "\n".join(lines))
-    (staging / new).write_text("# Park, a third time\n")
+    chk("handoff UNPLACED  1 staged handoff(s) are machine-local only -- place them in %s; 1 superseded one(s) "
+        "go with them" % (up / "prog" / "handoffs") in lines, "the count holds the one that counts, and names the "
+        "superseded apart", "\n".join(lines))
+    chk(r.rc != 0, "a superseded staged handoff is still machine-local, so status stays unhealthy", r.rc)
+    # A chain of three: each older one is superseded by the next.
+    (staging / new).write_text("# Park\n\nSupersedes `%s`.\n" % mid)
     r, lines = ufc()
-    chk("handoff SUPERSEDED  alpha-canonical: %s %s%s" % (old, mid, tail) in lines
-        and "handoff UNPLACED  %s" % new in lines, "one line names both older ones", "\n".join(lines))
+    chk("handoff SUPERSEDED  %s  (by %s, also staged; place places both, oldest first)" % (mid, new) in lines
+        and "handoff SUPERSEDED  %s  (by %s, also staged; place places both, oldest first)" % (old, mid) in lines
+        and "handoff UNPLACED  %s" % new in lines, "a chain of three marks the two older", "\n".join(lines))
     # The counter-arm: a predecessor already placed in the tree is not a staged one, so nothing is marked; and
     # an unrelated staged handoff that names nothing staged stays UNPLACED.
     for f in (old, mid, new):
@@ -4202,43 +4205,6 @@ def test_up_dates_a_replaced_file_that_no_placement_commit_describes(fx, ua, how
     r = ua.fc("up", "zeta-canonical", "--dry-run")
     chk(r.rc == 0 and seq(r.out, "would start", "zeta-canonical") and "REFUSED" not in r.out,
         "a replaced file %s is dated by what it holds" % how, "rc=%s: %s" % (r.rc, r.out))
-
-
-def _typo_beside_a_newer_park(fx, ua):
-    """A park placed, a newer one staged, then a typo fix committed to the placed text."""
-    ua.fresh(ua.g.gh2 / "zeta-canonical.md")
-    f = _placements(fx, ua, (ua.start + 200, ua.start + 100))
-    newer = ua.g.staged(ua.start + 600)
-    ua.g.gdoc(newer)
-    f.write_text("park 0, a typo fixed\n")
-    fx.hcommit(ua.g.gh2, f.name, ua.start + 900)
-    ua.transcript(ua.start + 900, 3)
-    return f, newer
-
-
-def _searching_the_tree(fx, ua, *args):
-    """The fixture's search tree holds its own staging folder, which would read every staged file as placed."""
-    return ua.fc(*args, env={"FLEET_HANDOFFS_SEARCH": ua.g.gh2})
-
-
-@pytest.mark.parametrize("pointed", ["the staged park", "the one file"])
-def test_up_refuses_where_place_cannot_tell_which_handoff_is_newer(fx, ua, pointed):
-    f, newer = _typo_beside_a_newer_park(fx, ua)
-    ua.g.set_ptr(fx.now - 60, state=ua.g.gs2, target=newer if pointed == "the staged park" else f)
-    r = _searching_the_tree(fx, ua, "up", "zeta-canonical", "--dry-run")
-    chk(r.rc != 0 and "two handoffs exist" in r.out and "place --seat zeta-canonical --over" in r.out
-        and str(newer) in r.out and "a NEWER handoff exists" not in r.out,
-        "the gate says both exist and prints place's routes", "rc=%s: %s" % (r.rc, r.out))
-
-
-def test_the_marked_copy_route_passes_the_gate(fx, ua):
-    f, newer = _typo_beside_a_newer_park(fx, ua)
-    ua.g.set_ptr(fx.now - 60, state=ua.g.gs2, target=newer)
-    newer.write_text("> **SUPERSEDED**\n" + newer.read_text())
-    ua.fc("handoff", "zeta-canonical", "--set", str(f))
-    r = _searching_the_tree(fx, ua, "up", "zeta-canonical", "--dry-run")
-    chk(r.rc == 0 and seq(r.out, "would start", "zeta-canonical") and "REFUSED" not in r.out,
-        "the gate passes once the staged copy is marked and the pointer set", "rc=%s: %s" % (r.rc, r.out))
 
 
 def test_up_sees_a_newer_park_that_was_placed_as_the_seats_one_file(fx, ua):

@@ -62,25 +62,8 @@ Nothing to do.
 - The `builder`, `checker` and `critic` agents each keep scratch files in their own folder.
 - The worktree, parking and fleet skills say when a removal list is due, how to follow a seat and how a hold for an
   apply is announced. Smaller fixes are in the config, context-file, scratch, Nx, shell and handing-over skills.
-
-## 2026-12-23 (`place` takes only a seat's newest staged handoff and replaces no text kept nowhere else; nothing to do)
-
-Nothing to do. This changes what the 2026-12-22 entry on one handoff file says about `place`. `place --seat` places one
-seat's handoff.
-
-- `place` puts only the newest staged handoff of a seat in `<seat>.md`, never an older one. Older staged copies stay in
-  staging; `place` and `status` name them. A refused newest one leaves the file and the pointer as they were. A staged copy
-  marked `> **SUPERSEDED**` or `> **PLACED**` is left out, and the newest unmarked one is the candidate.
-- `place` replaces no text in `<seat>.md` that is in no commit and in no staged copy, with `place-commit` on or off. That
-  covers an untracked file, uncommitted edits, text added with `git add` and a half-written file. It says `NOT-PLACED`
-  and gives the command that keeps the text aside.
-- **A later commit to `<seat>.md` that names no handoff stops a staged handoff until someone decides.** A typo fix or a
-  bulk reformat is such a commit. `place` says `NEEDS-JUDGMENT`, and `up`, `down` and `refresh` refuse the seat. If the
-  staged one is newer, run `place --seat <name> --over <commit>`. If the file is newer, mark the staged copy
-  `> **SUPERSEDED**`, and run `handoff <name> --set <seat>.md` where the pointer names it.
-- A `placed:` line counts only in a commit that `place` made, stamped no later than that commit.
-- `place --dry-run` gives the same verdicts and exit status as `place`. `status` also reports a `<seat>.md` that holds an
-  older handoff than its last commit names, and a pointer at a missing `<seat>.md`.
+- The entry on the sandbox lock has a check that asks tmux whether its server is gone. If it says
+  `server exited unexpectedly`, run the check again.
 
 ## 2026-12-22 (`worktree-removable` lists fewer worktrees; a sandboxed session gets no command; nothing to do)
 
@@ -567,8 +550,7 @@ layer's fragment, as `declared.sandbox.filesystem.allowRead`. Where the machine'
 
   The second command must fail with one of two answers, and both are good. `no server running on` and
   that socket: the server is gone. `error connecting to` and that socket, with
-  `(No such file or directory)`: there is no socket there. If it says `server exited unexpectedly`,
-  run the check again. A server started with `-L` or
+  `(No such file or directory)`: there is no socket there. A server started with `-L` or
   `-S` has another socket: `ls /tmp/tmux-$(id -u)/` lists the `-L` ones.
 - The hints that named `systemctl --user` (`fleet-canonicals`, `fleet-canonicals-queue`, `ntfy-inbox`)
   and skill `fault-isolation` now name `machine-log state <unit>`. They add that a session without
