@@ -4204,6 +4204,43 @@ def test_up_dates_a_replaced_file_that_no_placement_commit_describes(fx, ua, how
         "a replaced file %s is dated by what it holds" % how, "rc=%s: %s" % (r.rc, r.out))
 
 
+def _typo_beside_a_newer_park(fx, ua):
+    """A park placed, a newer one staged, then a typo fix committed to the placed text."""
+    ua.fresh(ua.g.gh2 / "zeta-canonical.md")
+    f = _placements(fx, ua, (ua.start + 200, ua.start + 100))
+    newer = ua.g.staged(ua.start + 600)
+    ua.g.gdoc(newer)
+    f.write_text("park 0, a typo fixed\n")
+    fx.hcommit(ua.g.gh2, f.name, ua.start + 900)
+    ua.transcript(ua.start + 900, 3)
+    return f, newer
+
+
+def _searching_the_tree(fx, ua, *args):
+    """The fixture's search tree holds its own staging folder, which would read every staged file as placed."""
+    return ua.fc(*args, env={"FLEET_HANDOFFS_SEARCH": ua.g.gh2})
+
+
+@pytest.mark.parametrize("pointed", ["the staged park", "the one file"])
+def test_up_refuses_where_place_cannot_tell_which_handoff_is_newer(fx, ua, pointed):
+    f, newer = _typo_beside_a_newer_park(fx, ua)
+    ua.g.set_ptr(fx.now - 60, state=ua.g.gs2, target=newer if pointed == "the staged park" else f)
+    r = _searching_the_tree(fx, ua, "up", "zeta-canonical", "--dry-run")
+    chk(r.rc != 0 and "two handoffs exist" in r.out and "place --seat zeta-canonical --over" in r.out
+        and str(newer) in r.out and "a NEWER handoff exists" not in r.out,
+        "the gate says both exist and prints place's routes", "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_the_marked_copy_route_passes_the_gate(fx, ua):
+    f, newer = _typo_beside_a_newer_park(fx, ua)
+    ua.g.set_ptr(fx.now - 60, state=ua.g.gs2, target=newer)
+    newer.write_text("> **SUPERSEDED**\n" + newer.read_text())
+    ua.fc("handoff", "zeta-canonical", "--set", str(f))
+    r = _searching_the_tree(fx, ua, "up", "zeta-canonical", "--dry-run")
+    chk(r.rc == 0 and seq(r.out, "would start", "zeta-canonical") and "REFUSED" not in r.out,
+        "the gate passes once the staged copy is marked and the pointer set", "rc=%s: %s" % (r.rc, r.out))
+
+
 def test_up_sees_a_newer_park_that_was_placed_as_the_seats_one_file(fx, ua):
     ua.fresh(ua.good)
     _placements(fx, ua, (ua.start + 1000, ua.start + 900))

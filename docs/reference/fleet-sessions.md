@@ -178,7 +178,7 @@ say that, and it adds no name to the line.
 | --- | --- | --- | --- |
 | `~/.config/fleet-canonicals/config` | the private layer | the five settings below, the request queue's keys, and `fleet-slot`'s `slot-arbiter` ("Before a director runs") | with the private layer |
 | `$FLEET_STATE/<name>.handoff` | `handoff --set`, `stage`, `place`, `--stub` | the pointer: the handoff's absolute path, then `# set-at <epoch seconds>` | no |
-| `$FLEET_STATE/handoff-staging/YYYY-MM-DD-HHMM-<name>-park.md` (or `-checkpoint.md`) | `stage` | staged handoffs; `place` removes one only when its content is in a commit of the placed copy and no pointer names it | no |
+| `$FLEET_STATE/handoff-staging/YYYY-MM-DD-HHMM-<name>-park.md` (or `-checkpoint.md`) | `stage` | staged handoffs; `place` removes one only when its content is in a commit of the placed copy and no pointer names it. It keeps the newest of a seat that the file still needs, and all copies of a seat whose file is wrong | no |
 | `$FLEET_STATE/<name>.follows` | `stage` (a park) | the draft's "What follows this park" line, replaced by each park; `status` shows it beside the seat while it is stopped | no |
 | `$FLEET_STATE/stub-handoffs/YYYY-MM-DD-HHMMSS-<name>-stub.md` | `down`/`refresh --stub` | a generated "nothing to inherit" handoff; never placed | no |
 | `$FLEET_STATE/<name>.launches` (`adhoc.launches` for every ad hoc session) | `up`, `start`, `init`, `refresh`, `adhoc`, `resume --fork` without `--prompt` | a SHA-256 of each launch text, the last 5 (20 for ad hoc); mode 0600; the presence mark reads it | no |
@@ -435,15 +435,21 @@ than the launch directory and its repository root.
    `place-commit` on or off:
 
    - An older staged handoff is never placed. It stays in staging, and `place` and `status` name it.
-     "Newest" is by the stamp in the name, and counts what `<name>.md` holds or held. Of two in one
-     minute, the one the pointer names is the newer.
+     "Newest" is by the stamp in the name, and counts the handoff in force. Of two in one minute, the
+     one the pointer names is the newer. A staged copy marked `> **SUPERSEDED**` or `> **PLACED**` is
+     left out.
+   - In force is what `<name>.md` or HEAD's copy holds, and what the last commit that `place` made
+     for the file names. A `placed:` line in any other commit counts for nothing.
    - A refused newest one leaves the file and the pointer as they were (`NOT-PLACED`, exit 1). A
      commit gate, a folder that cannot be written and an ignored file each refuse it.
    - Text in `<name>.md` or in Git's index that is in no commit and in no staged copy refuses it too.
      The line gives the command that keeps the text aside.
    - A last commit that names no handoff and was made after the staged one leaves the order unknown
-     (`NEEDS-JUDGMENT`). After reading both, run `place --seat <name> --over <commit>` to place the
-     staged one, or `--keep <commit>` to keep the file. Neither restamps the pointer.
+     (`NEEDS-JUDGMENT`), and `up`, `down` and `refresh` refuse the seat. Read both.
+   - If the staged one is newer, run `place --seat <name> --over <commit>`. It restamps nothing.
+   - If the file is newer, mark each staged copy the line names with `> **SUPERSEDED**`. Where the
+     pointer names one, run the `handoff --set` command it gives. You have judged the file current, so
+     that new `set-at` stamp is honest.
    - `place` and `status` report a `<name>.md` that holds an older handoff than its last commit
      names, and a pointer at a missing `<name>.md`.
 
@@ -457,7 +463,7 @@ than the launch directory and its repository root.
    Last, on every run, it removes each staging copy that nothing can need: one whose exact content
    is in a commit of its placed copy (`<name>.md` or the dated file; any commit, so a file that was
    replaced or amended since still counts) and that no pointer names. The newest of a seat stays
-   beside an older copy when no `placed:` line says what `<name>.md` holds. A seat whose `<name>.md`
+   beside an older copy, or a file with other text, when no commit of `place` names it. A seat whose `<name>.md`
    is reported wrong keeps all its copies. It prints `removed` per
    file (`would remove` on a dry run) and one `kept <n>` line, and a dry run says why for each.
    A copy whose content is in no commit holds text the handoffs repository never received: an older

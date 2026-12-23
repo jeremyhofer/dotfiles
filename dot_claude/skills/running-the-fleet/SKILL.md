@@ -22,7 +22,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   presence mark's age in whole minutes (section 2). It exits 0 only when every seat is `OK` or off.
 - `status` prints `handoff UNPLACED` for a seat's newest staged handoff until it is placed. It names that
   seat's older copies on one `handoff SUPERSEDED` line. `place` never places those, so do not act on them.
-  A `handoff WRONG` line says what is wrong with `<name>.md`, with the command that mends it.
+  A `handoff WRONG` line says what is wrong with `<name>.md`, with the command to run. Where `place` says
+  `NEEDS-JUDGMENT`, or a start says two handoffs exist, read both and run the route that it prints.
 - `fleet-canonicals list` prints every seat the fleet record declares, with what it owns and where it runs.
 - From inside a sandbox the line is only as good as the session list Claude Code returns. Where it disagrees with a
   terminal, the terminal is right.
