@@ -242,29 +242,39 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
 
 Don't ask only whether a seat has work. Ask why it is idle, and whether it has nothing at all that it may work on.
 
-A seat does steps 1 and 3 to 6 itself, before it goes idle. The director checks the seat's reason at each wake, and
-before each report to the human that calls a seat idle. When the reason doesn't hold, the director runs the steps
-itself, step 2 included.
+A seat takes the steps before it goes idle. The director checks its reason at each wake, and before each report to the
+human that calls a seat idle. When the reason doesn't hold, the director runs the steps. It thinks them through for that
+seat, lifts what step 2 allows and orders the seat to do the rest. It never lands, builds or drafts in the seat's
+project itself.
 
-1. **Land first.** What has the seat built and not landed? Name what each branch waits for. Split off the part that
-   waits for nobody, and land it. The usual wait is the director's own word to land. The director looks first at what
-   waits on it, and answers all of those in one message.
-2. **Test the wait.** Who set it: the human, a rule, a date or the director? Lift one of the director's own when its
-   reason has passed. A wait set only for the order's sake is no reason. This step never lifts a security stop, a wait
-   that protects data, or a wait that the human set.
+Section 5's context levels come first. At a level where a waiting seat parks, the seat parks and gives
+its reason in its handoff.
+
+1. **Land first.** What has the seat built and not landed, and what does each branch wait for? Split off the part that
+   waits for nobody, and land it as its repository or launch lines rule. Where that rule wants the director's word, ask
+   for it and name the branch: that is the usual wait. The director looks first at the branches that wait on the
+   director's word. It answers all of them in one message.
+2. **Test the wait.** Who set it (the human, a rule, a date or the director), and does it still stand? The seat reports a
+   wait whose reason or date has passed to whoever set it. Only the director lifts one, only its own, and only once that
+   reason or date has passed. A wait set only to keep a planned sequence is no reason. Never lift a security stop, a wait
+   that protects data or one the human set.
 3. **Resequence.** Can the work behind the wait be built on a branch, or cut loose from it? Can one step of the human's
    free more if it comes earlier?
-4. **Start the next agreed piece,** in the order of the seat's `INTENT.md`, where its context level allows (section 5).
-   While two or more of the seat's branches wait to land, start no new stream. Take work that needs no branch: a review, a
-   design, a measurement, or a fix on one of those branches.
-5. **Prepare.** Draft the goals page or the decision that frees the most work. At most three pages for each project
-   wait for the human.
-6. **Only then is it idle.** Give a reason with four parts: the task, what it waits for, what was tried, and when to
-   look again. "Waits on the human" alone is no reason: name the act, the question or the page that is waited for. If
-   nothing comes before the next day, stop the seat, with its return named.
+4. **Start the next agreed piece:** one already in the register's order (`INTENT.md`), the next first. A stream is
+   work with its own branch. While two or more of the seat's branches wait to land, start no new stream. Take work that
+   needs no new branch: a review, a design, a measurement or a fix on those branches.
+5. **Prepare.** Draft the goals page or the decision that frees the most work. A goals page puts a big piece of work's aims
+   to the human. At most three pages for each project wait for the human. Where three already wait, draft none.
+6. **Only then is it idle.** Give a reason with four parts: the task, what it waits for, what was tried, and when to look
+   again. "Waits on the human" alone is no reason: name the act, the question or the page that is waited for. If what it
+   waits for can't come before the next morning, park with line (2) and name the return. Section 3
+   has the stop that follows.
 
-A seat that stays up sends the reason in a message to whoever its launch lines name for its reports. A seat that stops
-parks and writes the reason in its handoff (skill `parking-and-handoff`, "What follows the park").
+A seat that stays up sends the reason in a message to whoever its launch lines name for its reports. A seat that parks
+writes it in its handoff, below the line that opens "What follows this park". The rules for that line are under the
+heading "What follows the park" in skill `parking-and-handoff`. The director reads the reason in the message or the
+handoff. Where it went to a program manager, that seat passes it on, or the director asks that seat. Where the director
+finds no reason, it asks the idle seat.
 
 ## 6. The timing slot, and the load on a machine
 
