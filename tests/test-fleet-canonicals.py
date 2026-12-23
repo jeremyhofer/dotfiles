@@ -5829,7 +5829,7 @@ def seat(rows):
     q.agents = lambda *a: rows
     return q.take_snapshot("h", ["beta-canonical"], {})["seats"]["beta-canonical"]["pids"]
 emit({"unlisted": q.live_pid_entries("beta-canonical"), "gone": q.process_gone("beta-canonical", "sess-a"),
-      "statuses": q.pid_record_statuses("beta-canonical", "sess-a"), "snapshot": [seat([row]), seat([]), seat(None)],
+      "statuses": [d["status"] for _f, d in q.read_pid_records() if d.get("name") == "beta-canonical"], "snapshot": [seat([row]), seat([]), seat(None)],
       "clean": sorted(mod.live_process_names("beta-canonical"))})
 """
 

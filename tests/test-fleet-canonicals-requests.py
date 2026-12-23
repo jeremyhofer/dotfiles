@@ -42,10 +42,11 @@ PARITY AND MUTANTS
 Each check of the shell suite is kept: its label is the message of the assertion that replaced it,
 and tests/test-fleet-canonicals-requests.parity.md maps every label to a pytest id.
 
-A MUTANT is a copy of the queue with one exact find-and-replace that disables one check on purpose.
-MUTANTS (at the end of this file) lists each with the test that must fail against it; the meta-test
-runs that test against that copy in a child pytest, via FLEET_CANONICALS_QUEUE (the variable
-`fleet-canonicals` itself reads to find the queue, and that the cases here use to load it). A check
+A MUTANT is a copy of the queue (for WAIT_MUTANTS, of fleet-wait) with one exact find-and-replace that
+disables one check on purpose. MUTANTS (at the end of this file) lists each with the test that must fail
+against it; the meta-test runs that test against that copy in a child pytest, via FLEET_CANONICALS_QUEUE
+(the variable `fleet-canonicals` itself reads to find the queue, and that the cases here use to load it;
+for fleet-wait, FLEET_WAIT_BIN). A check
 whose test has never been seen to fail is of unknown value; the table is how each is seen to fail.
 The mutants run only in the nightly run (RUN_MUTANTS=1, `tests/apply-suites.py nightly`); a normal run through
 this file's own entry point deselects the tests marked `mutant`.
@@ -341,6 +342,7 @@ class Fleet:
             monkeypatch.setenv(k, str(v))
         self.path = env["PATH"]
         self.q = load_queue()
+        self.default_seats = {}
         # Every machine runs the snapshot timer, and a missing snapshot refuses (since 2026-11-17), so
         # each case starts with a fresh one holding no seats: a seat it does not list is read
         # directly, as before the snapshot existed. It is retaken before each run, as the timer
@@ -352,9 +354,16 @@ class Fleet:
 
     def _default_snapshot(self):
         tmp = Path(str(self.snap) + ".fixture")
-        tmp.write_text(json.dumps({"version": 1, "takenAt": int(time.time()), "seats": {},
+        tmp.write_text(json.dumps({"version": 1, "takenAt": int(time.time()), "seats": self.default_seats,
                                    self.DEFAULT_SNAPSHOT_MARK: True}))
         tmp.replace(self.snap)
+
+    def ran_before(self, *names):
+        """Each seat NAME (without `-canonical`) ran and its process is gone: the default snapshot holds
+        the session it was last seen in. A stop of a seat with no row, record or such session waits."""
+        for n in names:
+            self.default_seats[n + "-canonical"] = {"state": "dead", "why": "fixture", "lastSessionIds": ["s-" + n]}
+        self._default_snapshot()
 
     def _retake_default_snapshot(self):
         """Retake the default snapshot if it is still the one in place; True when it was retaken.
@@ -3158,6 +3167,7 @@ def test_serve_a_pass_that_outlasts_snapshot_max_age_still_reads_a_fresh_snapsho
 
 
 def test_serve_self_refresh(fleet):
+    fleet.ran_before("alpha", "beta")
     fleet.plant("r-self", "refresh", "alpha-canonical", "alpha-canonical")
     fleet.plant("r-hubr", "refresh", "beta-canonical", "director-canonical")
     fleet.serve()
@@ -3170,6 +3180,7 @@ def test_serve_self_refresh(fleet):
 
 
 def test_serve_self_down_is_allowed(fleet):
+    fleet.ran_before("alpha")
     fleet.plant("r-selfdown", "down", "alpha-canonical", "alpha-canonical")
     fleet.serve()
     fleet.expect("r-selfdown", "done", "", "a canonical may still request its own down")
@@ -3180,6 +3191,7 @@ def test_serve_request_own_verbs(fleet):
     # "we only have director perform refreshes ... so there is a mediator"), while a request-any
     # seat keeps its own refresh, which allow-self-refresh and an empty never-touch then let through.
     fleet.set_config("request-own-verbs = up resume init\nnever-touch =\nallow-self-refresh = true")
+    fleet.ran_before("alpha", "director")
     fleet.plant("r-ownref", "refresh", "alpha-canonical", "alpha-canonical")
     fleet.plant("r-owndown", "down", "beta-canonical", "beta-canonical")
     fleet.plant("r-ownup", "up", "gamma-canonical", "gamma-canonical")
@@ -3392,6 +3404,7 @@ def _usage_files(fleet, first, second, resets_first, resets_second, written=None
 
 
 def test_serve_usage(fleet):
+    fleet.ran_before("beta", "gamma")
     later = int(time.time()) + 86400
     _usage_files(fleet, 12, 85, later, later)
     fleet.plant("r-u1", "up", "alpha-canonical", "alpha-canonical")
@@ -3519,6 +3532,7 @@ def test_serve_usage_override_reader_missing(fleet):
 def test_serve_trust(fleet):
     fleet.trust_rc.write_text("1\n")
     fleet.trust_names.write_text("beta\ngamma\n")
+    fleet.ran_before("gamma")
     fleet.plant("r-t1", "up", "beta-canonical", "beta-canonical")
     fleet.plant("r-t2", "up", "alpha-canonical", "alpha-canonical")
     fleet.plant("r-t3", "down", "gamma-canonical", "gamma-canonical")
@@ -3537,21 +3551,27 @@ def test_serve_trust_unknown_state_fails_closed(fleet):
 
 # ================================================================= serve: working
 
+# What the runner's result says admitted a stop (`admitted`).
+GONE_NOTE = "no process of the seat runs: no pid record, and the daemon roster lists no worker"
+BETWEEN_NOTE = "each process of the seat is between turns, with no unfinished subagent"
+
 def test_serve_working_waits_until_the_session_is_idle(fleet):
-    fleet.live_row("aaaa1111", "alpha-canonical", "working", "s-alpha"); fleet.transcript("s-alpha", "ended")
+    fleet.live_row("aaaa1111", "alpha-canonical", "working", "s-alpha"); fleet.transcript("s-alpha", "working")
+    fleet.pid_for(FAKE_PID, "alpha-canonical", "s-alpha", "busy")
     fleet.live_row("bbbb2222", "beta-canonical", "done", "s-beta"); fleet.transcript("s-beta", "working")
+    fleet.pid_for(FAKE_PID - 1, "beta-canonical", "s-beta", "idle")
     fleet.live_row("cccc3333", "gamma-canonical", "done", "s-gamma"); fleet.transcript("s-gamma", "ended")
     fleet.plant("r-w1", "down", "alpha-canonical", "alpha-canonical")
     fleet.plant("r-w2", "refresh", "beta-canonical", "director-canonical")
     fleet.plant("r-w3", "down", "gamma-canonical", "gamma-canonical")
     fleet.serve()
-    fleet.expect("r-w1", "waiting", "working", "down waits while the listing reports the session working")
+    fleet.expect("r-w1", "waiting", "working", "down waits while the session's record says busy")
     fleet.expect("r-w2", "waiting", "working", "refresh waits while the transcript's last turn has not ended")
     assert (fleet.qp("r-w1", "request")).is_file() and (fleet.qp("r-w2", "request")).is_file() \
         and not (fleet.qp("r-w1", "served")).exists(), "a waiting request stays queued: %s" % sorted(p.name for p in fleet.Q.iterdir())
     fleet.expect("r-w3", "done", "", "down of an idle session whose turn ended runs")
-    assert fleet.result("r-w3", "admitted") == "listed 'done'; its last turn ended", \
-        "...its result names the listed state that admitted it: %s" % fleet.result("r-w3", "admitted")
+    assert fleet.result("r-w3", "admitted") == GONE_NOTE, \
+        "...its result names what admitted it: %s" % fleet.result("r-w3", "admitted")
     calls = fleet.claude_calls()
     assert "rm cccc3333" in calls and "aaaa1111" not in calls and "bbbb2222" not in calls, \
         "only the idle session's row was removed: %s" % calls
@@ -3570,16 +3590,18 @@ def test_serve_working_waits_until_the_session_is_idle(fleet):
     fleet.serve()
     fleet.expect("r-w2", "done", "", "a waiting refresh is served once the transcript's turn has ended")
     fleet.expect("r-w1", "waiting", "working", "a request for a session still working keeps waiting")
-    fleet.edit_rows(lambda r: r.update(state="idle") if r["id"] == "aaaa1111" else None)
+    fleet.transcript("s-alpha", "ended")
+    fleet.pid_for(FAKE_PID, "alpha-canonical", "s-alpha", "idle")
     fleet.serve()
-    fleet.expect("r-w1", "done", "", "a waiting down is served once the listing reports the session idle")
+    fleet.expect("r-w1", "done", "", "a waiting down is served once the record says idle, whatever the listing says")
     assert len(audit_for(fleet, "r-w1")) == 1, \
         "a request that waited gets one audit line, when it is served: %s" % fleet.audit_lines()
 
 
 def test_serve_a_waiting_request_past_max_age_is_refused_stale(fleet):
     fleet.set_config("allow-self-refresh = true")
-    fleet.live_row("ffff6666", "alpha-canonical", "working", "s-alpha"); fleet.transcript("s-alpha", "ended")
+    fleet.live_row("ffff6666", "alpha-canonical", "working", "s-alpha"); fleet.transcript("s-alpha", "working")
+    fleet.pid_for(FAKE_PID, "alpha-canonical", "s-alpha", "busy")
     fleet.plant("r-w6", "refresh", "alpha-canonical", "alpha-canonical", 590)
     fleet.serve()
     fleet.expect("r-w6", "waiting", "working", "a self-refresh while working waits")
@@ -3591,18 +3613,21 @@ def test_serve_a_waiting_request_past_max_age_is_refused_stale(fleet):
         "the stale refusal names the wait and consumes the request: %s" % detail
 
 
-def test_serve_an_unreadable_transcript_refuses_a_stop(fleet):
+def test_serve_an_unreadable_transcript_keeps_a_stop_waiting(fleet):
     fleet.live_row("dddd4444", "alpha-canonical", "done", "s-missing")
+    fleet.pid_for(FAKE_PID, "alpha-canonical", "s-missing", "busy")
     fleet.plant("r-w4", "down", "alpha-canonical", "alpha-canonical")
     fleet.serve()
-    fleet.expect("r-w4", "refused", "working", "an unreadable transcript refuses a stop (fail closed)")
+    fleet.expect("r-w4", "waiting", "working", "an unreadable transcript keeps a stop waiting (fail closed)")
+    assert "transcript" in fleet.result("r-w4", "detail") and fleet.claude_calls() == "", fleet.result_doc("r-w4")
 
 
-def test_serve_an_unreadable_sessions_list_refuses_a_stop(fleet):
+def test_serve_an_unreadable_sessions_list_keeps_a_stop_waiting(fleet):
     fleet.mp.setenv("FLEET_AGENTS_JSON_CMD", "false")
     fleet.plant("r-w5", "down", "alpha-canonical", "alpha-canonical")
     fleet.serve()
-    fleet.expect("r-w5", "refused", "working", "an unreadable sessions list refuses a stop (fail closed)")
+    fleet.expect("r-w5", "waiting", "working", "an unreadable sessions list keeps a stop waiting (fail closed)")
+    assert "sessions list" in fleet.result("r-w5", "detail"), fleet.result_doc("r-w5")
 
 
 def test_serve_blocked_without_waiting_for_waits_and_says_so(fleet):
@@ -3610,6 +3635,13 @@ def test_serve_blocked_without_waiting_for_waits_and_says_so(fleet):
     fleet.plant("r-bl", "down", "alpha-canonical", "alpha-canonical")
     fleet.serve()
     fleet.expect("r-bl", "waiting", "working", "a blocked session's stop waits")
+    assert "roster lists a running worker" in fleet.result("r-bl", "detail"), \
+        "with no record the reason names the roster worker: %s" % fleet.result("r-bl", "detail")
+    # The same with the worker's record: idle between turns, and blocked with no park since it started.
+    fleet.pid_for(FAKE_PID, "alpha-canonical", "s-bl", "idle")
+    _park_pointer_at(fleet, TRANSCRIPT_START)
+    fleet.serve()
+    fleet.expect("r-bl", "waiting", "working", "a blocked session that has not parked waits")
     assert "no waitingFor" in fleet.result("r-bl", "detail"), \
         "the reason names a blocked state with no waitingFor: %s" % fleet.result("r-bl", "detail")
 
@@ -3624,7 +3656,7 @@ def test_serve_parked_blocked_session_is_served(fleet):
     fleet.serve()
     fleet.expect("r-pk1", "done", "", "blocked with no waitingFor, idle by its own record and parked since it started, is served")
     adm = fleet.result("r-pk1", "admitted")
-    assert "'blocked'" in adm and "parked" in adm, "...its result says the parked path admitted it: %s" % adm
+    assert adm == BETWEEN_NOTE, "...its result says the process is between turns: %s" % adm
 
 
 def test_serve_blocked_session_whose_record_is_busy_waits(fleet):
@@ -3638,6 +3670,12 @@ def test_serve_blocked_session_whose_record_is_busy_waits(fleet):
     fleet.expect("r-pk2", "waiting", "working", "the same, but its own record says busy, still waits")
     detail = fleet.result("r-pk2", "detail")
     assert "not idle" in detail, "...and the reason says the session's record is not idle: %s" % detail
+    # Idle again, and still no park since it started: the blocked row holds it, with what it asked.
+    fleet.pid_for(5102, "alpha-canonical", "s-pk", "idle")
+    _park_pointer_at(fleet, TRANSCRIPT_START)
+    fleet.serve()
+    fleet.expect("r-pk2", "waiting", "working", "idle but blocked and not parked still waits")
+    detail = fleet.result("r-pk2", "detail")
     assert "asked: Decide: footer basis" in detail, "...and quotes what its last turn asked: %s" % detail
 
 
@@ -3972,14 +4010,23 @@ def test_serve_stopped_but_the_roster_lists_a_worker_waits(fleet):
         "...and the reason names the roster worker: %s" % fleet.result("r-st2", "detail")
 
 
-def test_serve_stopped_but_a_live_pid_record_holds_the_name_waits(fleet):
+def test_serve_stopped_row_beside_another_idle_process(fleet):
+    """Each process of the seat must pass. One in a turn holds the request. An idle one that has run no
+    turn passes, so the stop goes ahead, and the refresh then fails on the name it still holds."""
     fleet.live_row("st000003", "alpha-canonical", "blocked", "s-st"); fleet.transcript("s-st", "ended")
     fleet.pid_for(5301, "alpha-canonical", "s-other", "idle")
+    fleet.transcript("s-other", "working")
     fleet.plant("r-st3", "refresh", "alpha-canonical", "director-canonical")
     fleet.serve()
-    fleet.expect("r-st3", "waiting", "working", "the same, but a live pid record holds the name: waits")
-    assert "live process still holds the name" in fleet.result("r-st3", "detail"), \
+    fleet.expect("r-st3", "waiting", "working", "the same, but another live process of the name is in a turn: waits")
+    assert "pid 5301" in fleet.result("r-st3", "detail"), \
         "...and the reason names the live process: %s" % fleet.result("r-st3", "detail")
+    (fleet.transcripts / "s-other.jsonl").unlink()
+    fleet.mp.setenv("PATH", str(fleet.S / "fast") + os.pathsep + os.environ["PATH"])
+    fleet.serve()
+    fleet.expect("r-st3", "failed", "", "an idle process that has run no turn passes, and the verb finds the name held")
+    assert "was stopped but a live process still holds the name" in fleet.result("r-st3", "output"), \
+        fleet.result("r-st3", "output")
 
 
 def test_serve_stopped_but_never_parked_waits(fleet):
@@ -4095,8 +4142,7 @@ def test_serve_stuck_working_row_with_an_idle_record_and_an_ended_turn_is_served
     fleet.serve()
     fleet.expect("r-wk1", "done", "", "a working row with an idle pid record and an ended turn is served")
     adm = fleet.result("r-wk1", "admitted")
-    assert "'working'" in adm and "idle" in adm and "ended" in adm, \
-        "...its result says the stuck-working path admitted it: %s" % adm
+    assert adm == BETWEEN_NOTE, "...its result says the process is between turns: %s" % adm
 
 
 def test_serve_working_row_whose_record_says_shell_waits(fleet):
@@ -4107,8 +4153,8 @@ def test_serve_working_row_whose_record_says_shell_waits(fleet):
     fleet.serve()
     fleet.expect("r-wk2", "waiting", "working", "a working row whose pid record says shell waits")
     detail = fleet.result("r-wk2", "detail")
-    assert "'shell'" in detail and "not idle" in detail and fleet.claude_calls() == "", \
-        "...the reason names the pid record's status and nothing was stopped: %s; claude: %s" % (detail, fleet.claude_calls())
+    assert "background command still runs" in detail and "has not parked" in detail and fleet.claude_calls() == "", \
+        "...the reason names the background command and nothing was stopped: %s; claude: %s" % (detail, fleet.claude_calls())
 
 
 def test_serve_working_row_with_an_idle_record_but_an_unfinished_turn_waits(fleet):
@@ -4121,11 +4167,12 @@ def test_serve_working_row_with_an_idle_record_but_an_unfinished_turn_waits(flee
         "...the reason names the transcript: %s" % fleet.result("r-wk3", "detail")
 
 
-def test_serve_working_row_with_no_pid_record_waits(fleet):
+def test_serve_working_row_with_no_pid_record_and_no_worker_is_served(fleet):
     fleet.live_row("wk000004", "alpha-canonical", "working", "s-wk"); fleet.transcript("s-wk", "ended")
     fleet.plant("r-wk4", "refresh", "alpha-canonical", "director-canonical")
     fleet.serve()
-    fleet.expect("r-wk4", "waiting", "working", "a working row with no pid record at all waits")
+    fleet.expect("r-wk4", "done", "", "a working row with no pid record and no roster worker is served")
+    assert fleet.result("r-wk4", "admitted") == GONE_NOTE, fleet.result_doc("r-wk4")
 
 
 def test_serve_working_row_whose_record_says_busy_waits(fleet):
@@ -4164,7 +4211,7 @@ def test_serve_refresh_of_a_done_seat_with_an_idle_process(fleet):
     fleet.serve()
     fleet.expect("r-dn1", "done", "", "a refresh of a done seat with a live, idle process is served")
     adm = fleet.result("r-dn1", "admitted")
-    assert "no live row" in adm and "idle" in adm, "...its result says the unlisted-process path admitted it: %s" % adm
+    assert adm == BETWEEN_NOTE, "...its result says the process is between turns: %s" % adm
     calls = fleet.claude_calls()
     assert "rm dn000001" in calls and "--bg" in calls, \
         "...the launcher removed the unlisted job and relaunched the seat: %s; %s" % (calls, fleet.result("r-dn1", "output"))
@@ -4206,11 +4253,18 @@ def test_serve_done_seat_with_an_idle_record_but_an_unfinished_turn_waits(fleet)
     fleet.expect("r-dn4", "waiting", "live-process", "a done seat whose record is idle but whose turn has not ended waits")
 
 
-def test_serve_done_seat_with_an_unreadable_transcript_is_refused(fleet):
+def test_serve_done_seat_with_an_unreadable_transcript_waits(fleet):
     _done_seat(fleet, 5, None, "idle")
+    (fleet.transcripts / "dn000005-sess.jsonl").mkdir()
     fleet.plant("r-dn5", "refresh", "alpha-canonical", "director-canonical")
     fleet.serve()
-    fleet.expect("r-dn5", "refused", "live-process", "a done seat whose transcript cannot be read is refused (fail closed)")
+    fleet.expect("r-dn5", "waiting", "live-process", "a done seat whose transcript cannot be read waits (fail closed)")
+    assert fleet.claude_calls() == "", fleet.claude_calls()
+    # With no transcript at all, the idle process has run no turn: the queue lets the request through.
+    (fleet.transcripts / "dn000005-sess.jsonl").rmdir()
+    fleet.serve()
+    doc = fleet.result_doc("r-dn5")
+    assert doc.get("outcome") != "waiting" and doc.get("admitted") == BETWEEN_NOTE, doc
 
 
 def test_serve_down_of_a_done_seat_with_an_idle_process(fleet):
@@ -4616,10 +4670,14 @@ def test_snapshot_an_unreadable_roster_makes_an_unseen_seat_unknown_never_dead(f
 
 # A pid record that cannot be parsed is an unread source, as an unreadable roster is: an unseen seat
 # reads unknown, never dead, and a listed one is never proved stopped on its account. The record could
-# be the very seat's own (Claude Code rewrites a live seat's record in place).
+# be the very seat's own (Claude Code rewrites a live seat's record in place). That holds only while the
+# process its file is named for runs: a dead process's record is passed over, readable or not.
 
 def test_snapshot_an_unparseable_pid_record_makes_an_unseen_seat_unknown_never_dead(fleet):
-    (fleet.pids / "9001.json").write_text('{"pid": 9001, "name": "gamma-can')
+    (fleet.pids / "4999001.json").write_text('{"pid": 4999001, "name": "gamma-can')
+    fleet.snapshot()
+    assert fleet.snap_seat("gamma-canonical") == "dead", "snapshot: a dead process's bad record is passed over"
+    fleet.proc_alive(4999001, 555)
     fleet.snapshot()
     assert fleet.snap_seat("gamma-canonical") == "unknown", \
         "snapshot: an unparseable pid record makes an unseen seat unknown, never dead: %s" % fleet.snap.read_text()
@@ -4629,7 +4687,10 @@ def test_snapshot_an_unparseable_pid_record_makes_an_unseen_seat_unknown_never_d
 
 def test_snapshot_an_unparseable_pid_record_never_proves_a_listed_seat_stopped(fleet):
     fleet.live_row("st000009", "gamma-canonical", "blocked", "s-st")
-    (fleet.pids / "9002.json").write_text("not json {")
+    (fleet.pids / "4999002.json").write_text("not json {")
+    fleet.snapshot()
+    assert fleet.snap_seat("gamma-canonical") == "stopped", "snapshot: a dead process's bad record is passed over"
+    fleet.proc_alive(4999002, 555)
     fleet.snapshot()
     assert fleet.snap_seat("gamma-canonical") == "live", \
         "snapshot: with a pid record unparseable, a listed seat cannot be proved stopped: %s" % fleet.snap.read_text()
@@ -4646,7 +4707,8 @@ def test_snapshot_valid_pid_records_leave_the_states_unchanged(fleet):
 def test_serve_stopped_with_an_unparseable_pid_record_waits(fleet):
     # process_gone: the record that cannot be read could be the one holding the name.
     fleet.live_row("st000010", "alpha-canonical", "blocked", "s-st"); fleet.transcript("s-st", "ended")
-    (fleet.pids / "9003.json").write_text('{"pid": 9003, "na')
+    (fleet.pids / "4999003.json").write_text('{"pid": 4999003, "na')
+    fleet.proc_alive(4999003, 555)
     fleet.plant("r-st10", "refresh", "alpha-canonical", "director-canonical")
     fleet.serve()
     fleet.expect("r-st10", "waiting", "working", "no process visible, but a pid record cannot be read: waits")
@@ -5118,6 +5180,10 @@ def test_serve_snapshot_fresh_and_dead_is_served(fleet):
 def test_serve_snapshot_unknown_seat_may_still_be_stopped(fleet):
     fleet.write_snapshot(5, "gamma-canonical", "unknown", "no readable source")
     fleet.plant("r-snap4", "down", "gamma-canonical", "gamma-canonical")
+    fleet.serve()
+    fleet.expect("r-snap4", "waiting", "working", "a stop of a seat with no row, record or snapshot session waits")
+    assert "cannot be shown gone" in fleet.result("r-snap4", "detail"), fleet.result_doc("r-snap4")
+    fleet.write_snapshot(5, "gamma-canonical", "unknown", "no readable source", lastSessionIds=["s-gamma"])
     fleet.serve()
     fleet.expect("r-snap4", "done", "", "a seat the snapshot reads UNKNOWN may still be stopped (control; new in the port)")
 
@@ -6265,22 +6331,25 @@ def test_help_names_the_adhoc_request(fleet):
 
 # ================================================================= mutants
 
-def make_mutant(directory, find, replace):
-    """A copy of the queue in `directory` with `find` replaced by `replace`. `find` must occur
+def make_mutant(directory, find, replace, src=None):
+    """A copy of the queue (or of SRC) in `directory` with `find` replaced by `replace`. `find` must occur
     exactly once, so the mutant changes the one place it names; anything else fails the test, as
     does a replacement that leaves the text as it was."""
-    source = QUEUE_SRC.read_text()
+    src = src or QUEUE_SRC
+    source = src.read_text()
     n = source.count(find)
     if n != 1:
-        pytest.fail("mutant: %r occurs %d times in the queue; it must occur exactly once" % (find, n))
+        pytest.fail("mutant: %r occurs %d times in %s; it must occur exactly once" % (find, n, src.name))
     mutated = source.replace(find, replace)
     if mutated == source:
         pytest.fail("mutant: the replacement changed nothing")
     # One directory per mutant: Python caches a module's bytecode by path, size and modification
     # time to the second, so two mutants of the same size at one path could run the first's code.
-    path = directory / "fleet-canonicals-queue-mutant"
+    path = directory / (src.name if src != QUEUE_SRC else "fleet-canonicals-queue-mutant")
     path.write_text(mutated)
-    shutil.copymode(QUEUE_SRC, path)
+    shutil.copymode(src, path)
+    if src != QUEUE_SRC:            # it loads the queue from beside itself
+        shutil.copy2(QUEUE_SRC, directory / "executable_fleet-canonicals-queue")
     place_siblings(directory)
     return path
 
@@ -6288,7 +6357,7 @@ def make_mutant(directory, find, replace):
 def queue_siblings():
     """The companion tools the queue looks for beside its own file, by name, read from its source."""
     source = QUEUE_SRC.read_text()
-    return sorted(set(re.findall(r'sibling\("([a-z-]+)"', source))
+    return sorted(set(re.findall(r'sibling(?:_module)?\("([a-z-]+)"', source))
                   | set(re.findall(r'HERE / "executable_([a-z-]+)"', source)))
 
 
@@ -6300,13 +6369,13 @@ def place_siblings(directory):
         shutil.copy2(BIN / ("executable_" + name), directory / ("executable_" + name))
 
 
-def run_one_test(nodeid, queue_path, directory):
+def run_one_test(nodeid, queue_path, directory, extra=None):
     """Run one test in a child pytest, with the queue loaded from `queue_path`: NODEID names a test
     of this file, or `<file>::<test>` one of a suite beside it that loads this one's fixtures."""
     file, _, test = nodeid.rpartition("::")
     path = HERE / file if file else Path(__file__).resolve()
     # TMPDIR as this run was given it: the child makes its own directories under it.
-    env = dict(os.environ, FLEET_CANONICALS_QUEUE=str(queue_path), TMPDIR=ORIGINAL_TMP)
+    env = dict(os.environ, FLEET_CANONICALS_QUEUE=str(queue_path), TMPDIR=ORIGINAL_TMP, **(extra or {}))
     p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
                         "-o", "markers=mutant: a mutant meta-test, run in the landing lane only",
                         "%s::%s" % (path, test)],
@@ -6358,7 +6427,9 @@ MUTANTS = [
     _off("trust", "an untrusted directory is launched into", "test_serve_trust"),
     _off("snapshot", "a stale snapshot is read as current", "test_serve_snapshot_stale"),
     _off("live_process", "up starts a second session beside a live process the list omits", "test_serve_up_is_refused_while_a_live_process_holds_the_name"),
-    _off("working", "a working session is stopped", "test_serve_working_waits_until_the_session_is_idle"),
+    # A stop is also held by the second read before it (stop-read-again), so this one is seen on a resume.
+    _off("working", "a resume of a running session is served",
+         "test_serve_resume_of_a_listed_row_with_a_live_pid_record_is_refused"),
     _off("human_recent", "a down or refresh is served while a human prompted a minute ago", "test_hold_a_stopping_verb_while_a_human_prompted_recently[down]"),
     # --- the checks, one condition at a time
     ("hold-verbs", "the human-recent hold also applies to up and resume",
@@ -6487,69 +6558,111 @@ MUTANTS = [
      'if not isinstance(d, dict) or d.get("name") != name or not isinstance(d.get("pid"), int):\n            continue\n        if may_run(d, listed):\n            found.append',
      'if not isinstance(d, dict) or not isinstance(d.get("pid"), int):\n            continue\n        if may_run(d, listed):\n            found.append',
      "test_serve_a_live_process_under_another_name_does_not_refuse_up"),
-    ("unlisted-busy", "a done seat whose process is busy is stopped",
-     '    if not statuses or any(st != "idle" for st in statuses):\n        return Wait(f"\'{name}\' has no live row',
-     '    if not statuses:\n        return Wait(f"\'{name}\' has no live row',
-     "test_serve_refresh_of_a_done_seat_whose_process_waits_on_a_prompt_waits"),
-    ("unlisted-turn", "a done seat whose turn has not ended is stopped",
-     "        if not ended:\n            return Wait(f\"'{name}' has a live process (pid {pid}) with no live row",
-     "        if False:\n            return Wait(f\"'{name}' has a live process (pid {pid}) with no live row",
-     "test_serve_done_seat_with_an_idle_record_but_an_unfinished_turn_waits"),
-    ("unlisted-transcript", "a done seat whose transcript cannot be read is stopped",
-     "        if ended is None:\n            return (f\"'{name}' has a live process",
-     "        if False:\n            return (f\"'{name}' has a live process",
-     "test_serve_done_seat_with_an_unreadable_transcript_is_refused"),
-    ("working-state", "any listed state counts as idle",
-     'if state not in as_list(ctx.cfg["request-idle-states"]):', 'if False:',
-     "test_serve_working_waits_until_the_session_is_idle"),
+    # --- the stop's one rule: one break for each part of it
+    ('stop-row-prompt', 'a row with an open prompt does not hold a stop',
+     '        if row.get("waitingFor"):       # an open prompt or question\n', '        if False:\n',
+     'test-fleet-canonicals-stop.py::test_a_row_with_an_open_question_waits'),
+    ('stop-unread-record', 'a record that cannot be read is passed over',
+     '    if unread:\n        return waits(', '    if False:\n        return waits(',
+     'test-fleet-canonicals-stop.py::test_a_bad_record_of_a_live_process_holds_and_is_named[truncated]'),
+    ('stop-dead-record', 'a bad record of a dead process holds',
+     '    if not pid_alive(int(path.stem), ""):\n        return False', '    if not pid_alive(int(path.stem), ""):\n        return True',
+     'test-fleet-canonicals-stop.py::test_a_bad_record_of_a_dead_process_is_passed_over[director-canonical-truncated]'),
+    ('stop-reused-number', 'a bad record whose number was reused holds',
+     '        return born <= path.stat().st_mtime + STARTED_SLACK\n', '        return True\n',
+     'test-fleet-canonicals-stop.py::test_a_bad_record_whose_number_was_reused_is_passed_over[100-done]'),
+    ('stop-waiting', 'a record that says waiting does not hold',
+     '        if status == "waiting":\n            prompt =', '        if False:\n            prompt =',
+     'test-fleet-canonicals-stop.py::test_a_waiting_record_holds_whatever_the_row_says[done]'),
+    ('stop-turn', 'a turn in progress does not hold',
+     '        if not e["ended"] or (', '        if False and (',
+     'test-fleet-canonicals-stop.py::test_a_line_without_the_narrow_mark_holds_a_stop[meta]'),
+    ('stop-passed-line', 'a passed-over line is enough beside a shell record',
+     ' and status == "shell"):', ' and False):',
+     'test-fleet-canonicals-stop.py::test_a_passed_over_line_is_never_enough_by_itself[shell-ended]'),
+    ('stop-local-mark', 'a line with rowSource local is passed over whatever else it carries',
+     '    return (e.get("type") == "user" and e.get("rowSource") == "local" and not e.get("turnOrigin")\n            and not e.get("isMeta"))', '    return e.get("type") == "user" and e.get("rowSource") == "local"',
+     'test-fleet-canonicals-stop.py::test_a_line_without_the_narrow_mark_holds_a_stop[an-origin]'),
+    ('stop-note', 'a stop passes over a note',
+     '        if not for_stop and aside(e):\n', '        if aside(e):\n',
+     'test-fleet-canonicals-stop.py::test_a_line_without_the_narrow_mark_holds_a_stop[a-meta-note]'),
+    ('display-companion', 'the display passes over a note that starts a turn',
+     ' and not e.get("turnCompanion"))', ')',
+     'test-fleet-canonicals-stop.py::test_status_does_not_pass_over_a_note_that_starts_a_turn[idle-note0-working]'),
+    ('stop-subagent', 'an unfinished subagent does not hold',
+     '        if e["subagents"] == "runs":\n            return waits(', '        if False:\n            return waits(',
+     'test-fleet-canonicals-stop.py::test_an_unfinished_subagent_holds_whatever_the_row_and_record_say[idle-done]'),
+    ('stop-subagent-quiet', 'a long-quiet unfinished subagent holds for good',
+     'quiet <= SUBAGENT_QUIET and ', '',
+     'test-fleet-canonicals-stop.py::test_a_subagent_that_has_been_silent_for_long_holds_nothing[idle]'),
+    ('stop-handback-refused', 'a refused hand-back reads as a finished subagent',
+     ' and not b.get("is_error")', '',
+     'test-fleet-canonicals-activity.py::test_an_unfinished_subagent_transcript_keeps_the_request_waiting[handback-refused]'),
+    ('stop-parked', 'a seat that has not parked is stopped over its background command',
+     '        if unparked:\n            return waits(f"{running}', '        if False:\n            return waits(f"{running}',
+     'test-fleet-canonicals-activity.py::test_a_seat_that_worked_on_past_its_park_has_not_parked'),
+    ('stop-one-session', 'records of two sessions are judged by one of them',
+     'len(sessions) != 1 or (', '(',
+     'test-fleet-canonicals-activity.py::test_two_sessions_with_a_background_command_are_not_passed_over[None]'),
+    ('stop-own', "a seat's own request needs a park for its background command",
+     '    if background and not own:\n', '    if background:\n',
+     'test-fleet-canonicals-stop.py::test_a_seats_own_background_command_does_not_hold_it'),
+    ('stop-roster-worker', 'a roster worker with no record does not hold',
+     '    if ids & (sessions - held_by):\n', '    if False:\n',
+     'test-fleet-canonicals-stop.py::test_with_no_record_a_roster_worker_holds[missing-done]'),
+    ('stop-roster-unreadable', 'an unreadable roster rules every worker out',
+     '    if ids is None:\n        return f"the daemon roster ({ROSTER}) cannot be read, so no worker can be ruled out"\n',
+     '    ids = ids or set()\n',
+     'test-fleet-canonicals-stop.py::test_with_no_record_a_roster_that_cannot_be_read_holds[absent]'),
+    ('snapshot-last-sessions', "the snapshot forgets a gone seat's last session",
+     '            seats[name]["lastSessionIds"] = last\n', '            pass\n',
+     'test-fleet-canonicals-stop.py::test_the_snapshot_keeps_the_last_session_of_a_seat_that_is_gone'),
+    ('stop-no-session', 'with no session to ask about, a seat counts as gone',
+     '        if not sessions:\n            return waits(', '        if False:\n            return waits(',
+     'test-fleet-canonicals-stop.py::test_with_no_row_record_or_snapshot_session_the_request_waits'),
+    ('stop-last-session', "the snapshot's last session is not asked about",
+     '        sessions = listed | last_seen_sessions(name)\n', '        sessions = listed\n',
+     'test-fleet-canonicals-stop.py::test_with_no_row_the_snapshots_last_session_is_asked_of_the_roster'),
+    ('stop-blocked-park', 'a blocked row needs no park',
+     '    if row is not None and row.get("state") == "blocked":\n', '    if False:\n',
+     'test_serve_blocked_session_parked_before_it_started_waits'),
+    ('stop-read-again', 'the evidence is not compared before the stop',
+     '    if req["_evidence"] != before:\n', '    if False:\n',
+     'test-fleet-canonicals-stop.py::test_evidence_that_changes_before_the_stop_makes_it_wait[a-new-turn]'),
+    ('stop-fifo-transcript', 'a transcript reader opens whatever is under the name',
+     '    if not stat.S_ISREG(os.fstat(fd).st_mode):\n        os.close(fd)\n        return None\n', '',
+     'test-fleet-canonicals-stop.py::test_a_transcript_that_cannot_be_read_waits_and_hangs_nothing[shell-folder]'),
+    ('status-cause', 'the snapshot names no cause for an unread activity',
+     '        if cause:\n            fields["activityWhy"]', '        if False:\n            fields["activityWhy"]',
+     'test-fleet-canonicals-stop.py::test_status_names_why_an_activity_cannot_be_read'),
     ("working-list", "an unreadable sessions list lets a stop through",
-     '        return "the sessions list (claude agents --json) could not be read, so work in flight cannot be ruled out"',
-     "        return None", "test_serve_an_unreadable_sessions_list_refuses_a_stop"),
-    ("working-transcript", "an unreadable transcript lets a stop through",
-     "    if ended is None:\n        return f\"'{req['name']}''s transcript cannot be read",
-     "    if False:\n        return f\"'{req['name']}''s transcript cannot be read",
-     "test_serve_an_unreadable_transcript_refuses_a_stop"),
-    ("working-turn", "a turn in progress does not hold a stop",
-     "    if not ended:\n        return Wait(f\"'{req['name']}' is working: its transcript's last turn has not ended\")",
-     "    if False:\n        return Wait(f\"'{req['name']}' is working: its transcript's last turn has not ended\")",
-     "test_serve_working_row_with_an_idle_record_but_an_unfinished_turn_waits"),
+     '    if live is None:\n        return ("the sessions list', '    live = live or []\n    if False:\n        return ("the sessions list',
+     "test_serve_an_unreadable_sessions_list_keeps_a_stop_waiting"),
+    ("gone-no-session", "a row with no session id counts as having no worker",
+     "    if not session_id:\n        return \"its listed row", "    if False:\n        return \"its listed row",
+     "test_serve_resume_is_refused_for_a_row_with_no_session_id"),
     ("working-wait", "a busy session's request is refused instead of left queued",
      "    if isinstance(detail, Wait):\n", "    if False:\n", "test_serve_working_waits_until_the_session_is_idle"),
     ("working-since", "a waiting request forgets when its wait began",
      'since = prior.get("since") if prior.get("outcome") == "waiting" else None', "since = None",
      "test_serve_working_waits_until_the_session_is_idle"),
-    ("working-stuck-no-record", "a working row with no pid record counts as idle",
-     '    if not statuses:\n        return "no live pid record says the session is idle"',
-     '    if False:\n        return "no live pid record says the session is idle"',
-     "test_serve_working_row_with_no_pid_record_waits"),
-    ("working-stuck-busy", "a working row whose pid record is not idle counts as idle",
-     "    if any(st != \"idle\" for st in statuses):\n        return f\"the session's own pid record says '{', '.join(statuses)}', not idle\"\n    return None\n\n\ndef check_working",
-     "    if False:\n        return f\"the session's own pid record says '{', '.join(statuses)}', not idle\"\n    return None\n\n\ndef check_working",
-     "test_serve_working_row_whose_record_says_shell_waits"),
-    ("working-waiting-for", "a blocked row with a waitingFor counts as parked",
-     'if not ((state == "blocked" and not row.get("waitingFor") and parked is None)', 'if not ((state == "blocked" and parked is None)',
-     "test_serve_blocked_with_a_real_waiting_for_waits"),
     ("parked-since-start", "a handoff recorded before the session started counts as parked",
      "    if set_at <= start:\n", "    if False:\n", "test_serve_blocked_session_parked_before_it_started_waits"),
     ("parked-placed", "a pointer outside the placed handoffs counts as parked",
      "if os.path.commonpath([root, os.path.realpath(target)]) != root:", "if False:",
      "test_serve_a_pointer_outside_the_placed_handoffs_waits"),
-    ("parked-busy-record", "a blocked row whose pid record is busy counts as parked",
-     '    if any(st != "idle" for st in statuses):\n        return f"the session\'s own pid record says \'{\', \'.join(statuses)}\', not idle"\n    return handoff_since_start(name, session_id)',
-     '    return handoff_since_start(name, session_id)', "test_serve_blocked_session_whose_record_is_busy_waits"),
     ("gone-pid-record", "a live pid record does not count as a process behind the session",
      '    holders = live_pid_records(name, listed=(session_id,) if session_id else ())\n    if holders:\n        return f"a live process still holds the name ({holders[0]})"',
      '    holders = []\n    if holders:\n        return f"a live process still holds the name ({holders[0]})"',
-     "test_serve_stopped_but_a_live_pid_record_holds_the_name_waits"),
+     "test_serve_resume_of_a_listed_row_with_a_live_pid_record_is_refused"),
     ("gone-roster-worker", "a roster worker does not count as a process behind the session",
-     "    if session_id and session_id in ids:\n", "    if False:\n", "test_serve_stopped_but_the_roster_lists_a_worker_waits"),
+     "    if session_id and session_id in ids:\n", "    if False:\n",
+     "test_serve_resume_of_a_listed_row_with_a_roster_worker_is_refused"),
     ("gone-roster-unreadable", "an unreadable roster reads as no workers",
      '    if ids is None:\n        return f"the daemon roster ({ROSTER}) cannot be read, so a running worker cannot be ruled out"\n',
-     '    ids = ids if ids is not None else set()\n', "test_serve_an_unreadable_roster_waits"),
-    ("gone-no-session", "a row with no session id counts as having no worker",
-     "    if need_session and not session_id:\n", "    if False:\n", "test_serve_resume_is_refused_for_a_row_with_no_session_id"),
+     '    ids = ids if ids is not None else set()\n', "test_serve_resume_is_refused_when_the_roster_cannot_be_read"),
     ("resume-listed", "resume respawns a listed row whatever runs it",
-     "        if gone is None:\n            req[\"_admitted\"] = f\"listed", "        if True:\n            req[\"_admitted\"] = f\"listed",
+     "    if gone is None:\n        req[\"_admitted\"] = f\"listed", "    if True:\n        req[\"_admitted\"] = f\"listed",
      "test_serve_resume_of_a_listed_row_with_a_live_pid_record_is_refused"),
     ("resume-message", "a resume cannot carry a message",
      'MESSAGE_VERBS = ("up", "refresh", "resume")', 'MESSAGE_VERBS = ("up", "refresh")',
@@ -6800,35 +6913,12 @@ MUTANTS = [
      "    if calls > WORK_SINCE_PARK_MAX:", "    if False:",
      "test_serve_a_session_with_41_tool_calls_after_its_park_waits"),
     # --- another seat's down or refresh of a parked seat that only a background command keeps busy
-    ("tasks-shell-only", "a parked seat's running subagent is ended",
-     ' or any(d.get("status") != "shell" for d in shown):', ':',
-     "test-fleet-canonicals-activity.py::test_the_runner_waits_for_a_parked_seats_subagent[working-down]"),
-    ("tasks-unread-record", "a pid record that cannot be read is passed over", "    if not complete:\n        return f\"{running}", "    if False:\n        return f\"{running}",
-     "test-fleet-canonicals-activity.py::test_an_unread_pid_record_keeps_the_request_waiting"),
-    ("tasks-one-session", "records of two sessions are judged by one of them",
-     "len(sessions) != 1 or (", "(",
-     "test-fleet-canonicals-activity.py::test_two_sessions_with_a_background_command_are_not_passed_over[None]"),
-    ("tasks-listed-session", "a record of another session than the listed one is judged",
-     " or (listed and not sessions <= set(listed))", "",
-     "test-fleet-canonicals-activity.py::test_a_record_of_another_session_than_the_listed_one_is_not_passed_over"),
-    ("tasks-turn-ended", "a turn not seen to end is passed over",
-     "        if transcript_turn_ended(session_id) is not True:\n", "        if False:\n",
-     "test-fleet-canonicals-activity.py::test_a_turn_not_seen_to_end_is_not_passed_over[working-working]"),
-    ("tasks-parked", "a seat that has not parked is stopped over its background command",
-     "        if unparked:\n", "        if False:\n",
-     "test-fleet-canonicals-activity.py::test_a_seat_that_worked_on_past_its_park_has_not_parked"),
-    ("tasks-subagent-transcript", "an unfinished subagent transcript is not looked at",
-     "        if subagent_may_run(session_id, t):\n", "        if False:\n",
-     "test-fleet-canonicals-activity.py::test_an_unfinished_subagent_transcript_keeps_the_request_waiting[after-a-tool]"),
     ("tasks-subagent-quiet", "a long-quiet unfinished subagent transcript holds a request for good",
      "quiet <= SUBAGENT_QUIET and ", "",
      "test-fleet-canonicals-activity.py::test_a_finished_or_long_quiet_subagent_holds_nothing[long-quiet]"),
     ("tasks-handback-refused", "a refused hand-back reads as a finished subagent",
      ' and not b.get("is_error")', "",
      "test-fleet-canonicals-activity.py::test_an_unfinished_subagent_transcript_keeps_the_request_waiting[handback-refused]"),
-    ("tasks-row-prompt", "a parked seat waiting on a prompt is stopped",
-     'passable = not row.get("waitingFor") and (', "passable = (",
-     "test-fleet-canonicals-activity.py::test_a_parked_seat_that_waits_on_a_prompt_is_not_passed_over"),
     # --- ad hoc sessions: each check whole, then its conditions one at a time
     _off("adhoc", "an ad hoc launch outside the fleet root is served", "test_adhoc_serve_refuses_a_planted_dir_outside_the_fleet_root[outside]"),
     _off("adhoc_cap", "the ad hoc cap is not applied", "test_adhoc_cap_refuses_the_next_one"),
@@ -6891,10 +6981,23 @@ def mutant_dir():
     shutil.rmtree(d, ignore_errors=True)
 
 
+# The breaks in fleet-wait, whose wording for an unread source the queue's evidence feeds. The suite under
+# the break reads the copy's path from FLEET_WAIT_BIN.
+WAIT_MUTANTS = [
+    ("wait-unread-source", "fleet-wait claims the idle watch while a source cannot be read",
+     "                unread = self.idle.unread()\n", '                unread = ""\n',
+     "test-fleet-canonicals-stop.py::test_fleet_wait_claims_no_idle_watch_while_a_source_cannot_be_read[a-bad-record-False]"),
+]
+
+
 @pytest.mark.mutant
-@pytest.mark.parametrize("name,description,find,replace,test", MUTANTS, ids=[m[0] for m in MUTANTS])
+@pytest.mark.parametrize("name,description,find,replace,test", MUTANTS + WAIT_MUTANTS,
+                         ids=[m[0] for m in MUTANTS + WAIT_MUTANTS])
 def test_mutant_is_caught(mutant_dir, name, description, find, replace, test):
-    status, output = run_one_test(test, make_mutant(mutant_dir, find, replace), mutant_dir)
+    src = BIN / "executable_fleet-wait" if name in [m[0] for m in WAIT_MUTANTS] else None
+    mutant = make_mutant(mutant_dir, find, replace, src)
+    queue, extra = (QUEUE_SRC, {"FLEET_WAIT_BIN": str(mutant)}) if src else (mutant, None)
+    status, output = run_one_test(test, queue, mutant_dir, extra)
     judge_mutant(status, output, name, description, test)
 
 

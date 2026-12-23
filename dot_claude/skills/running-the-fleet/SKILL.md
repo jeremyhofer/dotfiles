@@ -78,8 +78,9 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   The 85% refusal holds for every requester except those in `request-any` (the default is `director-canonical`;
   the config can add names). A request from those names is never refused for
   usage.
-- A stop or a refresh of a seat waits while it works or its subagent runs, or is refused as stale. A background
-  command holds it too until the seat has parked. One typed in a terminal waits for neither. A request for a seat a
+- A stop or a refresh of a seat waits while it works, its subagent runs or its state can't be read, or is refused
+  as stale. A background command holds it too until the seat has parked, except for the seat's own request. One
+  typed in a terminal waits for none of these. A request for a seat a
   human prompted in the last 5 minutes waits too, unless the seat recorded its handoff after that prompt. That hold adds
   5 minutes to the stale limit.
 - `refresh` starts a seat again from its handoff, and `up` starts one that is missing. Both are behind the handoff gate: a seat

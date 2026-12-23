@@ -43,7 +43,8 @@ its own, as the next paragraph says.
 **Or the park requests it.** Where the machine runs the request runner and the domain has enabled
 self-refresh (`allow-self-refresh = true` in `fleet-canonicals`' config, set only once a test showed
 the runner's refresh replaces the session), the park's last action, after the handoff is recorded, is
-`fleet-canonicals request refresh <own name> --reason 'parked: <handoff>'`. The runner waits for the
+`fleet-canonicals request refresh <own name> --reason 'parked: <handoff>'`. First end each subagent or let it
+finish: the request waits for an unfinished one, and you send it again if it went stale. The runner waits for the
 turn to end, so the request cannot cut the park short, and refreshes it within a few minutes; "What
 follows" then says so instead of asking the human. The turn that makes the request ends with a
 statement like every other turn: a closing question leaves the session marked `blocked`, and nothing

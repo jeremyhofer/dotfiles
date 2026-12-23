@@ -50,6 +50,12 @@ def record(fleet, status, session="s-a", pid=PID, at=T0 - 100, name=SEAT, **extr
     fleet.proc_alive(pid, 555)
 
 
+def bad_record(fleet):
+    """A record that cannot be read, of a process that runs."""
+    (fleet.pids / "7.json").write_text("{not json")
+    fleet.proc_alive(7, 555)
+
+
 def snap(fleet, at=T0, name=SEAT):
     """Take a snapshot at AT on the case's clock and return the seat's entry."""
     fleet.q.now = lambda: at
@@ -73,7 +79,7 @@ def test_no_live_record_is_unknown(fleet):
 def test_a_record_that_cannot_be_read_never_leaves_a_seat_idle(fleet):
     record(fleet, "idle"); fleet.transcript("s-a", "ended")
     assert snap(fleet)["activity"] == "idle"
-    (fleet.pids / "7.json").write_text("{not json")
+    bad_record(fleet)
     assert snap(fleet)["activity"] == "unknown", "the unread record could be a second process at work"
 
 
@@ -200,7 +206,7 @@ def test_an_activity_that_changes_under_an_unchanged_status_starts_then(fleet, b
 def test_one_unreadable_pass_does_not_reset_an_idle_spell(fleet):
     record(fleet, "idle", at=T0 - 900); fleet.transcript("s-a", "ended")
     snap(fleet)
-    (fleet.pids / "7.json").write_text("{not json")
+    bad_record(fleet)
     assert snap(fleet, T0 + 15)["activity"] == "unknown"
     (fleet.pids / "7.json").unlink()
     assert got(snap(fleet, T0 + 30)) == ("idle", T0 - 900)
@@ -394,9 +400,9 @@ def after_the_turn(fleet, **entry):
         fh.write(json.dumps(dict({"type": "user", "timestamp": stamp(T0 + 10)}, **entry)) + "\n")
 
 
-@pytest.mark.parametrize("entry", [{"isMeta": True}, {"isMeta": True, "turnCompanion": True},
+@pytest.mark.parametrize("entry", [{"isMeta": True}, {"rowSource": "local"},
                                    {"queueTranscriptOnly": True, "promptSource": "system"}],
-                         ids=["meta", "companion", "transcript-only"])
+                         ids=["meta", "local-command", "transcript-only"])
 def test_a_line_that_starts_no_turn_leaves_an_idle_seat_idle(fleet, entry):
     record(fleet, "idle", at=T0 - 900); fleet.transcript("s-a", "ended")
     first = snap(fleet)
@@ -405,8 +411,9 @@ def test_a_line_that_starts_no_turn_leaves_an_idle_seat_idle(fleet, entry):
     assert (got(seat), seat.get("workingSince")) == (got(first), first.get("workingSince")), seat
 
 
-@pytest.mark.parametrize("entry", [{}, {"isMeta": True, "turnOrigin": "system", "promptSource": "system"}],
-                         ids=["prompt", "meta-that-starts-a-turn"])
+@pytest.mark.parametrize("entry", [{}, {"isMeta": True, "turnOrigin": "system", "promptSource": "system"},
+                                   {"isMeta": True, "turnCompanion": True}],
+                         ids=["prompt", "meta-that-starts-a-turn", "companion"])
 def test_a_line_that_starts_a_turn_reads_working_while_the_record_lags(fleet, entry):
     record(fleet, "idle", at=T0 - 900); fleet.transcript("s-a", "ended")
     snap(fleet)
@@ -639,7 +646,7 @@ def test_a_record_of_another_session_than_the_listed_one_is_not_passed_over(flee
 
 def test_an_unread_pid_record_keeps_the_request_waiting(fleet):
     seat_with_tasks(fleet, "shell", "working")
-    (fleet.pids / "7.json").write_text("{not json")
+    bad_record(fleet)
     stranger(fleet, "r-b8")
     waits(fleet, "r-b8", "working", "a pid record cannot be read")
 
@@ -706,10 +713,13 @@ def test_a_subagent_transcript_that_cannot_be_read_keeps_the_request_waiting(fle
 @pytest.mark.parametrize("verb", ["down", "refresh"])
 @pytest.mark.parametrize("how, listed", [("shell", "done"), ("busy", "done"), ("shell", "working"),
                                          ("busy", "working"), ("shell", None), ("busy", None)])
-def test_a_seats_own_stop_or_refresh_goes_ahead_and_says_its_tasks_end(fleet, verb, how, listed):
+def test_a_seats_own_request_ends_its_command_and_waits_for_its_subagent(fleet, verb, how, listed):
     seat_with_tasks(fleet, how, listed)
     fleet.plant("r-t2", verb, SEAT, SEAT)
     fleet.serve()
+    if how == "busy":
+        waits(fleet, "r-t2", listed, SUBAGENT)
+        return
     fleet.expect("r-t2", "done", "", "the seat decided for itself")
     assert ENDS in fleet.result("r-t2", "output"), fleet.result("r-t2", "output")
     assert "rm aaaa1111" in fleet.claude_calls()
@@ -717,13 +727,15 @@ def test_a_seats_own_stop_or_refresh_goes_ahead_and_says_its_tasks_end(fleet, ve
 
 @pytest.mark.parametrize("turn, listed, extra, outcome", [
     ("working", "done", {}, "waiting"),
-    (None, "done", {}, "refused"),
+    (None, "done", {}, "waiting"),
     ("ended", "working", {"waitingFor": "permission prompt"}, "waiting"),
     ("ended", "blocked", {}, "waiting"),
 ])
 def test_a_seats_own_request_still_waits_on_what_is_not_its_tasks(fleet, turn, listed, extra, outcome):
     fleet.live_row("aaaa1111", SEAT, listed, "s-a", **extra)
     record(fleet, "shell")
+    if listed == "blocked":
+        fcq._park_pointer_at(fleet, fcq.TRANSCRIPT_START)
     if turn:
         fleet.transcript("s-a", turn)
     fleet.plant("r-t3", "down", SEAT, SEAT)
@@ -835,7 +847,7 @@ def test_each_spell_the_writer_records_wakes_the_wait_once(fleet):
     snap(fleet, T0 + 1215)
     assert woken(fleet, T0 + 1215) == [line]
     # One pass that cannot read it, and the same spell again: no second wake.
-    (fleet.pids / "7.json").write_text("{not json")
+    bad_record(fleet)
     snap(fleet, T0 + 1230)
     assert woken(fleet, T0 + 1230) == []
     (fleet.pids / "7.json").unlink()

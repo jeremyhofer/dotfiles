@@ -25,9 +25,9 @@ at a terminal, `--as jeremy`) can write any folder; that is the operator, and is
 2026-12-05 the queue was one directory every seat could write and a request's `requester` was only
 claimed. The checks below still bound what any requester may
 do: five verbs only, never `--force` or `--stub`, only names the fleet record declares for this
-machine, never a session that is working, never more than a few actions an hour. Every request gets
-a result file and an audit line, so a request outside the rules is refused AND visible. Nothing here
-sends a notification of any kind.
+machine, never a stop of a session not proven gone or between turns, never more than a few actions an
+hour. Every request gets a result file and an audit line, so a request outside the rules is refused AND
+visible. Nothing here sends a notification of any kind.
 
 FILES, all under $FLEET_REQUESTS (default $XDG_STATE_HOME/fleet-requests), apart from the state
 directory $FLEET_STATE (default $XDG_STATE_HOME/fleet-canonicals) that every seat may write:
@@ -79,13 +79,18 @@ CANCEL AND CLAIM ARE ONE RENAME EACH. The runner claims a request by renaming <i
 file that is no longer there fails, so exactly one of the two wins and the other learns it lost: a
 cancel that loses says the request is running, a runner that loses leaves the request alone.
 
-A REQUEST FOR A BUSY SESSION WAITS. When the only thing refusing a request is that the session it
-would stop is working, the request is left queued and its result file says `waiting`; each pass
-checks it again from the start, so it is served once the session is idle, or refused as stale at
-request-max-age. Without this a session could never have itself refreshed: it is working, by
-construction, at the moment it writes the request, and the runner serves a new request within
-seconds. A waiting pass writes no audit line, so waiting never counts against the rate limits.
-Only a positive reading of work waits; a listing or transcript that cannot be read refuses at once.
+A `down` OR `refresh` RESTS ON ONE RULE (stop_verdict). Each process that may be the seat's is proven
+gone, or proven to be between turns with no unfinished subagent. A listed row is a hint: it never lets a
+stop through. What cannot be read (the sessions list, a pid record of a live process, a status word, a
+transcript, the daemon roster) makes the request wait, and the result names it. A seat's own request
+waits for its unfinished subagent too. The evidence table and its limits are in
+docs/reference/fleet-sessions.md.
+
+A REQUEST THAT MUST WAIT STAYS QUEUED and its result file says `waiting`; each pass checks it again from
+the start, so it is served once the rule lets it through, or refused as stale at request-max-age. Without
+this a session could never have itself refreshed: it is working, by construction, at the moment it writes
+the request, and the runner serves a new request within seconds. A waiting pass writes no audit line, so
+waiting never counts against the rate limits.
 
 A `down` OR `refresh` OF A SEAT A HUMAN PROMPTED RECENTLY WAITS TOO. No signal says a human is
 attached to a session, so the age of the seat's LAST TYPED PROMPT in its transcript stands in for one:
@@ -224,7 +229,7 @@ DEFAULTS = {
     "allow-self-refresh": "false",        # true: a canonical may request its own refresh
     "request-own-verbs": "up down refresh resume init",  # verbs a canonical outside request-any may
                                           # request for itself; the rest are request-any's to ask
-    "request-idle-states": "done,idle,waiting",  # agents-listing states that are not working
+    "request-idle-states": "done,idle,waiting",  # no longer read: a listed row never lets a stop through
     "request-adhoc-max": "3",             # ad hoc sessions live at once; `none` (or empty): no cap
     "snapshot-max-age": "45",             # seconds before the session snapshot is too old to use
     "person-name": "",                    # the human's name: a wait that says no more than it is refused
@@ -3169,15 +3174,27 @@ def check_keepalive(req: dict, ctx: Pass, path: Path) -> str | None:
     return f"'{req['name']}' is held up by {holders[0]}" if holders else None
 
 
+def open_transcript(path: Path):
+    """PATH open for reading when it is a regular file, else None. It is opened without blocking and checked
+    before it is read, so a FIFO or a folder under a transcript's name never hangs a reader."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        return None
+    return os.fdopen(fd, "rb")
+
+
 def transcript_tail(session_id: str) -> list[str] | None:
     """The last 512 KB of the session's transcript as lines, or None when it cannot be found or read."""
-    if not session_id:
-        return None
     hits = transcript_hits(session_id)
-    if not hits or not hits[0].is_file():      # a FIFO under the name is no transcript, and would block
+    fh = open_transcript(hits[0]) if hits else None
+    if fh is None:
         return None
     try:
-        with open(hits[0], "rb") as fh:
+        with fh:
             fh.seek(0, os.SEEK_END)
             size = fh.tell()
             fh.seek(max(0, size - 512 * 1024))
@@ -3271,11 +3288,8 @@ def transcript_lines_backward(session_id: str, chunk: int = 512 * 1024):
     if not session_id:
         return None
     hits = transcript_hits(session_id)
-    if not hits:
-        return None
-    try:
-        fh = open(hits[0], "rb")
-    except OSError:
+    fh = open_transcript(hits[0]) if hits else None
+    if fh is None:
         return None
 
     def gen():
@@ -3376,44 +3390,69 @@ def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
     return None
 
 
-def last_turn_entry(session_id: str, skip_asides: bool = False) -> dict | None:
+def marked_local(e: dict) -> bool:
+    """Is E the line a typed local command leaves, which starts no turn? Only the narrow mark: `rowSource`
+    is `local`, with no `turnOrigin` and not `isMeta`. Measured on 1,909 transcripts of Claude Code 2.1.332
+    to 2.1.356: 14 main-thread lines carried that mark and none started a turn. `rowSource: local` alone is
+    no mark: lines with a `turnOrigin` or `isMeta` that carry it do start turns."""
+    return (e.get("type") == "user" and e.get("rowSource") == "local" and not e.get("turnOrigin")
+            and not e.get("isMeta"))
+
+
+def aside(e: dict) -> bool:
+    """Is E a note: a `user` line marked `isMeta` or `queueTranscriptOnly` that names no `turnOrigin` and no
+    `turnCompanion`?"""
+    return bool(e.get("type") == "user" and (e.get("isMeta") or e.get("queueTranscriptOnly"))
+                and not e.get("turnOrigin") and not e.get("turnCompanion"))
+
+
+def last_turn_entry(session_id: str, *, for_stop: bool) -> dict | None:
     """The last main-thread entry that says where a turn stands: the turn's closing system line, an
     assistant message or a user entry. {} when the transcript holds none, None when it cannot be read.
-    SKIP_ASIDES passes over a `user` line that starts no turn: one marked `isMeta` or
-    `queueTranscriptOnly` that names no `turnOrigin` (measured on Claude Code 2.1.357: a meta line that
-    does start a turn, such as a delivered message, names one)."""
+
+    Both readings pass over the line of a typed local command (marked_local); the entry returned then has
+    `_passedLocal`. They differ on a note (aside), which is what FOR_STOP names. The display passes it over,
+    so that a seat that is only written to does not read `working`. A stop does not: a note can start a turn.
+    Measured: 6 lines marked `isMeta` with no `turnOrigin`, after an ended turn, were followed directly by a
+    reply (Claude Code 2.1.309 to 2.1.357), 5 of them carrying `turnCompanion`, which the display therefore
+    does not pass over either. A wrong display costs a moment; a wrong stop ends work."""
     tail = transcript_tail(session_id)
     if tail is None:
         return None
+    passed = False
     for line in reversed(tail):
         try:
             e = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(e, dict) or e.get("isSidechain"):
             continue
         typ = e.get("type")
-        if (skip_asides and typ == "user" and (e.get("isMeta") or e.get("queueTranscriptOnly"))
-                and not e.get("turnOrigin")):
+        if marked_local(e):
+            passed = True
+            continue
+        if not for_stop and aside(e):
             continue
         if typ in ("assistant", "user") or (typ == "system" and e.get("subtype") in ("turn_duration",
                                                                                    "stop_hook_summary")):
-            return e
+            return dict(e, _passedLocal=passed)
     return {}
 
 
-def transcript_turn_ended(session_id: str, skip_asides: bool = False) -> bool | None:
-    """True when the session's last turn ended, False when one is in progress, None when its
-    transcript cannot be read. A turn has ended when the last main-thread entry is the turn's
-    closing system line or an assistant message that stopped on end_turn; a user entry (a prompt or
-    a tool result) or an assistant tool call last means a turn is in progress. SKIP_ASIDES is
-    last_turn_entry's: the snapshot's activity asks it, and no stop check does."""
-    e = last_turn_entry(session_id, skip_asides)
+def turn_ended(e: dict | None) -> bool | None:
+    """True when E, a last_turn_entry, ends a turn, False when a turn is in progress (a prompt, a tool
+    result or a tool call last), None when there is no entry to say."""
     if not e:
         return None
     if e["type"] == "assistant":
-        return (e.get("message") or {}).get("stop_reason") in ("end_turn", "stop_sequence")
+        message = e.get("message")
+        return isinstance(message, dict) and message.get("stop_reason") in ("end_turn", "stop_sequence")
     return e["type"] == "system"
+
+
+def transcript_turn_ended(session_id: str) -> bool | None:
+    """turn_ended of the session's last turn, as a stop reads it."""
+    return turn_ended(last_turn_entry(session_id, for_stop=True))
 
 
 def pid_alive(pid: int, proc_start: str) -> bool:
@@ -3490,25 +3529,53 @@ def may_run(record: dict, listed: tuple | set | None = ()) -> bool:
     return owner == OWN or (owner == DOUBT and (listed is None or str(record.get("sessionId") or "") in listed))
 
 
-def read_pid_records_checked() -> tuple[list[tuple[Path, object]], bool]:
-    """Each pid record under ~/.claude/sessions with what it parses to, in file-name order, and
-    whether the source was read IN FULL: False when the directory cannot be listed or any record
-    cannot be read or parsed (it could be the one that names a seat). A record that vanishes between
-    the listing and the read is not unread: Claude Code removes it when its process ends."""
+def may_hold(path: Path) -> bool:
+    """May the pid record at PATH, which cannot be read, belong to a running process? The file's name is
+    the process number. No when no process has that number, or the one that has it started after the file
+    was last written: the number was then reused. A name that is no number cannot be ruled out."""
+    if not path.stem.isdigit():
+        return True
+    if not pid_alive(int(path.stem), ""):
+        return False
+    born = started_epoch(int(path.stem))
+    if born is None:
+        return True
+    try:
+        return born <= path.stat().st_mtime + STARTED_SLACK
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def scan_pid_records() -> tuple[list[tuple[Path, object]], list[str]]:
+    """Each pid record under ~/.claude/sessions with what it parses to, in file-name order, and the paths
+    that could not be read and may belong to a running process (may_hold; the directory itself when it
+    cannot be listed). A readable record is a JSON object with a whole-number `pid`. A record of a dead
+    process that cannot be read is passed over, and so is one that vanishes between the listing and the
+    read: Claude Code removes it when its process ends."""
     records: list[tuple[Path, object]] = []
     try:
-        files = sorted(PID_RECORDS.glob("*.json"))
+        names = sorted(n for n in os.listdir(PID_RECORDS) if n.endswith(".json"))
+    except FileNotFoundError:
+        return records, []
     except OSError:
-        return records, False
-    complete = True
-    for f in files:
-        try:
-            records.append((f, json.loads(f.read_text(encoding="utf-8"))))
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError):
-            complete = False
-    return records, complete
+        return records, [str(PID_RECORDS)]
+    unread = []
+    for n in names:
+        f = PID_RECORDS / n
+        d = read_json_bounded(f, QUEUE_READ_MAX)        # bounded: a FIFO there never hangs a reader
+        if isinstance(d, dict) and type(d.get("pid")) is int:
+            records.append((f, d))
+        elif os.path.lexists(f) and may_hold(f):
+            unread.append(str(f))
+    return records, unread
+
+
+def read_pid_records_checked() -> tuple[list[tuple[Path, object]], bool]:
+    """scan_pid_records, with whether the source was read IN FULL in place of what was not."""
+    records, unread = scan_pid_records()
+    return records, not unread
 
 
 def read_pid_records() -> list[tuple[Path, object]]:
@@ -3537,104 +3604,134 @@ def live_pid_records(name: str, listed: tuple | set | None = ()) -> list[str]:
     return [desc for _pid, _sid, desc in live_pid_entries(name, listed=listed)]
 
 
-# ---- a seat's activity -----------------------------------------------------------------------
-# What a live seat is doing, from each of its processes' pid records (`status`) and, where that
-# status does not settle it, its transcript: `working`; `blocked` (a permission prompt or an open
-# question); `tasks` (its turn ended and its own subagent or background command still runs); `idle`;
-# or `unknown`. A source that cannot be read never gives `idle`. Measured on Claude Code 2.1.357: with
-# only a subagent running, the record stays `busy` after the turn has ended; with only a background
-# command, it says `shell`. With both, it says `busy`, whether the command is the main thread's or the
-# subagent's own.
-# The snapshot records it, and the runner reads it afresh before a stop.
+# ---- a seat's evidence -----------------------------------------------------------------------
+# One rule, for a queued `down` or `refresh`: each process that may be the seat's is proven gone, or
+# proven to be between turns with no unfinished subagent. What cannot be read makes the request wait.
+# seat_evidence is the one reading of a seat's processes (pid record, last turn, subagent transcripts).
+# The stop (stop_verdict) and the activity that the snapshot records and `status` shows (seat_activity)
+# both rest on it. The activity is one of `working`, `blocked` (a permission prompt or an open question),
+# `tasks` (the turn ended and its own subagent or background command still runs), `idle` or `unknown`.
+# Measured on Claude Code 2.1.357: with only a subagent running, the record stays `busy` after the turn
+# has ended; with only a background command, it says `shell`. With both, it says `busy`, whether the
+# command is the main thread's or the subagent's own.
 ACTIVITIES = ("working", "blocked", "tasks", "idle")
 WAITING_FOR_MAX = 80
-
+WHY_MAX = 200
 
 # A turn that was interrupted, refused or cut off at a limit writes no turn end, and the record says
-# `idle` from then on. The lag of an `idle` record behind a new turn lasts seconds, so past this age no
-# line is a new turn's.
+# `idle` from then on. The lag of an `idle` record behind a new turn lasts seconds, so past this age the
+# display reads no line as a new turn's. A stop still waits.
 INTERRUPT_SECONDS = 120
 
 
-def process_activity(record: dict, t: int | None = None) -> str:
-    """One live process's activity, by the first rule that matches its record. T, the time now, is given
-    by the snapshot alone: it passes over a line that starts no turn and reads an old turn with no end
-    as `idle`, and the runner's stop checks do neither."""
-    status = record.get("status")
-    if status == "waiting":
-        return "blocked"
-    if status == "shell":
-        return "tasks"
-    if status not in ("busy", "idle"):
-        return "unknown"
-    session, asides = str(record.get("sessionId") or ""), t is not None
+def find_transcripts(session_id: str) -> tuple[list[Path], bool]:
+    """(the transcript files of SESSION_ID, whether some place could not be looked in). No file for an id
+    that is not a safe one: it may come from the snapshot, which every seat can write."""
+    if not SAFE_SESSION_ID.fullmatch(session_id or ""):
+        return [], False
     try:
-        ended = transcript_turn_ended(session, asides)
+        folders = sorted(d for d in TRANSCRIPTS.iterdir() if d.is_dir()) + [TRANSCRIPTS]
+    except FileNotFoundError:
+        return [], False
+    except OSError:
+        return [], True
+    hits, lost = [], False
+    for folder in folders:
+        path = folder / f"{session_id}.jsonl"
+        try:
+            os.lstat(path)
+            hits.append(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            lost = True
+    return hits, lost
+
+
+def seat_evidence(pid: int, record: dict, t: int, *, for_stop: bool) -> dict:
+    """What one live process of a seat shows: its record's `status`, its session, the last turn of its
+    transcript (`ended`, as turn_ended says; FOR_STOP is last_turn_entry's), whether it has run no turn
+    (`unrun`: an `idle` record and no transcript), and its subagents (subagent_state)."""
+    session = str(record.get("sessionId") or "")
+    status = record.get("status")
+    hits, lost = find_transcripts(session)
+    try:
+        entry = last_turn_entry(session, for_stop=for_stop)
+        ended = turn_ended(entry)
     except Exception:       # noqa: BLE001 -- an entry of a shape the reader does not expect
-        ended = None
-    if ended is None:
-        return "unknown"
+        entry, ended = None, None
+    return {"pid": pid, "record": record, "status": status, "session": session, "entry": entry or {},
+            "ended": ended, "unrun": status == "idle" and bool(SAFE_SESSION_ID.fullmatch(session))
+            and not hits and not lost, "subagents": subagent_state(hits, lost, t)}
+
+
+def unreadable_cause(ev: dict) -> str:
+    """Why EV cannot be read, or "" when it can."""
+    pid, status = ev["pid"], ev["status"]
+    if status in ("waiting", "shell") and ev["subagents"] != "unread":
+        return ""
+    if status not in ("busy", "idle", "waiting", "shell"):
+        said = "no status" if status is None else f"the status '{one_line(str(status))}'"
+        return f"pid {pid}'s record gives {said}, which is not one this reads"
+    if status in ("busy", "idle") and ev["ended"] is None:
+        return f"the transcript of pid {pid}'s session cannot be read"
+    if ev["subagents"] == "unread":
+        return f"a subagent's transcript of pid {pid}'s session cannot be read"
+    return ""
+
+
+def process_activity(ev: dict, t: int) -> tuple[str, str]:
+    """(one live process's activity, what could not be read of it)."""
+    status = ev["status"]
+    if ev["unrun"]:
+        return "unknown", ""        # it has run no turn: nothing is unreadable, and nothing says `idle`
+    cause = unreadable_cause(ev)
+    if cause:
+        return "unknown", cause
+    if status == "waiting":
+        return "blocked", ""
+    if status == "shell":
+        return "tasks", ""
+    rest = "tasks" if ev["subagents"] == "runs" else "idle"
     if status == "busy":
-        return "tasks" if ended else "working"
-    if ended:
-        return "idle"
-    if t is not None:
-        at = iso_epoch((last_turn_entry(session, asides) or {}).get("timestamp"))
-        if at is None:
-            return "unknown"
-        if t - at > INTERRUPT_SECONDS:
-            return "idle"
-    return "working"      # not ended: a turn has begun and the record lags
+        return ("tasks" if ev["ended"] else "working"), ""
+    if ev["ended"]:
+        return rest, ""
+    at = iso_epoch(ev["entry"].get("timestamp"))
+    if at is None:
+        return "unknown", f"the last line of pid {ev['pid']}'s transcript has no time"
+    if t - at > INTERRUPT_SECONDS:
+        return rest, ""
+    return "working", ""            # not ended: a turn has begun and the record lags
 
 
-def combined_activity(records: list[dict], complete: bool, t: int | None = None) -> tuple[str, list[dict]]:
-    """(the seat's activity, the records that show it) from the records of its live processes: the
-    busiest of them. With one unknown and none working it is unknown; so is an `idle` where some pid
-    record could not be read (COMPLETE False), since it could be a second process at work."""
-    rated = [(process_activity(r, t), r) for r in records]
-    kinds = {a for a, _r in rated}
+def seat_activity(records: list[dict], unread: list[str], t: int) -> tuple[str, list[dict], str]:
+    """(the seat's activity, the records that show it, what could not be read) from the records of its live
+    processes: the busiest of them. With one unknown and none working it is unknown; so is an `idle` where
+    some pid record could not be read (UNREAD), since it could be a second process at work."""
+    rated = [(*process_activity(seat_evidence(r["pid"], r, t, for_stop=False), t), r) for r in records]
+    kinds = {a for a, _c, _r in rated}
     if "working" in kinds:
         activity = "working"
     elif not kinds or "unknown" in kinds:
         activity = "unknown"
     else:
         activity = next(a for a in ACTIVITIES if a in kinds)
-    if activity == "idle" and not complete:
-        activity = "unknown"
-    return activity, [r for a, r in rated if a == activity]
+    cause = next((c for _a, c, _r in rated if c), "")
+    if unread:
+        cause = cause or f"a pid record cannot be read ({unread[0]})"
+        if activity == "idle":
+            activity = "unknown"
+    return activity, [r for a, _c, r in rated if a == activity], cause if activity == "unknown" else ""
 
 
-def tasks_session(name: str, listed: tuple | set | None = ()) -> str | None:
-    """The session id of the seat's process when the seat's activity, read now, is `tasks`; None for
-    any other activity, and where its processes cannot be seen (inside a sandbox)."""
-    records, complete = read_pid_records_checked()
-    by_pid = {d["pid"]: d for _f, d in records if isinstance(d, dict) and isinstance(d.get("pid"), int)}
-    activity, shown = combined_activity(
-        [by_pid[p] for p, _s, _d in live_pid_entries(name, records, listed)], complete)
-    return str(shown[0].get("sessionId") or "") if activity == "tasks" else None
-
-
-def tasks_verdict(req: dict, session_id: str) -> str | None:
-    """A seat's own `down` or `refresh` while its activity is `tasks`: it goes ahead once its turn has
-    ended, and its tasks end with it."""
-    name = req["name"]
-    ended = transcript_turn_ended(session_id)
-    if ended is None:
-        return f"'{name}''s transcript cannot be read, so work in flight cannot be ruled out"
-    if not ended:
-        return Wait(f"'{name}' is working: its transcript's last turn has not ended")
-    req["_ends_tasks"] = True
-    req["_admitted"] = "the seat's own request; its turn has ended and its own tasks still run"
-    return None
-
-
-def with_tasks(why: str | None, name: str, running: str) -> str | None:
-    """WHY, the other rules' answer to a `down` or `refresh`, for a seat whose activity is `tasks` and
-    that did not ask for it itself: it waits, as for a turn, and the wait's text ends with RUNNING, what
-    still runs. A refusal that would not clear stays as it is."""
-    if why is None:
-        return Wait(f"'{name}' is not idle: its turn has ended, and {running}")
-    return Wait(f"{why}; {running}") if isinstance(why, Wait) else why
+def seat_runs_tasks(name: str, listed: tuple | set | None = ()) -> bool:
+    """Is the seat's activity, read now, `tasks`? False where its processes cannot be seen (inside a
+    sandbox)."""
+    records, unread = scan_pid_records()
+    by_pid = {d["pid"]: d for _f, d in records}
+    live = [by_pid[p] for p, _s, _d in live_pid_entries(name, records, listed)]
+    return seat_activity(live, unread, now())[0] == "tasks"
 
 
 # How long a subagent transcript whose end does not read as finished counts as a running subagent,
@@ -3686,11 +3783,13 @@ def subagent_finished(path: Path) -> bool:
         return False
 
 
-def subagent_may_run(session_id: str, t: int) -> bool:
-    """May a subagent of the session still run, going by its transcripts: one written to within
-    SUBAGENT_QUIET that is not finished, or a folder or file that cannot be looked at."""
+def subagent_state(hits: list[Path], lost: bool, t: int) -> str:
+    """What the subagent transcripts beside the session's transcripts HITS say: "runs" (one written to
+    within SUBAGENT_QUIET that is not finished), "unread" (a folder or file that cannot be looked at, or
+    LOST, a place for the transcript itself), else ""."""
     unread: list[OSError] = []
-    for hit in transcript_hits(session_id):
+    running = False
+    for hit in hits:
         root = hit.with_suffix("") / "subagents"
         if not os.path.lexists(root):
             continue
@@ -3702,50 +3801,11 @@ def subagent_may_run(session_id: str, t: int) -> bool:
                 try:
                     quiet = t - path.stat().st_mtime
                 except OSError:
-                    return True
+                    unread.append(OSError(f))
+                    continue
                 if quiet <= SUBAGENT_QUIET and not subagent_finished(path):
-                    return True
-    return bool(unread)
-
-
-def tasks_held(name: str, t: int, listed: tuple = ()) -> str | None:
-    """For a seat whose activity is `tasks`: None when only a background command runs and the seat has
-    parked, so another seat's `down` or `refresh` may end it; else what still runs, for the wait's
-    text. LISTED holds the session ids of its live rows. Anything unread or in doubt waits."""
-    records, complete = read_pid_records_checked()
-    by_pid = {d["pid"]: d for _f, d in records if isinstance(d, dict) and isinstance(d.get("pid"), int)}
-    live = [by_pid[p] for p, _s, _d in live_pid_entries(name, records, listed)]
-    shown = [d for d in live if process_activity(d) == "tasks"]
-    if not shown or any(d.get("status") != "shell" for d in shown):
-        return "the seat's own subagent still runs"
-    running = "the seat's own background command still runs"
-    sessions = {str(d.get("sessionId") or "") for d in shown}
-    if not complete:
-        return f"{running}, and a pid record cannot be read"
-    if len(sessions) != 1 or (listed and not sessions <= set(listed)):
-        return f"{running}, and its records and listed rows name more than one session"
-    session_id = sessions.pop()
-    try:
-        if transcript_turn_ended(session_id) is not True:
-            return f"{running}, and its transcript does not show that its last turn ended"
-        unparked = handoff_since_start(name, session_id)
-        if unparked:
-            return f"{running}, and it has not parked: {unparked}"
-        if subagent_may_run(session_id, t):
-            return f"{running}, and a subagent's transcript does not show that it finished"
-    except Exception:       # noqa: BLE001 -- whatever cannot be checked is not a park
-        return f"{running}, and whether it has parked cannot be checked"
-    return None
-
-
-def background_verdict(req: dict) -> None:
-    """Another seat's `down` or `refresh` of a parked seat that only a background command keeps in
-    `tasks` (tasks_held): it goes ahead, and the command ends with the seat. The command is not named:
-    its text is only in process arguments and the transcript, either of which can hold a secret, and
-    every seat can read a result."""
-    req["_ends_background"] = True
-    req["_admitted"] = "the seat has parked, its last turn ended, and only a background command still runs"
-    return None
+                    running = True
+    return "runs" if running else "unread" if unread or lost else ""
 
 
 def one_line(v, cap: int = WAITING_FOR_MAX) -> str:
@@ -3772,7 +3832,7 @@ def status_ms(v) -> int | None:
     return int(v)
 
 
-def activity_fields(records: list[dict], complete: bool, before: dict, taken: int | None, t: int) -> dict:
+def activity_fields(records: list[dict], unread: list[str], before: dict, taken: int | None, t: int) -> dict:
     """A live seat's activity keys in the snapshot. BEFORE is its entry in the previous snapshot,
     taken at TAKEN; every value read from it is checked, since any seat can write that file.
 
@@ -3790,7 +3850,7 @@ def activity_fields(records: list[dict], complete: bool, before: dict, taken: in
     the spell must not read as older than it. Where the record's time cannot date the start, it is the
     time of the last pass that read the seat. An `idle` record's time never dates it. Where a record
     that was `idle` or `blocked` has a later time, the seat worked after the earlier one."""
-    activity, shown = combined_activity(records, complete, t)
+    activity, shown, cause = seat_activity(records, unread, t)
     newest = max(shown, key=lambda r: past_time(r.get("statusUpdatedAt"), t, 1000) or 0, default=None)
     read = activity in ACTIVITIES
     held = str(before.get("activitySessionId") or "")
@@ -3806,6 +3866,8 @@ def activity_fields(records: list[dict], complete: bool, before: dict, taken: in
     if not read:
         since = past_time(before.get("activitySince"), t) if same and before.get("activity") == activity else None
         fields = {"activity": activity, "activitySince": t if since is None else since, "activitySessionId": session}
+        if cause:
+            fields["activityWhy"] = one_line(cause, WHY_MAX)
         if last:
             kept = {k: last[k] for k in ("activity", "activitySince", "statusTime") if k in last}
             fields["lastRead"] = dict(kept, takenAt=last_taken)
@@ -3839,37 +3901,13 @@ def activity_fields(records: list[dict], complete: bool, before: dict, taken: in
     return fields
 
 
-def unread_activity(name: str, listed: tuple = ()) -> "Wait | None":
-    """For a `down` or `refresh`: a Wait that names what keeps the seat's activity from being read, or
-    None when every pid record and each live process of the seat can be read. The turn's rules alone
-    would not see a running subagent, so the request waits. A seat whose process is gone, with every
-    record read, has nothing unread. Nor has an `idle` process whose session has no transcript file: it
-    has run no turn, and the turn's rules decide. LISTED holds the session ids of its live rows."""
-    records, complete = read_pid_records_checked()
-    why = ""
-    if not complete:
-        read = {f for f, _d in records}
-        bad = sorted(str(f) for f in PID_RECORDS.glob("*.json") if f not in read)
-        why = f"a pid record cannot be read ({bad[0] if bad else PID_RECORDS})"
-    by_pid = {d["pid"]: d for _f, d in records if isinstance(d, dict) and isinstance(d.get("pid"), int)}
-    for pid, _sid, _desc in live_pid_entries(name, records, listed):
-        record = by_pid[pid]
-        status = record.get("status")
-        unrun = status == "idle" and not transcript_hits(str(record.get("sessionId") or ""))
-        if not why and not unrun and process_activity(record) == "unknown":
-            why = (f"the transcript of pid {pid}'s session cannot be read" if status in ("busy", "idle")
-                   else f"pid {pid}'s record gives the status '{one_line(str(status))}', which is not one this reads")
-    if not why:
-        return None
-    return Wait(f"'{name}''s activity cannot be read, so work in flight cannot be ruled out: {why}")
-
-
 def check_live_process(req: dict, ctx: Pass, path: Path) -> str | None:
     # Measured 2026-11-08: a canonical resumed after the supervisor's idle stop ran, idle, while
     # the sessions list had its job as `done` and left it out of the live listing. Every verb
     # here trusts that listing -- `up` would start a second session under the name, `resume`
-    # would wake a running one (a copy), and the working check below passes a session it cannot see --
-    # so when the listing has no live row but a live process holds the name, refuse.
+    # would wake a running one (a copy) -- so when the listing has no live row but a live process
+    # holds the name, refuse. A `down` or `refresh` is judged by the stop's one rule (stop_check),
+    # here so that the result names which of the two checks held it.
     live = ctx.live()
     if live is None or newest_row(live, req["name"]) is not None:
         return None
@@ -3877,26 +3915,7 @@ def check_live_process(req: dict, ctx: Pass, path: Path) -> str | None:
     if not holders:
         return None
     if req["verb"] in STOPPING:
-        unread = unread_activity(req["name"])
-        if unread:
-            return unread
-        session = tasks_session(req["name"])
-        running = None
-        if session is not None:
-            if req.get("requester") == req["name"]:
-                return tasks_verdict(req, session)
-            running = tasks_held(req["name"], ctx.t)
-            if running is None:
-                return background_verdict(req)
-        # A stop or refresh may act on such a process, as the working check does on a listed row,
-        # but only when it is provably between turns: every record for the name says `idle` and the
-        # session's last turn ended. `fleet-canonicals` then treats the process as the session.
-        # The same two signals as a stuck `working` row; anything else waits, so a queued request
-        # never ends a turn in progress.
-        why = unlisted_idle_signals(req["name"])
-        if why is None:
-            req["_admitted"] = "no live row in the sessions list; a live process whose pid records say idle and whose last turn ended"
-        return why if session is None else with_tasks(why, req["name"], running)
+        return stop_check(req, ctx)
     return (f"'{req['name']}' has no live row in the sessions list, but a live process holds the "
             f"name: {holders[0]}. The list cannot be trusted for it, so nothing is done; its "
             "operator decides, from a terminal")
@@ -3929,50 +3948,6 @@ def check_snapshot(req: dict, ctx: Pass, path: Path) -> str | None:
     return None
 
 
-def unlisted_idle_signals(name: str) -> "str | Wait | None":
-    """None when the live process behind a canonical the listing omits is idle between turns; else
-    a Wait (a signal says a turn may be running) or a refusal (a signal cannot be read)."""
-    entries = live_pid_entries(name)
-    statuses = []
-    for pid, sid, _desc in entries:
-        statuses += pid_record_statuses(name, sid) if sid else [""]
-    if not statuses or any(st != "idle" for st in statuses):
-        return Wait(f"'{name}' has no live row in the sessions list (its job is done) but a live "
-                    f"process holds the name, and its own pid record says "
-                    f"'{', '.join(statuses) or 'nothing'}', not idle")
-    for pid, sid, _desc in entries:
-        ended = transcript_turn_ended(sid)
-        if ended is None:
-            return (f"'{name}' has a live process (pid {pid}) but its transcript cannot be read, so "
-                    "work in flight cannot be ruled out")
-        if not ended:
-            return Wait(f"'{name}' has a live process (pid {pid}) with no live row; its pid record "
-                        "says idle but its transcript's last turn has not ended")
-    return None
-
-
-def pid_record_statuses(name: str, session_id: str) -> list[str]:
-    """The `status` of each live pid record for this canonical's session (Claude Code's own
-    per-process files, read as live_pid_records reads them)."""
-    out = []
-    try:
-        files = sorted(PID_RECORDS.glob("*.json"))
-    except OSError:
-        return out
-    for f in files:
-        try:
-            d = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(d, dict) or d.get("name") != name or not isinstance(d.get("pid"), int):
-            continue
-        if session_id and d.get("sessionId") not in (None, session_id):
-            continue
-        if may_run(d, (session_id,) if session_id else ()):
-            out.append(str(d.get("status") or ""))
-    return out
-
-
 # The most main-thread tool calls a session may have made after its handoff document's date before
 # the gate refuses it: a seat that kept working after a park owes a new one. 40 is twice the largest
 # tail measured after a real park (19 calls, the closing steps of a park itself: placing the file,
@@ -3993,8 +3968,11 @@ def tool_calls_after(session_id: str, epoch: int) -> int | None:
     if not hits:
         return None
     seen: set[str] = set()
+    raw = open_transcript(hits[0])
+    if raw is None:
+        return None
     try:
-        with open(hits[0], encoding="utf-8", errors="replace") as fh:
+        with io.TextIOWrapper(raw, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 try:
                     d = json.loads(line)
@@ -4034,10 +4012,11 @@ def transcript_start(session_id: str) -> int | None:
     if not session_id:
         return None
     hits = transcript_hits(session_id)
-    if not hits or not hits[0].is_file():      # a FIFO under the name is no transcript
+    raw = open_transcript(hits[0]) if hits else None
+    if raw is None:
         return None
     try:
-        with open(hits[0], encoding="utf-8", errors="replace") as fh:
+        with io.TextIOWrapper(raw, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 try:
                     ts = json.loads(line).get("timestamp")
@@ -4074,10 +4053,7 @@ def job_needs(job_id: str) -> str:
     undocumented file; empty when absent). Measured 2026-11-08: a `blocked` row with no waitingFor
     is a session whose last turn ended asking its human something, and `needs` carries the question,
     as `tempo: blocked`; the documentation pairs `blocked` only with a waitingFor."""
-    try:
-        d = json.loads((JOBS / job_id / "state.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
+    d = read_json_bounded(JOBS / job_id / "state.json", QUEUE_READ_MAX)
     needs = d.get("needs") if isinstance(d, dict) else None
     return " ".join(str(needs).split())[:160] if needs else ""
 
@@ -4091,10 +4067,7 @@ def roster_session_ids() -> set[str] | None:
     cannot be read: a file that exists but is unreadable or malformed is an error and never counts
     as "no workers". A file that does not exist is also None here, and take_snapshot tells the two
     apart (`absent` against `error`); an absent roster is read as "no daemon has written one"."""
-    try:
-        d = json.loads(ROSTER.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    d = read_json_bounded(ROSTER, SNAPSHOT_READ_MAX)     # bounded: a FIFO there never hangs a reader
     workers = d.get("workers") if isinstance(d, dict) else None
     if not isinstance(workers, dict):
         return None
@@ -4285,18 +4258,6 @@ def handoff_since_start(name: str, session_id: str, placed_under: str = "") -> s
     return None
 
 
-def stopped_signals(name: str, session_id: str, placed_under: str) -> str | None:
-    """None when a `blocked` row with no waitingFor belongs to a session that is provably stopped
-    and parked; else which signal fails. Measured 2026-11-08 (keystone, life, then russ): after the
-    supervisor's idle stop a session whose last turn asked its human something stays in the live
-    listing as `blocked`, with no process behind it, so every verb read it as running. Stopped means
-    two independent signals agree: no live pid record holds the name (Claude Code removes a
-    session's record when its process ends), and the daemon's roster lists no worker for the
-    session. Parked means its handoff pointer names a placed file recorded after the session began.
-    A live process fails the first two; a stopped session that never parked fails the third."""
-    return process_gone(name, session_id, need_session=False) or handoff_since_start(name, session_id, placed_under)
-
-
 def process_present(name: str, session_id: str) -> bool:
     """A positive sign that a process runs the canonical: a live pid record holding the name, or a
     daemon roster worker for the session. An unreadable roster is not a sign."""
@@ -4306,12 +4267,11 @@ def process_present(name: str, session_id: str) -> bool:
     return bool(session_id and ids and session_id in ids)
 
 
-def process_gone(name: str, session_id: str, need_session: bool = True) -> str | None:
+def process_gone(name: str, session_id: str) -> str | None:
     """None when no process is behind the canonical's listed session; else what says one may be.
     Two independent signals must agree: no live pid record holds the name (Claude Code removes a
     session's record when its process ends), and the daemon's roster lists no worker for the
-    session. An unreadable roster, or (with need_session) a row with no session id to look up in
-    it, cannot rule a worker out, so it never reads as gone. Nor does a pid record that cannot be
+    session. An unreadable roster, or a row with no session id to look up in it, cannot rule a worker out, so it never reads as gone. Nor does a pid record that cannot be
     read: it could be the one that holds the name."""
     complete = read_pid_records_checked()[1]
     holders = live_pid_records(name, listed=(session_id,) if session_id else ())
@@ -4322,71 +4282,175 @@ def process_gone(name: str, session_id: str, need_session: bool = True) -> str |
     ids = roster_session_ids()
     if ids is None:
         return f"the daemon roster ({ROSTER}) cannot be read, so a running worker cannot be ruled out"
-    if need_session and not session_id:
+    if not session_id:
         return "its listed row carries no session id, so the daemon roster cannot be checked for it"
     if session_id and session_id in ids:
         return "the daemon roster lists a running worker for the session"
     return None
 
 
-def parked_signals(name: str, session_id: str, placed_under: str = "") -> str | None:
-    """None when independent signals say the session parked and is idle; else which one fails.
-    For a `blocked` row with no waitingFor (three parked, idle canonicals read so on 2026-11-08,
-    matching no documented blocked state). With a live process: its own pid record must say `idle`,
-    and its handoff pointer must have been set after its work began. A session stuck on a real
-    prompt fails the first; a working session that never parked fails the second. With no live pid
-    record at all, the session must be provably stopped and parked (stopped_signals)."""
-    statuses = pid_record_statuses(name, session_id)
-    if not statuses:
-        return stopped_signals(name, session_id, placed_under)
-    if any(st != "idle" for st in statuses):
-        return f"the session's own pid record says '{', '.join(statuses)}', not idle"
-    return handoff_since_start(name, session_id)
+def roster_holds(sessions: set[str], held_by: set[str]) -> str | None:
+    """None when the daemon's roster, read, lists no worker for any of SESSIONS but those in HELD_BY, which
+    a record accounts for; else why."""
+    ids = roster_session_ids()
+    if ids is None:
+        return f"the daemon roster ({ROSTER}) cannot be read, so no worker can be ruled out"
+    if ids & (sessions - held_by):
+        return "the daemon roster lists a running worker for the session, and no pid record accounts for it"
+    return None
 
 
-def stuck_working_signals(name: str, session_id: str) -> str | None:
-    """None when the session's own pid record says it is idle, for a `working` row with no
-    waitingFor; else which signal fails. Every live record for the session must say exactly `idle`,
-    and there must be one: with none, nothing says the turn is over."""
-    statuses = pid_record_statuses(name, session_id)
-    if not statuses:
-        return "no live pid record says the session is idle"
-    if any(st != "idle" for st in statuses):
-        return f"the session's own pid record says '{', '.join(statuses)}', not idle"
+def last_seen_sessions(name: str) -> set[str]:
+    """The sessions the session snapshot last saw the seat in: its `sessionIds`, else its
+    `lastSessionIds`. Every seat can write the file, so an id that is not a safe one is dropped."""
+    seats = (read_snapshot() or {}).get("seats")
+    seat = seats.get(name) if isinstance(seats, dict) else None
+    if not isinstance(seat, dict):
+        return set()
+    ids = seat.get("sessionIds") or seat.get("lastSessionIds")
+    return {i for i in (ids if isinstance(ids, list) else []) if isinstance(i, str) and SAFE_SESSION_ID.fullmatch(i)}
+
+
+SEND_AGAIN = "end it or let it finish, then send the request again"
+
+
+def stop_verdict(name: str, own: bool, ctx: Pass) -> tuple[str | None, dict, tuple]:
+    """(why a queued `down` or `refresh` of NAME waits, or None; what to note on one that goes ahead; the
+    evidence read, to compare with a later read). OWN is a seat's request for itself. The table of the
+    evidence, and its limits, is in docs/reference/fleet-sessions.md."""
+    live = ctx.live()
+    if live is None:
+        return ("the sessions list (claude agents --json) could not be read, so work in flight cannot be "
+                "ruled out"), {}, ()
+    rows = [r for r in live if r.get("name") == name]
+    listed = {str(r["sessionId"]) for r in rows if r.get("sessionId")}
+    records, unread = scan_pid_records()
+    by_pid = {d["pid"]: d for _f, d in records}
+    processes = [seat_evidence(p, by_pid[p], ctx.t, for_stop=True)
+                 for p, _s, _d in live_pid_entries(name, records, listed)]
+    seen = (tuple(sorted((str(r.get("sessionId")), str(r.get("waitingFor")), r.get("state") == "blocked")
+                         for r in rows)),
+            tuple(unread),
+            tuple((e["pid"], e["session"], str(e["status"]), str(e["record"].get("statusUpdatedAt")),
+                   e["ended"], str(e["entry"].get("uuid")), str(e["entry"].get("timestamp")), e["subagents"])
+                  for e in processes))
+
+    def waits(why: str):
+        return why, {}, seen
+
+    for row in rows:
+        if row.get("waitingFor"):       # an open prompt or question
+            return waits(f"'{name}' is working: the sessions list reports state '{row.get('state') or 'none'}' "
+                         f"waiting for {one_line(str(row['waitingFor']))}")
+    cannot = f"'{name}''s activity cannot be read, so work in flight cannot be ruled out: "
+    if unread:
+        return waits(f"{cannot}a pid record cannot be read ({unread[0]}). It may be this seat's or another's; "
+                     "it is passed over once its process ends")
+    # A status this does not read is named first: it says the most about why the request waits.
+    for e in sorted(processes, key=lambda e: e["status"] in ("busy", "idle", "shell", "waiting")):
+        pid, status = e["pid"], e["status"]
+        if status == "waiting":
+            prompt = one_line(e["record"].get("waitingFor"))
+            return waits(f"'{name}' is blocked: pid {pid}'s record says waiting" + (f" for {prompt}" if prompt else ""))
+        if status not in ("busy", "idle", "shell"):
+            return waits(cannot + unreadable_cause(e))
+        if e["unrun"]:
+            continue
+        if not SAFE_SESSION_ID.fullmatch(e["session"]):
+            return waits(f"{cannot}pid {pid}'s record names no session")
+        if e["ended"] is None:
+            return waits(f"{cannot}the transcript of pid {pid}'s session cannot be read")
+        # A passed-over line is never enough by itself: the record must say `idle` too (`busy` waits below).
+        if not e["ended"] or (e["entry"].get("_passedLocal") and status == "shell"):
+            return waits(f"'{name}' is working: its transcript's last turn has not ended (pid {pid})")
+        if e["subagents"] == "runs":
+            return waits(f"'{name}' is not idle: the seat's own subagent still runs (pid {pid}; a subagent's "
+                         f"transcript does not show that it finished): {SEND_AGAIN}")
+        if e["subagents"] == "unread":
+            return waits(f"{cannot}a subagent's transcript of pid {pid}'s session cannot be read")
+        if status == "busy":
+            return waits(f"'{name}' is not idle: its turn has ended and pid {pid}'s record says busy, so the "
+                         f"seat's own subagent still runs: {SEND_AGAIN}")
+
+    background = [e for e in processes if e["status"] == "shell"]
+    if background and not own:
+        running = f"'{name}' is not idle: the seat's own background command still runs"
+        sessions = {e["session"] for e in processes}
+        if len(sessions) != 1 or (listed and not sessions <= listed):
+            return waits(f"{running}, and its records and listed rows name more than one session")
+        try:
+            unparked = handoff_since_start(name, sessions.pop())
+        except Exception:       # noqa: BLE001 -- whatever cannot be checked is not a park
+            unparked = "whether it has parked cannot be checked"
+        if unparked:
+            return waits(f"{running}, and it has not parked: {unparked}")
+
+    held_by = {e["session"] for e in processes}
+    if processes:
+        why = roster_holds(listed, held_by) if listed - held_by else None
+    else:
+        sessions = listed | last_seen_sessions(name)
+        if not sessions:
+            return waits(f"no process of '{name}' is seen, and no listed row or session snapshot names its "
+                         "session, so it cannot be shown gone")
+        why = roster_holds(sessions, set())
+    if why:
+        return waits(f"'{name}' cannot be shown stopped: {why}")
+
+    row = newest_row(rows, name)
+    if row is not None and row.get("state") == "blocked":
+        # A `blocked` row with no waitingFor matches no documented state (measured 2026-11-08 on parked,
+        # idle canonicals): a last turn that ended asking its human something. It needs the seat's park.
+        placed = "" if processes else (os.environ.get("FLEET_HANDOFFS_SEARCH") or ctx.cfg.get("handoffs-search")
+                                       or ctx.cfg.get("handoffs") or "")
+        unparked = handoff_since_start(name, str(row.get("sessionId") or ""), placed)
+        if unparked:
+            needs = job_needs(str(row.get("id") or ""))
+            asked = f" (its last turn asked: {needs})" if needs else ""
+            return waits(f"'{name}' is working: the sessions list reports state 'blocked' with no waitingFor, so "
+                         f"its last turn ended asking its human something{asked}, and {unparked}")
+
+    note = {"_admitted": "no process of the seat runs: no pid record, and the daemon roster lists no worker"}
+    if processes:
+        note["_admitted"] = "each process of the seat is between turns, with no unfinished subagent"
+    if background:
+        if own:
+            note["_ends_tasks"] = True
+            note["_admitted"] = "the seat's own request; only its own background command still runs"
+        else:
+            note["_ends_background"] = True
+            note["_admitted"] = "the seat has parked, its last turn ended, and only a background command still runs"
+    return None, note, seen
+
+
+def stop_check(req: dict, ctx: Pass) -> str | None:
+    """stop_verdict for one request: a Wait, or None with its notes and its evidence kept on REQ."""
+    why, note, seen = stop_verdict(req["name"], req.get("requester") == req["name"], ctx)
+    if why:
+        return Wait(why)
+    req.update(note, _evidence=seen)
+    return None
+
+
+def check_stop_again(req: dict, ctx: Pass) -> str | None:
+    """The evidence read again right before the stop: a Wait when the rule no longer lets it through, or
+    when what it read has changed."""
+    before = req.get("_evidence")
+    ctx.refresh_listing()
+    why = stop_check(req, ctx)
+    if why:
+        return why
+    if req["_evidence"] != before:
+        return Wait(f"the evidence about '{req['name']}' changed between the check and the stop")
     return None
 
 
 def check_working(req: dict, ctx: Pass, path: Path) -> str | None:
-    """The turn's signals (turn_signals), and for a `down` or `refresh` the seat's own tasks. Either
-    one first waits where the seat's activity cannot be read (unread_activity)."""
-    live = ctx.live() if req["verb"] in STOPPING else None
-    row = newest_row(live, req["name"]) if live else None
-    listed = () if row is None else tuple(str(r.get("sessionId") or "") for r in live if r.get("name") == req["name"])
-    unread = unread_activity(req["name"], listed) if req["verb"] in STOPPING else None
-    if unread:
-        return unread
-    session = None if row is None else tasks_session(req["name"], listed)
-    if session is None:
-        return turn_signals(req, ctx)
-    # A row that is `working` only for its tasks is passed: for the seat's own request, and for another's
-    # when the seat has parked over a background command. A row that waits on something (a prompt, a
-    # question) keeps the turn's rules.
-    state = str(row.get("state") or "")
-    passable = not row.get("waitingFor") and (state == "working" or state in as_list(ctx.cfg["request-idle-states"]))
-    if req.get("requester") == req["name"]:
-        return tasks_verdict(req, session) if passable else turn_signals(req, ctx)
-    running = tasks_held(req["name"], ctx.t, listed)
-    if running is None:
-        # `blocked` with no waitingFor is how some parked, idle seats read (turn_signals).
-        if passable or (not row.get("waitingFor") and state == "blocked"):
-            return background_verdict(req)
-        running = "the seat's own background command still runs"
-    return with_tasks(turn_signals(req, ctx), req["name"], running)
-
-
-def turn_signals(req: dict, ctx: Pass) -> str | None:
-    """Is a turn of the listed session in progress, as far as its row, pid record and transcript say?"""
-    if req["verb"] not in STOPPING + ("resume",):
+    """A `down` or `refresh`: the stop's one rule (stop_verdict). A `resume`: a listed seat that a process
+    still runs is refused."""
+    if req["verb"] in STOPPING:
+        return stop_check(req, ctx)
+    if req["verb"] != "resume":
         return None
     live = ctx.live()
     if live is None:
@@ -4394,62 +4458,20 @@ def turn_signals(req: dict, ctx: Pass) -> str | None:
     row = newest_row(live, req["name"])
     if row is None:
         return None
-    if req["verb"] == "resume":
-        # Measured 2026-11-08: the idle stop leaves a session listed, often `blocked`, with no
-        # process behind it, and refusing every listed row left the director no way to reach it.
-        # With no process there is no pending prompt or turn to lose, so a listed row is resumed
-        # whatever its state once process_gone proves nothing runs it; a live process is still
-        # refused, whatever its row says.
-        # `fleet-canonicals resume`, which the runner then runs, agrees: the snapshot reads such a seat
-        # `stopped` (the same two signals), which its gate passes, and its own check of the row's pid
-        # ignores a dead one. It confirms the wake itself, by the SAME id listed with a process again.
-        gone = process_gone(req["name"], str(row.get("sessionId") or ""))
-        if gone is None:
-            req["_admitted"] = f"listed '{row.get('state') or 'none'}' with no process behind it"
-            return None
-        return (f"'{req['name']}' is running (id {row.get('id')}, listed "
-                f"'{row.get('state') or 'none'}'): {gone}; there is nothing to resume")
-    state = str(row.get("state") or "")
-    if state not in as_list(ctx.cfg["request-idle-states"]):
-        # The agent-view docs pair `blocked` with a waitingFor (a permission prompt, input, a sandbox
-        # request, a dialog); a `blocked` with none matches no documented case (measured 2026-11-08 on
-        # a parked, idle canonical). It still refuses, since an unknown state is not an idle one, but
-        # the reason says so, for whoever reads the result.
-        why = f" waiting for {row['waitingFor']}" if row.get("waitingFor") else ""
-        parked = None
-        if state == "blocked" and not row.get("waitingFor"):
-            # Undocumented; accepted as idle only on two independent parked signals (parked_signals),
-            # and the transcript's last turn must still have ended (below).
-            placed = (os.environ.get("FLEET_HANDOFFS_SEARCH") or ctx.cfg.get("handoffs-search")
-                      or ctx.cfg.get("handoffs") or "")
-            parked = parked_signals(req["name"], str(row.get("sessionId") or ""), placed)
-            needs = job_needs(str(row.get("id") or ""))
-            asked = f" (its last turn asked: {needs})" if needs else ""
-            why = f" with no waitingFor, so its last turn ended asking its human something{asked}, and " + (parked or "")
-        stuck = None
-        if state == "working" and not row.get("waitingFor"):
-            # Measured 2026-11-08: a turn end sometimes writes no final job state, so the listing
-            # keeps saying `working` for a session that is idle (seen for over an hour). Accepted as
-            # idle only on two independent signals: its own pid record says `idle` (`shell` means a
-            # background shell still runs, `busy` a turn or a subagent), and, below, the transcript's last turn ended.
-            stuck = stuck_working_signals(req["name"], str(row.get("sessionId") or ""))
-            why = " with no waitingFor, and " + (stuck or "")
-        if not ((state == "blocked" and not row.get("waitingFor") and parked is None)
-                or (state == "working" and not row.get("waitingFor") and stuck is None)):
-            return Wait(f"'{req['name']}' is working: the sessions list reports state '{state or 'none'}'{why} "
-                        f"(not one of request-idle-states: {ctx.cfg['request-idle-states']})")
-    ended = transcript_turn_ended(str(row.get("sessionId") or ""))
-    if ended is None:
-        return f"'{req['name']}''s transcript cannot be read, so work in flight cannot be ruled out"
-    if not ended:
-        return Wait(f"'{req['name']}' is working: its transcript's last turn has not ended")
-    if state == "blocked":
-        req["_admitted"] = "listed 'blocked' with no waitingFor, parked since it started; its last turn ended"
-    elif state == "working":
-        req["_admitted"] = "listed 'working' with no waitingFor (a stuck row); its pid records say idle and its last turn ended"
-    else:
-        req["_admitted"] = f"listed '{state}'; its last turn ended"
-    return None
+    # Measured 2026-11-08: the idle stop leaves a session listed, often `blocked`, with no
+    # process behind it, and refusing every listed row left the director no way to reach it.
+    # With no process there is no pending prompt or turn to lose, so a listed row is resumed
+    # whatever its state once process_gone proves nothing runs it; a live process is still
+    # refused, whatever its row says.
+    # `fleet-canonicals resume`, which the runner then runs, agrees: the snapshot reads such a seat
+    # `stopped` (the same two signals), which its gate passes, and its own check of the row's pid
+    # ignores a dead one. It confirms the wake itself, by the SAME id listed with a process again.
+    gone = process_gone(req["name"], str(row.get("sessionId") or ""))
+    if gone is None:
+        req["_admitted"] = f"listed '{row.get('state') or 'none'}' with no process behind it"
+        return None
+    return (f"'{req['name']}' is running (id {row.get('id')}, listed "
+            f"'{row.get('state') or 'none'}'): {gone}; there is nothing to resume")
 
 
 # ---- the presence mark -----------------------------------------------------------------------
@@ -5020,6 +5042,12 @@ def serve_one(path: Path, ctx: Pass) -> None:
         return
     # The claim is a rename. A cancel that got there first took the file, and the rename fails: the
     # request is withdrawn, so leave it (and its result) alone.
+    if not check and req.get("verb") in STOPPING:
+        why = check_stop_again(req, ctx)
+        if why:
+            if path.exists():
+                wait_one(path.parent, rid, req, "working", why)
+            return
     served = path.parent / f"{rid}.served.json"
     claimed = path.parent / f"{rid}.running.json"
     try:
@@ -5031,8 +5059,8 @@ def serve_one(path: Path, ctx: Pass) -> None:
         outcome, detail = execute(req, ctx)
         os.replace(claimed, served)
         if req.get("_ends_tasks"):
-            detail = (f"{detail.rstrip()}\n'{req['name']}' asked for this itself while its own subagent or "
-                      "background command still ran: its running tasks end with it.")
+            detail = (f"{detail.rstrip()}\n'{req['name']}' asked for this itself while its own background "
+                      "command still ran: its running tasks end with it.")
         if req.get("_ends_background") and outcome == "done":
             detail = (f"{detail.rstrip()}\n'{req['name']}' had parked: a background command of "
                       f"'{req['name']}' ended with it.")
@@ -5433,10 +5461,10 @@ def take_snapshot(host: str, seat_list: list[str], models: dict[str, str]) -> di
     old_seats = previous.get("seats") if isinstance(previous.get("seats"), dict) else {}
     taken = past_time(previous.get("takenAt"), t)
     live = agents()
-    records, complete = read_pid_records_checked()
-    # A record that cannot be parsed leaves the source unread (it could name a seat), but the records
-    # that were read still count as evidence that a seat runs.
-    pids_ok = pid_records_readable() and complete
+    records, unread_records = scan_pid_records()
+    # A record that cannot be read, of a running process, leaves the source unread (it could name a seat),
+    # but the records that were read still count as evidence that a seat runs.
+    pids_ok = pid_records_readable() and not unread_records
     roster = roster_session_ids()
     roster_state = "ok" if roster is not None else ("absent" if not ROSTER.exists() else "error")
     seats: dict[str, dict] = {}
@@ -5480,11 +5508,15 @@ def take_snapshot(host: str, seat_list: list[str], models: dict[str, str]) -> di
                        "claudeVersions": sorted({str(by_pid[p]["version"]) for p, _s, _d in entries
                                                  if by_pid.get(p, {}).get("version")})}
         before = old_seats.get(name) if isinstance(old_seats.get(name), dict) else {}
+        # The last sessions the seat was seen in, kept once it is gone, for a stop to ask the roster about.
+        last = sorted(sids) or before.get("lastSessionIds") or before.get("sessionIds")
+        if last:
+            seats[name]["lastSessionIds"] = last
         if state == "live":
-            seats[name].update(activity_fields([by_pid[p] for p, _s, _d in entries], complete, before, taken, t))
+            seats[name].update(activity_fields([by_pid[p] for p, _s, _d in entries], unread_records, before, taken, t))
         elif state == "unknown":
             # A pass that could not read the sources forgets nothing about the seat's spells.
-            fields = activity_fields([], False, before, taken, t)
+            fields = activity_fields([], unread_records, before, taken, t)
             seats[name].update({k: fields[k] for k in ("activitySessionId", "workingSince", "lastRead")
                                 if k in fields})
     return {"version": SNAPSHOT_VERSION, "takenAt": t, "takenAtIso": stamp(t), "host": host,

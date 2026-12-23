@@ -226,7 +226,7 @@ key set to nothing is an empty list, not the default):
 | `never-touch` | `director-canonical` | canonicals the queue never acts on, for any verb, whoever asks; refused at `request` too |
 | `allow-self-refresh` | `false` | `true` lets a canonical request its own `refresh` (see "Requesting a lifecycle action") |
 | `request-own-verbs` | `up down refresh resume init` | the verbs a canonical outside `request-any` may request for itself; one left out is refused at `request` and by the runner, so only a `request-any` requester may ask it for that seat (see "Letting a coordinating seat refresh itself") |
-| `request-idle-states` | `done,idle,waiting` | the `claude agents --json` states that do not count as working; any other state refuses a stop |
+| `request-idle-states` | `done,idle,waiting` | no longer read: a listed row never lets a stop through. It is still accepted, so a config that sets it loads |
 | `request-adhoc-max` | `3` | ad hoc sessions (`request adhoc`, below) live at once; the next is refused at it. `none` or empty sets no cap; `0` refuses every one |
 
 ## Why an idle session stops
@@ -589,25 +589,29 @@ from each. `init` starts through `up` and refuses the same way; `refresh` refuse
 anything, since its relaunch would refuse and leave the seat stopped. The runner's own verbs skip the
 check, since the request they serve is the one it would find.
 
-**Activity.** For each live seat the snapshot records `activity` and `activitySince`. They come from the
-`status` and `statusUpdatedAt` of its processes' pid records. `status` ends the seat's line with both,
-such as `idle 34m`. The first rule that matches a process wins:
+**Activity.** For each live seat the snapshot records `activity` and `activitySince`. They rest on the
+same evidence as a stop ("What a stop may rest on", below). That is each process's pid record, the last
+turn of its transcript and its subagent transcripts. `status` ends the seat's line with both, such as
+`idle 34m`. The first row that matches a process wins:
 
-| The pid record | Activity |
+| The process | Activity |
 |---|---|
+| `idle`, with no transcript file: it has run no turn | `unknown`, with no cause named |
+| any status but `waiting`, `busy`, `shell` and `idle`, or none | `unknown` |
+| a subagent transcript that cannot be read | `unknown` |
 | `waiting` | `blocked` (a permission prompt or an open question); `waitingFor` is kept as one short line |
-| `busy`, the transcript's last turn ended | `tasks`: a subagent of the seat still runs |
-| `busy`, the turn not ended | `working` |
-| `busy` with a missing or unreadable transcript | `unknown` |
 | `shell` | `tasks`: a background command of the seat still runs |
-| `idle`, the turn ended | `idle` |
-| `idle`, the turn not ended and its last line over 120 seconds old | `idle`: the turn was interrupted, refused or cut off |
-| `idle`, the same with no readable time | `unknown` |
+| `busy` or `idle`, with a missing or unreadable transcript | `unknown` |
+| `busy`, the turn ended | `tasks`: a subagent of the seat still runs |
+| `busy`, the turn not ended | `working` |
+| `idle`, the turn ended, or not ended and its last line over 120 seconds old (interrupted, refused or cut off) | `tasks` beside an unfinished subagent, else `idle` |
+| `idle`, the turn not ended and its last line with no readable time | `unknown` |
 | `idle`, the turn otherwise not ended | `working`: a turn has begun and the record lags |
-| `idle` with an unreadable transcript, another status, or no live record | `unknown` |
 
-For an `idle` record the snapshot passes over a `user` line that starts no turn. That is one marked
-`isMeta` or `queueTranscriptOnly` that names no `turnOrigin`. The runner's stop checks pass over none.
+Where the activity is `unknown` and a source could not be read, `status` shows `activity ?` with the
+cause in parentheses. The snapshot and the stop both pass over the line of a typed local command. The
+snapshot also passes over a note: a `user` line marked `isMeta` or `queueTranscriptOnly` that names no
+`turnOrigin` and no `turnCompanion`. A stop passes over no note.
 
 Of two live processes of one seat the busiest counts: `working`, `blocked`, `tasks`, then `idle`. With one
 `unknown` and none `working`, the seat is `unknown`. A seat that would read `idle` is also `unknown` while
@@ -627,7 +631,7 @@ can go unseen. Its record time still shows that it happened. Like the rest of th
 snapshot, the activity is advisory. Measured on Claude Code 2.1.357: with only a subagent running, the
 record stayed `busy` for at least 112 seconds after the turn ended. `workingSince` is never later than
 the spell's real start. Where the record's time cannot date the start, it is the time of the last snapshot
-that read the seat. The runner's own stop checks do not apply the 120-second row.
+that read the seat. The runner's own stop checks do not apply the 120-second rule.
 
 **Why a seat is idle.** A seat that stops with nothing of its own running records why, with
 `fleet-canonicals idle set` (its `--help` has the refusals and the events). The record is
@@ -646,6 +650,9 @@ of these:
 - a seat idle for `idle-wake-minutes` with no reason that counts;
 - a reason whose time has passed or whose event has happened, while its seat is still idle;
 - a seat blocked for `blocked-wake-minutes`.
+
+The wait's first line says `idle seats NOT all watched` while the snapshot could not read the pid records
+or a live seat's activity, and names them.
 
 Each spell wakes it once, and once more when its reason ends. It says nothing of the waiting seat or the
 seat that holds the presence mark. Nor does it of a seat under a stop on everything or on its own
@@ -832,67 +839,86 @@ No notification is sent. The runner refuses, in this order, a request that:
   the same process, by the record's `procStart` against `/proc/<pid>/stat`). Measured 2026-11-08:
   a canonical resumed after an idle retirement ("Why an idle session stops") ran idle while the
   listing had its job as `done`, so `up` would have started a second session and `resume` respawned
-  a running one. `up` and `resume` stay refused. A `down` or `refresh` waits instead of being refused, unless every
-  live pid record for the name says `idle` and the session's transcript shows its last turn ended;
-  then the process is treated as the session (see below), and a transcript that cannot be read
-  refuses. A seat's request for its own stop or refresh also goes ahead while its activity is
-  `tasks` ("A `down` or `refresh` waits for a seat's own tasks", below);
-- is `down` or `refresh` while the session's listing or transcript cannot be read; or is `resume`
-  while the session is running. For `resume`, running means a process: a live pid record holds the
-  name, or the daemon roster lists a worker for the session, or the roster cannot be read. A
-  session still listed with no process behind it, in any state (an idle retirement often leaves one
-  `blocked`), is resumed, and the result says `done` only once the same session id is listed with a
-  process again (a copy under a new id is `failed`, and nothing is closed).
+  a running one. `up` and `resume` are refused. A `down` or `refresh` is judged by the rule below,
+  as for a listed seat;
+- is `resume` while the sessions list cannot be read, or while the session is running. Running means
+  that a live pid record holds the name, or the daemon roster lists a worker for the session. A roster
+  that cannot be read counts as running. A session still listed with no process behind it is resumed,
+  whatever its state. An idle retirement often leaves one `blocked`. The result says `done` only once
+  the same session id is listed with a process again. A copy under a new id is `failed`, and nothing
+  is closed;
+- is a `down` or `refresh` that the rule below does not let through. That one waits.
 
-**A `down` or `refresh` waits for a seat's own tasks.** The runner reads the seat's activity afresh, by
-the rules under "The session-state snapshot" above. While it is `tasks`, a request by another seat waits
-as for a turn while a subagent runs. Its result file says which still runs, the subagent or the background
-command, beside any other reason to wait. A request that goes stale repeats that.
+### What a stop may rest on
 
-A background command alone does not hold a parked seat. One forgotten command would otherwise keep every
-refresh waiting until it went stale. The request goes ahead, and its result says that a background command
-of the seat ended with it. The command is not named. Its text is only in process arguments and the
+**A queued `down` or `refresh` goes ahead only when each process that may be the seat's passes.** It
+passes when it is proven gone, or proven to be between turns with no unfinished subagent. Whatever cannot be read makes the request
+wait, and the result names it. A subagent's transcript is finished when its last reply ended its turn or
+handed its report back. Only entry types, stop reasons, tool names, ids and file times are read.
+
+| Evidence | What the stop does |
+|---|---|
+| A listed row | Never enough to go ahead. A row with an open prompt or question (`waitingFor`) waits. |
+| A live process record that says `idle` | Goes on to the last turn and the subagents |
+| The same, `busy` | Waits: a turn runs, or a subagent after the turn |
+| The same, `waiting` | Waits: a prompt is open, perhaps a subagent's |
+| The same, `shell` (only a background command runs) | Goes on to the last turn and the subagents. It goes ahead if the seat has parked, or asked itself. |
+| The same, any other status | Waits |
+| The record of a dead process, readable or not | Passed over |
+| A record that cannot be read, of a live process | Waits. It is passed over when the process started after the file was last written: the number was reused. |
+| No record of the seat | Asks the daemon roster |
+| The roster lists a worker for a session with no record | Waits |
+| The roster cannot be read, or is absent | Waits, where a session has no record |
+| The roster lists no worker, and every record was read | The process is gone, and its subagents with it: goes ahead |
+| No listed row and no record | The roster is asked about the last session the snapshot saw. With none, the request waits. |
+| A row listed `blocked` with no `waitingFor` | Also needs the seat's park, with or without a process |
+| The last turn ended | Goes on to the subagents |
+| The last turn not ended | Waits: a turn runs, or was interrupted |
+| The last line is a typed local command (`rowSource` `local`, no `turnOrigin`, not `isMeta`) | Passed over beside an `idle` record; the line before it decides. Beside `shell` it waits. |
+| The last line is a note (`isMeta` or `queueTranscriptOnly`) | Waits |
+| The transcript is missing, not a plain file, or unreadable | Waits. An `idle` process that has run no turn goes ahead. |
+| A subagent transcript unfinished and written in the last 15 minutes | Waits, whatever the record says |
+| A subagent transcript finished, or silent for longer | Goes ahead, if the record is not `busy` |
+
+With two processes of one seat, each must pass. The runner reads the evidence again right before the
+stop, and the request waits if it changed. This rule does not hold a `down` or `refresh` that a person
+types in a terminal. That one prints a `tasks` line for a seat whose activity is `tasks` and goes on.
+
+A seat has parked when its handoff pointer passes the runner's check. The pointer was recorded after the
+session began. No newer handoff exists, and at most 40 main-thread tool calls follow it.
+
+**A seat's own request** waits for its unfinished subagent like any other, and its result names the
+subagent. Its own background command does not hold it.
+
+**A background command alone does not hold a parked seat.** One forgotten command would otherwise keep
+every refresh waiting until it went stale. The request goes ahead, and its result says that a background
+command of the seat ended with it. The command is not named. Its text is only in process arguments and the
 transcript, and either can hold a secret. Every seat can read a result.
 
-A request also waits while the activity cannot be read. The causes are a pid record that does not parse,
-a status word the runner does not know, and a transcript it cannot read. This holds for the seat's own request too, and
-the result names what could not be read. A seat whose process is gone, with every record read, is not held. Nor is one
-for an `idle` process with no transcript file, which has run no turn.
+The subagent transcripts are read because the record alone may not show a subagent. Measured on Claude
+Code 2.1.357, a record said `busy` while a subagent ran a background command of its own.
 
-All of these must hold, and whatever cannot be read waits:
+**Limits that stay:**
 
-- every live record of the seat that shows tasks says `shell`, all for one session, and every pid record
-  can be read;
-- the session's transcript shows that its last turn ended, and its listed row waits on no prompt or
-  question;
-- the seat has parked: the handoff pointer passes the check the runner already applies to a parked seat,
-  recorded after the session began, with no newer handoff and at most 40 main-thread tool calls after it;
-- no subagent transcript of the session that was written in the last 15 minutes is unfinished. Finished
-  means that its last reply ended the turn or handed the report back. Only entry types, stop reasons, tool
-  names, ids and file times are read.
+- A subagent that writes nothing for 15 minutes, while the record says `idle` or `shell`, is ended with
+  the seat.
+- A subagent that was cut off holds a request for up to 15 minutes. A request goes stale after
+  `request-max-age` (10 minutes), so send it again.
+- A live process whose record cannot be read holds every seat, because the sessions list gives no process
+  number.
+- An interrupted turn shows as `idle` after 2 minutes, but a stop still waits.
+- A note as the last line makes a stop wait, since a note can start a turn.
 
-The last check is there because the record alone may not show a subagent. Measured on Claude Code
-2.1.357, a record said `busy` while a subagent ran a background command of its own. A command started by
-the seat itself beside a subagent was not measured. A risk remains: a subagent that writes nothing for
-over 15 minutes, while the record says `shell`, would be ended with the seat.
-
-A seat's request for its own stop or refresh goes ahead once its turn has ended. It does not where its
-listed row waits on a prompt or a question. The result says that its running tasks end with it. `down`
-and `refresh` typed in a terminal print a `tasks` line for such a seat and then behave as before.
-
-**A request for a working session waits** rather than being refused: when the only check that
-fails is that the session's listed state is not in `request-idle-states` or its transcript's last
-turn has not ended, the request stays queued, its result file says `waiting`, and each pass checks
-it again from the start. It is served once the session is idle, or refused as stale at
-`request-max-age`, naming the wait. A waiting pass writes no audit line, so it does not count
+**A request that must wait stays queued** rather than being refused. Its result file says `waiting`,
+and each pass checks it again from the start. It is served once the rule lets it through, or refused as
+stale at `request-max-age`, naming the wait. A waiting pass writes no audit line, so it does not count
 against the rate limits. This is what lets a session request its own refresh: it is working when
 it writes the request, and the runner serves a new request within seconds of the session going
-idle. So the session must go idle: it ends its turn right after queueing, and on a statement, since
-a turn that ends on a question leaves it listed `blocked`, which is not among
-`request-idle-states`' defaults, and the request waits until it is stale. For the same reason a
-session never waits on its own request: `follow` of the calling session's own name queues and
-returns, whatever `--wait` says, because a follow waiting on the result keeps its session working
-until the request is refused as stale (both measured on one self-refresh, 2026-12-07).
+idle. So the session must go idle: it ends each subagent or lets it finish, queues, and ends its turn
+on a statement. An open prompt or question holds the request. For the same reason a session never waits
+on its own request. `follow` of the calling session's own name queues and returns, whatever `--wait`
+says. A follow that waited would keep its session working until the request is refused as
+stale (measured on one self-refresh, 2026-12-07).
 
 **Letting a coordinating seat refresh itself.** The defaults refuse it twice over: `never-touch`
 names the default hub seat, so the queue never acts on it, and `allow-self-refresh` is `false`, so
@@ -1033,30 +1059,17 @@ It is stopped with `fleet-canonicals request down <name>` (from a `request-any` 
 audit records the queue launching it; the audit sits in the queue's root, which no seat can write, so
 a session merely named so does not pass. For such a session `down` skips the handoff gate, which
 protects a successor's handoff and an ad hoc session has neither. A stop of one that is working waits,
-as any stop does. No other verb acts on one. `status` lists each live session under the prefix on an
+as any stop does. A queued `down` of one with no listed row and no process waits too. Nothing names its
+session. No other verb acts on one. `status` lists each live session under the prefix on an
 `ADHOC` line, marked `(not launched by the request queue)` when the audit does not record it; these
 lines do not change its exit status. `clean` leaves its scratch root alone, since the root is not
 the shape of a declared canonical's; `down` removes it.
 
-**A session listed `blocked` with no `waitingFor` is treated as idle only on evidence that it
-parked.** Claude Code's agent view gives that state to a session whose last turn asked its human
-something, and it keeps a stopped session listed that way after an idle retirement. A `down` or
-`refresh` is served for one in two cases. First, a live process whose own pid record says `idle`, with a
-handoff pointer set after the session started. Second, a session that is provably stopped, which
-means no live pid record holds the name and the daemon's roster (`~/.claude/daemon/roster.json`,
-`FLEET_DAEMON_ROSTER`) lists no worker for it, with a handoff pointer naming a placed file
-(under `handoffs-search`, else `handoffs`) set after it started. Anything else waits: a busy
-record, a roster worker, an unreadable roster, a pointer that is older than the session or names a
-staged draft, or a real `waitingFor`. Pid records and the roster are both undocumented files.
-A change to the pid records' format would make them read as "no live process", leaving the roster
-as the only guard. A roster that cannot be read waits.
-
-**A `working` row with no `waitingFor` is treated as idle only on two signals.** A turn end
-sometimes writes no final job state, so the listing keeps saying `working` for an idle session
-(seen for over an hour). A `down` or `refresh` is served for one when every live pid record for
-its session says exactly `idle` (`shell` means a background shell still runs, `busy` a turn) and
-its transcript's last turn ended. With no record, any other status or a turn in progress, the
-request waits, and the reason says which signal failed.
+**Why a listed row is not evidence.** Claude Code's agent view lists a session as `blocked` when its last
+turn asked its human something. It keeps a stopped session listed that way after an idle retirement. A
+turn end sometimes writes no final job state. The listing then keeps saying `working` for an idle session
+(seen for over an hour). Pid records and the daemon roster are undocumented files. A change to the pid records'
+format would make them read as "no live process", leaving the roster as the only guard.
 
 **A seat whose job went `done` while its process lives.** The live listing omits a `done` job
 (`claude agents --json --all` keeps it), so there is no row to stop. Run from a terminal,

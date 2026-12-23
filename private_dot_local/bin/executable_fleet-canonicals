@@ -233,8 +233,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     A live seat's line ends with its activity and for how long, from the snapshot:
                     `working 3m`, `tasks 5m` (its turn ended and its own subagent or background
                     command still runs), `blocked 12m: permission prompt`, `idle 34m: waits for ...,
-                    look again 06:00` or `idle 34m, NO REASON` (`idle`, below), or `activity ?`
-                    where a source cannot be read. It changes no exit status.
+                    look again 06:00` or `idle 34m, NO REASON` (`idle`, below), or `activity ?
+                    (<cause>)` where a source cannot be read. It changes no exit status.
                     A live seat's line also shows its context use and its
                     Claude Code build (`claude 2.1.319`), flagged VERSION-DIFFERS when that is
                     not the build `claude --version` reports (advisory: refresh the seat), and
@@ -710,22 +710,26 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     requester field is not its folder (forged), up/refresh/resume at 85%
                     of the 7-day window (unless exempt, or while `claude-usage-override status`
                     reports an override active), up/resume in an untrusted workspace,
-                    and any verb for a name a live process holds that the sessions list omits.
-                    A stop of a session that is working waits, queued, until it is idle or
-                    stale. So does a down or refresh of a seat whose activity cannot be read (a pid
-                    record, a status word or a transcript). A down or refresh also waits while the seat's own subagent still runs
-                    after its turn (activity `tasks`), and while its own background command does,
-                    unless the seat has parked: then it goes ahead, and the result says that a
-                    background command of the seat ended with it. Parked is the runner's handoff
-                    check (recorded after the session began, and no more than 40 tool calls
-                    past); a subagent transcript written in the last 15 minutes that does not
-                    show it finished also waits. A seat's request for itself goes ahead over
-                    either, once its turn has ended, and the result says that its
-                    running tasks end with it. So does a down or refresh of a session a human prompted within the last
+                    and up/resume for a name a live process holds that the sessions list
+                    omits.
+                    A down or refresh goes ahead only when each process that may be the
+                    seat's is gone, or is between turns with no unfinished subagent. Until
+                    then, and while a source cannot be read (the sessions list, a pid record,
+                    a status word, a transcript, the daemon roster), it waits, queued, until
+                    it is served or stale. A listed row is never enough to go ahead. A
+                    subagent transcript written in the last 15 minutes that does not show it
+                    finished counts as unfinished, also for a seat's request for itself. A
+                    seat's own background command does not hold its own request. It holds
+                    another requester's until the seat has parked (the handoff recorded after
+                    the session began, and no more than 40 tool calls past); then the request
+                    goes ahead, and the result says that a background command of the seat
+                    ended with it. A row listed `blocked` needs the same park. A down or
+                    refresh also waits for a session a human prompted within the last
                     5 minutes, unless the session recorded its handoff after that prompt: its last
                     typed prompt in the transcript is a stand-in for "a human is attached", a
-                    signal that does not exist; replace it if one appears. A resume of a session still listed, in any state, is served only
-                    when no live pid record holds the name and the daemon roster lists no
+                    signal that does not exist; replace it if one appears. A resume of a session
+                    still listed, in any state, is served only when no live pid record holds
+                    the name and the daemon roster lists no
                     worker for it, and is confirmed by a process coming back; else refused.
                     Otherwise runs the verb above (resume: `fleet-canonicals resume`, the wake in
                     place; `done` only when the same session id is live again). It places
@@ -802,8 +806,8 @@ configuration (file, then the variable that overrides each key):
   request-own-verbs = <verbs> [up down refresh resume init]  what a canonical outside request-any
                              may request for itself; a verb left out is refused at `request` and by
                              the runner, so only request-any may ask it for that seat
-  request-idle-states = <states> [done,idle,waiting]  listing states that are not working
-                             (names: space- or comma-separated; an empty value is an empty list)
+  request-idle-states = <states> [done,idle,waiting]  no longer read; still accepted, so a
+                             config that sets it loads
   request-adhoc-max = <n>|none [3]  ad hoc sessions live at once; `request adhoc` is refused at it;
                                      none (or empty) sets no cap, 0 refuses every one
   stage-check = <executable> FLEET_STAGE_CHECK      run by `stage` as `<executable> <draft>` before
@@ -1325,11 +1329,13 @@ def pid_records() -> list:
             r.size, r.mtime = st.st_size, st.st_mtime_ns // 1000000000
         except OSError:
             pass
-        try:
-            with open(r.path, "rb") as fh:
-                raw = fh.read()
-        except OSError:
-            raw = None
+        raw = None
+        if r.is_file:                   # a FIFO under a record's name would block the open
+            try:
+                with open(r.path, "rb") as fh:
+                    raw = fh.read()
+            except OSError:
+                pass
         if raw is not None:
             r.docs = parse_docs(raw)
             try:
@@ -2291,7 +2297,9 @@ def activity_suffix(name: str) -> str:
         return ""
     activity = seat.get("activity")
     if activity == "unknown":
-        return "  activity ?"
+        q = queue_module()
+        why = q.one_line(seat.get("activityWhy"), q.WHY_MAX) if q is not None else ""
+        return "  activity ? (%s)" % why if why else "  activity ?"
     if activity not in ("working", "tasks", "blocked", "idle"):
         return ""
     text = "  " + activity
@@ -2316,7 +2324,7 @@ def tasks_notice(names: list, rows, verb: str) -> None:
     for name in names:
         listed = {str(r.get("sessionId") or "") for r in rows or [] if isinstance(r, dict) and r.get("name") == name}
         try:
-            running = q.tasks_session(name, listed) is not None
+            running = q.seat_runs_tasks(name, listed)
         except (Exception, SystemExit):
             running = False
         if running:
