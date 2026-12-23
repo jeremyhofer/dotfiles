@@ -37,7 +37,7 @@ def chk(cond, label, detail=""):
     assert cond, "%s: %s" % (label, detail) if detail != "" else label
 
 
-USAGE_SHA256 = "058dfb4dcb6a67e0ea587dba93a7b138955bc0c49bafc070883829ff7fdbbb3e"
+USAGE_SHA256 = "8e7aee6607296e0dc1dee9891448fe80a63eae0ef466aabd4ba297c38298303b"
 
 
 def _help_run(*args):
@@ -57,7 +57,7 @@ def test_help_forms_print_the_usage_on_stdout():
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 664, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 673, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
@@ -74,6 +74,17 @@ def test_stage_help_names_the_way_through_a_spelling_refusal():
     block = usage[start:usage.index("\n  place ", start)]
     chk("<!-- codespell:ignore <word> -->" in block, "the help of stage names the inline codespell comment",
         "stage's help: %r" % block)
+
+
+def test_handoff_check_help_names_what_the_check_cannot_see():
+    # The check compares times, so it can pass an old text. Its help says when, and what to do before a start.
+    usage = _help_run("help")[1]
+    start = usage.index("  handoff --check <name>")
+    words = " ".join(usage[start:usage.index("\n  stage <name>", start)].split())
+    for part in ("It goes by times, not by the text.", "`git revert`, a branch switch or a merge",
+                 "`stage` of an old text", "`handoff --set`", "`up` and `refresh`", "do not check again",
+                 "read the file that `handoff <name>` names"):
+        chk(part in words, "the help of handoff --check says %r" % part, words)
 
 
 def test_help_says_a_builder_commits_before_a_park():

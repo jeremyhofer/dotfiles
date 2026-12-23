@@ -328,6 +328,15 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     itself before calling its handoff ready, and on a peer before handing a
                     refresh over. An addendum or a re-recorded pointer does not move the
                     document's stamp, so work after the stamp still counts: a new park does.
+                    WHAT THE CHECK CAN MISS. It goes by times, not by the text. A `git revert`, a
+                    branch switch or a merge can bring an older handoff back into the file that the
+                    pointer names, and the check can pass it. `stage` of an old text dates it as new.
+                    `handoff --set` gives the pointer a new time, so an old text in a <name>.md
+                    committed by hand during the session can then pass. `up` and `refresh` update
+                    the seat's checkout after the check and do not check again; this matters only
+                    where that checkout holds the handoffs, so pull it first. Before a start after
+                    such a Git step, read the file that `handoff <name>` names, and `--set` only the
+                    file you mean.
   stage <name> <content-file> [--kind park|checkpoint]
                     write a canonical's handoff into staging under the standard dated
                     name and point the canonical at it. The parking session supplies

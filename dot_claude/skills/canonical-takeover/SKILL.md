@@ -120,6 +120,9 @@ A seat that kept working after a park or checkpoint owes a new park; `--force` k
 When a listed session's transcript cannot be read the calls cannot be counted, and the gate refuses
 (naming `--force` and `--stub`) rather than skipping the count.
 
+The gate goes by times, not by the text, so `READY` can cover an old handoff.
+`fleet-canonicals --help`, under `handoff --check`, names the three gaps.
+
 ## Other lifecycle verbs
 
 **These are the human's, run from a terminal; a session names the command and does not run it,
