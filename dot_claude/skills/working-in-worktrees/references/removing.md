@@ -38,9 +38,9 @@ from where the layout says to stand.
    removal. A removal run sandboxed stops halfway, since `.git/worktrees` is read-only there and git
    counts an ignored placeholder as clean. `claude-worktree-hook` refuses it in every form.
 
-   The removal is the person's, run in their own terminal. Your program manager is the session that
-   gives you your work; with none, the person. Hand over what `worktree-removable` (read-only) gives
-   when a list is due, not after each land:
+   The removal is the person's, run in their own terminal. Hand over to the seat you report to, which
+   your launch lines name; with none, to the person. Hand over what `worktree-removable` (read-only)
+   gives when a list is due, not after each land:
 
    - A sandbox hides processes. There it prints NO REMOVAL COMMANDS, names what it could not check,
      and gives `worktree-removable <repo>`. Hand over that one command.
