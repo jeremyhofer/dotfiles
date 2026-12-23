@@ -856,7 +856,8 @@ transcript, and either can hold a secret. Every seat can read a result.
 
 A request also waits while the activity cannot be read. The causes are a pid record that does not parse,
 a status word the runner does not know, and a transcript it cannot read. This holds for the seat's own request too, and
-the result names what could not be read. A seat whose process is gone, with every record read, is not held.
+the result names what could not be read. A seat whose process is gone, with every record read, is not held. Nor is one
+for an `idle` process with no transcript file, which has run no turn.
 
 All of these must hold, and whatever cannot be read waits:
 

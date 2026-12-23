@@ -763,6 +763,26 @@ def test_an_activity_that_cannot_be_read_keeps_the_request_waiting(fleet, verb, 
     assert fleet.claude_calls() == ""
 
 
+@pytest.mark.parametrize("status, transcript", [("busy", None), ("idle", "a-directory")])
+def test_a_process_whose_transcript_cannot_be_read_keeps_the_request_waiting(fleet, status, transcript):
+    seat_with_tasks(fleet, "shell", "idle")
+    if transcript:
+        (fleet.transcripts / "s-other.jsonl").mkdir()
+    record(fleet, status, "s-other", PID + 1)
+    stranger(fleet, "r-u5")
+    fleet.expect("r-u5", "waiting", "working", "it waits")
+    assert "transcript of pid %d" % (PID + 1) in fleet.result("r-u5", "detail"), fleet.result_doc("r-u5")
+    assert fleet.claude_calls() == ""
+
+
+def test_an_idle_process_with_no_transcript_holds_no_work(fleet):
+    seat_with_tasks(fleet, "shell", "idle")
+    subagent(fleet, [_agent(BASH)], 16 * 60)
+    record(fleet, "idle", "s-other", PID + 1)
+    stranger(fleet, "r-u6")
+    assert "transcript of pid" not in str(fleet.result_doc("r-u6")), fleet.result_doc("r-u6")
+
+
 def test_a_request_that_waits_on_an_unread_record_goes_stale_naming_it(fleet):
     seat_with_tasks(fleet, "shell", "idle")
     unreadable(fleet, "a-status-word")

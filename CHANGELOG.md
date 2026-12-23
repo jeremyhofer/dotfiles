@@ -58,7 +58,8 @@ whole reason. Nothing else is needed: the snapshot's timer records the new keys 
 - **`down` and `refresh`.** A request by another seat waits while the subagent runs. It is refused as stale
   at `request-max-age`, and names what it waited for. A background command holds it too until the seat has
   parked. A seat's request for itself goes ahead. From a terminal, both first name the tasks they will end.
-- **Unread activity.** A request also waits while a seat's activity cannot be read.
+- **Unread activity.** A request also waits while a seat's activity cannot be read. An `idle` process with no
+  transcript file has run no turn, and does not hold it.
 - **Reasons.** `fleet-canonicals idle set|clear|list` records why a seat is idle, and `status` ends an idle
   seat's line with the reason that counts, or `NO REASON`. `land waits <branch> --for TEXT --look-again
   TIME` records what a branch waits for, and `--clear` ends the wait of the folder that runs it.

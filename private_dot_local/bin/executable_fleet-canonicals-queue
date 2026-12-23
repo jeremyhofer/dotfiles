@@ -3843,7 +3843,8 @@ def unread_activity(name: str, listed: tuple = ()) -> "Wait | None":
     """For a `down` or `refresh`: a Wait that names what keeps the seat's activity from being read, or
     None when every pid record and each live process of the seat can be read. The turn's rules alone
     would not see a running subagent, so the request waits. A seat whose process is gone, with every
-    record read, has nothing unread. LISTED holds the session ids of its live rows."""
+    record read, has nothing unread. Nor has an `idle` process whose session has no transcript file: it
+    has run no turn, and the turn's rules decide. LISTED holds the session ids of its live rows."""
     records, complete = read_pid_records_checked()
     why = ""
     if not complete:
@@ -3853,8 +3854,9 @@ def unread_activity(name: str, listed: tuple = ()) -> "Wait | None":
     by_pid = {d["pid"]: d for _f, d in records if isinstance(d, dict) and isinstance(d.get("pid"), int)}
     for pid, _sid, _desc in live_pid_entries(name, records, listed):
         record = by_pid[pid]
-        if not why and process_activity(record) == "unknown":
-            status = record.get("status")
+        status = record.get("status")
+        unrun = status == "idle" and not transcript_hits(str(record.get("sessionId") or ""))
+        if not why and not unrun and process_activity(record) == "unknown":
             why = (f"the transcript of pid {pid}'s session cannot be read" if status in ("busy", "idle")
                    else f"pid {pid}'s record gives the status '{one_line(str(status))}', which is not one this reads")
     if not why:
