@@ -226,9 +226,6 @@ word to stop, is (2) or (3), never (1). Where the hub acts on parks, `stage` sen
 `fleet-wait` prints `event staged <file>`. Where the human acts on them, or the seat may request its own refresh, open
 `references/refresh-stop-and-close.md`. End that turn on a statement.
 
-**Before your own `request refresh` or `request down`, end each subagent or let it finish.** The request waits for an
-unfinished subagent, your own included, and goes stale. If it did, send it again once no subagent runs.
-
 - **A seat that changes its handoff restages before it reports "parked".**
 - Stage after your last work. A handoff that must change is staged again.
 - When you act on a message after you staged, stage again before you stop.

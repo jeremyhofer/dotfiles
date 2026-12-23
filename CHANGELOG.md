@@ -65,24 +65,12 @@ whole reason. Nothing else is needed: the snapshot's timer records the new keys 
   a new spell. It is advisory, and the exit status is unchanged.
 - **Tasks.** A seat is in `tasks` when its turn has ended and its own subagent or background command still
   runs.
-- **`down` and `refresh` from the queue** go ahead only when each process of the seat is gone, or is between
-  turns with no unfinished subagent. A listed row never lets one through. Until then the request waits, and is
-  refused as stale at `request-max-age`, naming what it waited for. What you will notice:
-  - A seat's own request waits for its unfinished subagent. End it or let it finish before you send
-    `request refresh`. Its own background command does not hold it.
-  - An unreadable sessions list or transcript makes a stop wait, where it was refused.
-  - A pid record that cannot be read holds a seat only while its process runs. `status` and `up` pass over a
-    dead process's record too.
-  - A stop of a seat with no listed row, no pid record and no session in the snapshot waits. That includes a
-    queued `down` of an ad hoc session whose process is gone and whose row is gone. Run `down` from a terminal.
-  - A row listed `working` with no process and no roster worker behind it no longer holds a stop.
-  - A row listed `blocked` with no `waitingFor` needs the seat's park.
-  - A background command holds another requester's stop until the seat has parked.
-  - `request-idle-states` in the config is no longer read. A config that sets it still loads.
-  - From a terminal, `down` and `refresh` first name the tasks they will end.
-  - Limits that stay are in `docs/reference/fleet-sessions.md`, "What a stop may rest on".
+- **`down` and `refresh`.** Which queued request goes ahead does not change. From a terminal, both first name
+  each seat whose own subagent or background command still runs, which they end.
 - **Unread activity.** `status` shows `activity ?` with its cause, and `fleet-wait` says `idle seats NOT all
-  watched`. An `idle` process with no transcript file has run no turn, and does not hold a stop.
+  watched`. The activity passes over the unreadable pid record of a process that no longer runs.
+- **A FIFO** under a transcript's name no longer hangs a reader. It reads as unreadable. A FIFO under a pid
+  record's name no longer hangs the snapshot.
 - **Reasons.** `fleet-canonicals idle set|clear|list` records why a seat is idle, and `status` ends an idle
   seat's line with the reason that counts, or `NO REASON`. `land waits <branch> --for TEXT --look-again
   TIME` records what a branch waits for, and `--clear` ends the wait of the folder that runs it.

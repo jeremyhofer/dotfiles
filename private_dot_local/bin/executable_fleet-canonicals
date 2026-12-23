@@ -710,26 +710,13 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     requester field is not its folder (forged), up/refresh/resume at 85%
                     of the 7-day window (unless exempt, or while `claude-usage-override status`
                     reports an override active), up/resume in an untrusted workspace,
-                    and up/resume for a name a live process holds that the sessions list
-                    omits.
-                    A down or refresh goes ahead only when each process that may be the
-                    seat's is gone, or is between turns with no unfinished subagent. Until
-                    then, and while a source cannot be read (the sessions list, a pid record,
-                    a status word, a transcript, the daemon roster), it waits, queued, until
-                    it is served or stale. A listed row is never enough to go ahead. A
-                    subagent transcript written in the last 15 minutes that does not show it
-                    finished counts as unfinished, also for a seat's request for itself. A
-                    seat's own background command does not hold its own request. It holds
-                    another requester's until the seat has parked (the handoff recorded after
-                    the session began, and no more than 40 tool calls past); then the request
-                    goes ahead, and the result says that a background command of the seat
-                    ended with it. A row listed `blocked` needs the same park. A down or
-                    refresh also waits for a session a human prompted within the last
+                    and any verb for a name a live process holds that the sessions list omits.
+                    A stop of a session that is working waits, queued, until it is idle or
+                    stale. So does a down or refresh of a session a human prompted within the last
                     5 minutes, unless the session recorded its handoff after that prompt: its last
                     typed prompt in the transcript is a stand-in for "a human is attached", a
-                    signal that does not exist; replace it if one appears. A resume of a session
-                    still listed, in any state, is served only when no live pid record holds
-                    the name and the daemon roster lists no
+                    signal that does not exist; replace it if one appears. A resume of a session still listed, in any state, is served only
+                    when no live pid record holds the name and the daemon roster lists no
                     worker for it, and is confirmed by a process coming back; else refused.
                     Otherwise runs the verb above (resume: `fleet-canonicals resume`, the wake in
                     place; `done` only when the same session id is live again). It places
@@ -806,8 +793,8 @@ configuration (file, then the variable that overrides each key):
   request-own-verbs = <verbs> [up down refresh resume init]  what a canonical outside request-any
                              may request for itself; a verb left out is refused at `request` and by
                              the runner, so only request-any may ask it for that seat
-  request-idle-states = <states> [done,idle,waiting]  no longer read; still accepted, so a
-                             config that sets it loads
+  request-idle-states = <states> [done,idle,waiting]  listing states that are not working
+                             (names: space- or comma-separated; an empty value is an empty list)
   request-adhoc-max = <n>|none [3]  ad hoc sessions live at once; `request adhoc` is refused at it;
                                      none (or empty) sets no cap, 0 refuses every one
   stage-check = <executable> FLEET_STAGE_CHECK      run by `stage` as `<executable> <draft>` before

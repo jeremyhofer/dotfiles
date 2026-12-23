@@ -30,7 +30,8 @@ LaunchAgent, or the `--loop` pane.
 
 ## The self-refresh measurement
 
-A session that waits on its own request never gets it served: measured on one self-refresh (2026-12-07).
+Both failures (a session that waits on its own request, and a turn that ends on a question) were
+measured on one self-refresh (2026-12-07).
 
 ## `resume`, `--message` and the other refusals
 
@@ -55,6 +56,6 @@ A session that waits on its own request never gets it served: measured on one se
   - `up` or `resume` in an untrusted workspace;
   - `up` or `resume` for a name a live process holds while the sessions list shows no live row for
     it (check `live-process`: the list cannot be trusted for that canonical, so the human acts). A
-    `down` or `refresh` is judged as for a listed seat, and waits until each process is between turns
-    with no unfinished subagent;
+    `down` or `refresh` waits instead, until the process reads idle and its last turn has ended. It
+    is refused if the transcript cannot be read;
   - anything while `requests/PAUSED` exists.

@@ -4,8 +4,8 @@
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
 """Tests for a seat's activity (working, tasks, blocked, idle, unknown): what the session snapshot
-records of it, what `status` shows, and what `down` and `refresh` do about a seat whose own subagent or
-background command still runs (private_dot_local/bin/executable_fleet-canonicals-queue and
+records of it, what `status` shows, what `fleet-wait` says of it, and what a `down` or `refresh` run from
+a terminal says of a seat whose own subagent or background command still runs (private_dot_local/bin/executable_fleet-canonicals-queue and
 executable_fleet-canonicals).
 
 Run: python3 tests/apply-suites.py run test-fleet-canonicals-activity.py
@@ -39,6 +39,8 @@ fleet = fcq.fleet
 SEAT = "alpha-canonical"
 HUB = "director-canonical"
 PID = fcq.FAKE_PID
+# Read at import: the fixture clears every FLEET_* variable before a case runs.
+FLEET_WAIT = os.environ.get("FLEET_WAIT_BIN") or str(fcq.BIN / "executable_fleet-wait")
 T0 = 1_800_000_000          # the case's clock, in seconds
 
 
@@ -412,8 +414,10 @@ def test_a_line_that_starts_no_turn_leaves_an_idle_seat_idle(fleet, entry):
 
 
 @pytest.mark.parametrize("entry", [{}, {"isMeta": True, "turnOrigin": "system", "promptSource": "system"},
-                                   {"isMeta": True, "turnCompanion": True}],
-                         ids=["prompt", "meta-that-starts-a-turn", "companion"])
+                                   {"isMeta": True, "turnCompanion": True}, {"rowSource": "local", "turnOrigin": "human"},
+                                   {"rowSource": "local", "isMeta": True, "turnCompanion": True}],
+                         ids=["prompt", "meta-that-starts-a-turn", "companion", "local-with-an-origin",
+                              "local-meta-companion"])
 def test_a_line_that_starts_a_turn_reads_working_while_the_record_lags(fleet, entry):
     record(fleet, "idle", at=T0 - 900); fleet.transcript("s-a", "ended")
     snap(fleet)
@@ -517,138 +521,15 @@ def test_status_shows_activity_on_a_listed_seats_line(fleet):
     assert " OK " in line and line.endswith("  tasks 5m"), r.out
 
 
-# ================================================================= the runner's down and refresh
-
-SUBAGENT = "the seat's own subagent still runs"
-BACKGROUND = "the seat's own background command still runs"
-ENDED = "a background command of '%s' ended with it" % SEAT
-ENDS = "running tasks end with it"
 JOB_SESSION = "aaaa1111-sess"
 
 
-def seat_with_tasks(fleet, how, listed="done", parked=True, **row):
+def seat_with_tasks(fleet, how, listed="done"):
     """A seat whose turn has ended while its own work runs: a `shell` record, or a `busy` one. Its
-    session id begins with its job id, as a real one does. PARKED keeps the world's handoff, recorded
-    after the session began; else the pointer is one recorded as the session started."""
-    if listed:
-        fleet.live_row("aaaa1111", SEAT, listed, JOB_SESSION, **row)
-    else:
-        fleet.done_row("aaaa1111", SEAT, JOB_SESSION)        # left out of the live listing
+    session id begins with its job id, as a real one does."""
+    fleet.live_row("aaaa1111", SEAT, listed, JOB_SESSION)
     record(fleet, how, JOB_SESSION)
     fleet.transcript(JOB_SESSION, "ended")
-    fleet.set_config("allow-self-refresh = true")
-    if not parked:
-        fcq._park_pointer_at(fleet, fcq.TRANSCRIPT_START)
-
-
-def stranger(fleet, rid, verb="down"):
-    """Another seat's request for SEAT, served once."""
-    fleet.plant(rid, verb, SEAT, HUB)
-    fleet.serve()
-
-
-def waits(fleet, rid, listed, says):
-    fleet.expect(rid, "waiting", "working" if listed else "live-process", "it waits")
-    assert says in fleet.result(rid, "detail") and fleet.claude_calls() == "", fleet.result_doc(rid)
-
-
-@pytest.mark.parametrize("verb", ["down", "refresh"])
-@pytest.mark.parametrize("listed", ["done", "working", None])
-def test_the_runner_waits_for_a_parked_seats_subagent(fleet, verb, listed):
-    seat_with_tasks(fleet, "busy", listed)
-    stranger(fleet, "r-t1", verb)
-    waits(fleet, "r-t1", listed, SUBAGENT)
-    record(fleet, "idle", JOB_SESSION)
-    fleet.serve()
-    fleet.expect("r-t1", "done", "", "and is served once it is over")
-    assert ENDED not in fleet.result("r-t1", "output"), fleet.result("r-t1", "output")
-
-
-@pytest.mark.parametrize("verb", ["down", "refresh"])
-@pytest.mark.parametrize("listed", ["done", "working", "blocked", None])
-def test_a_parked_seats_background_command_does_not_hold_another_seats_request(fleet, verb, listed):
-    seat_with_tasks(fleet, "shell", listed)
-    stranger(fleet, "r-b1", verb)
-    fleet.expect("r-b1", "done", "", "the seat has parked")
-    assert ENDED in fleet.result("r-b1", "output"), fleet.result("r-b1", "output")
-    assert "background command" in fleet.result("r-b1", "admitted"), fleet.result_doc("r-b1")
-    assert "rm aaaa1111" in fleet.claude_calls()
-
-
-@pytest.mark.parametrize("verb", ["down", "refresh"])
-@pytest.mark.parametrize("listed", ["done", "working", None])
-def test_the_runner_waits_for_the_background_command_of_a_seat_that_has_not_parked(fleet, verb, listed):
-    seat_with_tasks(fleet, "shell", listed, parked=False)
-    stranger(fleet, "r-b2", verb)
-    waits(fleet, "r-b2", listed, BACKGROUND)
-    assert "has not parked: its handoff was recorded before" in fleet.result("r-b2", "detail")
-
-
-@pytest.mark.parametrize("how, says", [("busy", SUBAGENT), ("shell", BACKGROUND)])
-def test_a_request_that_goes_stale_names_what_it_waited_for(fleet, how, says):
-    seat_with_tasks(fleet, how, "working", parked=False)
-    stranger(fleet, "r-s1")
-    path = fleet.qp("r-s1", "request")
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), time=int(time.time()) - 700)))
-    fleet.serve()
-    fleet.expect("r-s1", "refused", "age", "it went stale")
-    assert says in fleet.result("r-s1", "detail"), fleet.result("r-s1", "detail")
-
-
-def test_a_seat_that_worked_on_past_its_park_has_not_parked(fleet):
-    fleet.live_row("pk100001", SEAT, "working", "s-pk")
-    record(fleet, "shell", "s-pk")
-    fcq._work_after_park(fleet, fleet.q.WORK_SINCE_PARK_MAX + 1)
-    stranger(fleet, "r-b3")
-    waits(fleet, "r-b3", "working", "kept working after")
-
-
-@pytest.mark.parametrize("turn, check", [("working", "working"), (None, "working")])
-def test_a_turn_not_seen_to_end_is_not_passed_over(fleet, turn, check):
-    seat_with_tasks(fleet, "shell", "working")
-    path = fleet.transcripts / (JOB_SESSION + ".jsonl")
-    path.unlink()
-    if turn:
-        fleet.transcript(JOB_SESSION, turn)
-    stranger(fleet, "r-b4")
-    assert fleet.result("r-b4", "outcome") != "done" and fleet.claude_calls() == "", fleet.result_doc("r-b4")
-
-
-def test_a_parked_seat_that_waits_on_a_prompt_is_not_passed_over(fleet):
-    seat_with_tasks(fleet, "shell", "working", waitingFor="permission prompt")
-    stranger(fleet, "r-b5")
-    waits(fleet, "r-b5", "working", "waiting for permission prompt")
-
-
-def test_a_second_process_running_a_subagent_holds_the_request(fleet):
-    seat_with_tasks(fleet, "shell", "working")
-    record(fleet, "busy", JOB_SESSION, PID + 1)
-    stranger(fleet, "r-b6")
-    waits(fleet, "r-b6", "working", SUBAGENT)
-
-
-@pytest.mark.parametrize("listed", ["working", None])
-def test_two_sessions_with_a_background_command_are_not_passed_over(fleet, listed):
-    seat_with_tasks(fleet, "shell", listed)
-    record(fleet, "shell", "s-other", PID + 1)
-    fleet.transcript("s-other", "ended")
-    stranger(fleet, "r-b7")
-    waits(fleet, "r-b7", listed, "more than one session")
-
-
-def test_a_record_of_another_session_than_the_listed_one_is_not_passed_over(fleet):
-    seat_with_tasks(fleet, "shell", "working")
-    record(fleet, "shell", "s-other")
-    fleet.transcript("s-other", "ended")
-    stranger(fleet, "r-b9")
-    waits(fleet, "r-b9", "working", "more than one session")
-
-
-def test_an_unread_pid_record_keeps_the_request_waiting(fleet):
-    seat_with_tasks(fleet, "shell", "working")
-    bad_record(fleet)
-    stranger(fleet, "r-b8")
-    waits(fleet, "r-b8", "working", "a pid record cannot be read")
 
 
 # ---- a subagent the record does not show: the subagent transcripts, by entry types and times
@@ -682,11 +563,16 @@ def subagent(fleet, entries, age=0):
     [_agent(HANDBACK), _result("h1", is_error=True)],
     [],
 ], ids=["a-tool-running", "after-a-tool", "asked-again", "handback-refused", "nothing"])
-def test_an_unfinished_subagent_transcript_keeps_the_request_waiting(fleet, entries):
-    seat_with_tasks(fleet, "shell", "working")
-    subagent(fleet, entries)
-    stranger(fleet, "r-a1")
-    waits(fleet, "r-a1", "working", "a subagent's transcript")
+def test_an_unfinished_subagent_transcript_reads_tasks(fleet, entries):
+    assert with_subagent(fleet, entries) == "tasks"
+
+
+def with_subagent(fleet, entries, age=0):
+    """The activity of a seat with an idle record, an ended turn and one subagent transcript."""
+    record(fleet, "idle", JOB_SESSION)
+    fleet.transcript(JOB_SESSION, "ended")
+    subagent(fleet, entries, age + int(time.time()) - T0)
+    return snap(fleet)["activity"]
 
 
 @pytest.mark.parametrize("entries, age", [
@@ -696,130 +582,91 @@ def test_an_unfinished_subagent_transcript_keeps_the_request_waiting(fleet, entr
     ([_agent(HANDBACK), _result("h1")], 0),
     ([_agent(BASH)], 3600),
 ], ids=["ended", "stop-sequence", "handing-back", "handed-back", "long-quiet"])
-def test_a_finished_or_long_quiet_subagent_holds_nothing(fleet, entries, age):
-    seat_with_tasks(fleet, "shell", "working")
-    subagent(fleet, entries, age)
-    stranger(fleet, "r-a2")
-    fleet.expect("r-a2", "done", "", "no subagent runs")
+def test_a_finished_or_long_quiet_subagent_reads_idle(fleet, entries, age):
+    assert with_subagent(fleet, entries, age) == "idle"
 
 
-def test_a_subagent_transcript_that_cannot_be_read_keeps_the_request_waiting(fleet):
-    seat_with_tasks(fleet, "shell", "working")
-    os.mkfifo(subagent(fleet, [_agent(stop="end_turn")]).parent / "agent-a2.jsonl")
-    stranger(fleet, "r-a3")
-    waits(fleet, "r-a3", "working", "a subagent's transcript")
+@pytest.mark.parametrize("age, want", [(14 * 60, "tasks"), (16 * 60, "idle")])
+def test_a_subagent_counts_as_running_for_15_minutes_after_its_last_write(fleet, age, want):
+    assert with_subagent(fleet, [_agent(BASH)], age) == want
 
 
-@pytest.mark.parametrize("verb", ["down", "refresh"])
-@pytest.mark.parametrize("how, listed", [("shell", "done"), ("busy", "done"), ("shell", "working"),
-                                         ("busy", "working"), ("shell", None), ("busy", None)])
-def test_a_seats_own_request_ends_its_command_and_waits_for_its_subagent(fleet, verb, how, listed):
-    seat_with_tasks(fleet, how, listed)
-    fleet.plant("r-t2", verb, SEAT, SEAT)
-    fleet.serve()
-    if how == "busy":
-        waits(fleet, "r-t2", listed, SUBAGENT)
-        return
-    fleet.expect("r-t2", "done", "", "the seat decided for itself")
-    assert ENDS in fleet.result("r-t2", "output"), fleet.result("r-t2", "output")
-    assert "rm aaaa1111" in fleet.claude_calls()
-
-
-@pytest.mark.parametrize("turn, listed, extra, outcome", [
-    ("working", "done", {}, "waiting"),
-    (None, "done", {}, "waiting"),
-    ("ended", "working", {"waitingFor": "permission prompt"}, "waiting"),
-    ("ended", "blocked", {}, "waiting"),
-])
-def test_a_seats_own_request_still_waits_on_what_is_not_its_tasks(fleet, turn, listed, extra, outcome):
-    fleet.live_row("aaaa1111", SEAT, listed, "s-a", **extra)
-    record(fleet, "shell")
-    if listed == "blocked":
-        fcq._park_pointer_at(fleet, fcq.TRANSCRIPT_START)
-    if turn:
-        fleet.transcript("s-a", turn)
-    fleet.plant("r-t3", "down", SEAT, SEAT)
-    fleet.serve()
-    fleet.expect("r-t3", outcome, "working", "nothing but its own tasks is passed over")
-    assert fleet.claude_calls() == ""
-
-
-# ---- an activity that cannot be read: the request waits
-
-def unreadable(fleet, how):
-    """Leave the seat's activity unreadable in one of three ways."""
-    if how == "a-truncated-record":
-        (fleet.pids / ("%s.json" % PID)).write_text('{"pid": ')
-    elif how == "a-status-word":
-        record(fleet, "compacting", JOB_SESSION)
-    else:
-        record(fleet, "compacting", JOB_SESSION, PID + 1)
-
-
-UNREAD_SAYS = {"a-truncated-record": "%s.json" % PID, "a-status-word": "compacting",
-               "a-second-process": "compacting"}
-
-
-@pytest.mark.parametrize("verb", ["down", "refresh"])
-@pytest.mark.parametrize("listed", ["idle", "done", None])
-@pytest.mark.parametrize("how", list(UNREAD_SAYS))
-def test_an_activity_that_cannot_be_read_keeps_the_request_waiting(fleet, verb, listed, how):
-    seat_with_tasks(fleet, "idle" if how == "a-second-process" else "shell", listed)
-    subagent(fleet, [_agent(BASH)])
-    unreadable(fleet, how)
-    stranger(fleet, "r-u1", verb)
-    # With its own record unreadable, no process of the seat is seen, so the later check is the one.
-    fleet.expect("r-u1", "waiting", "working" if listed or how == "a-truncated-record" else "live-process",
-                 "it waits")
-    assert UNREAD_SAYS[how] in fleet.result("r-u1", "detail"), fleet.result_doc("r-u1")
-    assert fleet.claude_calls() == ""
-
-
-@pytest.mark.parametrize("status, transcript", [("busy", None), ("idle", "a-directory")])
-def test_a_process_whose_transcript_cannot_be_read_keeps_the_request_waiting(fleet, status, transcript):
-    seat_with_tasks(fleet, "shell", "idle")
-    if transcript:
-        (fleet.transcripts / "s-other.jsonl").mkdir()
-    record(fleet, status, "s-other", PID + 1)
-    stranger(fleet, "r-u5")
-    fleet.expect("r-u5", "waiting", "working", "it waits")
-    assert "transcript of pid %d" % (PID + 1) in fleet.result("r-u5", "detail"), fleet.result_doc("r-u5")
-    assert fleet.claude_calls() == ""
-
-
-def test_an_idle_process_with_no_transcript_holds_no_work(fleet):
-    seat_with_tasks(fleet, "shell", "idle")
-    subagent(fleet, [_agent(BASH)], 16 * 60)
-    record(fleet, "idle", "s-other", PID + 1)
-    stranger(fleet, "r-u6")
-    assert "transcript of pid" not in str(fleet.result_doc("r-u6")), fleet.result_doc("r-u6")
-
-
-def test_a_request_that_waits_on_an_unread_record_goes_stale_naming_it(fleet):
-    seat_with_tasks(fleet, "shell", "idle")
-    unreadable(fleet, "a-status-word")
-    stranger(fleet, "r-u2")
-    path = fleet.qp("r-u2", "request")
-    path.write_text(json.dumps(dict(json.loads(path.read_text()), time=int(time.time()) - 700)))
-    fleet.serve()
-    fleet.expect("r-u2", "refused", "age", "it went stale")
-    assert "compacting" in fleet.result("r-u2", "detail"), fleet.result_doc("r-u2")
-
-
-@pytest.mark.parametrize("verb", ["down", "refresh"])
-def test_a_listed_seat_whose_process_is_truly_gone_is_handled_as_before(fleet, verb):
-    fleet.live_row("aaaa1111", SEAT, "idle", JOB_SESSION)
+def test_a_subagent_transcript_that_cannot_be_read_counts_as_running(fleet):
+    record(fleet, "idle", JOB_SESSION)
     fleet.transcript(JOB_SESSION, "ended")
-    stranger(fleet, "r-u3", verb)
-    fleet.expect("r-u3", "done", "", "no process of its own is there to read")
+    path = subagent(fleet, [_agent(stop="end_turn")]).parent / "agent-a2.jsonl"
+    os.mkfifo(path)
+    os.utime(path, (T0, T0))
+    assert snap(fleet)["activity"] == "tasks"
 
 
-@pytest.mark.parametrize("age, outcome", [(14 * 60, "waiting"), (16 * 60, "done")])
-def test_a_subagent_counts_as_running_for_15_minutes_after_its_last_write(fleet, age, outcome):
-    seat_with_tasks(fleet, "shell", "working")
-    subagent(fleet, [_agent(BASH)], age)
-    stranger(fleet, "r-u4")
-    assert fleet.result("r-u4", "outcome") == outcome, fleet.result_doc("r-u4")
+# ---- pid records that cannot be read, for the display
+
+def unreadable_record(fleet, how="truncated", alive=False):
+    f = fleet.pids / "4999000.json"
+    if how == "fifo":
+        os.mkfifo(f)
+    elif how == "folder":
+        f.mkdir()
+    else:
+        f.write_text('{"pid": ')
+    if alive:
+        fleet.proc_alive(4999000, 555)
+    return f
+
+
+@pytest.mark.parametrize("how", ["truncated", "folder"])
+def test_a_bad_record_of_a_dead_process_leaves_an_idle_seat_idle(fleet, how):
+    record(fleet, "idle"); fleet.transcript("s-a", "ended")
+    unreadable_record(fleet, how)
+    assert snap(fleet)["activity"] == "idle"
+
+
+@pytest.mark.parametrize("born, want", [(100, "idle"), (-100, "unknown")])
+def test_a_bad_record_whose_number_was_reused_is_passed_over(fleet, born, want):
+    record(fleet, "idle"); fleet.transcript("s-a", "ended")
+    f = unreadable_record(fleet, alive=True)
+    started = fleet.q.started_epoch
+    fleet.q.started_epoch = lambda pid: int(f.stat().st_mtime) + born if pid == 4999000 else started(pid)
+    assert snap(fleet)["activity"] == want
+
+
+# ---- the readers hang on nothing
+
+def read_in_a_child(fn, *args):
+    """Call the queue's FN in a child process, which a FIFO would hang; its result, printed."""
+    code = ("import importlib.machinery as m, importlib.util as u, sys; l = m.SourceFileLoader('q', sys.argv[1]); "
+            "q = u.module_from_spec(u.spec_from_loader('q', l)); l.exec_module(q); "
+            "print(getattr(q, sys.argv[2])(*eval(sys.argv[3])))")
+    p = subprocess.run([sys.executable, "-c", code, str(fcq.QUEUE_SRC), fn, repr(args)], timeout=20,
+                       capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    return p.stdout.strip()
+
+
+@pytest.mark.parametrize("fn, args, want", [
+    ("last_typed_prompt_at", (), "None"), ("tool_calls_after", (0,), "None"), ("transcript_start", (), "None"),
+    ("transcript_turn_ended", (), "None"), ("user_active", (0.0,), "user-active ?"),
+], ids=["last_typed_prompt_at", "tool_calls_after", "transcript_start", "transcript_turn_ended", "user_active"])
+def test_a_fifo_transcript_never_hangs_a_reader(fleet, fn, args, want):
+    os.mkfifo(fleet.transcripts / "s-a.jsonl")
+    assert read_in_a_child(fn, "s-a", *args) == want
+
+
+def test_a_fifo_pid_record_is_unread_and_hangs_nothing(fleet):
+    unreadable_record(fleet, "fifo")
+    assert read_in_a_child("read_pid_records_checked", True) == "([], False)"
+
+
+@pytest.mark.parametrize("how", ["a-fifo", "a-folder"])
+def test_a_stop_refuses_a_transcript_that_is_no_file(fleet, how):
+    fleet.live_row("aaaa1111", SEAT, "idle", JOB_SESSION)
+    path = fleet.transcripts / (JOB_SESSION + ".jsonl")
+    os.mkfifo(path) if how == "a-fifo" else path.mkdir()
+    fleet.plant("r-f1", "down", SEAT, HUB)
+    fleet.serve()
+    fleet.expect("r-f1", "refused", "working", "a transcript that cannot be read lets no stop through")
+    assert "transcript cannot be read" in fleet.result("r-f1", "detail") and fleet.claude_calls() == ""
 
 
 # ================================================================= the snapshot's writer, and the wait
@@ -860,6 +707,51 @@ def test_each_spell_the_writer_records_wakes_the_wait_once(fleet):
     assert woken(fleet, T0 + 1260) == []
     snap(fleet, T0 + 2455)
     assert woken(fleet, T0 + 2455) == [line]
+
+
+def test_status_passes_over_a_typed_local_command(fleet):
+    record(fleet, "idle"); fleet.transcript("s-a", "ended")
+    after_the_turn(fleet, rowSource="local", timestamp=stamp(T0 - 5))
+    assert snap(fleet)["activity"] == "idle"
+
+
+@pytest.mark.parametrize("status, note, want", [
+    ("idle", {"turnCompanion": True}, "working"), ("busy", {"turnCompanion": True}, "working"),
+    ("idle", {}, "idle"), ("busy", {}, "tasks"),
+])
+def test_status_does_not_pass_over_a_note_that_starts_a_turn(fleet, status, note, want):
+    record(fleet, status); fleet.transcript("s-a", "ended")
+    after_the_turn(fleet, isMeta=True, message={"content": "x"}, timestamp=stamp(T0 - 5), **note)
+    assert snap(fleet)["activity"] == want
+
+
+def test_status_names_why_an_activity_cannot_be_read(fleet):
+    record(fleet, "compacting")
+    fleet.q.now = lambda: int(time.time())
+    fleet.snapshot()
+    _r, line = status_line(fleet)
+    assert "activity ? (" in line and "compacting" in line, line
+
+
+@pytest.mark.parametrize("how, watched", [("a-bad-record", False), ("a-status-word", False), ("nothing", True)])
+def test_fleet_wait_claims_no_idle_watch_while_a_source_cannot_be_read(fleet, how, watched):
+    (fleet.Q / HUB).mkdir(parents=True, exist_ok=True)
+    record(fleet, "compacting" if how == "a-status-word" else "idle")
+    fleet.transcript("s-a", "ended")
+    if how == "a-bad-record":
+        unreadable_record(fleet, alive=True)
+    fleet.q.now = lambda: int(time.time())
+    fleet.snapshot()
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "FLEET_CANONICALS_CONFIG", "FLEET_PID_RECORD_DIR",
+                                      "FLEET_PROC_ROOT", "FLEET_TRANSCRIPT_DIR", "FLEET_RECORD",
+                                      "FLEET_DAEMON_ROSTER", "FLEET_DEVEL_ROOT", "FLEET_ROOT") if k in os.environ}
+    env.update(MISE_NO_ENV="1", FLEET_STATE=str(fleet.snap.parent), FLEET_REQUESTS=str(fleet.Q), FLEET_SLOT_AS=HUB,
+               FLEET_SLOT_STATE=str(fleet.T / "slot"), XDG_RUNTIME_DIR=str(fleet.T / "run"),
+               XDG_STATE_HOME=str(fleet.T / "xdg"), FLEET_WAIT_NTFY_CMD=str(fcq.BIN / "executable_ntfy-inbox"))
+    p = subprocess.run([FLEET_WAIT, "--heartbeat", "30m", "--interval", "0.05s", "--once"],
+                       capture_output=True, text=True, timeout=60, env=env)
+    first = next((x for x in p.stdout.splitlines() if x.startswith("fleet-wait: watching")), "")
+    assert ("idle seats watched" in first) is watched and "idle seats" in first, p.stdout + p.stderr
 
 
 # ================================================================= by hand, from a terminal

@@ -78,9 +78,7 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   The 85% refusal holds for every requester except those in `request-any` (the default is `director-canonical`;
   the config can add names). A request from those names is never refused for
   usage.
-- A stop or a refresh of a seat waits while it works, its subagent runs or its state can't be read, or is refused
-  as stale. A background command holds it too until the seat has parked, except for the seat's own request. One
-  typed in a terminal waits for none of these. A request for a seat a
+- A stop or a refresh of a seat that is working waits until the seat is idle, or is refused as stale. One for a seat a
   human prompted in the last 5 minutes waits too, unless the seat recorded its handoff after that prompt. That hold adds
   5 minutes to the stale limit.
 - `refresh` starts a seat again from its handoff, and `up` starts one that is missing. Both are behind the handoff gate: a seat
@@ -228,8 +226,9 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
     this level. A seat at this level stops its step at once in a clean state, waits for no new result, and parks. If the
     human is working in the seat now, ask first. Stop every subagent; a builder commits its work first, or stages it
     where the commit fails.
-  - Never refresh a seat with live delegates, since a refresh ends them. A requested one waits for them (section 2).
-    When such a seat nears its context maximum, tell the human to run `/compact` in it.
+  - Never refresh a seat with live delegates, since a refresh ends them. `follow` and `request refresh` don't check for
+    them: read the seat's handoff (`fleet-canonicals handoff <seat>`), or ask the seat, first. When such a seat nears its
+    context maximum, tell the human to run `/compact` in it.
   - A private layer may set its own values for these keys. The defaults hold where it sets none.
 - On each wake, read its lines, sweep what they name, then arm the next one. Keep one armed at a time, and stop it
   (`TaskStop`) before you park or refresh. `fleet-wait --armed` lists what is armed.

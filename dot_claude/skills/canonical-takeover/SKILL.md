@@ -161,14 +161,16 @@ rather than assuming success. If no result appears, read `references/requesting.
   config's `request-own-verbs` can limit its own too.
 - **Some names are never touched.** A canonical on `never-touch` (by default the director seat) is
   refused at `request` for every verb: its lifecycle is the human's.
-- **It will not stop work in flight.** A `down` or `refresh` goes ahead only when each process of the
-  seat is gone, or is between turns with no unfinished subagent. Until then, and while a source cannot
-  be read, it stays queued. Its result file says `waiting` and names what it waits for. So a park's own
-  request waits for the turn to end. After ten minutes it is refused as stale, and you resubmit.
-- **Requesting your own refresh or stop: end each subagent or let it finish, queue, then end the turn
-  on a statement.** Never wait on your own request: waiting keeps your session working, so the request
-  is never served and goes stale. `request` returns at once, and so does `follow <your own name>`,
-  whatever `--wait` says. An open prompt or question also holds the request.
+- **It will not stop work in flight.** A `down` or `refresh` of a session whose listed state is
+  working, or whose last transcript turn has not ended, stays queued (its result file says
+  `waiting`) and is served once the turn ends, so a park's own request waits for it; after ten
+  minutes it is refused as stale, and you resubmit.
+- **Requesting your own refresh or stop: queue it, then end the turn on a statement.** Never wait
+  on your own request: waiting keeps your session working, so the request is never served and goes
+  stale. `request` returns at once, and so does `follow <your own name>`, whatever `--wait` says.
+  Then end the turn without asking anything: a turn that ends on a question leaves the session
+  listed `blocked`, which is not among `request-idle-states` by default, so the request waits until
+  it is stale.
 - **No escape hatches.** `--force` and `--stub` are refused; a handoff the gate refuses is fixed by
   parking properly, or by the human from a terminal.
 - **Also refused:** a second request for a queued canonical, too many actions in an hour, and

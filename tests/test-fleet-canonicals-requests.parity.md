@@ -123,27 +123,27 @@ mutant meta-tests (`test_mutant_*`, one per row of `MUTANTS`) run in the landing
 | 422 | an untrusted neighbor does not refuse a trusted canonical | `test_serve_trust` |
 | 423 | down needs no trust | `test_serve_trust` |
 | 425 | an unknown trust state refuses up (fail closed) | `test_serve_trust_unknown_state_fails_closed` |
-| 435 | down waits while the session's record says busy | `test_serve_working_waits_until_the_session_is_idle` |
+| 435 | down waits while the listing reports the session working | `test_serve_working_waits_until_the_session_is_idle` |
 | 436 | refresh waits while the transcript's last turn has not ended | `test_serve_working_waits_until_the_session_is_idle` |
 | 438 | a waiting request stays queued | `test_serve_working_waits_until_the_session_is_idle` |
 | 439 | down of an idle session whose turn ended runs | `test_serve_working_waits_until_the_session_is_idle` |
-| 440 | ...its result names what admitted it | `test_serve_working_waits_until_the_session_is_idle` |
+| 440 | ...its result names the listed state that admitted it | `test_serve_working_waits_until_the_session_is_idle` |
 | 442 | only the idle session's row was removed | `test_serve_working_waits_until_the_session_is_idle` |
 | 446 | waiting is not in the audit log | `test_serve_working_waits_until_the_session_is_idle` |
 | 448 | a second waiting pass keeps when the wait began | `test_serve_working_waits_until_the_session_is_idle` |
 | 451 | a waiting refresh is served once the transcript's turn has ended | `test_serve_working_waits_until_the_session_is_idle` |
 | 452 | a request for a session still working keeps waiting | `test_serve_working_waits_until_the_session_is_idle` |
-| 454 | a waiting down is served once the record says idle, whatever the listing says | `test_serve_working_waits_until_the_session_is_idle` |
+| 454 | a waiting down is served once the listing reports the session idle | `test_serve_working_waits_until_the_session_is_idle` |
 | 456 | a request that waited gets one audit line, when it is served | `test_serve_working_waits_until_the_session_is_idle` |
 | 462 | a self-refresh while working waits | `test_serve_a_waiting_request_past_max_age_is_refused_stale` |
 | 464 | a waiting request past request-max-age is refused stale | `test_serve_a_waiting_request_past_max_age_is_refused_stale` |
 | 466 | the stale refusal names the wait and consumes the request | `test_serve_a_waiting_request_past_max_age_is_refused_stale` |
-| 470 | an unreadable transcript keeps a stop waiting (fail closed) | `test_serve_an_unreadable_transcript_keeps_a_stop_waiting` |
-| 473 | an unreadable sessions list keeps a stop waiting (fail closed) | `test_serve_an_unreadable_sessions_list_keeps_a_stop_waiting` |
+| 470 | an unreadable transcript refuses a stop (fail closed) | `test_serve_an_unreadable_transcript_refuses_a_stop` |
+| 473 | an unreadable sessions list refuses a stop (fail closed) | `test_serve_an_unreadable_sessions_list_refuses_a_stop` |
 | 479 | a blocked session's stop waits | `test_serve_blocked_without_waiting_for_waits_and_says_so` |
 | 480 | the reason names a blocked state with no waitingFor | `test_serve_blocked_without_waiting_for_waits_and_says_so` |
 | 492 | blocked with no waitingFor, idle by its own record and parked since it started, is served | `test_serve_parked_blocked_session_is_served` |
-| 493 | ...its result says the process is between turns | `test_serve_parked_blocked_session_is_served` |
+| 493 | ...its result says the parked path admitted it | `test_serve_parked_blocked_session_is_served` |
 | 497 | the same, but its own record says busy, still waits | `test_serve_blocked_session_whose_record_is_busy_waits` |
 | 498 | ...and the reason says the session's record is not idle | `test_serve_blocked_session_whose_record_is_busy_waits` |
 | 499 | ...and quotes what its last turn asked | `test_serve_blocked_session_whose_record_is_busy_waits` |
@@ -154,8 +154,8 @@ mutant meta-tests (`test_mutant_*`, one per row of `MUTANTS`) run in the landing
 | 517 | blocked, no process, no roster worker, parked since it started: the refresh is served | `test_serve_stopped_and_parked_blocked_session_is_served` |
 | 520 | the same, but the daemon roster lists a worker for it: waits | `test_serve_stopped_but_the_roster_lists_a_worker_waits` |
 | 521 | ...and the reason names the roster worker | `test_serve_stopped_but_the_roster_lists_a_worker_waits` |
-| 524 | the same, but another live process of the name is in a turn: waits | `test_serve_stopped_row_beside_another_idle_process` |
-| 525 | ...and the reason names the live process | `test_serve_stopped_row_beside_another_idle_process` |
+| 524 | the same, but a live pid record holds the name: waits | `test_serve_stopped_but_a_live_pid_record_holds_the_name_waits` |
+| 525 | ...and the reason names the live process | `test_serve_stopped_but_a_live_pid_record_holds_the_name_waits` |
 | 530 | stopped, but its handoff predates the session (never parked): waits | `test_serve_stopped_but_never_parked_waits` |
 | 531 | ...and the reason says the handoff predates it | `test_serve_stopped_but_never_parked_waits` |
 | 535 | stopped and parked, but a real waitingFor: waits | `test_serve_stopped_with_a_real_waiting_for_waits` |
@@ -173,23 +173,23 @@ mutant meta-tests (`test_mutant_*`, one per row of `MUTANTS`) run in the landing
 | 575 | a live process under another name does not refuse up | `test_serve_a_live_process_under_another_name_does_not_refuse_up` |
 | 579 | a live process the list does show is left to the working check | `test_serve_a_live_process_the_list_shows_is_left_to_the_working_check` |
 | 587 | a working row with an idle pid record and an ended turn is served | `test_serve_stuck_working_row_with_an_idle_record_and_an_ended_turn_is_served` |
-| 588 | ...its result says the process is between turns | `test_serve_stuck_working_row_with_an_idle_record_and_an_ended_turn_is_served` |
+| 588 | ...its result says the stuck-working path admitted it | `test_serve_stuck_working_row_with_an_idle_record_and_an_ended_turn_is_served` |
 | 591 | a working row whose pid record says shell waits | `test_serve_working_row_whose_record_says_shell_waits` |
-| 593 | ...the reason names the background command and nothing was stopped | `test_serve_working_row_whose_record_says_shell_waits` |
+| 593 | ...the reason names the pid record's status and nothing was stopped | `test_serve_working_row_whose_record_says_shell_waits` |
 | 596 | a working row with an idle record but a turn that has not ended waits | `test_serve_working_row_with_an_idle_record_but_an_unfinished_turn_waits` |
 | 597 | ...the reason names the transcript | `test_serve_working_row_with_an_idle_record_but_an_unfinished_turn_waits` |
-| 600 | a working row with no pid record and no roster worker is served | `test_serve_working_row_with_no_pid_record_and_no_worker_is_served` |
+| 600 | a working row with no pid record at all waits | `test_serve_working_row_with_no_pid_record_waits` |
 | 603 | a working row whose pid record says busy waits | `test_serve_working_row_whose_record_says_busy_waits` |
 | 607 | a working row with a waitingFor waits whatever its record says | `test_serve_working_row_with_a_waiting_for_waits_whatever_the_record_says` |
 | 619 | a refresh of a done seat with a live, idle process is served | `test_serve_refresh_of_a_done_seat_with_an_idle_process` |
-| 620 | ...its result says the process is between turns | `test_serve_refresh_of_a_done_seat_with_an_idle_process` |
+| 620 | ...its result says the unlisted-process path admitted it | `test_serve_refresh_of_a_done_seat_with_an_idle_process` |
 | 622 | ...the launcher removed the unlisted job and relaunched the seat | `test_serve_refresh_of_a_done_seat_with_an_idle_process` |
 | 624 | ...and stopped it before launching | `test_serve_refresh_of_a_done_seat_with_an_idle_process` |
 | 627 | a refresh of a done seat whose process is busy is not served | `test_serve_refresh_of_a_done_seat_whose_process_is_busy_waits` |
 | 628 | ...and nothing was stopped | `test_serve_refresh_of_a_done_seat_whose_process_is_busy_waits` |
 | 631 | a down of a done seat with a background shell running is not served | `test_serve_down_of_a_done_seat_with_a_background_shell_waits` |
 | 634 | a done seat whose record is idle but whose turn has not ended waits | `test_serve_done_seat_with_an_idle_record_but_an_unfinished_turn_waits` |
-| 637 | a done seat whose transcript cannot be read waits (fail closed) | `test_serve_done_seat_with_an_unreadable_transcript_waits` |
+| 637 | a done seat whose transcript cannot be read is refused (fail closed) | `test_serve_done_seat_with_an_unreadable_transcript_is_refused` |
 | 640 | a down of a done seat with a live, idle process is served | `test_serve_down_of_a_done_seat_with_an_idle_process` |
 | 642 | ...it was stopped and not relaunched | `test_serve_down_of_a_done_seat_with_an_idle_process` |
 | 645 | up still refuses a done seat whose process lives, idle or not | `test_serve_up_still_refuses_a_done_seat_whose_process_lives` |
