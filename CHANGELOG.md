@@ -231,6 +231,8 @@ Skills `fleet-messaging` and `parking-and-handoff` carry the accepted text on ha
   staged; a start reads the order, then the messages left, then the handoff.
 - The hub arms `fleet-wait` first and reads `fleet-canonicals status` after it: a park staged between two waits wakes
   neither. Skill `running-the-fleet` says so too, in `fleet-messaging`'s `hub-side.md` words.
+- `running-the-fleet` gains the section "Why is this seat idle?": the steps a seat takes before it goes idle, the
+  reason it gives, and the director's check of it. `fleet-messaging` and `parking-and-handoff` point to it.
 
 A stop that is on never reads as clear, and a few more faults are fixed:
 

@@ -211,6 +211,9 @@ It opens exactly `**What follows this park: (N)` and names one of three:
 
 For example: `**What follows this park: (2) stop, brought back up tomorrow morning.**`
 
+**A seat that stops because it is idle gives its reason below this line.** Skill `running-the-fleet`, "Why is this
+seat idle?", has the steps to take first and the reason's parts.
+
 **A seat the human is working with live says so on the line, whichever of the three it names.** Say it
 too in each message to the hub that reports the park or says it is ready: `**What follows this park: (1) refresh now, held: the human is working
 live with this seat.**` A prose note does not count: the hub follows the line.

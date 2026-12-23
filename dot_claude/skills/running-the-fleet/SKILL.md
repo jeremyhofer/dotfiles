@@ -1,6 +1,6 @@
 ---
 name: running-the-fleet
-description: Use when you are the director, or another session that coordinates the fleet, and need a tool for it. That covers seeing what every seat is doing and how full its context is, giving a seat an order, starting, refreshing or following a seat, stopping work, waiting and being woken (`fleet-wait`), the timing slot (`fleet-slot`), the load on a machine (`machine-snapshot`), the last apply (`apply-status`), usage (`claude-usage-report`) and the weekly report (`fleet-readout`). Fires on "what are the seats doing", "start a seat", "give it an order", "who holds the slot", "what is loading the machine", "did the apply land", "how much usage is left", "write the weekly report". It names the tool for each job and what that tool does today. Each tool's `--help` has the rest.
+description: Use when you are the director, or another session that coordinates the fleet, and need a tool for it. That covers seeing what every seat is doing and how full its context is, giving a seat an order, starting, refreshing or following a seat, stopping work, waiting and being woken (`fleet-wait`), the timing slot (`fleet-slot`), the load on a machine (`machine-snapshot`), the last apply (`apply-status`), usage (`claude-usage-report`), the weekly report (`fleet-readout`), and why a seat is idle. Fires on "why is this seat idle", "what are the seats doing", "start a seat", "give it an order", "who holds the slot", "what is loading the machine", "did the apply land", "how much usage is left", "write the weekly report". It names the tool for each job and what that tool does today. Each tool's `--help` has the rest.
 ---
 
 # Running the fleet: the director's tools
@@ -237,6 +237,34 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
   sends no notification, so run `hc-status --problems` on each wake.
 - `--heartbeat-only` wakes only at the deadline, for a session that other sessions' traffic should not cost a turn.
 - Skill `fleet-messaging` has the hub's side of waking.
+
+## Why is this seat idle?
+
+Don't ask only whether a seat has work. Ask why it is idle, and whether it has nothing at all that it may work on.
+
+A seat does steps 1 and 3 to 6 itself, before it goes idle. The director checks the seat's reason at each wake, and
+before each report to the human that calls a seat idle. When the reason doesn't hold, the director runs the steps
+itself, step 2 included.
+
+1. **Land first.** What has the seat built and not landed? Name what each branch waits for. Split off the part that
+   waits for nobody, and land it. The usual wait is the director's own word to land. The director looks first at what
+   waits on it, and answers all of those in one message.
+2. **Test the wait.** Who set it: the human, a rule, a date or the director? Lift one of the director's own when its
+   reason has passed. A wait set only for the order's sake is no reason. This step never lifts a security stop, a wait
+   that protects data, or a wait that the human set.
+3. **Resequence.** Can the work behind the wait be built on a branch, or cut loose from it? Can one step of the human's
+   free more if it comes earlier?
+4. **Start the next agreed piece,** in the order of the seat's `INTENT.md`, where its context level allows (section 5).
+   While two or more of the seat's branches wait to land, start no new stream. Take work that needs no branch: a review, a
+   design, a measurement, or a fix on one of those branches.
+5. **Prepare.** Draft the goals page or the decision that frees the most work. At most three pages for each project
+   wait for the human.
+6. **Only then is it idle.** Give a reason with four parts: the task, what it waits for, what was tried, and when to
+   look again. "Waits on the human" alone is no reason: name the act, the question or the page that is waited for. If
+   nothing comes before the next day, stop the seat, with its return named.
+
+A seat that stays up sends the reason in a message to whoever its launch lines name for its reports. A seat that stops
+parks and writes the reason in its handoff (skill `parking-and-handoff`, "What follows the park").
 
 ## 6. The timing slot, and the load on a machine
 
