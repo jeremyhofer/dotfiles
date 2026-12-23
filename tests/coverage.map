@@ -129,6 +129,9 @@ env test-wt-fetch-base.sh       HOME
 env test-worktrees-subvolume.py HOME XDG_CACHE_HOME WORKTREES_SUBVOLUME_TEST_ROOT
 env test-fleet-canonicals.py    HOME XDG_STATE_HOME
 env test-zshrc-omz-cache.py     HOME
+env test-context-footprint.sh        TMPPREFIX
+env test-fleet-canonicals-bounds.sh  TMPPREFIX
+env test-statusline-usage.sh         TMPPREFIX
 
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/**

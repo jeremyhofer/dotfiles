@@ -3,6 +3,9 @@
 # $CONTEXT_FOOTPRINT_HOME / _ROOT / _STATE, so the suite measures a fixture tree and never the
 # real machine -- a test that read the live ~/.claude would change its own expected numbers every
 # time a skill was added.
+#
+# It asks the runner for the caller's TMPPREFIX (`env` line in tests/coverage.map): zsh writes a
+# here-document's temporary file under it, and under /tmp without it, which an agent sandbox refuses.
 _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp ignores TMPDIR
 set -u
 HERE=${0:A:h}

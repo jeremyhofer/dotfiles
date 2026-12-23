@@ -259,7 +259,10 @@ def real_run(box, script, **extra):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("MISE_", "__MISE_"))}
     env.update(HOME=pwd.getpwuid(os.getuid()).pw_dir, TMPDIR=str(box / "fx"),
                MISE_CACHE_DIR=str(box / "fx/cache"), MISE_OFFLINE="1", MISE_AUTO_INSTALL="false",
-               MISE_EXEC_AUTO_INSTALL="false", **extra)
+               MISE_EXEC_AUTO_INSTALL="false",
+               # The real home's global configuration may load a SOPS file, whose key no suite gets
+               # (tests/small_env.py refuses SOPS_AGE_KEY_FILE): strict mode would fail every command.
+               MISE_SOPS_STRICT="false", **extra)
     return subprocess.run(["/bin/sh", "-c", f'. "{box}/env"\n{script}'], env=env, cwd=box / "fx/repo",
                           capture_output=True, text=True, timeout=120)
 
