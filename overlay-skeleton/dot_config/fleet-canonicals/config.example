@@ -12,6 +12,13 @@
 # that names only you, without the act, the question or the page. Unset, no name is taken for yours.
 # person-name = Alex
 #
+# idle-wake-seats: the seats whose `fleet-wait` names the seats that are idle with no reason, or blocked
+# (names with spaces or commas between). Unset, the director. Empty, no seat.
+# idle-wake-seats = director-canonical
+# idle-wake-minutes and blocked-wake-minutes: how long before such a line (20 and 5).
+# idle-wake-minutes = 20
+# blocked-wake-minutes = 5
+#
 # context-watch-pct, context-high-pct, context-critical-pct: the context levels, each a percent of
 # that window. `fleet-canonicals --help` has their defaults.
 #   - From the watch level a seat starts no new subagent and no long step, and goes on with the work

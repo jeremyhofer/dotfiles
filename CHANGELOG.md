@@ -30,6 +30,16 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (fleet-wait: the director is woken for an idle or a blocked seat; nothing to do)
+
+The new `idle-wake-seats` key names the seats that are told, by default the director. Such a seat's wait
+now ends for a seat idle for `idle-wake-minutes` (20) with no reason. It also ends for a reason that is
+over while its seat is still idle, and for a seat blocked for `blocked-wake-minutes` (5). Each spell
+wakes it once, and once more when its reason ends.
+
+The marks are `idle-marks.json` in that seat's own request folder. Every
+other seat's wait is unchanged. `fleet-wait --help` has the rules.
+
 **Older entries.** This file starts at 2026-12-01. Older entries are in one file for each month,
 beside this one:
 

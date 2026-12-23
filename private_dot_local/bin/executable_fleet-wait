@@ -42,6 +42,10 @@ already waiting at its start, and prints one line per reason:
   event alerts-unread <why>             the copy could be read before and now can't, so new alerts
                                         would be missed until it can
   event ci <run id> <status>            `ci-trigger status` changed its run or status (--ci only)
+  event seat-idle <seat> idle <m>m, NO REASON
+  event seat-idle <seat> idle <m>m: its reason ended (<why>); it waited for <what>
+  event seat-blocked <seat> blocked <m>m: waits for <what>
+                                        for the seats idle-wake-seats names only (see below)
   heartbeat <duration>                  the deadline passed with no change
 
 --heartbeat-only ends the wait ONLY at the heartbeat deadline (or a signal): no event, including a
@@ -58,7 +62,30 @@ has seen it, so comparing with the queue at the start would hide it until the qu
 session that leaves such a request queued on purpose therefore wakes on every re-arm, until the slot
 is granted or the request is dropped.
 
-WHAT IT READS, all files other tools already write, so a poll starts no process except the CI read:
+IDLE AND BLOCKED SEATS. Only the wait of a seat that idle-wake-seats names says these; every other
+wait is unchanged. With the key unset that is the director: each seat the fleet record gives
+canonicalRole director, else director-canonical. An empty value names nobody. It reads each live
+seat's activity from the session snapshot, and wakes for:
+  - a seat idle for idle-wake-minutes (20) with no reason that counts;
+  - a reason (`fleet-canonicals idle set`) whose time has passed or whose event has happened, while
+    the seat is still idle, however short the spell;
+  - a seat blocked for blocked-wake-minutes (5).
+Whether a reason counts is decided by `fleet-canonicals-queue`'s own code. Each spell (seat, session,
+start) wakes once, and once more when its reason ends. A spell due before the wait started wakes it
+at the start. It never wakes for itself, a seat that is not live, the seat that holds the presence
+mark, or a seat under a stop on everything or on its own repository (`repo:<project>`; a stop on a
+tool covers no seat). A record of stops or a presence mark that cannot be read excludes nobody, since
+a missed idle seat costs more than one extra wake. A snapshot that is missing or older than
+snapshot-max-age gives none of these. They are worked out when the snapshot changes, so an event's
+source is read no oftener. Stops and the presence mark are read only when a wake is due.
+The mark is idle-marks.json in the waiting seat's own requester folder: one entry for each seat, 200
+at most. A damaged one reads as empty, so it costs one extra wake. Where no mark can be written there
+(no folder, say), a start does not wake, which would repeat on every re-arm: the spells already due
+print as `note ...` lines, the header says so, and a spell that falls due during the wait wakes it.
+
+WHAT IT READS, all files other tools already write, so a poll starts no process except the CI read
+(a wait with idle-wake-seats unset also runs `fleet-decl` once, at its start, to name the director;
+a told seat's wait runs it again where an event or a `repo:` stop needs the fleet record):
 $FLEET_REQUESTS/<requester>/*.result.json (default ~/.local/state/fleet-requests),
 $FLEET_REQUESTS/audit.jsonl from where the last wait read to, $FLEET_STATE/handoff-staging/,
 $FLEET_STATE/sessions.json (the snapshot `fleet-canonicals snapshot` writes from its timer; seats
@@ -141,12 +168,18 @@ arrives during this wait.
 The defaults: --interval 30s. Config, read from the fleet-canonicals config ($FLEET_CANONICALS_CONFIG,
 else ~/.config/fleet-canonicals/config): snapshot-max-age, default 45; context-high-pct, default 25,
 and context-critical-pct, default 35, the same keys and defaults `fleet-canonicals status` flags a
-seat's context with (each overridden by FLEET_CONTEXT_HIGH_PCT and FLEET_CONTEXT_CRITICAL_PCT).
+seat's context with (each overridden by FLEET_CONTEXT_HIGH_PCT and FLEET_CONTEXT_CRITICAL_PCT);
+idle-wake-seats, idle-wake-minutes (default 20) and blocked-wake-minutes (default 5), above.
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import fcntl
+import functools
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import re
@@ -516,6 +549,7 @@ def ci_read() -> tuple[str | None, str]:
 class Watch:
     def __init__(self, ci: bool, only: bool = False, holder: str = "", resolved: bool = True):
         self.only = only
+        self.idle = None if only or not resolved else idle_watch(holder)
         self.levels = context_levels()
         self.ctx_idx = {n: self.level_index(p) for n, p in snapshot_context().items()}
         self.reader = reader_name(holder or "unnamed")
@@ -635,6 +669,12 @@ class Watch:
         self.park_pending = sorted(rid for rid in lines if rid not in skip)
         return [f"event {lines[rid]}" for rid in self.park_pending]
 
+    def commit(self) -> None:
+        """Mark what was just printed."""
+        if self.idle:
+            self.idle.commit()
+        self.commit_parks()
+
     def commit_parks(self) -> None:
         """Mark the park lines just printed, in memory and in the mark where it is kept, with the
         offset read to. With none printed, the offset alone is kept, only where the lock is free now."""
@@ -685,6 +725,11 @@ class Watch:
             seats += f", alerts NOT watched ({self.alerts_why})"
         elif self.alerts_sig is not None:
             seats += ", alerts watched" + ("" if self.alerts_were_live else " (ntfy-inbox is not saving them now)")
+        if self.idle:
+            seats += ", idle seats watched"
+            if not self.idle.kept:
+                seats += (f" (no mark can be kept in {REQUESTS / self.holder}: only a seat that falls due "
+                          "during this wait wakes it)")
         return (f"fleet-wait: watching request results, the slot queue, handoff staging, {seats}; "
                 f"CI {self.ci_note}; heartbeat {heartbeat}")
 
@@ -694,8 +739,13 @@ class Watch:
         if self.only:
             return []
         waiting = slot_waiting()
+        idle = self.idle.lines() if self.idle else []
+        if idle and not self.idle.kept:     # said, but no wake: it would repeat on every re-arm
+            print("\n".join("note " + line.removeprefix("event ") for line in idle), flush=True)
+            self.idle.commit()
+            idle = []
         return (["event slot-queued " + ",".join(waiting)] if waiting else []) + self.new_parks(at_start=True) + (
-            [] if self.alerts_why else self.first_alerts)  # a failure at the start is in the first line
+            [] if self.alerts_why else self.first_alerts) + idle   # an alerts failure at the start is in the first line
 
     def changes(self, with_ci: bool) -> list[str]:
         out: list[str] = []
@@ -729,6 +779,8 @@ class Watch:
                         out.append(f"event seat-context {n} is at {int(pct)}%. If it isn't parking, ask it to.")
                     self.ctx_idx[n] = idx
         out.extend(self.new_alerts())
+        if self.idle:
+            out.extend(self.idle.lines())
         if self.alerts_were_live and not alerts_live():
             self.alerts_were_live = False
             out.append("event alerts-stopped ntfy-inbox has seen no stream event for 5 minutes; "
@@ -738,6 +790,251 @@ class Watch:
             if now and now != self.ci:
                 out.append(f"event ci {now}")
         return out
+
+
+# ---- idle and blocked seats ----------------------------------------------------------------------
+
+DEFAULT_DIRECTOR = "director-canonical"     # as `fleet-stop` and the request queue have it
+IDLE_MARK = "idle-marks.json"               # in the waiting seat's own requester folder; only it writes it
+IDLE_MARK_READ_MAX = 256 * 1024
+IDLE_MARK_SEATS = 200                       # entries at most, so the file stays far under the read cap
+SEAT_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}")
+
+
+def config_value(key: str) -> str | None:
+    """KEY's text in the fleet-canonicals config, the last repeat winning; None when it is not there."""
+    found = None
+    try:
+        for line in CONFIG.read_text(encoding="utf-8").splitlines():
+            k, sep, v = line.partition("=")
+            if sep and k.strip() == key:
+                found = v.split("#", 1)[0].strip()
+    except (OSError, UnicodeError):
+        pass
+    return found
+
+
+def queue_module():
+    """`fleet-canonicals-queue` as a module, so that the rules for a reason, a stop and the presence mark
+    are that file's own and not copies."""
+    here = Path(__file__).resolve().parent
+    cands = [os.environ.get("FLEET_QUEUE_TOOL"), here / "fleet-canonicals-queue",
+             here / "executable_fleet-canonicals-queue"]
+    tool = next(c for c in cands if c and Path(c).is_file())
+    loader = importlib.machinery.SourceFileLoader("fleet_canonicals_queue", str(tool))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+@contextlib.contextmanager
+def read_once(q):
+    """While this is entered, the queue's module Q reads each source an event names once, however many
+    seats wait on it: `asks`'s records, `fleet-stop`'s, `land`'s ledger and the fleet record."""
+    load, landed, decl = q.sibling_module, q.landed_lines, q.decl
+
+    @functools.cache
+    def shared(name: str, env: str):
+        mod = load(name, env)
+        for reader in ("state", "entries"):
+            if hasattr(mod, reader):
+                setattr(mod, reader, functools.cache(getattr(mod, reader)))
+        return mod
+
+    q.sibling_module, q.landed_lines, q.decl = shared, functools.cache(landed), functools.cache(decl)
+    try:
+        yield
+    finally:
+        q.sibling_module, q.landed_lines, q.decl = load, landed, decl
+
+
+def idle_watch(holder: str) -> "IdleWatch | None":
+    """The idle watch of HOLDER's wait, or None where HOLDER is not a seat that is told."""
+    named = config_value("idle-wake-seats")
+    listed = None if named is None else re.split(r"[\s,]+", named)
+    if not holder or (listed is not None and holder not in listed):
+        return None
+    try:
+        q = queue_module()
+    except Exception as exc:        # noqa: BLE001 -- the rest of the wait goes on
+        if listed is not None or holder == DEFAULT_DIRECTOR:
+            print(f"fleet-wait: idle seats are NOT watched: fleet-canonicals-queue cannot be loaded "
+                  f"({type(exc).__name__})", file=sys.stderr)
+        return None
+    if listed is None:
+        who = None
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                stop = q.sibling_module("fleet-stop", "FLEET_STOP_TOOL")
+                if stop is not None:
+                    stop.DECL = q.decl
+                    who = stop.directors()
+        except (Exception, SystemExit):     # noqa: BLE001 -- an unread record names the default
+            pass
+        if holder not in (who or {DEFAULT_DIRECTOR}):
+            return None
+    return IdleWatch(q, holder)
+
+
+class IdleWatch:
+    """Which seats to say are idle or blocked (IDLE AND BLOCKED SEATS in the header). `marks` is, for
+    each seat, [session, spell's start, what was said of that spell]."""
+
+    def __init__(self, q, holder: str):
+        self.q, self.holder = q, holder
+        self.limits = {"idle": config_int("idle-wake-minutes", 20) * 60,
+                       "blocked": config_int("blocked-wake-minutes", 5) * 60}
+        self.max_age = snapshot_max_age()
+        self.taken = None           # takenAt of the snapshot last worked out
+        self.pending: list[tuple[str, list]] = []
+        self.warned: set[str] = set()
+        self.folder = requester_folder(holder)
+        self.marks = self.read_marks()
+        # Written back at once: that shows whether a mark can be kept, and replaces a damaged one.
+        self.kept = self.write_marks(set())
+
+    def read_marks(self) -> dict[str, list]:
+        d = read_json(self.folder / IDLE_MARK, IDLE_MARK_READ_MAX) if self.folder else None
+        seats = d.get("seats") if isinstance(d, dict) else None
+        out = {}
+        for name, m in (seats.items() if isinstance(seats, dict) else []):
+            if SEAT_NAME.fullmatch(name) and isinstance(m, list) and len(m) == 3 and isinstance(m[0], str) \
+                    and type(m[1]) is int and isinstance(m[2], list):
+                out[name] = m
+        return out
+
+    def write_marks(self, present: set[str]) -> bool:
+        """Keep the marks, IDLE_MARK_SEATS at most (PRESENT, the snapshot's seats, first). A directory
+        under the mark's name is moved aside; a link or a FIFO there is replaced."""
+        if len(self.marks) > IDLE_MARK_SEATS:
+            names = sorted(self.marks, key=lambda n: (n not in present, n))[:IDLE_MARK_SEATS]
+            self.marks = {n: self.marks[n] for n in names}
+        if self.folder is None:
+            return False
+        path = self.folder / IDLE_MARK
+        rand = os.urandom(4).hex()
+        tmp = path.with_name(f".{IDLE_MARK}.{rand}.tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump({"seats": self.marks}, fh)
+            if path.is_dir() and not path.is_symlink():
+                os.rename(path, path.with_name(f".{IDLE_MARK}.{rand}.aside"))
+            os.replace(tmp, path)
+            return True
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            return False
+
+    def lines(self) -> list[str]:
+        """One line for each seat newly due, worked out only when the snapshot has changed. commit()
+        marks them once they are printed. Nothing here ends the wait by raising."""
+        said = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(said), read_once(self.q):    # each warning said once
+                return self.work_out()
+        except (Exception, SystemExit) as exc:      # noqa: BLE001
+            said.write(f"fleet-wait: idle seats could not be worked out ({type(exc).__name__})\n")
+            return []
+        finally:
+            for line in said.getvalue().splitlines():
+                if line not in self.warned:
+                    self.warned.add(line)
+                    print(line, file=sys.stderr)
+
+    def work_out(self) -> list[str]:
+        q = self.q
+        snap = q.read_snapshot() or {}
+        taken, t = snap.get("takenAt"), q.idle_now()
+        seats = snap.get("seats")
+        if not isinstance(seats, dict) or not isinstance(taken, (int, float)) or not t - taken <= self.max_age \
+                or taken == self.taken:
+            return []
+        self.taken = taken
+        self.present = set(seats)
+        try:
+            reasons = q.idle_reasons()
+        except (Exception, SystemExit):     # noqa: BLE001 -- an unread reason does not count
+            reasons = {}
+        due = []
+        for name, seat in sorted(seats.items()):
+            if name != self.holder and SEAT_NAME.fullmatch(name) and isinstance(seat, dict) \
+                    and seat.get("state") == "live":
+                found = self.due(name, seat, reasons.get(name), taken, t)
+                if found:
+                    due.append((name, *found))
+        if due:
+            due = self.not_excluded(due, list(seats), t)
+        self.pending = [(name, mark) for name, _line, mark in due]
+        return [line for _name, line, _mark in due]
+
+    def due(self, name: str, seat: dict, rec: dict | None, taken: float, t: int) -> tuple[str, list] | None:
+        """(the line, the mark to keep once it is printed) when NAME's spell is due and not yet said."""
+        q = self.q
+        activity = seat.get("activity")
+        since = q.past_time(seat.get("activitySince"), t)
+        if activity not in ("idle", "blocked") or since is None:
+            return None
+        session = str(seat.get("activitySessionId") or "")[:100]
+        old = self.marks.get(name)
+        said = old[2] if old and old[:2] == [session, since] else []
+        age = t - since
+        head = f"event seat-{activity} {name} {activity} {age // 60}m"
+        if activity == "blocked":
+            if age < self.limits[activity] or "spell" in said:
+                return None
+            what = q.one_line(seat.get("waitingFor"), 200) or "(not recorded)"
+            return f"{head}: waits for {what}", [session, since, ["spell"]]
+        why = None
+        try:
+            if rec is not None and not q.reason_superseded(rec, seat, taken, t):
+                why = q.reason_ended(rec, seat, taken, t)
+        except (Exception, SystemExit):     # noqa: BLE001 -- an unread reason does not count
+            pass
+        if why == "":
+            return None
+        if why and why.startswith((q.TIME_PASSED, q.EVENT_HAPPENED)):
+            if "ended" in said:
+                return None
+            return (f"{head}: its reason ended ({why}); it waited for {q.one_line(rec.get('waitsFor'), 200)}",
+                    [session, since, ["spell", "ended"]])
+        if age < self.limits[activity] or "spell" in said:
+            return None
+        return f"{head}, NO REASON", [session, since, ["spell"]]
+
+    def not_excluded(self, due: list, seats: list[str], t: int) -> list:
+        """DUE without the seats a stop covers and the seat that holds the presence mark. A record that
+        cannot be read excludes nobody."""
+        q = self.q
+        try:
+            found, _unread = q.stops_on()
+        except (Exception, SystemExit):     # noqa: BLE001
+            found = []
+        covers = [str(e.get("covers")).lower() for e, _line in found]
+        if "all" in covers:
+            return []
+        repos = {c.removeprefix("repo:") for c in covers if c.startswith("repo:")}
+        if repos:
+            due = [d for d in due if str(q.project_of(d[0])).lower() not in repos]
+        if not due:     # no seat left, so no transcript is read for the presence mark
+            return []
+        try:
+            # No sessions list, which would start a process: the snapshot's session ids serve.
+            present = q.presence_now(t, seats, [], q.config()).live
+        except (Exception, SystemExit):     # noqa: BLE001
+            present = None
+        return [d for d in due if not present or d[0] != present[0]]
+
+    def commit(self) -> None:
+        """Mark the seat lines just printed."""
+        if not self.pending:
+            return
+        self.marks.update(self.pending)
+        self.pending = []
+        if self.kept and not self.write_marks(self.present):
+            print(f"fleet-wait: the idle mark in {self.folder} could not be written; the next wait says "
+                  "these seats again", file=sys.stderr)
 
 
 # ---- one heartbeat per holder --------------------------------------------------------------------
@@ -1012,7 +1309,7 @@ def wait(w_args, stop, hb) -> int:
     events = w.at_start()
     if events:
         print("\n".join(events), flush=True)
-        w.commit_parks()
+        w.commit()
         return 0
     next_ci = start + ci_every
     while True:
@@ -1024,7 +1321,7 @@ def wait(w_args, stop, hb) -> int:
             time.sleep(min(1.0, max(0.0, wake - time.monotonic())))
         if stop["sig"] is not None:
             print(f"stopped ({signal.Signals(stop['sig']).name})", flush=True)
-            w.commit_parks()
+            w.commit()
             return 0
         t = time.monotonic()
         with_ci = once or t >= next_ci
@@ -1033,15 +1330,15 @@ def wait(w_args, stop, hb) -> int:
         events = w.changes(with_ci)
         if events:
             print("\n".join(events), flush=True)
-            w.commit_parks()
+            w.commit()
             return 0
         if once:
             print("no change", flush=True)
-            w.commit_parks()
+            w.commit()
             return 1
         if t >= deadline:
             print(f"heartbeat {hb_text}", flush=True)
-            w.commit_parks()
+            w.commit()
             return 0
 
 

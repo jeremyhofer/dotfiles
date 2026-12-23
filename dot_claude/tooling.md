@@ -52,7 +52,8 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   `fleet-canonicals request`. `fleet-stop`: the record of stops and holds on repositories, tools or
   everything (`start`, `end`, `hold`, `list`, `check`). `asks`: the questions seats put to the person they work for, and the
   answers (`add`, `list`, `answer`, `show`). `fleet-slot`: the timing slot, held only for timing
-  measurements. `fleet-wait`: a coordinating session's heartbeat, at most 55m. `machine-snapshot`:
+  measurements. `fleet-wait`: a coordinating session's heartbeat, at most 55m; the director's also names a seat that is
+  idle with no reason or blocked. `machine-snapshot`:
   what is loading the machine.
 - `fleet-readout`: the fixed format of the week, usage, fleet and closure readouts. It fills the
   mechanical values and leaves the judged ones as `[judge: ...]` slots; `lint` checks a finished

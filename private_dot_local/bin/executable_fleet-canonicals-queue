@@ -2521,6 +2521,11 @@ def event_words(event: object) -> str:
 
 # ---- reasons
 
+# How `reason_ended` begins where the wait itself is over. `fleet-wait` tells these from the other endings.
+TIME_PASSED = "its time has passed"
+EVENT_HAPPENED = "its event has happened"
+
+
 def idle_reasons() -> dict[str, dict]:
     """Each seat's last reason record, `set` or `clear`."""
     return {folder: rec for folder, rec in folder_records(IDLE_FILE) if rec.get("kind") in ("set", "clear")}
@@ -2540,10 +2545,17 @@ def reason_ended(rec: dict, seat: object, taken: object, t: int) -> str:
     if reason_problem(parts, written, written + 1, config()) or not 0 < look_again - written <= LOOK_AGAIN_SECONDS:
         return "malformed: `idle set` would refuse it"
     if t >= look_again:
-        return "its time has passed"
+        return TIME_PASSED
     if event_happened(rec.get("event"), written):
-        return "its event has happened: " + event_words(rec.get("event"))
-    if not isinstance(seat, dict):
+        return f"{EVENT_HAPPENED}: {event_words(rec.get('event'))}"
+    return reason_superseded(rec, seat, taken, t)
+
+
+def reason_superseded(rec: dict, seat: object, taken: object, t: int) -> str:
+    """Why REC is no longer about what SEAT does now, or "": another session holds the name, or the seat
+    has worked since. A `set` record that `reason_ended` calls over for its time or event may be this too."""
+    written = rec.get("written")
+    if type(written) is not int or not isinstance(seat, dict):
         return ""
     session = rec.get("session") if isinstance(rec.get("session"), str) else ""
     held = seat.get("sessionIds")

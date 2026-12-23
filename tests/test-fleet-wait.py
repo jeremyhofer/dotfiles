@@ -78,6 +78,8 @@ def fl(tmp_path, monkeypatch):
     env = {"FLEET_STATE": str(f.state), "FLEET_REQUESTS": str(tmp_path / "requests"), "FLEET_SLOT_STATE": str(f.state / "slot"),
            "FLEET_CANONICALS_CONFIG": str(tmp_path / "config"), "FLEET_WAIT_CI_CMD": str(stub),
            "CI_OUT": str(tmp_path / "ci.out"), "CI_FAIL": str(tmp_path / "ci.fail"),
+           # No fleet record is read: the default director, which no case here is, is the only seat told.
+           "FLEET_DECL_CMD": "false",
            # The alerts copy and its reader are the test's own: no real ntfy-inbox state is touched.
            "XDG_STATE_HOME": str(tmp_path / "xdg"),
            "FLEET_WAIT_NTFY_CMD": str(HERE.parent / "private_dot_local" / "bin" / "executable_ntfy-inbox")}
