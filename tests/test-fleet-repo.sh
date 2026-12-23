@@ -1202,7 +1202,7 @@ EOF
 for p in nourl emptyurl; do
   FR update --batch --project "$p" --skip-no-url > "$TMP/out" 2>&1; rc=$?
   check "update --skip-no-url, $p: one line says it is skipped, and exit 0" \
-    '[ "$rc" = 0 ] && [ "$(wc -l < "$TMP/out")" = 1 ] && grep -q "^$p: no url .*skipped" "$TMP/out"'
+    '[ "$rc" = 0 ] && [ "$(wc -l < "$TMP/out" | tr -d " ")" = 1 ] && grep -q "^$p: no url .*skipped" "$TMP/out"'
   FR update --project "$p" > "$TMP/out" 2>&1; rc=$?
   check "update by hand, $p: still the error and exit 2" '[ "$rc" = 2 ] && grep -q "no url" "$TMP/out"'
   FR update --batch --project "$p" > "$TMP/out" 2>&1; rc=$?

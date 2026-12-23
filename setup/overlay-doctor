@@ -1411,22 +1411,26 @@ def tier_g():
         unseen = "; %d declared folder(s) not checked" % skipped if skipped else ""
         # The tool's OPEN line changes no exit status and is no finding, and the tier calls nothing clean beside it.
         if any(ln.startswith("OPEN ") for ln in lines_of(o)):
-            unseen += "; .git/commondir can be written in some repositories, so this is not a clean result"
+            unseen += "; .git/commondir may be written in some repositories, so this is not a clean result"
+        if any(ln.startswith("NOT LISTED") for ln in lines_of(o)):
+            unseen += "; some folders could not be listed, so this is not a clean result"
+        # On every line of this tier: the tool's git part can show no more than what it found.
+        part = "; the git hooks and config part lists only what it found and cannot show that there is nothing else"
         if rc == 0 and "not a clean result" in unseen:
-            note("advisory    Tier G: no sandbox-grant finding%s; run `sandbox-grants check`" % unseen)
+            note("advisory    Tier G: no sandbox-grant finding%s; run `sandbox-grants check`" % (unseen + part))
         elif rc == 0:
             note("OK          Tier G: every in-session sandbox grant the base declares is in "
-                 "~/.claude/settings.json, and no write entry in it reaches a kept-out path" + unseen)
+                 "~/.claude/settings.json, and no write entry in it reaches a kept-out path" + unseen + part)
         elif rc == 1:
             n = sum(1 for ln in lines_of(o) if re.match(r"(MISSING|NO DIR|INERT|EXPOSED)", ln))
-            note("advisory    Tier G: %d sandbox-grant finding(s); run `sandbox-grants check` for each%s" % (n, unseen))
+            note("advisory    Tier G: %d sandbox-grant finding(s); run `sandbox-grants check` for each%s" % (n, unseen + part))
         elif "kept-out check could not run" in o:
             # Exit 2 also when the matcher it loads from fleet-canonicals is missing or broken.
             note("advisory    Tier G: the sandbox-grants kept-out check could not run, because fleet-canonicals "
-                 "is missing or does not load (exit %d); run `sandbox-grants check` by hand%s" % (rc, unseen))
+                 "is missing or does not load (exit %d); run `sandbox-grants check` by hand%s" % (rc, unseen + part))
         else:
             note("advisory    Tier G: sandbox-grants check could not read its inputs (exit %d); "
-                 "run it by hand%s" % (rc, unseen))
+                 "run it by hand%s" % (rc, unseen + part))
 
 
 # --- the run ---------------------------------------------------------------------------------------

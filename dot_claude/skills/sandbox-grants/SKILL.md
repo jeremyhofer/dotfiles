@@ -58,13 +58,19 @@ repository settings files grant nothing.
 protects those two only in the repository a session started in (measured 2026-12-05: a seat wrote
 `.git/hooks` in a granted repository and was refused in its own). Where a `.git` is granted, deny
 both in the same place with `Edit(...)` rules in `permissions.deny`; a deny is a permission change made
-with the same consent. `check` reports the grants that lack them.
+with the same consent. `check` reports those it finds that lack them.
 
 Such a grant also lets a session create `.git/commondir`, and Git then takes config and hooks from the
 folder it names. Don't deny that file while it does not exist: the sandbox holds the deny with an empty
-file, and Git fails on it. That route is not closed yet, so `check` counts the repositories where the file
-is missing in one `OPEN` line, and `check --all` lists them. A session's own repositories are not counted.
-One that exists is `EXPOSED`. A grant that names only that file is `EXPOSED` too: remove it.
+file, and Git fails on it. That route is not closed yet, so `check` counts those repositories in one `OPEN` line,
+with the sessions' own repositories that it finds (it misses some; nobody has shown that a session can create the
+file in its own), and `check --all` lists them. A `commondir` that exists is `EXPOSED`, a linked worktree's record included, unless it is as Git writes it.
+A grant that names only such a file is `EXPOSED` too: remove it. A `.git` entry, config or folder that `check`
+cannot read is `EXPOSED`, and so is a search it had to cut off; the line says what clears it. A folder of another
+user that yours cannot enter is `NOT LISTED`: no finding, but no clean result.
+What `check` says about hooks, config and `commondir` is a list of what it found. It cannot show that there is
+nothing else, and its `GIT PART` line says so on every run that gives a result. Don't tell a person that no other repository is exposed.
+The reference page lists known ways to hide one.
 The check does not cover a session that renames a whole `.git` folder and puts another in its place.
 
 Before adding a row for a base tool, `sandbox-grants list --all` shows whether it is declared: a

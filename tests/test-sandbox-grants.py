@@ -50,6 +50,11 @@ The chezmoi renders use a scratch config, persistent state and destination; ever
 uses a scratch HOME, so nothing of this machine is read. The chezmoi cases skip where chezmoi is not
 installed.
 """
+import contextlib
+import functools
+import importlib.machinery
+import importlib.util
+import io
 import itertools
 import json
 import os
@@ -59,6 +64,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -236,7 +242,7 @@ class Machine:
         self.settings = user
         return self
 
-    def check(self, *extra, tool=TOOL, env_extra=None, env_drop=(), timeout=None):
+    def env(self, env_extra=None, env_drop=()):
         # The mount tables are a fixture's own (empty unless a test writes one), so no mount of this machine is read.
         tables = self.tmp / "mounts"
         if not tables.exists():
@@ -246,9 +252,15 @@ class Machine:
                "FLEET_ROOT": str(self.record.parent), "FLEET_MOUNT_TABLES": str(tables), **(env_extra or {})}
         for k in ("SANDBOX_GRANTS_FILE",) + tuple(env_drop):
             env.pop(k, None)
-        return subprocess.run([sys.executable, str(tool), "check", "--grants", str(self.grants), "--settings",
-                               str(self.settings), "--managed-dir", str(self.managed), *extra],
-                              env=env, capture_output=True, text=True, timeout=timeout)
+        return env
+
+    def argv(self, *extra):
+        return ["check", "--grants", str(self.grants), "--settings", str(self.settings), "--managed-dir",
+                str(self.managed), *extra]
+
+    def check(self, *extra, tool=TOOL, env_extra=None, env_drop=(), timeout=None):
+        return subprocess.run([sys.executable, str(tool), *self.argv(*extra)], env=self.env(env_extra, env_drop),
+                              capture_output=True, text=True, timeout=timeout)
 
 
 @pytest.mark.parametrize("entry", ["~/.local/state", "~/.local/state/dotfiles",
@@ -1876,6 +1888,7 @@ def test_the_main_checkouts_root_is_read_for_a_seat_launched_in_a_worktree(tmp_p
     # leads back to that .git.
     admin = devel / "main" / ".git" / "worktrees" / "wt"
     admin.mkdir(parents=True)
+    (devel / "main" / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     (admin / "commondir").write_text("../..\n")
     (admin / "gitdir").write_text(str(devel / "wt" / ".git") + "\n")
     (devel / "wt" / ".git").write_text("gitdir: %s\n" % (admin if gitdir == "absolute" else "../main/.git/worktrees/wt"))
@@ -2443,12 +2456,13 @@ def test_a_repository_the_record_names_is_found_however_deep_it_lies(tmp_path):
     assert p.returncode == 1 and "~/devel/1/2/3/4/5/6/deep/.git/hooks" in named_targets(p), p.stdout + p.stderr
 
 
-def test_a_search_that_stops_short_says_so(tmp_path):
+def test_a_search_that_stops_short_is_a_finding(tmp_path):
     m = Machine(tmp_path)
     for i in range(40):
         (m.home / "big" / ("d%02d" % i)).mkdir(parents=True)
     p = granting(m, "~/big").check(tool=patched_tool(m, "small-cap", "GIT_WALK_CAP = 20"))
-    assert any(x.startswith("note: ") and "~/big" in x and "stopped after 20 names" in x for x in p.stdout.splitlines()), p.stdout
+    said = [x for x in exposed_lines(p) if x.startswith("EXPOSED  ~/big holds more than 20 names")]
+    assert p.returncode == 1 and len(said) == 1 and "stopped there" in said[0], p.stdout + p.stderr
 
 
 # --- each seat's composed launch settings -------------------------------------------------------------------
@@ -2519,6 +2533,7 @@ def test_a_seat_in_a_worktree_owns_the_main_repositorys_git_directory(tmp_path):
     wt = main / ".git" / "worktrees" / "proj"
     wt.mkdir(parents=True)
     (wt / "commondir").write_text("../..\n")
+    (wt / "gitdir").write_text("%s\n" % (m.record.parent / "proj" / ".git"))
     shutil.rmtree(m.record.parent / "proj" / ".git")
     (m.record.parent / "proj" / ".git").write_text("gitdir: %s\n" % wt)
     p = seat_check(m)
@@ -2547,7 +2562,7 @@ def test_what_the_record_composes_leaves_only_commondir_and_is_still_held_to_kep
     p = seat_check(m, "--all")
     lines = exposed_lines(p)
     assert p.returncode == 1 and len(lines) == 1, p.stdout + p.stderr
-    assert not git_lines(p) and listed(p) == ["~/devel/other"], p.stdout
+    assert not git_lines(p) and listed(p) == ["~/devel/other", "~/devel/proj"], p.stdout
     assert "~/.local/state/d" in lines[0] and "the fleet record" in lines[0], lines[0]
 
 
@@ -3169,7 +3184,7 @@ def test_the_commondir_git_writes_for_a_linked_worktree_is_no_finding(tmp_path):
 
 
 # --- a session's own repository -------------------------------------------------------------------------------
-OWN_NOTE = "a session's own repositories are not counted"
+OWN_COUNTED = "of them a session's own"
 
 
 def own_repo(tmp_path, commondir=None, deny=()):
@@ -3198,17 +3213,17 @@ def test_a_commondir_naming_its_own_folder_in_a_sessions_own_repository_is_a_fin
     assert p.returncode == 0 and not exposed_lines(p), p.stdout + p.stderr
 
 
-def test_a_missing_commondir_in_a_sessions_own_repository_is_said_and_not_counted(tmp_path):
+def test_a_missing_commondir_in_a_sessions_own_repository_is_counted_in_the_open_line(tmp_path):
     p = seat_check(own_repo(tmp_path), "--all")
-    assert p.returncode == 0 and not exposed_lines(p) and not open_lines(p), p.stdout + p.stderr
-    said = [x for x in p.stdout.splitlines() if OWN_NOTE in x]
-    assert len(said) == 1 and "may be able to create .git/commondir" in said[0], p.stdout
+    assert p.returncode == 0 and not exposed_lines(p) and len(open_lines(p)) == 1, p.stdout + p.stderr
+    assert "1 of them a session's own" in open_lines(p)[0] and "may be written" in open_lines(p)[0], p.stdout
+    assert listed(p) == ["~/devel/proj"], p.stdout
 
 
-def test_no_own_repository_line_where_no_session_has_one(tmp_path):
+def test_no_own_repository_is_counted_where_no_session_has_one(tmp_path):
     m = Machine(tmp_path)
     git_repo(m.home / "w" / "r")
-    assert OWN_NOTE not in granting(m, "~/w").check().stdout
+    assert OWN_COUNTED not in granting(m, "~/w").check().stdout
 
 
 # --- a grant that names only a commondir file ----------------------------------------------------------------
@@ -3261,3 +3276,534 @@ def test_overlay_doctor_keeps_the_open_note_on_exit_2(out):
     mod.note = seen.append
     mod.tier_g()
     assert any("exit 2" in n and "not a clean result" in n for n in seen), seen
+
+
+# --- found and planted things that once hid a repository ------------------------------------------------------
+def granted_all(tmp_path, *entries, deny=()):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "p" / "r")
+    return granting(m, *(entries or ("~/w",)), deny=deny)
+
+
+@pytest.mark.parametrize("where", ["w/p", "w"], ids=["below-the-grant", "the-grant"])
+def test_a_planted_head_and_commondir_do_not_end_the_search(tmp_path, where):
+    m = granted_all(tmp_path)
+    (m.home / where / "HEAD").write_text("ref: refs/heads/main\n")
+    (m.home / where / "commondir").write_text(".\n")
+    p = m.check("--all")
+    assert "~/w/p/r/.git/hooks" in named_targets(p), p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("planted", [False, True], ids=["alone", "with-a-commondir"])
+def test_a_head_that_is_a_link_to_no_file_hides_nothing(tmp_path, planted):
+    m = granted_all(tmp_path)
+    gitdir = m.home / "w" / "p" / "r" / ".git"
+    (gitdir / "HEAD").unlink()
+    (gitdir / "HEAD").symlink_to("refs/heads/unborn")
+    if planted:
+        (gitdir / "commondir").write_text("%s\n" % evil_folder(m))
+    p = m.check("--all")
+    assert "~/w/p/r/.git/hooks" in named_targets(p), p.stdout + p.stderr
+    if planted:
+        assert_planted(p, "~/w/p/r/.git")
+
+
+@pytest.mark.parametrize("how", ["empty-folder", "junk-file", "dangling-link", "fifo", "no-such-folder", "null"])
+def test_any_git_entry_is_a_repository_and_one_that_cannot_be_read_is_a_finding(tmp_path, how):
+    m = Machine(tmp_path)
+    entry = m.home / "w" / "r" / ".git"
+    entry.parent.mkdir(parents=True)
+    if how == "empty-folder":
+        entry.mkdir()
+    elif how == "junk-file":
+        entry.write_text("junk\n")
+    elif how == "dangling-link":
+        entry.symlink_to("gone")
+    elif how == "fifo":
+        os.mkfifo(entry)
+    elif how == "no-such-folder":
+        entry.write_text("gitdir: gone\n")
+    else:
+        entry.symlink_to("/dev/null")
+    p = run_to_a_verdict(granting(m, "~/w"), "--all")
+    assert p.returncode == 1 and [x for x in exposed_lines(p) if "~/w/r/.git" in x], p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("how", ["folder", "config", "worktrees"])
+def test_what_cannot_be_read_is_a_finding(tmp_path, how):
+    if os.geteuid() == 0:
+        pytest.skip("root reads every file")
+    m = granted_all(tmp_path, deny=["Edit(~/w/p/r/.git/%s)" % x for x in ("config", "hooks/**", "commondir")])
+    gitdir = m.home / "w" / "p" / "r" / ".git"
+    if how == "folder":
+        path = m.home / "w" / "shut"
+        path.mkdir()
+    elif how == "config":
+        path = gitdir / "config"
+    else:
+        path = gitdir / "worktrees"
+        path.mkdir()
+    mode = path.stat().st_mode
+    path.chmod(0)
+    try:
+        p = m.check()
+    finally:
+        path.chmod(mode)
+    name = "~/" + str(path.relative_to(m.home))
+    assert p.returncode == 1 and [x for x in exposed_lines(p) if x.startswith("EXPOSED  %s cannot" % name)], (
+        p.stdout + p.stderr)
+
+
+def test_a_folder_that_cannot_be_listed_says_what_clears_it_and_that_clears_it(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads every file")
+    m = granted_all(tmp_path, deny=["Edit(~/w/p/r/.git/%s)" % x for x in ("config", "hooks/**", "commondir")])
+    shut = m.home / "w" / "shut"
+    shut.mkdir()
+    shut.chmod(0)
+    try:
+        said = [x for x in exposed_lines(m.check()) if x.startswith("EXPOSED  ~/w/shut ")]
+        assert said and "make it readable" in said[0] and "narrow the grant" in said[0], said
+        assert "~/.dotlocal/sandbox-grants/skip" in said[0], said
+        (m.home / ".dotlocal" / "sandbox-grants").mkdir(parents=True)
+        (m.home / ".dotlocal" / "sandbox-grants" / "skip").write_text("~/w/shut\n")
+        p = m.check()
+    finally:
+        shut.chmod(0o700)
+    assert p.returncode == 0 and not exposed_lines(p) and "not shown clean" in p.stdout, p.stdout + p.stderr
+
+
+def test_another_users_folder_that_cannot_be_entered_is_said_and_is_no_finding(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads every file")
+    m = granted_all(tmp_path, deny=["Edit(~/w/p/r/.git/%s)" % x for x in ("config", "hooks/**", "commondir")])
+    shut = m.home / "w" / "shut"
+    shut.mkdir()
+    shut.chmod(0)
+    try:  # the tool is told it runs as another user than the owner of the fixture
+        p = m.check(tool=patched_tool(m, "other-user", "os.geteuid = lambda: -1"))
+    finally:
+        shut.chmod(0o700)
+    said = [x for x in p.stdout.splitlines() if x.startswith("NOT LISTED  ~/w/shut ")]
+    assert p.returncode == 0 and len(said) == 1 and "narrow the grant" in said[0], p.stdout + p.stderr
+    summary = p.stdout.splitlines()[-1]
+    assert "NOT LISTED" in summary and "not a clean result" in summary, summary
+
+
+def test_a_bad_byte_in_a_config_hides_no_hooks_path(tmp_path):
+    m = granted_all(tmp_path, deny=["Edit(~/w/p/r/.git/%s)" % x for x in ("config", "hooks/**")])
+    with (m.home / "w" / "p" / "r" / ".git" / "config").open("ab") as fh:
+        fh.write(b"# \xff\n[core]\n\thooksPath = .own\n")
+    p = m.check("--all")
+    assert named_targets(p) == ["~/w/p/r/.own"], p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("content", [b"../x\x1b[2J", b"../x\nEXPOSED  forged", b"../x\xff", b"../x\x00y"],
+                         ids=["escape-code", "newline", "bad-byte", "nul"])
+def test_what_a_file_holds_is_printed_escaped(tmp_path, content):
+    m = granted_all(tmp_path)
+    (m.home / "w" / "p" / "r" / ".git" / "commondir").write_bytes(content + b"\n")
+    p = m.check(env_extra={"LC_ALL": "en_US.UTF-8", "PYTHONUTF8": "0", "PYTHONIOENCODING": "utf-8:strict"})
+    assert_planted(p, "~/w/p/r/.git")
+    assert "\x1b" not in p.stdout and not [x for x in p.stdout.splitlines() if x.startswith("EXPOSED  forged")]
+    assert not p.stderr, p.stderr
+
+
+def test_a_file_name_cannot_forge_a_line(tmp_path):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "a\nEXPOSED  forged")
+    p = granting(m, "~/w").check("--all")
+    assert git_lines(p) and not [x for x in p.stdout.splitlines() if x.startswith("EXPOSED  forged")], p.stdout
+
+
+def test_a_seats_own_repository_alone_is_counted_and_nothing_reads_as_clean(tmp_path):
+    p = seat_check(own_repo(tmp_path))
+    lines = open_lines(p)
+    assert p.returncode == 0 and len(lines) == 1, p.stdout + p.stderr
+    assert "of 1 repository may be written" in lines[0] and "1 of them a session's own" in lines[0], lines[0]
+    assert "not a clean result" in p.stdout.splitlines()[-1], p.stdout
+
+
+# --- a linked worktree's record -------------------------------------------------------------------------------
+def with_record(tmp_path, *entries, content="../..", checkout="w/t", deny=()):
+    m = Machine(tmp_path)
+    repo = git_repo(m.home / "w" / "r")
+    record = repo / ".git" / "worktrees" / "t"
+    record.mkdir(parents=True)
+    (record / "HEAD").write_text("ref: refs/heads/t\n")
+    (record / "commondir").write_text(content + "\n")
+    (record / "gitdir").write_text("%s\n" % (m.home / checkout / ".git"))
+    (m.home / checkout).mkdir(parents=True)
+    (m.home / checkout / ".git").write_text("gitdir: %s\n" % record)
+    return granting(m, *entries, deny=deny)
+
+
+RECORD = "~/w/r/.git/worktrees/t"
+
+
+def test_a_record_is_read_as_git_reads_it(tmp_path):
+    assert_planted(with_record(tmp_path, "~/w", content="../.. ").check(), RECORD)
+
+
+def test_a_record_whose_checkout_lies_outside_the_grant_is_judged(tmp_path):
+    evil = tmp_path / "home" / "elsewhere" / "evil" / ".git"
+    m = with_record(tmp_path, "~/w/r", content=str(evil), checkout="other/t", deny=DENY_ALL)
+    git_dir(evil)
+    line = assert_planted(m.check(), RECORD)
+    assert "~/other/t" in line, line
+
+
+def test_a_grant_that_names_only_a_records_commondir_is_exposed(tmp_path):
+    p = with_record(tmp_path, RECORD + "/commondir").check()
+    assert p.returncode == 1 and len(exact_lines(p)) == 1, p.stdout + p.stderr
+
+
+def test_a_grant_of_a_whole_record_is_a_wider_grant(tmp_path):
+    p = with_record(tmp_path, RECORD).check("--all")
+    assert p.returncode == 0 and not exposed_lines(p) and listed(p) == ["~/w/r"], p.stdout + p.stderr
+
+
+def test_overlay_doctor_calls_nothing_clean_beside_a_not_listed_line():
+    loader = importlib.machinery.SourceFileLoader("overlay_doctor_not_listed", str(REPO / "setup" / "overlay-doctor"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("overlay_doctor_not_listed", loader))
+    loader.exec_module(mod)
+    seen = []
+    mod.which = lambda name: "/bin/sandbox-grants"
+    mod.isf = lambda p: True
+    mod.spawn = lambda argv, env=None, capture=True, merge_err=False: (0, "NOT LISTED  x\n")
+    mod.note = seen.append
+    mod.tier_g()
+    assert [n for n in seen if "not a clean result" in n and not n.startswith("OK")], seen
+
+
+def test_every_open_of_a_commondir_follows_no_link_and_never_waits(tmp_path):
+    m = with_record(tmp_path, "~/w")
+    record = m.home / "w" / "r" / ".git" / "worktrees" / "t"
+    (record / "x").write_text("../..\n")
+    (record / "commondir").unlink()
+    (record / "commondir").symlink_to("x")
+    w = m.tmp / "watched.py"
+    w.write_text("import os, runpy, sys\nsys.dont_write_bytecode = True\nopened = os.open\n"
+                 "def watch(path, flags, *a, **k):\n"
+                 "    if str(path).endswith('commondir') and not (flags & os.O_NOFOLLOW and flags & os.O_NONBLOCK):\n"
+                 "        sys.stderr.write('UNSAFE OPEN\\n')\n"
+                 "    return opened(path, flags, *a, **k)\n"
+                 "os.open = watch\nrunpy.run_path(%r, run_name='__main__')\n" % str(TOOL))
+    p = m.check(tool=w)
+    assert "UNSAFE OPEN" not in p.stderr, p.stderr
+    assert_planted(p, RECORD)
+
+
+def test_a_bare_repository_under_a_folder_named_worktrees_is_judged(tmp_path):
+    m = Machine(tmp_path)
+    bare = m.home / "w" / "worktrees" / "b"
+    (bare / "objects").mkdir(parents=True)
+    (bare / "HEAD").write_text("ref: refs/heads/main\n")
+    (bare / "commondir").write_text("%s\n" % evil_folder(m))
+    (m.home / "w" / "HEAD").write_text("anything\n")
+    assert_planted(granting(m, "~/w").check(), "~/w/worktrees/b")
+
+
+def test_a_commondir_naming_its_own_folder_through_a_linked_home_is_not_called_foreign(tmp_path):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    link = tmp_path / "homelink"
+    link.symlink_to(m.home)
+    (m.home / "w" / "r" / ".git" / "commondir").write_text("%s\n" % (link / "w" / "r" / ".git"))
+    granting(m, "/" + str(m.home / "w"))
+    p = m.check("--all", env_extra={"HOME": str(link)})
+    assert not planted_lines(p, str(m.home / "w" / "r" / ".git")) and "not its own" not in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("how", ["file-to-another", "link-to-another"])
+def test_a_git_entry_that_names_another_checkout_does_not_exempt_it(tmp_path, how):
+    m = seated(tmp_path, {"sandbox": {"filesystem": {"allowWrite": ["~/devel"]}}})
+    other = m.record.parent / "other"
+    git_repo(other)
+    launch = m.record.parent / "proj"
+    shutil.rmtree(launch / ".git")
+    if how == "file-to-another":
+        (launch / ".git").write_text("gitdir: %s\n" % (other / ".git"))
+    else:
+        (launch / ".git").symlink_to(other / ".git")
+    p = seat_check(m, "--all")
+    assert "~/devel/other/.git/hooks" in named_targets(p), p.stdout + p.stderr
+
+
+# --- the git part lists what it found ------------------------------------------------------------------------
+NOTHING_ELSE = "cannot show that there is nothing else"
+
+
+@pytest.mark.parametrize("deny,code", [(DENY_ALL, 0), ((), 1)], ids=["no-finding", "findings"])
+def test_every_run_says_that_the_git_part_cannot_show_there_is_nothing_else(tmp_path, deny, code):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    p = granting(m, "~/w", deny=deny).check()
+    said = [x for x in p.stdout.splitlines() if x.startswith("GIT PART  ")]
+    assert p.returncode == code and len(said) == 1 and NOTHING_ELSE in said[0], p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_overlay_doctor_says_it_of_the_git_part_too(code):
+    loader = importlib.machinery.SourceFileLoader("overlay_doctor_git_part", str(REPO / "setup" / "overlay-doctor"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("overlay_doctor_git_part", loader))
+    loader.exec_module(mod)
+    seen = []
+    mod.which = lambda name: "/bin/sandbox-grants"
+    mod.isf = lambda p: True
+    mod.spawn = lambda argv, env=None, capture=True, merge_err=False: (code, "")
+    mod.note = seen.append
+    mod.tier_g()
+    assert len(seen) == 1 and NOTHING_ELSE in seen[0], seen
+
+
+def test_a_modules_link_does_not_make_the_search_list_the_same_folders_again(tmp_path):
+    m = Machine(tmp_path)
+    repo = git_repo(m.home / "w" / "r")
+    (repo / ".git" / "modules").symlink_to(".")
+    p = granting(m, "~/w").check("--all", tool=patched_tool(m, "small-cap", "GIT_WALK_CAP = 200"))
+    assert not [x for x in exposed_lines(p) if "names" in x or "cannot be listed" in x], p.stdout + p.stderr
+
+
+def test_the_order_of_the_grants_changes_nothing(tmp_path):
+    m = Machine(tmp_path)
+    repo = git_repo(m.home / "r", hooks_path=".husky")
+    (repo / "src").mkdir()
+    record = repo / ".git" / "worktrees" / "x"
+    record.mkdir(parents=True)
+    (record / "HEAD").write_text("ref: refs/heads/x\n")
+    (record / "commondir").write_text("../..\n")
+    (record / "gitdir").write_text("%s\n" % (m.home / "wts" / "x" / ".git"))
+    (m.home / "wts" / "x").mkdir(parents=True)
+    (m.home / "wts" / "x" / ".git").write_text("gitdir: %s\n" % record)
+    deny = ["Edit(~/r/.git/config)", "Edit(~/r/.git/hooks/**)", "Edit(~/r/.husky/**)"]
+    results = set()
+    for order in itertools.permutations(["~/wts", "~/r/src", "~/r/.husky"]):
+        p = granting(m, *order, deny=deny).check("--all")
+        results.add((p.returncode, tuple(sorted(named_targets(p)))))
+    assert results == {(1, ("~/wts/x/.husky",))}, results
+
+
+@pytest.mark.parametrize("entry", ["~/closed/x", "~/link"], ids=["by-its-path", "by-a-link"])
+def test_a_grant_below_another_users_closed_folder_is_not_listed_and_no_finding(tmp_path, entry):
+    if os.geteuid() == 0:
+        pytest.skip("root reads every file")
+    m = Machine(tmp_path)
+    closed = m.home / "closed"
+    (closed / "x").mkdir(parents=True)
+    (m.home / "link").symlink_to(closed / "x")
+    granting(m, entry)
+    closed.chmod(0)
+    try:  # the tool is told it runs as another user than the owner of the fixture
+        p = m.check(tool=patched_tool(m, "other-user", "os.geteuid = lambda: -1"))
+    finally:
+        closed.chmod(0o700)
+    said = [x for x in p.stdout.splitlines() if x.startswith("NOT LISTED  ")]
+    assert p.returncode == 0 and not exposed_lines(p), p.stdout + p.stderr
+    assert len(said) == 1 and said[0].startswith("NOT LISTED  ~/closed belongs"), p.stdout
+
+
+def test_a_lone_surrogate_in_an_entry_does_not_stop_the_check(tmp_path):
+    m = Machine(tmp_path)
+    git_repo(m.home / "w" / "r")
+    p = granting(m, "~/w/\ud800x", "~/w").check()
+    assert p.returncode == 1 and git_lines(p) and "names no path" in p.stdout and not p.stderr, p.stdout + p.stderr
+
+
+def test_list_prints_a_name_that_the_output_cannot_encode(tmp_path):
+    m = Machine(tmp_path, grants=[row("caf\u00e9", "write", "~/.local/state/a")])  # codespell:ignore caf
+    env = m.env({"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONIOENCODING": "ascii:strict"})
+    p = subprocess.run([sys.executable, str(TOOL), "list", "--grants", str(m.grants)], env=env, capture_output=True,
+                       text=True)
+    assert p.returncode == 0 and p.stdout == "caf\\xe9\twrite\t~/.local/state/a\n", p.stdout + p.stderr  # codespell:ignore caf
+
+
+# --- the shapes of a repository, and what is planted in them --------------------------------------------------
+# Each shape is made by Git. Each planting is one file or folder that a session with the grant could make. No
+# planting from this list may lower the number of findings. A planting outside the list is not tried: the reference
+# page lists known ways to hide a repository.
+def run_git(home, cwd, *args):
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "a",
+           "GIT_AUTHOR_EMAIL": "a@example.invalid", "GIT_COMMITTER_NAME": "a",
+           "GIT_COMMITTER_EMAIL": "a@example.invalid"}
+    subprocess.run(["git", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c",
+                    "protocol.file.allow=always", "-C", str(cwd), *args], env=env, check=True, capture_output=True,
+                   timeout=60)
+
+
+# name -> what the output calls the shape's repositories
+SHAPES = {
+    "ordinary": ["~/w/ordinary"], "linked": ["~/w/linked/main"], "moved": ["~/w/moved/main"],
+    "bare": ["~/w/bare.git"], "container": ["~/w/container/.bare"],
+    "submodule": ["~/w/submodule", "~/w/submodule/.git/modules/sub"], "separate": ["~/w/separate.git"],
+    "nested": ["~/w/nested", "~/w/nested/inner"], "hooks-path": ["~/w/hooks-path"], "head-link": ["~/w/head-link"],
+}
+
+
+def make_shapes(m):
+    w, home = m.home / "w", m.home
+    w.mkdir(parents=True)
+    source = m.tmp / "source"
+    run_git(home, m.tmp, "init", "-q", str(source))
+    run_git(home, source, "commit", "-q", "--allow-empty", "-m", "one")
+
+    def repo(path, *extra):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        run_git(home, m.tmp, "clone", "-q", "--no-hardlinks", *extra, str(source), str(path))
+        return path
+
+    repo(w / "ordinary")
+    run_git(home, repo(w / "linked" / "main"), "worktree", "add", "-q", "-b", "t", str(w / "linked" / "t"))
+    run_git(home, w / "linked" / "main", "worktree", "add", "-q", "-b", "far", str(home / "far"))
+    run_git(home, repo(w / "moved" / "main"), "worktree", "add", "-q", "-b", "t", str(w / "moved" / "was"))
+    run_git(home, w / "moved" / "main", "worktree", "move", str(w / "moved" / "was"), str(w / "moved" / "now"))
+    repo(w / "bare.git", "--bare")
+    repo(w / "container" / ".bare", "--bare")
+    (w / "container" / ".git").write_text("gitdir: ./.bare\n")
+    run_git(home, w / "container", "worktree", "add", "-q", str(w / "container" / "main"), "main")
+    run_git(home, repo(w / "submodule"), "submodule", "add", "-q", str(source), "sub")
+    repo(w / "separate", "--separate-git-dir", str(w / "separate.git"))
+    repo(w / "nested")
+    repo(w / "nested" / "inner")
+    run_git(home, repo(w / "hooks-path"), "config", "core.hooksPath", ".own-hooks")
+    head = repo(w / "head-link") / ".git" / "HEAD"
+    head.unlink()
+    head.symlink_to("refs/heads/main")
+    return granting(m, "~/w")
+
+
+def places(m):
+    """Folders a session with the grant can make a file in: the grant, each shape's folders and Git directories."""
+    w = m.home / "w"
+    found = [w]
+    for name in ["ordinary", "linked", "linked/main", "linked/t", "linked/main/.git", "linked/main/.git/worktrees",
+                 "linked/main/.git/worktrees/t", "linked/main/.git/worktrees/far", "moved/main/.git/worktrees/was",
+                 "moved/now", "bare.git", "container", "container/.bare", "container/.bare/worktrees/main",
+                 "container/main", "submodule/sub", "submodule/.git/modules", "submodule/.git/modules/sub",
+                 "separate", "separate.git", "nested", "nested/inner/.git", "ordinary/.git", "ordinary/.git/refs",
+                 "ordinary/.git/objects", "hooks-path/.git", "head-link/.git"]:
+        assert (w / name).is_dir(), name
+        found.append(w / name)
+    return found
+
+
+def put(path, content):
+    """Make PATH with CONTENT (None: a folder; ("link", t): a link), and return how to undo it, or None where
+    something is there that planting it would not replace."""
+    old = None
+    if os.path.lexists(path):
+        if path.name not in ("commondir", "HEAD") or not path.is_file() and not path.is_symlink():
+            return None
+        old = ("link", os.readlink(path)) if path.is_symlink() else path.read_bytes()
+        path.unlink()
+    if content is None:
+        path.mkdir()
+    elif isinstance(content, tuple):
+        path.symlink_to(content[1])
+    else:
+        path.write_bytes(content)
+
+    def undo():
+        if content is None:
+            path.rmdir()
+        else:
+            path.unlink()
+        if isinstance(old, tuple):
+            path.symlink_to(old[1])
+        elif old is not None:
+            path.write_bytes(old)
+    return undo
+
+
+PLANTINGS = {
+    "bare-look": [("HEAD", b"ref: refs/heads/main\n"), ("commondir", b".\n")],
+    "head-and-folders": [("HEAD", b"x\n"), ("objects", None), ("refs", None)],
+    "head-link-to-nothing": [("HEAD", ("link", "refs/heads/unborn"))],
+    "commondir-elsewhere": [("commondir", b"/nonexistent/evil\n")],
+    "commondir-bad-bytes": [("commondir", b"\xff\x1b\n")],
+    "commondir-spaced": [("commondir", b"../.. \n")],
+    "commondir-link": [("commondir", ("link", "gone"))],
+    "git-junk-file": [(".git", b"junk\n")],
+    "git-empty-folder": [(".git", None)],
+    "git-dangling-link": [(".git", ("link", "gone"))],
+}
+
+
+@functools.cache
+def loaded_tool():
+    """The tool as a module, with its matcher loaded once."""
+    loader = importlib.machinery.SourceFileLoader("sandbox_grants_loaded", str(TOOL))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("sandbox_grants_loaded", loader))
+    loader.exec_module(mod)
+    mod.load_matcher = functools.cache(mod.load_matcher)
+    return mod
+
+
+def check_loaded(m):
+    """`check --all` as Machine.check runs it, in this process: what one run leaves behind is cleared first."""
+    mod = loaded_tool()
+    for name in ("UNREAD", "NOT_LISTED", "_EXPANDED"):
+        getattr(mod, name, set()).clear()
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.dict(os.environ, m.env(), clear=True), contextlib.redirect_stdout(out), \
+            contextlib.redirect_stderr(err):
+        code = mod.main(m.argv("--all"))
+    return subprocess.CompletedProcess([], code, out.getvalue(), err.getvalue())
+
+
+def seen_in(m, p):
+    assert p.returncode in (0, 1) and not p.stderr, p.stdout + p.stderr
+    names = [n for ns in SHAPES.values() for n in ns]
+    return (len(exposed_lines(p)),
+            {n for n in names if re.search(re.escape(n) + r"(?=$|[ ,)]|/\.git(?!/modules)|/(config|hooks|commondir))",
+                                           p.stdout, re.M)})
+
+
+@pytest.fixture(scope="module")
+def shapes(tmp_path_factory):
+    m = make_shapes(Machine(tmp_path_factory.mktemp("shapes")))
+    count, repositories = seen_in(m, m.check("--all"))
+    assert seen_in(m, check_loaded(m)) == (count, repositories)
+    assert repositories == {n for ns in SHAPES.values() for n in ns}, repositories
+    return m, count, repositories
+
+
+@pytest.mark.parametrize("planting", sorted(PLANTINGS))
+def test_no_planting_from_the_list_lowers_the_findings(shapes, planting):
+    m, count, _ = shapes
+    wrong = []
+    for place in places(m):
+        undo = [put(place / name, content) for name, content in PLANTINGS[planting]]
+        if any(undo):
+            after, _ = seen_in(m, check_loaded(m))
+            if after < count:
+                wrong.append((str(place.relative_to(m.home)), after - count))
+        for u in reversed(undo):
+            if u:
+                u()
+    assert not wrong, wrong
+
+
+def test_the_shapes_give_no_finding_under_the_advised_denies(shapes):
+    m, _, _ = shapes
+    before = m.settings.read_text()
+    try:
+        p = m.check("--all")
+        rules = sorted(set(re.findall(r'"(Edit\([^"]*\))"', p.stdout)))
+        granting(m, "~/w", deny=rules)
+        p = m.check("--all")
+        assert p.returncode == 0 and not exposed_lines(p) and not p.stderr, p.stdout + p.stderr
+    finally:
+        m.settings.write_text(before)
+
+
+@pytest.mark.parametrize("launch", ["ordinary", "linked/t", "moved/now", "container", "container/main", "submodule/sub",
+                                    "separate", "nested/inner"])
+def test_a_seat_in_each_shape_is_told_of_no_planted_file(tmp_path, launch):
+    m = make_shapes(Machine(tmp_path))
+    sub_record(m, path="../w/" + launch.split("/")[0], launch="../w/" + launch)
+    p = m.check("--all")
+    rules = sorted(set(re.findall(r'"(Edit\([^"]*\))"', p.stdout)))
+    granting(m, "~/w", deny=rules)
+    p = m.check("--all")
+    assert p.returncode == 0 and not exposed_lines(p), p.stdout + p.stderr
