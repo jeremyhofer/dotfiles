@@ -6279,7 +6279,23 @@ def make_mutant(directory, find, replace):
     path = directory / "fleet-canonicals-queue-mutant"
     path.write_text(mutated)
     shutil.copymode(QUEUE_SRC, path)
+    place_siblings(directory)
     return path
+
+
+def queue_siblings():
+    """The companion tools the queue looks for beside its own file, by name, read from its source."""
+    source = QUEUE_SRC.read_text()
+    return sorted(set(re.findall(r'sibling\("([a-z-]+)"', source))
+                  | set(re.findall(r'HERE / "executable_([a-z-]+)"', source)))
+
+
+def place_siblings(directory):
+    """Copy the queue's companions beside a copy of it. Without them the copy reads a different
+    world (no fleet-stop beside it refuses every start), and a test that fails for that would count
+    a mutant as caught."""
+    for name in queue_siblings():
+        shutil.copy2(BIN / ("executable_" + name), directory / ("executable_" + name))
 
 
 def run_one_test(nodeid, queue_path, directory):
@@ -6851,6 +6867,8 @@ def test_mutant_is_caught(mutant_dir, name, description, find, replace, test):
 def test_mutant_harness_passes_an_unchanged_copy(mutant_dir):
     copy = mutant_dir / "fleet-canonicals-queue-copy"
     shutil.copy2(QUEUE_SRC, copy)
+    place_siblings(mutant_dir)
+    assert {"fleet-decl", "fleet-stop"} <= set(queue_siblings())
     status, output = run_one_test("test_serve_paused", copy, mutant_dir)
     assert status == 0 and re.search(r"\b1 passed\b", output), output[-3000:]
 
