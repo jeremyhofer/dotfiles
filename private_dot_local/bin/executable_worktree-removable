@@ -23,7 +23,10 @@ A linked worktree may be removed when all of these hold. In a doubtful case it i
   - its work is on the default branch, local or origin's as last fetched: its HEAD is an ancestor
     of it, or `git cherry` finds every commit of its branch there (a cherry-picked or rebased
     landing), with the same patch id when whitespace counts (`git patch-id --verbatim`; `git cherry`
-    alone passes over whitespace).
+    alone passes over whitespace), as many times as the branch has it. A submodule that Git is told to
+    ignore counts, a patch that holds a NUL byte proves nothing, and no replace ref is read. Known
+    limit: a patch id says nothing about line numbers, so the same patch made at another place in the
+    file counts.
     A branch that is only pushed is not removable. Neither is a branch squashed from
     several commits, or one with a merge commit that the default branch lacks, which the reason
     names: `git cherry` does not read it. git-branch-gone judges by the same code;
@@ -109,6 +112,10 @@ MISDIRECTING = ("GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX
                 "GIT_NAMESPACE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
                 "GIT_REPLACE_REF_BASE")
 
+# What every judgment of landed work runs Git with: no replace ref, which shows one commit as another, and
+# none of the caller's pathspec settings. git-branch-gone takes these too.
+JUDGING = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_LITERAL_PATHSPECS": "0", "GIT_ICASE_PATHSPECS": "0"}
+
 
 class NotARepo(Exception):
     pass
@@ -117,7 +124,7 @@ class NotARepo(Exception):
 def git_bytes(where, *args, data=b""):
     env = {k: v for k, v in os.environ.items() if k not in MISDIRECTING}
     return subprocess.run([GIT, "-C", where, *args], capture_output=True, input=data,
-                          env={**env, "GIT_OPTIONAL_LOCKS": "0"})
+                          env={**env, **JUDGING, "GIT_OPTIONAL_LOCKS": "0"})
 
 
 def git(where, *args, data=b""):
@@ -506,12 +513,12 @@ def named(commits):
 
 def patch_ids(run, commits):
     """{commit: its patch id, whitespace counting}, a commit with no change left out; None when git
-    cannot say."""
+    cannot say, or a patch holds a NUL byte: `git patch-id` reads no further in that line."""
     if not commits:
         return {}
     diffs = run("diff-tree", "--stdin", "--root", "-p", "--full-index", "--no-ext-diff", "--no-textconv",
-                data="".join(c + "\n" for c in commits).encode())
-    if diffs.returncode != 0:
+                "--ignore-submodules=none", data="".join(c + "\n" for c in commits).encode())
+    if diffs.returncode != 0 or b"\0" in diffs.stdout:
         return None
     ids = run("patch-id", "--verbatim", data=diffs.stdout)
     if ids.returncode != 0:
@@ -520,21 +527,24 @@ def patch_ids(run, commits):
 
 
 def same_text(run, ref, head, commits):
-    """Is the change of each of `commits`, which `head` holds, on `ref` with its very whitespace?
-    `git cherry` passes over whitespace, so it is not enough alone."""
+    """Is the change of each of `commits`, which `head` holds, on `ref` with its very whitespace, as often as
+    `commits` make it? `git cherry` passes over whitespace and counts nothing, so it is not enough alone.
+    Known limit: a patch id says nothing about line numbers, so the same patch made at another place in the
+    file counts."""
     mine = patch_ids(run, commits)
     if not commits or mine is None or len(mine) != len(commits):
         return False
     r = run("diff-tree", "--stdin", "--root", "-r", "--no-commit-id", "--name-only", "-z",
-            data="".join(c + "\n" for c in commits).encode())
+            "--ignore-submodules=none", data="".join(c + "\n" for c in commits).encode())
     paths = sorted(set(filter(None, text(r).split("\0"))))
     if r.returncode != 0 or not paths:
         return False
     # only a commit that touches these paths can make the same change
-    r = run("--literal-pathspecs", "rev-list", "--no-merges", "--full-history", f"{head}..{ref}",
-            "--", *paths)
+    # from the top, since the names are the repository's and not this folder's
+    r = run("rev-list", "--no-merges", "--full-history", f"{head}..{ref}", "--",
+            *(f":(top,literal){p}" for p in paths))
     theirs = patch_ids(run, text(r).split()) if r.returncode == 0 else None
-    return theirs is not None and set(mine.values()) <= set(theirs.values())
+    return theirs is not None and not collections.Counter(mine.values()) - collections.Counter(theirs.values())
 
 
 def picked(run, ref, head):

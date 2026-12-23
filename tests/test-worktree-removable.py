@@ -789,6 +789,77 @@ def test_a_tag_named_main_changes_nothing(repo: Path) -> None:
     assert "its work is not on main" in entry(lister(repo), "kept", "shadowed")
 
 
+# -- what must not count as landed ------------------------------------------------------------------
+
+def test_a_half_landed_branch_is_kept(repo: Path) -> None:
+    wt = add(repo, "half")
+    commit(wt, "h1")
+    commit(wt, "h2")
+    commit(repo, "main-on")
+    git("cherry-pick", "half~1", cwd=repo)
+    assert "its work is not on main" in entry(lister(repo), "kept", "half")
+
+
+def test_two_commits_with_one_patch_need_it_twice_on_main(repo: Path) -> None:
+    (repo / "list").write_text("1\n")
+    git("add", "list", cwd=repo)
+    git("commit", "-q", "-m", "list", cwd=repo)
+    wt = add(repo, "again")
+    for text in ("1\nX\n", "1\n", "1\nX\n"):
+        (wt / "list").write_text(text)
+        git("commit", "-q", "-a", "-m", "list", cwd=wt)
+    commit(repo, "main-on")
+    git("cherry-pick", "again~2", "again~1", cwd=repo)
+    assert "its work is not on main" in entry(lister(repo), "kept", "again")
+
+
+def test_a_patch_that_holds_a_nul_is_no_proof(repo: Path) -> None:
+    wt = add(repo, "nul")
+    for where, gap in ((wt, b"    "), (repo, b"  ")):
+        (where / "f").write_bytes(b"x" * 9000 + b"\nk\0" + gap + b"v\n")
+        git("add", "f", cwd=where)
+        git("commit", "-q", "-m", "f", cwd=where)
+    assert "its work is not on main" in entry(lister(repo), "kept", "nul")
+
+
+def test_a_submodule_move_that_git_is_told_to_ignore_is_seen(repo: Path) -> None:
+    def link(where: Path, sha: str) -> None:
+        git("update-index", "--add", "--cacheinfo", f"160000,{sha},sub", cwd=where)
+
+    first = git("rev-parse", "HEAD", cwd=repo)
+    (repo / ".gitmodules").write_text('[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n')
+    git("add", ".gitmodules", cwd=repo)
+    link(repo, first)
+    (repo / "sub").mkdir()
+    git("commit", "-q", "-m", "submodule", cwd=repo)
+    wt = add(repo, "moved-sub")
+    (wt / "a").write_text("a\n")
+    git("add", "a", cwd=wt)
+    link(wt, git("rev-parse", "HEAD", cwd=repo))
+    git("commit", "-q", "-m", "a", cwd=wt)
+    commit(repo, "main-on")
+    commit(repo, "a")
+    assert "its work is not on main" in entry(lister(repo), "kept", "moved-sub")
+
+
+def test_a_replace_ref_does_not_make_a_branch_landed(repo: Path) -> None:
+    wt = add(repo, "swapped")
+    commit(wt, "s")
+    commit(repo, "main-on")
+    fake = git("commit-tree", "-p", "main~1", "-p", "swapped", "-m", "m", "main^{tree}", cwd=repo)
+    git("replace", "main", fake, cwd=repo)
+    assert "its work is not on main" in entry(lister(repo), "kept", "swapped")
+
+
+@pytest.mark.parametrize("variable", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_LITERAL_PATHSPECS"])
+def test_the_callers_pathspec_settings_change_nothing(repo: Path, variable: str) -> None:
+    wt = add(repo, "spec")
+    commit(wt, "c")
+    commit(repo, "main-on")
+    git("cherry-pick", "spec", cwd=repo)
+    assert "every commit already in main" in entry(lister(repo, **{variable: "1"}), "removable", "spec")
+
+
 # -- what a removal would delete ------------------------------------------------------------------
 
 def ignore(repo: Path, *patterns: str) -> None:

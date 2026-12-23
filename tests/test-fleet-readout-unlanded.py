@@ -352,6 +352,20 @@ def test_without_worktree_removables_code_it_says_so_and_lists_nothing(w):
     assert p.returncode == 2 and p.stdout == "" and "worktree-removable is not installed" in p.stderr, p.stderr
 
 
+@pytest.mark.parametrize("content", ["", "def picked(:\n", "def picked(run, ref, head):\n    return True\n"],
+                         ids=["empty", "broken", "older"])
+def test_with_a_half_applied_worktree_removable_it_says_so_and_lists_nothing(w, content):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    w.pushed(a, "feat")
+    (w.tmp / "alone").mkdir()
+    shutil.copy(GONE_TOOL, w.tmp / "alone" / "git-branch-gone")
+    (w.tmp / "alone" / "worktree-removable").write_text(content)
+    w.env["FLEET_BRANCH_GONE_TOOL"] = str(w.tmp / "alone" / "git-branch-gone")
+    p = w.run()
+    assert p.returncode == 2 and p.stdout == "" and "worktree-removable" in p.stderr, p.stderr
+    assert "Traceback" not in p.stderr, p.stderr
+
+
 def test_a_missing_object_is_not_fetched_to_compare_a_picked_commit(w):
     a = w.repo("alpha", canonical="alpha-canonical")
     picked(w, a)

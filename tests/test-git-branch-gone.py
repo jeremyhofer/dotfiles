@@ -6,6 +6,8 @@
 """Tests for git-branch-gone. Every repository is a scratch one under a temp dir: a working clone
 with two bare remotes, `origin` and `github`, so deletion is exercised against real remotes and
 confirmed with real ls-remote. git-branch-gone runs as a subprocess, the way a user meets it."""
+import importlib.machinery
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -336,6 +338,425 @@ def test_no_remote_has_it(repo):
     work, _, _ = repo
     r = gone(work, "nope", "--delete")
     assert r.returncode == 0 and "nothing to do" in r.stdout
+
+
+# -- what must not count as integrated, and what must not be deleted ---------------------------------
+
+def shim(tmp_path, monkeypatch, body):
+    """A `git` first on PATH that runs `body`, then the real one."""
+    real = shutil.which("git")
+    fake = tmp_path / "shim" / "git"
+    fake.parent.mkdir()
+    fake.write_text(f"#!{sys.executable}\nimport os, subprocess, sys\nREAL = {real!r}\n{body}\n"
+                    "os.execv(REAL, ['git', *sys.argv[1:]])\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+
+
+def refused(r):
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout == "" and r.stderr.count("not in origin/main") == 2, r.stdout + r.stderr
+
+
+def publish(work, name="feat"):
+    for r in ("origin", "github"):
+        git(work, "push", "-q", r, name)
+
+
+def gitlink(work, sha):
+    git(work, "update-index", "--add", "--cacheinfo", f"160000,{sha},sub")
+
+
+@pytest.mark.parametrize("where", [".gitmodules", "config"])
+def test_a_submodule_move_that_git_is_told_to_ignore_is_seen(repo, where):
+    work, _, _ = repo
+    first = git(work, "rev-parse", "HEAD")
+    ignore = "\tignore = all\n" if where == ".gitmodules" else ""
+    (work / ".gitmodules").write_text(f'[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n{ignore}')
+    git(work, "add", ".gitmodules")
+    (work / "sub").mkdir()
+    gitlink(work, first)
+    git(work, "commit", "-q", "-m", "submodule")
+    second = git(work, "rev-parse", "HEAD")
+    if where == "config":
+        git(work, "config", "submodule.sub.ignore", "all")
+    git(work, "checkout", "-q", "-b", "feat")
+    (work / "a.txt").write_text("a.txt\n")
+    git(work, "add", "a.txt")
+    gitlink(work, second)
+    git(work, "commit", "-q", "-m", "add a.txt")
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    commit(work, "unrelated.txt")
+    commit(work, "a.txt")
+    push_main(work)
+    refused(gone(work, "feat", "--delete"))
+
+
+def test_a_picked_submodule_move_counts_though_git_is_told_to_ignore_it(repo):
+    work, _, _ = repo
+    first = git(work, "rev-parse", "HEAD")
+    (work / ".gitmodules").write_text('[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n')
+    git(work, "add", ".gitmodules")
+    (work / "sub").mkdir()
+    gitlink(work, first)
+    git(work, "commit", "-q", "-m", "submodule")
+    second = git(work, "rev-parse", "HEAD")
+    git(work, "checkout", "-q", "-b", "feat")
+    commit(work, "a.txt")
+    gitlink(work, second)
+    git(work, "commit", "-q", "-m", "move sub")
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    commit(work, "unrelated.txt")
+    git(work, "cherry-pick", "feat~1", "feat")
+    commit(work, "a.txt", "changed since\n")
+    push_main(work)
+    r = gone(work, "feat")
+    assert r.returncode == 0 and r.stdout.count("integrated: cherry") == 2, r.stderr
+
+
+@pytest.mark.parametrize("what", ["late-nul", "utf-16"])
+def test_a_patch_that_holds_a_nul_is_no_proof(repo, what):
+    work, _, _ = repo
+    if what == "utf-16":
+        commit(work, ".gitattributes", "*.dat diff\n")
+        mine, theirs = ("k v\n".encode("utf-16-le"), "k\tv\n".encode("utf-16-le"))
+    else:
+        mine, theirs = (b"x" * 9000 + b"\nk\0    v\n", b"x" * 9000 + b"\nk\0  v\n")
+
+    def add(data):
+        (work / "f.dat").write_bytes(data)
+        git(work, "add", "f.dat")
+        git(work, "commit", "-q", "-m", "add f.dat")
+
+    git(work, "checkout", "-q", "-b", "feat", "main")
+    add(mine)
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    add(theirs)
+    push_main(work)
+    refused(gone(work, "feat", "--delete"))
+
+
+@pytest.mark.parametrize("picks", [2, 3], ids=["once", "twice"])
+def test_a_patch_counts_as_often_as_the_target_has_it(repo, picks):
+    work, _, _ = repo
+    commit(work, "list.txt", "1\n2\n")
+    git(work, "checkout", "-q", "-b", "feat", "main")
+    for text in ("1\n2\nX\n", "1\n2\n", "1\n2\nX\n"):
+        commit(work, "list.txt", text)
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    commit(work, "unrelated.txt")
+    for c in ("feat~2", "feat~1", "feat")[:picks]:
+        git(work, "cherry-pick", c)
+    push_main(work)
+    r = gone(work, "feat", "--delete")
+    if picks == 2:
+        refused(r)
+    else:
+        assert r.returncode == 0 and r.stdout.count("integrated: cherry") == 2, r.stderr
+
+
+@pytest.mark.parametrize("variable", [None, "GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_LITERAL_PATHSPECS"])
+def test_the_answer_is_the_same_in_every_folder(repo, monkeypatch, variable):
+    work, _, _ = repo
+    picked_and_changed_since(work)
+    (work / "deep" / "er").mkdir(parents=True)
+    if variable:
+        monkeypatch.setenv(variable, "1")
+    for folder in (work, work / "deep" / "er"):
+        r = gone(folder, "feat")
+        assert r.returncode == 0 and r.stdout.count("integrated: cherry") == 2, r.stderr
+
+
+def late_commit(work):
+    """A commit on top of feat that origin holds under another name."""
+    git(work, "checkout", "-q", "-b", "late", "feat")
+    commit(work, "late.txt")
+    git(work, "push", "-q", "origin", "late")
+    git(work, "checkout", "-q", "main")
+    return git(work, "rev-parse", "late")
+
+
+@pytest.mark.parametrize("when,said", [("push", "the deletion did not take"), ("fetch", "moved while it was read")])
+def test_a_commit_pushed_after_the_tip_was_read_is_not_deleted(repo, tmp_path, monkeypatch, when, said):
+    work, origin, github = repo
+    feature(work)
+    land_on_main(work, "ff")
+    late = late_commit(work)
+    shim(tmp_path, monkeypatch,
+         f"if {when!r} in sys.argv and 'origin' in sys.argv and any('feat' in a for a in sys.argv):\n"
+         f"    subprocess.run([REAL, '-C', {str(origin)!r}, 'update-ref', 'refs/heads/feat', {late!r}], check=True)")
+    r = gone(work, "feat", "--delete")
+    assert r.returncode == 1 and said in r.stderr, r.stdout + r.stderr
+    assert git(origin, "rev-parse", "refs/heads/feat") == late
+    assert "feat" not in heads(github)
+
+
+def test_a_push_that_leaves_the_branch_listed_is_not_a_deletion(repo, tmp_path, monkeypatch):
+    work, origin, github = repo
+    feature(work)
+    land_on_main(work, "ff")
+    shim(tmp_path, monkeypatch, "if 'push' in sys.argv:\n    sys.exit(0)")
+    r = gone(work, "feat", "--delete")
+    assert r.returncode == 1 and r.stderr.count("the deletion did not take") == 2, r.stdout + r.stderr
+    assert "deleted" not in r.stdout
+
+
+@pytest.mark.parametrize("how", ["another-added", "another-instead", "two-urls"])
+def test_a_remote_that_pushes_somewhere_it_was_not_read_from_is_refused(repo, tmp_path, how):
+    work, origin, github = repo
+    feature(work)
+    land_on_main(work, "ff")
+    other = tmp_path / "other.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(origin), str(other)], check=True)
+    late = late_commit(work)
+    git(work, "push", "-q", str(other), f"{late}:refs/heads/feat")
+    if how == "another-added":
+        git(work, "remote", "set-url", "--add", "--push", "origin", str(origin))
+        git(work, "remote", "set-url", "--add", "--push", "origin", str(other))
+    elif how == "another-instead":
+        git(work, "remote", "set-url", "--push", "origin", str(other))
+    else:
+        git(work, "remote", "set-url", "--add", "origin", str(other))
+    r = gone(work, "feat", "--delete")
+    assert r.returncode == 1 and "origin: refused" in r.stderr and "push URL" in r.stderr, r.stdout + r.stderr
+    assert "feat" in heads(origin) and git(other, "rev-parse", "refs/heads/feat") == late
+    assert "feat" not in heads(github)
+
+
+def test_each_run_has_refs_of_its_own_and_leaves_none(repo, tmp_path, monkeypatch):
+    work, _, _ = repo
+    feature(work)
+    log = tmp_path / "fetched"
+    git(work, "update-ref", "refs/git-branch-gone/into", "HEAD")     # as another run holds it
+    git(work, "update-ref", "refs/git-branch-gone/tip", "HEAD")
+    before = git(work, "for-each-ref", "refs/git-branch-gone")
+    shim(tmp_path, monkeypatch,
+         f"if 'fetch' in sys.argv:\n    open({str(log)!r}, 'a').write(sys.argv[-1].split(':')[1] + '\\n')")
+    gone(work, "feat")
+    gone(work, "feat")
+    refs = log.read_text().split()
+    runs = [ref.rsplit("/", 1)[0] for ref in refs]      # three fetches a run
+    assert len(runs) == 6 and len(set(runs[:3])) == len(set(runs[3:])) == 1 and runs[0] != runs[3], refs
+    assert git(work, "for-each-ref", "refs/git-branch-gone") == before
+
+
+def test_an_error_leaves_no_temporary_ref(repo, tmp_path, monkeypatch):
+    work, _, _ = repo
+    feature(work)
+    shim(tmp_path, monkeypatch, "if 'fetch' in sys.argv and 'feat' in sys.argv[-1]:\n    sys.exit(128)")
+    assert gone(work, "feat").returncode == 2
+    assert git(work, "for-each-ref", "refs/git-branch-gone") == ""
+
+
+def replaced_to_look_merged(work):
+    """A replace ref that gives main's tip the unmerged feat as a second parent."""
+    feature(work)
+    commit(work, "unrelated.txt")
+    push_main(work)
+    fake = git(work, "commit-tree", "-p", "main~1", "-p", "feat", "-m", "m", "main^{tree}")
+    git(work, "replace", "main", fake)
+
+
+def test_a_replace_ref_does_not_make_a_branch_merged(repo):
+    work, _, _ = repo
+    replaced_to_look_merged(work)
+    refused(gone(work, "feat", "--delete"))
+
+
+def load_tool():
+    loader = importlib.machinery.SourceFileLoader("branch_gone", str(TOOL))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def small_env():
+    return {k: os.environ[k] for k in ("PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
+
+
+def test_a_replace_ref_is_not_honored_for_a_caller_with_its_own_environment(repo):
+    work, _, _ = repo
+    replaced_to_look_merged(work)
+    tip, target = git(work, "rev-parse", "feat"), git(work, "rev-parse", "main")
+    assert load_tool().integrated(tip, target, repo=str(work), env=small_env()) is None
+
+
+OLDER = ("def picked(run, ref, head):\n    return True\n\n\ndef merges_only_on(run, ref, head):\n    return []\n\n\n"
+         "def named(commits):\n    return ''\n")
+
+
+@pytest.mark.parametrize("content", ["", "def picked(:\n", OLDER], ids=["empty", "broken", "older"])
+def test_a_half_done_apply_is_said_plainly_and_deletes_nothing(repo, tmp_path, content):
+    work, origin, github = repo
+    feature(work)
+    tool = deployed(tmp_path, "git-branch-gone")
+    (tool.parent / "worktree-removable").write_text(content)
+    r = subprocess.run([sys.executable, str(tool), "feat", "--delete"], cwd=str(work), capture_output=True,
+                       text=True)
+    assert r.returncode == 2 and "worktree-removable" in r.stderr, r.stderr
+    assert "Traceback" not in r.stderr and r.stdout == "", r.stderr
+    assert "feat" in heads(origin) and "feat" in heads(github)
+    r = subprocess.run([sys.executable, str(tool), "nope"], cwd=str(work), capture_output=True, text=True)
+    assert r.returncode == 2 and r.stdout == "", r.stdout
+
+
+def test_a_link_to_the_tool_finds_the_file_beside_its_target(repo, tmp_path):
+    work, _, _ = repo
+    picked_and_changed_since(work)
+    tool = deployed(tmp_path, "git-branch-gone", "worktree-removable")
+    link = tmp_path / "linked" / "git-branch-gone"
+    link.parent.mkdir()
+    link.symlink_to(tool)
+    r = subprocess.run([sys.executable, str(link), "feat"], cwd=str(work), capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.count("integrated: cherry") == 2, r.stderr
+
+
+def test_a_git_error_in_the_ancestor_test_is_not_an_ancestor(repo, tmp_path, monkeypatch):
+    work, _, _ = repo
+    feature(work)
+    shim(tmp_path, monkeypatch, "if '--is-ancestor' in sys.argv:\n    sys.exit(128)")
+    refused(gone(work, "feat", "--delete"))
+
+
+def test_a_merge_that_conflicts_is_not_integrated_though_its_tree_is_the_targets(repo):
+    work, _, _ = repo
+    commit(work, "a.txt")
+    git(work, "checkout", "-q", "-b", "feat", "main")
+    git(work, "rm", "-q", "a.txt")
+    git(work, "commit", "-q", "-m", "remove a.txt")
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    commit(work, "a.txt", "changed\n")
+    push_main(work)
+    refused(gone(work, "feat", "--delete"))
+
+
+@pytest.mark.parametrize("landed", ["half", "but-for-an-empty-commit"])
+def test_a_branch_of_which_only_part_can_be_shown_is_refused(repo, landed):
+    work, _, _ = repo
+    git(work, "checkout", "-q", "-b", "feat", "main")
+    if landed == "half":
+        commit(work, "a.txt")
+        commit(work, "b.txt")
+    else:
+        git(work, "commit", "-q", "--allow-empty", "-m", "empty")
+        commit(work, "a.txt")
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    commit(work, "unrelated.txt")
+    if landed == "half":
+        git(work, "cherry-pick", "feat~1")
+    else:
+        git(work, "commit", "-q", "--allow-empty", "-m", "another empty")
+        git(work, "cherry-pick", "feat")
+    commit(work, "a.txt", "changed since\n")        # so that merging feat is no empty change
+    push_main(work)
+    refused(gone(work, "feat", "--delete"))
+
+# -- where a merge driver could hide an edit --------------------------------------------------------
+
+def squash_merged(work):
+    feature(work, files=("a.txt", "b.txt"))
+    land_on_main(work, "squash")
+
+
+def driver_setting(work, tmp_path, monkeypatch, level):
+    """Set a merge setting at `level`, and give its name. Only the repository's own file names a command."""
+    if level == "local-driver":
+        git(work, "config", "merge.mine.driver", "true")
+        return "merge.mine.driver"
+    if level == "local":
+        git(work, "config", "merge.default", "text")
+    elif level == "worktree":
+        git(work, "config", "extensions.worktreeConfig", "true")
+        git(work, "config", "--worktree", "merge.default", "text")
+    elif level in ("system", "global"):
+        path = tmp_path / f"{level}.gitconfig"
+        path.write_text("[merge]\n\tdefault = text\n")
+        monkeypatch.setenv(f"GIT_CONFIG_{level.upper()}", str(path))
+        if level == "system":
+            monkeypatch.delenv("GIT_CONFIG_NOSYSTEM")
+    elif level == "count":
+        for k, v in (("COUNT", "1"), ("KEY_0", "merge.default"), ("VALUE_0", "text")):
+            monkeypatch.setenv(f"GIT_CONFIG_{k}", v)
+    else:
+        monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'merge.default=text'")
+    return "merge.default"
+
+
+@pytest.mark.parametrize("level", ["system", "global", "local", "worktree", "count", "parameters",
+                                   "local-driver"])
+def test_a_merge_setting_at_any_level_stops_the_merge_tree_test(repo, tmp_path, monkeypatch, level):
+    work, origin, github = repo
+    squash_merged(work)
+    name = driver_setting(work, tmp_path, monkeypatch, level)
+    r = gone(work, "feat", "--delete")
+    refused(r)
+    assert r.stderr.count(f"configuration sets {name}") == 2, r.stderr
+    assert "feat" in heads(origin) and "feat" in heads(github)
+
+
+def test_a_configuration_that_cannot_be_read_stops_the_merge_tree_test(repo, tmp_path, monkeypatch):
+    work, _, _ = repo
+    squash_merged(work)
+    shim(tmp_path, monkeypatch, "if '--get-regexp' in sys.argv:\n    sys.exit(128)")
+    r = gone(work, "feat", "--delete")
+    refused(r)
+    assert r.stderr.count("could not be read") == 2, r.stderr
+
+
+def test_a_callers_own_environment_carries_a_merge_setting(repo):
+    work, _, _ = repo
+    squash_merged(work)
+    tip, target = git(work, "rev-parse", "feat"), git(work, "rev-parse", "main")
+    mod = load_tool()
+    assert mod.integrated(tip, target, repo=str(work), env=small_env()) == "merge-tree"
+    env = {**small_env(), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "merge.default",
+           "GIT_CONFIG_VALUE_0": "text"}
+    assert mod.integrated(tip, target, repo=str(work), env=env) is None
+
+
+@pytest.mark.parametrize("where", ["tracked", "info", "attributesFile", "renamed", "subfolder"])
+def test_a_union_merge_does_not_hide_a_deleted_line(repo, tmp_path, where):
+    work, origin, github = repo
+    (work / "deep").mkdir()
+    lines = "1\n2\n3\n4\n5\n6\n7\n8\n"
+    commit(work, "list.txt", lines)
+    git(work, "checkout", "-q", "-b", "feat", "main")
+    commit(work, "list.txt", lines.replace("2\n", ""))
+    publish(work)
+    git(work, "checkout", "-q", "main")
+    name = "list.txt"
+    if where == "renamed":
+        name = "moved.txt"
+        git(work, "mv", "list.txt", name)
+    commit(work, name, lines.replace("2\n", "two\n"))
+    attribute = f"{name} merge=union\n"
+    if where == "info":
+        (work / ".git" / "info").mkdir(exist_ok=True)
+        (work / ".git" / "info" / "attributes").write_text(attribute)
+    elif where == "attributesFile":
+        (tmp_path / "attributes").write_text(attribute)
+        git(work, "config", "core.attributesFile", str(tmp_path / "attributes"))
+    else:
+        commit(work, ".gitattributes", attribute)
+    push_main(work)
+    r = gone(work / "deep" if where == "subfolder" else work, "feat", "--delete")
+    refused(r)
+    assert r.stderr.count(f"{name} has merge=union") == 2, r.stderr
+    assert "feat" in heads(origin) and "feat" in heads(github)
+
+
+def test_union_on_a_path_the_branch_does_not_change_leaves_a_squash_merge_accepted(repo):
+    work, _, _ = repo
+    commit(work, ".gitattributes", "base.txt merge=union\n")
+    squash_merged(work)
+    r = gone(work, "feat", "--delete")
+    assert r.returncode == 0 and r.stdout.count("integrated: merge-tree") == 2, r.stderr
 
 
 if __name__ == "__main__":

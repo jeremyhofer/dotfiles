@@ -30,18 +30,28 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-23 (a merge commit or a change in whitespace keeps a branch; nothing to do)
+## 2026-12-23 (`git-branch-gone` and `worktree-removable` refuse more; nothing to do)
 
 Nothing to do. An apply deploys both tools together, and `git-branch-gone` needs `worktree-removable`
-beside it.
+beside it. With an older, empty or broken one, `git-branch-gone` and `fleet-readout unlanded` exit 2 and
+say so.
 
-- **`git-branch-gone`.** Its `git cherry` test now counts only where two more things hold. The branch has no
-  merge commit that the integration branch lacks. Each commit's patch id is on the integration branch when
-  whitespace counts. Before, `--delete` could delete a conflict's resolution, an edit made in a merge, or a
-  change of indentation. The ancestor test and the merge-tree test are unchanged.
-- **Refusals.** A refusal over such a merge commit names it and leaves the deletion to a person.
-  `worktree-removable` names it too in the reason it keeps a worktree.
-- **`fleet-readout unlanded`** lists such a branch again, because it runs the same test.
+- **The `git cherry` test**, in both tools, now counts only where more holds. The branch has no merge commit
+  that the integration branch lacks. Each patch id is on the integration branch as often as the branch has
+  it, when whitespace counts. A submodule that Git is told to ignore counts, and a patch that holds a NUL
+  byte proves nothing. Before, `--delete` could delete a conflict's resolution, an edit made in a merge, a change
+  of indentation, or a submodule move. The same patch at another place in the file still counts.
+- **The merge-tree test** does not count where a merge driver could hide an edit. That is a clone whose
+  Git configuration, at any level, sets `merge.<name>.driver` or `merge.default`. It is also a branch for
+  which a changed or added path has `merge=union`. Before, a union merge could hide a line the branch
+  deleted. In such a clone a squash-merged branch is now the person's to delete.
+- **The deletion.** `git-branch-gone` refuses a remote whose push URLs are not exactly its one fetch URL,
+  such as a fan-out remote. It deletes only the tip it judged, so a commit pushed meanwhile stays.
+- **Both tools** read no replace ref. Two `git-branch-gone` runs at once no longer share temporary refs.
+  `git-branch-gone` answers the same from a subfolder.
+- **Refusals** name the merge commit, setting or path, and leave the deletion to a person.
+  `worktree-removable` names a merge commit too in the reason it keeps a worktree.
+- **`fleet-readout unlanded`** lists such a branch again, because it runs the same tests.
 
 ## 2026-12-23 (a seat's idleness is seen, explained and reported, and so is a branch that waits; nothing to do)
 

@@ -15,14 +15,23 @@ Integrated means any one of:
   ancestor   the tip is an ancestor of the integration branch (a merge, fast-forward or rebase
              that kept the commits)
   cherry     `git cherry` finds no patch of the tip missing from the integration branch (the
-             commits were cherry-picked or rebased onto it), each has the same patch id there when
-             whitespace counts, and the tip has no merge commit that the integration branch lacks
-             (`git cherry` passes over whitespace and merge commits)
+             commits were cherry-picked or rebased onto it), each patch id is there as often as the tip
+             has it when whitespace counts, and the tip has no merge commit that the integration branch
+             lacks (`git cherry` passes over whitespace and merge commits). A submodule that Git is told
+             to ignore counts, and a patch that holds a NUL byte proves nothing. Known limit: a patch id
+             says nothing about line numbers, so the same patch made at another place in the file counts
   merge-tree merging the tip into the integration branch changes nothing (`git merge-tree
-             --write-tree` yields the integration branch's own tree), which covers a squash merge
+             --write-tree` yields the integration branch's own tree), which covers a squash merge. It does
+             not count where a merge driver could hide an edit: Git's configuration sets
+             merge.<name>.driver or merge.default, or a path that the tip changes or the integration
+             branch added has merge=union
 Anything else is refused, whatever the branch's age or name. A branch kept on purpose (an
 experiment arm, a declined option) is never integrated, so it stays. The cherry test is
-worktree-removable's own code, loaded from the file beside this one.
+worktree-removable's own code, loaded from the file beside this one. No replace ref is read.
+
+The tip is read from a remote's fetch URL, so a remote whose push URLs are not exactly that one URL is
+refused. The deletion names the tip that was judged (`--force-with-lease`): a branch that has moved since
+stays.
 
 It is a named step on purpose, never a hook: each deletion is a command a person or a guardrail can
 see, and its refusal is printed rather than written to a log nobody reads.
@@ -57,12 +66,20 @@ the repository's land.branch.
 
 A remote's tip is integrated when any one of these holds:
   ancestor    it is an ancestor of the integration branch
-  cherry      `git cherry` finds no patch of it missing there, each commit's patch id is there when
-              whitespace counts too, and it has no merge commit that the integration branch lacks
-              (`git cherry` reads neither whitespace nor a merge commit)
-  merge-tree  merging it into the integration branch changes nothing (a squash merge)
+  cherry      `git cherry` finds no patch of it missing there, each patch id is there as often as
+              the branch has it when whitespace counts too, and it has no merge commit that the
+              integration branch lacks (`git cherry` reads neither whitespace nor a merge commit).
+              Known limit: the same patch made at another place in the file counts
+  merge-tree  merging it into the integration branch changes nothing (a squash merge). It does not
+              count where a merge driver could hide an edit: a configured merge.<name>.driver or
+              merge.default, or merge=union on a path that the branch changes or the integration
+              branch added. The refusal names which
 A refusal over such a merge commit names it: what the commit itself changed is for a person to
 read, and the deletion is that person's call.
+
+Also refused: a remote whose push URLs are not exactly its one fetch URL, since a tip there was never
+read; and a branch that moved between the judgment and the deletion, since the push deletes only the
+judged tip.
 
 A branch SUPERSEDED rather than merged (its work rebased onto another branch, under new commit ids)
 is checked with --into naming the branch that carries the work: `git-branch-gone old --into new`.
@@ -73,8 +90,9 @@ section rewritten), because that merge conflicts. A refusal then means only that
 prove the work is there: the deletion is a person's call, made on the report-only output.
 
 exit status: 0 nothing refused (deleted, would delete, or no remote has it); 1 a remote's tip is
-not integrated, a deletion did not take, or the branch is protected; 2 usage, or a remote or git
-could not be read.
+not integrated, a remote's push URLs differ, a deletion did not take, or the branch is protected; 2
+usage, a remote or git could not be read, or the worktree-removable beside this file is missing or not
+the one that belongs to it (a half-done apply).
 """
 
 
@@ -127,15 +145,28 @@ def rule():
     before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
     try:
         loader.exec_module(mod)
+    except Exception as e:
+        raise Usage(f"{path} cannot be loaded ({type(e).__name__}), so the cherry test cannot run; apply "
+                    "both tools again")
     finally:
         sys.dont_write_bytecode = before
+    # JUDGING is the newest of these, so an older file lacks it
+    if not all(hasattr(mod, name) for name in ("picked", "merges_only_on", "named", "JUDGING")):
+        raise Usage(f"{path} is older than git-branch-gone or incomplete, so the cherry test cannot run; "
+                    "apply both tools again")
     return mod
+
+
+def judging(env: dict[str, str] | None) -> dict[str, str]:
+    """`env`, or this process's environment, as a judgment runs Git."""
+    return {**(os.environ if env is None else env), **rule().JUDGING}
 
 
 def runner(repo: str | None = None, env: dict[str, str] | None = None):
     """How `rule()` runs Git for this tool: bytes in and out, in the same repository and environment as
     the other tests."""
     where = ["-C", repo] if repo else []
+    env = judging(env)
 
     def run(*args: str, data: bytes = b"") -> subprocess.CompletedProcess:
         return subprocess.run(["git", *where, *args], capture_output=True, input=data, env=env)
@@ -143,16 +174,55 @@ def runner(repo: str | None = None, env: dict[str, str] | None = None):
     return run
 
 
+def merge_hidden(tip: str, target: str, repo: str | None = None,
+                 env: dict[str, str] | None = None) -> str | None:
+    """Why the merge-tree test does not count for this tip, or None: a merge driver could hide an edit,
+    or Git cannot say whether one could."""
+    run = runner(repo, env)
+    r = run("config", "--name-only", "-z", "--get-regexp", r"^merge\.(default$|.*\.driver$)")
+    if r.returncode == 0:
+        names = sorted(set(filter(None, r.stdout.decode("utf-8", "backslashreplace").split("\0"))))
+        return f"Git's configuration sets {', '.join(names)}"
+    if r.returncode != 1:
+        return "Git's configuration could not be read"
+    # The built-in `union` driver needs no configuration. An attribute is read by the name the merged file
+    # takes, so ask about what the target added too: a file it renamed has its new name's attribute.
+    unread = "which paths have merge=union could not be read"
+    bases = run("merge-base", "--all", target, tip)
+    cdup = run("rev-parse", "--show-cdup")
+    if bases.returncode != 0 or cdup.returncode != 0:
+        return unread
+    paths: set[bytes] = set()
+    for base in bases.stdout.decode().split():
+        for args in ((base, tip), ("--diff-filter=A", base, target)):
+            r = run("diff-tree", "-r", "-z", "--name-only", *args)
+            if r.returncode != 0:
+                return unread
+            paths.update(filter(None, r.stdout.split(b"\0")))
+    # check-attr reads names from this folder, diff-tree writes them from the top
+    top = cdup.stdout.rstrip(b"\n")
+    r = run("check-attr", "--stdin", "-z", "merge", data=b"".join(top + p + b"\0" for p in sorted(paths)))
+    if r.returncode != 0:
+        return unread
+    fields = r.stdout.split(b"\0")
+    for name, value in zip(fields[0::3], fields[2::3]):
+        if value == b"union":
+            return f"{name[len(top):].decode('utf-8', 'backslashreplace')} has merge=union"
+    return None
+
+
 def integrated(tip: str, target: str, repo: str | None = None,
                env: dict[str, str] | None = None) -> str | None:
     """Which test shows the tip is in the target, or None. `repo` and `env` are for a caller that asks about
     another repository than the current one (`fleet-readout unlanded`); merge-tree writes objects, so `env`
     is where such a caller says where they go."""
-    at = {"repo": repo, "env": env}
+    at = {"repo": repo, "env": judging(env)}
     if git("merge-base", "--is-ancestor", tip, target, check=False, **at).returncode == 0:
         return "ancestor"
     if rule().picked(runner(**at), target, tip):
         return "cherry"
+    if merge_hidden(tip, target, **at):
+        return None
     mt = git("merge-tree", "--write-tree", target, tip, check=False, **at)
     if mt.returncode == 0:
         tree = mt.stdout.split("\n", 1)[0].strip()
@@ -161,14 +231,23 @@ def integrated(tip: str, target: str, repo: str | None = None,
     return None
 
 
-def remotes_by_url() -> list[str]:
-    """Each remote once per distinct push URL: a fan-out remote with the same URL as another is
-    the same branch, and deleting it twice would read as a failure."""
-    seen: dict[str, str] = {}
+def remotes() -> list[tuple[str, str | None]]:
+    """(name, why it is refused or None) of each remote, once per distinct URL: a second remote with the
+    same URL is the same branch, and deleting it twice would read as a failure. A tip is read from the
+    fetch URL and a deletion goes to every push URL, so the two must be the same one URL."""
+    found: list[tuple[str, str | None]] = []
+    seen: set[str] = set()
     for name in git("remote").stdout.split():
-        url = git("remote", "get-url", "--push", name, check=False).stdout.strip() or name
-        seen.setdefault(url, name)
-    return list(seen.values())
+        fetched = git("remote", "get-url", "--all", name, check=False).stdout.splitlines()
+        pushed = git("remote", "get-url", "--push", "--all", name, check=False).stdout.splitlines()
+        if len(fetched) != 1 or pushed != fetched:
+            found.append((name, f"its push URLs are not exactly its one fetch URL ({len(fetched)} to fetch "
+                          f"from, {len(pushed)} to push to), so a deletion could reach a tip that was never "
+                          "read; a person decides"))
+        elif fetched[0] not in seen:
+            seen.add(fetched[0])
+            found.append((name, None))
+    return found
 
 
 def main(argv: list[str]) -> int:
@@ -182,8 +261,11 @@ def main(argv: list[str]) -> int:
                     "or, for a superseded branch, the branch that carries its work")
     a = ap.parse_args(argv)
     branch = a.branch.removeprefix("refs/heads/")
+    # refs of this run's own: another run in the same repository must not change what is judged here
+    mine = f"{TMP_NS}/{os.getpid()}-{os.urandom(4).hex()}"
     try:
         git("rev-parse", "--git-dir")
+        rule()          # a half-done apply stops here, whatever the remotes hold
         remote_default = default_branch(a.base_remote)
         wt_default = git("config", "--get", "worktrunk.default-branch", check=False).stdout.strip()
         into = a.into or wt_default or remote_default
@@ -192,16 +274,19 @@ def main(argv: list[str]) -> int:
             print(f"git-branch-gone: refused: '{branch}' is protected (an integration branch); "
                   "it is never deleted here", file=sys.stderr)
             return EXIT_REFUSED
-        target_ref = f"{TMP_NS}/into"
-        target = fetch(a.base_remote, into, target_ref)
+        target = fetch(a.base_remote, into, f"{mine}/into")
         refused = 0
         found = 0
-        for remote in remotes_by_url():
+        for remote, unsafe in remotes():
+            if unsafe:
+                print(f"{remote}: refused: {unsafe}", file=sys.stderr)
+                refused += 1
+                continue
             tip = remote_tip(remote, branch)
             if tip is None:
                 continue
             found += 1
-            fetched = fetch(remote, branch, f"{TMP_NS}/tip")
+            fetched = fetch(remote, branch, f"{mine}/tip")
             if fetched != tip:
                 print(f"{remote}: refused: the branch moved while it was read ({tip[:12]} then "
                       f"{fetched[:12]}); run again", file=sys.stderr)
@@ -218,6 +303,9 @@ def main(argv: list[str]) -> int:
                            "which `git cherry` does not read, so a person decides")
                 else:
                     why = "it has work the integration branch does not"
+                hidden = merge_hidden(tip, target)
+                if hidden:
+                    why += f". The merge-tree test does not count: {hidden}"
                 print(f"{remote}: refused: {branch} at {tip[:12]} is not in {a.base_remote}/{into} "
                       f"({target[:12]}): {why}", file=sys.stderr)
                 refused += 1
@@ -226,7 +314,9 @@ def main(argv: list[str]) -> int:
                 print(f"{remote}: would delete {branch} at {tip[:12]} (integrated: {how}); "
                       "pass --delete to delete it")
                 continue
-            p = git("push", "-q", remote, "--delete", branch, check=False)
+            # deletes only the tip that was judged: the remote refuses if the branch has moved since
+            p = git("push", "-q", f"--force-with-lease=refs/heads/{branch}:{tip}", remote,
+                    f":refs/heads/{branch}", check=False)
             if p.returncode != 0 or remote_tip(remote, branch) is not None:
                 print(f"{remote}: refused: the deletion did not take: "
                       f"{(p.stderr or p.stdout).strip() or 'the branch is still listed'}", file=sys.stderr)
@@ -234,14 +324,14 @@ def main(argv: list[str]) -> int:
                 continue
             print(f"{remote}: deleted {branch} (was {tip[:12]}, integrated: {how}); ls-remote "
                   "confirms it is gone")
-        if not found:
+        if not found and not refused:
             print(f"git-branch-gone: no remote has {branch}; nothing to do")
         return EXIT_REFUSED if refused else 0
     except Usage as e:
         print(f"git-branch-gone: {e}", file=sys.stderr)
         return EXIT_USAGE
     finally:
-        for ref in (f"{TMP_NS}/into", f"{TMP_NS}/tip"):
+        for ref in (f"{mine}/into", f"{mine}/tip"):
             git("update-ref", "-d", ref, check=False)
 
 

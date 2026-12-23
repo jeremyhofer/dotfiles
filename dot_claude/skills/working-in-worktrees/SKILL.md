@@ -232,7 +232,9 @@ free a worktree whose branch holds work that isn't on the target. Stand where th
    or `git worktree remove <path>` for a worktree with no branch. Never `-y`, `-D`,
    `-f`/`--force` or `--reap`. `rm -rf` is only for scratch under `$TMPDIR` (skill `scratch-copies`).
 5. **Delete the branch on every remote it reached.** Do it only with the human's yes, or once Git
-   reads it as merged: `git push <remote> --delete <branch>`. Confirm with `git ls-remote`.
+   reads it as merged: `git-branch-gone <branch> --delete`. It deletes only a tip that it finds
+   integrated, and confirms with `git ls-remote`. Where it isn't installed, or it refuses, the deletion
+   is the person's call.
 
 If the person's removal is refused, or a leftover must be forced, read `references/removing.md`
 first: the forced removal is the person's too, after `git-snapshot --untracked -C <path>`.
