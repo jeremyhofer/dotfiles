@@ -210,7 +210,8 @@ Run `wait $p1 $p2` on the ids you started, never a bare `wait`. Instead of a lon
 (`Blocked: sleep …`), run a command with `run_in_background: true`, and wait for a condition with a
 background `until <check>; do sleep 2; done`. **Never find or wait on a process with
 `pgrep -f '<pattern>'`**; wait on a lock directory, pid or result file, ledger line or the tool's own
-`status` verb. Full text: `references/waiting.md`.
+`status` verb. A subagent whose definition says to wait inside one command does that in the
+foreground, with a counter in the loop's condition. Full text: `references/waiting.md`.
 
 ## 18. LOUD — `rm` on a path built from a variable is refused, and should be
 

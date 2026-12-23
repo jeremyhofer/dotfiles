@@ -412,7 +412,7 @@ out=$("$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
 printf '\n== stage runs the configured check on the draft ==\n'
 setup
 CHK="$TMP/case/check"
-printf '#!/bin/sh\nprintf "%%s\\n" "$1" > "%s"\ngrep -q BADWORD "$1" && { echo "draft.md:3: BADWORD ==> fixed"; exit 1; }\nexit 0\n' "$TMP/case/checked" > "$CHK"
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" > "%s"\ncp "$1" "%s"\ngrep -q BADWORD "$1" && { echo "draft.md:3: BADWORD ==> fixed"; exit 1; }\nexit 0\n' "$TMP/case/checked" "$TMP/case/seen" > "$CHK"
 chmod +x "$CHK"
 export FLEET_STAGE_CHECK="$CHK"
 SRC="$TMP/case/draft.md"; handoff "$SRC" ''; printf 'a BADWORD in it\n' >> "$SRC"
@@ -424,8 +424,10 @@ staged=$(find "$STG" -name '*-beta-canonical-*.md')
   || bad "staged a draft its check refused" "rc=$rc: $out"
 has "$out" 'BADWORD ==> fixed' && has "$out" "$CHK" \
   && ok "prints the check's own findings and names the check" || bad "the refusal hides what failed" "$out"
-[ "$(cat "$TMP/case/checked" 2>/dev/null)" = "$SRC" ] \
-  && ok "hands the check the draft's path" || bad "the check was not given the draft" "$(cat "$TMP/case/checked" 2>/dev/null)"
+given=$(cat "$TMP/case/checked" 2>/dev/null)
+[ "$given" != "$SRC" ] && [ "${given##*/}" = "${SRC##*/}" ] && [ ! -e "$given" ] && cmp -s "$TMP/case/seen" "$SRC" \
+  && ok "hands the check a copy of the draft, under its name, and removes it" \
+  || bad "the check was not given a copy of the draft" "$given"
 handoff "$SRC" ''
 out=$("$TOOL" stage beta-canonical "$SRC" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ -n "$(find "$STG" -name '*-beta-canonical-*.md')" ] \
@@ -940,6 +942,9 @@ ln -s "$TMP/case/victim" "$STATE/alpha-canonical.handoff"
 out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -ne 0 ] && cmp -s "$TMP/case/victim" "$TMP/case/victim.orig" && has "$out" 'could not rewrite the pointer' \
   && ok "place leaves the link's target alone and says so" || bad "wrote through the pointer link" "rc=$rc: $out; $(cat "$TMP/case/victim")"
+[ ! -e "$AO" ] && [ "$(commits)" = 1 ] && [ -f "$STG/$P1" ] \
+  && ok "...and refuses before anything is written: no placed file, no commit" \
+  || bad "placed a handoff whose pointer it could not rewrite" "rc=$rc: $out"
 
 printf '\n== a link planted as the follows record is never written through ==\n'
 setup

@@ -1,6 +1,6 @@
 ---
 name: running-the-fleet
-description: Use when you are the director, or another session that coordinates the fleet, and need a tool for it. That covers seeing what every seat is doing and how full its context is, giving a seat an order, starting, refreshing or following a seat, stopping work, waiting and being woken (`fleet-wait`), the timing slot (`fleet-slot`), the load on a machine (`machine-snapshot`), the last apply (`apply-status`), usage (`claude-usage-report`) and the weekly report (`fleet-readout`). Fires on "what are the seats doing", "start a seat", "give it an order", "who holds the slot", "what is loading the machine", "did the apply land", "how much usage is left", "write the weekly report". It names the tool for each job and what that tool does today. Each tool's `--help` has the rest.
+description: Use when you are the director, or another session that coordinates the fleet, and need a tool for it. That covers seeing what every seat is doing and how full its context is, giving a seat an order, starting, refreshing or following a seat, stopping work, waiting and being woken (`fleet-wait`), the timing slot (`fleet-slot`), the load on a machine (`machine-snapshot`), the last apply (`apply-status`), usage (`claude-usage-report`), the weekly report (`fleet-readout`), and why a seat is idle. Fires on "why is this seat idle", "what are the seats doing", "start a seat", "give it an order", "who holds the slot", "what is loading the machine", "did the apply land", "how much usage is left", "write the weekly report". It names the tool for each job and what that tool does today. Each tool's `--help` has the rest.
 ---
 
 # Running the fleet: the director's tools
@@ -9,6 +9,11 @@ A **seat** is a long-running named session that looks after one project. The **d
 coordinates the others. This page is sorted by what the director needs to do. For each job it names the tool and says what
 the tool does today. Read a tool's `--help` before you use it for the first time: it is the full reference, and this page
 only says where to start.
+
+A deny rule matches how a command starts, not what it does. So it denies `--help` too, as for
+`dotfiles-apply --help` or `wt remove --help`. Read the help text in the tool's own file instead, as a
+command by itself. For a compiled program such as `wt`, read its documentation. The deny rules stay
+as they are.
 
 Where a job has its own skill, the line points to it: `canonical-takeover` (starting and stopping a seat),
 `parking-and-handoff` (following a park), `fleet-messaging` (messages and the wake-up) and `handing-over-work` (the form of an
@@ -68,13 +73,14 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   config can add names), else the request is refused naming the key. A `resume` takes none. The audit line names each one, and holds each id and name whole. An id or a name over 128 characters is refused. Its refusal's line holds the first 128, marked `id_cut` or `name_cut`, and so does the line of a withdrawn file with such an id or a name.
 - `request cancel <id|name>` withdraws a request the runner has not picked up. A second request for a seat that already
   has one queued is refused.
-- The runner refuses a stale request (older than 10 minutes), more actions for one seat per hour than
-  `request-limit-canonical` allows, and a start, refresh or resume once 7-day usage passes 85%. Its result and an audit line are written for each request.
+- The runner refuses a stale request: one older than 10 minutes, even if it waits for a busy seat. It refuses more
+  actions for one seat per hour than `request-limit-canonical` allows, and a start, refresh or resume once 7-day usage passes 85%. Its result and an audit line are written for each request.
   The 85% refusal holds for every requester except those in `request-any` (the default is `director-canonical`;
   the config can add names). A request from those names is never refused for
   usage.
-- A stop or a refresh of a seat that is working waits until the seat is idle. So does one for a seat a human prompted in
-  the last 5 minutes, unless the seat recorded its handoff after that prompt.
+- A stop or a refresh of a seat that is working waits until the seat is idle, or is refused as stale. One for a seat a
+  human prompted in the last 5 minutes waits too, unless the seat recorded its handoff after that prompt. That hold adds
+  5 minutes to the stale limit.
 - `refresh` starts a seat again from its handoff, and `up` starts one that is missing. Both are behind the handoff gate: a seat
   that did not park is refused. Skill `canonical-takeover` has the sequence. Never pass `--force` or `--stub` yourself.
 - While the human is actively working with a seat, ask the human before you refresh or stop that seat. Actively means the
@@ -83,8 +89,9 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   value. A prompt to the director moves the mark there, as the director is a seat for it. `status` shows a live mark as
   `present Nm`. `fleet-canonicals presence show` prints it, each clock start it read and each record it ignored.
   - It reads the human's typed prompts in each seat's transcript. It also reads the `set` and `clear` records that
-    each requester appends to its own folder under the request root. A message from another session, a seat's start
-    text and a compaction's resume turn are not typed prompts. Its clock starts at a typed prompt or a `set`. The mark
+    each requester appends to its own folder under the request root. A message from another session, a launch text,
+    the line an interrupted turn writes and a compaction's resume turn are not typed prompts. The text of a
+    `resume` that wakes a session still counts. Its clock starts at a typed prompt or a `set`. The mark
     ends 15 minutes after that start, or at a `clear` after it.
   - While a seat holds a live mark, `follow`, `request refresh` and `request down` for it are refused, and nothing is
     queued. The message names the seat and the mark's age. Ask again when it has ended. The runner refuses the same
@@ -103,9 +110,14 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 ## 3. Follow a seat that is parking
 
 - `fleet-canonicals follow <seat>` reads the seat's handoff for its "What follows this park" line, places the handoff,
-  and queues a refresh for (1) or a stop for (2) and (3). It refuses a seat that has not parked yet, and a seat whose line
+  and queues a refresh for (1) or a stop for (2) and (3). A seat has parked when its newest staged handoff has a "What follows this park"
+  line that `follow` can read; `status` alone doesn't show it. `follow <seat> --dry-run` checks that and queues nothing.
+  `follow` refuses a seat that has not parked yet, and a seat whose line
   says the human is working live with it. It also refuses a seat that holds a live presence mark (section 2). Pass `--human-ok` only on
   the human's own word: it passes both.
+- `follow` waits for the request's result, up to 900 s by default. A seat still working after 10 minutes gets the
+  request refused as stale: follow again once it is idle. If `follow` itself times out, the request stays queued, and the
+  runner serves or refuses it later. The default wait is longer than a command's 120-second limit, so run `follow` with `run_in_background: true`.
 - `follow` takes `--model`, `--effort` and `--compact-window` for the refresh, as `request refresh` does. Where the
   seat's last launch carried such an override and you give none, it refuses and names the flags that keep it.
   It refuses a partial set too, and names each flag left out. To refresh on the declared values, pass
@@ -169,6 +181,17 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
 `fleet-canonicals resume-at` starts no seat under a stop on everything. After you end that stop, start the seats that
 `fleet-canonicals status` names on its `resume-at HELD` line.
 
+**A hold for a dotfiles apply** is announced ahead.
+
+- The director sends it as a message to each running seat, at least 30 minutes before its start time. It says in a
+  second message when the hold ends: once the apply's suites have ended too. It is not a `fleet-stop hold`.
+  Until then it also stands in `standing-stops.md`, for a seat that starts during the hold.
+- From the notice, a seat starts no builder that can't finish before the hold.
+- A seat's running builders commit on their branches before the hold starts, or stage where the commit fails.
+- Every suite of the private dotfiles repository runs against the base commit about to be applied, before the hold
+  starts. The apply waits for that run to pass.
+- A hold for a security fault or lost data starts at once.
+
 ## 5. Wait, and be woken
 
 - A session that has no scheduling tool arms one `fleet-wait` through its Bash tool's background mode, since a background
@@ -199,18 +222,58 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
     subagent running, parks and refreshes now. A working seat finishes its current step, then parks, never mid-run.
   - `context-critical-pct` (default 35), the critical level, is the hard limit. Get a seat parked before it reaches
     this level. A seat at this level stops its step at once in a clean state, waits for no new result, and parks. If the
-    human is working in the seat now, ask first. Stop every subagent; a builder stages its work first.
-  - Never refresh a seat with live delegates, since a refresh ends them. When such a seat nears its context maximum,
-    tell the human to run `/compact` in it.
+    human is working in the seat now, ask first. Stop every subagent; a builder commits its work first, or stages it
+    where the commit fails.
+  - Never refresh a seat with live delegates, since a refresh ends them. `follow` and `request refresh` don't check for
+    them: read the seat's handoff (`fleet-canonicals handoff <seat>`), or ask the seat, first. When such a seat nears its
+    context maximum, tell the human to run `/compact` in it.
   - A private layer may set its own values for these keys. The defaults hold where it sets none.
 - On each wake, read its lines, sweep what they name, then arm the next one. Keep one armed at a time, and stop it
   (`TaskStop`) before you park or refresh. `fleet-wait --armed` lists what is armed.
 - On each wake, also run `sandbox-route-scan --since <date>` bare, with the date of your last scan. It reads only. A finding
-  means stop, and tell the director. Do not remove or change what it names.
+  means stop your own work and tell the human (a seat tells the director). Do not remove or change what it names.
 - A Healthchecks check going `down` reaches the alerts copy through ntfy and wakes the wait. A check in `grace`
   sends no notification, so run `hc-status --problems` on each wake.
 - `--heartbeat-only` wakes only at the deadline, for a session that other sessions' traffic should not cost a turn.
 - Skill `fleet-messaging` has the hub's side of waking.
+
+## Why is this seat idle?
+
+Don't ask only whether a seat has work. Ask why it is idle, and whether it has nothing at all that it may work on.
+
+A seat takes the steps before it goes idle. The director checks its reason at each wake, and before each report to the
+human that calls a seat idle. When the reason doesn't hold, the director runs the steps. It thinks them through for that
+seat, lifts what step 2 allows and orders the seat to do the rest. It never lands, builds or drafts in the seat's
+project itself.
+
+Section 5's context levels come first. At a level where a waiting seat parks, the seat parks and gives
+its reason in its handoff.
+
+1. **Land first.** What has the seat built and not landed, and what does each branch wait for? Split off the part that
+   waits for nobody, and land it as its repository or launch lines rule. Where that rule wants the director's word, ask
+   for it and name the branch: that is the usual wait. The director looks first at the branches that wait on the
+   director's word. It answers all of them in one message.
+2. **Test the wait.** Who set it (the human, a rule, a date or the director), and does it still stand? The seat reports a
+   wait whose reason or date has passed to whoever set it. Only the director lifts one, only its own, and only once that
+   reason or date has passed. A wait set only to keep a planned sequence is no reason. Never lift a security stop, a wait
+   that protects data or one the human set.
+3. **Resequence.** Can the work behind the wait be built on a branch, or cut loose from it? Can one step of the human's
+   free more if it comes earlier?
+4. **Start the next agreed piece:** one already in the register's order (`INTENT.md`), the next first. A stream is
+   work with its own branch. While two or more of the seat's branches wait to land, start no new stream. Take work that
+   needs no new branch: a review, a design, a measurement or a fix on those branches.
+5. **Prepare.** Draft the goals page or the decision that frees the most work. A goals page puts a big piece of work's aims
+   to the human. At most three pages for each project wait for the human. Where three already wait, draft none.
+6. **Only then is it idle.** Give a reason with four parts: the task, what it waits for, what was tried, and when to look
+   again. "Waits on the human" alone is no reason: name the act, the question or the page that is waited for. If what it
+   waits for can't come before the next morning, park with line (2) and name the return. Section 3
+   has the stop that follows.
+
+A seat that stays up sends the reason in a message to whoever its launch lines name for its reports. A seat that parks
+writes it in its handoff, below the line that opens "What follows this park". The rules for that line are under the
+heading "What follows the park" in skill `parking-and-handoff`. The director reads the reason in the message or the
+handoff. Where it went to a program manager, that seat passes it on, or the director asks that seat. Where the director
+finds no reason, it asks the idle seat.
 
 ## 6. The timing slot, and the load on a machine
 
@@ -219,7 +282,7 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
 - `fleet-slot status` shows the holder, the queue, the last slots and the machine's load. A grant made under load says
   `GRANTED-UNDER-LOAD`.
 - `fleet-slot request <holder> --minutes N --what TEXT` joins the queue. `release <holder>` ends a slot or withdraws a request.
-  `grant <holder>` is for arbiters only.
+  `grant <holder>` is for arbiters only; `fleet-slot status` names them.
 - While a timing run holds the slot, heavy work that is not timed runs `fleet-slot wait -- COMMAND`: it waits for a free slot and
   a quiet machine, and never takes the slot. Reading, writing and planning never wait.
 - `machine-snapshot now` shows what is loading the machine: the busiest processes, stalled tasks and sessions.
@@ -239,7 +302,8 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
 - `ntfy-inbox` is the local copy of the alerts, `alert-digest` shows what is new since a reader last looked, and
   `hc-status` shows the monitored checks. A machine's own skill says what each alert asks of a session.
 - `apply-status` prints this machine's dotfiles applies: the time, the instance, the event and the head. `apply-status wait
-  --since <time>` blocks until an apply lands. Do not hand over an apply while a machine runs a CI build.
+  --since <time>` blocks until each instance has a `deployed` or one is `refused`, or for 30 minutes; the apply's later
+  suites may still run then. Do not hand over an apply while a machine runs a CI build.
 
 ## 8. Usage and the weekly report
 

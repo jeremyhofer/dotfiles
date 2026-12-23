@@ -47,7 +47,7 @@ avoids:
 
 - "Attempted to open socket that exceeds the maximum socket length": a fallback socket in a nested checkout.
 - "The Nx Daemon for '<two>' received a message from a different workspace ('<one>') and refused to
-  process it": two workspaces share one `NX_SOCKET_DIR`. Where a daemon is wanted in a sandbox, give
+  process it": two workspaces share one `NX_SOCKET_DIR`. Where a daemon is wanted in a sandbox (up to Nx 24.0.2), give
   each checkout its own directory (`NX_SOCKET_DIR="$TMPDIR/nxs-<checkout>"`).
 - From Nx 24.0.3, "/ sits above the configured directory and belongs to another user (uid 65534)":
   no socket directory passes inside a bubblewrap sandbox.
@@ -91,6 +91,10 @@ Read `references/cache-and-graph.md` to check whether a checkout's graph is stal
 
 An *input* is anything whose change must invalidate the cache; an *output* is what Nx stores and
 restores. An undeclared input is not an error: the task replays a stale result.
+
+**A cached check that reads a setting outside the workspace names it as a runtime input**. Without that
+input, the task replays an old pass after the setting changes. For a registry in the user's npm
+config, the input is `{"runtime": "npm config get @scope:registry"}`.
 
 **Legacy `affected` (`affected.legacy: true`) selects a project when the changed file is under its
 root, or matches a `{workspaceRoot}` input declared by any of its targets.** A file that changes
@@ -209,8 +213,8 @@ edge, or atomize a target.
 
 **A registry round trip (publish to a local registry, install back) needs the public registry in the
 command's allowed domains.** Without
-the grant the sandbox proxy answers E403. That is an environment fault, not a defect in the package:
-stop and report the missing grant instead of retrying or routing around the proxy.
+it the sandbox proxy answers E403, an environment fault and not a defect in the package. In auto mode,
+re-run with the registry in `allowed_domains`. If it is still refused, stop and report it.
 
 **Never run Nx in the dotfiles base with `SANDBOX_RUNTIME` removed or changed** (`env -u
 SANDBOX_RUNTIME`, `SANDBOX_RUNTIME=`). A sandboxed run without it writes a cache

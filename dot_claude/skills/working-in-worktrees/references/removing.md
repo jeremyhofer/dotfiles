@@ -2,7 +2,9 @@
 
 This page holds the section 'Removing it' of the skill, whole, with the scripts and the measurements, moved from SKILL.md without rewording. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
 
-Only when its stream is finished, its work is on the target branch, and you are not inside it.
+Only when its work is on the target branch, you are not inside it, and no session will write in it
+again. No session will once its stream is finished, or after you park. A park does not free a worktree whose branch holds work
+that isn't on the target.
 Under a pull-request route the stream finishes when the pull request merges; keep the worktree until
 then for review changes, and expect the server may already have deleted the remote branch. Run these
 from where the layout says to stand.
@@ -11,6 +13,11 @@ from where the layout says to stand.
    cherry-picked work, use `git cherry -v <target> <branch>`: a `-` line is a commit whose change is
    already on the target, a `+` line is one that is not. An ancestry check reports every
    cherry-picked branch as unlanded.
+
+   A squash of two or more commits shows `+` lines though its work landed:
+   - `worktree-removable` keeps such a branch, so its list never names it.
+   - Check the merged pull request. Then, when a list is due, hand over
+     `wt remove --no-hooks --foreground <branch>` itself, to the same seat or person.
 2. **Prove nothing in it exists only there**, gitignored files included:
 
    ```sh
@@ -21,20 +28,29 @@ from where the layout says to stand.
 
    Move anything it prints somewhere durable first.
 3. **Prove it is clean**: `git -C <path> status --porcelain` prints nothing but the sandbox's
-   placeholders (below). Staged, unstaged and intent-to-add (`git add -N`) leftovers all make the
+   placeholders (`references/sandbox-session.md`). Staged, unstaged and intent-to-add (`git add -N`) leftovers all make the
    removal refuse, and they are exactly what that refusal exists to surface. In a worktree you made,
    resolve every line by committing it to the branch, or by reviewing it and reverting it. In one
    another session left behind, revert nothing you did not write: report what is there and hand it
    to the person.
-4. **Leave it, then hand the removal to the person.** A session that entered it leaves with
-   ExitWorktree, action `keep`; never ExitWorktree's `remove`, which refuses inside the sandbox and
-   does not go through worktrunk. A session can't remove a worktree: the base grants no sandbox
-   exclusion for a removal, so one runs sandboxed and stops halfway (`.git/worktrees` is read-only
-   there, and git counts an ignored placeholder as clean), and `claude-worktree-hook` refuses it in
-   every form. The removal is the person's, run in their own terminal. Run `worktree-removable` (it is
-   read-only: it lists each removable worktree with the command for their terminal) and hand its
-   commands to your program manager (the session that gives you your work; with none, the person).
-   The commands it prints:
+4. **Leave it, then hand the removal over.** A session that entered it leaves with ExitWorktree
+   `keep`.
+
+   Never use ExitWorktree's `remove`: it refuses inside the sandbox and does not go through
+   worktrunk. A session can't remove a worktree, because the base grants no sandbox exclusion for a
+   removal. A removal run sandboxed stops halfway, since `.git/worktrees` is read-only there and git
+   counts an ignored placeholder as clean. `claude-worktree-hook` refuses it in every form.
+
+   The removal is the person's, run in their own terminal. SKILL.md, Removing it, step 4, says when a
+   removal list is due, what to hand over and to whom. What `worktree-removable` (read-only) prints:
+
+   - A sandbox hides processes. There it prints NO REMOVAL COMMANDS, names what it could not check,
+     and gives `worktree-removable <repo>`.
+   - Outside a sandbox, it lists each removable worktree with its command.
+   - Under a command, "its reflog alone holds N commits" names what the branch's removal loses. Read
+     those commits (`git show <id>`), and send the line with `worktree-removable <repo>`.
+
+   The commands it prints in the person's terminal:
 
    ```sh
    wt remove --no-hooks --foreground <branch> --format=json
@@ -57,8 +73,9 @@ from where the layout says to stand.
    reading that counts. A managed machine reported the same removal failing with `EPERM` on the
    entered worktree's `.claude/` (2026-12-11, platform and build not recorded). The base no longer
    exempts the removal, so a session does not repeat it: the person removes the worktree from their terminal.
-5. **Delete the branch on every remote it reached** (`git push <remote> --delete <branch>` for each),
-   then confirm with `git ls-remote`. A branch only ever local needs nothing.
+5. **Delete the branch on every remote it reached.** Do it only with the human's yes, or once Git
+   reads it as merged: `git push <remote> --delete <branch>` for each. Confirm with `git ls-remote`.
+   A branch only ever local needs nothing.
 
 If a removal is refused and you cannot see why, stop and hand it to the person, with the exact plain
 command to run. Do not look for a way around the refusal.
@@ -74,5 +91,5 @@ A session can't remove a worktree: the base grants no sandbox exclusion for a re
 sandboxed and stops halfway (`.git/worktrees` is read-only there), and `claude-worktree-hook`
 refuses it. The removal is the person's, run in their own terminal.
 
-If the person's removal is refused and you cannot see why, run steps 1 to 3 again and hand over the
-refusal with the command `worktree-removable` printed.
+If the person's removal is refused and you cannot see why, repeat steps 1 to 3. Then hand over
+the refusal and the command they ran.

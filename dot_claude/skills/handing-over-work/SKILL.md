@@ -128,10 +128,14 @@ The cost is known and accepted: a small mistake will sometimes get through.
 
 - Use the agent made for the job: `finder`, `researcher`, `builder`, `checker`, `critic` or `cold-reader`. It already has its
   instructions, its model and its form, so give it only an order.
+- An order names no co-author line, and no model for one: a builder uses the line that its own reminder gives.
 - If none of them fits, or the work needs no judgment, use a general agent and name its model. Use Haiku for work that needs no
   judgment, such as renaming. Use Sonnet for most work. Use Opus to make a design, or for a fault that nobody can explain.
 - Give it no more than it can finish in about 250,000 tokens, which is about 30 long decision records read and written up. Start
   pieces that don't depend on each other at the same time.
+- Send a finished builder its next job by message while its context has room.
+- Give no worktree to a subagent that only reads. Each start or end of a worktree subagent adds the
+  sandbox description, about 11 KB, to your context again.
 - When it has reported, stop anything it left running, unless the report says why that must go on. If it ends without a report,
   check what it changed before you start another.
 

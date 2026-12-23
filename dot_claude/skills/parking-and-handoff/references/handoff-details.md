@@ -18,7 +18,8 @@ an edge the page does not cover. Headings follow the page's. Path:
 
 - **Step 1, the worktree.** The primary checkout is the directory the declared launch starts in
   (`canonicalLaunchDir`). Never park from a worktree entered mid-session.
-- **A kept worktree.** Enter it by path (`EnterWorktree` with `path`) before you commit in it.
+- **A kept worktree.** In the session that made it, enter it by path (`EnterWorktree` with `path`)
+  before you commit in it. A later session never writes in it.
 - **Step 1, the audit's limit.** Under the Bash sandbox the PID namespace is isolated, so `ps` sees only
   the sandbox and a session cannot enumerate its own OS descendants.
 - **A watch promised to a peer** ("X is armed and I'll tell you the moment Y") outlives the session in
@@ -27,8 +28,8 @@ an edge the page does not cover. Headings follow the page's. Path:
   carries forward fails silently: the peer goes on waiting for a message that never comes.
 - **Decision procedure for what is running.** At a natural stopping point, kill it: nobody is waiting
   for its result. A leftover that only served a finished step, or whose parent has ended, is residue: kill it. Meaningful work
-  still going, when the park only protects the main session against a usage limit: let it run.
-  Killing it spends finished work to save nothing.
+  still going at a checkpoint, where the session stays up: let it run.
+  Killing it spends finished work to save nothing. A refresh or a stop ends it, a builder included.
 - **Subagents** are listed by `ListAgents` where it exists; it also lists peer sessions, which are not
   yours to stop. Background jobs (`run_in_background`, `Workflow`) are ones you issued and hold ids
   for, so this is something you know, not something to discover.
@@ -37,10 +38,10 @@ an edge the page does not cover. Headings follow the page's. Path:
   pushed; each scratch tree outside its temporary root (a scratch clone, a probe run directory). The
   seat that made a thing removes it once the work that needed it has landed, in this sitting, except
   a worktree, which a session can't remove:
-  - the worktree: the removal is the person's, in their own terminal. Run `worktree-removable` in the
-    owning checkout and hand its commands to the seat you report to (your launch lines name it), which passes them to the human. With no
-    such seat, give them to the human. The handoff
-    names each leftover worktree with its command (skill `working-in-worktrees`);
+  - the worktree: the removal is the person's, in their own terminal (skill `working-in-worktrees`).
+    The handoff names each leftover worktree. When a removal list is due, what to hand over and to
+    whom: skill `working-in-worktrees`, "Removing it", step 4. The seat you report to passes the
+    command to the human.
   - the remote branch: `git-branch-gone <branch> --delete`, then confirm with `git ls-remote`;
   - one it keeps goes into the work's tracker entry with its reason; one it cannot remove goes in with
     what blocks it, for whoever can;
@@ -76,6 +77,9 @@ context gate. At the gate he may be typing his answer, so that park keeps the ma
   checkpoint`, and never overwrites a staged file; `place` puts it in the handoffs directory as `<name>.md`. Staging needs your Bash sandbox to write `$FLEET_STATE` (default
   `~/.local/state/fleet-canonicals`), not the handoffs repository. Where `stage-check` is configured,
   it runs the handoffs repository's commit gates on the draft and refuses with their findings.
+- When `stage`, `handoff --set` or `place` refuses a link, look at the path it names (`ls -li`). Tell
+  the human who made it, if you can tell. Remove it when nobody meant it, then run the command again.
+  `place` stops only that seat (NOT-PLACED) and places the others.
 - A real word the spelling check refuses, such as a file name, passes when its line ends with
   `<!-- codespell:ignore <word> -->`.
 - While the hub's `follow` places and queues your last park, `stage` waits for it, at most 60 s, then
@@ -140,6 +144,8 @@ staged file's name carries local `HHMM` after the date, as `stage` writes it.
 #### State goes in the entry, and nothing is deferred to another handoff
 
 Put the state of each piece of work in its register entry, with any branch that isn't merged and anything you promised another seat, and for work in phases the plan's path and current phase. Then write the handoff, which only points to the entries. **Don't copy anything from the handoff you started from.** If it still matters, put it in the entry it belongs to. If it belongs to no entry, finish it, add an entry for it, or drop it.
+
+For a branch that isn't merged, the handoff names the branch and its commit. It never names a worktree as the place to go on. A next step that publishes, sends or deletes names the check that shows it is still to do.
 
 **Never send the successor to an earlier handoff**: not "the 13:17 handoff stands except where this
 one updates it", not a file name of an earlier park. A handoff names no other handoff; Git history is

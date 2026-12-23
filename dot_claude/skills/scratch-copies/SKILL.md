@@ -25,16 +25,18 @@ sanctioned place:
 
 ```sh
 big="$HOME/.cache/agent-scratch/$(basename "${CLAUDE_CODE_TMPDIR:-c-adhoc-$$}")"
-mkdir -p "$big"
+mkdir -p "$big" && echo "$big"
 ```
+
+Without that variable the name can differ at each call, so use the printed path.
 
 - **Name it for the session's `/tmp` root** (`$CLAUDE_CODE_TMPDIR`, a `c-*` directory, when a launcher
   set one): `claude-scratch-hook` removes exactly that folder when the session ends.
-- **Delete it yourself when the result is recorded.** Deleting under `~/.cache/agent-scratch/` is
+- **Delete what you put in it when the result is recorded.** Subagents share it. Deleting under `~/.cache/agent-scratch/` is
   allowed where a guard restricts `rm`; the rest of `~/.cache` is not scratch and stays protected.
 - **Never put it anywhere else under `~/.cache`**: nothing cleans an arbitrary folder there, and an
   agent may not be allowed to delete it, so the cleanup lands on a person.
-- **Clean only what you created while anything you dispatched still runs.** A session and its
+- **Clean only what you created while anyone who shares it still runs.** A session and its
   subagents share one temp directory, so a sweep by age or by name pattern (`-mmin +30`, `vitest-*`,
   `playwright_*profile-*`, `nx-native-file-cache-*`) deletes a running builder's live files, and its
   next test fails far from the cause ("Failed to fetch dynamically imported module"). Clear shared
@@ -65,7 +67,7 @@ pinned by every snapshot taken while it existed.
 The shared clone (inside a sandboxed session, 2026-12-06), worktree, `git archive`, manifest and
 prune recipes were run and checked; the pnpm row is
 from pnpm's documented design, not measured here. Put each task's scratch in one directory so a single delete
-removes it: `work="$TMPDIR/<task-name>"`.
+removes it: `work="$TMPDIR/<task-name>"`, or the folder your agent definition has you make.
 
 | You need | Do | Cost |
 | --- | --- | --- |
@@ -118,5 +120,6 @@ the sandbox it works, but it still changes the shared repository config, which i
 - `rm -rf "$work"` once the numbers, diffs or logs you needed are written down somewhere durable.
   If it held a worktree, run `git worktree prune` in the repository afterwards.
 - If a parent agent may need to re-check your result, keep only the smallest thing that lets it do
-  so (a manifest, a log, a report), say where it is, and say who deletes it.
+  so (a manifest, a log, a report), say where it is, and say who deletes it. Where your agent definition
+  says that a report names no scratch path, keep it in the folder your order names, and give its file name.
 - Check your footprint before handing back: `du -sh "$work"`.

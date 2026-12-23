@@ -2689,12 +2689,15 @@ class Provenance:
         (hp / "elsewhere" / "notes.md").write_text("stray\n")
         os.symlink(hp / "elsewhere" / "notes.md", hp / "st" / "handoff-staging" / "one-link.md")
 
-    def plaunch(self, path, noconf=False):
+    def plaunch(self, path, noconf=False, by_hand=False):
         """Record <path> as one-canonical's handoff, run `up`, and return "launched" or what it said
         instead. With noconf, no handoffs directory is configured, as on a machine without one."""
         hp = self.hp
         d, search = ("", "") if noconf else (hp / "tree" / "handoffs", hp / "tree")
-        self.fx.run("handoff", "one-canonical", "--set", path, env={"FLEET_STATE": hp / "st"})
+        if by_hand:
+            (hp / "st" / "one-canonical.handoff").write_text("%s\n# set-at %d\n" % (path, int(time.time())))
+        else:
+            self.fx.run("handoff", "one-canonical", "--set", path, env={"FLEET_STATE": hp / "st"})
         (hp / "args.log").write_text("")
         # --force: where the handoff sits is the subject here, not its freshness, and the seat has no row
         # and no transcript (the gate would otherwise accept only init's first-launch handoff).
@@ -2732,7 +2735,8 @@ def test_a_launch_names_only_a_handoff_inside_the_handoff_trees(fx, prov):
         "outside handoff: %s" % r)
     r = prov.plaunch("%s/st/handoff-staging/../../elsewhere/notes.md" % hp)
     chk(r != "launched" and "outside the handoff directories" in r, "a path that climbs out of staging with .. is refused", ".. escape: %s" % r)
-    r = prov.plaunch(hp / "st" / "handoff-staging" / "one-link.md")
+    # `handoff --set` refuses to record a link, so this pointer is written by hand, as a planted one would be.
+    r = prov.plaunch(hp / "st" / "handoff-staging" / "one-link.md", by_hand=True)
     chk(r != "launched" and "symbolic link" in r, "a symlink in staging is refused, wherever it points", "symlinked handoff: %s" % r)
     (hp / "tree" / "handoffs" / "one-placed.md").write_text("placed\n")
     r = prov.plaunch(hp / "tree" / "handoffs" / "one-placed.md", noconf=True)

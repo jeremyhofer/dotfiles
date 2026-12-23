@@ -69,6 +69,96 @@ secrets. Most machines need nothing.
 - A suite that skips for want of an asked path names the variable it needs.
 - The first run after this change replays no recorded pass, so it takes longer.
 
+## 2026-12-23 (skills and agents: a seat says why it is idle, and a stream keeps one branch; nothing to do)
+
+Nothing to do.
+
+- `running-the-fleet` gains the section "Why is this seat idle?": the steps a seat takes before it goes idle, the
+  reason it gives, and the director's check of it. `fleet-messaging` and `parking-and-handoff` point to it.
+- A stream of work keeps one branch name across sessions. A builder commits before a park, and the handoff names the
+  branch and commit. An order may name the stream's branch, and then the `builder` agent pushes it.
+- The `builder`, `checker` and `critic` agents each keep scratch files in their own folder.
+- The worktree, parking and fleet skills say when a removal list is due, how to follow a seat and how a hold for an
+  apply is announced. Smaller fixes are in the config, context-file, scratch, Nx, shell and handing-over skills.
+- The entry on the sandbox lock has a check that asks tmux whether its server is gone. If it says
+  `server exited unexpectedly`, run the check again.
+
+## 2026-12-22 (`worktree-removable` lists fewer worktrees; a sandboxed session gets no command; nothing to do)
+
+Nothing to do. `worktree-removable` listed worktrees that still held work.
+
+- **In use.** It keeps a worktree where a live process has its working folder or an open file, and
+  one that is locked. It keeps one that contains another worktree, and one with a rebase, bisect,
+  merge, cherry-pick or revert under way.
+- **Sandbox.** A sandbox hides processes. There the tool prints NO REMOVAL COMMANDS and why, names
+  the worktrees it could not check, and gives the command for your own terminal. An empty list there
+  does not mean that there is nothing to remove. A session hands you that one command, when a list is
+  due (skill `working-in-worktrees`, "Removing it").
+- **Pushed only.** A branch that is on a remote and not on the default branch is kept. So is a
+  branch whose two or more commits were squashed into one, and one with a merge commit that the
+  default branch lacks.
+- **No commit yet.** A worktree with no commit of its own is kept under "no commit yet", with its
+  age. For a branch, the evidence is its reflog or `land`'s new record. A commit older than the
+  worktree, or older than the branch's last reset, does not count.
+- **Detached.** A detached worktree is kept when its HEAD reflog holds a commit that the default
+  branch lacks. So is a worktree on a branch, when that commit is in no branch's reflog either.
+- **`land`** adds each branch it lands to `landed`, beside its `passed` ledger in the repository's
+  Git folder. It writes through no link and waits on no FIFO there; the land stands, and it says so.
+- **Ignored files.** A worktree that holds an ignored file or folder is kept, and the line names it.
+  Rebuilt ones such as `node_modules`, `.nx` and `__pycache__` don't count. An ignored folder
+  with no file in it keeps nothing.
+- **Hidden edits.** So is one with a file marked assume-unchanged, or a skip-worktree file that is
+  there. A sparse checkout is judged as before.
+- **Whitespace.** A commit that differs from the default branch only in whitespace is not landed.
+- **Other cases kept.** Two worktrees on one branch, and a copied branch with no commit of its
+  own. A missing or unreadable HEAD reflog, and a worktree that a process names by another path.
+- **Lost with the branch.** Under a removal command, one line names the commits that only the
+  branch's reflog holds, such as ones reset away. Read it before you remove.
+- **Git variables.** `GIT_DIR` and its kin in your environment no longer steer the checks.
+- **No answer.** A stat that does not come back, as on a dead network mount, is waited for a short
+  time. Then the worktree is kept, and the line says why.
+- **`land` with git variables.** Under a hook's `GIT_DIR`, a merge could move nothing and still be
+  reported and recorded as landed. `land` now refuses when the branch does not hold `HEAD`.
+- **The removal refusal** of `claude-worktree-hook` now asks a session for that one command.
+
+## 2026-12-22 (`stage`, `handoff --set` and `place` refuse planted links; nothing to do)
+
+Nothing to do, unless you link something inside the `fleet-canonicals` state folder yourself. A state
+folder that is a link, or that sits under one, still works, and so does a linked handoffs directory.
+
+These three commands now follow no symbolic link at a path they write or read below the state folder.
+They follow none at a handoff's name in the handoffs tree or at the draft either. They also refuse a hard link at a pointer
+or at a staged or stub handoff, and `place` refuses one at a seat's `<seat>.md`. `stage` and
+`handoff --set` name the path and write nothing. `place` stops only the seat that the link belongs to,
+passes over a link that is no handoff, and exits 1. A link at `<seat>.follows` stops no `stage`, which
+says that it did not record what follows the park.
+
+Before, a link that another session left there
+could carry a write, or publish a file, outside the folder.
+
+A link in the stub folder with a staged file's name holds that file back, and each later handoff of
+its seat with it. The line names the link and the command that moves it away. The
+NOT-PLACED line of a stopped seat says that a staged copy already committed can still be removed.
+
+The `stage-check` now gets a private copy of the draft, under the draft's file name. A check
+that reads files beside the draft no longer finds them.
+
+`fleet-canonicals --help`, under `place`, has the rule for links.
+
+## 2026-12-22 (a launch text no longer sets the presence mark; nothing to do)
+
+Nothing to do. `fleet-canonicals` no longer counts two texts as typed by a person, in the presence
+mark, in the 5-minute hold or in `status`:
+
+- the first prompt that `up`, `start`, `init`, `refresh`, `adhoc` or `resume --fork` passes, known by
+  a SHA-256 recorded in the state folder before the launch. At most 64 KiB of that record are read.
+  A lock on the folder keeps two launches at once from losing a digest;
+- the line Claude Code writes for an interrupted turn, `[Request interrupted by user]`.
+
+So a seat newly launched or interrupted no longer refuses `follow` for 15 minutes on that
+account. The text of a `resume` that wakes a session still counts. So does a launch text with one
+character added, and one launched before this change under standing stops.
+
 ## 2026-12-22 (one handoff file for each seat, `fleet-stop`, and the handing-over skills; ACTION where the handoffs repository gates its commits, where private skill text names `Supersedes` or a dated handoff name, and where a director's `standing-stops.md` holds what `fleet-stop` now holds)
 
 `place` now writes a seat's handoff to `<handoffs>/<seat>.md`, replacing the one before, and commits it. Git history is the

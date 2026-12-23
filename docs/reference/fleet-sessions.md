@@ -125,8 +125,9 @@ its own request folder (`$FLEET_REQUESTS/<director>/`). The director is the seat
 
 `fleet-canonicals` reads the file at every start, refresh, resume and ad hoc launch, so a change needs
 no apply. Its text opens the first prompt, above any order, handoff or task. It stands as written,
-between a BEGIN and an END line. Both carry a code drawn for that launch, so no line of the file can
-end the block early. A running session does not reread it: send it a new stop by message.
+between a BEGIN and an END line. Both carry a random code drawn for that start. So neither a line of
+the file nor a text below the block can end it early. A running session does not reread it: send it a
+new stop by message.
 
 With nothing to hold, the file says so. The prompt says that the stops could not be read when the file is:
 
@@ -180,6 +181,7 @@ say that, and it adds no name to the line.
 | `$FLEET_STATE/handoff-staging/YYYY-MM-DD-HHMM-<name>-park.md` (or `-checkpoint.md`) | `stage` | staged handoffs; `place` removes one only when its content is in a commit of the placed copy and no pointer names it | no |
 | `$FLEET_STATE/<name>.follows` | `stage` (a park) | the draft's "What follows this park" line, replaced by each park; `status` shows it beside the seat while it is stopped | no |
 | `$FLEET_STATE/stub-handoffs/YYYY-MM-DD-HHMMSS-<name>-stub.md` | `down`/`refresh --stub` | a generated "nothing to inherit" handoff; never placed | no |
+| `$FLEET_STATE/<name>.launches` (`adhoc.launches` for every ad hoc session) | `up`, `start`, `init`, `refresh`, `adhoc`, `resume --fork` without `--prompt` | a SHA-256 of each launch text, the last 5 (20 for ad hoc); mode 0600; the presence mark reads it | no |
 | `$FLEET_REQUESTS/<requester>/<id>.request.json` (default `~/.local/state/fleet-requests`) | `request` (written to a temp file, then renamed) | a queued lifecycle request: `id`, `time` (epoch seconds), `verb`, `name`, `reason`, `requester`. The folder is the requester: a seat may write only its own (its `--settings`, at launch), and a `requester` field naming anyone else is refused as forged | no |
 | `$FLEET_REQUESTS/<requester>/<id>.running.json`, `<id>.served.json`, `<id>.cancelled.json` | `serve-requests`; `request cancel` | the same request, while its verb runs, once it is done with, or once withdrawn; removed after seven days | no |
 | `$FLEET_REQUESTS/<requester>/<id>.result.json` | `serve-requests`; `request cancel` | the outcome (`done`, `failed`, `refused` or `cancelled`), the check that refused it, the verb's output; or `waiting`, with the time the wait began, while a request for a working session stays queued; removed after seven days | no |
@@ -208,7 +210,7 @@ The settings in the config file, each overridable by an environment variable for
 | `remote-control` | `FLEET_REMOTE_CONTROL` | `true`: `up`, `refresh` and `resume --fork` launch each canonical with `--remote-control <name>`, so it is reachable from the Claude app under its name; a canonical's manifest `canonicalRemoteControl` overrides it. A queued `resume` runs `claude respawn <id>`, which takes no other argument (Claude Code 2.1.319); whether a respawned session keeps Remote Control is unmeasured | `false`: no Remote Control |
 | `autostart-default` | `FLEET_AUTOSTART_DEFAULT` | `true` or `false`: whether a bare `up` (and `resume-at`) starts a canonical whose fleet-record entry sets no `canonicalAutostart`. A value other than true or false is reported and treated as true, so a typo never keeps a critical seat down | `true`: every canonical autostarts, as before the key existed |
 | `place-commit` | `FLEET_PLACE_COMMIT` | `true`: `place` commits the files it placed, and only those, in the repository holding `handoffs`; it never pushes | `false`: copies only |
-| `stage-check` | `FLEET_STAGE_CHECK` | an executable `stage` runs as `<check> <draft>` before staging; non-zero refuses the draft and prints the check's output. Point it at a script that runs the handoffs repository's blocking commit gates on the draft, so a draft that `place`'s commit would refuse is refused while its author can fix it. One that is not an executable file refuses every `stage` | no check |
+| `stage-check` | `FLEET_STAGE_CHECK` | an executable `stage` runs as `<check> <draft>` before staging. `<draft>` is a private copy of the bytes to be staged, under the draft's file name. A non-zero exit refuses the draft and prints the check's output. Point it at a script that runs the handoffs repository's blocking commit gates on the draft. Then a draft that `place`'s commit would refuse is refused while its author can fix it. One that is not an executable file refuses every `stage` | no check |
 
 The request queue's keys (no variable overrides them; names are space- or comma-separated, and a
 key set to nothing is an empty list, not the default):
@@ -403,6 +405,25 @@ than the launch directory and its repository root.
    before and after placing, and refuses when it changed. `stage` waits 60 s for the lock, then
    refuses with nothing staged. A lock file that is a symlink, has two links or is not a regular
    file refuses both. `request refresh` and a `place` run by hand take no lock.
+
+   **`stage`, `handoff --set` and `place` follow no planted link.** Every seat can write
+   `$FLEET_STATE`, so any of them can leave a symbolic link there. The three commands follow none
+   below `$FLEET_STATE`, at a handoff's name in the handoffs tree, or at the draft. `stage <name>
+   /dev/stdin` is the exception: it reads its own input. They also refuse a hard link at a pointer or
+   at a staged or stub handoff. `place` also refuses one at a seat's `<name>.md`.
+   `stage` and `handoff --set` name the path, write nothing and exit non-zero. A link at
+   `$FLEET_STATE/<name>.follows` stops no `stage`. It stages, and notes that it did not record what
+   follows the park. Each file is written under a temporary name and renamed into place. Links at or
+   above `$FLEET_STATE` and the handoffs directory are your own setup, and are followed.
+
+   `place` stops one seat at a link at its pointer or its staged handoff. It does the same for a link
+   at its `<name>.md` or its dated name in the handoffs tree. It prints NOT-PLACED for that seat,
+   places the others and exits 1. It passes over a link
+   that is no seat's handoff, also with exit 1. Under `--seat`, another seat's link does not stop it.
+   A link in the stub folder with a staged file's name holds that file back. So each later handoff of
+   its seat waits too, or the older one would replace it. The line names the link and the command.
+   A linked staging or stub folder stops the whole run. The `stage-check` runs on a private copy of
+   the bytes that get staged.
 4. Where the hub acts on parks, it runs `fleet-canonicals follow <name>`. `follow` places the
    handoff, then requests a `refresh` for (1) or a `down` for (2) and (3). Where the human acts on
    them, the human runs `fleet-canonicals refresh <name>`. The successor then reads the staged copy:
@@ -598,7 +619,7 @@ it holds after that day too until he has decided.
   park.
 - **High:** finish the current step, then park.
 - **Critical:** the hard limit. Stop the step at once in a clean state, wait for no new result, and park.
-  Stop every subagent; a builder stages its work first.
+  Stop every subagent; a builder commits its work first, or stages it where the commit fails.
 
 Before 2026-12-21 a seat parked from the watch level, at its next natural break. The director's sweep
 acts on the words of the three levels above. `fleet-wait` wakes at high and critical only, since watch
@@ -796,6 +817,27 @@ The mark has two sources. One is the human's last typed prompt in each seat's tr
 `status` shows as `user-active`. The other is the `set` and `clear` records that each writer appends to
 its own `<request root>/<writer>/presence.jsonl`. The writer is the folder, never a field, as for a
 request. So a seat's own-folder grant is all it needs, and no session gains access.
+
+A launch text is not a prompt. It is the first prompt that `up`, `start`, `init`, `refresh`, `adhoc`
+or `resume --fork` passes, and neither the mark nor the hold above counts it. The tool knows it by a
+record. Before the launch it writes a SHA-256 of the whole prompt to `$FLEET_STATE/<name>.launches`.
+A text with one character added or changed has another digest, so it counts as typed. Some texts have
+no record:
+
+- the text of a `resume` that wakes a session, and a `resume --prompt`, which count as typed;
+- a launch whose record could not be written, which counts as typed, and the tool says so in one line.
+
+One rule is older and stays. A launch prompt or an ad hoc opening with no stops above it is skipped by
+its opening, whatever follows it. Any seat can write `$FLEET_STATE`, so the record is read only for a
+text that opens as a launch text does. A session that can write `$FLEET_STATE` can still hide a typed
+message that opens like a launch text, by recording that message's digest.
+
+The record is read and written under a lock on `$FLEET_STATE`, so two launches at once both keep their
+digest. After 5 seconds the launch writes without the lock, and one of the two digests can then be
+lost: that launch text counts as typed. Only the first 64 KiB of a record are read.
+
+The line Claude Code writes for an interrupted turn
+(`[Request interrupted by user]`) is not a prompt either, unless typed text stands beside it.
 
 A compaction's resume turn is not a prompt. Claude Code writes it as a `user` entry marked
 `isCompactSummary`, and neither the mark nor the hold above counts it. So a compaction moves no clock,

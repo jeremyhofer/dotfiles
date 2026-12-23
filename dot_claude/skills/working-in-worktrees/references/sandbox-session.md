@@ -48,7 +48,10 @@ machine where Claude Code's hooks are not available, has none of them.
   command refuses cleanly instead. The base grants no sandbox exclusion for a removal
   (`git worktree remove`, `wt remove`), so a session never runs one, ExitWorktree's `remove`
   included, and `claude-worktree-hook` refuses every form. The removal is the person's step, in their
-  own terminal: run `worktree-removable` and hand its commands to your program manager.
+  own terminal.
+- **From a sandbox, hand over the command that lists.** `worktree-removable` cannot see processes
+  there, so it prints no removal. SKILL.md, Removing it, step 4, says when a removal list is due and
+  who gets the command.
 - **Write a document that names a removal command with the Write tool.** `claude-worktree-hook`
   reads a Bash command's text, so a heredoc or an `echo` that holds `wt remove` or
   `git worktree remove` is refused, as if it ran the removal. The Write and Edit tools pass no

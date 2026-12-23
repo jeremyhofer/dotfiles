@@ -18,6 +18,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 EXIT_REFUSED = 1
 EXIT_USAGE = 2
@@ -63,6 +64,8 @@ sandbox makes some, or in a directory without write permission): git would write
 stop, leaving it dirty. `status` reports the same. land never pushes.
 
 The ledger of passes is <git common dir>/land/passed: shared by every worktree, never committed.
+Beside it, `merge` adds each branch it lands to `landed` (the commit, the time, the branch), which
+worktree-removable reads: in the graph, a branch landed by fast-forward looks like a new one.
 
 exit codes:
   0  done (or, for status, `merge` would proceed)
@@ -150,6 +153,29 @@ class Repo:
         head = out(self.root, "rev-parse", "HEAD")
         with open(self.ledger, "a") as f:
             f.write(f"{tree} {now} {head}\n")
+
+    def record_landed(self, branch, head):
+        """The land stands whether or not this is written, so a failure only warns."""
+        path = os.path.join(self.common, "land", "landed")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            # no link followed, and no wait on a FIFO: any session that writes the repository's Git
+            # folder can plant either here
+            folder = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fd = os.open("landed", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             0o666, dir_fd=folder)
+            finally:
+                os.close(folder)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink > 1:
+                    raise OSError("not a plain file of one name")
+                os.write(fd, f"{head} {int(time.time())} {branch}\n".encode("utf-8", "surrogateescape"))
+            finally:
+                os.close(fd)
+        except OSError as e:
+            print(f"land: '{branch}' landed, but not recorded in {path}: {e}", file=sys.stderr)
 
     def checkout_of(self, branch):
         """The worktree path that has `branch` checked out, or None."""
@@ -405,7 +431,10 @@ def cmd_merge(repo):
         raise Refused("; ".join(problems))
     head, tree, tip = info["head"], info["tree"], info["tip"]
     where = repo.checkout_of(repo.branch)
-    msg = f"Merge branch '{out(repo.root, 'rev-parse', '--abbrev-ref', 'HEAD')}' into {repo.branch}"
+    # not --abbrev-ref, which answers heads/<name> where a tag shares the name
+    landing = git(repo.root, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+    landing = landing.removeprefix("refs/heads/")  # empty when detached
+    msg = f"Merge branch '{landing or 'HEAD'}' into {repo.branch}"
     if where:
         if repo.dirty(where):
             raise Refused(f"the worktree {where} has '{repo.branch}' checked out and is dirty; "
@@ -427,9 +456,17 @@ def cmd_merge(repo):
         git(repo.root, "update-ref", "-m", "land", f"refs/heads/{repo.branch}", new, tip)
     new_tip = out(repo.root, "rev-parse", f"refs/heads/{repo.branch}")
     got = out(repo.root, "rev-parse", f"{new_tip}^{{tree}}")
+    # Equal trees are no proof: with GIT_DIR set, as in a hook, the merge above can act on another
+    # worktree and move nothing, and a branch with no net change has the same tree all the same.
+    if git(repo.root, "merge-base", "--is-ancestor", head, new_tip, check=False).returncode != 0:
+        raise Refused(f"'{repo.branch}' does not hold HEAD ({head[:12]}) after the merge, so nothing was "
+                      "landed. A git variable such as GIT_DIR in the environment can do this: unset it "
+                      "and run again.")
     if got != tree:
         raise Refused(f"'{repo.branch}' now has tree {got[:12]}, not the passed {tree[:12]}; "
                       "inspect it before pushing anything.")
+    if landing:
+        repo.record_landed(landing, head)
     print(f"land: '{repo.branch}' is now {new_tip[:12]} (tree {tree[:12]}, {repo.mode}). Not pushed.")
     return 0
 

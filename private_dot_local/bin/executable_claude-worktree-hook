@@ -274,7 +274,7 @@ guard_bash() {
   # A removal is refused even where worktrunk is absent: the refusal names no wt command.
   case "$sub" in
     relocate) deny 'Refused: a session cannot move a worktree. wt step relocate is the user'"'"'s, run in their own terminal. Do not retry in another form.' ;;
-    remove) deny 'Refused: a session cannot remove a worktree. The removal is the user'"'"'s, run in their own terminal. Run worktree-removable and hand the commands it prints to your program manager. Do not retry in another form.' ;;
+    remove) deny 'Refused: a session cannot remove a worktree. The removal is the user'"'"'s, run in their own terminal. When a removal list is due (skill working-in-worktrees, Removing it), hand the seat you report to the one command worktree-removable <repo> for the user to run: in a sandbox it prints no removal commands. Do not retry in another form.' ;;
   esac
   command -v wt >/dev/null 2>&1 || exit 0
   case "$sub" in
