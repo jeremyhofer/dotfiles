@@ -136,8 +136,9 @@ says that it did not record what follows the park.
 Before, a link that another session left there
 could carry a write, or publish a file, outside the folder.
 
-A link in the stub folder with a staged file's name holds that file back, and each later handoff of
-its seat with it. The line names the link and the command that moves it away. The
+A link in the stub folder can have the name of a staged handoff that waits to be placed or
+re-placed. Then none of that seat's handoffs is placed. The line names the link and the command
+that moves it away. Under `--seat`, only a link named as that seat's stub handoff counts. The
 NOT-PLACED line of a stopped seat says that a staged copy already committed can still be removed.
 
 The `stage-check` now gets a private copy of the draft, under the draft's file name. A check

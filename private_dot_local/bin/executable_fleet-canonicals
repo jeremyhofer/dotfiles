@@ -373,9 +373,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     follows. `place` stops only the seat whose pointer, staged handoff, <name>.md
                     or dated placed name is the link (NOT-PLACED), passes over a link that is no
                     seat's handoff, and exits 1. Under --seat, another seat's link does not stop it.
-                    A link in the stub folder with a staged file's name holds that file back, and so
-                    each later handoff of its seat; the line says how to go on. A linked staging or
-                    stub folder stops the run. Links at or above the state folder and the handoffs
+                    A link in the stub folder can have the name of a staged handoff that waits to
+                    be placed or re-placed. Then none of that seat's handoffs is placed
+                    (NOT-PLACED); the line gives the command that moves the link away. Under --seat,
+                    only a link named as that seat's stub handoff counts. A linked staging or stub
+                    folder stops the run. Links at or above the state folder and the handoffs
                     directory are followed: they are your setup.
   leave <name> (--message TEXT | --message-file PATH) [--as REQUESTER]
                     leave a message for a canonical that is not running. It reads it in its start
@@ -2780,26 +2782,33 @@ def cmd_place(args: list) -> int:
 
     cands, judgment, left = [], [], 0
     unplaced = unplaced_handoffs(prog)
-    refused: list = []   # left in staging this run
+    edited = edited_after_placement(names) if commit == 1 else []
+    # A link in the stub folder under the name of a handoff that waits to be placed or re-placed stops its
+    # whole seat: with that one held, placing any other of them could leave an older one in force.
+    waiting = unplaced + [base for base, _placed in edited]
+    way_on = {}                 # seat -> the command that moves its link away
+    for base in sorted(passed):
+        who = seat_of(base, names)
+        if who and base in waiting and who not in stuck:
+            link = "%s/%s" % (stub_dir(), base)
+            stuck[who] = "%s. %s/%s has the same name, so it is not placed" % (passed.pop(base), staging, base)
+            way_on[who] = "mv -n %s %s/" % (shlex.quote(link), shlex.quote(FLEET_STATE))
     for who in sorted(stuck):
         held = [b for b in unplaced if seat_of(b, names) == who]
-        out("NOT-PLACED      %s  (%s. None of its handoffs is placed%s; a staged copy that is "
-            "already committed can still be removed)\n"
-            % (who, stuck[who], ": %s held back" % " ".join(held) if held else ""))
+        out("NOT-PLACED      %s  (%s. None of its handoffs is placed%s%s; a staged copy that is "
+            "already committed can still be removed%s)\n"
+            % (who, stuck[who], " while the link is there" if who in way_on else "",
+               ": %s held back" % " ".join(held) if held else "",
+               ". Look at the link, move it away with `%s`, then run `place` again" % way_on[who]
+               if who in way_on else ""))
         left = 1
     for base in sorted(passed):
-        # A link in the stub folder under a staged file's name holds that good file back too. A seat's
-        # handoff held back so is refused like any other: a later one placed now would be replaced by it.
+        # A link in the stub folder under a staged file's name holds that good file back too.
         staged = "%s/%s" % (staging, base)
-        held = ""
-        if base in unplaced and not planted(staged):
-            mine = seat_of(base, names)
-            if mine:
-                refused.append(base)
-            held = (". %s has the same name, so it is not placed either%s. Look at the link, move it away with "
-                    "`mv -n %s %s/`, then run `place` again"
-                    % (staged, ", nor is a later handoff of %s" % mine if mine else "",
-                       shlex.quote("%s/%s" % (stub_dir(), base)), shlex.quote(FLEET_STATE)))
+        held = "" if base not in unplaced or planted(staged) else (
+            ". %s has the same name, so it is not placed either. Look at the link, move it away with "
+            "`mv -n %s %s/`, then run `place` again"
+            % (staged, shlex.quote("%s/%s" % (stub_dir(), base)), shlex.quote(FLEET_STATE)))
         out("NEEDS-JUDGMENT  %s  (%s; it is passed over%s)\n" % (base, passed[base], held))
         left = 1
     for base in unplaced:
@@ -2818,7 +2827,7 @@ def cmd_place(args: list) -> int:
     # reported for the hub to merge by hand.
     replacing: list = []
     if commit == 1:
-        for base, placed in edited_after_placement(names):
+        for base, placed in edited:
             if (seat and not is_seat_handoff(base, seat, names)) or seat_of(base, names) in stuck:
                 continue
             if cd_pwd(dirname(placed)) != dest:
@@ -2850,22 +2859,7 @@ def cmd_place(args: list) -> int:
         out("NEEDS-JUDGMENT  %s  (not a declared canonical's dated handoff; place it by hand)\n" % base)
         left = 1
 
-    def held_back(base: str) -> bool:
-        # An earlier handoff of the same seat that was not placed holds this one back: placed first, this
-        # one would be replaced by the older one at the next place.
-        owner = seat_of(base, names)
-        gone = [p for p in refused if seat_of(p, names) == owner and p < base]
-        if gone:
-            out("NOT-PLACED      %s  (an earlier handoff of %s, %s, was not placed; it stays in staging)\n"
-                % (base, owner, " ".join(gone)))
-            refused.append(base)
-        return bool(gone)
-
-    # Those that a link holds back are known before the dry run ends, so it says the same.
-    late = [b for b in sorted(cands) if held_back(b)]
-    if late:
-        left = 1
-    placing = [x for x in cands if x and x not in late]
+    placing = [x for x in cands if x]
     if not placing:
         out("placed nothing\n")
         prune_staging(dry, seat, names)
@@ -2887,6 +2881,7 @@ def cmd_place(args: list) -> int:
     # repository's commit gate refused block every other seat's placement (2026-12-06 22:59: codespell
     # on a song title in one handoff).
     done: list = []      # placed (and committed, where place-commit is on)
+    refused: list = []   # left in staging this run
     lock_msg = ""
     folders = []
     for folder, follow in ((staging, False), (dest, True)):
@@ -2898,7 +2893,13 @@ def cmd_place(args: list) -> int:
     sfd, dfd = folders
     for base in sorted(placing):
         owner = seat_of(base, names)
-        if held_back(base):
+        # An earlier handoff of the same seat that was not placed holds this one back: placed first, this
+        # one would be replaced by the older one at the next place.
+        gone = [p for p in refused if seat_of(p, names) == owner and p < base]
+        if gone:
+            out("NOT-PLACED      %s  (an earlier handoff of %s, %s, was not placed; it stays in staging)\n"
+                % (base, owner, " ".join(gone)))
+            refused.append(base)
             left = 1
             continue
         # The seat's one file, replaced by each placement; a staged copy edited after it was placed

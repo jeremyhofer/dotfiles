@@ -20,6 +20,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -351,10 +352,9 @@ def test_a_link_with_an_older_handoffs_name_holds_the_later_ones_back(world, com
         assert world.pointer().read_text() == "%s\n# set-at 5\n" % (world.staging / NEW), o
         for code, text in ((dry_rc, dry), (rc, o)):
             assert code == 1, "exit 1: %s" % text
-            line = [x for x in text.split("\n") if x.startswith("NEEDS-JUDGMENT") and older in x]
-            assert len(line) == 1 and "mv -n %s %s/" % (link, world.state) in line[0], text
             line = [x for x in text.split("\n") if x.startswith("NOT-PLACED") and NEW in x]
             assert len(line) == 1 and older in line[0], text
+            assert "mv -n %s %s/" % (link, world.state) in line[0], text
             assert "would place     %s" % NEW not in text, text
     else:
         assert dry_rc == rc == 0 and one.read_text() == p2, o
@@ -371,6 +371,94 @@ def test_a_link_with_an_older_handoffs_name_holds_the_later_ones_back(world, com
         held = [world.git("show", "%s:%s" % (c, one.relative_to(world.repo)))
                 for c in world.git("log", "--format=%H", "--", str(one)).split()]
         assert held == [p2, p1], "the older handoff was placed first, never over the newer: %s" % held
+
+
+P1, P2, P3 = ("2026-09-27-%s-alpha-canonical-park.md" % t for t in ("1000", "1100", "1150"))
+DATED_SUBJECT = "docs(handoffs): place %s from staging" % P2
+
+
+def stopped_for_a_stub_link(world, name):
+    """A link in the stub folder under NAME, which alpha has staged, and `place` run with another seat's
+    handoff beside it: the dry run and the run both stop alpha as a whole and place beta. Returns what
+    moving the link away takes."""
+    world.staged(BETA, supersedes="")
+    world.stubs.mkdir(exist_ok=True)
+    link = world.stubs / name
+    link.symlink_to(world.victim())
+    one = world.dest / PLACED
+
+    def seat() -> dict:
+        kept = {p.name: p.read_text() for p in world.staging.iterdir() if "alpha" in p.name}
+        kept.update({p.name: p.read_text() for p in world.dest.iterdir() if "alpha" in p.name})
+        return kept
+
+    before, outside = seat(), world.outside()
+    dry_rc, dry = world.fc("place", "--dry-run")
+    rc, o = world.fc("place")
+    assert seat() == before, "nothing of the seat is touched: %s" % o
+    assert world.outside() == outside and (world.dest / BETA_PLACED).is_file(), o
+    assert "would place     %s" % BETA in dry, dry
+    for code, text in ((dry_rc, dry), (rc, o)):
+        assert code == 1, "exit 1: %s" % text
+        line = [x for x in text.split("\n") if str(link) in x]
+        assert len(line) == 1 and line[0].startswith("NOT-PLACED      alpha-canonical  ("), text
+        assert "None of its handoffs is placed while the link is there" in line[0], text
+        assert "`mv -n %s %s/`, then run `place` again" % (shlex.quote(str(link)),
+                                                          shlex.quote(str(world.state))) in line[0], text
+        for other in ("would place     2026-09-27-1000-alpha", "-> %s/%s" % (world.dest, one.name),
+                      "would re-place", "re-placed ", "passed over", "commit or", "commit it"):
+            assert other not in text, text
+
+    def move_away():
+        link.rename(world.state / name)          # the command that the line gives
+
+    return move_away
+
+
+@pytest.mark.parametrize("names, before, edited, after", [
+    ((P1, P2, P3), "false", None, "true"),
+    ((P1, P2, P3), "false", P3, "false"),
+    ((P1, P2), "false", None, "true"),
+    ((P1, P2), "false", P2, "false"),
+], ids=["commit-turned-on", "newest-edited", "untracked-file-holds-the-newest", "linked-one-edited"])
+def test_a_link_with_a_waiting_handoffs_name_stops_the_whole_seat(world, names, before, edited, after):
+    """Placing any handoff of the seat while one is held could leave an older one in force."""
+    for n in names:
+        (world.staging / n).write_text(document() + "\n%s\n" % n)
+    world.env["FLEET_PLACE_COMMIT"] = before
+    rc, o = world.fc("place")
+    one = world.dest / PLACED
+    assert rc == 0 and one.read_text() == (world.staging / names[-1]).read_text(), o
+    if edited:
+        (world.staging / edited).write_text(document() + "\n%s, edited\n" % edited)
+    newest = (world.staging / names[-1]).read_text()
+    world.env["FLEET_PLACE_COMMIT"] = after
+
+    move_away = stopped_for_a_stub_link(world, P2)
+    move_away()
+    for _ in range(2):
+        rc, o = world.fc("place")
+        assert rc == 0 and one.read_text() == newest, "the newest handoff is in the file: %s" % o
+
+
+def test_a_link_with_the_name_of_a_dated_copy_edited_in_staging_stops_the_whole_seat(world):
+    dated = world.dest / P2
+    dated.write_text(document() + "\nas placed\n")
+    world.git("add", "-A")
+    world.git("commit", "-q", "-m", DATED_SUBJECT)
+    staged = world.staging / P2
+    staged.write_text(document() + "\nedited\n")
+    later = dated.stat().st_mtime + 60          # newer than the placement's commit
+    os.utime(staged, (later, later))
+    (world.staging / P3).write_text(document() + "\nP3\n")
+
+    edited, newest = staged.read_text(), (world.staging / P3).read_text()
+
+    move_away = stopped_for_a_stub_link(world, P2)
+    move_away()
+    rc, o = world.fc("place")
+    assert rc == 0 and "re-placed       %s" % P2 in o, o
+    assert dated.read_text() == edited and (world.dest / PLACED).read_text() == newest, o
 
 
 @pytest.mark.parametrize("name", ["handoff-staging", "stub-handoffs"])
