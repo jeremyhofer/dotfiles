@@ -212,8 +212,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
       running is named as running before that refusal. Such a row that appears after the
       start's read counts as a copy to a wake only once the wait runs out with the woken
       session unseen; a fork leaves it listed and says it may be running. A fork shows the
-      seat's unseen answers (asks) in its start text but never marks them shown; the next
-      start does.
+      seat's unseen answers (asks) and its open disputed questions in its start text but
+      never marks an answer shown; the next start does.
       FLEET_RESUME_WAIT (seconds) overrides how long either path waits for the result.
 
   list              every canonical the fleet record declares, with what it owns and where it
@@ -7480,6 +7480,26 @@ ASKS_BLOCK_BYTES = 16000       # the whole block, UTF-8
 ASKS_MORE_RESERVE = 120        # room kept for the last line, "(N more answers; ...)"
 
 
+ASKS_READ: list = []      # the tool for the start now being composed; `start_blocks` empties it
+
+
+def asks_start_tool():
+    """asks_tool() for the two asks blocks of one start: loaded once, and its records read once, so both see
+    the same records and each warning prints once."""
+    if not ASKS_READ:
+        mod = asks_tool()
+        if mod is not None and hasattr(mod, "state"):
+            read, got = mod.state, []
+
+            def once():
+                if not got:
+                    got.append(read())
+                return got[0]
+            mod.state = once
+        ASKS_READ.append(mod)
+    return ASKS_READ[0]
+
+
 def asks_block(name: str):
     """The answers to NAME's questions (asked by it, or naming it) that it has not been shown, or None. A
     seat's start never fails for this: any fault while the block is read or built (a record that cannot be
@@ -7492,7 +7512,7 @@ def asks_block(name: str):
 
 
 def _asks_block(name: str):
-    mod = asks_tool()
+    mod = asks_start_tool()
     if mod is None:
         return None
     found = mod.unshown_for(name)
@@ -7506,21 +7526,20 @@ def _asks_block(name: str):
     def field(v):
         return mod.clip(v, ASKS_FIELD_CHARS)
 
-    # A disputed question whose id `add` could not have made is left out and counted: its writer chose the id.
-    odd = [a for a, q in found if mod.disputed(q) and not mod.made_by_add(q["id"])]
-    found = [(a, q) for a, q in found if not (mod.disputed(q) and not mod.made_by_add(q["id"]))]
-    left_out = mod.left_out_note(len(odd)) if odd else ""
-    room = ASKS_BLOCK_BYTES - ASKS_MORE_RESERVE - (len(left_out) + 1 if odd else 0)
     shown, parts, used = [], [], 0
     for a, q in found[:ASKS_BLOCK_MAX]:
-        qid = field(q["id"])
+        # A writer chose a disputed id too: one that `add` could not have made is not shown.
+        hidden = mod.disputed(q) and not mod.made_by_add(q["id"])
+        qid = mod.NO_ID if hidden else field(q["id"])
         a_view = dict(a, by=field(a["by"]), said_at=field(a["said_at"]), at=field(a["at"]), question=qid)
         if mod.disputed(q):
             # No copy's text or entry: which one the director answered cannot be told.
+            read = "in the asks.jsonl of each folder named" if hidden else "with `asks show %s`" % qid
+            line = (mod.paste_line(a_view, ASKS_WORDS_CHARS, cut_note="cut: " + qid) if hidden
+                    else mod.paste_line(a_view, ASKS_WORDS_CHARS))
             item = ("- %s (disputed, held in %s): which question the director answered cannot be told from here. "
-                    "Read each copy with `asks show %s` before you rely on the answer.\n  Answer: %s" % (
-                        qid, ", ".join(field(f) for f in q["held_in"]), qid,
-                        mod.paste_line(a_view, ASKS_WORDS_CHARS)))
+                    "Read each copy %s before you rely on the answer.\n  Answer: %s" % (
+                        qid, ", ".join(field(f) for f in q["held_in"]), read, line))
         else:
             item = "- %s (entry %s, asked by %s): %s\n  Answer: %s" % (
                 qid, field(q["entry"]), field(q["by"]), mod.clip(q["text"], ASKS_QUESTION_CHARS, qid),
@@ -7528,7 +7547,7 @@ def _asks_block(name: str):
         if a.get("replaces"):
             item += "\n  Note: %s." % mod.OVERRIDE_NOTE
         size = len(item.encode("utf-8")) + (1 if shown else 0)
-        if used + size > room:
+        if used + size > ASKS_BLOCK_BYTES - ASKS_MORE_RESERVE:
             break
         shown.append((a, q))
         used += size
@@ -7538,10 +7557,8 @@ def _asks_block(name: str):
     if more > 0:
         body += "\n(%d more answer%s; %s at the next start.)" % (more, "" if more == 1 else "s",
                                                                   "it shows" if more == 1 else "they show")
-    if odd:
-        body += ("\n" if body else "") + left_out
     body.encode("utf-8")      # a block that cannot be written out is a fault here, not at the launch
-    ids = [a["id"] for a, _q in shown] + [a["id"] for a in odd]
+    ids = [a["id"] for a, _q in shown]
 
     def done():
         try:
@@ -7563,7 +7580,7 @@ def asks_disputed_block(name: str):
 
 
 def _asks_disputed_block(name: str):
-    mod = asks_tool()
+    mod = asks_start_tool()
     if mod is None:
         return None
     found = mod.disputed_for(name)
@@ -7689,6 +7706,7 @@ def start_blocks(name: str) -> tuple:
     """(the text of every block that has something, "\n\n<heading>:\n<body>\n\n" each, or "" when none
     has; the `done` calls to make once the launch goes ahead)."""
     text, dones = "", []
+    ASKS_READ.clear()         # each start reads the records afresh
     for fn in START_BLOCKS:
         got = fn(name)
         if got:

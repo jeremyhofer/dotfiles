@@ -40,7 +40,8 @@ session id unless the case plants one. What it must do, each check seen to fail 
     later copy), and the director's answer counts and replaces nothing; every copy counts for who is
     involved (`list --mine`, the answer at a start), `list` and `show` name every folder as the asker, `show`
     prints each copy, and each involved seat's start text says the id is disputed until the director answers;
-    no start text shows a disputed question's text or entry, or an id of one that `add` could not have made.
+    no start text shows a disputed question's text or entry, or an id of one that `add` could not have made;
+    one start reads the records once, and the `list` line says to read every copy.
 """
 import importlib.machinery
 import importlib.util
@@ -1166,36 +1167,66 @@ def test_a_disputed_id_that_add_cannot_make_is_counted_and_not_shown(fleet):
     assert len(lines) == 3 and real in lines[1] and lines[2] == LEFT_OUT, lines
 
 
-def test_an_answered_disputed_id_that_add_cannot_make_is_counted_once(fleet):
+NO_ID = "a question whose id `asks add` cannot make"
+
+
+def _odd_answer(fleet, qid, n, words="use the second one"):
+    """A disputed id that no `add` made, naming gamma, and the director's answer to it, all hand-written."""
+    for folder in ("gamma-canonical", "alpha-canonical"):
+        (fleet.Q / folder).mkdir(parents=True, exist_ok=True)
+        with open(fleet.Q / folder / "asks.jsonl", "a") as f:
+            f.write(json.dumps(_q(by=folder, id=qid, seats=["gamma-canonical"])) + "\n")
+    (fleet.Q / DIRECTOR).mkdir(parents=True, exist_ok=True)
+    with open(fleet.Q / DIRECTOR / "asks.jsonl", "a") as f:
+        f.write(json.dumps(_a(DIRECTOR, "director", question=qid, id=f"a{n}", time=2000 + n, words=words)) + "\n")
+
+
+def test_an_answered_disputed_id_that_add_cannot_make_is_shown_without_its_id(fleet):
     fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
-    _odd_dispute(fleet)
-    _answer(fleet, ODD_ID)
+    _odd_answer(fleet, ODD_ID, 1)
     block = _start(fleet)
-    assert block == f"\n\n{HEADING}\n{LEFT_OUT}\n\n", block
-    assert _start(fleet) == "", "counted once, as an answer is shown once"
+    assert block == (f"\n\n{HEADING}\n- {NO_ID} (disputed, held in alpha-canonical, gamma-canonical): which question "
+                     "the director answered cannot be told from here. Read each copy in the asks.jsonl of each folder "
+                     "named before you rely on the answer.\n"
+                     f'  Answer: "use the second one" -- Jeremy, 2026-12-17T21:30; written down by {DIRECTOR} '
+                     "(the director), x\n\n"), block
+    assert _start(fleet) == "", "shown, so marked"
 
 
-def test_the_left_out_line_stays_inside_the_answer_blocks_byte_limit(asks, monkeypatch):
-    def load(name, path):
-        loader = importlib.machinery.SourceFileLoader(name, str(path))
-        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
-        loader.exec_module(module)
-        return module
+def test_answers_to_ids_add_cannot_make_count_toward_the_ten_and_are_marked_only_when_shown(fleet):
+    fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
+    for n in range(12):
+        _odd_answer(fleet, f"{ODD_ID}{n:02d}", n, words=f"word{n:02d} " + "y" * 1600)
+    first, second = _start(fleet), _start(fleet)
+    assert [n for n in range(12) if f"word{n:02d}" in first + second] == list(range(12))
+    shown = first.count("\n  Answer: ")
+    assert 0 < shown <= 10 and f"({12 - shown} more answer" in first, first
+    assert second.count("\n  Answer: ") == 12 - shown, second
+    assert ODD_ID not in first + second and f"(cut: {NO_ID})" in first, first
+    assert len(first.encode()) < 16100 and _start(fleet) == ""
 
-    mod, launcher = load("asks_for_the_cap", TOOL), load("launcher_for_the_cap", BIN / "executable_fleet-canonicals")
 
-    def found(qid, n):
-        q = dict(_q(id=qid), held_in=["s1", "s2"])
-        return dict(_a(DIRECTOR, "director", question=qid, id=f"a{n}"), replaces=False), q
+def test_one_start_reads_the_records_once_and_prints_each_warning_once(fleet):
+    _answered(fleet, "gamma-canonical", "which?")
+    other = _asks(fleet, "add", "--entry", "E-9", "--searched", "x", "and?", as_="gamma-canonical")
+    (fleet.Q / "alpha-canonical").mkdir(exist_ok=True)
+    with open(fleet.Q / "alpha-canonical" / "asks.jsonl", "a") as f:
+        f.write(json.dumps(dict(_records(fleet, "gamma-canonical")[-1], by="alpha-canonical")) + "\n")
+    with open(fleet.Q / "gamma-canonical" / "asks.jsonl", "a") as f:
+        f.write("this is not json\n")
+    r = fleet.fc("up", "gamma-canonical")
+    assert r.status == 0, r.out
+    p = _prompt(fleet)
+    assert HEADING in p and "Disputed questions:" in p and other in p, p
+    assert r.out.count("not JSON") == 1 and r.out.count(f"question id {other} is in both") == 1, r.out
 
-    rows = [found(mod.new_id(), 1), found(mod.new_id(), 2), found(ODD_ID, 3)]
-    mod.unshown_for = lambda _seat: rows
-    monkeypatch.setattr(launcher, "asks_tool", lambda: mod)
-    one = launcher._asks_block("s1")[1].splitlines()[:2]
-    cap = len("\n".join(one).encode()) + launcher.ASKS_MORE_RESERVE     # room for one item and the last line
-    monkeypatch.setattr(launcher, "ASKS_BLOCK_BYTES", cap)
-    body = launcher._asks_block("s1")[1]
-    assert "cannot make is left out" in body and len(body.encode()) <= cap, (cap, len(body.encode()), body)
+
+def test_the_list_line_of_a_disputed_question_says_to_read_every_copy(asks):
+    qid, _asked = _disputed(asks)
+    line = asks.run("list").stdout
+    assert f"  read every copy with `asks show {qid}`  -- " in line, line
+    plain = asks.add("s3")
+    assert "read every copy" not in [ln for ln in asks.run("list").stdout.splitlines() if ln.startswith(plain)][0]
 
 
 def test_add_makes_the_ids_the_blocks_show(asks):
@@ -1717,6 +1748,7 @@ def test_any_fault_while_building_the_block_warns_and_starts_the_seat_without_it
         "def unshown_for(seat):\n"
         "    return [({'id': 'a1', 'by': 'x', 'said_at': 's', 'at': 't', 'question': 'q', 'how': 'director', "
         "'words': 'w', 'time': 1}, {'id': 'q1', 'by': 'x', 'seats': [], 'text': 't'})]\n"       # no `entry`
+        "def disputed(q): return False\n"
         "def clip(v, n, i=None): return str(v)\n"
         "def paste_line(a, m=None): return 'p'\n"
         "def mark_shown(seat, ids): pass\n")

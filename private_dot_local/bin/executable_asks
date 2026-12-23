@@ -64,7 +64,8 @@ are unknown, and `list`, `show` and the launcher go on with that default.
 
 A DISPUTED ID (provisional rule): `add` never makes an id that is already in use, so a question id held in two
 or more folders was written by hand. Every verb warns naming both files. `list` and `show` take the text, entry and
-time from the earliest copy, though it may be the hand-written one; they name every folder that holds the id as
+time from the earliest copy, though it may be the hand-written one, and the `list` line says to read every copy
+with `asks show <id>`; they name every folder that holds the id as
 its asker, and `show` prints each copy's writer and text. No `spoke-to-me` answer counts for a disputed id, from any folder, a later-dated copy voiding one that
 counted before it; `answer --spoke-to-me` refuses one (exit 1, naming each folder), since the question's writer
 cannot be told. The director's answer counts as for any other question. Every copy counts for who is involved:
@@ -75,7 +76,10 @@ questions", that no --spoke-to-me answer counts.
 NO COPY'S TEXT IN A START TEXT. Which copy of a disputed id is real cannot be told, so a start text shows none of
 their text or entry: only the id, each folder that holds it, the director's answer once there is one, and the
 `asks show <id>` that prints every copy. The writer of a line chooses its id too, so a disputed id that `add`
-could not have made is left out and counted, with a pointer to `list`; a counted answer to one is marked shown.
+could not have made is never shown in a start text. An answered one is shown like the others, with "a question
+whose id `asks add` cannot make" for its id. An open one is left out of "Disputed questions" and counted, with a
+pointer to `list`. At most 10 disputed questions show in one start, oldest earliest copy first, and the last line
+counts the rest.
 
 EXIT CODES. 0 done; 1 refused by the rules (what is missing is said); 2 usage or read error (an
 argument that is not UTF-8, or a fleet record that cannot be read when writing).
@@ -89,6 +93,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -126,7 +131,9 @@ the question names is shown it when it next starts.
         that needs the answer too. Prints the new question's id.
   list [--mine] [--as <seat>]
         Every open (unanswered) question in every seat's folder, oldest first, with who asked and
-        the entry. --mine shows only your own questions and those whose --seat names you.
+        the entry. --mine shows only your own questions and those whose --seat names you. For a disputed
+        id the line's entry and text are the earliest copy's, which may be the hand-written one, and it
+        says to read every copy with show.
   answer <id> --words "<his words>" --at <time> [--spoke-to-me] [--as <seat>]
         Write Jeremy's answer to a question, as a record in your own folder. Only the director may,
         for any question, or the seat that asked it, which says Jeremy spoke to it (--spoke-to-me); the
@@ -141,7 +148,9 @@ the question names is shown it when it next starts.
         after a --spoke-to-me one, which says it replaces that one. Prints the line to paste into the
         entry or record: his words as a JSON string, the time, and who wrote it down.
   show <id>
-        The question, and its answer if it has one.
+        The question, and its answer if it has one. For a disputed id the entry, search, question and
+        "also for" are the earliest copy's, which may be the hand-written one; a "copy:" line prints
+        each copy.
 
 Exit 0 done; 1 refused by the rules (the message says what is missing); 2 usage or read error.
 
@@ -167,7 +176,9 @@ marked "… (asks show <id>)"; the block stays under 16,000 bytes. The last line
 the next start. Under "Disputed questions", each start also lists the seat's disputed questions that the
 director has not answered, with each folder that holds the id, at every start until he answers. Neither
 block shows any text or entry of a disputed question, since which copy is real cannot be told: read each
-copy with `asks show <id>`. A disputed id that `add` could not have made is left out and counted.
+copy with `asks show <id>`. At most 10 disputed questions show in one start; the last line counts the rest,
+and `list` shows them. A disputed id that `add` could not have made is never shown: its answer shows with
+the folders in place of the id, and an open one is counted only.
 """
 
 
@@ -548,6 +559,9 @@ def describe(q):
         parts.append("also for " + ", ".join(flat(x) for x in q["seats"]))
     if disputed(q):
         parts.append(held_note(q))
+        # The line shows the earliest copy only, which may be the hand-written one. A writer chose the id, so it
+        # is quoted for a shell.
+        parts.append(f"read every copy with `asks show {shlex.quote(flat(q['id']))}`")
     return "  ".join(p for p in parts if p) + "  -- " + flat(q["text"])
 
 
@@ -617,6 +631,10 @@ def disputed_for(seat):
     return [q for qid, q in questions.items() if disputed(q) and qid not in answers and involves(q, seat)]
 
 
+# What stands where an id would, in a start text, for a disputed question whose id `add` could not have made.
+NO_ID = "a question whose id `asks add` cannot make"
+
+
 def left_out_note(n):
     """The line that stands for N disputed questions whose ids `add` could not have made."""
     return ("(%d disputed question%s with an id that `asks add` cannot make %s left out; see `asks list`.)"
@@ -642,13 +660,14 @@ def quote(words):
     return _JSON_LINE_BREAKS.sub(lambda m: "\\u%04x" % ord(m.group()), json.dumps(words, ensure_ascii=False))
 
 
-def paste_line(a, words_max=None):
+def paste_line(a, words_max=None, cut_note=None):
     """The line to paste into the entry: his words JSON-quoted, when he said it, who wrote it down. Every
-    other field is flattened to one line. With WORDS_MAX, longer words are cut and the cut is marked."""
+    other field is flattened to one line. With WORDS_MAX, longer words are cut and the cut is marked, with
+    CUT_NOTE where the mark must not name the question's id."""
     who = "the director" if a["how"] == "director" else "the seat he spoke to"
     words, cut = a["words"], ""
     if words_max is not None and len(words) > words_max:
-        words, cut = words[:words_max], f" \u2026 (asks show {flat(a['question'])})"
+        words, cut = words[:words_max], f" \u2026 ({cut_note or 'asks show ' + flat(a['question'])})"
     return (f'{quote(words)}{cut} -- Jeremy, {flat(a["said_at"])}; written down by {flat(a["by"])} ({who}), '
             f'{flat(a["at"])}')
 
