@@ -420,7 +420,8 @@ than the launch directory and its repository root.
    at its `<name>.md` or its dated name in the handoffs tree. It prints NOT-PLACED for that seat,
    places the others and exits 1. It passes over a link
    that is no seat's handoff, also with exit 1. Under `--seat`, another seat's link does not stop it.
-   A link in the stub folder with a staged file's name holds that file back, and its line says so.
+   A link in the stub folder with a staged file's name holds that file back. So each later handoff of
+   its seat waits too, or the older one would replace it. The line names the link and the command.
    A linked staging or stub folder stops the whole run. The `stage-check` runs on a private copy of
    the bytes that get staged.
 4. Where the hub acts on parks, it runs `fleet-canonicals follow <name>`. `follow` places the

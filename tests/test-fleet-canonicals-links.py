@@ -320,6 +320,59 @@ def test_a_link_in_the_stub_folder_says_that_it_holds_the_staged_handoff_back(wo
     assert len(line) == 1 and str(staged) in line[0] and "not placed" in line[0], o
 
 
+@pytest.mark.parametrize("commit", ["true", "false"], ids=["commit", "no-commit"])
+@pytest.mark.parametrize("argv", [["place"], ["place", "--seat", "alpha-canonical"]], ids=["all", "seat"])
+@pytest.mark.parametrize("kind", ["park", "stub"])
+def test_a_link_with_an_older_handoffs_name_holds_the_later_ones_back(world, commit, argv, kind):
+    """The older handoff is passed over while the link is there. Were the later one placed then, the older
+    one would replace it once the link is gone."""
+    world.env["FLEET_PLACE_COMMIT"] = commit
+    older = "2026-09-27-1100-alpha-canonical-%s.md" % kind
+    p1, p2 = document() + "\nP1\n", document() + "\nP2\n"
+    (world.staging / older).write_text(p1)
+    (world.staging / NEW).write_text(p2)
+    world.pointer().write_text("%s\n# set-at 5\n" % (world.staging / NEW))
+    world.staged(BETA, supersedes="")
+    world.stubs.mkdir()
+    link = world.stubs / older
+    link.symlink_to(world.victim())
+    before = world.outside()
+    one = world.dest / PLACED
+    # Under --seat, `place` looks only at the seat's own stubs, so there a link with a park's name holds nothing.
+    seen = kind == "stub" or "--seat" not in argv
+
+    dry_rc, dry = world.fc(*argv, "--dry-run")
+    assert not one.exists() and (world.staging / NEW).is_file(), dry
+    rc, o = world.fc(*argv)
+    assert world.outside() == before, o
+    if seen:
+        assert not one.exists(), "no handoff of the seat is placed: %s" % o
+        assert (world.staging / older).read_text() == p1 and (world.staging / NEW).read_text() == p2, o
+        assert world.pointer().read_text() == "%s\n# set-at 5\n" % (world.staging / NEW), o
+        for code, text in ((dry_rc, dry), (rc, o)):
+            assert code == 1, "exit 1: %s" % text
+            line = [x for x in text.split("\n") if x.startswith("NEEDS-JUDGMENT") and older in x]
+            assert len(line) == 1 and "mv -n %s %s/" % (link, world.state) in line[0], text
+            line = [x for x in text.split("\n") if x.startswith("NOT-PLACED") and NEW in x]
+            assert len(line) == 1 and older in line[0], text
+            assert "would place     %s" % NEW not in text, text
+    else:
+        assert dry_rc == rc == 0 and one.read_text() == p2, o
+    # Another seat's handoff goes on in the same run.
+    assert (world.dest / BETA_PLACED).exists() == ("--seat" not in argv), o
+    assert ("would place     %s" % BETA in dry) == ("--seat" not in argv), dry
+
+    link.rename(world.state / older)          # the command that the line gives
+    for _ in range(2):
+        rc, o = world.fc(*argv)
+        assert rc == 0 and one.read_text() == p2, "the newest handoff is in the file: %s" % o
+        assert world.pointer().read_text() == "%s\n# set-at 5\n" % one, o
+    if commit == "true":
+        held = [world.git("show", "%s:%s" % (c, one.relative_to(world.repo)))
+                for c in world.git("log", "--format=%H", "--", str(one)).split()]
+        assert held == [p2, p1], "the older handoff was placed first, never over the newer: %s" % held
+
+
 @pytest.mark.parametrize("name", ["handoff-staging", "stub-handoffs"])
 def test_place_refuses_a_linked_folder_of_the_state(world, name):
     world.staged()
