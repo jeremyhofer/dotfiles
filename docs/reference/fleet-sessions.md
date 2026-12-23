@@ -632,6 +632,24 @@ line holds `repo` (the repository's common Git folder), `url` (origin's address,
 `branch` (without `refs/heads/`), `for`, `written` and `lookAgain` (epoch seconds); a `clear` line ends
 it. Both records are advisory: no permission rests on them.
 
+**Who is told.** `idle-wake-seats` names the seats. The wait of such a seat ends with a line for each
+of these:
+
+- a seat idle for `idle-wake-minutes` with no reason that counts;
+- a reason whose time has passed or whose event has happened, while its seat is still idle;
+- a seat blocked for `blocked-wake-minutes`.
+
+Each spell wakes it once, and once more when its reason ends. It says nothing of the waiting seat or the
+seat that holds the presence mark. Nor does it of a seat under a stop on everything or on its own
+repository. It reads the snapshot and the reasons, and starts, stops, orders and messages nothing.
+`fleet-wait --help` has the rules and where the marks are kept.
+
+| key | default | |
+|---|---|---|
+| `idle-wake-seats` | the director: each seat with `canonicalRole: director`, else `director-canonical` | the seats whose wait says these lines; empty names nobody |
+| `idle-wake-minutes` | `20` | how long a seat is idle with no reason before the line |
+| `blocked-wake-minutes` | `5` | how long a seat is blocked before the line |
+
 **Context use.** For each live seat the snapshot also records `context`: the prompt size of the
 seat's last main-thread reply, read from its transcript (`input_tokens` + `cache_read_input_tokens` +
 `cache_creation_input_tokens` of that entry's `message.usage`), against its context window, as
