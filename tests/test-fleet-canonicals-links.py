@@ -74,6 +74,11 @@ class World:
         self.env = {
             "PATH": os.environ["PATH"], "HOME": str(root / "home"), "TMPDIR": str(root),
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            # No automatic maintenance or gc: a commit starts it in the background, in a repository
+            # that the case then reads and removes.
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+            "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0",
             "FLEET_STATE": str(self.state), "CANONICAL_ROSTER": str(root / "roster"),
             "FLEET_HANDOFFS_DIR": str(self.dest), "FLEET_HANDOFFS_SEARCH": str(self.search),
             "FLEET_PLACE_COMMIT": "true", "FLEET_CANONICALS_CONFIG": str(root / "no-config"),

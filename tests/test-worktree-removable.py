@@ -16,6 +16,7 @@ directory outside any repository exits 2.
 The suite runs in sandboxes too, which hide processes, so it sets WORKTREE_REMOVABLE_VIEW=whole.
 The tests of the detection itself call it in-process."""
 import contextlib
+import errno
 import importlib.machinery
 import importlib.util
 import os
@@ -38,8 +39,13 @@ class Env(dict):
         return "Env(%s)" % ", ".join(sorted(self))
 
 
+# No automatic maintenance or gc (the GIT_CONFIG_* pairs): a commit starts it in the background, and a
+# process inside a worktree is what the tool under test looks for.
 ENV = Env({**{k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE") if k in os.environ},
-       "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "WORKTREE_REMOVABLE_VIEW": "whole"})
+       "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "WORKTREE_REMOVABLE_VIEW": "whole",
+       "GIT_CONFIG_COUNT": "2",
+       "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+       "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"})
 
 
 @pytest.fixture(autouse=True)
@@ -712,11 +718,24 @@ def test_an_odd_commit_subject_is_read(repo: Path, subject: bytes) -> None:
     assert "landed: in main" in entry(r, "removable", "odd")
 
 
+def takes_a_name_that_is_not_utf8(folder: Path) -> bool:
+    """Whether the file system under `folder` holds such a name, which a branch's ref file needs."""
+    try:
+        (folder / os.fsdecode(b"probe-\xe9")).touch()
+    except OSError as e:
+        if e.errno != errno.EILSEQ:
+            raise
+        return False
+    return True
+
+
 @pytest.mark.parametrize("directory,branch", [
     ("sep", "a\u2028b"), ("new\nline", "newline"), ("latin", os.fsdecode(b"n\xe9"))],
     ids=["branch-with-line-separator", "path-with-newline", "branch-not-utf-8"])
-def test_a_name_no_command_can_hold_is_kept_and_the_rest_judged(repo: Path, directory: str,
-                                                                branch: str) -> None:
+def test_a_name_no_command_can_hold_is_kept_and_the_rest_judged(repo: Path, tmp_path: Path,
+                                                                directory: str, branch: str) -> None:
+    if branch == os.fsdecode(b"n\xe9") and not takes_a_name_that_is_not_utf8(tmp_path):
+        pytest.skip("this file system takes no name that is not UTF-8")
     landed(repo, "plain")
     path = repo / ".claude" / "worktrees" / directory
     git("worktree", "add", "-q", str(path), "-b", branch, cwd=repo)

@@ -334,7 +334,12 @@ def test_text_changed_by_the_reader_is_a_finding(tmp_path, week):
 BIN = HERE.parent / "private_dot_local" / "bin"
 GITENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-          "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+          "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+          # No automatic maintenance or gc: a commit starts it in the background, and its lock file
+          # comes and goes while a case compares the files under its folder.
+          "GIT_CONFIG_COUNT": "2",
+          "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+          "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
 NOW = "2026-12-01T10:00:00Z"
 needs_yq = pytest.mark.skipif(shutil.which("yq") is None, reason="fleet-decl needs yq")
 

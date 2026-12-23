@@ -207,11 +207,16 @@ cat > "$ws/tests/test-zz-probe.sh" <<'EOF'
 #!/bin/sh
 # Fails, naming why, unless it runs as the plugin promises.
 here=$(cd "$(dirname "$0")" && pwd)
-[ "$GIT_CONFIG_GLOBAL" = "$here/git-isolated.gitconfig" ] || { echo "probe: GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL"; exit 1; }
+# Paths are compared as files, not as spellings: the runner builds its values from the logical $PWD and
+# TMPDIR, while `pwd` here may give the physical path (macOS: /var is /private/var).
+[ "$GIT_CONFIG_GLOBAL" -ef "$here/git-isolated.gitconfig" ] || { echo "probe: GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL"; exit 1; }
 [ "$(git config --global user.email)" = test@example.invalid ] || { echo "probe: the isolated config is not read"; exit 1; }
 [ "$GIT_CONFIG_NOSYSTEM" = 1 ] && [ "$TEST_GIT_ISOLATED" = 1 ] || { echo "probe: git isolation incomplete"; exit 1; }
 [ -z "${PYTHONDONTWRITEBYTECODE:-}" ] || { echo "probe: bytecode is not written, so every suite process compiles its imports again"; exit 1; }
-case "$PYTHONPYCACHEPREFIX" in "$(cd "$here/.." && pwd)"*|'') echo "probe: bytecode is read from the checkout: $PYTHONPYCACHEPREFIX"; exit 1 ;; esac
+[ -n "$PYTHONPYCACHEPREFIX" ] && python3 -c 'import os, sys
+prefix, checkout = map(os.path.realpath, sys.argv[1:])
+sys.exit(os.path.commonpath([prefix, checkout]) == checkout)' "$PYTHONPYCACHEPREFIX" "$here/.." \
+  || { echo "probe: bytecode is read from the checkout: $PYTHONPYCACHEPREFIX"; exit 1; }
 (cd "$here" && python3 -c 'import zz_probe_mod') || { echo "probe: the probe module did not import"; exit 1; }
 [ ! -e "$here/__pycache__" ] || { echo "probe: bytecode was written inside the checkout: $here/__pycache__"; exit 1; }
 # Python places the bytecode by the module's absolute path, which an import from the working
