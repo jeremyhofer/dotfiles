@@ -55,7 +55,7 @@ Output, for each REPO: one line naming it, then for each removable worktree its 
 and why its work is on the default branch, and on the next line the removal command for the user's
 terminal, run from REPO as a command of its own (a session does not run it: the base grants no
 sandbox exclusion for a removal, and claude-worktree-hook refuses one; a session hands these lines
-to its program manager): `wt remove --no-hooks --foreground <branch>`, or `git worktree remove
+to the seat it reports to): `wt remove --no-hooks --foreground <branch>`, or `git worktree remove
 <path>` for a worktree with no branch. Under the command, where removing the branch loses commits
 that no branch, tag or remote holds, such as one reset away or amended: "its reflog alone holds N
 commits, lost with the branch" and their short ids. Then one line per kept worktree with the reason, and a count.
@@ -847,7 +847,7 @@ def report(root, removable, kept, new, partial, unchecked):
               "there is nothing to remove.")
     else:
         print(f"{shown(root)}: commands for the user's terminal, each run from here as a command of "
-              "its own; a session does not run them, it hands them to its program manager")
+              "its own; a session does not run them, it hands them to the seat you report to")
     for wt, why in removable:
         row("removable", wt, why)
         print(f"             {removal(wt)}")

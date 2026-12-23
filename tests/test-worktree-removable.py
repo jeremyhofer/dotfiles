@@ -143,6 +143,7 @@ def test_the_commands_are_marked_as_the_users_to_run_in_their_terminal(repo: Pat
     git("merge", "-q", "--ff-only", "landed2", cwd=repo)
     head = lines(lister(repo))[1]
     assert "for the user's terminal" in head and "a session does not run them" in head, head
+    assert "the seat you report to" in head, head
 
 
 def test_a_branch_that_is_only_pushed_is_kept(repo: Path) -> None:
