@@ -124,8 +124,15 @@ The gate goes by times, not by the text, so `READY` can cover an old handoff.
 `fleet-canonicals --help`, under `handoff --check`, names the gaps.
 
 `up` and `refresh` update the seat's checkout before this gate, and not again before the launch.
-`refresh` then stops the old session only if the gate passes. So the checkout can move under a
-session that still runs, also when the refresh is refused.
+`refresh` then stops the old session only if the gate passes. After the update it also checks that
+the launch has what it needs, and that the session snapshot is fresh.
+
+- The limit: another seat's update can move the checkout that holds this seat's handoff, between the
+  gate and the moment the session reads it. So a seat does not always start from the checked text.
+- A session that still runs can have its checkout and declared worktrees moved, also when the
+  refresh is refused. A running test or server can read a mix of old and new files. Instructions,
+  skills and hooks change on disk. Installed dependencies can stop matching the lockfile. Nothing
+  tells the session.
 
 ## Other lifecycle verbs
 
@@ -168,10 +175,14 @@ rather than assuming success. If no result appears, read `references/requesting.
   config's `request-own-verbs` can limit its own too.
 - **Some names are never touched.** A canonical on `never-touch` (by default the director seat) is
   refused at `request` for every verb: its lifecycle is the human's.
-- **It will not stop work in flight.** A `down` or `refresh` of a session whose listed state is
-  working, or whose last transcript turn has not ended, stays queued (its result file says
-  `waiting`) and is served once the turn ends, so a park's own request waits for it; after ten
+- **It will not stop work in flight.** A session is working when its listed state says so, or its
+  last transcript turn has not ended. A `down` or `refresh` of it stays queued, and its result file
+  says `waiting`. It is served once the turn ends, so a park's own request waits for it. After ten
   minutes it is refused as stale, and you resubmit.
+
+  The runner's `refresh` reads the activity again
+  after the checkout update. It then fails rather than waits if the seat is working. A `refresh`
+  that a person runs directly gives a notice of work in flight and goes on.
 - **Requesting your own refresh or stop: queue it, then end the turn on a statement.** Never wait
   on your own request: waiting keeps your session working, so the request is never served and goes
   stale. `request` returns at once, and so does `follow <your own name>`, whatever `--wait` says.

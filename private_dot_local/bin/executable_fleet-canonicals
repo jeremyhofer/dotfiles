@@ -260,9 +260,12 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
   up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
                     launch MISSING sessions as the fleet record declares them. Each seat it is about
                     to start has its checkout updated (FLEET_REPO_CMD, below) and is checked after
-                    it, so it starts from the text that was checked; a seat skipped or refused for
-                    another reason is not updated. --dry-run updates nothing, and checks the text
-                    as it is before an update. Each start is behind the
+                    it. A seat that it skips gets no update, nor does one that it can already see to
+                    be refused or held: no handoff pointer, a pointer to a missing file, or a stop
+                    that resume-at obeys. --dry-run updates nothing, and checks the text as it is
+                    before an update. The limit: another seat's update can move the checkout that
+                    holds this seat's handoff, between the check and the moment the session reads
+                    it, so a seat does not always start from the checked text. Each start is behind the
                     handoff freshness gate below (compared against the seat's most recent
                     session, listed stopped or not); a seat the gate refuses is reported and
                     not launched, the others proceed, and the exit status is nonzero. With no names,
@@ -290,12 +293,20 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
   refresh [--dry-run] [--stub [reason] | --force [reason]] <name>
                     update that canonical's checkout, check its handoff, stop it and start it again,
                     in that order under every flag, with no second update. --dry-run updates
-                    nothing, and checks the text as it is before an update. The accepted cost: the
-                    checkout can move under the session that still runs, also when the refresh is
-                    then refused. It starts it as the fleet record declares it, verifying BETWEEN
-                    the halves that its row really went away. Pre-flights the declared launch before
-                    stopping anything, so a name it cannot start is a name it will not stop. Refuses
-                    when the target is the session you are running it from. A name that is NOT
+                    nothing, and checks the text as it is before an update. The limit of `up`, above,
+                    holds here too. After the update and before the stop it checks again what the
+                    launch needs (declared for this machine, identity, launch folder, model, duties
+                    file, settings, launch fragment), the request queue and the snapshot's age. A
+                    run by the request queue's runner also refuses a seat that is then working, by
+                    the queue's own rule; a run by a person gives its notices then, and goes on.
+                    The accepted cost: the checkout and the project's declared worktrees can move
+                    under the session that still runs, also when the refresh is then refused. A
+                    running test or server can read a mix of old and new files, instructions, skills
+                    and hooks change on disk, installed dependencies can stop matching the lockfile,
+                    and nothing tells the session.
+                    It starts it as the fleet record declares it, verifying BETWEEN the halves that
+                    its row really went away. It pre-flights the declared launch too, so a name it
+                    cannot start is a name it will not stop. Refuses when the target is the session you are running it from. A name that is NOT
                     running is launched rather than refused -- the handoff gate still applies (run
                     once, here; `up` skips its own for this call), never a way around it.
 
@@ -343,7 +354,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     such a Git step, read the file that `handoff <name>` names, and `--set` only the
                     file you mean.
                     The check reads the checkout as it is and updates nothing. `up` and `refresh`
-                    update first, so they can refuse a text that this check passed.
+                    update first, so they can refuse a text that this check passed. Another seat's
+                    update can still move that checkout after their check (see `up`).
   stage <name> <content-file> [--kind park|checkpoint]
                     write a canonical's handoff into staging under the standard dated
                     name and point the canonical at it. The parking session supplies
@@ -508,7 +520,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     name that has a handoff pointer or a transcript under its launch directory.
                     Writes a first-launch handoff from the record, records the pointer, and with
                     --up launches, after it updates the seat's checkout once and checks the kickoff
-                    again. --dry-run checks and writes nothing, and first prints the access
+                    and what the launch needs again. --up refuses, with a nonzero exit, a seat that
+                    it would not start. --dry-run checks and writes nothing, and first prints the access
                     a start would give the seat (`access`), even for a seat it then refuses.
                     --handoff: the seat was set up from a written kickoff (a file a launch could
                     name: inside a handoff tree, committed where it is in git). The first-launch
@@ -7423,10 +7436,11 @@ UPDATE_SECS = 180
 def update_checkout(name: str) -> None:
     """Bring the seat's checkout up to date before a session starts in it: `fleet-repo update --batch
     --project <its project> --skip-no-url`, from the seat's launch directory (FLEET_REPO_CMD names another program).
-    A start (`up`, `refresh`, `init --up`) runs it BEFORE the handoff check and not again, so the seat
-    starts from the text that was checked: an update after the check could bring an older handoff back.
-    The cost, accepted: `refresh` checks before it stops, so the checkout can move under a session that
-    still runs, also when the refresh is then refused. The update only fast-forwards, and it holds and
+    A start (`up`, `refresh`, `init --up`) runs it BEFORE the handoff check and not again: an update
+    after the check could bring an older handoff back. Another seat's update still can, when it moves
+    the checkout that holds this seat's handoff before the session has read it.
+    The cost, accepted: `refresh` checks before it stops, so the checkout and its declared worktrees can
+    move under a session that still runs, also when the refresh is then refused. The update only fast-forwards, and it holds and
     names a tree with tracked changes rather than move it. --batch, because a start from the request
     queue's service has no one to answer a prompt. The update never stops a start by itself: what it
     says is shown on its own lines, a failure, a timeout or a missing tool is said too, and the start
@@ -7459,6 +7473,32 @@ def update_checkout(name: str) -> None:
 
 LAUNCH_TIMES: dict = {}   # name -> (checkout update seconds, claude launch seconds), for up's report
 CHECKOUT_SECS: dict = {}  # name -> how long the update before its handoff check took
+CHECK_SECS: dict = {}     # name -> how long `refresh` checked before `up`, the update left out
+
+
+def launch_problem(name: str):
+    """(Ctx, None) when a launch of NAME has what it needs, else (None, why): it is declared for this
+    machine, its launch folder is there, and its model, identity, duties file, settings and the launch
+    fragment can be read. `up`, `refresh`, `init --up` and the launch itself all ask here, so that no
+    check made before a stop can differ from what the launch after it needs."""
+    if name not in expected_names():
+        return None, "'%s' is not a canonical declared for this machine (known: %s)" % (name, known_names())
+    got = {}
+    for key in ("canonicalLaunchDir", "canonicalLaunchModel", "canonicalIdentity"):
+        rc, v = DECL("--canonical", name, key)
+        if rc != 0:
+            return None, (decl_tool_failure(rc, "reading %s" % key)
+                          or "the fleet record declares no %s for %s" % (key, name))
+        got[key] = v.rstrip("\n")
+    folder = "%s/%s" % (FLEET_ROOT, got["canonicalLaunchDir"])
+    if not os.path.isdir(folder):
+        return None, "the launch folder %s of %s does not exist" % (folder, name)
+    ctx, why = prepare_context(name)
+    if why is None:
+        why = compose_settings(name, "/unused")[1]
+    if why is None:
+        why = launch_preflight()
+    return (ctx, None) if why is None else (None, why.rstrip("\n"))
 
 
 def update_for_start(name: str) -> None:
@@ -7751,7 +7791,9 @@ def launch_canonical(name: str) -> int:
     prompt injection. Stdin is /dev/null, and that is LOAD-BEARING: Claude Code appends piped stdin to its
     prompt, so an inherited stream of the caller's remaining names would be glued onto the first message."""
     # Checked again here, not only in the callers' pre-flights: every launch passes this one place.
-    if launch_refusal() is not None:
+    why = launch_problem(name)[1]
+    if why is not None:
+        err("%s: %s\n" % (ARGV0, why))
         return 1
     fragment, why = read_launch_env()
     if why is not None:
@@ -8034,6 +8076,13 @@ def snapshot_state_fresh(name: str) -> str:
     return "\n".join(lines)
 
 
+def refuse_no_handoff(name: str, why: str) -> None:
+    """`up`'s refusal of a seat that has no handoff it may read."""
+    err("REFUSED %-24s %s\n" % (name, why))
+    if not read_pointer(name):
+        err(handoff_next_step(name))
+
+
 def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
     started = refused = failed = dry = 0
     order_text = runner_message_parts()[0]       # ends the verb here when over a limit
@@ -8187,6 +8236,13 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
         # start reads from it is read below. `refresh` and `init` have done it (gate_done).
         update_secs = 0.0
         if not gate_done:
+            # What can be seen to be held or refused already gets no update.
+            if hold is not None and hold(name):
+                continue
+            if not os.path.exists(read_pointer(name) or ""):
+                refuse_no_handoff(name, resolve_handoff(name)[1])
+                refused = 1
+                continue
             if dry == 1:
                 dry_run_note(name)
             else:
@@ -8199,12 +8255,15 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             err("REFUSED %-24s %s\n" % (name, launch_desc_refusal("not fully declared in the fleet record")))
             refused = 1
             continue
+        ctx, why = launch_problem(name)
+        if why is not None:
+            err("REFUSED %-24s %s\n" % (name, why))
+            refused = 1
+            continue
         # The handoff is checked HERE, before the dry-run branch (launch_canonical checks it again).
         handoff, why = resolve_handoff(name)
         if handoff is None:
-            err("REFUSED %-24s %s\n" % (name, why))
-            if not read_pointer(name):
-                err(handoff_next_step(name))
+            refuse_no_handoff(name, why)
             refused = 1
             continue
         # THE HANDOFF FRESHNESS GATE, as `refresh` and `down` run it, fed the FULL listing: a stopped row
@@ -8225,16 +8284,6 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
                 refused = 1
                 continue
             out(gate_out + "\n")
-        ctx, why = prepare_context(name)
-        if why is not None:
-            err("REFUSED %-24s %s\n" % (name, why))
-            refused = 1
-            continue
-        settings, why = compose_settings(name, "/unused")
-        if why is not None:
-            err("REFUSED %-24s %s\n" % (name, why))
-            refused = 1
-            continue
         if dry == 1:
             out("would start %-20s %s\n" % (name, script))
             if ctx.text:
@@ -8256,7 +8305,7 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
         if hold is not None and hold(name):
             continue
         out("starting %-23s %s\n" % (name, script))
-        t_checks = time.monotonic() - t_seat - update_secs
+        t_checks = time.monotonic() - t_seat - update_secs + CHECK_SECS.get(name, 0.0)
         # The launch's EXIT STATUS is the only evidence the session actually started: a failed launch must
         # not print "started 1" and return 0.
         rc = launch_canonical(name)
@@ -8270,6 +8319,11 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             failed = 1
             continue
         started += 1
+    # `refresh` and `init --up` asked for this one seat: a start that skipped it without a word is not success.
+    if gate_done and dry != 1 and not (started or refused or failed):
+        err("REFUSED %-24s not started: the sessions list names it or cannot be read, or the fleet record no "
+            "longer declares it for this machine\n" % wanted.strip())
+        refused = 1
     out("started %s\n" % started)
     return refused | failed
 
@@ -8360,6 +8414,20 @@ def kickoff_path(kickoff: str) -> str:
     return "%s/%s" % (kd, basename(kickoff))
 
 
+def refuse_listed_init(name: str) -> None:
+    """`init --up` ends here, before it writes, for a seat that `up` would skip as running."""
+    if count_named(agents_json(), name)[0] != "0":
+        die("init: '%s' is listed as running, or the sessions list cannot be read, so --up would not start it.\n"
+            "  No handoff was written. Check 'fleet-canonicals status', then run this again." % name)
+
+
+def refuse_unlaunchable_init(name: str) -> None:
+    """`init --up` ends here, before it writes, for a seat that could not be launched."""
+    why = launch_problem(name)[1]
+    if why is not None:
+        die("init: %s\n  No handoff was written and nothing was started." % why)
+
+
 def cmd_init(args: list) -> int:
     """Make a never-launched seat launchable. `up` refuses a seat with no handoff, which is right for every
     seat that has run and wrong for one that never has: there is no park to point at. This writes the one
@@ -8437,9 +8505,12 @@ def cmd_init(args: list) -> int:
     if t:
         die("init: '%s' has a session transcript, so it has run before: %s\n"
             "  Write or find its real handoff, then: fleet-canonicals handoff %s --set <path>" % (name, t, name))
+    if up != 0:
+        refuse_listed_init(name)
     if dry == 1:
         if up != 0:
             dry_run_note(name)
+            refuse_unlaunchable_init(name)
         out("would init %-21s first-launch handoff in %s\n" % (name, stub_dir()))
         if up != 0:
             out("would start %-20s %s\n" % (name, launch_desc(name)))
@@ -8450,6 +8521,8 @@ def cmd_init(args: list) -> int:
         update_for_start(name)
         if kickoff:
             kick_abs = kickoff_path(kickoff)
+        refuse_unlaunchable_init(name)
+        refuse_listed_init(name)
     fp = write_first_launch_handoff(name, kick_abs)
     if fp is None:
         die("init: could not write the first-launch handoff")
@@ -8477,16 +8550,9 @@ def relaunch_preflight(name: str) -> str:
         fail = decl_tool_failure(LAST_LAUNCH_DESC_RC[0], "reading the launch declaration")
         die("refresh: %s\n  Refusing to stop a session this machine has no way to start again."
             % (fail or "'%s' is not a canonical declared for this machine (known: %s)" % (name, known_names())))
-    # A seat's duties file that cannot be read would refuse the relaunch after the stop; refuse before it.
-    why = prepare_context(name)[1]
+    why = launch_problem(name)[1]
     if why is not None:
-        die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why.rstrip("\n"))
-    why = compose_settings(name, "/unused")[1]
-    if why is not None:
-        die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why.rstrip("\n"))
-    why = launch_preflight()
-    if why is not None:
-        die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why.rstrip("\n"))
+        die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why)
     return script
 
 
@@ -8499,16 +8565,43 @@ def refuse_queued_refresh(name: str) -> None:
             "fleet-canonicals request cancel %s" % (name, queued[0], queued[1], queued[2], queued[0]))
 
 
+def refuse_working_refresh(name: str) -> None:
+    """The runner's `refresh` of a seat that is working ends here, by the queue's own rule. The runner
+    applied it before this verb started, and the checkout update since can take minutes. A person's run
+    is not asked: it gives notices and goes on."""
+    if not os.environ.get("FLEET_VERB_FROM_RUNNER"):
+        return
+    q = queue_module()
+    why = "the request queue, which has the rule for work in flight, does not load"
+    if q is not None:
+        try:
+            why = q.check_working({"verb": "refresh", "name": name}, q.Pass(q.config()), None)
+        except (Exception, SystemExit) as e:
+            why = "work in flight cannot be ruled out (%s)" % type(e).__name__
+    if why:
+        die("refresh: %s\n  Read again after the checkout update. Refusing to stop it: submit the request "
+            "again once the seat is idle." % why)
+
+
 def update_for_refresh(name: str, dry: int) -> str:
-    """The update `refresh` makes before its handoff check, then the pre-flight again, on what the update
-    brought; where the seat would start. The queue is read again too, since a start can be queued while the
-    update runs. A dry run updates nothing and says so."""
+    """The update `refresh` makes before its handoff check, then what it must read after it, since the
+    update takes time and can change files: the request queue, the launch's needs, the snapshot's age,
+    the seat's activity and the notices. Where the seat would start. A dry run updates nothing and says
+    so."""
     if dry == 1:
         dry_run_note(name)
     else:
         update_for_start(name)
         refuse_queued_refresh(name)
-    return relaunch_preflight(name)
+    script = relaunch_preflight(name)
+    del _SNAP[:]
+    del _PIDS[:]
+    snapshot_gate("refresh")
+    refuse_working_refresh(name)
+    rows = agents_json()
+    presence_notice([name], rows, "refresh")
+    tasks_notice([name], rows, "refresh")
+    return script
 
 
 def cmd_refresh(args: list) -> int:
@@ -8552,6 +8645,7 @@ def cmd_refresh(args: list) -> int:
             "  --force KEEPS the recorded handoff and skips the freshness comparison.\n"
             "  Pick the one that matches which of the two is actually wrong.")
 
+    t_refresh = time.monotonic()
     # (1) Pre-flight, and it is what makes the verb safe to reach for: if the name cannot be launched,
     # nothing is stopped and the fleet is exactly as it was.
     script = relaunch_preflight(name)
@@ -8562,8 +8656,6 @@ def cmd_refresh(args: list) -> int:
     refuse_queued_refresh(name)
 
     rows = agents_json()         # None: the body's `die` ended only its command substitution
-    presence_notice([name], rows, "refresh")
-    tasks_notice([name], rows, "refresh")
     rows_text, bad = named_rows_text(rows, name)
     if bad:
         err(bad)
@@ -8601,9 +8693,7 @@ def cmd_refresh(args: list) -> int:
             out("would start %-20s %s\n" % (name, script))
             out("refresh: dry run -- nothing to stop, nothing started\n")
             return 0
-        # The update can outlast the snapshot read before it, so `up` reads it again.
-        del _SNAP[:]
-        del _PIDS[:]
+        CHECK_SECS[name] = time.monotonic() - t_refresh - CHECKOUT_SECS.get(name, 0.0)
         return run_up_gated(name)
 
     # (3) Self-refusal runs BEFORE the gate: no point demanding a handoff for an operation about to be refused.
@@ -8636,6 +8726,7 @@ def cmd_refresh(args: list) -> int:
     script = update_for_refresh(name, dry)
     handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
     warn_if_worktree(name, gate_rows)
+    CHECK_SECS[name] = time.monotonic() - t_refresh - CHECKOUT_SECS.get(name, 0.0)
 
     for line in rows_text.split("\n"):
         pid, ident = pid_id(line)

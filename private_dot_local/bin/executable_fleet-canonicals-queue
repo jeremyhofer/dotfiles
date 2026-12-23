@@ -86,6 +86,8 @@ request-max-age. Without this a session could never have itself refreshed: it is
 construction, at the moment it writes the request, and the runner serves a new request within
 seconds. A waiting pass writes no audit line, so waiting never counts against the rate limits.
 Only a positive reading of work waits; a listing or transcript that cannot be read refuses at once.
+A `refresh` reads the seat's activity once more after its checkout update, by check_working, and there
+work in flight fails the request rather than keeps it queued.
 
 A `down` OR `refresh` OF A SEAT A HUMAN PROMPTED RECENTLY WAITS TOO. No signal says a human is
 attached to a session, so the age of the seat's LAST TYPED PROMPT in its transcript stands in for one:

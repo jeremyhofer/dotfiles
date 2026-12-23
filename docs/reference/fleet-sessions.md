@@ -460,17 +460,31 @@ Every launch of a seat, wake and fork runs
 once, from the seat's launch directory, so the seat starts on the current tree.
 
 A start (`up`, `refresh`, `init --up`, `resume-at`, and the request queue through them) runs it
-**before** the handoff check, and not again before the launch. The seat therefore starts only from
-the text that was checked. An update after the check could bring an older handoff back into a
-checkout that holds the handoffs.
+**before** the handoff check, and not again before the launch. An update after the check could bring
+an older handoff back into a checkout that holds the handoffs.
 
-- `up` updates each seat that it is about to start. A seat that it skips or refuses for another
-  reason (running, on demand, unknown in the snapshot, held by a process, queued) gets no update.
+The limit: another seat's update can move the checkout that holds this seat's handoff, between the
+check and the moment the session reads it. So a seat does not always start from the checked text.
+
+- `up` updates each seat that it is about to start. A seat that it skips gets no update (running, on
+  demand, unknown in the snapshot, held by a process, queued). Nor does one that it can already see
+  to be refused or held. That is a seat with no handoff pointer, a pointer to a missing file, or a
+  stop that `resume-at` obeys.
 - `refresh` updates, checks, stops the old session and starts the new one, in that order under every
   flag. Its refusals for its own session, a doubted process and the request queue come first. A
   refused `refresh` leaves the old session up.
-- The accepted cost: the checkout can move under a session that still runs, also when the refresh is
-  then refused.
+- After the update and before the stop, `refresh` checks what the launch needs. That is: the seat is
+  still declared for this machine; its identity, launch folder, model and duties file; its settings
+  and the launch fragment. It reads the request queue and the snapshot's age again.
+- `up` and `init --up` check the same needs after their update. `init --up` then writes no handoff
+  for a seat it refuses.
+- A `refresh` that the request queue's runner runs reads the seat's activity again after the update.
+  It uses the queue's own rule, and refuses a working seat. A person's `refresh` refuses no work in
+  flight, as before. Its notices come after the update.
+- The accepted cost: the checkout and the project's declared worktrees can move under a session that
+  still runs, also when the refresh is then refused. A running test or server can read a mix of old
+  and new files. Instructions, skills and hooks change on disk under the session. Installed
+  dependencies can stop matching the lockfile. Nothing tells the session.
 - `--dry-run` updates nothing and says that it checked the text as it is before an update.
 - `handoff --check` updates nothing either, so a start can refuse a text that it passed.
 

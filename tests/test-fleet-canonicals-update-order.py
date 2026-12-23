@@ -4,8 +4,9 @@
 # dependencies = ["pytest==8.4.2"]
 # ///
 """Tests for the order of a seat's start in `fleet-canonicals`: the checkout is updated first, the handoff
-is checked after it, and nothing updates it a second time, so the seat starts only from the text that was
-checked.
+is checked after it, and nothing updates it a second time. What the start needs, and what the update can
+change while it runs, is checked before the old session is stopped. One limit no case here covers: another
+seat's update can move the checkout that holds this seat's handoff before its session reads it.
 
 Run: python3 tests/apply-suites.py run test-fleet-canonicals-update-order.py
  or: uv run --script tests/test-fleet-canonicals-update-order.py [-k <pattern>]
@@ -53,13 +54,15 @@ if os.path.isdir(".git") and subprocess.run(["git", "remote", "get-url", "origin
     subprocess.run(["git", "merge", "-q", "--ff-only", "origin/main"], check=True)
 """ % sys.executable
 CLAUDE = """#!%s
-import sys
+import glob, os, sys
 args = sys.argv[1:]
 with open(%%r, "a") as fh:
     fh.write("claude %%%%s\\n" %%%% " ".join(args).replace("\\n", " "))
 if args[:1] == ["rm"]:
     with open(%%r, "w") as fh:
         fh.write("[]")
+    for record in glob.glob(%%r):
+        os.unlink(record)
 """ % sys.executable
 
 
@@ -77,7 +80,7 @@ class World:
         self.handoffs.mkdir(parents=True, exist_ok=True)
         (fx.state / (SEAT + ".handoff")).unlink()
         self.update = self.script("update-stub", UPDATE % str(self.events))
-        self.claude = self.script("claude-order-stub", CLAUDE % (str(self.events), str(self.agents)))
+        self.claude = self.script("claude-order-stub", CLAUDE % (str(self.events), str(self.agents), str(fx.pids / "*.json")))
 
     def script(self, name, text):
         p = self.fx.T / name
@@ -355,6 +358,208 @@ def test_a_refresh_refused_for_a_doubted_process_moves_nothing(w):
         T.doubted_holder(w.fx, proc.pid, SEAT, SID)
         r = w.run("refresh", SEAT)
     assert r.rc != 0 and "may still be running" in r.out and w.lines() == [], "%s\n%s" % (r.out, w.lines())
+
+
+# ---- what the update changes is checked before the stop ----
+
+def during_update(w, code):
+    """The `fleet-repo` stand-in also runs CODE, as though the update had brought its effect in."""
+    w.update.write_text(w.update.read_text() + code + "\n")
+
+
+def writes(w, path, text):
+    during_update(w, "open(%r, 'w').write(%r)" % (str(path), text))
+
+
+def block(seat):
+    return T.seat_yaml(*[s for s in T.RECORD_SEATS if s[2] == seat][0])
+
+
+def redeclare(w, seat, old, new):
+    """The update changes SEAT's declaration in the fleet record: OLD becomes NEW in its block."""
+    record = w.fx.T / "rec.yaml"
+    was = block(seat)
+    assert old in was and was in record.read_text(), was
+    writes(w, record, record.read_text().replace(was, was.replace(old, new)))
+
+
+def gone(w, seat, key):
+    line = [l for l in block(seat).split("\n") if l.startswith("    %s:" % key)][0] + "\n"
+    redeclare(w, seat, line, "")
+
+
+def added(w, seat, lines):
+    redeclare(w, seat, "    canonicalLaunchModel:", lines + "    canonicalLaunchModel:")
+
+
+def elsewhere(w, seat):
+    redeclare(w, seat, "canonicalMachines: [%s]" % T.HOST, "canonicalMachines: [some-other-host]")
+
+
+CHANGES = {
+    "machines": (lambda w: elsewhere(w, SEAT), "not a canonical declared for this machine"),
+    "identity": (lambda w: gone(w, SEAT, "canonicalIdentity"), "canonicalIdentity"),
+    "folder": (lambda w: redeclare(w, SEAT, "canonicalLaunchDir: proj", "canonicalLaunchDir: nowhere"),
+               "launch folder"),
+    "model": (lambda w: gone(w, SEAT, "canonicalLaunchModel"), "not a canonical declared"),
+    "duties": (lambda w: added(w, SEAT, "    canonicalRole: independent\n    canonicalDuties: nope.md\n"), "nope.md"),
+    "settings": (lambda w: added(w, SEAT, "    canonicalLaunchSettings: nope.json\n"), "nope.json"),
+    "fragment": (lambda w: writes(w, w.fx.T / "no-launch-env", "not a pair\n"), "is not KEY=VALUE"),
+}
+
+
+@pytest.mark.parametrize("flag", [(), ("--force", "why"), ("--stub", "why")], ids=["plain", "force", "stub"])
+@pytest.mark.parametrize("change,said", list(CHANGES.values()), ids=list(CHANGES))
+def test_refresh_refuses_before_the_stop_what_the_update_made_unlaunchable(w, change, said, flag):
+    w.history()
+    w.running()
+    pointer = w.fx.state / (SEAT + ".handoff")
+    before = pointer.read_text()
+    change(w)
+    r = w.run("refresh", *flag, SEAT)
+    assert r.rc != 0 and said in r.out and "Refusing to stop" in r.out, "rc %s\n%s\n%s" % (r.rc, r.out, w.lines())
+    assert w.kinds() == ["update"], "the old session stays up: %s\n%s" % (w.lines(), r.out)
+    assert pointer.read_text() == before, "a refused refresh replaces no pointer: %s" % r.out
+
+
+@pytest.mark.parametrize("change,said", [CHANGES[k] for k in ("machines", "identity", "folder")],
+                         ids=["machines", "identity", "folder"])
+def test_up_refuses_and_says_what_the_update_made_unlaunchable(w, change, said):
+    w.history()
+    change(w)
+    r = w.run("up", SEAT)
+    assert r.rc != 0 and said in r.out and "REFUSED %s" % SEAT in r.out, "rc %s\n%s" % (r.rc, r.out)
+    assert w.kinds() == ["update"], "%s\n%s" % (w.lines(), r.out)
+
+
+@pytest.mark.parametrize("change,said", [
+    (lambda w: elsewhere(w, "theta-canonical"), "not a canonical declared for this machine"),
+    (lambda w: gone(w, "theta-canonical", "canonicalIdentity"), "canonicalIdentity"),
+    (lambda w: redeclare(w, "theta-canonical", "canonicalLaunchDir: theta", "canonicalLaunchDir: nowhere"),
+     "launch folder")], ids=["machines", "identity", "folder"])
+def test_init_up_refuses_what_the_update_made_unlaunchable_and_writes_no_pointer(w, change, said):
+    unpoint(w, "theta-canonical")
+    change(w)
+    r = w.run("init", "--up", "theta-canonical")
+    assert r.rc != 0 and said in r.out, "rc %s\n%s" % (r.rc, r.out)
+    assert w.kinds() == ["update"] and not (w.fx.state / "theta-canonical.handoff").exists(), r.out
+
+
+def test_init_up_of_a_listed_seat_refuses_and_writes_no_pointer(w):
+    unpoint(w, "theta-canonical")
+    w.agents.write_text(json.dumps([{"pid": T.P2, "id": "eee5", "name": "theta-canonical", "sessionId": "other",
+                                     "startedAt": w.fx.now - 60, "cwd": "/x", "status": "idle", "state": "done"}]))
+    r = w.run("init", "--up", "theta-canonical")
+    assert r.rc != 0 and "listed" in r.out, "rc %s\n%s" % (r.rc, r.out)
+    assert w.lines() == [] and not (w.fx.state / "theta-canonical.handoff").exists(), "%s\n%s" % (w.lines(), r.out)
+
+
+# ---- the snapshot's age ----
+
+@pytest.mark.parametrize("seat_runs", [True, False], ids=["running", "not-running"])
+def test_a_snapshot_that_goes_stale_during_the_update_refuses_the_refresh_before_the_stop(w, seat_runs):
+    w.history()
+    if seat_runs:
+        w.running()
+    writes(w, w.fx.T / "sessions.json", json.dumps({"version": 1, "takenAt": w.fx.now - 999999, "seats": {}}) + "\n")
+    r = w.run("refresh", SEAT)
+    assert r.rc != 0 and "fleet-canonicals: refresh: the session snapshot is" in r.out, "rc %s\n%s" % (r.rc, r.out)
+    assert w.kinds() == ["update"], "%s\n%s" % (w.lines(), r.out)
+
+
+# ---- the seat's activity, read again after the update ----
+
+def turn(w, *entries):
+    """Append main-thread entries to the running session's transcript."""
+    d = w.fx.ftd / "".join(c if c.isascii() and c.isalnum() else "-" for c in os.path.realpath(w.proj))
+    return d / (SID + ".jsonl"), "".join(json.dumps(dict(e, isSidechain=False, timestamp=T.iso(w.fx.now - 1800)),
+                                                    separators=(",", ":")) + "\n" for e in entries)
+
+
+def idle_seat(w):
+    w.history()
+    w.running()
+    path, text = turn(w, {"type": "assistant", "message": {"stop_reason": "end_turn", "content": []}})
+    path.write_text(path.read_text() + text)
+
+
+def a_turn_begins(w):
+    path, text = turn(w, {"type": "user", "message": {"content": "go"}})
+    during_update(w, "open(%r, 'a').write(%r)" % (str(path), text))
+
+
+def the_row_reads_working(w):
+    writes(w, w.agents, w.agents.read_text().replace('"state": "done"', '"state": "working"')
+           .replace('"status": "idle"', '"status": "busy"'))
+
+
+RUNNER = {"FLEET_VERB_FROM_RUNNER": "1"}
+
+
+@pytest.mark.parametrize("begins", [a_turn_begins, the_row_reads_working], ids=["transcript", "listing"])
+def test_the_runners_refresh_refuses_a_seat_that_began_work_during_the_update(w, begins):
+    idle_seat(w)
+    begins(w)
+    r = w.run("refresh", SEAT, env=RUNNER)
+    assert r.rc != 0 and "is working" in r.out and "Refusing to stop" in r.out, "rc %s\n%s" % (r.rc, r.out)
+    assert w.kinds() == ["update"], "%s\n%s" % (w.lines(), r.out)
+
+
+def test_the_runners_refresh_of_a_seat_still_idle_goes_on(w):
+    idle_seat(w)
+    r = w.run("refresh", SEAT, env=RUNNER)
+    assert r.rc == 0 and w.kinds() == ["update", "rm", "launch"], "%s\n%s" % (r.out, w.lines())
+
+
+def test_a_persons_refresh_gives_its_notice_of_work_that_began_during_the_update(w):
+    idle_seat(w)
+    w.fx.live_holder(T.P1, SEAT, SID)
+    record = w.fx.pids / ("%s.json" % T.P1)
+    writes(w, record, record.read_text().replace('"status": "idle"', '"status": "shell"'))
+    r = w.run("refresh", SEAT)
+    assert "tasks    %s" % SEAT in r.out, "rc %s\n%s" % (r.rc, r.out)
+    assert r.rc == 0 and w.kinds() == ["update", "rm", "launch"], "a person's run is not refused: %s\n%s" % (r.out, w.lines())
+
+
+# ---- no update of a seat already seen to be refused or held ----
+
+def pointer_to_nothing(w):
+    w.fx.pointer(w.fx.state, SEAT, w.handoffs / "no-such.md", w.fx.now)
+
+
+@pytest.mark.parametrize("setup,said", [(lambda w: unpoint(w, SEAT), "no handoff recorded"),
+                                        (pointer_to_nothing, "missing file")], ids=["no-pointer", "missing-file"])
+def test_up_of_a_seat_with_no_handoff_file_updates_nothing(w, setup, said):
+    w.history()
+    setup(w)
+    r = w.run("up", SEAT)
+    assert r.rc != 0 and said in r.out, r.out
+    assert w.lines() == [], "%s\n%s" % (w.lines(), r.out)
+
+
+def test_resume_at_updates_no_seat_once_a_stop_holds(w):
+    (w.fx.T / "rec.yaml").write_text(T.record_text([s for s in T.RECORD_SEATS if s[0] in ("theta", "zeta")],
+                                                  elsewhere=False))
+    stops = w.fx.T / "requests" / "jeremy"
+    stops.mkdir(parents=True)
+    writes(w, stops / "stops.jsonl",
+           json.dumps({"kind": "stop", "id": "mid", "by": "jeremy", "covers": "all", "why": "x"}) + "\n")
+    past = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 3600))
+    r = w.run("resume-at", "--at", past)
+    assert r.rc != 0 and "mid" in r.out, r.out
+    assert w.lines() == ["update theta"], "the seat after the stop is not updated: %s\n%s" % (w.lines(), r.out)
+
+
+# ---- the timing line ----
+
+def test_the_timing_line_of_refresh_counts_its_own_checks(w):
+    w.history()
+    slow = w.script("slow-all", "#!/bin/sh\nsleep 2\ncat %s\n" % w.agents)
+    during_update(w, "import time\ntime.sleep(5)")
+    r = w.run("refresh", SEAT, env={"FLEET_AGENTS_JSON_ALL_CMD": slow})
+    assert r.rc == 0, r.out
+    checks, checkout = r.out.split("launched %-23s checks " % SEAT)[1].split("s, ")[:2]
+    assert 2.0 <= float(checks) < 5.0 and float(checkout.split()[-1]) >= 5.0, r.out
 
 
 if __name__ == "__main__":
