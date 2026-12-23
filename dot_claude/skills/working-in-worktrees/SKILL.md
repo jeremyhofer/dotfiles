@@ -38,7 +38,7 @@ The **standard clone is the default**: `<repo>/` is an ordinary checkout and wor
 `claudeWorktrees` flag. The **bare container** is older but still supported: `<repo>/.git/` is a
 bare repository and every branch, `main` included, is a sibling worktree (`<repo>/main/`). Tell them
 apart with `git rev-parse --is-bare-repository` at `<repo>/` (`false`: standard; `true`: bare). Stand
-in the main checkout (standard) or the default branch's worktree (bare) to create, land and remove,
+in the main checkout (standard) or the default branch's worktree (bare) to create and remove,
 never at a bare container's root, which has no working tree. Side by side: `references/layouts.md`.
 
 ## Who works where
@@ -90,8 +90,8 @@ ends, such as a daily log, keeps one standing worktree, and says so. A new sessi
 in an earlier session's worktree (A stream across sessions).
 
 **Reading or comparing code is not a stream.** Review a branch with `git diff <base>...<branch>`,
-`git log -p` or `git show`. A worktree made only to run or compare an older commit is removed in the
-sitting that made it.
+`git log -p` or `git show`. Hand over the removal of a worktree made only to run an older commit in
+the sitting that made it.
 
 ## A stream across sessions
 
@@ -132,9 +132,8 @@ on by its branch:
    wt switch --create <branch> --base <base> --no-cd -y --format=json
    ```
 
-   A sandboxed session does not run this in the repository it started in: it fails with `could not
-   create directory of '.git/worktrees/<name>': Read-only file system` after creating the branch
-   (`git branch -d` it). See `references/creating.md`.
+   A sandboxed session does not run this in the repository it started in: it fails after creating
+   the branch (`references/creating.md`).
 4. **Check the base you got**: `git -C <path> log -1 --format='%h %s'` names the commit you expect.
 5. **Install before any gate.** Run the repository's frozen install in the new worktree (`npm ci`,
    `uv sync`, once per package root), or Node resolves the parent's `node_modules` and gates test
@@ -175,8 +174,8 @@ or bypasses review (`protected branch`, `GH006`, `pre-receive hook declined`).
 branch). `wt merge` squashes, rebases and removes the worktree: only where that is the route. In a
 session, `wt merge` takes `--no-remove`: the worktree hook refuses it without that flag.
 
-- **Land from the checkout of the target branch**, after leaving the worktree you worked in.
-- **Never reach the main branch another way** (a push to the remote's main, moving its ref).
+- **Land in a checkout of the branch you cut from**, after leaving your worktree.
+- **Never push your work branch to the remote's main**, or move main's ref. Push the landed target.
 - **Push to a public remote from the main checkout.** The pre-push publish check refuses a push from
   a worktree, with "checked out: not main".
 - **Verify on the remotes**: `git ls-remote <remote> refs/heads/<branch>` on each (ahead/behind
@@ -184,7 +183,7 @@ session, `wt merge` takes `--no-remove`: the worktree hook refuses it without th
 - **Cite the landed commit** on the target; a cherry-pick makes a new commit.
 - **Refresh the target checkout's dependencies** when the landing changed a lockfile.
 
-To keep working, re-enter the worktree and `git merge --ff-only <target>` in it.
+To go on, re-enter the worktree. If its branch is an ancestor of the target, `git merge --ff-only <target>`.
 
 ## Removing it
 
@@ -193,22 +192,22 @@ target, and you are not inside it. Stand where the layout says.
 
 1. **Prove the work landed**: `git branch --merged <target>`; for cherry-picked work
    `git cherry -v <target> <branch>` (`-` already on the target, `+` not). Ancestry reports every
-   cherry-pick as unlanded.
+   cherry-pick as unlanded. A squash: `references/removing.md`.
 2. **Prove nothing exists only there**, gitignored files included (the `find` script is in
    `references/removing.md`); move what it prints somewhere durable.
 3. **Prove it is clean**: `git -C <path> status --porcelain` prints nothing but sandbox placeholders.
    Resolve every line in a worktree you made; in another session's, revert nothing you did not write.
 4. **Leave it (ExitWorktree `keep`, never its `remove`), then hand the removal over.** A session
-   can't remove a worktree: `claude-worktree-hook` refuses it, and a removal there runs sandboxed
-   and stops halfway, since `.git/worktrees` is read-only. The removal is the person's, run in their
-   own terminal. Hand over to the seat you report to. Your launch lines name it; with none, hand to
+   can't remove a worktree: `claude-worktree-hook` refuses it (why: `references/removing.md`).
+   The removal is the person's, run in their
+   own terminal. Hand over to the seat (long-running session) you report to. Your launch lines name it; with none, hand to
    the person. Do it when a list is due, not after each land:
    - In a sandbox, the one command `worktree-removable <repo>`. It prints no removal there.
    - Outside one, the commands that `worktree-removable` (read-only) prints.
 
    The command is `wt remove --no-hooks --foreground <branch>`,
    or `git worktree remove <path>` for a worktree with no branch. Never `-y`, `-D`,
-   `-f`/`--force`, `--reap` or `rm -rf`.
+   `-f`/`--force` or `--reap`. `rm -rf` is only for scratch under `$TMPDIR` (skill `scratch-copies`).
 5. **Delete the branch on every remote it reached** (`git push <remote> --delete <branch>`), then
    confirm with `git ls-remote`.
 

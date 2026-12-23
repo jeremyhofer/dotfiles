@@ -15,7 +15,7 @@ Giving a subagent `isolation: worktree` creates a worktree on a fresh branch for
   judges it unchanged (the Agent tool's own description: "auto-cleaned if unchanged"), and a gitignored or never-staged output can go with it. Reported from a
   managed machine on 2026-12-11 (platform and build not recorded): such an output was deleted at
   hand-back.
-- **The dispatching session owns the cleanup**: review, land, then remove, as above.
+- **The dispatching session owns the cleanup**: review, land, then hand the removal over.
   - A subagent's finished worktree stays in the worktree directory.
   - Once its work is landed, the person removes it in their own terminal.
   - First do the checks in Removing it.

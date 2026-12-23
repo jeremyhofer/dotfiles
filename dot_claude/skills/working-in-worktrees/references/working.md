@@ -56,4 +56,5 @@ says so.
 
 **Reading or comparing code is not a stream.** Review a branch with `git diff <base>...<branch>`,
 `git log -p` or `git show`, not by staging its diff onto a detached checkout. A worktree made only
-to run or compare an older commit holds no edits and is removed in the sitting that made it.
+to run or compare an older commit holds no edits. Its removal is handed over in the sitting that
+made it.

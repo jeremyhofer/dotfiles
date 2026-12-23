@@ -15,8 +15,8 @@ description: 'Use when changing ANY Claude Code setting, permission, hook, plugi
 | **Project shared** | `<repo>/.claude/settings.json` | committed, structural, project-wide. |
 | **User** | `~/.claude/settings.json` | personal preferences across all projects. |
 
-Two consequences: **a `deny` rule at any layer wins** and cannot be loosened by a
-lower one, and **`CLAUDE.md` is context, not enforcement** — anything that must be *obeyed* rather
+Two consequences: **a `deny` rule at any layer wins** and no other layer
+can loosen it, and **`CLAUDE.md` is context, not enforcement** — anything that must be *obeyed* rather
 than merely known belongs in settings, a hook, or a managed rule, never in prose.
 
 ## 2. Never blind-overwrite
@@ -166,7 +166,7 @@ sanctioned next step.
 | --- | --- | --- |
 | `Read-only file system` or `Operation not permitted` on a write | the Bash sandbox's filesystem allow-list | write where the session was given (such as the working directory or `$TMPDIR`), or tell the person which path the work needs; for a path needed on every run, skill `sandbox-grants` |
 | `Permission denied` or `Not a directory` writing `.vscode`, `.idea`, `.mcp.json` or a `.claude/` settings file in the working directory | the sandbox's protected-path placeholders: empty read-only files, untracked in `git status` (`.bashrc`, `.mcp.json`); never commit or delete one | build such a fixture under `$TMPDIR`; a file the checkout needs is the person's to create from a plain shell |
-| a `<sandbox_violations>` block naming a host | the sandbox's network proxy | in auto mode, re-run with that host in `allowed_domains`, when the task needs it; otherwise report |
+| a `<sandbox_violations>` block naming a host | the sandbox's network proxy | in auto mode, re-run with that host in `allowed_domains`, when the task needs it; if still refused, or outside auto mode, report |
 | `uv` fails and says that "the network was disabled" | none: `UV_OFFLINE` is set for speed, so this isn't a block | for a package the project declares, run that one command as `env -u UV_OFFLINE uv ...`, with `pypi.org` and `files.pythonhosted.org` in the call's `allowed_domains` |
 | a tool's own error that hides a refused fetch, such as npm's `ERESOLVE unable to resolve dependency tree` with a package `@undefined` | the sandbox's network proxy, not the dependency tree | read any `<sandbox_violations>` block first; then as the row above, with `registry.npmjs.org` |
 | `sed -n` on a file under a path you may not edit is denied, though it only reads | a `permissions.deny` `Edit` rule, applied to the command | the rule guards edits: read the file with the Read tool. That tool has its own rules, and a refusal from it is final |

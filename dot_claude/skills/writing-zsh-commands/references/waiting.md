@@ -21,9 +21,11 @@ the same refusal deferred. Instead:
 - **A command you start:** run it with `run_in_background: true`. You are told when it exits, and
   its output is captured to a file you can read any number of times.
 - **A subagent whose definition says to wait inside one command:** run the step in the foreground.
-  For a job already in the background, run a foreground loop with a counter in its condition:
-  `until [[ -e <result file> || $n -ge 100 ]]; do sleep 5; n=$((n+1)); done`. Ending the turn to
-  wait sends the caller a notice each time.
+  For a job already in the background, have it write its result file only when it ends:
+  `<job> > <log> 2>&1; echo $? > <result>`. Wait in a foreground loop with a counter in its
+  condition: `n=0; until [[ -e <result> || $n -ge 100 ]]; do sleep 5; n=$((n+1)); done`. Run it
+  again while the log grows. If it stops growing with no result, report it. Ending the turn to wait
+  sends the caller a notice each time.
 - **A condition you wait for** (a server comes up, a file appears, a remote run ends): a
   background command that exits when the condition holds, `until <check>; do sleep 2; done`. Use
   the Monitor tool only when you want an event per occurrence rather than one at the end, and make

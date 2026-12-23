@@ -14,7 +14,8 @@ from where the layout says to stand.
 
    A squash of two or more commits shows `+` lines though its work landed:
    - `worktree-removable` keeps such a branch.
-   - Check the merged pull request, then hand the person the removal command yourself.
+   - Check the merged pull request. Then hand the removal command to the seat you report to, or with
+     none to the person.
 2. **Prove nothing in it exists only there**, gitignored files included:
 
    ```sh
@@ -25,7 +26,7 @@ from where the layout says to stand.
 
    Move anything it prints somewhere durable first.
 3. **Prove it is clean**: `git -C <path> status --porcelain` prints nothing but the sandbox's
-   placeholders (below). Staged, unstaged and intent-to-add (`git add -N`) leftovers all make the
+   placeholders (`references/sandbox-session.md`). Staged, unstaged and intent-to-add (`git add -N`) leftovers all make the
    removal refuse, and they are exactly what that refusal exists to surface. In a worktree you made,
    resolve every line by committing it to the branch, or by reviewing it and reverting it. In one
    another session left behind, revert nothing you did not write: report what is there and hand it

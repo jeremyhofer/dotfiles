@@ -46,14 +46,14 @@ here`, and pass the same test as every other line.
 **One exception: `## Goals`**, what the project is for, may come first, before `## Tasks`. It is a
 short, high-level overview, and it points to `docs/reference/goals.md`. That page holds the purpose,
 the lasting goals and the non-goals in the owner's own dated words, with no line cap. What the work
-aims at now belongs in the tracker, not in either. `context-lint` accepts `## Goals` only first or
+aims at now belongs in the tracker, not in either. `context-lint` accepts `## Goals` only as the first `##` or
 after `## Writing here`, and refuses any other optional section before the required ones end.
 
 **Rules.** Enforce a rule with a hook or gate whose block message says why and what to do
 instead; that message teaches the rule at the moment it matters. List a rule only when no check can
-enforce it. One exception: a rule whose gate fires only after expensive work (a long CI run) may be
-listed, naming the gate. A rule a check *could* enforce but none does yet stays listed, marked "no
-check yet", until the check lands; then delete the line. Generic good practice ("write good tests")
+enforce it. Two kinds are listed anyway. A rule whose gate fires only after expensive work (a long
+CI run) names the gate. A rule a check *could* enforce but none does yet is marked "no check yet",
+until the check lands; then delete the line. Generic good practice ("write good tests")
 is never listed.
 
 **Content.** One clause of why per rule. No status (it belongs in the tracker or a handoff). No
@@ -95,7 +95,8 @@ that directory: a skill stored there cannot be edited by the project's own sandb
 user creates the symlink once, outside the sandbox. After that, sessions edit the skill at
 `skills/<name>/` like any other file in the repository.
 
-To move an existing skill from `.claude/skills/` to `skills/`, make two commits. First commit the
+To move an existing skill from `.claude/skills/` to `skills/`, make two commits. The user removes
+the old files outside the sandbox, which protects that folder. First commit the
 removed file and the link. Then commit the moved files. In one commit, `lint-staged` fails with
 "beyond a symbolic link".
 
