@@ -244,7 +244,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]`.
                     A `resume-at HELD` line names the seats that `resume-at` did not start under a
                     stop and that still do not run; it makes the exit status 1. While the fleet
-                    record cannot be read, it names every seat it kept and says so
+                    record cannot be read, or this machine's name cannot be told,
+                    it names every seat it kept and says so
   up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
                     launch MISSING sessions as the fleet record declares them, each behind the
                     handoff freshness gate below (compared against the seat's most recent
@@ -402,7 +403,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     says so with the stop and the seats, by the alert hook too where the machine
                     has one (~/.config/dotfiles/alert), and exits 1. It does not start them when
                     the stop ends: `status` names them until they run. Where the fleet record cannot
-                    be read, it says that it cannot tell which seats wait, and names none.
+                    be read, or this machine's name cannot be told, it says that it cannot tell
+                    which seats wait, and names none.
 
   access <name> [--json]
   access --all [--save <file>] [--json]
@@ -8655,6 +8657,8 @@ def fleet_record_unread() -> bool:
     roster = os.environ.get("CANONICAL_ROSTER") or ""
     if roster and os.access(roster, os.R_OK) and os.path.isfile(roster):
         return False
+    if host_name() in ("", "unknown"):                  # no seat's canonicalMachines could be matched
+        return True
     return DECL("--canonicals")[0] not in (0, 1)        # 1: the record declares none
 
 
@@ -8664,8 +8668,8 @@ def held_line(rows) -> str:
     if not held:
         return ""
     if fleet_record_unread():
-        return ("resume-at HELD    %s  (the fleet record cannot be read, so which of them still do not run "
-                "is not checked; all are kept)" % ", ".join(held))
+        return ("resume-at HELD    %s  (the fleet record cannot be read, or this machine's name cannot be "
+                "told, so which of them still do not run is not checked; all are kept)" % ", ".join(held))
     declared = expected_names()
     left = [n for n in held if n in declared and not seat_running(n, rows)]
     if left != held:
@@ -8731,7 +8735,7 @@ def cmd_resume_at(args: list) -> int:
     if why:
         if fleet_record_unread():
             message = ("resume-at started no seat, and could not read which seats wait to start: the fleet "
-                       "record cannot be read. " + why)
+                       "record cannot be read, or this machine's name cannot be told. " + why)
             err("REFUSED resume-at: %s\n" % message)
             alert("fleet-canonicals: " + message)
             return 1

@@ -231,6 +231,7 @@ test-land.py                        private_dot_local/bin/executable_land privat
 test-worktree-removable.py          private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_land
 # The text of the changelog's entries, in the root file and every monthly archive: no other line names
 # the changelog, so an edit to it re-runs none of the tools' suites.
+test-changelog-rehearsal.py         CHANGELOG*.md private_dot_local/bin/executable_fleet-canonicals
 test-changelog-entries.py           CHANGELOG*.md tests/test-sandbox-lock.py
 test-nested-data-cli.py             tests/apply-suites.py
 # The chezmoi on the machine, pinned: it skips a worktree under a dot folder (the guard above relies on it). `chezmoi --version` is an Nx runtime input of every suite, so an upgrade re-runs it.

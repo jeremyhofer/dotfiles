@@ -471,6 +471,35 @@ def test_status_keeps_the_held_seats_while_the_fleet_record_cannot_be_read(fleet
     assert (fleet.state / "resume-held").read_text() == kept
 
 
+def hostname_stub(fleet, body):
+    """PATH with a `hostname` of the test's own first on it, which is run and believed."""
+    d = fleet.T / "hostname-bin"
+    d.mkdir(exist_ok=True)
+    (d / "hostname").write_text("#!/bin/sh\n%s\n" % body)
+    (d / "hostname").chmod(0o755)
+    return {"PATH": str(d) + os.pathsep + fleet.path}
+
+
+@pytest.mark.parametrize("body", ["exit 1", "exit 0"], ids=["fails", "says-nothing"])
+def test_status_keeps_the_held_seats_while_this_machines_name_cannot_be_told(fleet, body):
+    stop(fleet, ASKER, "start", "--covers", "all", "--why", "everything is wrong")
+    resume_at(fleet)
+    kept = (fleet.state / "resume-held").read_text()
+    assert set(SEATS) <= set(kept.split())
+    r = fleet.fc("status", env=hostname_stub(fleet, body))
+    line = next((x for x in r.out.splitlines() if x.startswith(HELD)), "")
+    assert all(s in line for s in kept.split()) and "this machine's name cannot be told" in line, r
+    assert r.status != 0 and (fleet.state / "resume-held").read_text() == kept, r
+
+
+def test_status_drops_the_held_seats_that_the_record_gives_another_machine(fleet):
+    """The control: the record and the name are both read, and no seat is for this machine."""
+    stop(fleet, ASKER, "start", "--covers", "all", "--why", "everything is wrong")
+    resume_at(fleet)
+    r = fleet.fc("status", env=hostname_stub(fleet, "echo elsewhere"))
+    assert HELD not in r.out and not (fleet.state / "resume-held").exists(), r
+
+
 def test_resume_at_says_it_cannot_read_which_seats_wait(fleet):
     said = alert_hook(fleet)
     sid = stop(fleet, ASKER, "start", "--covers", "all", "--why", "everything is wrong")

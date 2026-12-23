@@ -75,14 +75,24 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
   real `place` in copies of the repository and of `$FLEET_STATE`, with `place-commit` on:
 
   ```sh
-  copy=$(mktemp -d)
-  src=<handoffs repository>
-  # In a linked worktree `.git` is a file that points at the original, so the copy gets a `.git` folder
-  # of its own. Each line runs only if the ones before it did.
-  cp -a "$src" "$copy/repo" &&
-    rm -rf "$copy/repo/.git" &&
-    cp -a "$(git -C "$src" rev-parse --path-format=absolute --git-common-dir)" "$copy/repo/.git" &&
+  copy=$(mktemp -d) && copy=$(CDPATH= cd -- "$copy" >/dev/null && pwd -P) &&
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY &&
+    src="<handoffs repository>" &&
+    folder="<handoffs folder in it>" &&
+    src=$(CDPATH= cd -- "$src" >/dev/null && pwd -P) &&
+    state=${FLEET_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/fleet-canonicals} &&
+    state=$(CDPATH= cd -- "$state" >/dev/null && pwd -P) &&
+    common=$(git -C "$src" rev-parse --path-format=absolute --git-common-dir) &&
+    common=$(CDPATH= cd -- "$common" >/dev/null && pwd -P) &&
     own=$(git -C "$src" rev-parse --absolute-git-dir) &&
+    mkdir "$copy/repo" "$copy/state" &&
+    cp -a "$src/." "$copy/repo" &&
+    cp -a "$state/." "$copy/state" &&
+    rm -rf "$copy/repo/.git" &&
+    mkdir "$copy/repo/.git" &&
+    cp -a "$common/." "$copy/repo/.git" &&
+    links=$(find "$copy/state" "$copy/repo/.git" -path "$copy/repo/.git/hooks" -prune -o -type l -print) &&
+    { [ -z "$links" ] || { printf 'stopped: a write could follow a link:\n%s\n' "$links" >&2; false; }; } &&
     cp "$own/HEAD" "$own/index" "$copy/repo/.git/" &&
     rm -rf "$copy/repo/.git/worktrees" "$copy/repo/.git/config.worktree" &&
     { [ ! -f "$own/config.worktree" ] || cp "$own/config.worktree" "$copy/repo/.git/"; } &&
@@ -90,10 +100,21 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
     { git config --file "$copy/repo/.git/config" --unset core.worktree || [ $? = 5 ]; } &&
     { [ ! -f "$copy/repo/.git/config.worktree" ] ||
       git config --file "$copy/repo/.git/config.worktree" --unset core.worktree || [ $? = 5 ]; } &&
-    cp -a "${FLEET_STATE:-$HOME/.local/state/fleet-canonicals}" "$copy/state" &&
-    FLEET_STATE="$copy/state" FLEET_HANDOFFS_DIR="$copy/repo/<handoffs folder in it>" \
-      FLEET_HANDOFFS_SEARCH="$copy/repo" FLEET_PLACE_COMMIT=true fleet-canonicals place
+    dest=$(CDPATH= cd -- "$copy/repo/$folder" >/dev/null && pwd -P) &&
+    { case "$dest/" in "$copy/repo/"*) true ;; *) false ;; esac &&
+      [ "$(git -C "$dest" rev-parse --absolute-git-dir)" = "$copy/repo/.git" ] &&
+      [ "$(git -C "$dest" rev-parse --show-toplevel)" = "$copy/repo" ] ||
+      { printf 'stopped: the handoffs folder leads out of the copy: %s\n' "$dest" >&2; false; }; } &&
+    FLEET_STATE="$copy/state" FLEET_HANDOFFS_DIR="$dest" FLEET_HANDOFFS_SEARCH="$copy/repo" \
+      FLEET_PLACE_COMMIT=true fleet-canonicals place
   ```
+
+  Fill in the two names with full paths and no `~`. The block follows a link to the repository or to
+  `$FLEET_STATE`. It stops before `place` where a link in the copied state, in the copy's `.git` outside
+  `hooks`, or in the handoffs folder's path could lead a write out of the copy. A linked `hooks` folder is
+  allowed. The repository's hooks run on the commit, and the block doesn't confine what they write. A
+  pointer in the copied state still names the real staging folder. `place` leaves that pointer and the
+  staged copy as they are, and writes nothing through it.
 
 - **ACTION, where private skill text tells a seat to write a `Supersedes` line or a dated handoff name:** take it out.
 
@@ -139,10 +160,13 @@ A stop that is on never reads as clear, and a few more faults are fixed:
 - An ad hoc session is shown the stops too.
 - `resume-at` starts no seat while a stop on everything is on, or while the record of stops can't be read. It says which in its
   log, and by the alert hook (`~/.config/dotfiles/alert`) where the machine has one. `status` names the seats until they run.
-  Nothing starts them when the stop ends. While the fleet record can't be read, `status` keeps every name and says so.
-  `resume-at` then says that it can't read which seats wait, and adds no name for `status`.
+  Nothing starts them when the stop ends. While the fleet record can't be read, or the machine's name can't be told,
+  `status` keeps every name and says so. `resume-at` then says that it can't read which seats wait, and adds no name for
+  `status`.
 - A line of the record of stops with no `by`, or no `kind` that this version of `fleet-stop` knows, is one that can't be
-  read. So are a seat's folder that is a broken link, and a request folder that can be listed but not entered.
+  read. So are any link under a seat's folder name, and a request folder that can be listed but not entered.
+  The person the fleet works for mends both by hand. A hold whose `until` is `true` or `false` can't be
+  read either.
 - A stop on a repository or a tool covers its name in any capitals.
 - The text of a `PAUSED` file shows as text, and `fleet-stop list --json` works while the queue is paused.
 - `place` recognizes a placed handoff with any name it accepts, so it no longer blocks the seat's newer ones.

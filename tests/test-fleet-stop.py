@@ -656,9 +656,26 @@ def test_a_record_folder_that_can_be_listed_but_not_entered_is_not_clear(fleet):
         fleet.req.chmod(0o755)
 
 
-def test_a_seat_folder_that_is_a_broken_link_is_not_clear(fleet, tmp_path):
-    os.symlink(tmp_path / "nowhere", fleet.req / "x-canonical")
-    _refused(fleet, str(fleet.req / "x-canonical"), "x-canonical mends it, or Jeremy by hand")
+@pytest.mark.parametrize("to", ["nowhere", "a-file", "a-folder"])
+def test_any_link_under_a_seats_name_is_not_clear_and_jeremy_mends_it(fleet, tmp_path, to):
+    """A seat's sandbox cannot replace a link in the root, so the seat is never told to."""
+    (tmp_path / "a-file").write_text("")
+    (tmp_path / "a-folder").mkdir()
+    os.symlink(tmp_path / to, fleet.req / "x-canonical")
+    _refused(fleet, str(fleet.req / "x-canonical"), "Jeremy mends it by hand")
+    assert "x-canonical mends it" not in fleet.run("check", "--repo", "a").stderr
+
+
+def test_a_plain_file_in_the_root_reads_as_before(fleet):
+    (fleet.req / "audit.jsonl").write_text("{}\n")
+    r = fleet.run("check", "--repo", "a")
+    assert r.returncode == 0 and "cannot be read" not in r.stderr, r
+
+
+@pytest.mark.parametrize("until", [True, False])
+def test_a_hold_until_a_boolean_is_not_clear(fleet, until):
+    fleet.plant("s1", {"id": "h1", "kind": "hold", "by": "s1", "covers": "tool:ci", "until": until, "why": "w"})
+    _refused(fleet, f"{fleet.file('s1')}:1", "s1 mends it, or Jeremy by hand")
 
 
 # ---- names in any capitals -------------------------------------------------------------------
@@ -735,7 +752,7 @@ def test_a_linked_seat_folder_is_not_entered(fleet, tmp_path):
     (tmp_path / "elsewhere").mkdir()
     os.symlink(tmp_path / "elsewhere", fleet.req / "x-canonical")
     r = fleet.run("check", "--repo", "alpha")
-    assert r.returncode == 2 and "cannot read" in r.stderr, (r.returncode, r.stderr)
+    assert r.returncode == 2 and "cannot be read (it is a link)" in r.stderr, (r.returncode, r.stderr)
 
 
 @pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo", "oversize"])

@@ -32,8 +32,8 @@ A LINE THAT CANNOT BE READ (half a line left by a crash, text that is not a JSON
 file and line, and the record never reads as clear while it is there. The next record starts on a new line.
 The line stays until the seat whose folder holds it takes it out, or Jeremy does by hand where that seat
 isn't running: no request can start it then. Who takes it out records the stop again if it was one.
-A seat's folder that is a broken link, and a $FLEET_REQUESTS that can be listed but not entered, are named
-the same way.
+A link under a seat's folder name, whatever it leads to, and a $FLEET_REQUESTS that can be listed but not
+entered, are named the same way. Jeremy mends both by hand: a seat's sandbox cannot write the root.
 
 NAMES are matched in any capitals: a stop on repo:a covers `check --repo A`.
 
@@ -116,7 +116,7 @@ usage: fleet-stop <verb> [options]
   check [--repo <name>] [--tool <name>]
         Exit 1 and print each stop or hold that covers the repository or the tool (either, or both
         in one call; a stop on `all` covers everything), exit 0 and print nothing otherwise,
-        exit 2 on a usage, read or unexpected error. A line or folder that cannot be read is named, and
+        exit 2 on a usage, read or unexpected error. A line, folder or link that cannot be read is named, and
         the exit is then 1 or 2, never 0; `list` then exits 2. A stop on `all` that isn't counted is named on stderr,
         with who recorded it and why; the exit status is as without it.
 
@@ -206,13 +206,15 @@ def usable(rec):
     """Whether a stop or a hold says what it covers, and a hold until when."""
     if not valid_covers(rec.get("covers")):
         return False
-    return rec["kind"] != "hold" or (isinstance(rec.get("until"), int) and 0 <= rec["until"] < 10 ** 11
+    until = rec.get("until")
+    return rec["kind"] != "hold" or (isinstance(until, int) and not isinstance(until, bool) and 0 <= until < 10 ** 11
                                      and str(rec["covers"]).startswith("tool:"))
 
 
 def seat_folders():
-    """The seats' folders under REQUESTS. A broken link under a seat's name, and a REQUESTS that can be
-    listed but not entered, go to UNREAD: what stands there may hold a stop."""
+    """The seats' folders under REQUESTS. Any link under a seat's name, and a REQUESTS that can be
+    listed but not entered, go to UNREAD: what stands there may hold a stop. Both are Jeremy's to mend,
+    since no seat's sandbox can write the root."""
     found = []
     names = sorted(n for n in os.listdir(REQUESTS) if FOLDER.fullmatch(n) and n != "PAUSED")
     try:
@@ -227,11 +229,7 @@ def seat_folders():
         except FileNotFoundError:
             continue        # removed since it was listed
         if stat.S_ISLNK(mode):
-            try:
-                if stat.S_ISDIR(os.stat(path).st_mode):
-                    die(f"cannot read {path}: it is a link")
-            except OSError:
-                UNREAD.append((str(path), name, "it is a link that leads nowhere"))
+            UNREAD.append((str(path), JEREMY, "it is a link"))
         elif stat.S_ISDIR(mode):
             found.append(path)
     return found
@@ -296,7 +294,7 @@ def unread_lines():
                "start it then")
         out.append(f"{place} cannot be read ({why}): {who}")
     if len(UNREAD) > UNREAD_SHOWN:
-        out.append(f"{len(UNREAD) - UNREAD_SHOWN} more lines or folders cannot be read")
+        out.append(f"{len(UNREAD) - UNREAD_SHOWN} more lines, folders or links cannot be read")
     return out
 
 
@@ -305,8 +303,8 @@ def warn_unread():
         print(f"fleet-stop: {line}", file=sys.stderr)
     if UNREAD:
         print("fleet-stop: a stop may be there, so the record is not clear. To mend a line, look at it, take "
-              "it out of the file, and record the stop again if it was one. To mend a folder, put back a "
-              "folder that can be entered.", file=sys.stderr)
+              "it out of the file, and record the stop again if it was one. To mend a folder or a link, "
+              "put a real folder that can be entered there, or remove the link.", file=sys.stderr)
 
 
 # ---- the fleet record ------------------------------------------------------------------------

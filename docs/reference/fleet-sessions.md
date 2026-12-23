@@ -148,11 +148,11 @@ sandbox excludes runs outside that bound.
 
 A line of a seat's `stops.jsonl` that can't be read keeps `fleet-stop check` from exiting 0, and the
 runner refusing. So does a line with no `by`, or no `kind` that this version of the tool knows. The
-output names the file and the line. So do a seat's folder that is a broken link, and a request root
-that can be listed but not entered. The seat whose folder holds it mends it. Where that seat isn't
+output names the file and the line. The seat whose folder holds it mends it. Where that seat isn't
 running, the human mends it by hand, since no request can start it then.
 
-The human mends the root.
+So do a link under a seat's folder name, whatever it leads to, and a request root that can be listed
+but not entered. The human mends both, since a seat's sandbox can't write the root.
 
 When the director role moves to another seat, a stop on everything that the old director recorded
 without `--told-jeremy` stops counting:
@@ -165,9 +165,12 @@ without `--told-jeremy` stops counting:
 Under a stop on everything, or while the record of stops can't be read, `resume-at` starts no seat.
 It names the stop and the seats in its log, and by the alert hook (`~/.config/dotfiles/alert`) where
 the machine has one. `status` names those seats on a `resume-at HELD` line until they run. Ending the
-stop starts nothing: start them with `fleet-canonicals up`. While the fleet record can't be read,
-`status` keeps every name on that line and says so. `resume-at` then can't tell which seats wait: its
-log and alert say that, and it adds no name to the line.
+stop starts nothing: start them with `fleet-canonicals up`.
+
+Sometimes the fleet record can't be read,
+or `hostname` can't tell the machine's name. Then `status` keeps every name on that line and says so.
+`resume-at` then can't tell which seats wait: its log and alert say that, and it adds no name to the
+line.
 
 ## Where every file lives
 
