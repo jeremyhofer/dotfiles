@@ -92,8 +92,9 @@ the rows to ~/.local/share/dotfiles/sandbox-grants.json, which this tool reads. 
      LAUNCH FOLDERS. A repository settings file outranks the user settings, so for each seat with a
      canonicalLaunchDir in the fleet record (relative to $FLEET_ROOT, else ~/Devel, as fleet-canonicals reads
      it), the check reads that folder's .claude/settings.json and .claude/settings.local.json, and the same two
-     in the repository root above it (the project's path in the record), in the Git root above it (the nearest
-     folder holding a .git entry) and, when that .git is a file naming a linked worktree, in the main checkout.
+     in the repository root above it (the project's path in the record), in each Git root above it (every
+     folder holding a .git entry, the home folder left out above the nearest) and, where such a .git is a file naming
+     a linked worktree, in the main checkout.
      Claude Code's settings page says a session started in a subfolder reads the root's settings.local.json,
      and a session in a worktree reads the main checkout's; the check reads both files in each (an
      over-report). Each is a source like the settings file: every entry and key above is read, a rule's /x and
@@ -186,37 +187,61 @@ file, the count of repositories it exposes and, if its path is short, one of the
 line of its own. `check --all` prints one line for each entry and repository instead, with what it reaches and the
 Edit(...) deny that would close it, or says to narrow the grant where the entry lies inside what it reaches, since no
 deny clears that.
---all changes no other line but the OPEN one's list (THE COMMONDIR FILE) and not the exit status. The tool changes nothing. A grant with each of them denied is quiet; any left out is reported. The label and exit status 1 are
+--all changes no other line but the OPEN one's list (THE COMMONDIR FILE) and not the exit status. The tool changes
+nothing. A grant with each of them denied has no line of its own; any the check finds left out is reported.
+WHAT THE GIT PART IS. A list of what the check found, and no proof that there is nothing else: it copies Git's rules,
+and a session can change what it reads. Every run of check that gives a result says so, on a GIT PART line, with findings or without. The label and exit status 1 are
 those of the kept-out finding, which this is the same fault as: a write entry over a place no session should write.
 ANOTHER repository: for a seat's composed settings and for a repository settings file, the repository of the launch
 folder (in a linked worktree, the main repository's Git directory) is the session's own. Its hooks and config are not
-reported when it is that of every seat that reads the source; its commondir file is judged as below. The settings file
-reaches sessions started anywhere, so for it every repository is another. REPOSITORIES FOUND: the Git directory of each folder at or above the literal start of an
-entry, each one up to four folders below it (a .git, a bare repository, a submodule's Git directory under modules/,
-the folder a .git file names and a worktree's common directory), and each project the fleet record names, at any
-depth. The search follows no symlink, lists no network mount and stops after 2000000 names with a note. NOT FOUND: a
-repository more than four folders below an entry that neither the record names nor a .git file leads to, one a
-symlink in a granted folder leads to, a core.hooksPath set outside the repository's own config (the user's Git
-configuration, an include), a .git file the grant lets a session rewrite to point at a Git directory of its own, and
-the commondir and config.worktree of a linked worktree (under worktrees/ in the Git directory).
+reported when it is that of every seat that reads the source; its commondir files are judged as below. The nearest .git
+at or above the launch folder decides. It exempts where it is a Git directory with a HEAD, or a file or link whose
+target lies in that folder or names it back (a worktree's gitdir file, a submodule's core.worktree); any other is
+reported (KNOWN GAPS says what this does not stop). The settings file
+reaches sessions started anywhere, so for it every repository is another.
+REPOSITORIES FOUND: every folder or file named .git, whatever is in it, a link that leads nowhere included; every
+folder that looks like a bare repository (a HEAD, whatever it is, beside objects and refs folders or a commondir); at
+or above the literal start of an entry and up to four folders below it, the folders under a Git directory's modules/
+getting the four anew; the folder a .git file names, the repository above a worktree's record and the folder a
+commondir names; and each project the fleet record names, at any depth. Nothing found ends the search below it. A .git
+entry, a config or a worktrees/ folder that cannot be read, a folder under a grant that cannot be listed, and a search
+cut off after 2000000 names are each an EXPOSED line that no deny clears, and the line says what clears it: make it
+readable, remove or narrow the grant, or name the folder in ~/.dotlocal/sandbox-grants/skip. A folder that belongs to
+another user and that this one cannot enter, where no session of this user can write, is a NOT LISTED line instead: no
+finding, exit status unchanged, and the summary beside it is not clean. The search follows no symlink below the folder it
+starts at, and lists no network mount.
+KNOWN GAPS of the git part, a list that is not complete:
+- A session can plant a .git in its launch folder, or a gitdir file, so that another repository counts as its own.
+- A folder whose mode hides what is in it, and a grant that is itself a link into a Git folder.
+- A seat's own repository, where the seat has no settings source, or its launch folder holds a planted .git.
+- A core.hooksPath folder outside its repository, reached by a grant that does not itself lead to that repository
+  (one repository is enough), and a config that starts with a byte-order mark.
+- A repository deeper than the search goes that neither the record names nor a .git file leads to, one a symlink in a
+  granted folder leads to, a network mount, and the submodules below such a depth.
+- A grant that names HEAD beside commondir is counted in the OPEN line, not reported as naming only that file.
+- A core.hooksPath set outside the repository's own config (the user's Git configuration, an include), a .git file
+  that a grant lets a session rewrite, and the config.worktree of a linked worktree.
+- A session that renames a whole .git folder and puts another in its place. That route is not measured.
 
 THE COMMONDIR FILE. A write of a repository's .git/commondir can point Git at another folder's hooks and config.
-One that is there is unusual and a sign of trouble. It is read: a plain file, no link followed, 4096 bytes at most.
+One that is there is unusual and a sign of trouble. Each commondir, a linked worktree's record included
+(worktrees/<name>/commondir, whether or not the grant reaches its checkout), is read one way: a plain file, no link
+followed, 4096 bytes at most, and only the line ends stripped, as Git strips them.
+A record that names the repository above it, as Git writes it, is no finding.
 One that names its own Git directory (a dot, or a path to it with no .. after a name) is EXPOSED like the targets
 above, on a line of its own, until a deny covers it. Any other one, or one that is not a plain file or cannot be
-read, is EXPOSED whatever is denied, one line for its repository: it says where the file points, to run no Git
-command in that checkout, and to have a person look at the file. That holds in a session's own repository too. The
-files Git itself writes for linked worktrees, under worktrees/, are not judged.
-A grant that names only a commondir file (it reaches that file and no other target of the repository), there or
-not, is EXPOSED unless a deny covers it, with the advice to remove the grant, in a session's own repository too.
-Where the file is missing and a wider grant reaches it, the route is not closed yet: the sandbox holds a deny of a
-missing path with an empty file, and Git fails on an empty commondir. So another repository's missing commondir that
-such an entry reaches, and no deny clears, is in no EXPOSED line. Each run prints one OPEN line in all, with the
-count of repositories and the reason; `check --all` lists them under it. The line changes no exit status, and the
-summary beside it does not call the result clean. Once the route is closed, each repository is a finding again. A
-session's own repositories are not counted: one note line says so where one has no commondir file, since a session
-may be able to create it.
-NOT COVERED: a session that renames a whole .git folder and puts another in its place. That route is not measured.
+read, is EXPOSED whatever is denied, one line for each: it says where the file points, to run no Git command in that
+checkout, and to have a person look at the file. That holds for a session's own repository too, where the check finds
+it.
+A grant that names only commondir files (it reaches them, no HEAD beside them and no other target), there or
+not, is EXPOSED unless a deny covers them, with the advice to remove the grant, in a session's own repository that the check finds too.
+Where a repository's file is missing, or a record names its repository, and a wider grant reaches it, the route is not
+closed yet: the sandbox holds a deny of a missing path with an empty file, and Git fails on an empty commondir. So
+such a file that no deny clears is in no EXPOSED line. Each run prints one OPEN line in all, with the count of
+repositories and the reason; `check --all` lists them under it. The count holds the sessions' own repositories that
+the check finds, and it misses some (KNOWN GAPS); a session may be able to write one's commondir, and nobody has shown
+that it can create the file there. The line changes no exit
+status, and the summary beside it does not call the result clean. Once the route is closed, each repository is a finding again.
 
 ADMIN-REQUIRED. Claude Code's name for a sandbox whose escape hatch an administrator has closed: any
 managed source (managed-settings.json, then each managed-settings.d/*.json) setting
@@ -239,9 +264,9 @@ fleet-decl on PATH to read it is a line on stderr, and the run exits 2.
     sandbox-grants list      the in-session rows, one per line: tool, kind, value
     sandbox-grants list --all  every row, with in-session or not, and `kept out of sessions` on a keptOut row
 
-Exit status (a NOT CHECKED line and an OPEN line change none, so 0 can come with an OPEN line): 0 nothing to report in what is read (for the kept-out and git checks: none of the sources above
-reaches a keptOut row or another repository's hooks or config; the sources not read, the working directory among them,
-can still); 1 findings; 2 bad usage, a seat whose launch settings cannot be composed, or a
+Exit status (a NOT CHECKED, NOT LISTED or OPEN line changes none, so 0 can come with any of them): 0 nothing to report in what is read (for the kept-out check: none of the sources above reaches a
+keptOut row; the sources not read, the working directory among them, can still. For the git part: it found nothing to
+report, which does not show that there is nothing); 1 findings; 2 bad usage, a seat whose launch settings cannot be composed, or a
 file it must read is unreadable or malformed (the grants copy, the settings file, a managed file, the fleet
 record; a launch folder's file, a .git entry, the record read for the launch folders, or a missing fleet-decl
 beside a record is a line, and every other line still prints), or the kept-out check could not run because fleet-canonicals is missing or does not load (the other
@@ -293,6 +318,26 @@ class MatcherUnavailable(Unreadable):
 def home_path(p):
     home = os.path.expanduser("~")
     return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
+
+
+def printable(text):
+    """TEXT with every character that is not printable written as an escape, so that nothing read from a file or a
+    file name can end a line, move the cursor or stop the output: control and format characters, newlines, and
+    the bytes that are not UTF-8 (kept by surrogateescape, shown as \\xNN)."""
+    return "".join(c if c.isprintable() else
+                   "\\x%02x" % (ord(c) - 0xdc00) if "\udc80" <= c <= "\udcff" else repr(c)[1:-1] for c in text)
+
+
+def emit(text, stream=None):
+    """Print TEXT in whatever encoding the stream has; what it cannot encode is written as an escape."""
+    stream = stream or sys.stdout
+    encoding = stream.encoding or "utf-8"
+    print(text.encode(encoding, "backslashreplace").decode(encoding), file=stream)
+
+
+def say(text, stream=None):
+    """Print TEXT as one line, with everything in it that is not printable escaped."""
+    emit(printable(text), stream)
 
 
 # ---- the folders the domain declares as not checked ------------------------------------------------------------
@@ -451,14 +496,14 @@ def load_skips():
     return out
 
 
-def read_regular(path):
+def read_regular(path, errors="strict"):
     """The text of PATH, opened only when it is a regular file (or a link to one): a named pipe, device or socket
     is refused before it is read, since opening a pipe waits for a writer and a device may never end."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(errno.EINVAL, "not a regular file")
-        with os.fdopen(fd, encoding="utf-8") as fh:
+        with os.fdopen(fd, encoding="utf-8", errors=errors) as fh:
             fd = None
             return fh.read()
     finally:
@@ -518,18 +563,14 @@ def not_regular(f, what):
 
 
 def is_git_dir(g):
-    """Git takes a .git folder that holds HEAD, objects and refs; an empty or partial one is passed over, and the
-    search goes on in the folder above. With a commondir file, Git looks for objects and refs in the folder that the
-    file names, so HEAD and that file are enough here. The folder Git itself writes for a linked worktree
-    (under worktrees/ in a Git directory) is not counted as one."""
-    if not os.path.exists(os.path.join(g, "HEAD")):
+    """G has the look of a Git directory that has no .git name, a bare repository: a HEAD, whatever it is (a link
+    that leads nowhere included), beside objects and refs folders or a commondir. It adds repositories to what is
+    checked and never takes one away."""
+    if not os.path.lexists(os.path.join(g, "HEAD")):
         return False
     if os.path.isdir(os.path.join(g, "objects")) and os.path.isdir(os.path.join(g, "refs")):
         return True
-    records = os.path.dirname(g)
-    record = (os.path.basename(g) != ".git" and os.path.basename(records) == "worktrees"
-              and os.path.exists(os.path.join(os.path.dirname(records), "HEAD")))
-    return not record and os.path.lexists(os.path.join(g, "commondir"))
+    return os.path.lexists(os.path.join(g, "commondir"))
 
 
 def row_problem(r):
@@ -627,7 +668,7 @@ def admin_required(managed_dir):
 
 def fleet_decl(args):
     p = subprocess.run(["fleet-decl"] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       universal_newlines=True)
+                       encoding="utf-8", errors="surrogateescape")
     if p.returncode == 0:
         return p.stdout
     if p.returncode == 1:
@@ -683,55 +724,52 @@ MAIN_CHECKOUT = "the main checkout of the worktree that holds the launch folder 
 
 
 def git_roots(folder, errors, notes):
-    """(top, main) for FOLDER, as Git finds them: TOP the nearest folder at or above the real path of FOLDER (Git
-    works from the working directory's real path, so a launch folder that is a link walks the folders above its
-    target) that holds a .git entry Git takes: a .git file, or a .git folder that is a Git directory (an empty or
-    partial one is passed over, as Git passes it over, and so is a .git that is missing, a dangling link or a sandbox
-    placeholder, which is noted in NOTES). MAIN is the main checkout when that .git is a file naming a linked worktree
-    (gitdir: <main>/.git/worktrees/<id>, whose commondir leads back to <main>/.git); None for either one not found. A
-    .git entry, or a worktree's commondir, that cannot be read, or is a named pipe, device or socket (never opened),
-    is appended to ERRORS. GIT_DIR, GIT_WORK_TREE, GIT_CEILING_DIRECTORIES and a file system boundary are not read."""
-    d = os.path.realpath(folder)
+    """(top, mains) for each folder at or above the real path of FOLDER (Git works from the working directory's real
+    path, so a launch folder that is a link walks the folders above its target) that holds a .git entry, any folder
+    or file. None ends the walk, so an entry planted below a repository root does not hide that root; the home folder
+    is left out above the first, since its .claude is the user settings'. MAINS are the main checkouts of a .git file
+    that names a linked worktree (<main>/.git/worktrees/<id>, by where it lies or by its commondir). A .git that is a
+    dangling link or a sandbox placeholder is passed over, the latter noted in NOTES. A .git entry, or a worktree's
+    commondir, that cannot be read, or is a named pipe, device or socket (never opened), is appended to ERRORS.
+    GIT_DIR, GIT_WORK_TREE, GIT_CEILING_DIRECTORIES and a file system boundary are not read."""
+    out = []
+    d, home = os.path.realpath(folder), os.path.realpath(os.path.expanduser("~"))
     while True:
         g = os.path.join(d, ".git")
         try:
             kind = file_kind(g)
         except OSError as e:
             errors.append("the Git entry %s could not be read: %s" % (home_path(g), e.strerror or e))
-            return None, None
+            kind = None
         if kind == "special":
             errors.append(not_regular(g, "the Git entry"))
-            return None, None
         if kind == "placeholder":
             note_once(notes, placeholder_note(g))
-        elif kind == "file":
-            break
-        elif kind == "folder" and is_git_dir(g):
-            return d, None
+        elif kind in ("file", "folder") and (not out or d != home):
+            out.append((d, main_checkouts(d, g, errors) if kind == "file" else []))
         parent = os.path.dirname(d)
         if parent == d:
-            return None, None
+            return out
         d = parent
-    try:
-        text = read_regular(g)
-    except (OSError, ValueError) as e:
-        errors.append("the Git entry %s could not be read: %s" % (home_path(g), e))
-        return d, None
-    m = re.match(r"\s*gitdir:\s*(.+?)\s*$", text.splitlines()[0] if text.strip() else "")
-    if not m:
-        errors.append("the Git entry %s is a file that names no gitdir" % home_path(g))
-        return d, None
-    gitdir = os.path.normpath(os.path.join(d, m.group(1)))
-    try:
-        common = read_regular(os.path.join(gitdir, "commondir")).strip()
-    except (FileNotFoundError, NotADirectoryError):
-        return d, None  # a submodule's or a plain gitfile: no main checkout beyond D
-    except (OSError, ValueError) as e:
-        errors.append("the worktree record %s could not be read: %s" % (home_path(os.path.join(gitdir, "commondir")), e))
-        return d, None
-    common = os.path.normpath(os.path.join(gitdir, common))
-    main = os.path.dirname(common) if os.path.basename(common) == ".git" else None  # else a bare repository
-    return d, (main if main and main != d else None)
+
+
+def main_checkouts(d, g, errors):
+    """The main checkouts that the .git file G, in the folder D, leads to (git_roots)."""
+    target, why = gitdir_file(g)
+    if why:
+        errors.append("the Git entry %s %s" % (home_path(g), why))
+        return []
+    gitdir = follow_path(d, target)
+    records = os.path.dirname(gitdir)
+    commons = [os.path.dirname(records)] if os.path.basename(records) == "worktrees" else []
+    kind, name = read_commondir(gitdir)
+    if kind == "ok":
+        commons.append(follow_path(gitdir, name))
+    elif kind == "bad":  # a submodule's or a plain gitfile has none
+        errors.append("the worktree record %s could not be read: it %s"
+                      % (home_path(os.path.join(gitdir, "commondir")), name))
+    mains = [os.path.dirname(c) for c in commons if os.path.basename(c) == ".git"]  # else a bare repository
+    return [m for m in dict.fromkeys(mains) if m != d]
 
 
 def read_repository_file(f, errors, notes):
@@ -807,8 +845,9 @@ def launch_folder_files(errors, notes):
             top = os.path.normpath(path if path.startswith("/") else os.path.join(os.path.abspath(root), path))
             if folder != top and folder.startswith(top.rstrip("/") + "/"):
                 places.append((top, REPOSITORY_ROOT))
-        git_top, main = git_roots(folder, errors, notes)
-        for base, where in ((git_top, GIT_ROOT), (main, MAIN_CHECKOUT)):
+        roots = git_roots(folder, errors, notes)
+        for base, where in ([(top, GIT_ROOT) for top, _ in roots]
+                            + [(main, MAIN_CHECKOUT) for _, mains in roots for main in mains]):
             if base and os.path.realpath(base) not in [os.path.realpath(b) for b, _ in places]:
                 places.append((base, where))
         for base, where in places:
@@ -895,95 +934,205 @@ GIT_WALK_CAP = 2000000 # names one search lists before it stops and says so; a l
 # A commondir that is there is unusual and a sign of trouble: one that names its own Git directory is a finding until
 # a deny covers it, and any other one whatever is denied.
 COMMONDIR_ROUTE_OPEN = True
-COMMONDIR_BYTES = 4096  # the most that is read of a commondir file
+COMMONDIR_BYTES = 4096  # the most that is read of a commondir file or a .git file
 EXAMPLE_LENGTH = 60    # the longest repository path a grant's one line shows as its example
-GITDIR_LINE = re.compile(r"\s*gitdir:\s*(.+?)\s*$")
+# Each path the search for repositories could not read, to the rest of its finding line. Filled by one run.
+UNREAD = {}
+UNREAD_WHY = ", so the check cannot say what a write grant reaches there; have a person look at it"
+# What clears a line about something not read, said on each.
+CLEARS = "to clear this line, %sremove or narrow the grant, or name the folder in " + SKIP_FILE
+# The folders that are another user's and that this one cannot enter, and so were not searched.
+NOT_LISTED = set()
 
 
-def git_dirs(entry):
-    """The Git directories that the .git ENTRY leads to: the folder itself; or, for a .git file (a submodule, a
-    linked worktree, a separate Git directory), the folder it names and the one that folder's commondir names. For a
-    linked worktree as Git writes it (under worktrees/, its commondir naming the Git directory above) only the
-    latter. The first is the one whose hooks and config the entry's own repository keeps."""
-    try:
-        if os.path.isdir(entry):
-            return [os.path.normpath(entry)] if is_git_dir(entry) else []
-        text = read_regular(entry)
-        m = GITDIR_LINE.match(text.splitlines()[0] if text.strip() else "")
-        if not m:
-            return []
-        gitdir = os.path.normpath(os.path.join(os.path.dirname(entry), m.group(1)))
-        named = os.path.join(gitdir, "commondir")
-        if not os.path.lexists(named):
-            return [gitdir] if os.path.isdir(gitdir) else []
+def out_of_reach(folder):
+    """The folder, FOLDER or one above it, that belongs to another user and that this one cannot enter, so that
+    nothing in it can be read or written by a session that runs as this user; else None."""
+    folder = os.path.realpath(folder)  # the folders above a link are not the ones above where it leads
+    while True:
         try:
-            common = os.path.normpath(os.path.join(gitdir, read_regular(named).strip()))
-        except (OSError, ValueError):
-            common = None
-        found = [common] if common and os.path.isdir(common) else []
-        records = os.path.dirname(gitdir)
-        written_by_git = (found and os.path.basename(records) == "worktrees"
-                          and os.path.realpath(common) == os.path.realpath(os.path.dirname(records)))
-        if not written_by_git and os.path.isdir(gitdir) and gitdir != common:
-            found.insert(0, gitdir)
-        return found
-    except (OSError, ValueError):
-        return []
+            st = os.stat(folder)
+        except PermissionError:  # a folder above is closed: it is the one to name
+            folder = os.path.dirname(folder)
+            continue
+        except OSError:
+            return None
+        return folder if st.st_uid != os.geteuid() and not os.access(folder, os.X_OK) else None
 
 
-def commondir_state(gitdir):
-    """(state, what it says) for the commondir file of GITDIR: ("missing", None); ("own", None) when it names that
-    folder itself; else ("elsewhere", a description), which also covers a file that is not a plain one or cannot be
-    read. It follows no link to reach the file, never waits on a pipe and reads COMMONDIR_BYTES at most. A path with
-    a .. after a name is not taken as the folder's own, since that name can be made a link afterwards."""
+def read_bounded(path, follow):
+    """The bytes of the plain file PATH, COMMONDIR_BYTES + 1 at most. It never waits on a pipe, and with FOLLOW
+    false it opens no link. OSError for anything else."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | (0 if follow else os.O_NOFOLLOW))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a plain file")
+        return os.read(fd, COMMONDIR_BYTES + 1)
+    finally:
+        os.close(fd)
+
+
+def read_commondir(gitdir):
+    """("missing", None), ("ok", the path the file holds) or ("bad", what is wrong with it) for the commondir file of
+    GITDIR: the one reading of it. It follows no link to reach the file, reads a bounded length, and strips only
+    what Git strips, the line ends."""
     f = os.path.join(gitdir, "commondir")
     try:
         mode = os.lstat(f).st_mode
         if stat.S_ISLNK(mode):
-            return "elsewhere", "is a link to %s" % json.dumps(os.readlink(f))
+            return "bad", "is a link to %s" % json.dumps(os.readlink(f))
         if not stat.S_ISREG(mode):
-            return "elsewhere", "is not a plain file"
-        fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return "elsewhere", "is not a plain file"
-            data = os.read(fd, COMMONDIR_BYTES + 1)
-        finally:
-            os.close(fd)
+            return "bad", "is not a plain file"
+        data = read_bounded(f, False)
     except (FileNotFoundError, NotADirectoryError):
         return "missing", None
     except OSError as e:
-        return "elsewhere", "cannot be read (%s), so where it points is not known" % (e.strerror or e)
+        return "bad", "cannot be read (%s), so where it points is not known" % (e.strerror or e)
     if len(data) > COMMONDIR_BYTES:
-        return "elsewhere", "holds more than %d bytes, so where it points is not known" % COMMONDIR_BYTES
-    name = os.fsdecode(data).rstrip("\r\n")
-    if name == ".":
-        return "own", None
-    target = os.path.join(gitdir, name)
+        return "bad", "holds more than %d bytes, so where it points is not known" % COMMONDIR_BYTES
+    if b"\0" in data:
+        return "bad", "holds a NUL byte, so where it points is not known"
+    return "ok", os.fsdecode(data).rstrip("\r\n")
+
+
+def follow_path(base, name):
+    """NAME read from the folder BASE as the kernel reads it: normalized, or, where a .. goes back over a link and
+    the two differ, the real path."""
+    path = os.path.join(base, name)
+    plain = os.path.normpath(path)
+    if ".." in name.split("/") and os.path.realpath(plain) != os.path.realpath(path):
+        return os.path.realpath(path)
+    return plain
+
+
+def gitdir_file(path):
+    """(the folder the .git file PATH names, None), or (None, why it names none)."""
+    try:
+        data = read_bounded(path, True)
+    except OSError as e:
+        return None, "cannot be read (%s)" % (e.strerror or e)
+    text = os.fsdecode(data).rstrip("\r\n")
+    if len(data) > COMMONDIR_BYTES or "\0" in text or not text.startswith("gitdir: "):
+        return None, "is a file that names no gitdir"
+    return text[len("gitdir: "):], None
+
+
+def names_folder(name, gitdir, folder):
+    """The commondir content NAME, read from GITDIR, names FOLDER and cannot be made to name another one: it has no
+    .. after a name, and no link of the session's own choosing (the folder's path as found, its real path, and
+    either of those through a home folder that is a link)."""
     steps = [c for c in name.split("/") if c not in ("", ".")]
-    after_a_name = ".." in list(itertools.dropwhile(lambda c: c == "..", steps))
-    if name and not after_a_name and os.path.normpath(target) in (gitdir, os.path.realpath(gitdir)):
-        try:
-            if os.path.samestat(os.stat(target), os.stat(gitdir)):
-                return "own", None
-        except (OSError, ValueError):
-            pass
-    return "elsewhere", "names %s (%s), which is not its own Git directory" % (
-        json.dumps(name), home_path(os.path.normpath(target)))
+    if not name or ".." in list(itertools.dropwhile(lambda c: c == "..", steps)):
+        return False
+    target = os.path.join(gitdir, name)
+    home = os.path.expanduser("~")
+    forms = {folder, os.path.realpath(folder)}
+    for a, b in ((home, os.path.realpath(home)), (os.path.realpath(home), home)):
+        forms |= {b + f[len(a):] for f in forms if f.startswith(a + "/")}
+    if os.path.normpath(target) not in forms:
+        return False
+    try:
+        return os.path.samestat(os.stat(target), os.stat(folder))
+    except (OSError, ValueError):
+        return False
+
+
+def commondir_state(gitdir):
+    """(state, what it says) for the commondir file of GITDIR: ("missing", None); ("own", None) when it names that
+    folder itself; ("record", None) when GITDIR is a linked worktree's record, <repository>/worktrees/<name>, and it
+    names that repository; else ("elsewhere", a description), which also covers a file that is not a plain one or
+    cannot be read."""
+    kind, name = read_commondir(gitdir)
+    if kind == "missing":
+        return "missing", None
+    if kind == "bad":
+        return "elsewhere", name
+    if name == "." or names_folder(name, gitdir, gitdir):
+        return "own", None
+    records = os.path.dirname(gitdir)
+    above = os.path.dirname(records)
+    if (os.path.basename(records) == "worktrees" and os.path.lexists(os.path.join(above, "HEAD"))
+            and names_folder(name, gitdir, above)):
+        return "record", None
+    target = os.path.normpath(os.path.join(gitdir, name))
+    if os.path.realpath(target) == os.path.realpath(gitdir):
+        return "elsewhere", ("names %s, which leads to its own Git directory by a way that a write can change"
+                             % json.dumps(name))
+    return "elsewhere", "names %s (%s), which is not its own Git directory" % (json.dumps(name), home_path(target))
+
+
+def git_entry(entry):
+    """(Git directories, why) for the .git ENTRY, which is there, whatever it is. A folder, or a link to one, is the
+    Git directory. A file leads to the folder it names, to the folder that one's commondir names, and, where it lies
+    under <repository>/worktrees/, to that repository whatever its commondir says; a linked worktree's record as Git
+    writes it counts as that repository alone. WHY says why the entry leads nowhere the check can read, or is None."""
+    try:
+        mode = os.stat(entry).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return [], None if SKIPS.holds(entry) else "is a link that leads nowhere"
+    except OSError as e:
+        return [], "cannot be looked at (%s)" % (e.strerror or e)
+    if stat.S_ISDIR(mode):
+        return [os.path.normpath(entry)], None
+    if not stat.S_ISREG(mode):
+        return [], "is not a folder or a plain file"
+    target, why = gitdir_file(entry)
+    if why:
+        return [], why
+    gitdir = follow_path(os.path.dirname(entry), target)
+    if not os.path.isdir(gitdir):
+        return [], None if SKIPS.holds(gitdir) else "names %s, which is not a folder" % home_path(gitdir)
+    found = [] if commondir_state(gitdir)[0] == "record" else [gitdir]
+    records = os.path.dirname(gitdir)
+    if os.path.basename(records) == "worktrees" and os.path.lexists(os.path.join(os.path.dirname(records), "HEAD")):
+        found.append(os.path.dirname(records))
+    kind, name = read_commondir(gitdir)
+    if kind == "ok" and name:
+        common = follow_path(gitdir, name)
+        if os.path.isdir(common) and os.path.realpath(common) not in map(os.path.realpath, found):
+            found.append(common)
+    return found, None
 
 
 def add_repository(found, folder):
     """Add to FOUND (Git directory -> working trees) the repository whose .git entry FOLDER holds, if any."""
     entry = os.path.join(folder, ".git")
-    if os.path.lexists(entry):
-        for gitdir in git_dirs(entry):
-            found.setdefault(gitdir, set()).add(folder)
+    try:
+        os.lstat(entry)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as e:
+        closed = out_of_reach(folder)
+        if closed:
+            NOT_LISTED.add(closed)
+        else:
+            UNREAD[entry] = "cannot be looked at (%s)%s" % (e.strerror or e, UNREAD_WHY)
+        return
+    gitdirs, why = git_entry(entry)
+    if why:
+        UNREAD[entry] = why + UNREAD_WHY
+    for gitdir in gitdirs:
+        found.setdefault(gitdir, set()).add(folder)
+
+
+def add_bare(found, folder):
+    """Add to FOUND the repository that FOLDER is by its look (is_git_dir), and return whether it is one. A linked
+    worktree's record stands for the repository above it."""
+    if not is_git_dir(folder):
+        return False
+    record = commondir_state(folder)[0] == "record"
+    if record:
+        found.setdefault(os.path.dirname(os.path.dirname(folder)), set())
+    if not record or os.path.isdir(os.path.join(folder, "objects")):
+        found.setdefault(os.path.normpath(folder), set())
+    return True
 
 
 def search_down(top, found, notes):
     """Add to FOUND each repository at or below TOP, breadth first, down GIT_WALK_DEPTH folders, following no symlink
-    and listing no network mount: a Git directory (a .git, a bare repository, a submodule's under modules/) and each
-    working tree with a .git entry. It lists each folder once and looks further only where the names call for it."""
+    and listing no network mount: each .git entry, and each folder with the look of a bare repository. Nothing found
+    ends the search below it. The folders under a Git directory's modules/ get the depth anew. A folder that cannot
+    be listed, and a search cut off after GIT_WALK_CAP names, are findings."""
     queue, listed = [(top, 0)], 0
     for folder, depth in queue:  # the list grows while it is read
         if any(folder == m or folder.startswith(m.rstrip("/") + "/") for m in _MOUNTS):
@@ -991,24 +1140,59 @@ def search_down(top, found, notes):
         try:
             with os.scandir(folder) as it:
                 entries = list(it)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            closed = out_of_reach(folder)
+            if closed:
+                NOT_LISTED.add(closed)
+            else:
+                UNREAD[folder] = ("cannot be listed (%s), so a repository in it would not be found; have a person look "
+                                  "at it" % (e.strerror or e))
             continue
         listed += len(entries)
         names = {e.name for e in entries}
-        if "HEAD" in names and is_git_dir(folder):
-            found.setdefault(os.path.normpath(folder), set())
-            if "modules" in names:
-                queue.append((os.path.join(folder, "modules"), 0))
-            continue
+        git_directory = "HEAD" in names and add_bare(found, folder)
         if ".git" in names:
             add_repository(found, folder)
         if listed > GIT_WALK_CAP:
-            note_once(notes, "the search for repositories under %s stopped after %d names, so one further in may not be "
-                             "reported" % (home_path(top), GIT_WALK_CAP))
+            UNREAD[top] = ("holds more than %d names: the search for repositories stopped there, so one further in may "
+                           "not be reported" % GIT_WALK_CAP)
             return
+        # A link there is not followed: it could lead back up, and the depth given anew would list it all again.
+        modules = ("modules" in names and (git_directory or os.path.basename(folder) == ".git")
+                   and not os.path.islink(os.path.join(folder, "modules")))
+        if modules:
+            queue.append((os.path.join(folder, "modules"), 0))
         if depth < GIT_WALK_DEPTH:
             queue.extend((e.path, depth + 1) for e in sorted(entries, key=lambda e: e.name)
-                         if not SKIPS.holds(e.path, False) and e.is_dir(follow_symlinks=False))
+                         if not (modules and e.name == "modules") and not SKIPS.holds(e.path, False)
+                         and e.is_dir(follow_symlinks=False))
+
+
+def worktree_records(gitdir):
+    """The records of the linked worktrees of GITDIR, the folders under its worktrees/."""
+    top = os.path.join(gitdir, "worktrees")
+    try:
+        names = sorted(os.listdir(top))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as e:
+        UNREAD[top] = "cannot be listed (%s)%s" % (e.strerror or e, UNREAD_WHY)
+        return []
+    return [os.path.join(top, n) for n in names if os.path.isdir(os.path.join(top, n))]
+
+
+def record_checkout(record):
+    """The working tree that the record names in its gitdir file, or None."""
+    try:
+        data = read_bounded(os.path.join(record, "gitdir"), False)
+    except OSError:
+        return None
+    name = os.fsdecode(data).rstrip("\r\n")
+    if len(data) > COMMONDIR_BYTES or "\0" in name or not name:
+        return None
+    return os.path.dirname(follow_path(record, name))
 
 
 def repositories_near(fc, place, is_glob, notes, searched):
@@ -1026,8 +1210,7 @@ def repositories_near(fc, place, is_glob, notes, searched):
             if not on_network(top):
                 folder = top
                 while True:
-                    if is_git_dir(folder):
-                        here.setdefault(folder, set())
+                    add_bare(here, folder)
                     add_repository(here, folder)
                     if os.path.dirname(folder) == folder:
                         break
@@ -1059,10 +1242,18 @@ def record_repositories(errors):
 
 def git_config(gitdir, section_wanted, key, name="config"):
     """The last value of SECTION_WANTED.KEY in the file NAME of the Git directory GITDIR, or None; a key written
-    with no = is "true". Includes are not followed."""
+    with no = is "true". Includes are not followed. A file that is there and cannot be read is a finding."""
+    path = os.path.join(gitdir, name)
     try:
-        text = read_regular(os.path.join(gitdir, name))
-    except (OSError, ValueError):
+        text = read_regular(path, errors="surrogateescape")
+    except FileNotFoundError:
+        if os.path.islink(path):
+            UNREAD[path] = "is a link that leads nowhere" + UNREAD_WHY
+        return None
+    except NotADirectoryError:
+        return None
+    except (OSError, ValueError) as e:
+        UNREAD[path] = "cannot be read (%s)%s" % (getattr(e, "strerror", None) or e, UNREAD_WHY)
         return None
     section, value = "", None
     for line in text.splitlines():
@@ -1072,18 +1263,20 @@ def git_config(gitdir, section_wanted, key, name="config"):
             section, line = head.group(1).strip().lower(), head.group(2)
         m = re.match(r"(?i)%s\s*(?:=\s*(\"[^\"]*\"|[^#;]*)|(?=[#;]|$))" % key, line)
         if section == section_wanted and m:
-            value = "true" if m.group(1) is None else m.group(1).strip().strip('"')
+            value = "true" if m.group(1) is None else m.group(1).strip().strip('"').split("\0")[0]
     return value
 
 
 def git_targets(gitdir, trees):
     """(path, is a folder) for each place in the repository that git runs code from, or takes such a setting from:
-    its hooks, its config, its commondir file (there or not: Git reads config and hooks from the folder it names),
+    its hooks, its config, its commondir file and that of each linked worktree's record (there or not: Git reads config
+    and hooks from the folder it names),
     config.worktree where extensions.worktreeConfig is on and each folder a core.hooksPath names, read against each
     working tree. The one in config.worktree replaces the shared one for the main checkout only, and linked worktrees
     still use the shared one, so both are places."""
     out = [(os.path.join(gitdir, "hooks"), True), (os.path.join(gitdir, "config"), False),
            (os.path.join(gitdir, "commondir"), False)]
+    out += [(os.path.join(r, "commondir"), False) for r in worktree_records(gitdir)]
     named = [git_config(gitdir, "core", "hooksPath")]
     # Any value but a false one counts as on, so a spelling this does not know can only add a line.
     if (git_config(gitdir, "extensions", "worktreeConfig") or "false").lower() not in ("false", "no", "off", "0"):
@@ -1092,10 +1285,16 @@ def git_targets(gitdir, trees):
     for hooks in named:
         if not hooks or hooks == os.devnull:
             continue
-        if not trees:
-            tree = git_config(gitdir, "core", "worktree")
-            trees = [os.path.normpath(os.path.join(gitdir, tree))] if tree else [
-                os.path.dirname(gitdir) if os.path.basename(gitdir) == ".git" else gitdir]
+        # Git runs a relative one in the working tree, and in the Git directory of a bare repository. A tree found
+        # by a .git file never takes the place of these.
+        trees = set(trees)
+        tree = git_config(gitdir, "core", "worktree")
+        if tree:
+            trees.add(follow_path(gitdir, tree))
+        if os.path.basename(gitdir) == ".git":
+            trees.add(os.path.dirname(gitdir))
+        if not trees or (git_config(gitdir, "core", "bare") or "").lower() == "true":
+            trees.add(gitdir)
         for tree in sorted(trees):
             path = norm_place(os.path.join(tree, os.path.expanduser(hooks)))
             if (path, True) not in out:
@@ -1104,14 +1303,47 @@ def git_targets(gitdir, trees):
 
 
 def own_git_dirs(folders):
-    """The real Git directories of the repositories that a session started in any of FOLDERS belongs to, every one of
-    them: there Claude Code itself protects the hooks and the config. () gives none."""
-    own = None
+    """(exempt, written): the real Git directories of the repositories that a session started in FOLDERS belongs to.
+    EXEMPT are those that every one of them belongs to and whose hooks and config Claude Code therefore protects.
+    WRITTEN are those any of them belongs to: a session may write each one's commondir. The nearest .git entry at or
+    above a folder decides, a sandbox placeholder apart, and the walk never passes it to a repository higher up.
+    () gives neither."""
+    exempt, written = None, set()
     for folder in folders:
-        here = {os.path.realpath(g) for top in git_roots(folder, [], []) if top
-                for g in git_dirs(os.path.join(top, ".git"))[:1]}
-        own = here if own is None else own & here
-    return own or set()
+        here, d = set(), os.path.realpath(folder)
+        while True:
+            g = os.path.join(d, ".git")
+            try:
+                kind = file_kind(g)
+            except OSError:
+                break
+            if kind not in ("absent", "placeholder"):
+                gitdirs, why = git_entry(g)
+                if gitdirs and not why:
+                    written.add(os.path.realpath(gitdirs[0]))
+                    if own_for_certain(d, g):
+                        here = {os.path.realpath(gitdirs[0])}
+                break
+            if os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+        exempt = here if exempt is None else exempt & here
+    return exempt or set(), written
+
+
+def own_for_certain(d, g):
+    """The .git entry G of the folder D is one whose hooks and config Claude Code protects for a session there. A
+    session may write a .git file or link into a folder that has none, and that must not take another checkout's
+    repository out of the report by naming it. So a .git that is not a folder counts only where the folder it names
+    lies inside D, or names D back (a worktree's gitdir file, a submodule's core.worktree)."""
+    if os.path.isdir(g) and not os.path.islink(g):
+        return is_git_dir(g)
+    target = g if os.path.islink(g) else follow_path(d, gitdir_file(g)[0])
+    back = record_checkout(target)
+    tree = git_config(target, "core", "worktree")
+    return bool(os.path.realpath(target).startswith(d.rstrip("/") + "/")
+                or (back is not None and os.path.realpath(back) == d)
+                or (tree and os.path.realpath(follow_path(target, tree)) == d))
 
 
 def cleared_hit(fc, src, entry, is_glob, path, sb_denies, edit_denies):
@@ -1142,7 +1374,7 @@ def git_lines(a, sources, grants_read, errors, notes, writable):
     each source, (grants, sandbox denies, edit denies) in each of its readings. A source's own repository is the one
     every session that reads it starts in: a seat's launch folder for its launch settings and its repository files.
     The settings file reaches sessions started anywhere, so it has none. Of its own repository a source is held to
-    the commondir file alone. A commondir file that is there has a line of its own in either form: one that names
+    the commondir files alone. Each path that could not be read (UNREAD) is a line too. A commondir file that is there has a line of its own in either form: one that names
     its own Git directory like any other target, and any other one for its repository, whatever is denied. A grant
     that reaches a commondir and no other target of the repository names only that file, and has its own line.
     While COMMONDIR_ROUTE_OPEN, a missing one that a wider grant reaches is in no line returned: WRITABLE
@@ -1160,24 +1392,29 @@ def git_lines(a, sources, grants_read, errors, notes, writable):
 
     for gitdir, trees in named.items():
         look_at(gitdir, trees)
+    # A repository's targets depend on its working trees, so every grant's are gathered before any is judged.
+    trees_of = {}  # real Git directory -> working trees
+    for found in [named] + [repositories_near(fc, place, is_glob, notes, searched) for readings in grants_read
+                            for grants, _, _ in readings for _, _, place, is_glob, _ in grants]:
+        for gitdir, trees in found.items():
+            trees_of.setdefault(os.path.realpath(gitdir), set()).update(trees)
     for i, s in enumerate(sources):
-        own = own_git_dirs(s.get("folders", ()))
-        for gitdir in own:
+        own, written = own_git_dirs(s.get("folders", ()))
+        for gitdir in written:
             look_at(gitdir, ())
-            if not os.path.lexists(os.path.join(gitdir, "commondir")):
-                writable.own_missing = True
+            writable.own[gitdir] = repository_name(gitdir)
         for grants, sb_denies, edit_denies in grants_read[i]:
             for src, raw, place, is_glob, _ in grants:
-                repositories = dict(named)
-                for gitdir, trees in repositories_near(fc, place, is_glob, notes, searched).items():
-                    repositories[gitdir] = repositories.get(gitdir, set()) | trees
-                for gitdir in sorted(repositories):
+                for gitdir in sorted(set(named) | set(repositories_near(fc, place, is_glob, notes, searched))):
                     mine = os.path.realpath(gitdir) in own
-                    look_at(gitdir, repositories[gitdir])
+                    trees = trees_of[os.path.realpath(gitdir)]
+                    look_at(gitdir, trees)
                     if gitdir not in targets:
-                        targets[gitdir] = git_targets(gitdir, repositories[gitdir])
+                        targets[gitdir] = git_targets(gitdir, trees)
+                    commondirs = {p for p, is_folder in targets[gitdir]
+                                  if not is_folder and os.path.basename(p) == "commondir"}
                     for path, folder in targets[gitdir]:
-                        commondir = path == os.path.join(gitdir, "commondir")
+                        commondir = path in commondirs
                         if (mine and not commondir) or not reaches(fc, place, is_glob, path):
                             continue
                         cleared = cleared_hit(fc, src, place, is_glob, path, sb_denies, edit_denies)
@@ -1187,18 +1424,22 @@ def git_lines(a, sources, grants_read, errors, notes, writable):
                             short[(i, src, json.dumps(raw))] = (
                                 ". This grant also reaches what was not checked: %s, so there may be more"
                                 % ", ".join(unseen))
-                        state = commondir_state(gitdir)[0] if commondir else None
+                        state = commondir_state(os.path.dirname(path))[0] if commondir else None
+                        # A grant of the folder that holds the file (a worktree's record, say) reaches its HEAD too,
+                        # and is a wider grant.
                         if commondir and not any(reaches(fc, place, is_glob, other)
-                                                 for other, _ in targets[gitdir] if other != path):
+                                                 for other in [p for p, _ in targets[gitdir] if p not in commondirs]
+                                                 + [os.path.join(os.path.dirname(path), "HEAD")]):
                             if not cleared:
                                 exact.setdefault((i, src, json.dumps(raw)), {})[path] = None
                             continue
                         # One that names another folder has its repository's own line, below.
-                        if cleared or state == "elsewhere" or (mine and state == "missing"):
+                        # A record that names its repository, as Git writes it, is one more commondir a write can change.
+                        if cleared or state == "elsewhere" or (mine and state in ("missing", "record")):
                             continue
-                        there = state == "own"
+                        there = state in ("own", "record")
                         # The open route (COMMONDIR_ROUTE_OPEN): counted here, and reported once by cmd_check.
-                        if COMMONDIR_ROUTE_OPEN and state == "missing":
+                        if COMMONDIR_ROUTE_OPEN and state in ("missing", "record"):
                             writable.repositories[os.path.realpath(gitdir)] = repository_name(gitdir)
                             writable.unseen.update(dict.fromkeys(unseen))
                             continue
@@ -1245,7 +1486,14 @@ def git_lines(a, sources, grants_read, errors, notes, writable):
     # The lines for a commondir come first in both forms: one that names another folder, then each grant of the file
     # alone.
     first = []
+    judged = {}  # real folder that holds a commondir -> (the folder, working trees), records included
     for _, (gitdir, trees) in sorted(seen.items()):
+        for folder in [gitdir] + worktree_records(gitdir):
+            checkout = None if folder == gitdir else record_checkout(folder)
+            entry = judged.setdefault(os.path.realpath(folder), (folder, set()))
+            entry[1].update(trees if folder == gitdir else
+                            {checkout} if checkout else {os.path.dirname(os.path.dirname(folder))})
+    for _, (gitdir, trees) in sorted(judged.items()):
         state, says = commondir_state(gitdir)
         if state != "elsewhere":
             continue
@@ -1253,6 +1501,9 @@ def git_lines(a, sources, grants_read, errors, notes, writable):
         first.append("EXPOSED  %s %s, so Git may take config and hooks from there and run code that runs outside "
                      "the sandbox. Run no Git command in %s, and have a person look at the file; no deny clears this "
                      "line" % (home_path(os.path.join(gitdir, "commondir")), says, checkouts))
+    first += ["EXPOSED  %s %s; %s" % (home_path(path), why, CLEARS % ("make it readable to your user, "
+                                                                     if why.startswith("cannot be") else ""))
+              for path, why in sorted(UNREAD.items())]
     for (i, src, raw), files in exact.items():
         s = sources[i]
         names = sorted(map(home_path, files))
@@ -1295,32 +1546,34 @@ def git_lines(a, sources, grants_read, errors, notes, writable):
 
 
 class OpenRoute:
-    """The repositories whose missing commondir file a session may create while COMMONDIR_ROUTE_OPEN, by real
-    Git directory, and the declared folders (in order) that a grant reaching one also reaches."""
+    """The repositories whose commondir file a session may write while COMMONDIR_ROUTE_OPEN, by real Git directory:
+    those a grant reaches where it is missing or a worktree record's, and the sessions' own repositories that are found; and the
+    declared folders (in order) that a grant reaching one also reaches."""
 
     def __init__(self):
-        self.repositories, self.unseen = {}, {}
-        self.own_missing = False  # a session's own repository has no commondir file
-
-
-OWN_NOTE = ("note: a session's own repositories are not counted here; where .git/commondir is missing in one, a session "
-            "may be able to create .git/commondir there")
+        self.repositories, self.own, self.unseen = {}, {}, {}
 
 
 def open_route_lines(writable, listed):
     """The one OPEN line for WRITABLE, followed, when LISTED, by a line for each repository; none when it is empty."""
-    count = len(writable.repositories)
+    every = {**writable.repositories, **writable.own}
+    count, own = len(every), len(writable.own)
     if not count:
         return []
     short = (". A grant that reaches one also reaches what was not checked: %s, so there may be more"
              % ", ".join(writable.unseen)) if writable.unseen else ""
-    lines = ["OPEN     .git/commondir of %d %s can be written by a session. Such a write can point Git at another "
+    whose = (" (%d of them a session's own, where nobody has shown that it can create the file)" % own) if own else ""
+    lines = ["OPEN     .git/commondir of %d %s may be written by a session%s. Such a write can point Git at another "
              "folder's hooks and config, and this route is not closed yet, so it changes no exit status; %s%s"
-             % (count, "repository" if count == 1 else "repositories",
+             % (count, "repository" if count == 1 else "repositories", whose,
                 "each repository is listed below" if listed else "check --all lists the repositories", short)]
     if listed:
-        lines += ["         " + name for name in sorted(writable.repositories.values())]
+        lines += ["         " + name for name in sorted(every.values())]
     return lines
+
+
+GIT_PART = ("GIT PART  the git hooks and config lines, and the OPEN line, list what the check found; it cannot show "
+            "that there is nothing else")
 
 
 def rule_path(path):
@@ -1410,7 +1663,7 @@ ALLOWS_EVERY_PATH = "allows every path"
 ANOTHER_HOME = "names another user's home, which this check cannot resolve"
 CWD = "is relative to the working directory"
 NOT_A_STRING = "is not a path string"
-NUL = "holds a NUL character, which names no path"
+NUL = "holds a NUL character or a lone surrogate, which names no path"
 # Where a file-tool rule written /x in the user settings anchors (Claude Code's permissions page: ~/.claude/x). In a
 # file passed with --settings it anchors at that file's folder. The check cannot tell a seat's launch file from a
 # copy of the user settings, so it reads the --settings file against both (readings, in exposed).
@@ -1456,7 +1709,14 @@ def string_list(settings, keys, label):
 
 
 def has_nul(e):
-    return isinstance(e, str) and "\x00" in e
+    """E is a string that names no path: it holds a NUL, or a character that no file name can hold."""
+    if not isinstance(e, str):
+        return False
+    try:
+        os.fsencode(e)
+    except UnicodeError:
+        return True
+    return "\x00" in e
 
 
 ALLOW_WRITE = "sandbox.filesystem.allowWrite"
@@ -2081,9 +2341,9 @@ def cmd_check(a):
     # First of all: an entry that cannot be read ends the run here, before anything is walked.
     SKIPS = Skips(load_skips())
     for shown in SKIPS.shown:
-        print("NOT CHECKED  %s is declared in %s, so nothing in it is opened, listed or statted, and no grant that "
-              "reaches it is shown clean%s" % (shown, SKIP_FILE, "; no such folder exists here, so check the spelling"
-                                               if shown in SKIPS.absent else ""))
+        say("NOT CHECKED  %s is declared in %s, so nothing in it is opened, listed or statted, and no grant that "
+            "reaches it is shown clean%s" % (shown, SKIP_FILE, "; no such folder exists here, so check the spelling"
+                                             if shown in SKIPS.absent else ""))
     SKIPS.install()
     findings, errors = [], []  # ERRORS: a repository file or a fleet-decl call that could not be read, each a line
     rows = load_grants(a.grants)
@@ -2169,18 +2429,21 @@ def cmd_check(a):
                                     "the user settings (every seat) or the seat's launch file (one seat)"
                                     % (project, key, home_path(f), json.dumps(entry), under))
     for n in notes:
-        print("note: " + n)
+        say("note: " + n)
     for f in findings:
-        print(f)
-    for line in open_route_lines(writable, a.all):  # not a finding: no exit status changes for it
-        print(line)
-    if writable.own_missing:
-        print(OWN_NOTE)
+        say(f)
+    for folder in sorted(NOT_LISTED):  # not a finding, and the summary beside it is not clean
+        say("NOT LISTED  %s belongs to another user and yours cannot enter it, so no session that runs as you can "
+            "write in it, and it was not searched; %s" % (home_path(folder), CLEARS % ""))
+    opened = open_route_lines(writable, a.all)  # not a finding: no exit status changes for it
+    for line in opened:
+        say(line)
+    say(GIT_PART)  # on every run that gives a result, with findings or without
     for e in dict.fromkeys(errors):  # the kept-out reading and the admin-required one can raise the same line
-        print("sandbox-grants: %s; it was skipped, and every other line is printed" % e, file=sys.stderr)
+        say("sandbox-grants: %s; it was skipped, and every other line is printed" % e, sys.stderr)
     if matcher_error:
-        print("sandbox-grants: the kept-out check could not run, so no EXPOSED line is shown: %s" % matcher_error,
-              file=sys.stderr)
+        say("sandbox-grants: the kept-out check could not run, so no EXPOSED line is shown: %s" % matcher_error,
+            sys.stderr)
         return 2
     if errors:
         return 2
@@ -2189,20 +2452,25 @@ def cmd_check(a):
     n = len(SKIPS.shown)
     unseen = "" if not n else ("; %d declared folder%s not checked, so a grant that reaches %s is not shown clean"
                                % (n, " was" if n == 1 else "s were", "it" if n == 1 else "one"))
-    print("sandbox-grants: every in-session grant (%d) is in %s%s%s" % (
+    doubts = []
+    if NOT_LISTED:
+        doubts.append("%d folder(s) could not be listed (NOT LISTED)" % len(NOT_LISTED))
+    if opened:
+        doubts.append(".git/commondir may be written (the OPEN line)")
+    say("sandbox-grants: every in-session grant (%d) is in %s%s%s" % (
         len(live_rows), home_path(a.settings), unseen,
-        "; .git/commondir can be written (the OPEN line), so this is not a clean result"
-        if writable.repositories else ""))
+        "; %s, so this is not a clean result" % " and ".join(doubts) if doubts else ""))
     return 0
 
 
 def cmd_list(a):
     for r in load_grants(a.grants):
         if a.all:
-            print("%s\t%s\t%s\t%s%s" % (r["tool"], r["kind"], r["value"], "in-session" if r["inSession"] else "not in a session",
+            emit("%s\t%s\t%s\t%s%s" % (printable(r["tool"]), r["kind"], printable(r["value"]),
+                                         "in-session" if r["inSession"] else "not in a session",
                                          "\tkept out of sessions" if r.get("keptOut") else ""))
         elif r["inSession"]:
-            print("%s\t%s\t%s" % (r["tool"], r["kind"], r["value"]))
+            emit("%s\t%s\t%s" % (printable(r["tool"]), r["kind"], printable(r["value"])))
     return 0
 
 
@@ -2244,16 +2512,16 @@ def main(argv):
         a = parse(argv)
     except SystemExit as e:
         if e.code not in (None, 0):
-            print(e.code, file=sys.stderr)
+            say(str(e.code), sys.stderr)
             return 2
         raise
     try:
         return cmd_check(a) if a.cmd == "check" else cmd_list(a)
     except Unreadable as e:
-        print("sandbox-grants: %s" % e, file=sys.stderr)
+        say("sandbox-grants: %s" % e, sys.stderr)
         return 2
     except Exception as e:  # an uncaught exception would exit 1, which means findings here
-        print("sandbox-grants: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+        say("sandbox-grants: %s: %s" % (type(e).__name__, e), sys.stderr)
         return 2
 
 

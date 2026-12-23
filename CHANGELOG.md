@@ -89,12 +89,19 @@ Adding a deny, or removing or narrowing a grant, needs the person's yes.
   yet. `check --all` lists the repositories. The `OPEN` line changes no exit status, and no summary beside it
   calls the result clean, in `check` or in `overlay-doctor`. Don't deny a `.git/commondir` that does not
   exist: the sandbox's placeholder there breaks Git.
-- **A `commondir` that exists is `EXPOSED`.** One that names its own Git directory clears with a deny. Any
-  other one stays whatever is denied: run no Git command in that checkout, and have a person look at the file.
-  The files Git writes for linked worktrees are not judged.
-- **A grant that names only a `commondir` file is `EXPOSED`** unless a deny covers it. Remove the grant.
-- **A session's own repositories are not counted** where the file is missing, and one note line says so. An
-  existing file there is judged as above.
+- **What `check` says about hooks, config and `commondir` is a list of what it found**, and no proof that there
+  is nothing else. A `GIT PART` line says so on every run that gives a result. Known gaps are listed in
+  `docs/reference/sandbox-grants.md`.
+- **A `commondir` that exists is `EXPOSED`**, a linked worktree's record included. One that names its own Git
+  directory clears with a deny. Any other one stays whatever is denied: run no Git command in that checkout, and
+  have a person look at the file. A record that names its repository, as Git writes it, is no finding.
+- **A grant that names only `commondir` files is `EXPOSED`** unless a deny covers them. Remove the grant.
+- **The `OPEN` line counts the sessions' own repositories that the check finds.** It misses some, as the list of
+  known gaps says. Nobody has shown that a session can create the file in its own.
+- **Every folder or file named `.git` counts as a repository**, and nothing found ends the search below it. A
+  `.git` entry, config or folder that `check` cannot read is `EXPOSED`, and so is a search it had to cut off.
+  The line says what clears it. Another user's folder that yours cannot enter is a `NOT LISTED` line: no finding,
+  exit status unchanged, and no clean summary.
 - **A shared `core.hooksPath` folder stays a target** where `config.worktree` names another for the main
   checkout, since linked worktrees still use the shared one.
 - Not covered: a session that renames a whole `.git` folder and puts another in its place. That route is not

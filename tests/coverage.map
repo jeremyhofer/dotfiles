@@ -102,6 +102,9 @@ slow test-cache-deny-rename.py
 # Not critical: `clean-start` is a one-time move of a register, so a failure
 # stops no commit, launch or apply, and it runs in post-apply.
 slow test-register-clean-start.py
+# sandbox-grants: 255 s alone on the workstation (2026-12-22), nearly every case a run of the tool.
+# Not critical: a failure stops no commit, launch or apply, and it runs in post-apply.
+slow test-sandbox-grants.py
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are

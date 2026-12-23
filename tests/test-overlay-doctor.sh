@@ -672,7 +672,7 @@ stub_sg 0 "NOT CHECKED  ~/planted (declared)"; sgrun "$tmp/sg.json"
 printf '%s\n' "$out" | grep -q 'OK .*Tier G.*1 declared folder(s) not checked' || { echo "FAIL(G1b): a folder not checked is not counted"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'planted' && { echo "FAIL(G1b): the tier names a path"; echo "$out"; exit 1; }
 # The tool exits 0 beside its OPEN line, and the tier must not call that clean.
-stub_sg 0 "OPEN     .git/commondir of 3 repositories can be written by a session"; sgrun "$tmp/sg.json"
+stub_sg 0 "OPEN     .git/commondir of 3 repositories may be written by a session"; sgrun "$tmp/sg.json"
 printf '%s\n' "$out" | grep -q 'OK .*Tier G' && { echo "FAIL(G1c): an open route is reported as OK"; echo "$out"; exit 1; }
 printf '%s\n' "$out" | grep -q 'advisory .*Tier G:.*commondir.*not a clean result' || { echo "FAIL(G1c): the open route is not said"; echo "$out"; exit 1; }
 stub_sg 1 "MISSING  write grant ~/a (a) is not in x
@@ -682,7 +682,7 @@ printf '%s\n' "$out" | grep -q 'advisory .*Tier G: 2 sandbox-grant finding' || {
 printf '%s\n' "$out" | grep -q '/r/.claude' && { echo "FAIL(G2): a path was printed"; echo "$out"; exit 1; }
 stub_sg 2 "sandbox-grants: unreadable"; sgrun "$tmp/sg.json"
 printf '%s\n' "$out" | grep -q 'Tier G: sandbox-grants check could not read' || { echo "FAIL(G3): exit 2 not reported"; echo "$out"; exit 1; }
-stub_sg 2 "OPEN     .git/commondir of 1 repository can be written by a session"; sgrun "$tmp/sg.json"
+stub_sg 2 "OPEN     .git/commondir of 1 repository may be written by a session"; sgrun "$tmp/sg.json"
 printf '%s\n' "$out" | grep -q 'Tier G: sandbox-grants check could not read.*not a clean result' || { echo "FAIL(G3b): the open route is not said on exit 2"; echo "$out"; exit 1; }
 sgrun "$tmp/absent.json"
 printf '%s\n' "$out" | grep -q 'Tier G' && { echo "FAIL(G4): reported with no grants copy"; echo "$out"; exit 1; }

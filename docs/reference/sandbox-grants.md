@@ -235,7 +235,7 @@ next start of the seat.
 ## Checking a machine
 
 ```sh
-sandbox-grants check    # exit 0 nothing found in what it reads (an OPEN line may still print), 1 findings, 2 an input unreadable
+sandbox-grants check    # exit 0 nothing found in what it read, which is no proof there is nothing; 1 findings; 2 an input unreadable
 sandbox-grants list --all
 ```
 
@@ -379,8 +379,9 @@ sandbox-grants list --all
   `fleet-canonicals` reads it. The check reads the same two files in three more places:
 
   - the repository root above the folder, the project's `path` in the record;
-  - the Git root above the folder, the nearest folder that holds a `.git` entry;
-  - the main checkout, when that `.git` is a file naming a linked worktree.
+  - each Git root above the folder: every folder that holds a `.git` entry, the home folder left out above the
+    nearest, so that an entry planted below a root does not hide it;
+  - the main checkout, where such a `.git` is a file naming a linked worktree.
 
   Claude Code's settings page says a session started in a subfolder reads the root's
   `settings.local.json`, and a session in a worktree reads the main checkout's. The check reads both files
@@ -456,50 +457,57 @@ sandbox-grants list --all
   directory (a write root of every session), managed settings beyond those keys, any other repository
   settings file's write entries (except for `INERT`), `--add-dir`, a
   symlink named under Limits, and any other source of a write root. A clean result speaks
-  for what is read only; a note under `check` repeats this. `overlay-doctor` counts an `EXPOSED` line with the others. `list --all` marks a `keptOut` row. When `fleet-canonicals`
+  for what is read only; a note under `check` repeats this. For the git part it shows only that nothing was found. `overlay-doctor` counts an `EXPOSED` line with the others. `list --all` marks a `keptOut` row. When `fleet-canonicals`
   is missing or does not load, the other lines still print, then a line on stderr says the kept-out check
   could not run, and the exit status is 2.
 - `EXPOSED`, git hooks and config: a write entry reaches one of these in another repository:
 
   - `.git/hooks`;
   - `.git/config`;
-  - a `.git/commondir` (below): Git takes its config and hooks from the folder that the file names;
+  - a `.git/commondir` or a worktree record's `commondir` (below): Git takes its config and hooks from the folder
+    that the file names;
   - `.git/config.worktree`, where `extensions.worktreeConfig` is on;
   - the folder that `core.hooksPath` names.
+
+  **This part is a list of what the check found, and no proof that there is nothing else.** It copies Git's
+  rules, and a session can change what it reads. Every run of `check` that gives a result says so on a `GIT PART` line, with findings
+  or without, and `overlay-doctor` says so on its Tier G line. See **Known gaps** below.
 
   A hook, or a command named in the config, runs for whoever next runs git there, outside any sandbox.
   Claude Code protects `.git/hooks` and `.git/config` only in the repository a session started in.
 
   It applies to every write entry of every source above, with or without a `keptOut` row, and clears by the
-  same deny rules. A grant with each of them denied is quiet. Any left out is reported. There is one line
+  same deny rules. A grant with each of them denied has no line of its own. Any the check finds left out is
+  reported. There is one line
   for each entry, with the count of repositories and, if its path is short, one of them. `check --all` prints
   one line for each entry and repository, with what it reaches and the `Edit(...)` deny that would close it.
   An entry inside the hooks folder has no such deny, so the line says to narrow it.
 
   **The `commondir` file.** A write of `.git/commondir` can point Git at another folder's hooks and config.
-  A file that exists is unusual and a sign of trouble. The check reads it: a plain file only, no link followed,
-  4096 bytes at most.
+  A file that exists is unusual and a sign of trouble. A linked worktree's record has one too
+  (`.git/worktrees/<name>/commondir`), and the check reads it whether or not a grant reaches that worktree's
+  checkout. Each is read one way: a plain file only, no link followed, 4096 bytes at most, and only the line ends
+  stripped, as Git strips them.
 
-  - One that names its own Git directory (a dot, or a path to it with no `..` after a name) is `EXPOSED`, on a
+  - A record that names the repository above it, as Git writes it, is no finding.
+  - A file that names its own Git directory (a dot, or a path to it with no `..` after a name) is `EXPOSED`, on a
     line of its own, until a deny covers it.
-  - Any other one is `EXPOSED` whatever is denied, one line for its repository. So is one that is not a plain
+  - Any other one is `EXPOSED` whatever is denied, one line for each. So is one that is not a plain
     file or cannot be read. The line says where the file points. Run no Git command in that checkout, and have a
     person look at the file.
-  - Both hold in a session's own repository too. The files Git writes for linked worktrees, under
-    `.git/worktrees/`, are not judged.
+  - All of this holds for a session's own repository too, where the check finds it.
 
-  A grant that names only a `commondir` file reaches that file and no other target of the repository. It is
-  `EXPOSED` unless a deny covers it, whether the file is there or not: remove the grant.
+  A grant that names only `commondir` files, a record's included, reaches them, no `HEAD` beside them and no other
+  target of the repository. A grant of a whole record folder reaches its `HEAD`, so it is a wider grant. It is `EXPOSED` unless a deny covers them, whether the files are there or not: remove the grant.
 
-  A session's own repositories are not counted where the file is missing, although a session may be able to
-  create it there. One note line says so.
-
-  Where the file is missing and a wider grant reaches it, the route is not closed yet. Don't deny a
-  `.git/commondir` that does not exist: the sandbox holds a deny of a missing path with an empty file, and Git
-  fails on an empty `commondir`. So a missing `commondir` that such an entry reaches, and no deny clears, is in
-  no `EXPOSED` line:
+  Where a repository's file is missing, or a record names its repository, and a wider grant reaches it, the route
+  is not closed yet. Don't deny a `.git/commondir` that does not exist: the sandbox holds a deny of a missing path
+  with an empty file, and Git fails on an empty `commondir`. So such a file that no deny clears is in no `EXPOSED`
+  line:
 
   - each run prints one `OPEN` line in all, with the count of repositories and the reason;
+  - the count holds the sessions' own repositories that the check finds. It misses some, as **Known gaps** says. A
+    session may be able to write one's `commondir`; nobody has shown that it can create the file there;
   - `check --all` lists the repositories under it;
   - the line changes no exit status;
   - no summary beside it calls the result clean, in `check` or in `overlay-doctor`.
@@ -513,22 +521,50 @@ sandbox-grants list --all
 
   **Another repository.** For a seat's composed settings and a repository settings file, the repository of the
   launch folder is the session's own. In a linked worktree that is the main repository's Git directory. It is
-  left out only when every seat that reads the source shares it. The user settings reach sessions started
+  left out only when every seat that reads the source shares it. The nearest `.git` at or above the launch folder
+  decides. It exempts where it is a Git directory with a `HEAD`, or a file or link whose target lies in that folder
+  or names it back (a worktree's `gitdir` file, a submodule's `core.worktree`). Any other is reported; **Known gaps** below says what this does not stop. The user settings reach sessions started
   anywhere, so for them every repository is another.
 
-  **Repositories found.** Those at or above the literal start of the entry, and those up to four folders below
-  it: a `.git`, a bare repository, a submodule's Git directory under `modules/`, the folder a `.git` file
-  names and a worktree's common directory. Each project the fleet record names counts at any depth. The search
-  follows no symlink, lists no network mount and stops after 2000000 names, with a note. It does not find:
+  **Repositories found.** At or above the literal start of the entry, and up to four folders below it:
 
-  - a deeper repository that neither the record names nor a `.git` file leads to;
-  - a repository that only a symlink inside a granted folder leads to;
-  - a `core.hooksPath` set outside the repository's own config (the user's Git configuration, or an include);
-  - a `.git` file that a grant lets a session rewrite to point at a Git directory of its own;
-  - the `commondir` and `config.worktree` of a linked worktree, under `.git/worktrees/`.
+  - every folder or file named `.git`, whatever is in it, a link that leads nowhere included;
+  - every folder that looks like a bare repository: a `HEAD`, whatever it is, beside `objects` and `refs` folders
+    or a `commondir`;
+  - the folder a `.git` file names, the repository above a worktree's record and the folder a `commondir` names;
+  - the folders under a Git directory's `modules/`, which get the four anew.
 
-  **Not covered.** A session that renames a whole `.git` folder and puts another in its place. That route is
-  not measured.
+  Each project the fleet record names counts at any depth. Nothing found ends the search below it.
+
+  What the check cannot read is a finding (`EXPOSED`, cleared by no deny): a `.git` entry, a config or a
+  `worktrees/` folder that cannot be read, a folder under a grant that cannot be listed, and a search cut off after
+  2000000 names, which names the folder it started in. The line says what clears it: make the thing readable, remove
+  or narrow the grant, or name the folder in `~/.dotlocal/sandbox-grants/skip`.
+
+  A folder that belongs to another user, and that yours cannot enter, is a `NOT LISTED` line instead. No session
+  that runs as you can write in it, so it is no finding and changes no exit status. The summary beside it is not
+  clean, in `check` or in `overlay-doctor`. The same two things clear it: narrow the grant, or name the folder.
+
+  The search follows no symlink below the folder it starts at, and lists no network mount.
+
+  **Known gaps** of the git part. The list is not complete:
+
+  - a session can plant a `.git` in its launch folder, or a `gitdir` file, so that another repository counts as
+    its own;
+  - a folder whose mode hides what is in it, and a grant that is itself a link into a Git folder;
+  - a seat's own repository, where the seat has no settings source, or its launch folder holds a planted `.git`;
+  - a `core.hooksPath` folder outside its repository, reached by a grant that does not itself lead to that
+    repository (one repository is enough), and a config that starts with a byte-order mark;
+  - a repository deeper than the search goes that neither the record names nor a `.git` file leads to, one a
+    symlink in a granted folder leads to, a network mount, and the submodules below such a depth;
+  - a grant that names `HEAD` beside `commondir` is counted in the `OPEN` line, not reported as naming only that
+    file;
+  - a `core.hooksPath` set outside the repository's own config (the user's Git configuration, or an include), a
+    `.git` file that a grant lets a session rewrite, and the `config.worktree` of a linked worktree;
+  - a session that renames a whole `.git` folder and puts another in its place. That route is not measured.
+
+  **What is printed.** Every character that is not printable, in anything read from a file or a file name, is
+  written as an escape, newlines and bytes that are not UTF-8 included, so a line is always one line.
 
 - **Composed launch settings.** For each seat with a `canonicalLaunchSettings`, the check calls
   `fleet-canonicals`' `compose_settings` and reads the result: the launch file, the record's reach and the
