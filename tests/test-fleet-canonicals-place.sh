@@ -230,6 +230,18 @@ out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 1 ] && has "$out" 'NOT-PLACED.*uncommitted changes' && grep -q 'hand edit' "$AO" && [ -f "$STG/$A" ] \
   && ok "refused, the edit kept, the staged copy kept" || bad "overwrote uncommitted work" "rc=$rc: $out"
 
+printf '\n== an untracked file at the placed name is not overwritten ==\n'
+setup
+handoff "$STG/$A" ''
+printf 'hand-written\n' > "$AO"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && has "$out" 'NOT-PLACED.*is in no commit' && grep -q 'hand-written' "$AO" && [ -f "$STG/$A" ] \
+  && ok "refused, the untracked text kept, the staged copy kept" || bad "overwrote an untracked file" "rc=$rc: $out"
+cp "$STG/$A" "$AO"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && git -C "$R" ls-files --error-unmatch -- "$AO" >/dev/null 2>&1 \
+  && ok "what an interrupted run left there is placed and committed" || bad "stuck on its own copy" "rc=$rc: $out"
+
 printf '\n== leaves a non-handoff draft for a judgment call ==\n'
 setup
 handoff "$STG/2026-09-27-notes-memory-placement-pass.md" ''

@@ -67,6 +67,8 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
   places an older staged handoff over a newer one.
 - `place` and the follows record never write through a link: `place` leaves such a `<seat>.md` or pointer as it is and says
   so, and `status` reads no follows record that is a link or a special file.
+- With `place-commit` on, `place` leaves a `<seat>.md` that Git does not track as it is, and says so. With it off, `place`
+  replaces the file, uncommitted text included.
 - `stage` records a park's "What follows this park" line in `$FLEET_STATE/<seat>.follows`. `fleet-canonicals status` adds
   `[follows: back at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]` to a stopped seat. A refresh shows nothing.
 - **ACTION, where the handoffs repository gates its commits:** the gate now sees a changed file where it saw a new one. A check that

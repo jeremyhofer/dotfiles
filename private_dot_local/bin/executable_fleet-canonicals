@@ -346,7 +346,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     at that file, keeping its set-at stamp. Run by the hub, or whichever
                     session can write that directory. A handoff the repository refuses
                     to commit (a commit gate), or whose <name>.md has uncommitted
-                    changes, is taken back and stays in staging, with any later handoff
+                    changes or is untracked, is taken back and stays in staging, with any later handoff
                     of the same seat staged beside it (NOT-PLACED); the others are
                     placed. Handoffs placed earlier under dated names stay where they
                     are, and a pointer naming one still resolves. Also leaves
@@ -2655,6 +2655,15 @@ def cmd_place(args: list) -> int:
             left = 1
             continue
         staged = read_bytes("%s/%s" % (staging, base))
+        # `git diff` says nothing of a file Git does not track. One that holds this very handoff is what
+        # an interrupted run left, so placing it again loses nothing.
+        if commit == 1 and before is not None and before != staged \
+                and git_capture(["-C", repo, "ls-files", "--error-unmatch", "--", target])[0] != 0:
+            out("NOT-PLACED      %s  (%s is in no commit, so placing would lose it; commit it or move it "
+                "away; it stays in staging)\n" % (base, target))
+            refused.append(base)
+            left = 1
+            continue
         if staged is None or not write_own(target, staged):
             place_rollback(saved, "", [])
             out("NOT-PLACED      %s  (could not copy it into %s; it stays in staging)\n" % (base, dest))
