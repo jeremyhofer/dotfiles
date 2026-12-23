@@ -138,13 +138,15 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
 - Handoffs placed earlier keep their dated names, and a pointer that names one still resolves. Nothing is renamed or deleted.
 - The freshness gate (`up`, `down`, `refresh`, `follow`) dates `<seat>.md` by the staged name in its placement commit, else
   by a staged copy with the same content, else by its latest commit, never by the commit that first added the file.
-  A newer handoff placed as `<seat>.md` refuses a pointer at an older one. With `place-commit` off, `place` no longer
-  places an older staged handoff over a newer one. One case is left: an older handoff can replace a newer one after a
-  commit made by hand with `place-commit` off, once it is turned on. Git keeps both.
+  A newer handoff placed as `<seat>.md` refuses a pointer at an older one. `place` puts no older staged handoff over a
+  newer one that `<seat>.md` or its last commit holds, with `place-commit` on or off. The older one stays in staging.
 - `place` and the follows record never write through a link: `place` leaves such a `<seat>.md` or pointer as it is and says
   so, and `status` reads no follows record that is a link or a special file.
-- With `place-commit` on, `place` leaves a `<seat>.md` that Git does not track as it is, and says so. With it off, `place`
-  replaces the file, uncommitted text included.
+- `place` replaces no text in `<seat>.md` that is in no commit and in no staged copy, with `place-commit` on or off. That
+  covers an untracked file, uncommitted edits and a half-written file. It says `NOT-PLACED` and gives the `mv` command
+  that keeps the text aside.
+- A last commit of `<seat>.md` can name no handoff and be newer than the staged one. `place` then says `NEEDS-JUDGMENT`
+  and gives the `stage` command. `place --dry-run` gives the same verdicts and exit status as `place`.
 - `stage` records a park's "What follows this park" line in `$FLEET_STATE/<seat>.follows`. `fleet-canonicals status` adds
   `[follows: back at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]` to a stopped seat. A refresh shows nothing.
 - **ACTION, where the handoffs repository gates its commits:** the gate now sees a changed file where it saw a new one. A check that

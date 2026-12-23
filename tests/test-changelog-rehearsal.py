@@ -62,7 +62,10 @@ class World:
         (self.repo / "handoffs" / f"{SEAT}.md").write_text("the earlier handoff\n")
         self.git(self.repo, "init", "-q")
         self.git(self.repo, "add", "handoffs")
-        self.git(self.repo, "commit", "-q", "-m", "docs(handoffs): place one")
+        # Before the time in the staged handoff's name: a later commit that names no handoff reads as one
+        # that may be newer than it.
+        self.git(self.repo, "commit", "-q", "-m", "docs(handoffs): place one", "--date=2026-01-01T00:00:00Z",
+                 env={"GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"})
         self.state = root / "fleet state"
         (self.state / "handoff-staging").mkdir(parents=True)
         staged = self.state / "handoff-staging" / STAGED
@@ -72,9 +75,9 @@ class World:
         self.env["FLEET_STATE"] = str(self.state)
         self.kept = [self.repo, self.state]
 
-    def git(self, where, *args):
-        return subprocess.run(["git", "-C", str(where), *args], env=self.env, check=True, capture_output=True,
-                              text=True).stdout
+    def git(self, where, *args, env=None):
+        return subprocess.run(["git", "-C", str(where), *args], env={**self.env, **(env or {})}, check=True,
+                              capture_output=True, text=True).stdout
 
     def linked_worktree(self):
         self.src = self.root / "linked tree"

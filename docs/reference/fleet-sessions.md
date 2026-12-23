@@ -48,8 +48,8 @@ without cross-session messaging).
 **Why only the hub writes the handoffs repository.** A canonical's sandbox grants its own checkout,
 not a shared one. One writer also means one session commits there, and placing is a checked step:
 when placement was a hand copy, one placement left two dangling links between handoffs, one of them
-on a live pointer. `place` is one checked step: it commits each handoff on its own and refuses one
-that would overwrite uncommitted work.
+on a live pointer. `place` is one checked step. It commits each handoff on its own and refuses one
+that would overwrite text kept nowhere else. It puts no older handoff over a newer one.
 
 ### Before a director runs
 
@@ -432,10 +432,22 @@ than the launch directory and its repository root.
    the one before, commits each on its own when `place-commit` is on, and repoints every pointer
    that named the staging copy at that file, keeping its `set-at` (a fresh stamp would let the next
    `refresh` accept a handoff that does not describe the successor's work). It reports
-   `NOT-PLACED` for a handoff the repository's commit gate refused, or whose `<name>.md` has
-   uncommitted changes or is untracked, and for every later handoff of the same seat staged beside it, and
-   `NEEDS-JUDGMENT` for a staged file that is not a canonical's dated handoff; either leaves exit
-   status 1, and the file in staging. A handoff placed under its dated name before there was one
+   `NOT-PLACED` for a handoff the repository's commit gate refused, and for every later handoff of the
+   same seat staged beside it, and `NEEDS-JUDGMENT` for a staged file that is not a canonical's dated
+   handoff; either leaves exit status 1, and the file in staging. What `<name>.md` holds decides the
+   rest, by one rule, with `place-commit` on or off:
+
+   - A newer handoff in the file, or in its last commit, keeps the file. The older one stays in staging,
+     and neither `place` nor `status` reports it. The newer is known by a staged copy with the same
+     content, or by the commit's `placed:` line.
+   - Text in no commit and in no staged copy is not replaced (`NOT-PLACED`). Examples: an untracked
+     file, uncommitted edits, a half-written file. With `place-commit` off, a placed copy whose staged
+     handoff was edited since is one too. The line gives the `mv` command that keeps the text aside.
+   - A last commit that names no handoff and was made after the staged one leaves the order unknown
+     (`NEEDS-JUDGMENT`). The line gives the `stage` command that stages the handoff again.
+
+   `place --dry-run` gives the same verdicts and exit status. It commits nothing, so a commit gate, a
+   hook or a held lock can still refuse the real run. A handoff placed under its dated name before there was one
    file for each seat stays there; a staged copy of it edited since (content in no commit of the
    placed copy, and the staging copy newer than that copy's latest commit) is placed again over
    it, `re-placed`, when the placed copy has no uncommitted change and its latest commit is a
@@ -490,7 +502,7 @@ Everything in `$FLEET_STATE`: pointers, staged handoffs and stubs, on one disk a
 A staged handoff survives a session recycle, not a lost disk. So a park whose handoff is staged
 says so in the handoff itself, and the hub's sitting includes placing. `fleet-canonicals status`
 prints a `handoff UNPLACED` line for each staged handoff that is in no commit of `<name>.md` in
-`handoffs` and has no same-named copy in `handoffs-search` (or a `> **PLACED**` or `> **SUPERSEDED**` blockquote in its first 20 lines,
+`handoffs`, has no same-named copy in `handoffs-search` and is not older than what `<name>.md` holds (or a `> **PLACED**` or `> **SUPERSEDED**` blockquote in its first 20 lines,
 written by whoever placed it under another name), and exits 1 while any remain.
 
 ### Stubs

@@ -248,8 +248,9 @@ handoff "$STG/$NEWER" ''; printf 'the newer one\n' >> "$STG/$NEWER"
 cp "$STG/$NEWER" "$AO"
 out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && grep -q 'the newer one' "$AO" && git -C "$R" diff --quiet HEAD -- "$AO" \
-  && [ "$(git -C "$R" log --format=%h -- "$AO" | wc -l)" -eq 2 ] \
-  && ok "placements made with place-commit off are committed in order once it is on" || bad "stuck on, or reordered, its own placements" "rc=$rc: $out"
+  && [ "$(git -C "$R" log --format=%h -- "$AO" | wc -l)" -eq 1 ] && [ -f "$STG/$A" ] \
+  && ok "a newer placement made with place-commit off is committed once it is on; the older stays in staging" \
+  || bad "stuck on, or put the older over, its own placement" "rc=$rc: $out"
 
 printf '\n== leaves a non-handoff draft for a judgment call ==\n'
 setup
@@ -851,7 +852,8 @@ out=$("$TOOL" place 2>&1); rc=$?
 
 # A placement that cannot commit restores the file it replaced, not just removes the new copy.
 lockcase; E2=2026-09-28-1300-alpha-canonical-park.md
-printf 'earlier park\n' > "$AO"; git -C "$R" add "$AO"; git -C "$R" commit -q -m 'docs(handoffs): earlier park'
+printf 'earlier park\n' > "$AO"; git -C "$R" add "$AO"
+GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" git -C "$R" commit -q -m 'docs(handoffs): earlier park'
 handoff "$STG/$E2" ''
 lockshim commit 99
 out=$(PATH="$TMP/case/shim:$PATH" "$TOOL" place 2>&1); rc=$?
