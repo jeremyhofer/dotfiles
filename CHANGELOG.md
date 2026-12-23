@@ -30,6 +30,19 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (`fleet-canonicals`: a start updates the checkout before the handoff check, not after it; nothing to do)
+
+Nothing to do.
+
+A seat whose checkout holds the handoffs could start from text that nobody had checked. The update
+ran after the check, and could bring a revert of the handoff in. `up`, `refresh`, `init --up` and
+`resume-at` now update once, then check. `refresh` stops the old session only after that.
+
+The accepted cost: `refresh` can move the checkout under a session that still runs, also when it then
+refuses. The update only fast-forwards, and it holds a tree with tracked changes. `--dry-run` updates
+nothing and says so. A start whose update fails now prints `the start goes on` where it printed
+`launching anyway`.
+
 ## 2026-12-23 (`asks`: every copy of a question id that two folders hold counts for who is involved; nothing to do)
 
 Nothing to do.

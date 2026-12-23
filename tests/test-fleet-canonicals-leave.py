@@ -444,11 +444,14 @@ def test_resume_at_starts_the_seats_where_no_record_was_ever_made(fleet):
 
 
 def test_resume_at_starts_no_further_seat_once_a_stop_begins(fleet, tmp_path):
-    # The checkout update runs inside the first launch: a stop begins while that seat starts.
+    # Each start begins with a checkout update: a stop begins during the second seat's, after the first launched.
     hook = tmp_path / "update"
-    hook.write_text("#!%s\nimport json\nfrom pathlib import Path\nd = Path(%r)\nd.mkdir(exist_ok=True)\n"
+    hook.write_text("#!%s\nimport json\nfrom pathlib import Path\nfirst = Path(%r)\n"
+                    "if not first.exists():\n    first.touch()\n    raise SystemExit(0)\n"
+                    "d = Path(%r)\nd.mkdir(exist_ok=True)\n"
                     "(d / 'stops.jsonl').write_text(json.dumps({'kind': 'stop', 'id': 'mid', 'by': 'jeremy',\n"
-                    "    'covers': 'all', 'why': 'x'}) + chr(10))\n" % (sys.executable, str(fleet.Q / "jeremy")))
+                    "    'covers': 'all', 'why': 'x'}) + chr(10))\n"
+                    % (sys.executable, str(tmp_path / "first-update"), str(fleet.Q / "jeremy")))
     hook.chmod(0o755)
     r = resume_at(fleet, env={"FLEET_REPO_CMD": str(hook)})
     assert r.status != 0 and fleet.log.read_text().count("--bg") == 1 and "mid" in r.out, r

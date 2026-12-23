@@ -2562,10 +2562,10 @@ def test_resume_applies_the_launch_fragment_to_every_launch(fx, rs):
         "resume over SSH on Linux does not read the launch fragment (control)", "the fragment reached a launch over SSH: %s" % r.out)
 
 
-# A seat's start is the one moment no session works in its checkout, so every launch, wake and fork
-# first brings the seat's project up to date: `fleet-repo update --batch --project <project>`, run from
-# the seat's launch directory. It never stops the start: a hold, a failure or a missing tool is said on
-# the tool's own lines and the seat starts anyway, since a stale tree beats no seat.
+# Every launch, wake and fork of a seat brings the seat's project up to date first, a start before its
+# handoff check (tests/test-fleet-canonicals-update-order.py): `fleet-repo update --batch --project
+# <project>`, run from the seat's launch directory. It never stops the start: a hold, a failure or a
+# missing tool is said on the tool's own lines and the start goes on, since a stale tree beats no seat.
 STUB_REPO = """#!/bin/sh
 printf 'fleet-repo %s (in %s)\\n' "$*" "$PWD" >> "$LEAKDIR/$REPOLOG"
 echo "stub: held: uncommitted changes to tracked files, 1 behind"
@@ -2598,7 +2598,7 @@ def test_a_seat_start_updates_its_checkout_first_and_is_never_stopped_by_it(fx, 
         (leak.dir / "args.log").write_text("")
         r = leak.up(env=env)
         launched = [l for l in leak.args_log().split("\n") if l and not l.startswith("fleet-repo ")]
-        chk(r.rc == 0 and len(launched) == 3 and "launching anyway" in r.out,
+        chk(r.rc == 0 and len(launched) == 3 and "the start goes on" in r.out,
             "a seat starts even when the update of its checkout fails or cannot run, and says so",
             "with %s the seats did not all start (rc=%s, %d launched): %s" % (label, r.rc, len(launched), r.out))
 

@@ -37,7 +37,7 @@ def chk(cond, label, detail=""):
     assert cond, "%s: %s" % (label, detail) if detail != "" else label
 
 
-USAGE_SHA256 = "8e7aee6607296e0dc1dee9891448fe80a63eae0ef466aabd4ba297c38298303b"
+USAGE_SHA256 = "1f1f8e2a4ccd7b220073d43c647b88068315447798a0ea7fa50566f527ea7875"
 
 
 def _help_run(*args):
@@ -57,7 +57,7 @@ def test_help_forms_print_the_usage_on_stdout():
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 673, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 682, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
@@ -82,9 +82,11 @@ def test_handoff_check_help_names_what_the_check_cannot_see():
     start = usage.index("  handoff --check <name>")
     words = " ".join(usage[start:usage.index("\n  stage <name>", start)].split())
     for part in ("It goes by times, not by the text.", "`git revert`, a branch switch or a merge",
-                 "`stage` of an old text", "`handoff --set`", "`up` and `refresh`", "do not check again",
+                 "`stage` of an old text", "`handoff --set`",
                  "read the file that `handoff <name>` names"):
         chk(part in words, "the help of handoff --check says %r" % part, words)
+    # A start updates the checkout before this check (the help of `refresh` says so), so no update is a gap.
+    chk("do not check again" not in words, "the help of handoff --check names no update after the check", words)
 
 
 def test_help_says_a_builder_commits_before_a_park():

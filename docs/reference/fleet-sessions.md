@@ -455,16 +455,32 @@ run is placed by whoever can write a clone of the handoffs repository there, usu
 
 ### The checkout a seat starts on
 
-Every launch, wake and fork first runs
+Every launch of a seat, wake and fork runs
 `fleet-repo update --batch --project <the seat's project> --skip-no-url`
-from the seat's launch directory, so the seat starts on the current tree. A seat's start is the one
-moment no session is working in that checkout. The update holds a tree that is dirty,
+once, from the seat's launch directory, so the seat starts on the current tree.
+
+A start (`up`, `refresh`, `init --up`, `resume-at`, and the request queue through them) runs it
+**before** the handoff check, and not again before the launch. The seat therefore starts only from
+the text that was checked. An update after the check could bring an older handoff back into a
+checkout that holds the handoffs.
+
+- `up` updates each seat that it is about to start. A seat that it skips or refuses for another
+  reason (running, on demand, unknown in the snapshot, held by a process, queued) gets no update.
+- `refresh` updates, checks, stops the old session and starts the new one, in that order under every
+  flag. Its refusals for its own session, a doubted process and the request queue come first. A
+  refused `refresh` leaves the old session up.
+- The accepted cost: the checkout can move under a session that still runs, also when the refresh is
+  then refused.
+- `--dry-run` updates nothing and says that it checked the text as it is before an update.
+- `handoff --check` updates nothing either, so a start can refuse a text that it passed.
+
+The update only fast-forwards. It holds a tree that is dirty,
 mid-operation, locked, detached, on another branch or diverged, and its lines (prefixed
 `checkout <name>`) say why. `--batch` means nothing can prompt: the request queue's service has no
 one to answer one, so a key that is not loaded fails the fetch at once. The update never stops a
-start: a failure, a timeout (180 s) or a missing `fleet-repo` is said, and the seat starts anyway.
-A project whose entry has no `url` is skipped in one line, which is not a failure. So is a branch
-that `fleet-repo clone` cut and nobody has pushed yet.
+start by itself. A failure, a timeout (180 s) or a missing `fleet-repo` is said, and the start goes
+on to the check. A project whose entry has no `url` is skipped in one line, which is not a failure.
+So is a branch that `fleet-repo clone` cut and nobody has pushed yet.
 `FLEET_REPO_CMD` names another program.
 
 ### What the successor reads

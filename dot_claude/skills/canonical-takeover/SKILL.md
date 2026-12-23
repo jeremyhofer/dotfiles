@@ -121,7 +121,11 @@ When a listed session's transcript cannot be read the calls cannot be counted, a
 (naming `--force` and `--stub`) rather than skipping the count.
 
 The gate goes by times, not by the text, so `READY` can cover an old handoff.
-`fleet-canonicals --help`, under `handoff --check`, names the three gaps.
+`fleet-canonicals --help`, under `handoff --check`, names the gaps.
+
+`up` and `refresh` update the seat's checkout before this gate, and not again before the launch.
+`refresh` then stops the old session only if the gate passes. So the checkout can move under a
+session that still runs, also when the refresh is refused.
 
 ## Other lifecycle verbs
 
