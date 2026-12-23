@@ -77,15 +77,15 @@ every turn of a background session. Update the tracker before the commit.
    neither follows. Park only when ending the session loses no running work.
 
    Below the critical level, wait for a subagent whose result you need. At the critical level wait
-   for no result. Each builder that you stop, needed or not, first commits what it has, or stages it
-   where the commit fails; then stop it. At the critical level, tell it to commit now and wait only
-   for that. Stop every subagent you don't wait for and can't let run, because the fresh session
-   can't reach it. Name each one's order, branch and commit in the handoff. For work that is only
-   staged, name the worktree too (skill `working-in-worktrees`, "A stream across sessions"). Before
-   the park, commit what a builder
-   left outside its worktree (a report, a log), or put its content in the register entry or the
-   handoff. **State the audit's limit:** the Bash sandbox hides other processes from `ps`, so the
-   list is what the session started, not proof the machine is quiet.
+   for no result. Before you stop a builder, needed or not, have it commit what it has. Where the
+   commit fails, it stages the work. At the critical level, tell it to commit now and wait only for
+   that. Stop every subagent you don't wait for and can't let run.
+
+   Name each one's order, branch and commit in the handoff. For work that is only staged, name the
+   worktree too (skill `working-in-worktrees`, "A stream across sessions"). Before the park, commit
+   what a builder left outside its worktree (a report, a log). Or put its content in the register
+   entry or the handoff. **State the audit's limit:** the Bash sandbox hides other processes from
+   `ps`, so the list is what the session started, not proof the machine is quiet.
 
    **Then, with no subagent still running, leave any worktree this session entered**: a canonical
    parks from its primary checkout (the directory its declared launch starts in, `canonicalLaunchDir`

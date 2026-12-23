@@ -74,8 +74,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   config can add names), else the request is refused naming the key. A `resume` takes none. The audit line names each one, and holds each id and name whole. An id or a name over 128 characters is refused. Its refusal's line holds the first 128, marked `id_cut` or `name_cut`, and so does the line of a withdrawn file with such an id or a name.
 - `request cancel <id|name>` withdraws a request the runner has not picked up. A second request for a seat that already
   has one queued is refused.
-- The runner refuses a stale request (older than 10 minutes, one waiting for a busy seat included), more actions for one seat per hour than
-  `request-limit-canonical` allows, and a start, refresh or resume once 7-day usage passes 85%. Its result and an audit line are written for each request.
+- The runner refuses a stale request: one older than 10 minutes, even if it waits for a busy seat. It refuses more
+  actions for one seat per hour than `request-limit-canonical` allows, and a start, refresh or resume once 7-day usage passes 85%. Its result and an audit line are written for each request.
   The 85% refusal holds for every requester except those in `request-any` (the default is `director-canonical`;
   the config can add names). A request from those names is never refused for
   usage.

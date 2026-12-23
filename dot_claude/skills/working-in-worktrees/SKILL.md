@@ -198,8 +198,9 @@ To go on in the same session, re-enter the worktree. If its branch is an ancesto
 
 ## Removing it
 
-Only when its work is on the target, you are not inside it, and no session will write in it again:
-its stream is finished (under a pull request route, when it merges), or you park. A park does not
+Only when its work is on the target, you are not inside it, and no session will write in it again.
+No session will once its stream is finished (under a pull request route, when it merges). None will
+after you park. A park does not
 free a worktree whose branch holds work that isn't on the target. Stand where the layout says.
 
 1. **Prove the work landed**: `git branch --merged <target>`; for cherry-picked work
@@ -228,8 +229,8 @@ free a worktree whose branch holds work that isn't on the target. Stand where th
    The command is `wt remove --no-hooks --foreground <branch>`,
    or `git worktree remove <path>` for a worktree with no branch. Never `-y`, `-D`,
    `-f`/`--force` or `--reap`. `rm -rf` is only for scratch under `$TMPDIR` (skill `scratch-copies`).
-5. **Delete the branch on every remote it reached, only with the human's yes or once Git reads it
-   as merged** (`git push <remote> --delete <branch>`), then confirm with `git ls-remote`.
+5. **Delete the branch on every remote it reached.** Do it only with the human's yes, or once Git
+   reads it as merged: `git push <remote> --delete <branch>`. Confirm with `git ls-remote`.
 
 If the person's removal is refused, or a leftover must be forced, read `references/removing.md`
 first: the forced removal is the person's too, after `git-snapshot --untracked -C <path>`.

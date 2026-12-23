@@ -6,7 +6,7 @@ Giving a subagent `isolation: worktree` creates a worktree on a fresh branch for
 
 - **Its base is whatever the remote has**, fetched at creation where `wt-fetch-base` is enabled.
   Push the work it builds on first (a hook warns at dispatch when the checkout has commits on no
-  remote), and have its prompt name the expected base commit, so it can check. For a stream's
+  remote). Have its prompt name the expected base commit, so it can check. For a stream's
   branch: SKILL.md, A stream across sessions, rule 4.
 - **It installs before any gate**, like any new worktree.
 - **A builder that cannot commit keeps what it hands back outside its worktree.** One without

@@ -3,7 +3,7 @@
 This page holds the section 'Removing it' of the skill, whole, with the scripts and the measurements, moved from SKILL.md without rewording. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
 
 Only when its work is on the target branch, you are not inside it, and no session will write in it
-again: its stream is finished, or you park. A park does not free a worktree whose branch holds work
+again. No session will once its stream is finished, or after you park. A park does not free a worktree whose branch holds work
 that isn't on the target.
 Under a pull-request route the stream finishes when the pull request merges; keep the worktree until
 then for review changes, and expect the server may already have deleted the remote branch. Run these
@@ -73,8 +73,9 @@ from where the layout says to stand.
    reading that counts. A managed machine reported the same removal failing with `EPERM` on the
    entered worktree's `.claude/` (2026-12-11, platform and build not recorded). The base no longer
    exempts the removal, so a session does not repeat it: the person removes the worktree from their terminal.
-5. **Delete the branch on every remote it reached, only with the human's yes or once Git reads it
-   as merged** (`git push <remote> --delete <branch>` for each), then confirm with `git ls-remote`. A branch only ever local needs nothing.
+5. **Delete the branch on every remote it reached.** Do it only with the human's yes, or once Git
+   reads it as merged: `git push <remote> --delete <branch>` for each. Confirm with `git ls-remote`.
+   A branch only ever local needs nothing.
 
 If a removal is refused and you cannot see why, stop and hand it to the person, with the exact plain
 command to run. Do not look for a way around the refusal.
