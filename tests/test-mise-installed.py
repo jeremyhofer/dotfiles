@@ -129,7 +129,8 @@ def base_dropin(env: dict) -> Path:
 
 ACTIVE = base_dropin(os.environ).is_file()
 pytestmark = pytest.mark.skipif(
-    not ACTIVE, reason=f"mise is not active on this machine: {base_dropin(os.environ)} is not deployed")
+    not ACTIVE, reason=f"mise is not active on this machine: {base_dropin(os.environ)} is not deployed "
+                       "(looked for under MISE_CONFIG_DIR, XDG_CONFIG_HOME or HOME)")
 SOPS_ACTIVE = (mise_config_dir(os.environ) / SOPS_DROPIN).is_file()
 needs_sops = pytest.mark.skipif(
     not SOPS_ACTIVE, reason=f"SOPS is not in use on this machine: {mise_config_dir(os.environ) / SOPS_DROPIN} "
@@ -618,4 +619,4 @@ def test_plant_required_file_missing(tmp_path):
 
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", "--tb=short", *sys.argv[1:]]))
+    sys.exit(pytest.main([__file__, "-q", "-rs", "--tb=short", *sys.argv[1:]]))

@@ -134,7 +134,8 @@ def test_the_home_is_removed_when_the_step_is_signalled(tmp_path):
 
 @pytest.mark.parametrize("name", ["SOPS_AGE_KEY_FILE", "ZZ_API_TOKEN", "ZZ_CLIENT_SECRET", "ZZ_PASSWORD",
                                   "SSH_AUTH_SOCK", "HTTPS_PROXY", "MISE_NO_ENV", "TMPPREFIX", "UV_INDEX_URL",
-                                  "UV_CONFIG_FILE", "not-a-name"])
+                                  "UV_CONFIG_FILE", "not-a-name", "SSHPASS", "PGPASS", "PGPASSFILE",
+                                  "MYSQL_PWD", "DATABASE_URL", "BW_SESSION", "PRIVATEKEY"])
 def test_a_name_that_cannot_be_asked_for_is_refused(tmp_path, name):
     ran = tmp_path / "ran"
     done = subprocess.run([sys.executable, str(TOOL), "--ask", name, "--", sys.executable, "-c",
@@ -184,6 +185,84 @@ def test_zsh_writes_its_here_documents_under_tmpdir(tmp_path):
     assert got["TMPPREFIX"] == os.path.join(str(tmp_path), "zsh")
     del env["TMPDIR"]
     assert "TMPPREFIX" not in small_env.build(env, tmp_path)
+
+
+def test_only_the_known_locale_names_pass(tmp_path):
+    locale = ["LC_" + n for n in ("ALL", "ADDRESS", "COLLATE", "CTYPE", "IDENTIFICATION", "MEASUREMENT",
+                                  "MESSAGES", "MONETARY", "NAME", "NUMERIC", "PAPER", "TELEPHONE", "TIME")]
+    env = caller(tmp_path, LC_API_TOKEN="made-up", LC_ZZ_OTHER="made-up", **{n: "C" for n in locale})
+    names = small_env.build(env, tmp_path).keys()
+    assert sorted(n for n in names if n.startswith("LC_")) == sorted(locale)
+
+
+# --- what the map asks for -----------------------------------------------------------------------
+
+def asked_in_the_map():
+    """{suite file: names} from the `env` lines of tests/coverage.map."""
+    out = {}
+    for line in (HERE / "coverage.map").read_text().splitlines():
+        words = line.split("#")[0].split()
+        if words[:1] == ["env"]:
+            out.setdefault(words[1], set()).update(words[2:])
+    return out
+
+
+def test_only_the_suites_that_judge_the_home_folder_get_it():
+    asks = asked_in_the_map()
+    assert sorted(s for s, names in asks.items() if "HOME" in names) == [
+        "test-mise-installed.py", "test-mise-strict.py", "test-wt-fetch-base.sh"]
+    assert asks["test-worktrees-subvolume.py"] == {"WORKTREES_SUBVOLUME_TEST_ROOT"}
+    assert asks["test-fleet-canonicals.py"] == {"FLEET_SUITE_LIVE_STATE"}
+    assert asks["test-zshrc-omz-cache.py"] == {"ZSHRC_SUITE_OMZ_FILE"}
+
+
+PATH_NAMES = [("WORKTREES_SUBVOLUME_TEST_ROOT", "XDG_CACHE_HOME", ".cache", ""),
+              ("FLEET_SUITE_LIVE_STATE", "XDG_STATE_HOME", ".local/state", "fleet-canonicals"),
+              ("ZSHRC_SUITE_OMZ_FILE", "", "", ".oh-my-zsh/oh-my-zsh.sh")]
+
+
+@pytest.mark.parametrize("name,xdg,under_home,leaf", PATH_NAMES)
+def test_an_asked_path_is_worked_out_where_the_caller_holds_none(tmp_path, name, xdg, under_home, leaf):
+    env = caller(tmp_path)
+    home = Path(env["HOME"])
+    assert name not in small_env.build(env, tmp_path)
+    assert small_env.build(env, tmp_path, [name])[name] == str(home / under_home / leaf)
+    if xdg:
+        env[xdg] = str(tmp_path / "xdg")
+        assert small_env.build(env, tmp_path, [name])[name] == str(tmp_path / "xdg" / leaf)
+    env[name] = str(tmp_path / "named")
+    assert small_env.build(env, tmp_path, [name])[name] == str(tmp_path / "named")
+
+
+@pytest.mark.parametrize("suite,case,name,needs", [
+    ("test-zshrc-omz-cache.py", "installed", "ZSHRC_SUITE_OMZ_FILE", ("chezmoi", "zsh")),
+    ("test-worktrees-subvolume.py", "absent_is_created", "WORKTREES_SUBVOLUME_TEST_ROOT", ("btrfs",))])
+def test_a_suite_that_skips_for_an_asked_path_names_it(suite, case, name, needs):
+    if any(shutil.which(t) is None for t in needs) or (needs == ("btrfs",) and sys.platform != "linux"):
+        pytest.skip("this machine lacks what the case needs, and it skips for that first")
+    env = {k: os.environ[k] for k in ("PATH", "TMPDIR", "HOME", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
+                                      "UV_OFFLINE") if k in os.environ}
+    env[name] = "/nonexistent/for-this-case"
+    done = subprocess.run(["uv", "run", "--script", str(HERE / suite), "-k", case], env=env,
+                          capture_output=True, text=True, timeout=120)
+    said = done.stdout + done.stderr
+    assert (done.returncode, "skipped" in said, name in said) == (0, True, True), said[-600:]
+
+
+@pytest.mark.parametrize("command,needs", [
+    (["uv", "run", "--script", "test-mise-installed.py"], ()),
+    (["uv", "run", "--script", "test-mise-strict.py", "-k", "settings_are_strict"], ()),
+    (["sh", "test-wt-fetch-base.sh"], ("wt", "chezmoi"))])
+def test_a_suite_that_skips_for_want_of_the_home_names_it(tmp_path, command, needs):
+    if any(shutil.which(t) is None for t in needs):
+        pytest.skip("this machine lacks what the suite needs, and it skips for that first")
+    env = {k: os.environ[k] for k in ("PATH", "TMPDIR", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
+                                      "UV_OFFLINE") if k in os.environ}
+    env["HOME"] = str(tmp_path)
+    done = subprocess.run(command, cwd=HERE, env=env, capture_output=True, text=True, timeout=300)
+    said = [line for line in done.stdout.splitlines() if "SKIP" in line]
+    assert (done.returncode, any("HOME" in line for line in said)) == (0, True), (
+        done.stdout + done.stderr)[-600:]
 
 
 # --- a package mirror -------------------------------------------------------------------------
@@ -300,6 +379,40 @@ def test_a_config_file_with_a_login_is_not_passed_and_only_the_setting_is_said(t
     said = done.stdout + done.stderr
     assert (done.returncode, "UV_CONFIG_FILE" in names, "UV_CONFIG_FILE" in said) == (0, False, True)
     assert ("zz-secret-mirror" in said, "made-up-login" in said, "uv.toml" in said) == (False,) * 3
+
+
+@pytest.mark.parametrize("name", ["UV_INDEX", "UV_DEFAULT_INDEX", "UV_FIND_LINKS"])
+def test_an_address_with_a_query_string_is_not_passed(tmp_path, name):
+    address = "https://zz-secret-mirror.invalid/simple?made-up=made-up-login"
+    env = caller(tmp_path, **{name: address})
+    passed, withheld = small_env.index_settings(env)
+    assert (name in passed, withheld) == (False, [name])
+
+
+def test_a_config_file_with_a_query_string_is_not_passed(tmp_path):
+    env = caller(tmp_path)
+    toml(Path(env["HOME"]) / ".config" / "uv" / "uv.toml", "https://zz.invalid/simple?made-up=made-up-login")
+    passed, withheld = small_env.index_settings(env)
+    assert ("UV_CONFIG_FILE" in passed, withheld) == (False, ["UV_CONFIG_FILE"])
+
+
+def test_a_cache_dir_in_the_config_file_is_the_suites_and_the_seeds(tmp_path):
+    url, _files = mirror(tmp_path)
+    env = mirror_caller(tmp_path)
+    del env["UV_CACHE_DIR"]
+    config = Path(env["HOME"]) / ".config" / "uv" / "uv.toml"
+    toml(config, url)
+    named = tmp_path / "named-cache"
+    config.write_text('cache-dir = "%s"\n%s' % (named, config.read_text()))
+    assert small_env.build(env, tmp_path)["UV_CACHE_DIR"] == str(named)
+    script = fixture_tree(tmp_path)
+    assert seed(tmp_path, env).returncode == 0, "the fixture's mirror could not be seeded"
+    assert named.is_dir()
+    elsewhere = tmp_path / "elsewhere" / script.name
+    elsewhere.parent.mkdir()
+    shutil.copy(script, elsewhere)
+    done = run_offline(elsewhere, env)
+    assert (done.returncode, done.stdout.strip()) == (0, "imported")
 
 
 def test_a_failed_seed_never_prints_a_mirrors_address(tmp_path):

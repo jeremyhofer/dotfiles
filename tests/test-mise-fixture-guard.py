@@ -14,15 +14,14 @@ In most cases the "real" mise is a stub that records its arguments. A temporary 
 suite's "fixture"; /usr stands for a real checkout, since the guard decides by where the run is and
 nothing under /usr is temporary.
 
-THE CASES THAT RUN THE INSTALLED MISE (test_real_mise_*) keep the account's real HOME, as a
-session's run does, and put MISE_STATE_DIR and MISE_CACHE_DIR under the test's temporary directory,
-with mise offline and its auto-install off, so a run installs nothing. They skip where mise, or a
-working strace, is missing. Other sessions write the real state directory at any time, so a change in
-its listing proves nothing by itself: strace names every path the run's own processes wrote, and a
-new link into this test's directory, which no other process knows, would be this run's.
+THE CASES THAT RUN THE INSTALLED MISE (test_real_mise_*) give it a HOME and mise directories of the
+test's own, all under its temporary directory, with mise offline and its auto-install off, so a run
+reads nothing of the account's home and installs nothing. The HOME and the other directories stand
+beside the fixture, not in it, so a write to any of them counts as one outside it: MISE_STATE_DIR
+alone moves what mise records. They skip where mise, or a working strace, is missing. strace names
+every path the run's own processes wrote.
 """
 import os
-import pwd
 import re
 import shutil
 import subprocess
@@ -253,16 +252,20 @@ def test_the_function_is_added_once(box):
     assert (box / "env").read_text().count("mise()") == 1
 
 
+def run_home(box):
+    """The HOME of the installed mise's runs: the test's own, beside the fixture."""
+    return box / "account"
+
+
 def real_run(box, script, **extra):
-    """`script` in a session's shell with the installed mise, the real HOME, and a temporary
+    """`script` in a session's shell with the installed mise, a HOME of the test's own, and a temporary
     MISE_CACHE_DIR. No MISE_STATE_DIR is set; `script` sets it."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("MISE_", "__MISE_"))}
-    env.update(HOME=pwd.getpwuid(os.getuid()).pw_dir, TMPDIR=str(box / "fx"),
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "TERM") if k in os.environ}
+    for d in ("CONFIG", "DATA", "SYSTEM_CONFIG", "SYSTEM_DATA", "TMP"):
+        env[f"MISE_{d}_DIR"] = str(box / "mise" / d.lower())
+    env.update(HOME=str(run_home(box)), TMPDIR=str(box / "fx"),
                MISE_CACHE_DIR=str(box / "fx/cache"), MISE_OFFLINE="1", MISE_AUTO_INSTALL="false",
-               MISE_EXEC_AUTO_INSTALL="false",
-               # The real home's global configuration may load a SOPS file, whose key no suite gets
-               # (tests/small_env.py refuses SOPS_AGE_KEY_FILE): strict mode would fail every command.
-               MISE_SOPS_STRICT="false", **extra)
+               MISE_EXEC_AUTO_INSTALL="false", **extra)
     return subprocess.run(["/bin/sh", "-c", f'. "{box}/env"\n{script}'], env=env, cwd=box / "fx/repo",
                           capture_output=True, text=True, timeout=120)
 
@@ -276,14 +279,15 @@ def real(tmp_path):
             ["strace", "-f", "-o", os.devnull, "true"], capture_output=True).returncode:
         pytest.skip("no working strace")
     (tmp_path / "fx/repo").mkdir(parents=True)
+    run_home(tmp_path).mkdir()
     (tmp_path / "fx/repo/mise.toml").write_text('[env]\nFIXTURE_MARK = "seen"\n')
     deploy(tmp_path)
     return tmp_path
 
 
-def real_state():
-    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    return home / ".local/state/mise"
+def real_state(box):
+    """Where the runs' mise would record with no MISE_STATE_DIR."""
+    return run_home(box) / ".local/state/mise"
 
 
 def listing(root):
@@ -319,15 +323,20 @@ def written(trace):
     return out
 
 
+def test_real_mise_runs_under_a_home_of_the_tests_own(real):
+    r = real_run(real, 'printf "%s" "$HOME"')
+    assert Path(r.stdout).is_relative_to(real), "the installed mise ran under a home outside the test"
+
+
 def test_real_mise_leaves_the_real_state_and_home_unwritten(real):
     """With only MISE_STATE_DIR (and, for this test, the cache) moved, a run writes nothing else."""
     fx = os.path.realpath(real / "fx")
-    before = listing(real_state())
+    before = listing(real_state(real))
     r = real_run(real, f'export MISE_STATE_DIR="{fx}/state"\n'
                        f'strace -f -qq -e trace=%file -o "{fx}/trace" "{shutil.which("mise")}" exec -- '
                        f'sh -c \'echo "$FIXTURE_MARK"\'\n'
                        f'mise exec -- sh -c \'echo "$FIXTURE_MARK"\'')
-    after = listing(real_state())
+    after = listing(real_state(real))
     assert (r.returncode, r.stdout) == (0, "seen\nseen\n"), (r.stdout, r.stderr)
     paths = written((real / "fx/trace").read_text(errors="replace"))
     outside = [p for p in paths if not (p.startswith(fx + os.sep) or p.startswith("/dev/"))]

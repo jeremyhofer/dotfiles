@@ -44,9 +44,9 @@ HERMETIC
   its own entry point it also compares the real /tmp before and after the whole run, across every
   worker, and fails if a `c-<name>-XXXXXX` directory appeared that no running session owns.
 * That comparison reads the fleet's own record of the live sessions' temp roots, so the suite asks
-  the runner for the caller's HOME and XDG_STATE_HOME (`env` line in tests/coverage.map): under a new
-  HOME the record would read as empty, and a session refreshed during the run as a leak. The cases
-  still get directories of their own.
+  the runner for that one folder, FLEET_SUITE_LIVE_STATE (`env` line in tests/coverage.map;
+  tests/small_env.py sets it): without it the record would read as empty, and a session refreshed
+  during the run as a leak. Only the end check reads it, and HOME is not asked for.
 * No case waits on a clock: a real wait is only the tool's own `sleep 1` while a signaled test
   process is still exiting.
 
@@ -5381,7 +5381,12 @@ def live_session_roots():
     """The real fleet records each live root in its own state, which this suite never writes, so a
     new root recorded there is a running session's (a live canonical can be REFRESHED while the suite
     runs, making a new root mid-run), not a leak."""
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "fleet-canonicals"
+    named = os.environ.get("FLEET_SUITE_LIVE_STATE")
+    state = Path(named) if named else (
+        Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "fleet-canonicals")
+    if not state.is_dir():
+        print("\nnote: FLEET_SUITE_LIVE_STATE names no folder (%s), so no running session's temp root is known"
+              % state, file=sys.stderr)
     roots = set()
     for f in state.glob("*.tmproot"):
         with contextlib.suppress(OSError):
@@ -5427,6 +5432,17 @@ def test_the_leak_check_names_a_new_root_and_spares_what_it_should():
     chk(leaked_roots(before, after, live={w + "/c-gamma-cccccc"}) == [w + "/c-beta-bbbbbb"],
         "the end check reports a new root nothing owns, and ignores one that was there before, a running session's, and the scratch-hook suite's")
 
+
+
+def test_the_leak_check_reads_the_live_records_from_the_folder_it_is_given(monkeypatch, tmp_path, capsys):
+    (tmp_path / "one.tmproot").write_text("/made-up/c-one-aaaaaa\n")
+    monkeypatch.setenv("FLEET_SUITE_LIVE_STATE", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "not-this"))
+    chk(live_session_roots() == {"/made-up/c-one-aaaaaa"}, "the folder named is the one read")
+    monkeypatch.setenv("FLEET_SUITE_LIVE_STATE", str(tmp_path / "gone"))
+    chk(live_session_roots() == set(), "a folder that is not there records nothing")
+    said = capsys.readouterr().err
+    chk("FLEET_SUITE_LIVE_STATE" in said, "and the check says which variable named no folder", said)
 
 
 if __name__ == "__main__":
