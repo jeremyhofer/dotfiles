@@ -22,9 +22,11 @@ A linked worktree may be removed when all of these hold. In a doubtful case it i
     ignored folder with no file in it, at any depth, is no hindrance;
   - its work is on the default branch, local or origin's as last fetched: its HEAD is an ancestor
     of it, or `git cherry` finds every commit of its branch there (a cherry-picked or rebased
-    landing), with the same patch id when whitespace counts (`git patch-id --verbatim`).
+    landing), with the same patch id when whitespace counts (`git patch-id --verbatim`; `git cherry`
+    alone passes over whitespace).
     A branch that is only pushed is not removable. Neither is a branch squashed from
-    several commits, or one with a merge commit that the default branch lacks;
+    several commits, or one with a merge commit that the default branch lacks, which the reason
+    names: `git cherry` does not read it. git-branch-gone judges by the same code;
   - it has a commit of its own. For a branch, the evidence is a commit in its reflog that HEAD still
     holds, or `land`'s record of the landing beside a reflog. Only what follows the last time the
     branch was created or reset counts, and only what is no older than the worktree. A new branch looks landed, so it is kept under "no commit
@@ -74,6 +76,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import partial
 
 GIT = os.environ.get("WORKTREE_REMOVABLE_GIT", "git")
 
@@ -480,37 +483,71 @@ def user_of(path, entries, by_identity=False):
     return f"in use: process {pid} ({command}) has {what} there"
 
 
-def patch_ids(repo, commits):
+# The rule for work that was cherry-picked or rebased onto a branch. git-branch-gone loads this file and
+# judges by these same functions, so each takes `run`, the caller's own way to run Git in its repository:
+# run(*args, data=b"") -> a CompletedProcess whose stdout is bytes.
+
+def text(r):
+    """The output of a `run`, which holds paths that may not be UTF-8."""
+    return r.stdout.decode("utf-8", "surrogateescape")
+
+
+def merges_only_on(run, ref, head):
+    """The merge commits that `head` holds and `ref` lacks, newest first; None when git cannot say."""
+    r = run("rev-list", "--merges", f"{ref}..{head}")
+    return text(r).split() if r.returncode == 0 else None
+
+
+def named(commits):
+    """A refusal's short list of commits."""
+    more = f" and {len(commits) - 3} more" if len(commits) > 3 else ""
+    return ", ".join(c[:12] for c in commits[:3]) + more
+
+
+def patch_ids(run, commits):
     """{commit: its patch id, whitespace counting}, a commit with no change left out; None when git
     cannot say."""
     if not commits:
         return {}
-    diffs = git_bytes(repo, "diff-tree", "--stdin", "--root", "-p", "--full-index", "--no-ext-diff",
-                      "--no-textconv", data="".join(c + "\n" for c in commits).encode())
+    diffs = run("diff-tree", "--stdin", "--root", "-p", "--full-index", "--no-ext-diff", "--no-textconv",
+                data="".join(c + "\n" for c in commits).encode())
     if diffs.returncode != 0:
         return None
-    ids = git_bytes(repo, "patch-id", "--verbatim", data=diffs.stdout)
+    ids = run("patch-id", "--verbatim", data=diffs.stdout)
     if ids.returncode != 0:
         return None
     return {commit: patch for patch, commit in (line.split() for line in ids.stdout.decode().splitlines())}
 
 
-def same_text(repo, ref, head, commits):
+def same_text(run, ref, head, commits):
     """Is the change of each of `commits`, which `head` holds, on `ref` with its very whitespace?
     `git cherry` passes over whitespace, so it is not enough alone."""
-    mine = patch_ids(repo, commits)
+    mine = patch_ids(run, commits)
     if not commits or mine is None or len(mine) != len(commits):
         return False
-    r = git(repo, "diff-tree", "--stdin", "--root", "-r", "--no-commit-id", "--name-only", "-z",
+    r = run("diff-tree", "--stdin", "--root", "-r", "--no-commit-id", "--name-only", "-z",
             data="".join(c + "\n" for c in commits).encode())
-    paths = sorted(set(filter(None, r.stdout.split("\0"))))
+    paths = sorted(set(filter(None, text(r).split("\0"))))
     if r.returncode != 0 or not paths:
         return False
     # only a commit that touches these paths can make the same change
-    r = git(repo, "--literal-pathspecs", "rev-list", "--no-merges", "--full-history", f"{head}..{ref}",
+    r = run("--literal-pathspecs", "rev-list", "--no-merges", "--full-history", f"{head}..{ref}",
             "--", *paths)
-    theirs = patch_ids(repo, r.stdout.split()) if r.returncode == 0 else None
+    theirs = patch_ids(run, text(r).split()) if r.returncode == 0 else None
     return theirs is not None and set(mine.values()) <= set(theirs.values())
+
+
+def picked(run, ref, head):
+    """Is every commit that `head` has beyond `ref` on `ref` as the same change? No when `head` holds a
+    merge commit that `ref` lacks, since `git cherry` passes over merge commits, and no on a git error."""
+    if merges_only_on(run, ref, head) != []:
+        return False
+    r = run("cherry", ref, head)
+    lines = text(r).splitlines()
+    if r.returncode != 0 or not lines or not all(l.startswith("-") for l in lines):
+        return False
+    r = run("rev-list", "--no-merges", f"{ref}..{head}")
+    return r.returncode == 0 and same_text(run, ref, head, text(r).split())
 
 
 def on_default(repo, wt, targets):
@@ -522,23 +559,26 @@ def on_default(repo, wt, targets):
     for name, ref in targets:
         if not wt["branch"]:
             break
-        # git cherry passes over merge commits, so one on the branch alone would go unread
-        if out(repo, "rev-list", "--merges", "--count", f"{ref}..{head}") != "0":
-            continue
         # the commit, not the branch's short name: a tag of that name would be read first
-        r = git(repo, "cherry", ref, head)
-        lines = r.stdout.splitlines()
-        if (r.returncode == 0 and lines and all(l.startswith("-") for l in lines)
-                and same_text(repo, ref, head, out(repo, "rev-list", "--no-merges", f"{ref}..{head}").split())):
+        if picked(partial(git_bytes, repo), ref, head):
             return f"landed: every commit already in {name}"
     return None
 
 
-def not_on_default(repo, branch, target):
+def not_on_default(repo, branch, head, targets):
+    target = targets[0][0]
     why = f"its work is not on {target}"
+    refs = [ref for _, ref in targets]
+    r = git(repo, "rev-list", "--merges", head, "--not", *refs, "--")
+    merges = r.stdout.split() if r.returncode == 0 else None
+    if merges is None:
+        why += "; whether it has a merge commit of its own could not be read"
+    elif merges:
+        why += f"; {target} lacks its merge commit {named(merges)}, which `git cherry` does not read"
     if not branch:
         return why
-    why += " (it may have been squashed there from several commits)"
+    if merges == []:
+        why += " (it may have been squashed there from several commits)"
     refs = out(repo, "for-each-ref", "--format=%(refname)", "refs/remotes").split("\n")
     if any(ref.split("/", 3)[3:] == [branch] for ref in refs):
         why += "; it is pushed to a remote, which does not count"
@@ -566,7 +606,8 @@ def on_history(repo, sha, ref):
         return True
     if git(repo, "rev-parse", "--verify", "--quiet", f"{sha}^2").returncode == 0:
         return False
-    return out(repo, "cherry", ref, sha, f"{sha}~1").startswith("-") and same_text(repo, ref, sha, [sha])
+    return (out(repo, "cherry", ref, sha, f"{sha}~1").startswith("-")
+            and same_text(partial(git_bytes, repo), ref, sha, [sha]))
 
 
 def open_record(common):
@@ -738,7 +779,7 @@ def judge(repo, common, wt, target, targets, others, entries):
         return "kept", "holds files that git status overlooks, which may be edited: " + listed(hidden)
     why = on_default(repo, wt, targets)
     if why is None:
-        return "kept", not_on_default(repo, wt["branch"], target)
+        return "kept", not_on_default(repo, wt["branch"], wt["head"], targets)
     if wt["branch"]:
         if not own_commit(repo, common, wt["branch"], wt["head"], made(wt)):
             return "new", ("no commit of its own seen in its reflog or in land's record since the "

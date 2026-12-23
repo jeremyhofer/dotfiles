@@ -205,7 +205,8 @@ free a worktree whose branch holds work that isn't on the target. Stand where th
 
 1. **Prove the work landed**: `git branch --merged <target>`; for cherry-picked work
    `git cherry -v <target> <branch>` (`-` already on the target, `+` not). Ancestry reports every
-   cherry-pick as unlanded. A squash: `references/removing.md`.
+   cherry-pick as unlanded. `git cherry` passes over merge commits and whitespace, so `-` lines alone
+   prove nothing: `references/removing.md`. A squash: the same page.
 2. **Prove nothing exists only there**, gitignored files included (the `find` script is in
    `references/removing.md`); move what it prints somewhere durable.
 3. **Prove it is clean**: `git -C <path> status --porcelain` prints nothing but sandbox placeholders.

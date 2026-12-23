@@ -7,6 +7,7 @@
 with two bare remotes, `origin` and `github`, so deletion is exercised against real remotes and
 confirmed with real ls-remote. git-branch-gone runs as a subprocess, the way a user meets it."""
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -133,6 +134,140 @@ def test_a_remote_tip_ahead_of_a_merged_local_branch_is_refused_on_that_remote(r
     assert "feat" not in heads(origin)          # origin's tip was merged: deleted
     assert "feat" in heads(github)              # github's tip has a later commit: kept
     assert "github: refused" in r.stderr
+
+
+def push_main(work):
+    for r in ("origin", "github"):
+        git(work, "push", "-q", r, "main")
+
+
+def merged_with_an_edit(work, pick=True):
+    """`feat` holds a.txt, merges main with an edit made in the merge itself, and main then takes a.txt by
+    cherry-pick. No commit but the merge holds that edit. Returns the merge commit."""
+    feature(work)
+    commit(work, "unrelated.txt")
+    git(work, "checkout", "-q", "feat")
+    git(work, "merge", "-q", "--no-ff", "--no-commit", "main")
+    (work / "in-the-merge.txt").write_text("only here\n")
+    git(work, "add", "in-the-merge.txt")
+    git(work, "commit", "-q", "-m", "merge main")
+    merge = git(work, "rev-parse", "HEAD")
+    for r in ("origin", "github"):
+        git(work, "push", "-q", r, "feat")
+    git(work, "checkout", "-q", "main")
+    if pick:
+        git(work, "cherry-pick", "feat^")
+        push_main(work)
+    return merge
+
+
+@pytest.mark.parametrize("args", [(), ("--delete",)], ids=["report", "delete"])
+def test_content_only_in_a_merge_commit_is_refused_and_the_commit_named(repo, args):
+    work, origin, github = repo
+    merge = merged_with_an_edit(work)
+    r = gone(work, "feat", *args)
+    assert r.returncode == 1, r.stdout
+    assert r.stdout == ""
+    assert r.stderr.count(f"({merge[:12]})") == 2 and r.stderr.count("a person decides") == 2, r.stderr
+    assert "feat" in heads(origin) and "feat" in heads(github)
+
+
+@pytest.mark.parametrize("how,test", [("ff", "ancestor"), ("squash", "merge-tree")])
+def test_a_branch_with_a_merge_commit_is_accepted_where_another_test_finds_it(repo, how, test):
+    work, origin, github = repo
+    merged_with_an_edit(work, pick=False)     # main stays an ancestor, so it can fast-forward
+    land_on_main(work, how)
+    r = gone(work, "feat", "--delete")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count(f"integrated: {test}") == 2
+    assert "feat" not in heads(origin) and "feat" not in heads(github)
+
+
+def picked_and_changed_since(work):
+    """main takes feat's one commit by cherry-pick and then changes the same file, so that `git cherry`
+    alone finds it."""
+    feature(work)
+    commit(work, "unrelated.txt")
+    git(work, "cherry-pick", "feat")
+    commit(work, "a.txt", "changed since\n")
+    push_main(work)
+
+
+def test_a_merge_commit_the_target_holds_too_does_not_stop_the_cherry_test(repo):
+    work, origin, github = repo
+    git(work, "checkout", "-q", "-b", "side", "main")
+    commit(work, "side.txt")
+    git(work, "checkout", "-q", "main")
+    git(work, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+    picked_and_changed_since(work)
+    r = gone(work, "feat", "--delete")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("integrated: cherry") == 2
+
+
+def test_a_git_error_while_looking_for_merge_commits_never_counts_as_integrated(repo, tmp_path, monkeypatch):
+    work, origin, github = repo
+    picked_and_changed_since(work)
+    real = shutil.which("git")
+    fake = tmp_path / "bin" / "git"
+    fake.parent.mkdir()
+    fake.write_text(f"#!{sys.executable}\nimport os, sys\nif '--merges' in sys.argv:\n    sys.exit(128)\n"
+                    f"os.execv({real!r}, ['git', *sys.argv[1:]])\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    r = gone(work, "feat", "--delete")
+    assert r.returncode == 1, r.stdout
+    assert r.stderr.count("could not be read") == 2 and r.stderr.count("a person decides") == 2, r.stderr
+    assert "feat" in heads(origin) and "feat" in heads(github)
+
+
+def picked_but_for_an_indent(work):
+    """feat and main each add code.py under one message, and one line is indented differently."""
+    git(work, "checkout", "-q", "-b", "feat", "main")
+    commit(work, "code.py", "if x:\n    y()\n    z()\n")
+    for r in ("origin", "github"):
+        git(work, "push", "-q", r, "feat")
+    git(work, "checkout", "-q", "main")
+    commit(work, "code.py", "if x:\n    y()\nz()\n")
+    push_main(work)
+
+
+@pytest.mark.parametrize("args", [(), ("--delete",)], ids=["report", "delete"])
+def test_a_difference_in_whitespace_alone_is_refused(repo, args):
+    work, origin, github = repo
+    picked_but_for_an_indent(work)
+    r = gone(work, "feat", *args)
+    assert r.returncode == 1, r.stdout
+    assert r.stdout == "" and r.stderr.count("not in origin/main") == 2, r.stderr
+    assert "feat" in heads(origin) and "feat" in heads(github)
+
+
+def deployed(tmp_path, *names):
+    """The tools under the names they have once deployed, in a folder of their own."""
+    bin_dir = tmp_path / "deployed"
+    bin_dir.mkdir()
+    for name in names:
+        shutil.copy(TOOL.parent / f"executable_{name}", bin_dir / name)
+    return bin_dir / "git-branch-gone"
+
+
+def test_the_deployed_tools_work_from_their_own_folder(repo, tmp_path):
+    work, origin, github = repo
+    picked_and_changed_since(work)
+    tool = deployed(tmp_path, "git-branch-gone", "worktree-removable")
+    r = subprocess.run([sys.executable, str(tool), "feat"], cwd=str(work), capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.count("integrated: cherry") == 2, r.stderr
+    assert sorted(p.name for p in tool.parent.iterdir()) == ["git-branch-gone", "worktree-removable"]
+
+
+def test_without_worktree_removable_it_says_so_and_deletes_nothing(repo, tmp_path):
+    work, origin, github = repo
+    picked_and_changed_since(work)
+    tool = deployed(tmp_path, "git-branch-gone")
+    r = subprocess.run([sys.executable, str(tool), "feat", "--delete"], cwd=str(work), capture_output=True,
+                       text=True)
+    assert r.returncode == 2 and "worktree-removable is not installed" in r.stderr, r.stderr
+    assert "feat" in heads(origin) and "feat" in heads(github)
 
 
 def test_without_delete_nothing_changes(repo):

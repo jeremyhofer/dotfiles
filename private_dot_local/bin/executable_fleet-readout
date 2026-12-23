@@ -290,7 +290,8 @@ the seat that recorded the wait, else `no-seat`. Lines are grouped by seat, with
 `unlanded-limit` (the fleet-canonicals configuration, default 2) is marked `MORE THAN <limit>`.
 Left out: a branch `land` recorded as landed at that commit, a repository tagged `upstream`
 (--skip-tag replaces that tag), and a branch already integrated into the default branch. That last is
-decided by `git-branch-gone`'s own code (`git cherry` finds no patch missing, or merging the tip changes
+decided by `git-branch-gone`'s own code (an ancestor; `git cherry` finds no patch missing, with no merge
+commit the default branch lacks and the same patch ids when whitespace counts; or merging the tip changes
 nothing), and their number is printed with the test that found each. A test that ends in a Git error
 finds nothing, so the branch stays. The merge writes its objects to a temporary folder that reads the
 repository's own, so a read-only repository works, and a missing object is not fetched. Git may renew the
@@ -1594,8 +1595,13 @@ def _queue():
 
 def _branch_gone():
     """`git-branch-gone`: the tests for a branch the default branch already holds are that file's own."""
-    return _sibling("git-branch-gone", "FLEET_BRANCH_GONE_TOOL",
+    gone = _sibling("git-branch-gone", "FLEET_BRANCH_GONE_TOOL",
                     "which branches are already in the default branch is unknown")
+    try:
+        gone.rule()     # it loads another file, and without it a picked branch would be listed unexplained
+    except gone.Usage as exc:
+        raise CollectError(str(exc))
+    return gone
 
 
 def _integrated(gone, repo, common, base, commits):

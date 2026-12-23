@@ -228,7 +228,8 @@ def test_a_merge_commit_that_main_lacks_keeps_a_picked_branch(repo: Path) -> Non
     git("merge", "-q", "--no-commit", "main", cwd=wt)
     commit(wt, "only-in-the-merge")
     git("cherry-pick", "merged~1", cwd=repo)
-    assert "its work is not on main" in entry(lister(repo), "kept", "merged")
+    got = entry(lister(repo), "kept", "merged")
+    assert "its work is not on main" in got and git("rev-parse", "--short=12", "merged", cwd=repo) in got, got
 
 
 def test_a_new_worktree_has_no_commit_yet_and_is_kept_with_its_age(repo: Path) -> None:

@@ -14,6 +14,13 @@ from where the layout says to stand.
    already on the target, a `+` line is one that is not. An ancestry check reports every
    cherry-picked branch as unlanded.
 
+   `-` lines alone do not prove it. `git cherry` passes over merge commits and over whitespace:
+   - `git rev-list --merges <target>..<branch>` must print nothing. A merge commit it prints can hold
+     a conflict's resolution or an edit that `git cherry` never reads. A person decides.
+   - A `-` commit can differ from the target's in whitespace alone, such as indentation.
+     `worktree-removable` compares with whitespace counting (`git patch-id --verbatim`). Where it keeps
+     the branch, do not delete it on `git cherry`'s word.
+
    A squash of two or more commits shows `+` lines though its work landed:
    - `worktree-removable` keeps such a branch, so its list never names it.
    - Check the merged pull request. Then, when a list is due, hand over

@@ -15,11 +15,14 @@ Integrated means any one of:
   ancestor   the tip is an ancestor of the integration branch (a merge, fast-forward or rebase
              that kept the commits)
   cherry     `git cherry` finds no patch of the tip missing from the integration branch (the
-             commits were cherry-picked or rebased onto it)
+             commits were cherry-picked or rebased onto it), each has the same patch id there when
+             whitespace counts, and the tip has no merge commit that the integration branch lacks
+             (`git cherry` passes over whitespace and merge commits)
   merge-tree merging the tip into the integration branch changes nothing (`git merge-tree
              --write-tree` yields the integration branch's own tree), which covers a squash merge
 Anything else is refused, whatever the branch's age or name. A branch kept on purpose (an
-experiment arm, a declined option) is never integrated, so it stays.
+experiment arm, a declined option) is never integrated, so it stays. The cherry test is
+worktree-removable's own code, loaded from the file beside this one.
 
 It is a named step on purpose, never a hook: each deletion is a command a person or a guardrail can
 see, and its refusal is printed rather than written to a log nobody reads.
@@ -28,6 +31,10 @@ Standard library only.
 from __future__ import annotations
 
 import argparse
+import functools
+import importlib.machinery
+import importlib.util
+import os
 import subprocess
 import sys
 
@@ -47,6 +54,15 @@ worktrunk default branch (git config worktrunk.default-branch, which a clone int
 branch other than the remote's default sets), else the remote's own default branch. Refused
 outright: main, master, devel, develop, the integration branch, the remote's default branch and
 the repository's land.branch.
+
+A remote's tip is integrated when any one of these holds:
+  ancestor    it is an ancestor of the integration branch
+  cherry      `git cherry` finds no patch of it missing there, each commit's patch id is there when
+              whitespace counts too, and it has no merge commit that the integration branch lacks
+              (`git cherry` reads neither whitespace nor a merge commit)
+  merge-tree  merging it into the integration branch changes nothing (a squash merge)
+A refusal over such a merge commit names it: what the commit itself changed is for a person to
+read, and the deletion is that person's call.
 
 A branch SUPERSEDED rather than merged (its work rebased onto another branch, under new commit ids)
 is checked with --into naming the branch that carries the work: `git-branch-gone old --into new`.
@@ -94,6 +110,39 @@ def fetch(remote: str, branch: str, ref: str) -> str:
     return git("rev-parse", ref).stdout.strip()
 
 
+@functools.cache
+def rule():
+    """worktree-removable, whose rule for cherry-picked work is the cherry test's: the file beside this one,
+    under its deployed or its source name. No bytecode is written beside it."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for name in ("worktree-removable", "executable_worktree-removable"):
+        path = os.path.join(here, name)
+        if os.path.isfile(path):
+            break
+    else:
+        raise Usage("worktree-removable is not installed beside git-branch-gone, so the cherry test "
+                    "cannot run")
+    loader = importlib.machinery.SourceFileLoader("worktree_removable", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = before
+    return mod
+
+
+def runner(repo: str | None = None, env: dict[str, str] | None = None):
+    """How `rule()` runs Git for this tool: bytes in and out, in the same repository and environment as
+    the other tests."""
+    where = ["-C", repo] if repo else []
+
+    def run(*args: str, data: bytes = b"") -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *where, *args], capture_output=True, input=data, env=env)
+
+    return run
+
+
 def integrated(tip: str, target: str, repo: str | None = None,
                env: dict[str, str] | None = None) -> str | None:
     """Which test shows the tip is in the target, or None. `repo` and `env` are for a caller that asks about
@@ -102,8 +151,7 @@ def integrated(tip: str, target: str, repo: str | None = None,
     at = {"repo": repo, "env": env}
     if git("merge-base", "--is-ancestor", tip, target, check=False, **at).returncode == 0:
         return "ancestor"
-    cherry = git("cherry", target, tip, check=False, **at)
-    if cherry.returncode == 0 and not any(l.startswith("+") for l in cherry.stdout.splitlines()):
+    if rule().picked(runner(**at), target, tip):
         return "cherry"
     mt = git("merge-tree", "--write-tree", target, tip, check=False, **at)
     if mt.returncode == 0:
@@ -161,8 +209,17 @@ def main(argv: list[str]) -> int:
                 continue
             how = integrated(tip, target)
             if how is None:
+                merges = rule().merges_only_on(runner(), target, tip)
+                if merges is None:
+                    why = ("whether it has merge commits the integration branch lacks could not be "
+                           "read, so a person decides")
+                elif merges:
+                    why = (f"it has merge commits the integration branch lacks ({rule().named(merges)}), "
+                           "which `git cherry` does not read, so a person decides")
+                else:
+                    why = "it has work the integration branch does not"
                 print(f"{remote}: refused: {branch} at {tip[:12]} is not in {a.base_remote}/{into} "
-                      f"({target[:12]}): it has work the integration branch does not", file=sys.stderr)
+                      f"({target[:12]}): {why}", file=sys.stderr)
                 refused += 1
                 continue
             if not a.delete:
