@@ -63,15 +63,19 @@ warning naming the command and its error; `add` and `answer` then refuse (exit 2
 are unknown, and `list`, `show` and the launcher go on with that default.
 
 A DISPUTED ID (provisional rule): `add` never makes an id that is already in use, so a question id held in two
-or more folders was written by hand. Every verb warns naming both files. The earliest copy gives the text, entry
-and time shown for the question, though it may be the hand-written one; `list` and `show` name every folder that
-holds it, and `show` prints each copy's writer and text. No `spoke-to-me` answer counts for a disputed id, from any folder, a later-dated copy voiding one that
+or more folders was written by hand. Every verb warns naming both files. `list` and `show` take the text, entry and
+time from the earliest copy, though it may be the hand-written one; they name every folder that holds the id as
+its asker, and `show` prints each copy's writer and text. No `spoke-to-me` answer counts for a disputed id, from any folder, a later-dated copy voiding one that
 counted before it; `answer --spoke-to-me` refuses one (exit 1, naming each folder), since the question's writer
 cannot be told. The director's answer counts as for any other question. Every copy counts for who is involved:
 a seat that wrote any copy, or that any copy names with --seat, sees it under `list --mine` and is shown the
-director's answer, whose "asked by" names every writer. Until the director answers, each involved seat's
-start text says, under "Disputed questions", that the id is disputed, names each folder, and says that no
---spoke-to-me answer counts.
+director's answer. Until the director answers, each involved seat's start text says, under "Disputed
+questions", that no --spoke-to-me answer counts.
+
+NO COPY'S TEXT IN A START TEXT. Which copy of a disputed id is real cannot be told, so a start text shows none of
+their text or entry: only the id, each folder that holds it, the director's answer once there is one, and the
+`asks show <id>` that prints every copy. The writer of a line chooses its id too, so a disputed id that `add`
+could not have made is left out and counted, with a pointer to `list`; a counted answer to one is marked shown.
 
 EXIT CODES. 0 done; 1 refused by the rules (what is missing is said); 2 usage or read error (an
 argument that is not UTF-8, or a fleet record that cannot be read when writing).
@@ -106,6 +110,7 @@ TEXT_MAX = 2000
 SEARCHED_MAX = 1000
 WORDS_MAX = 4000
 ID_MAX = 100
+ADD_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}")     # the only ids `new_id` makes
 
 HELP = """\
 usage: asks <verb> [options]
@@ -129,9 +134,9 @@ the question names is shown it when it next starts.
         more than one answer exists, the director's outranks a --spoke-to-me one, then the earliest
         wins; one dated before its question does not count. The director may answer after a
         --spoke-to-me answer (his then counts), but not twice. `jeremy` may not answer.
-        A question id held in two or more folders is disputed: list and show name each folder, show
-        prints each copy, no --spoke-to-me answer counts for it and --spoke-to-me is refused on it; the
-        director's counts, and is shown to every seat that wrote or is named in any copy.
+        A question id held in two or more folders is disputed: list and show name each folder as its
+        asker, show prints each copy, no --spoke-to-me answer counts for it and --spoke-to-me is refused
+        on it; the director's counts, and is shown to every seat that wrote or is named in any copy.
         --at is when he said it (it must hold a digit). A second answer is refused, except the director's
         after a --spoke-to-me one, which says it replaces that one. Prints the line to paste into the
         entry or record: his words as a JSON string, the time, and who wrote it down.
@@ -160,7 +165,9 @@ warns and starts the seat without it. At most 10 answers show in one
 start, oldest first; a question's text is cut at 300 characters and an answer's words at 1,500, each cut
 marked "… (asks show <id>)"; the block stays under 16,000 bytes. The last line says how many more show at
 the next start. Under "Disputed questions", each start also lists the seat's disputed questions that the
-director has not answered, with each folder that holds the id, at every start until he answers.
+director has not answered, with each folder that holds the id, at every start until he answers. Neither
+block shows any text or entry of a disputed question, since which copy is real cannot be told: read each
+copy with `asks show <id>`. A disputed id that `add` could not have made is left out and counted.
 """
 
 
@@ -467,8 +474,10 @@ def state():
         held.setdefault(r["id"], set()).add(f)
         copies.setdefault(r["id"], []).append(r)
         if r["id"] in questions:
-            print(f"asks: warning: question id {flat(r['id'])} is in both {REQUESTS / where[r['id']] / FILE} and "
-                  f"{REQUESTS / f / FILE}; the earlier one is used", file=sys.stderr)
+            first = REQUESTS / where[r["id"]] / FILE
+            place = (f"on more than one line of {first}" if f == where[r["id"]]
+                     else f"in both {first} and {REQUESTS / f / FILE}")
+            print(f"asks: warning: question id {flat(r['id'])} is {place}; the earlier one is used", file=sys.stderr)
             continue
         questions[r["id"]] = r
         where[r["id"]] = f
@@ -507,6 +516,13 @@ def disputed(q):
     return len(q["held_in"]) > 1
 
 
+def made_by_add(qid):
+    """Whether `add` could have made the id QID. A hand-written line may give any id of up to ID_MAX characters
+    with no whitespace or control character, which is room for a sentence; a start text shows no such id of a
+    disputed question."""
+    return ADD_ID.fullmatch(qid) is not None
+
+
 def held_note(q):
     return "held in " + ", ".join(flat(f) for f in q["held_in"]) + " (disputed: no --spoke-to-me answer counts)"
 
@@ -527,7 +543,7 @@ OVERRIDE_NOTE = "this replaces the earlier --spoke-to-me answer"
 
 
 def describe(q):
-    parts = [flat(q["id"]), "by " + flat(q["by"]), "entry " + flat(q["entry"]), flat(q.get("at", ""))]
+    parts = [flat(q["id"]), "by " + asked_by(q), "entry " + flat(q["entry"]), flat(q.get("at", ""))]
     if q["seats"]:
         parts.append("also for " + ", ".join(flat(x) for x in q["seats"]))
     if disputed(q):
@@ -599,6 +615,12 @@ def disputed_for(seat):
     counts for one and its asker must know it waits for the director."""
     questions, answers, _shown = state()
     return [q for qid, q in questions.items() if disputed(q) and qid not in answers and involves(q, seat)]
+
+
+def left_out_note(n):
+    """The line that stands for N disputed questions whose ids `add` could not have made."""
+    return ("(%d disputed question%s with an id that `asks add` cannot make %s left out; see `asks list`.)"
+            % (n, "" if n == 1 else "s", "is" if n == 1 else "are"))
 
 
 DISPUTED_NOTE = ("its id is held in more than one folder, so no --spoke-to-me answer counts for it, and it stays "
@@ -742,7 +764,7 @@ def cmd_show(a):
     q = questions.get(a.id)
     if q is None:
         die(f"no question '{a.id}' (see `asks list`)", 1)
-    print(f"{flat(q['id'])}  asked by {flat(q['by'])} at {flat(q.get('at', ''))}  entry {flat(q['entry'])}")
+    print(f"{flat(q['id'])}  asked by {asked_by(q)} at {flat(q.get('at', ''))}  entry {flat(q['entry'])}")
     if q["seats"]:
         print("also for: " + ", ".join(flat(x) for x in q["seats"]))
     if disputed(q):

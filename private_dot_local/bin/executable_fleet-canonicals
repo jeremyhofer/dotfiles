@@ -7506,18 +7506,29 @@ def _asks_block(name: str):
     def field(v):
         return mod.clip(v, ASKS_FIELD_CHARS)
 
+    # A disputed question whose id `add` could not have made is left out and counted: its writer chose the id.
+    odd = [a for a, q in found if mod.disputed(q) and not mod.made_by_add(q["id"])]
+    found = [(a, q) for a, q in found if not (mod.disputed(q) and not mod.made_by_add(q["id"]))]
+    left_out = mod.left_out_note(len(odd)) if odd else ""
+    room = ASKS_BLOCK_BYTES - ASKS_MORE_RESERVE - (len(left_out) + 1 if odd else 0)
     shown, parts, used = [], [], 0
     for a, q in found[:ASKS_BLOCK_MAX]:
         qid = field(q["id"])
         a_view = dict(a, by=field(a["by"]), said_at=field(a["said_at"]), at=field(a["at"]), question=qid)
-        asker = mod.asked_by(q) if hasattr(mod, "asked_by") else q["by"]
-        item = "- %s (entry %s, asked by %s): %s\n  Answer: %s" % (
-            qid, field(q["entry"]), field(asker), mod.clip(q["text"], ASKS_QUESTION_CHARS, qid),
-            mod.paste_line(a_view, ASKS_WORDS_CHARS))
+        if mod.disputed(q):
+            # No copy's text or entry: which one the director answered cannot be told.
+            item = ("- %s (disputed, held in %s): which question the director answered cannot be told from here. "
+                    "Read each copy with `asks show %s` before you rely on the answer.\n  Answer: %s" % (
+                        qid, ", ".join(field(f) for f in q["held_in"]), qid,
+                        mod.paste_line(a_view, ASKS_WORDS_CHARS)))
+        else:
+            item = "- %s (entry %s, asked by %s): %s\n  Answer: %s" % (
+                qid, field(q["entry"]), field(q["by"]), mod.clip(q["text"], ASKS_QUESTION_CHARS, qid),
+                mod.paste_line(a_view, ASKS_WORDS_CHARS))
         if a.get("replaces"):
             item += "\n  Note: %s." % mod.OVERRIDE_NOTE
         size = len(item.encode("utf-8")) + (1 if shown else 0)
-        if used + size > ASKS_BLOCK_BYTES - ASKS_MORE_RESERVE:
+        if used + size > room:
             break
         shown.append((a, q))
         used += size
@@ -7527,8 +7538,10 @@ def _asks_block(name: str):
     if more > 0:
         body += "\n(%d more answer%s; %s at the next start.)" % (more, "" if more == 1 else "s",
                                                                   "it shows" if more == 1 else "they show")
+    if odd:
+        body += ("\n" if body else "") + left_out
     body.encode("utf-8")      # a block that cannot be written out is a fault here, not at the launch
-    ids = [a["id"] for a, _q in shown]
+    ids = [a["id"] for a, _q in shown] + [a["id"] for a in odd]
 
     def done():
         try:
@@ -7551,11 +7564,13 @@ def asks_disputed_block(name: str):
 
 def _asks_disputed_block(name: str):
     mod = asks_tool()
-    if mod is None or not hasattr(mod, "disputed_for"):
+    if mod is None:
         return None
     found = mod.disputed_for(name)
     if not found:
         return None
+    odd = sum(not mod.made_by_add(q["id"]) for q in found)
+    found = [q for q in found if mod.made_by_add(q["id"])]
 
     def field(v):
         return mod.clip(v, ASKS_FIELD_CHARS)
@@ -7563,9 +7578,9 @@ def _asks_disputed_block(name: str):
     parts, used = [], 0
     for q in found[:ASKS_BLOCK_MAX]:
         qid = field(q["id"])
-        item = "- %s (entry %s, held in %s): %s. Question: %s (asks show %s prints each copy)" % (
-            qid, field(q["entry"]), ", ".join(field(f) for f in q["held_in"]), mod.DISPUTED_NOTE,
-            mod.clip(q["text"], ASKS_QUESTION_CHARS, qid), qid)
+        # No copy's text or entry: each was chosen by that copy's writer.
+        item = "- %s (held in %s): %s. Read every copy with `asks show %s`." % (
+            qid, ", ".join(field(f) for f in q["held_in"]), mod.DISPUTED_NOTE, qid)
         size = len(item.encode("utf-8")) + (1 if parts else 0)
         if used + size > ASKS_BLOCK_BYTES - ASKS_MORE_RESERVE:
             break
@@ -7575,6 +7590,8 @@ def _asks_disputed_block(name: str):
     body = "\n".join(parts)
     if more > 0:
         body += "\n(%d more disputed question%s; see `asks list`.)" % (more, "" if more == 1 else "s")
+    if odd:
+        body += ("\n" if body else "") + mod.left_out_note(odd)
     body.encode("utf-8")
     return "Disputed questions", body, (lambda: None)
 

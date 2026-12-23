@@ -556,6 +556,8 @@ def _with_answers(fleet):
     stub = fleet.T / "asks-stub.py"
     stub.write_text(
         "REQUESTS = str\n"
+        "def disputed(q):\n    return False\n"
+        "def disputed_for(seat):\n    return []\n"
         "def unshown_for(seat):\n"
         "    return [({'id': 'a1', 'by': 'jeremy', 'said_at': 'x', 'at': 'y'},\n"
         "             {'id': 'q1', 'entry': 'e', 'by': seat, 'text': 'may I?'})]\n"

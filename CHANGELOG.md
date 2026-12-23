@@ -39,12 +39,16 @@ from the seat that asked. That seat's `asks list --mine` also dropped the questi
 disputed id now counts.
 
 - A seat that wrote a copy, or that a copy names with `--seat`, sees the question under `asks list --mine`.
-  At its next start it is shown an answer it has not seen. The answer's "asked by" names every folder that
-  holds the id.
+  At its next start it is shown an answer it has not seen.
 - Until the director answers, each such seat's start text lists the question under "Disputed questions". It
-  names each folder and says that no `--spoke-to-me` answer counts.
-- `asks show` prints each copy's writer and text. Read them all before answering: the question's main line
-  is the earliest copy's, which may be the hand-written one.
+  says that no `--spoke-to-me` answer counts.
+- A start text shows no copy's text or entry, since which copy is real cannot be told. It shows the id, each
+  folder that holds it, the answer once there is one, and the `asks show <id>` to run.
+- A disputed id that `asks add` could not have made is left out of a start text and counted, with a pointer
+  to `asks list`. A counted answer to one is marked shown.
+- `asks list` and `asks show` name every folder that holds the id as the asker. `asks show` prints each
+  copy's writer and text. Read them all before answering: the question line is the earliest copy's, which may
+  be the hand-written one.
 - Who may answer is unchanged: only the director may answer a disputed id.
 
 ## 2026-12-23 (writing that colleagues read: a page to point a session to, and direction for each kind; nothing to do)
