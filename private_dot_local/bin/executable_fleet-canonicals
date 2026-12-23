@@ -2655,9 +2655,11 @@ def cmd_place(args: list) -> int:
             left = 1
             continue
         staged = read_bytes("%s/%s" % (staging, base))
-        # `git diff` says nothing of a file Git does not track. One that holds this very handoff is what
-        # an interrupted run left, so placing it again loses nothing.
-        if commit == 1 and before is not None and before != staged \
+        # `git diff` says nothing of a file Git does not track. One that holds a handoff of this seat still
+        # in staging is what an interrupted run left, or one with place-commit off. Replacing it loses nothing,
+        # and refusing it would have a person commit it by hand, so an older handoff could replace it later.
+        if commit == 1 and before is not None \
+                and all(before != read_bytes("%s/%s" % (staging, b)) for b in placing if seat_of(b, names) == owner) \
                 and git_capture(["-C", repo, "ls-files", "--error-unmatch", "--", target])[0] != 0:
             out("NOT-PLACED      %s  (%s is in no commit, so placing would lose it; commit it or move it "
                 "away; it stays in staging)\n" % (base, target))

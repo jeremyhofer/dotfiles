@@ -241,6 +241,15 @@ cp "$STG/$A" "$AO"
 out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && git -C "$R" ls-files --error-unmatch -- "$AO" >/dev/null 2>&1 \
   && ok "what an interrupted run left there is placed and committed" || bad "stuck on its own copy" "rc=$rc: $out"
+setup
+handoff "$STG/$A" ''; printf 'the older one\n' >> "$STG/$A"
+NEWER=2099-01-01-0000-alpha-canonical-park.md
+handoff "$STG/$NEWER" ''; printf 'the newer one\n' >> "$STG/$NEWER"
+cp "$STG/$NEWER" "$AO"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -q 'the newer one' "$AO" && git -C "$R" diff --quiet HEAD -- "$AO" \
+  && [ "$(git -C "$R" log --format=%h -- "$AO" | wc -l)" -eq 2 ] \
+  && ok "placements made with place-commit off are committed in order once it is on" || bad "stuck on, or reordered, its own placements" "rc=$rc: $out"
 
 printf '\n== leaves a non-handoff draft for a judgment call ==\n'
 setup
