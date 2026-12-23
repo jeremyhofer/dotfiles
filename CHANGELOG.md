@@ -61,6 +61,15 @@ entry that names another entry "below" can mean one in an archive.
 - The snapshot reads a turn the human interrupted as `idle` after 2 minutes, not `working` for ever, and
   `workingSince` is never later than the spell's start.
 
+## 2026-12-23 (a parked seat's background command no longer holds a `down` or `refresh`; nothing to do)
+
+Nothing to do.
+
+- **Changed from the entry below.** A requested `down` or `refresh` by another seat still waits while the
+  seat's subagent runs. Where only a background command runs and the seat has parked, it now goes ahead.
+  The result says that a background command ended with it. A seat that has not parked still waits.
+- A request that goes stale names what it waited for. A seat's request for itself is unchanged.
+
 ## 2026-12-23 (`fleet-canonicals status` shows each live seat's activity; `down` and `refresh` wait for its tasks; nothing to do)
 
 Nothing to do. The session snapshot's timer records the new keys once the apply has run.

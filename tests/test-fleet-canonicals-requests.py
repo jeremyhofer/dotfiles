@@ -4102,6 +4102,7 @@ def test_serve_stuck_working_row_with_an_idle_record_and_an_ended_turn_is_served
 def test_serve_working_row_whose_record_says_shell_waits(fleet):
     fleet.live_row("wk000002", "alpha-canonical", "working", "s-wk"); fleet.transcript("s-wk", "ended")
     fleet.pid_for(FAKE_PID, "alpha-canonical", "s-wk", "shell")
+    _park_pointer_at(fleet, TRANSCRIPT_START)       # not parked: a parked seat's command holds nothing
     fleet.plant("r-wk2", "refresh", "alpha-canonical", "director-canonical")
     fleet.serve()
     fleet.expect("r-wk2", "waiting", "working", "a working row whose pid record says shell waits")
@@ -4192,6 +4193,7 @@ def test_serve_refresh_of_a_done_seat_whose_process_waits_on_a_prompt_waits(flee
 
 def test_serve_down_of_a_done_seat_with_a_background_shell_waits(fleet):
     _done_seat(fleet, 3, "ended", "shell")
+    _park_pointer_at(fleet, TRANSCRIPT_START)       # not parked: a parked seat's command holds nothing
     fleet.plant("r-dn3", "down", "alpha-canonical", "director-canonical")
     fleet.serve()
     fleet.expect("r-dn3", "waiting", "live-process", "a down of a done seat with a background shell running is not served")
@@ -6279,16 +6281,35 @@ def make_mutant(directory, find, replace):
     path = directory / "fleet-canonicals-queue-mutant"
     path.write_text(mutated)
     shutil.copymode(QUEUE_SRC, path)
+    place_siblings(directory)
     return path
 
 
+def queue_siblings():
+    """The companion tools the queue looks for beside its own file, by name, read from its source."""
+    source = QUEUE_SRC.read_text()
+    return sorted(set(re.findall(r'sibling\("([a-z-]+)"', source))
+                  | set(re.findall(r'HERE / "executable_([a-z-]+)"', source)))
+
+
+def place_siblings(directory):
+    """Copy the queue's companions beside a copy of it. Without them the copy reads a different
+    world (no fleet-stop beside it refuses every start), and a test that fails for that would count
+    a mutant as caught."""
+    for name in queue_siblings():
+        shutil.copy2(BIN / ("executable_" + name), directory / ("executable_" + name))
+
+
 def run_one_test(nodeid, queue_path, directory):
-    """Run one test of this file in a child pytest, with the queue loaded from `queue_path`."""
+    """Run one test in a child pytest, with the queue loaded from `queue_path`: NODEID names a test
+    of this file, or `<file>::<test>` one of a suite beside it that loads this one's fixtures."""
+    file, _, test = nodeid.rpartition("::")
+    path = HERE / file if file else Path(__file__).resolve()
     # TMPDIR as this run was given it: the child makes its own directories under it.
     env = dict(os.environ, FLEET_CANONICALS_QUEUE=str(queue_path), TMPDIR=ORIGINAL_TMP)
     p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider",
                         "-o", "markers=mutant: a mutant meta-test, run in the landing lane only",
-                        "%s::%s" % (Path(__file__).resolve(), nodeid)],
+                        "%s::%s" % (path, test)],
                        env=env, cwd=str(HERE), capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
 
@@ -6778,6 +6799,36 @@ MUTANTS = [
     ("work-since-off", "the work-since-park refusal is removed",
      "    if calls > WORK_SINCE_PARK_MAX:", "    if False:",
      "test_serve_a_session_with_41_tool_calls_after_its_park_waits"),
+    # --- another seat's down or refresh of a parked seat that only a background command keeps busy
+    ("tasks-shell-only", "a parked seat's running subagent is ended",
+     ' or any(d.get("status") != "shell" for d in shown):', ':',
+     "test-fleet-canonicals-activity.py::test_the_runner_waits_for_a_parked_seats_subagent[working-down]"),
+    ("tasks-unread-record", "a pid record that cannot be read is passed over", "    if not complete:\n        return f\"{running}", "    if False:\n        return f\"{running}",
+     "test-fleet-canonicals-activity.py::test_an_unread_pid_record_keeps_the_request_waiting"),
+    ("tasks-one-session", "records of two sessions are judged by one of them",
+     "len(sessions) != 1 or (", "(",
+     "test-fleet-canonicals-activity.py::test_two_sessions_with_a_background_command_are_not_passed_over[None]"),
+    ("tasks-listed-session", "a record of another session than the listed one is judged",
+     " or (listed and not sessions <= set(listed))", "",
+     "test-fleet-canonicals-activity.py::test_a_record_of_another_session_than_the_listed_one_is_not_passed_over"),
+    ("tasks-turn-ended", "a turn not seen to end is passed over",
+     "        if transcript_turn_ended(session_id) is not True:\n", "        if False:\n",
+     "test-fleet-canonicals-activity.py::test_a_turn_not_seen_to_end_is_not_passed_over[working-working]"),
+    ("tasks-parked", "a seat that has not parked is stopped over its background command",
+     "        if unparked:\n", "        if False:\n",
+     "test-fleet-canonicals-activity.py::test_a_seat_that_worked_on_past_its_park_has_not_parked"),
+    ("tasks-subagent-transcript", "an unfinished subagent transcript is not looked at",
+     "        if subagent_may_run(session_id, t):\n", "        if False:\n",
+     "test-fleet-canonicals-activity.py::test_an_unfinished_subagent_transcript_keeps_the_request_waiting[after-a-tool]"),
+    ("tasks-subagent-quiet", "a long-quiet unfinished subagent transcript holds a request for good",
+     "quiet <= SUBAGENT_QUIET and ", "",
+     "test-fleet-canonicals-activity.py::test_a_finished_or_long_quiet_subagent_holds_nothing[long-quiet]"),
+    ("tasks-handback-refused", "a refused hand-back reads as a finished subagent",
+     ' and not b.get("is_error")', "",
+     "test-fleet-canonicals-activity.py::test_an_unfinished_subagent_transcript_keeps_the_request_waiting[handback-refused]"),
+    ("tasks-row-prompt", "a parked seat waiting on a prompt is stopped",
+     'passable = not row.get("waitingFor") and (', "passable = (",
+     "test-fleet-canonicals-activity.py::test_a_parked_seat_that_waits_on_a_prompt_is_not_passed_over"),
     # --- ad hoc sessions: each check whole, then its conditions one at a time
     _off("adhoc", "an ad hoc launch outside the fleet root is served", "test_adhoc_serve_refuses_a_planted_dir_outside_the_fleet_root[outside]"),
     _off("adhoc_cap", "the ad hoc cap is not applied", "test_adhoc_cap_refuses_the_next_one"),
@@ -6851,6 +6902,8 @@ def test_mutant_is_caught(mutant_dir, name, description, find, replace, test):
 def test_mutant_harness_passes_an_unchanged_copy(mutant_dir):
     copy = mutant_dir / "fleet-canonicals-queue-copy"
     shutil.copy2(QUEUE_SRC, copy)
+    place_siblings(mutant_dir)
+    assert {"fleet-decl", "fleet-stop"} <= set(queue_siblings())
     status, output = run_one_test("test_serve_paused", copy, mutant_dir)
     assert status == 0 and re.search(r"\b1 passed\b", output), output[-3000:]
 
