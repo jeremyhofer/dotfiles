@@ -371,8 +371,12 @@ class Real(Case):
         super().__init__(tmp)
         self.config = self.home / ".config/mise"
         self.state = self.home / ".local/state/mise"
+        # On a Mac, mise is in no system folder. Give the run mise alone, not the folder that holds it.
+        # A link, not a script: a shim leads here, and mise reads the name it was called by.
+        (self.tmp / "mise-bin").mkdir()
+        (self.tmp / "mise-bin/mise").symlink_to(MISE)
         self.env.update(
-            PATH=f"{self.shims}:{SYSTEM_PATH}",
+            PATH=f"{self.shims}:{self.tmp / 'mise-bin'}:{SYSTEM_PATH}",
             MISE_CONFIG_DIR=str(self.config), MISE_DATA_DIR=str(self.data),
             MISE_STATE_DIR=str(self.state), MISE_CACHE_DIR=str(self.home / ".cache/mise"),
             MISE_TMP_DIR=str(self.tmp / "tmp"), MISE_SYSTEM_CONFIG_DIR=str(self.tmp / "etc"),
