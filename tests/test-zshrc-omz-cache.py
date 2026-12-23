@@ -92,7 +92,7 @@ def render_zshrc(tmp: Path, os_name: str) -> str:
     """dot_zshrc.tmpl as chezmoi renders it, under a scratch config with chezmoi's OS set."""
     cfg = tmp / "chezmoi.toml"
     cfg.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    miseActive = true\n')
-    out = subprocess.run([CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT)),
+    out = subprocess.run([CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT, __file__)),
                           "--refresh-externals=never", "--persistent-state", str(tmp / "state.db"),
                           "--override-data", '{"chezmoi":{"os":"%s"}}' % os_name, "execute-template"],
                          input=(ROOT / "dot_zshrc.tmpl").read_text(), capture_output=True, text=True,

@@ -84,7 +84,7 @@ def render(tmp: Path, source: Path, os_name: str, flag: str) -> str:
     cfg = tmp / ("c-%s.toml" % flag)
     cfg.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n'
                    + FLAGS[flag])
-    out = subprocess.run([CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT)),
+    out = subprocess.run([CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT, __file__)),
                           "--refresh-externals=never", "--persistent-state", str(tmp / "s.db"),
                           "--override-data", '{"chezmoi":{"os":"%s"}}' % os_name,
                           "execute-template"],

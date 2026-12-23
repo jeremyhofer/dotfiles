@@ -14,7 +14,7 @@ SRC="$HERE/.."
 TMP=$(mktemp -d "$_TMP/test-modify-settings.XXXXXX"); trap 'rm -rf "$TMP"' EXIT
 fail=0
 # chezmoi lists a placeholder-free copy of the tracked files, not the live checkout (tests/source_copy.py)
-python3 "$HERE/source_copy.py" "$SRC" "$TMP/source" || { echo "FAIL: cannot copy the source"; exit 1; }
+python3 "$HERE/source_copy.py" test-modify-settings.sh "$SRC" "$TMP/source" || { echo "FAIL: cannot copy the source"; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not present"; exit 0; }
 command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not present"; exit 0; }
 : > "$TMP/chezmoi.toml"

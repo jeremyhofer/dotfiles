@@ -380,7 +380,7 @@ def test_on_refuses_the_same_links(tool, home, tmp_path, monkeypatch, capsys):
 # --- the apply honors the state: the merge script ---------------------------------------------------
 
 def render(tmp_path, template, source=None, os_name=None, data=""):
-    source = chezmoi_source(REPO) if source is None else source
+    source = chezmoi_source(REPO, __file__) if source is None else source
     text = Path(template).read_text()
     if os_name:
         text = text.replace(".chezmoi.os", '"%s"' % os_name)
@@ -544,7 +544,7 @@ def test_the_deployed_copy_lists_the_fragments_entries(tmp_path):
 @needs_chezmoi
 @needs_linux
 def test_the_entries_are_data_a_new_line_needs_no_code(tmp_path):
-    src = chezmoi_source(REPO)
+    src = chezmoi_source(REPO, __file__)
     work = tmp_path / "src"
     shutil.copytree(src, work, symlinks=True)
     with open(work / ".chezmoitemplates" / "sandbox-lock.linux", "a") as f:
@@ -748,7 +748,7 @@ def test_the_after_script_says_the_lock_is_in_and_gives_the_command(tmp_path):
 def test_the_after_script_is_keyed_on_the_fragment_and_empty_on_macos(tmp_path):
     first = render(tmp_path, AFTER_TMPL)
     work = tmp_path / "src"
-    shutil.copytree(chezmoi_source(REPO), work, symlinks=True)
+    shutil.copytree(chezmoi_source(REPO, __file__), work, symlinks=True)
     with open(work / ".chezmoitemplates" / "sandbox-lock.linux", "a") as f:
         f.write("/run/added\n")
     assert render(tmp_path, AFTER_TMPL, source=work) != first, "a changed fragment re-runs the script"

@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_copy  # noqa: E402
 
 CHEZMOI = shutil.which("chezmoi")
+PLUGIN = Path(__file__).resolve().parent.parent / "tools" / "nx" / "suites.js"
 ISOLATED = Path(__file__).resolve().parent / "git-isolated.gitconfig"
 
 
@@ -139,9 +140,46 @@ def test_an_unreadable_file_that_is_no_placeholder_is_an_error(checkout, tmp_pat
         source_copy.copy_source(checkout, tmp_path / "copy")
 
 
-def test_one_copy_serves_the_whole_process(checkout):
-    first = source_copy.chezmoi_source(checkout)
-    assert source_copy.chezmoi_source(checkout) == first
+def test_the_copy_holds_only_what_the_calling_suite_declares(checkout, monkeypatch):
+    """A file the suite does not declare is absent, so a suite that needs it fails at once instead of
+    replaying a pass after an edit to it."""
+    monkeypatch.setenv(source_copy.INPUTS_ENV, "test-x.py tracked.txt dir/**")
+    source = source_copy.chezmoi_source(checkout, "/any/tests/test-x.py")
+    got = {p.relative_to(source).as_posix() for p in source.rglob("*") if not p.is_dir()}
+    assert got == {"tracked.txt", "dir/deep.txt"}
+
+
+@pytest.mark.parametrize("glob, names", [
+    ("*.txt", {"tracked.txt", "untracked.txt"}),        # `*` does not cross `/`
+    ("**", {".gitignore", "tracked.txt", "dir/deep.txt", "link", "untracked.txt"}),
+    ("dir/dee?.txt", {"dir/deep.txt"}),
+])
+def test_the_globs_are_read_in_the_maps_dialect(checkout, tmp_path, glob, names):
+    out = source_copy.copy_source(checkout, tmp_path / "copy", [glob])
+    assert {p.relative_to(out).as_posix() for p in out.rglob("*") if not p.is_dir()} == names
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")
+@pytest.mark.parametrize("env", [None, "test-other.sh **"], ids=["unset", "another suite's"])
+def test_a_suite_run_by_hand_takes_its_globs_from_the_map(checkout, monkeypatch, env):
+    """Without the runner's variable for this suite, the Nx plugin reads the checkout's own map."""
+    (checkout / "tools" / "nx").mkdir(parents=True)
+    shutil.copy(PLUGIN, checkout / "tools" / "nx" / "suites.js")
+    (checkout / "tests").mkdir()
+    (checkout / "tests" / "test-x.sh").write_text("#!/bin/sh\n")
+    (checkout / "tests" / "coverage.map").write_text("test-x.sh tracked.txt\ncore dir/**\n")
+    git(checkout, "add", "tools", "tests")
+    if env is None:
+        monkeypatch.delenv(source_copy.INPUTS_ENV, raising=False)
+    else:
+        monkeypatch.setenv(source_copy.INPUTS_ENV, env)
+    assert sorted(source_copy.declared(checkout, "test-x.sh")) == ["dir/**", "tests/test-x.sh", "tracked.txt"]
+
+
+def test_one_copy_serves_the_whole_process(checkout, monkeypatch):
+    monkeypatch.setenv(source_copy.INPUTS_ENV, "test-x.py tracked.txt")
+    first = source_copy.chezmoi_source(checkout, "test-x.py")
+    assert source_copy.chezmoi_source(checkout, "test-x.py") == first
     assert (first / "tracked.txt").read_text() == "edited\n"
 
 
@@ -182,17 +220,19 @@ def test_chezmoi_renders_from_the_copy_while_a_placeholder_comes_and_goes(checko
 
 
 def test_the_command_line_copies_a_checkout_for_a_shell_suite(checkout, tmp_path):
-    """`source_copy.py ROOT DEST` gives a shell suite the same copy a Python suite gets, in a folder
-    the caller removes; it prints nothing, and a ROOT that is no directory is an error."""
+    """`source_copy.py SUITE ROOT DEST` gives a shell suite the same copy a Python suite gets, in a
+    folder the caller removes; it prints nothing, and a ROOT that is no directory is an error."""
     dest = tmp_path / "from-shell"
-    done = subprocess.run([sys.executable, str(Path(source_copy.__file__)), str(checkout), str(dest)],
-                          capture_output=True, text=True)
+    env = dict(os.environ, **{source_copy.INPUTS_ENV: "test-x.sh tracked.txt node_modules/**"})
+    command = [sys.executable, str(Path(source_copy.__file__)), "test-x.sh"]
+    done = subprocess.run([*command, str(checkout), str(dest)], capture_output=True, text=True, env=env)
     assert (done.returncode, done.stdout) == (0, ""), done.stderr
     assert (dest / "tracked.txt").read_text() == "edited\n" and not (dest / "node_modules").exists()
-    bad = subprocess.run([sys.executable, str(Path(source_copy.__file__)), str(tmp_path / "none"), str(dest)],
-                         capture_output=True, text=True)
+    assert not (dest / "untracked.txt").exists(), "an undeclared file is left out"
+    bad = subprocess.run([*command, str(tmp_path / "none"), str(dest)], capture_output=True, text=True,
+                         env=env)
     assert bad.returncode == 2 and bad.stdout == ""
-    assert "usage: source_copy.py ROOT DEST" in bad.stderr and "ROOT must be a directory" in bad.stderr
+    assert "usage: source_copy.py SUITE ROOT DEST" in bad.stderr and "ROOT must be a directory" in bad.stderr
 
 
 if __name__ == "__main__":

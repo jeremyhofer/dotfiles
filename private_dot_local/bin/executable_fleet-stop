@@ -60,6 +60,10 @@ import sys
 import time
 from pathlib import Path
 
+# No bytecode beside the modules loaded from this folder: run from a checkout it would be an ignored
+# file in the source tree, which later suite runs read and no cache key holds.
+sys.dont_write_bytecode = True
+
 REQUESTS = Path(os.environ.get("FLEET_REQUESTS") or
                 Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "fleet-requests")
 DEFAULT_DIRECTOR = "director-canonical"   # where the fleet record names none, as `asks` has it

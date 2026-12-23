@@ -60,7 +60,7 @@ def chezmoi(tmp, data, *args, stdin=None):
     config = tmp / "chezmoi.toml"
     lines = [f"    {key} = {value}" for key, value in data.items()]
     config.write_text("\n".join(["[data]", *lines, ""]))
-    command = [CHEZMOI, "--config", str(config), "--source", str(chezmoi_source(ROOT)),
+    command = [CHEZMOI, "--config", str(config), "--source", str(chezmoi_source(ROOT, __file__)),
                "--persistent-state", str(tmp / "state.db"), *args]
     return subprocess.run(command, input=stdin, capture_output=True, text=True)
 

@@ -7,7 +7,10 @@
 # suite the commit skipped is caught at `land`.
 #
 # Line forms (a keyword or a suite file name, then globs; a word may repeat on several lines):
-#   <suite file>  <glob>...   the suite READS these paths: an edit to one re-runs the suite
+#   <suite file>  <glob>...   the suite READS these paths: an edit to one re-runs the suite. A copy
+#                             of the checkout that tests/source_copy.py makes for the suite holds only
+#                             what these, its `tree` lines and `core` match, so a file it needs and
+#                             does not list here is missing from the copy
 #   tree <suite>  <glob>...   a whole-tree check: an edit to a match re-runs it, but it claims
 #                             nothing, so it can never be what makes a path count as covered
 #   core          <glob>...   the shared core: an edit to one re-runs EVERY suite
@@ -225,7 +228,7 @@ test-fleet-canonicals-override.py    private_dot_local/bin/executable_asks priva
 test-fleet-canonicals-place.sh      private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_commit-msg-lint dot_config/handing-over-work/forms.json
 test-fleet-canonicals-links.py      private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop
 test-fleet-canonicals-lines.py      private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/share/fleet-canonicals/seat-lines.md tests/test-fleet-canonicals.py
-test-fleet-canonicals-requests.py   private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override private_dot_local/bin/executable_claude-dispatch-hook private_dot_local/bin/executable_claude-trust-check tests/test-fleet-canonicals-activity.py private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox
+test-fleet-canonicals-requests.py   private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_claude-usage-override private_dot_local/bin/executable_claude-dispatch-hook private_dot_local/bin/executable_claude-trust-check tests/test-fleet-canonicals-activity.py private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox dot_config/handing-over-work/forms.json
 test-fleet-decl.sh                  private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals
 test-fleet-decl-seats.py            private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals
 # fleet-repo runs fleet-decl from beside itself, and git-clone-worktree runs fleet-repo the same way.
@@ -270,7 +273,7 @@ test-leak-guard.sh                  private_dot_local/bin/executable_leak-guard 
 test-leak-guard-perf.sh             private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
 test-lint-tasknames.sh              private_dot_local/bin/executable_lint-tasknames dot_claude/skills/naming-build-tasks/SKILL.md
 test-lint-tasknames-allowances.py  private_dot_local/bin/executable_lint-tasknames
-test-lint-tasknames-walk.py        private_dot_local/bin/executable_lint-tasknames package-lock.json
+test-lint-tasknames-walk.py        private_dot_local/bin/executable_lint-tasknames package-lock.json package.json
 test-lint-tasknames-mise.py        private_dot_local/bin/executable_lint-tasknames
 test-lint-tasknames-staged.py      private_dot_local/bin/executable_lint-tasknames
 test-loop-time.py                   private_dot_local/bin/executable_loop-time private_dot_local/bin/executable_fleet-slot tests/own_process.py
@@ -299,7 +302,7 @@ test-memory-doctor.sh               private_dot_local/bin/executable_memory-doct
 test-memory-doctor.sh               private_dot_local/bin/executable_register
 test-ntfy-inbox.sh                  private_dot_local/bin/executable_ntfy-inbox tests/stub-ntfy-server.py
 test-sops-key-loader.py             private_dot_local/bin/executable_sops-key-loader dot_zshrc.tmpl .chezmoiignore dot_config/systemd/user/sops-key-loader.service dot_config/systemd/user/default.target.wants/symlink_sops-key-loader.service tests/source_copy.py
-test-portability-lint.sh            private_dot_local/bin/executable_portability-lint
+test-portability-lint.sh            private_dot_local/bin/executable_portability-lint tests/mutants.map
 test-register.sh                    private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl
 test-register-lint.sh               private_dot_local/bin/executable_register-lint private_dot_local/bin/executable_register dot_config/handing-over-work/forms.json
 test-register-lint-new-form.py       private_dot_local/bin/executable_register-lint dot_claude/skills/register-standard/SKILL.md dot_claude/skills/register-standard/references/new-form.md dot_claude/skills/register-standard/references/clean-start.md dot_claude/skills/register-standard/references/lint-refusals.md
@@ -355,7 +358,7 @@ test-sandbox-lock.py              private_dot_local/bin/executable_sandbox-lock 
 test-statusline-dir.sh              dot_claude/statusline-command.sh
 test-statusline-context-window.py   dot_claude/statusline-command.sh
 test-statusline-usage.sh            dot_claude/statusline-command.sh private_dot_local/bin/executable_claude-usage-override mise.toml package.json
-test-suite-map.py                   private_dot_local/bin/executable_suite-map private_dot_local/libexec/dotfiles/suites.cjs.tmpl tools/nx/suites.js docs/reference/private-layer.md
+test-suite-map.py                   private_dot_local/bin/executable_suite-map private_dot_local/libexec/dotfiles/suites.cjs.tmpl tools/nx/suites.js docs/reference/private-layer.md package.json
 # The parity notes of three ported suites: their names start test-, and they are no suite.
 exempt tests/test-*.parity.md
 test-tooling-inventory.sh           dot_claude/tooling.md dot_claude/tooling-reference.md
@@ -372,7 +375,7 @@ test-skip-skills.sh                 dot_config/fleet/toolchain.toml .chezmoiigno
 test-chezmoiremove.py               .chezmoiremove .chezmoiignore .chezmoiexternal.toml.tmpl .chezmoidata.yaml
 tree test-chezmoiremove.py          **
 test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_claude/CLAUDE.md.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
-test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land
+test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land tools/nx/suites.js
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl tests/source_copy.py
 test-update-refusal.py             .chezmoi.toml.tmpl tests/source_copy.py overlay-skeleton/dot-chezmoi.toml.tmpl.example docs/reference/private-layer.md
 test-mise-literals.py               .chezmoidata.yaml .chezmoiignore
@@ -418,5 +421,5 @@ exempt dot_editorconfig dot_ssh/** dot_tmux.conf dot_xbindkeysrc dot_xinitrc dot
 test-hook-doctor-wiring.py          private_dot_local/bin/executable_hook-doctor private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
 test-wt-bootstrap-husky.py          private_dot_local/bin/executable_wt-bootstrap
 test-wt-bootstrap-registry-env.py   private_dot_local/bin/executable_wt-bootstrap
-test-asks.py                        private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py
+test-asks.py                        private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py dot_claude/tooling-reference.md private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_land
 test-fleet-stop.py                  private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl

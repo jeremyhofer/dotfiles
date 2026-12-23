@@ -255,7 +255,7 @@ def chezmoi(tmp: Path, src: Path, cfg: Path, *args, stdin=None):
 
 
 def render_zshrc(tmp: Path, text: str, mise_active):
-    return chezmoi(tmp, chezmoi_source(SRC), config(tmp, mise_active), "execute-template", stdin=text)
+    return chezmoi(tmp, chezmoi_source(SRC, __file__), config(tmp, mise_active), "execute-template", stdin=text)
 
 
 def zshrc_without_loader_block(text: str) -> str:

@@ -45,7 +45,7 @@ mkdir -p "$T/home"
 HOME="$T/home"; export HOME
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
 # chezmoi lists a placeholder-free copy of the tracked files, not the live checkout (tests/source_copy.py)
-python3 "$here/source_copy.py" "$SRC" "$T/source" || { echo "FAIL: cannot copy the source"; exit 1; }
+python3 "$here/source_copy.py" test-wt-fetch-base.sh "$SRC" "$T/source" || { echo "FAIL: cannot copy the source"; exit 1; }
 
 # The shipped base.toml, rendered against a scratch chezmoi config and state, never the machine's.
 CONF="$T/base.toml"

@@ -98,6 +98,21 @@ nmise=$(node -e '
 [ "$nmise" = "$nwant" ] && ok "all $nwant suite targets hash the mise binary" \
   || bad "suite targets hashing the mise binary" "$nmise of $nwant"
 
+# Each suite is told its own file globs, which tests/source_copy.py limits its copy of the checkout to.
+ntold=$(node -e '
+  const nodes = require(process.argv[1]).graph.nodes;
+  let n = 0;
+  for (const [name, p] of Object.entries(nodes)) {
+    const t = p.data.targets && p.data.targets.test;
+    if (!name.startsWith("suite-") || !t) continue;
+    const globs = (t.inputs || []).filter((i) => typeof i === "string").map((i) => i.replace("{workspaceRoot}/", ""));
+    const [file, ...told] = ((t.options.env || {}).DOTFILES_SUITE_INPUTS || "").split(" ");
+    if (globs.includes("tests/" + file) && told.join(" ") === globs.join(" ")) n++;
+  }
+  console.log(String(n));' "$tmp/graph.json")
+[ "$ntold" = "$nwant" ] && ok "all $nwant suite targets are told their own file inputs" \
+  || bad "suite targets told their own file inputs" "$ntold of $nwant"
+
 # The interpreter each suite's shebang names, read here independently of the plugin. The deadline
 # wrapper's perl text is the plugin's own (its behavior is held by the hang test below); the default
 # and the variable's name are written here independently.

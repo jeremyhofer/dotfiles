@@ -52,7 +52,7 @@ def render(template_path: Path, tmp: Path) -> str:
     old = tmp / "old.toml"
     old.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n')
     with open(template_path) as template:
-        return subprocess.run([CHEZMOI, "--config", str(old), "--source", str(chezmoi_source(ROOT)),
+        return subprocess.run([CHEZMOI, "--config", str(old), "--source", str(chezmoi_source(ROOT, __file__)),
                                "--persistent-state", str(tmp / "state.db"), "execute-template",
                                "--init", "--no-tty"], stdin=template, capture_output=True, text=True,
                               check=True).stdout
@@ -155,7 +155,7 @@ def test_chezmoi_runs_the_hook_before_it_reads_the_source(rendered, tree):
 def test_no_file_of_the_checkout_and_nothing_on_path_is_needed(rendered, tree):
     command, *args = hook_of(rendered)
     assert command == "/bin/sh" and args[0] == "-c" and len(args) == 2
-    assert str(chezmoi_source(ROOT)) not in args[1]
+    assert str(chezmoi_source(ROOT, __file__)) not in args[1]
     assert not (tree.tmp / "source" / "tests").exists()
     out = tree.chezmoi(rendered, "diff", PATH=str(tree.tmp / "bin"))
     assert out.returncode == 0 and "from the source" in out.stdout, out.stderr

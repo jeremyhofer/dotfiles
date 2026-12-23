@@ -124,7 +124,7 @@ def test_every_row_is_well_formed():
 # --- the two templates -----------------------------------------------------------------------------
 
 def render(tmp, template, source=None):
-    source = chezmoi_source(REPO) if source is None else source
+    source = chezmoi_source(REPO, __file__) if source is None else source
     (tmp / "chezmoi.toml").touch()
     p = subprocess.run(["chezmoi", "--config", str(tmp / "chezmoi.toml"), "--persistent-state",
                         str(tmp / "state.boltdb"), "--source", str(source), "--destination", str(tmp / "dest"),

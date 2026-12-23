@@ -23,7 +23,8 @@
                                                CLAIM ON THE CORES, below): the commit hook's order where
                                                shares are enforced
     python3 tests/apply-suites.py run SUITE... the named suites, uncached, their whole output here: the
-                                               way to run one by hand (`test-x.sh`, `suite-x` or `x`)
+                                               way to run one by hand (`test-x.sh`, `suite-x` or `x`).
+                                               A name that is no suite's: nothing runs, exit 2
     python3 tests/apply-suites.py nested-data [ROOT]
                                                the chezmoi data files below the root `pre` refuses,
                                                one per line, under ROOT (default: this source tree); exit 1
@@ -1172,13 +1173,26 @@ def suite_project(name: str) -> str:
     return "suite-" + n
 
 
+def unknown_names(names: list) -> list:
+    """The NAMES that are no suite's: tests/test-*.sh and test-*.py, as tools/nx/suites.js lists them."""
+    known = {suite_project(p.name) for p in (SRC / "tests").glob("test-*") if p.suffix in (".sh", ".py")}
+    return [n for n in dict.fromkeys(names) if suite_project(n) not in known]
+
+
 def run_named(names: list) -> int:
     """`run SUITE...`: the named suites, uncached, through the environment every gate gives them
     (the pinned Node; mise's resolved directories in place of its shims), their whole output on
-    this terminal. The way to run one suite by hand: `npx nx run` or a bare `sh tests/test-x.sh`
+    this terminal. A name that is no suite's refuses the whole run (exit 2), since Nx would run the
+    rest and pass. The way to run one suite by hand: `npx nx run` or a bare `sh tests/test-x.sh`
     takes the caller's PATH, and in a session whose PATH puts mise's shims first a suite that links
     a tool from PATH into a fixture reaches the shim, which then fails under the fixture's HOME
     ("mise ERROR sops command not found" in three suites, 2026-12-05)."""
+    unknown = unknown_names(names)
+    if unknown:
+        for name in unknown:
+            say("suites", f"no suite is named {name}.")
+        say("suites", "nothing ran.")
+        return 2
     env = hook_env()
     projects = ",".join(dict.fromkeys(suite_project(n) for n in names))
     try:

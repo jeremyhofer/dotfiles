@@ -2039,6 +2039,17 @@ def test_run_gives_the_suite_the_tools_mise_resolves_not_its_shims(rig):
     assert str(shims) not in call["env"]["PATH"].split(os.pathsep)
 
 
+def test_run_refuses_every_name_that_matches_no_suite_and_runs_nothing(rig):
+    # Nx runs the projects it knows and says nothing of the rest, so one wrong name among several
+    # passed for a run of them all.
+    out = rig.run("run", "good", "nope", "test-broken.sh", "suite-gone", "control")
+    assert out.returncode == 2, out.stderr
+    for name in ("nope", "suite-gone", "control"):
+        assert f"no suite is named {name}" in out.stderr, out.stderr
+    assert "no suite is named good" not in out.stderr and "named test-broken.sh" not in out.stderr
+    assert not rig.nx_calls()
+
+
 def test_run_with_no_suite_is_a_usage_error(rig):
     out = rig.run("run")
     assert out.returncode == 2
@@ -2404,7 +2415,7 @@ def render(rig: Rig, template: str) -> str:
     """A base template rendered by chezmoi against this checkout, with a scratch config and state."""
     config = rig.root / "chezmoi.toml"
     config.write_text('[data]\n    domain = "personal"\n')
-    done = subprocess.run([shutil.which("chezmoi"), "--config", str(config), "--source", str(chezmoi_source(SRC)),
+    done = subprocess.run([shutil.which("chezmoi"), "--config", str(config), "--source", str(chezmoi_source(SRC, __file__)),
                            "--persistent-state", str(rig.root / "chezmoi-state.db"), "execute-template"],
                           input=(SRC / template).read_text(), capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
@@ -2423,12 +2434,12 @@ def test_the_timer_and_the_agent_start_the_installed_copy_and_name_the_source_ap
     unit = render(rig, UNIT)
     [start] = [ln for ln in unit.splitlines() if ln.startswith("ExecStart=")]
     assert start == f"ExecStart=/usr/bin/python3 %h/{INSTALLED} nightly"
-    assert f"Environment=DOTFILES_NIGHTLY_SOURCE={chezmoi_source(SRC)}" in unit.splitlines()
+    assert f"Environment=DOTFILES_NIGHTLY_SOURCE={chezmoi_source(SRC, __file__)}" in unit.splitlines()
     plist = render(rig, PLIST)
     args = re.search(r"<key>ProgramArguments</key>\s*<array>(.*?)</array>", plist, re.S).group(1)
     assert re.findall(r"<string>(.*?)</string>", args) == [
         "/usr/bin/env", "python3", f"{Path.home()}/{INSTALLED}", "nightly"]
-    assert f"<key>DOTFILES_NIGHTLY_SOURCE</key><string>{chezmoi_source(SRC)}</string>" in plist
+    assert f"<key>DOTFILES_NIGHTLY_SOURCE</key><string>{chezmoi_source(SRC, __file__)}</string>" in plist
 
 
 @needs_chezmoi
@@ -2905,14 +2916,14 @@ def test_the_chezmoi_config_names_both_hooks(tmp_path):
     old = tmp_path / "old.toml"
     old.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n')
     with open(SRC / ".chezmoi.toml.tmpl") as tmpl:
-        cfg = subprocess.run(["chezmoi", "--config", str(old), "--source", str(chezmoi_source(SRC)),
+        cfg = subprocess.run(["chezmoi", "--config", str(old), "--source", str(chezmoi_source(SRC, __file__)),
                               "--persistent-state", str(tmp_path / "s.db"), "execute-template",
                               "--init", "--no-tty"], stdin=tmpl, capture_output=True, text=True,
                              check=True).stdout
     for hook in ("pre", "post"):
         block = cfg.split(f"[hooks.apply.{hook}]\n")[1].split("\n\n")[0]
         assert '    command = "sh"' in block.splitlines(), cfg
-        assert f'    args = ["{chezmoi_source(SRC)}/tests/{hook}-apply.sh"]' in block.splitlines(), cfg
+        assert f'    args = ["{chezmoi_source(SRC, __file__)}/tests/{hook}-apply.sh"]' in block.splitlines(), cfg
 
 
 def uv_calls(rig):
@@ -3080,7 +3091,7 @@ def test_init_keeps_the_machines_postapplyskip(tmp_path, old, want):
     cfg = tmp_path / "old.toml"
     cfg.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n' + old)
     src = Path(__file__).resolve().parent.parent
-    out = subprocess.run(["chezmoi", "--config", str(cfg), "--source", str(chezmoi_source(src)),
+    out = subprocess.run(["chezmoi", "--config", str(cfg), "--source", str(chezmoi_source(src, __file__)),
                           "--persistent-state", str(tmp_path / "s.db"), "execute-template", "--init", "--no-tty"],
                          input=(src / ".chezmoi.toml.tmpl").read_text(), capture_output=True, text=True,
                          timeout=60)
@@ -3123,6 +3134,7 @@ def assert_one_claim(rig: Rig, job: str, cores: int) -> None:
     (("run", "good", "broken", "slow"), "dotfiles suites: run suite-good,suite-broken,suite-slow", 6),
 ])
 def test_a_run_holds_a_claim_named_for_its_kind_around_nx(rig, args, job, cores):
+    (rig.src / "tests" / "test-slow.sh").write_text("#!/bin/sh\nexit 0\n")   # `run` takes suites that exist
     rig.add_fleet_slot()
     out = rig.run(*args, **BUDGET)
     assert out.returncode == 0, out.stderr

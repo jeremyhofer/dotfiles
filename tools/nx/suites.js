@@ -450,7 +450,11 @@ function buildProjects(root) {
       targets: {
         test: {
           executor: 'nx:run-commands',
-          options: { command: suiteCommand(s, head, ask), env: SUITE_ENV },
+          // The suite's own file globs, which tests/source_copy.py limits its copy of the checkout to.
+          options: {
+            command: suiteCommand(s, head, ask),
+            env: { ...SUITE_ENV, DOTFILES_SUITE_INPUTS: [s, ...globs].join(' ') },
+          },
           cache: !(s in UNCACHED),
           ...(head.includes(SERIAL_MARK) ? { parallelism: false } : {}),
           inputs: globs

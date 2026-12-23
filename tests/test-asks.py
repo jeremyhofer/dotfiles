@@ -43,6 +43,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import sys
@@ -347,6 +348,35 @@ def _load_tool(monkeypatch, req):
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("asks_under_test", loader))
     loader.exec_module(mod)
     return mod
+
+
+@pytest.mark.parametrize("name, call", [
+    ("asks", "a.queue_module()"),
+    ("fleet-stop", "a.queue_module()"),
+    ("fleet-wait", "a.queue_module()"),
+    ("land", "a.cmd_waits(['--help'])"),
+])
+def test_loading_the_queue_leaves_no_bytecode_beside_it(tmp_path, name, call):
+    """Run from a checkout, each left the queue's bytecode in the source tree, and later runs of other
+    suites read that ignored file, which no cache key can hold."""
+    shutil.copy(BIN / f"executable_{name}", tmp_path / f"executable_{name}")
+    shutil.copy(QUEUE, tmp_path / "executable_fleet-canonicals-queue")
+    code = ("import importlib.machinery as m, importlib.util as u, sys\n"
+            "l = m.SourceFileLoader('a', sys.argv[1])\n"
+            "a = u.module_from_spec(u.spec_from_loader('a', l))\n"
+            "l.exec_module(a)\n"
+            "ran, real = [], m.SourceFileLoader.exec_module\n"
+            "m.SourceFileLoader.exec_module = lambda s, mod: (ran.append(s.name), real(s, mod))[1]\n"
+            "try:\n"
+            f"    {call}\n"
+            "except SystemExit:\n"
+            "    pass\n"
+            "assert 'fleet_canonicals_queue' in ran, 'the queue was not loaded'\n")
+    # -I ignores PYTHONPYCACHEPREFIX, so bytecode would go beside the source, as for a caller without it.
+    done = subprocess.run([sys.executable, "-I", "-c", code, str(tmp_path / f"executable_{name}")],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert not list(tmp_path.glob("__pycache__/*queue*"))
 
 
 # 1. Unicode line separators

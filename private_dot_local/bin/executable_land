@@ -22,6 +22,10 @@ import subprocess
 import sys
 import time
 
+# No bytecode beside the modules loaded from this folder: run from a checkout it would be an ignored
+# file in the source tree, which later suite runs read and no cache key holds.
+sys.dont_write_bytecode = True
+
 EXIT_REFUSED = 1
 EXIT_USAGE = 2
 EXIT_GATE_FAILED = 3

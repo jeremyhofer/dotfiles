@@ -26,7 +26,8 @@ No task runner beyond Nx; the commands are plain.
     So a hand override (`..._TOOL=`, `..._REGEN=1`) reaches a suite only when its file is run
     directly, not through the runner.
   - `python3 tests/apply-suites.py run <suite>...` (`test-x.sh`, `suite-x` or `x`): one suite or a
-    few, uncached, with their whole output. Not `npx nx run` or a bare `sh tests/test-x.sh`: both
+    few, uncached, with their whole output. A name that is no suite's refuses the whole run.
+    Not `npx nx run` or a bare `sh tests/test-x.sh`: both
     take the caller's `PATH`, and where mise's shims come first (every Claude Code session on a
     machine with `miseActive`), a suite that links a tool from `PATH` into its fixture reaches the
     shim, which fails under the fixture's `HOME`. A suite asserting on CPU time or a wall-clock bound
@@ -54,6 +55,8 @@ No task runner beyond Nx; the commands are plain.
     hooks run it first); a uv suite that fails for a missing package gets a line naming it.
   - A new file needs a line in `tests/coverage.map` (a suite's input, or `exempt`): a path no line
     claims re-runs nothing when it changes, so `test-coverage-map.py` refuses it.
+  - A suite's line says every file it reads. A copy of the checkout from `tests/source_copy.py`
+    holds only those files, so one it needs and does not declare is missing.
 - `chezmoi diff`, then `chezmoi apply`: deploy this source to the machine. The private layer is a
   second instance: `chezmoi-overlay diff`, `chezmoi-overlay apply`.
 - `sh setup/overlay-doctor`: is this machine's private layer complete and disjoint from the base;

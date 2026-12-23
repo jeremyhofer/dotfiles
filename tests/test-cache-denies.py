@@ -37,7 +37,7 @@ def render(tmp: Path, template: Path, os_name: str = "linux", release: dict = No
     # chezmoi merges the override into what it reads from this machine, so both keys are always set.
     data = {"chezmoi": {"os": os_name, "osRelease": {"id": "", "idLike": "", **(release or {})}}}
     done = subprocess.run(["chezmoi", "--config", str(tmp / "chezmoi.toml"), "--persistent-state",
-                           str(tmp / "state.boltdb"), "--source", str(chezmoi_source(REPO)), "--destination",
+                           str(tmp / "state.boltdb"), "--source", str(chezmoi_source(REPO, __file__)), "--destination",
                            str(tmp / "home"), "--override-data", json.dumps(data), "execute-template"],
                           input=template.read_text(), capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr

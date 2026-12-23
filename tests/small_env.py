@@ -54,7 +54,7 @@ KEPT = LOCALE + ("PATH", "TMPDIR", "LANG", "LANGUAGE", "TZ", "USER", "LOGNAME", 
         "SANDBOX_RUNTIME", "RUN_MUTANTS", "DOTFILES_SUITE_SESSION", "DOTFILES_SUITE_WORKERS")
 # What the runner sets for every suite (tools/nx/suites.js, and SUITE_CPU_DIR from
 # tests/apply-suites.py), passed on by name.
-RUNNER = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "TEST_GIT_ISOLATED", "PYTEST_ADDOPTS",
+RUNNER = ("DOTFILES_SUITE_INPUTS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "TEST_GIT_ISOLATED", "PYTEST_ADDOPTS",
           "PYTHONPYCACHEPREFIX", "FORCE_COLOR", "NO_COLOR", "PY_COLORS", "FLEET_SLOT_STATE",
           "FLEET_SLOT_SHARE", "FLEET_SLOT_SHARE_TASKS", "SUITE_CPU_DIR")
 # Set here whatever the caller holds (UV_OFFLINE: the caller's value stays).

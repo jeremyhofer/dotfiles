@@ -12,7 +12,7 @@ command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not installed"; exit
 command -v zsh >/dev/null 2>&1 || { echo "SKIP: zsh not installed"; exit 0; }
 tmp=$(mktemp -d "$_TMP/test-mani-config.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 # chezmoi lists a placeholder-free copy of the tracked files, not the live checkout (tests/source_copy.py)
-python3 "$here/source_copy.py" "$src" "$tmp/source" || { echo "FAIL: cannot copy the source"; exit 1; }
+python3 "$here/source_copy.py" test-mani-config.sh "$src" "$tmp/source" || { echo "FAIL: cannot copy the source"; exit 1; }
 
 # mani searches from the current directory up to / for any of these four names (measured on
 # v0.32.1), and no test can fence that search off. So a stray manifest above the temporary directory,

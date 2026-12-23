@@ -70,6 +70,21 @@ def test_the_real_map_covers_every_tracked_file():
     assert "the map covers all" in out.stdout
 
 
+@pytest.mark.parametrize("path, suite", [
+    ("package.json", "suite-suite-map"),
+    ("package.json", "suite-lint-tasknames-walk"),
+    ("dot_claude/tooling-reference.md", "suite-asks"),
+    ("dot_config/handing-over-work/forms.json", "suite-fleet-canonicals-requests"),
+    ("tests/mutants.map", "suite-portability-lint"),
+])
+def test_an_edit_to_a_file_a_suite_reads_runs_it(path, suite):
+    """Each was read and not declared, so an edit replayed the suite's old pass."""
+    out = subprocess.run([node(), str(PLUGIN), "--suites-for", path], capture_output=True, text=True,
+                         timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert suite in out.stdout.split(), f"{path} does not run {suite}"
+
+
 MAP = """\
 core core.sh
 test-a.sh  bin/a

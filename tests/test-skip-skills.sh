@@ -11,7 +11,7 @@ src=$(cd "$here/.." && pwd)
 command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not installed"; exit 0; }
 tmp=$(mktemp -d "$_TMP/test-skip-skills.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 # chezmoi lists a placeholder-free copy of the tracked files, not the live checkout (tests/source_copy.py)
-python3 "$here/source_copy.py" "$src" "$tmp/source" || { echo "FAIL: cannot copy the source"; exit 1; }
+python3 "$here/source_copy.py" test-skip-skills.sh "$src" "$tmp/source" || { echo "FAIL: cannot copy the source"; exit 1; }
 
 render() {  # $1 = TOML data lines for a throwaway config, $2 = domain; renders the source's .chezmoiignore
   printf 'sourceDir = "%s"\n[data]\n    domain = "%s"\n    overlayRepo = ""\n    dpi = "120"\n%s\n' "$src" "${2:-personal}" "$1" > "$tmp/c.toml"

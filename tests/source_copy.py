@@ -5,12 +5,21 @@ protected names (.bashrc, .gitconfig, .mcp.json, a .vscode folder and others) in
 session started in, and removes them when the command ends. chezmoi that lists a checkout in which a
 session started can see a placeholder and find it gone by the time it reads it ("lstat ...: no such
 file or directory"), so a suite that gives chezmoi the live checkout as its source depends on what
-another session is running. A suite asks `chezmoi_source(ROOT)` instead: one copy per process, of
-the tracked and the untracked-but-not-ignored files (uncommitted edits are still tested), taken
-without the placeholders, and removed when the process exits. A placeholder that vanishes while the
-copy is made is skipped, not an error.
+another session is running. A suite asks `chezmoi_source(ROOT, __file__)` instead: one copy per
+process, of the tracked and the untracked-but-not-ignored files (uncommitted edits are still tested),
+taken without the placeholders, and removed when the process exits. A placeholder that vanishes while
+the copy is made is skipped, not an error.
 
-A shell suite runs `python3 tests/source_copy.py ROOT DEST` for the same copy in a folder of its own.
+THE COPY HOLDS ONLY WHAT THE SUITE DECLARES: of those files, the ones tests/coverage.map gives the
+calling suite (its own lines, its `tree` lines, the core, and itself), which are what its Nx target
+hashes. A file the suite needs and does not declare is absent, so the suite fails at once instead of
+replaying an old pass after an edit to it. Where chezmoi takes an absent file without an error
+(.chezmoidata, .chezmoiignore, .chezmoiremove, .chezmoiexternal), a suite whose verdict depends on one
+declares it, or passes without it. The runner gives each suite its globs in DOTFILES_SUITE_INPUTS
+(tools/nx/suites.js); a suite run by hand asks the plugin for them, which needs node.
+
+A shell suite runs `python3 tests/source_copy.py SUITE ROOT DEST` for the same copy in a folder of
+its own.
 
 A suite still reads a file of the checkout by its own path (a template it pipes in, a tool it runs).
 Only the directory chezmoi lists, its `--source`, must be the copy. The copy leaves out `.git` (it is
@@ -22,7 +31,9 @@ list of the sandbox's protected names. Keep the two lists the same
 (tests/test-source-copy.py checks it).
 """
 import atexit
+import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -62,13 +73,42 @@ def listed(root):
     return sorted(set(p for p in out.decode().split("\0") if p))
 
 
-def copy_source(root, dest):
-    """Copy ROOT's listed files to DEST, leaving out placeholders and anything that vanishes while
-    the copy is made. Returns DEST. Symbolic links are copied as links."""
+# The runner's variable: the suite's file name, then its globs, separated by spaces.
+INPUTS_ENV = "DOTFILES_SUITE_INPUTS"
+
+
+def declared(root, suite):
+    """The globs coverage.map gives SUITE (a suite file's name or path): from the runner's variable
+    where it is this suite's, else from ROOT's map through the Nx plugin."""
+    name = Path(suite).name
+    given = os.environ.get(INPUTS_ENV, "").split()
+    if given[:1] == [name]:
+        return given[1:]
+    out = subprocess.run(["node", str(Path(root) / "tools" / "nx" / "suites.js"), "--inputs", str(root)],
+                         capture_output=True, text=True, check=True).stdout
+    project = "suite-" + re.sub(r"^test-|\.(sh|py)$", "", name)
+    head = "{workspaceRoot}/"
+    return [i[len(head):] for i in json.loads(out)[project] if isinstance(i, str) and i.startswith(head)]
+
+
+def matcher(globs):
+    """A predicate over relative paths, in the map's dialect (tools/nx/suites.js, globToRegExp): `*`
+    any run but `/`, `**` any run, `?` one character but `/`."""
+    parts = {"**": ".*", "*": "[^/]*", "?": "[^/]"}
+    patterns = [re.compile("".join(parts.get(t, re.escape(t)) for t in re.split(r"(\*\*|\*|\?)", g)))
+                for g in globs]
+    return lambda rel: any(p.fullmatch(rel) for p in patterns)
+
+
+def copy_source(root, dest, globs=None):
+    """Copy ROOT's listed files to DEST, only those GLOBS match where given, leaving out placeholders
+    and anything that vanishes while the copy is made. Returns DEST. Symbolic links are copied as
+    links."""
     root, dest = Path(root), Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
+    wanted = None if globs is None else matcher(globs)
     for rel in listed(root):
-        if placeholder(root, rel):
+        if (wanted and not wanted(rel)) or placeholder(root, rel):
             continue
         src, dst = root / rel, dest / rel
         try:
@@ -86,21 +126,22 @@ def copy_source(root, dest):
 _copies = {}
 
 
-def chezmoi_source(root):
-    """The one copy of ROOT for this process, made on first use under $TMPDIR and removed at exit."""
-    key = str(Path(root).resolve())
+def chezmoi_source(root, suite):
+    """The one copy of ROOT for SUITE in this process, made on first use under $TMPDIR and removed at
+    exit."""
+    key = (str(Path(root).resolve()), Path(suite).name)
     if key not in _copies:
         tmp = Path(tempfile.mkdtemp(prefix="source-copy-"))
         atexit.register(shutil.rmtree, tmp, ignore_errors=True)
-        _copies[key] = copy_source(root, tmp / "source")
+        _copies[key] = copy_source(root, tmp / "source", declared(root, suite))
     return _copies[key]
 
 
 if __name__ == "__main__":
-    # `python3 source_copy.py ROOT DEST`: the copy for a shell suite, which has no process of its own
-    # to remove one at exit. DEST is the caller's, under its own temporary folder, and it removes it.
+    # `python3 source_copy.py SUITE ROOT DEST`: the copy for a shell suite, which has no process of its
+    # own to remove one at exit. DEST is the caller's, under its own temporary folder, and it removes it.
     import sys
-    if len(sys.argv) != 3 or not Path(sys.argv[1]).is_dir():
-        print("usage: source_copy.py ROOT DEST   (ROOT must be a directory)", file=sys.stderr)
+    if len(sys.argv) != 4 or not Path(sys.argv[2]).is_dir():
+        print("usage: source_copy.py SUITE ROOT DEST   (ROOT must be a directory)", file=sys.stderr)
         sys.exit(2)
-    copy_source(sys.argv[1], sys.argv[2])
+    copy_source(sys.argv[2], sys.argv[3], declared(sys.argv[2], sys.argv[1]))

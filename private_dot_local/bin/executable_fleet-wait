@@ -192,6 +192,10 @@ import sys
 import time
 from pathlib import Path
 
+# No bytecode beside the modules loaded from this folder: run from a checkout it would be an ignored
+# file in the source tree, which later suite runs read and no cache key holds.
+sys.dont_write_bytecode = True
+
 HOME = Path.home()
 STATE = Path(os.environ.get("FLEET_STATE") or
              Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "fleet-canonicals")
