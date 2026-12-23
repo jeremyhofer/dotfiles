@@ -115,12 +115,30 @@ const READS_TRACKED_LIST = {
   'test-npm-registry.py': 'refuses a tracked .npmrc anywhere',
 };
 
+// Files outside the repository that a suite judges, hashed by content so that a recorded pass is not
+// replayed once one changes. Each line is POSIX shell, run by Nx in the caller's environment, not in
+// the suite's small one; it succeeds where the file is absent. The paths are the suites' own:
+// test-wt-fetch-base.sh runs `wt` and the hooks of the installed worktrunk plugin, and
+// test-zshrc-omz-cache.py reads oh-my-zsh's main file (tests/small_env.py names the same default).
+const WT_INPUT = 'w=$(command -v wt) && cksum < "$w" || echo "wt: not installed"';
+const WT_PLUGIN_INPUT =
+  'd="$HOME/.claude/plugins/cache/worktrunk"; [ -d "$d" ] && find -L "$d" -type f | LC_ALL=C sort | while IFS= read -r f; do echo "$f"; cksum < "$f"; done || echo "worktrunk plugin: not installed"';
+const OMZ_INPUT = 'f=${ZSHRC_SUITE_OMZ_FILE:-$HOME/.oh-my-zsh/oh-my-zsh.sh}; [ -f "$f" ] && cksum < "$f" || echo "oh-my-zsh: not installed"';
+
+// The folder a suite gets under a name in PATHS of tests/small_env.py, which works it out from an XDG
+// variable or the home where the caller holds none. The name's own `env` input misses that.
+const pathInput = (name) => 'python3 -I tests/small_env.py --ask ' + name + ' -- printenv ' + name;
+
 // What else a suite's verdict depends on that no file glob can name, by suite. The plugin reads
 // the first 10 lines of every suite (its interpreter and the serial marker), so the suite that
 // tests the plugin hashes exactly those lines rather than every suite's whole text, which would
 // re-run it on every suite edit.
 const EXTRA_RUNTIME = {
   'test-nx-suites.sh': ['for f in tests/test-*; do echo "$f"; head -n 10 "$f"; done'],
+  'test-wt-fetch-base.sh': [WT_INPUT, WT_PLUGIN_INPUT],
+  'test-zshrc-omz-cache.py': [OMZ_INPUT],
+  'test-worktrees-subvolume.py': [pathInput('WORKTREES_SUBVOLUME_TEST_ROOT')],
+  'test-fleet-canonicals.py': [pathInput('FLEET_SUITE_LIVE_STATE')],
 };
 
 // THE CONTEXT A SUITE RAN IN. A suite can pass inside a Claude Code session's sandbox and fail in a

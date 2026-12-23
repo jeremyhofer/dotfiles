@@ -22,7 +22,8 @@ No task runner beyond Nx; the commands are plain.
   - Each suite starts in a small environment (`tests/small_env.py`): a named list of the caller's
     variables, a new `HOME` removed afterwards, and none of mise's configured variables. It gets
     another only by an `env <suite file> NAME...` line in `tests/coverage.map`, with the reason in its
-    code. So a hand override (`..._TOOL=`, `..._REGEN=1`) reaches a suite only when its file is run
+    code. A name that stands for one path under the home is set for it (`PATHS` in `small_env.py`).
+    So a hand override (`..._TOOL=`, `..._REGEN=1`) reaches a suite only when its file is run
     directly, not through the runner.
   - `python3 tests/apply-suites.py run <suite>...` (`test-x.sh`, `suite-x` or `x`): one suite or a
     few, uncached, with their whole output. Not `npx nx run` or a bare `sh tests/test-x.sh`: both

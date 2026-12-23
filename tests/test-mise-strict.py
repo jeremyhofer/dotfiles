@@ -76,7 +76,7 @@ ENV_VAR = "DOTFILES_MISE_STRICT_PROBE"
 STRICT = (M.mise_config_dir(os.environ) / STRICT_DROPIN).is_file()
 machine = pytest.mark.skipif(
     not STRICT, reason=f"strict is not on here: {M.mise_config_dir(os.environ) / STRICT_DROPIN} is not "
-                       "deployed (miseStrict)")
+                       "deployed (miseStrict; looked for under MISE_CONFIG_DIR, XDG_CONFIG_HOME or HOME)")
 
 
 # --- the checks: setup builds a fixture, probe returns the problems --------------------------------------
@@ -252,4 +252,4 @@ def test_plant_plugins_left_out(scratch):
 
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", "--tb=short", *sys.argv[1:]]))
+    sys.exit(pytest.main([__file__, "-q", "-rs", "--tb=short", *sys.argv[1:]]))

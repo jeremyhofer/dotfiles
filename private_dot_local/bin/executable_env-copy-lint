@@ -37,7 +37,8 @@ A file it cannot parse or follow (a quote that never closes, a shell form it doe
 refused by name, and no line of the list allows it. That covers Python syntax newer than the python3
 that runs this check.
 
-WHAT IT MISSES. A pass does not show that no test copies the environment:
+WHAT IT MISSES. A pass does not show that no test copies the environment. This list names the kinds of
+gap known, and not every rare form that passes:
   - a copy made in a helper outside the test paths, or in a module it imports from one;
   - a child that inherits everything without being handed it (no `env=`);
   - a merge without conflicts, which runs no commit hook;
@@ -51,6 +52,8 @@ WHAT IT MISSES. A pass does not show that no test copies the environment:
     `process[key]`, `console.log(process)`, `Bun.env`, `Deno.env`, `/proc/self/environ`;
   - a command in a JavaScript string other than in the calls above; `node -e` or `perl -e` text;
     Python text run by `exec()` that imports nothing;
+  - rarer commands and asserts: `readonly -p` and `compgen -v` in a shell; in Python `failUnless` and
+    the matcher libraries (`assert_that(...)`), where an allowed form is not judged as in an `assert`;
   - test files in other languages (Go, Rust and the rest), and a `#!` line it does not know;
   - in .tsx and .jsx, a brace expression in an element's text after `//`, or between two quotation
     marks or backquotes.

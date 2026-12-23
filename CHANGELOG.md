@@ -51,7 +51,7 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
-## 2026-12-23 (`env-copy-lint`, a commit check against tests that take the whole environment; off until a repository turns it on)
+## 2026-12-23 (`env-copy-lint`, a commit check against tests that take the whole environment, off until a repository turns it on; and this repository's suites run in a small environment)
 
 - **New tool, `~/.local/bin/env-copy-lint`.** It refuses a test that hands a child program a copy of
   the whole environment, or prints or asserts on the whole of one. A failing test can put such a copy,
@@ -69,7 +69,21 @@ entry that names another entry "below" can mean one in an archive.
   lowers its line, and the refusal names the line to write.
 - **It is a second defense.** It misses a copy made in a helper outside the test paths, a child that
   inherits everything without being handed it, and a merge without conflicts, which runs no commit
-  hook. `env-copy-lint --help` has all its limits, the forms that pass and the rules.
+  hook. `env-copy-lint --help` has its known limits, the forms that pass and the rules.
+
+**This repository's own suites**, which `chezmoi apply` runs too, now start in a small environment that
+`tests/small_env.py` builds. Most machines need nothing.
+
+- A suite gets a named list of your variables and a new, empty `HOME`. It gets another variable only
+  by an `env` line in `tests/coverage.map`. A variable set by hand (`..._TOOL=`, `..._REGEN=1`) reaches
+  a suite only when you run its file directly.
+- **Where uv reads a private package index**: a suite gets your uv config file and index variables,
+  but not one whose address holds a user name, password or query string. The run names each one it
+  withholds. A suite may then fail for a package that uv looks up under another index. Give uv the
+  login another way, such as `UV_INDEX_<NAME>_USERNAME` and `UV_INDEX_<NAME>_PASSWORD`, and keep it out
+  of the address.
+- A suite that skips for want of an asked path names the variable it needs.
+- The first run after this change replays no recorded pass, so it takes longer.
 
 ## 2026-12-22 (one handoff file for each seat, `fleet-stop`, and the handing-over skills; ACTION where the handoffs repository gates its commits, where private skill text names `Supersedes` or a dated handoff name, and where a director's `standing-stops.md` holds what `fleet-stop` now holds)
 

@@ -2,7 +2,7 @@
 # Tests for tools/nx/suites.js, the Nx plugin that turns each suite into one cached project, the way
 # every run of the suites reaches them (tests/apply-suites.py).
 #
-# Six assertions. (1) THE GRAPH: Nx lists exactly one project per suite file in tests/; each target
+# Seven assertions. (1) THE GRAPH: Nx lists exactly one project per suite file in tests/; each target
 # runs its suite under the interpreter the suite's shebang names, with git isolated; every target is
 # cached and hashes SANDBOX_RUNTIME, RUN_MUTANTS and DOTFILES_SUITE_SESSION; a whole-tree check hashes the tracked file list
 # and a leaf suite does not; a suite marked `# run-all: serial` gets `parallelism: false`, an
@@ -17,7 +17,10 @@
 # each tried against the plugin directly beside a control that passes, and one through Nx to show
 # that Nx fails with it.
 # (6) Every suite's cache key holds the mise binary, and that input is steady across two runs and
-# changed by a stand-in mise, measured by the entries Nx writes to a scratch cache directory.
+# changed by a stand-in mise, measured by the entries Nx writes to a scratch cache directory. (7) A
+# changed file outside the tree that a suite judges (the worktrunk plugin, wt, oh-my-zsh's file) is
+# not replayed from the cache, nor is a pass under another folder that tests/small_env.py works out from
+# an XDG variable, measured the same way.
 #
 # WHY `nx show projects --affected --files=<path>` FOR THE NX SIDE. It asks Nx's own task-input
 # matching which projects a changed file reaches, with no git base to resolve, so it runs on any
@@ -443,6 +446,71 @@ if hprobe "" && h1=$(hashes) && hprobe "" && h2=$(hashes) && hprobe "$tmp/stub" 
 else bad "the hash probe suite ran" "$(errs)"; fi
 rm -f "$ws/tests/test-zz-hash-probe.sh"
 grep -v '^test-zz-hash-probe.sh ' "$ws/tests/coverage.map" > "$tmp/map.ws" && cp "$tmp/map.ws" "$ws/tests/coverage.map"
+git -C "$ws" add -A
+
+echo "== files outside the tree that a suite judges: a changed one is not replayed"
+# Two suites judge files no glob can name (the installed worktrunk plugin and wt; oh-my-zsh's file).
+# Each is stood in here by a suite that only passes, run under a made-up home, so a run that adds no
+# cache entry would have replayed the pass recorded before the file changed.
+ohome="$tmp/outside-home"
+omz="$ohome/.oh-my-zsh/oh-my-zsh.sh"
+hook="$ohome/.claude/plugins/cache/worktrunk/worktrunk/1/hooks/hooks.json"
+mkdir -p "$(dirname "$omz")" "$(dirname "$hook")" "$tmp/wtstub"
+echo one > "$omz"; echo one > "$hook"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/wtstub/wt"; chmod +x "$tmp/wtstub/wt"
+cp "$ws/tests/test-wt-fetch-base.sh" "$tmp/keep.wt"; cp "$ws/tests/test-zshrc-omz-cache.py" "$tmp/keep.omz"
+printf '#!/bin/sh\nexit 0\n' > "$ws/tests/test-wt-fetch-base.sh"
+printf '#!/bin/sh\nexit 0\n' > "$ws/tests/test-zshrc-omz-cache.py"
+git -C "$ws" add -A
+# entries <project>: run it, then count the entries in its own cache directory.
+entries() {
+  (HOME=$ohome PATH="$tmp/wtstub:$PATH"; export HOME PATH; unset ZSHRC_SUITE_OMZ_FILE
+   NX_CACHE_DIRECTORY="$ws/.nx/out-$1" NX_CACHE_PROJECT_GRAPH=false
+   MISE_CONFIG_DIR="$tmp/mise/config" MISE_DATA_DIR="$tmp/mise/data"
+   MISE_STATE_DIR="$tmp/mise/state" MISE_CACHE_DIR="$tmp/mise/cache"
+   export NX_CACHE_DIRECTORY NX_CACHE_PROJECT_GRAPH MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR MISE_CACHE_DIR
+   nxin "$ws" run "$1:test" --outputStyle=static) || return 1
+  ls "$ws/.nx/out-$1" | grep -cE '^[0-9]+$'
+}
+# step <project> <count> <label>
+step() {
+  got=$(entries "$1")
+  if [ "$got" = "$2" ]; then ok "$1: $3"; else bad "$1: $3" "cache entries: ${got:-none}, wanted $2; $(errs)"; fi
+}
+step suite-wt-fetch-base 1 "a first run records its pass"
+step suite-wt-fetch-base 1 "with nothing changed the pass is replayed"
+echo two > "$hook"
+step suite-wt-fetch-base 2 "a changed plugin file is not replayed"
+printf '#!/bin/sh\nexit 0 # another\n' > "$tmp/wtstub/wt"
+step suite-wt-fetch-base 3 "another wt is not replayed"
+# A version folder that is a link: the suite follows it, so the hash has to as well.
+vdir="$ohome/.claude/plugins/cache/worktrunk/worktrunk/1"
+mv "$vdir" "$ohome/plugin-kept" && ln -s "$ohome/plugin-kept" "$vdir"
+echo three > "$hook"
+step suite-wt-fetch-base 4 "a plugin file changed behind a link is not replayed"
+echo four > "$hook"
+step suite-wt-fetch-base 5 "nor is the next change there"
+step suite-zshrc-omz-cache 1 "a first run records its pass"
+step suite-zshrc-omz-cache 1 "with nothing changed the pass is replayed"
+echo two > "$omz"
+step suite-zshrc-omz-cache 2 "a changed oh-my-zsh file is not replayed"
+cp "$tmp/keep.wt" "$ws/tests/test-wt-fetch-base.sh"; cp "$tmp/keep.omz" "$ws/tests/test-zshrc-omz-cache.py"
+# Two suites get a folder that small_env.py works out from an XDG variable, else from the home. The
+# key holds the folder, so another one runs the suite and the default spelled out does not.
+for pair in "worktrees-subvolume XDG_CACHE_HOME .cache" "fleet-canonicals XDG_STATE_HOME .local/state"; do
+  set -- $pair
+  cp "$ws/tests/test-$1.py" "$tmp/keep.xdg"
+  printf '#!/bin/sh\nexit 0\n' > "$ws/tests/test-$1.py"
+  git -C "$ws" add -A
+  unset "$2"
+  step "suite-$1" 1 "a first run records its pass"
+  export "$2=$ohome/$3"
+  step "suite-$1" 1 "$2 naming the default folder replays it"
+  export "$2=$ohome/elsewhere"
+  step "suite-$1" 2 "$2 naming another folder does not"
+  unset "$2"
+  cp "$tmp/keep.xdg" "$ws/tests/test-$1.py"
+done
 git -C "$ws" add -A
 
 echo "== a map the plugin cannot trust makes it throw"

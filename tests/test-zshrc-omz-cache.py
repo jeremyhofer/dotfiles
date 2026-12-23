@@ -30,8 +30,9 @@ Each zsh gets an empty environment apart from HOME, PATH and TMPDIR, so nothing 
 shell setup is read. Cases skip where chezmoi or zsh is not installed; the unwritable case skips for
 root, for whom no mode makes a folder unwritable.
 
-It asks the runner for the caller's HOME (`env` line in tests/coverage.map): one test holds the
-stand-in to the oh-my-zsh installed there, and would skip under a new HOME. The shells get their own.
+It asks the runner for ZSHRC_SUITE_OMZ_FILE (`env` line in tests/coverage.map), which
+tests/small_env.py sets to the oh-my-zsh.sh under the caller's home: one test holds the stand-in to
+that file, and HOME itself is not asked for. A direct run reads it under ~. The shells get their own.
 """
 import os
 import shutil
@@ -268,10 +269,11 @@ def test_sourcing_twice_leaves_no_throwaway_behind(home):
     assert list((home / "tmp").iterdir()) == [], "a throwaway cache outlived its shell"
 
 
-INSTALLED = Path.home() / ".oh-my-zsh" / "oh-my-zsh.sh"
+INSTALLED = Path(os.environ.get("ZSHRC_SUITE_OMZ_FILE") or Path.home() / ".oh-my-zsh" / "oh-my-zsh.sh")
 
 
-@pytest.mark.skipif(not INSTALLED.is_file(), reason="oh-my-zsh is not installed here")
+@pytest.mark.skipif(not INSTALLED.is_file(),
+                    reason=f"oh-my-zsh is not installed here: ZSHRC_SUITE_OMZ_FILE names no file ({INSTALLED})")
 def test_the_stand_in_quotes_the_installed_oh_my_zsh():
     """The stand-in's cache lines are the installed oh-my-zsh's own, word for word. When upstream
     changes how it picks or falls back from its cache, this fails, and the fragment needs a look."""
@@ -279,4 +281,4 @@ def test_the_stand_in_quotes_the_installed_oh_my_zsh():
 
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+    sys.exit(pytest.main([__file__, "-q", "-rs", *sys.argv[1:]]))

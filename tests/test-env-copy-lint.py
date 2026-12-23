@@ -455,7 +455,8 @@ def test_init_does_not_offer_to_override_another_hooks_folder(repo):
 
 @pytest.mark.parametrize("limit", ["outside the test paths", "without being handed", "no commit hook",
                                    "put together from parts", "through a pipe",
-                                   "newer version"])
+                                   "newer version", "not every rare form", "readonly -p", "compgen -v",
+                                   "failUnless", "matcher libraries"])
 def test_the_help_states_the_limit(repo, limit):
     assert limit in " ".join(repo.lint("--help").split())
 

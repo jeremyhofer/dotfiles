@@ -31,12 +31,13 @@ at all (a WORKTREES_SUBVOLUME_MOUNTINFO naming no file, which is how macOS reads
 nothing printed, exit 0. The mount table's octal escapes are decoded (a mount point with a space).
 
 The btrfs cases need Linux, btrfs-progs and a writable btrfs directory: WORKTREES_SUBVOLUME_TEST_ROOT,
-else $XDG_CACHE_HOME or ~/.cache. Each is a visible skip when absent. Their scratch is removed after
+else $XDG_CACHE_HOME or ~/.cache. Each is a skip when absent, its reason printed (-rs). Their scratch is removed after
 each case (`rmdir` removes an empty subvolume, so an ordinary recursive delete does).
 
-So it asks the runner for the caller's HOME, XDG_CACHE_HOME and WORKTREES_SUBVOLUME_TEST_ROOT (`env`
-line in tests/coverage.map): the new HOME a suite gets is in the temporary directory, which is not
-btrfs, and every btrfs case would skip.
+So it asks the runner for WORKTREES_SUBVOLUME_TEST_ROOT (`env` line in tests/coverage.map), which
+tests/small_env.py sets to the caller's XDG_CACHE_HOME or ~/.cache where the caller names no other:
+the new HOME a suite gets is in the temporary directory, which is not btrfs. HOME itself is not
+asked for, and every run, a direct one too, happens under a scratch HOME.
 """
 import os
 import shutil
@@ -58,6 +59,19 @@ WT_TEMPLATE = ROOT / "dot_config" / "worktrunk" / "base.toml.tmpl"
 # commit hooks and signing never reach a throwaway repository.
 os.environ["GIT_CONFIG_GLOBAL"] = str(HERE / "git-isolated.gitconfig")
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
+# Read before HOME is moved: a direct run finds ~/.cache under the caller's home.
+TEST_ROOT = os.environ.get("WORKTREES_SUBVOLUME_TEST_ROOT") or os.environ.get("XDG_CACHE_HOME") or (
+    os.path.expanduser("~/.cache"))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def scratch_home(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+        for name in ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+            patch.delenv(name, raising=False)
+        yield
 
 
 def run(*args, env=None):
@@ -85,10 +99,9 @@ def btrfs_root():
         return None, "btrfs cases need Linux"
     if not shutil.which("btrfs"):
         return None, "btrfs cases need btrfs-progs on PATH"
-    base = os.environ.get("WORKTREES_SUBVOLUME_TEST_ROOT") or os.environ.get("XDG_CACHE_HOME") or (
-        os.path.expanduser("~/.cache"))
+    base = TEST_ROOT
     if not os.path.isdir(base) or not os.access(base, os.W_OK):
-        return None, "no writable directory at %s for the btrfs cases" % base
+        return None, "no writable directory at %s for the btrfs cases (WORKTREES_SUBVOLUME_TEST_ROOT)" % base
     t = subprocess.run(["stat", "-f", "-c", "%T", base], capture_output=True, text=True).stdout.strip()
     if t != "btrfs":
         return None, "%s is on %s, not btrfs (set WORKTREES_SUBVOLUME_TEST_ROOT)" % (base, t or "unknown")
@@ -306,4 +319,4 @@ def test_usage():
 
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+    sys.exit(pytest.main([__file__, "-q", "-rs", *sys.argv[1:]]))
