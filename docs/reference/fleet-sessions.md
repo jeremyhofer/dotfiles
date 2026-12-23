@@ -428,24 +428,26 @@ than the launch directory and its repository root.
    them, the human runs `fleet-canonicals refresh <name>`. The successor then reads the staged copy:
    placing is not a prerequisite for continuity.
 5. A handoff that `follow` did not place is placed later, on **the same machine**: the hub runs `fleet-canonicals place --dry-run`, then `place`.
-   It copies each staged handoff of a declared canonical into `handoffs` as `<name>.md`, replacing
-   the one before, commits each on its own when `place-commit` is on, and repoints every pointer
+   It copies the newest staged handoff of each declared canonical into `handoffs` as `<name>.md`,
+   replacing the one before, commits it on its own when `place-commit` is on, and repoints a pointer
    that named the staging copy at that file, keeping its `set-at` (a fresh stamp would let the next
-   `refresh` accept a handoff that does not describe the successor's work). It reports
-   `NOT-PLACED` for a handoff the repository's commit gate refused, and for every later handoff of the
-   same seat staged beside it, and `NEEDS-JUDGMENT` for a staged file that is not a canonical's dated
-   handoff; either leaves exit status 1, and the file in staging. What `<name>.md` holds decides the
-   rest, by one rule, with `place-commit` on or off:
+   `refresh` accept a handoff that does not describe the successor's work). One rule decides, with
+   `place-commit` on or off:
 
-   - A newer handoff in the file, or in its last commit, keeps the file. The older one stays in staging,
-     and neither `place` nor `status` reports it. The newer is known by a staged copy with the same
-     content, or by the commit's `placed:` line.
-   - Text in no commit and in no staged copy is not replaced (`NOT-PLACED`). Examples: an untracked
-     file, uncommitted edits, a half-written file. With `place-commit` off, a placed copy whose staged
-     handoff was edited since is one too. The line gives the `mv` command that keeps the text aside.
+   - An older staged handoff is never placed. It stays in staging, and `place` and `status` name it.
+     "Newest" is by the stamp in the name, and counts what `<name>.md` holds or held. Of two in one
+     minute, the one the pointer names is the newer.
+   - A refused newest one leaves the file and the pointer as they were (`NOT-PLACED`, exit 1). A
+     commit gate, a folder that cannot be written and an ignored file each refuse it.
+   - Text in `<name>.md` or in Git's index that is in no commit and in no staged copy refuses it too.
+     The line gives the command that keeps the text aside.
    - A last commit that names no handoff and was made after the staged one leaves the order unknown
-     (`NEEDS-JUDGMENT`). The line gives the `stage` command that stages the handoff again.
+     (`NEEDS-JUDGMENT`). After reading both, run `place --seat <name> --over <commit>` to place the
+     staged one, or `--keep <commit>` to keep the file. Neither restamps the pointer.
+   - `place` and `status` report a `<name>.md` that holds an older handoff than its last commit
+     names, and a pointer at a missing `<name>.md`.
 
+   A staged file that is not a canonical's dated handoff is `NEEDS-JUDGMENT` and stays in staging.
    `place --dry-run` gives the same verdicts and exit status. It commits nothing, so a commit gate, a
    hook or a held lock can still refuse the real run. A handoff placed under its dated name before there was one
    file for each seat stays there; a staged copy of it edited since (content in no commit of the
@@ -454,10 +456,12 @@ than the launch directory and its repository root.
    placement; otherwise it is `NEEDS-JUDGMENT`, for the hub to merge.
    Last, on every run, it removes each staging copy that nothing can need: one whose exact content
    is in a commit of its placed copy (`<name>.md` or the dated file; any commit, so a file that was
-   replaced or amended later still counts) and that no pointer names. It prints `removed` per file (`would remove` on a dry run)
-   and one `kept <n>` line for copies whose content is in no commit, which a dry run lists one by
-   one. Those hold text the handoffs repository never received, usually edits a canonical made to
-   its staged handoff after it was placed; the hub judges them.
+   replaced or amended since still counts) and that no pointer names. The newest of a seat stays
+   beside an older copy when no `placed:` line says what `<name>.md` holds. A seat whose `<name>.md`
+   is reported wrong keeps all its copies. It prints `removed` per
+   file (`would remove` on a dry run) and one `kept <n>` line, and a dry run says why for each.
+   A copy whose content is in no commit holds text the handoffs repository never received: an older
+   handoff that was not placed, or an edit after placing. The hub judges those.
 
 `place` reads only this machine's `$FLEET_STATE`. A canonical on a machine where the hub does not
 run is placed by whoever can write a clone of the handoffs repository there, usually the human.
@@ -501,9 +505,11 @@ wait on the hub's `place`.
 Everything in `$FLEET_STATE`: pointers, staged handoffs and stubs, on one disk and in no backup.
 A staged handoff survives a session recycle, not a lost disk. So a park whose handoff is staged
 says so in the handoff itself, and the hub's sitting includes placing. `fleet-canonicals status`
-prints a `handoff UNPLACED` line for each staged handoff that is in no commit of `<name>.md` in
-`handoffs`, has no same-named copy in `handoffs-search` and is not older than what `<name>.md` holds (or a `> **PLACED**` or `> **SUPERSEDED**` blockquote in its first 20 lines,
-written by whoever placed it under another name), and exits 1 while any remain.
+prints a `handoff UNPLACED` line for each seat whose newest staged handoff `place` has yet to place
+or refuses, and exits 1 while any remain. One `handoff SUPERSEDED` line for each seat names the older
+copies, which `place` never places; it does not change the exit status. A newest copy under its own
+name in `handoffs-search`, or with a `> **PLACED**` or `> **SUPERSEDED**` blockquote in its first 20
+lines, counts as placed.
 
 ### Stubs
 

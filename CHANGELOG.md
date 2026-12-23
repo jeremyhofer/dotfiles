@@ -132,21 +132,23 @@ character added, and one launched before this change under standing stops.
 chain, so no handoff names the one it replaces. The pointer file keeps its `set-at` stamp and names that path.
 
 - `stage` no longer asks for a `Supersedes` line, and `place` no longer reports `BROKEN-CHAIN`; `place --accept-broken-chain` is
-  removed. A later handoff of a seat whose earlier one was refused stays in staging (`NOT-PLACED`), so an older park doesn't
-  replace a newer one in that run. `status` marks an unplaced handoff `SUPERSEDED` when a later one of the same seat is staged too.
-  Every other check of `stage` stays, and `place --seat` still places one seat's handoffs.
+  removed. Every other check of `stage` stays, and `place --seat` still places one seat's handoff.
+- `place` puts only the newest staged handoff of a seat in `<seat>.md`, never an older one. Older staged copies stay in
+  staging; `place` and `status` name them. A refused newest one leaves the file and the pointer as they were.
 - Handoffs placed earlier keep their dated names, and a pointer that names one still resolves. Nothing is renamed or deleted.
 - The freshness gate (`up`, `down`, `refresh`, `follow`) dates `<seat>.md` by the staged name in its placement commit, else
   by a staged copy with the same content, else by its latest commit, never by the commit that first added the file.
-  A newer handoff placed as `<seat>.md` refuses a pointer at an older one. `place` puts no older staged handoff over a
-  newer one that `<seat>.md` or its last commit holds, with `place-commit` on or off. The older one stays in staging.
+  A newer handoff placed as `<seat>.md` refuses a pointer at an older one.
 - `place` and the follows record never write through a link: `place` leaves such a `<seat>.md` or pointer as it is and says
   so, and `status` reads no follows record that is a link or a special file.
 - `place` replaces no text in `<seat>.md` that is in no commit and in no staged copy, with `place-commit` on or off. That
-  covers an untracked file, uncommitted edits and a half-written file. It says `NOT-PLACED` and gives the `mv` command
-  that keeps the text aside.
-- A last commit of `<seat>.md` can name no handoff and be newer than the staged one. `place` then says `NEEDS-JUDGMENT`
-  and gives the `stage` command. `place --dry-run` gives the same verdicts and exit status as `place`.
+  covers an untracked file, uncommitted edits, text added with `git add` and a half-written file. It says `NOT-PLACED`
+  and gives the command that keeps the text aside.
+- **A later commit to `<seat>.md` that names no handoff stops a staged handoff until someone decides.** A typo fix or a
+  bulk reformat is such a commit. `place` says `NEEDS-JUDGMENT` and gives two commands: `--over` places the staged one,
+  `--keep` keeps the file. Neither restamps the pointer.
+- `place --dry-run` gives the same verdicts and exit status as `place`. `status` also reports a `<seat>.md` that holds an
+  older handoff than its last commit names, and a pointer at a missing `<seat>.md`.
 - `stage` records a park's "What follows this park" line in `$FLEET_STATE/<seat>.follows`. `fleet-canonicals status` adds
   `[follows: back at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]` to a stopped seat. A refresh shows nothing.
 - **ACTION, where the handoffs repository gates its commits:** the gate now sees a changed file where it saw a new one. A check that

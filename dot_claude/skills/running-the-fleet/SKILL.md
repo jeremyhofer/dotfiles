@@ -20,9 +20,9 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   or `off (on demand)`. A live seat's line shows how full its context is and its Claude Code build. It also shows
   `user-active Nm ago`, the age of the last prompt a human typed to it. The seat the human is in ends its line with `present Nm`, the
   presence mark's age in whole minutes (section 2). It exits 0 only when every seat is `OK` or off.
-- `status` prints `handoff UNPLACED` for each staged handoff not yet placed. It prints `handoff SUPERSEDED` for one
-  that a later staged handoff of the same seat will replace. That one is no second handoff to act on: `place` places
-  both, oldest first.
+- `status` prints `handoff UNPLACED` for a seat's newest staged handoff until it is placed. It names that
+  seat's older copies on one `handoff SUPERSEDED` line. `place` never places those, so do not act on them.
+  A `handoff WRONG` line says what is wrong with `<name>.md`, with the command that mends it.
 - `fleet-canonicals list` prints every seat the fleet record declares, with what it owns and where it runs.
 - From inside a sandbox the line is only as good as the session list Claude Code returns. Where it disagrees with a
   terminal, the terminal is right.

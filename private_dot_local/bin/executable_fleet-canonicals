@@ -239,10 +239,12 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     that holds the presence mark (`presence`, below) ends its line with `present Nm`,
                     N the mark's age in whole minutes. A live ad hoc session (`request adhoc`
                     below) gets an ADHOC line, which does not change the exit status. A
-                    staged handoff not yet placed gets a `handoff UNPLACED` line; one that a later
-                    staged handoff of the same seat will replace gets `handoff SUPERSEDED`,
-                    naming the later, since `place` places both, oldest first. Either keeps
-                    the exit status nonzero, and the count line counts the UNPLACED ones.
+                    seat's newest staged handoff, while `place` has yet to place it or refuses it,
+                    gets a `handoff UNPLACED` line, which keeps the exit status nonzero. Its older
+                    staged copies, which are never placed, are named on one `handoff SUPERSEDED`
+                    line for the seat, which does not. A `handoff WRONG` line says that <name>.md
+                    holds an older handoff than its last commit names, or that the pointer names it
+                    and it is missing; it keeps the exit status nonzero.
                     A stopped seat whose last park recorded what follows adds `[follows: back
                     at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]`.
                     A `resume-at HELD` line names the seats that `resume-at` did not start under a
@@ -341,24 +343,31 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     `follow` placing and queueing the seat holds it too: `stage` waits 60 s at most,
                     then refuses, nothing staged. A lock file that is a link, has a second link or is
                     not a regular file refuses both.
-  place [--dry-run] [--seat NAME]
-                    copy each staged handoff into the configured handoffs directory as
-                    <name>.md, replacing the one before (Git keeps it), and commit each
-                    on its own there, oldest first, when place-commit is on (never
-                    push), then repoint any canonical whose pointer names a copy placed
-                    at that file, keeping its set-at stamp. Run by the hub, or whichever
-                    session can write that directory. A handoff the repository refuses
-                    to commit (a commit gate) is taken back and stays in staging, with any
-                    later handoff of the same seat staged beside it (NOT-PLACED); the
-                    others are placed.
-                    WHAT <name>.md HOLDS decides, with place-commit on or off. An older
-                    handoff never goes over a newer one that the file or its last commit
-                    holds: it stays in staging, unreported. Text that is in no commit and
-                    in no staged copy (typed by hand, half written, or placed and then
-                    edited in staging with place-commit off) is not replaced: NOT-PLACED,
-                    with the command that moves it aside. Where the file's last commit
-                    names no handoff and was made after this one was staged, which is newer
-                    cannot be told: NEEDS-JUDGMENT, with the command that stages it again.
+  place [--dry-run] [--seat NAME [--over HASH | --keep HASH]]
+                    copy the NEWEST staged handoff of each seat into the configured handoffs
+                    directory as <name>.md, replacing the one before (Git keeps it), and
+                    commit it on its own there when place-commit is on (never push), then
+                    repoint a canonical whose pointer names it at that file, keeping its
+                    set-at stamp. Run by the hub, or whichever session can write that
+                    directory. An older staged handoff is never placed: it stays in staging,
+                    named on an `older` line. NEWEST is by the stamp in the name. Of two in
+                    the same minute, the one the pointer names is the newer; else the one
+                    <name>.md holds or held; else the last by name (a park after a
+                    checkpoint). Where <name>.md holds or held a newer one than every staged
+                    copy, nothing is written and the exit status is 0.
+                    A newest one that is refused leaves the file and the pointer as they
+                    were, exit 1, and no older one takes its place (NOT-PLACED): a commit
+                    gate or a failed commit refuses it; so does text in <name>.md or in Git's
+                    index that is in no commit and in no staged copy (the line gives the
+                    command that keeps it aside), a folder that cannot be written, or a
+                    <name>.md that Git ignores. Where the file's last commit names no handoff
+                    and was made after the newest was staged, which is newer cannot be told
+                    (NEEDS-JUDGMENT). Read both, then give --seat with --over HASH, that
+                    commit, to place the staged one, or with --keep HASH to keep the file:
+                    the seat's staged copies move to aside/ in the staging folder, and a
+                    pointer that named one names <name>.md. Neither restamps the pointer.
+                    A <name>.md that holds an older handoff than its last commit names, or a
+                    pointer at a missing <name>.md, is said, exit 1.
                     --dry-run gives the same verdicts and exit status; it commits nothing,
                     so a commit gate, a hook or a held lock can still refuse the real run.
                     Handoffs placed earlier under dated names stay where they
@@ -369,7 +378,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     when the placed copy is clean
                     and its latest commit is a placement; otherwise NEEDS-JUDGMENT. Then removes each staging copy that
                     is no longer needed: its content is in a commit of its placed copy
-                    and no pointer names it. Every other staging copy stays, counted.
+                    and no pointer names it, unless it alone shows what <name>.md holds
+                    beside an older copy, or <name>.md is wrong. Every other staging copy stays, counted.
                     --seat NAME places, reports and prunes only that declared canonical's
                     dated handoffs (not one of a canonical whose name extends NAME);
                     `request refresh` runs it before it writes the request.
@@ -2011,110 +2021,198 @@ def placed_name(seat: str) -> str:
     return seat + ".md"
 
 
-def placed_copy(tree, base: str, staged: str, dest: str):
-    """Where a staged handoff already is, or None. A copy under its own dated name in the handoffs tree
-    (the way handoffs were placed before there was one file for each seat) counts. So does the seat's
-    one file in DEST when some commit of it holds exactly this content, or, where `place` commits nothing,
-    when the file holds it; and when the file holds a newer handoff, which this one never replaces."""
-    p = tree.first(base)
-    if p is not None:
-        return p
-    seat = seat_of(base)
-    one = "%s/%s" % (dest, placed_name(seat)) if seat and dest else ""
-    if not one:
-        return None
-    data = read_own(one)
-    if data is None and os.path.lexists(one):
-        return None
-    if data is not None and (in_placed_history_one(staged, one)
-                             or (not place_commits() and data == read_own(staged))):
-        return one
-    return one if seat_file_rule(base, one)[0] == "superseded" else None
-
-
 def place_commits() -> bool:
     return config_value("FLEET_PLACE_COMMIT", "place-commit") in ("true", "yes", "on", "1")
 
 
 # ---- the rule for a seat's one file ------------------------------------------------------------------
+# `place` puts only the NEWEST staged handoff of a seat into <seat>.md, never an older one. `seat_verdict`
+# is that rule; `place`, `place --seat`, the dry run and `status` all ask it.
 
-def staged_texts(seat: str) -> dict:
-    """{name: bytes} of the seat's staged handoffs that can be read."""
-    got = {f: read_own(staging_dir() + "/" + f) for f in staged_files() if seat_of(f) == seat}
-    return {f: data for f, data in got.items() if data is not None}
-
-
-def last_commit_of(path: str) -> tuple:
-    """(commit time, "hash subject", message, bytes or None) of the latest commit that touched PATH, the
-    bytes being what HEAD holds there; None when git knows no commit of it."""
-    d, name = dirname(path), basename(path)
-    rc, raw = git_capture(["-C", d, "log", "-1", "--format=%ct%x00%h %s%x00%B", "--", name])
-    parts = raw.decode("utf-8", "surrogateescape").split("\0", 2)
-    if rc != 0 or len(parts) != 3 or not parts[0].isdigit():
-        return None
-    rc, head = git_capture(["-C", d, "cat-file", "blob", "HEAD:./" + name])
-    return int(parts[0]), parts[1], parts[2], head if rc == 0 else None
+def stamp_of(name: str) -> str:
+    return name[:15]          # YYYY-MM-DD-HHMM, what every handoff name starts with
 
 
-def seat_file_rule(base: str, target: str, dated: bool = False) -> tuple:
-    """THE RULE for putting the staged handoff BASE at TARGET, whatever state TARGET is in; `place`, its
-    dry run and the list of unplaced handoffs all ask here. (verdict, why), the first of these that holds:
+def name_epoch(base: str, seat: str):
+    return std_handoff_epoch("%s-%s-park.md" % (stamp_of(base), seat), seat)
 
-    "NOT-PLACED"      TARGET is there and is not a plain file with one link: it is left alone.
-    "superseded"      TARGET, or its last commit, holds a newer handoff of the seat: by the name of the
-                      staged copy with that content, or by the commit's `placed:` line. BASE is never put
-                      over it.
-    "NOT-PLACED"      TARGET's text is in no commit of it and in no staged copy: replacing would lose it.
-    "NEEDS-JUDGMENT"  its last commit names no handoff and was made after BASE was staged: git cannot say
-                      which of the two is newer.
-    ""                put it there.
 
-    DATED is a placed copy under BASE's own name, where only the first and third can hold."""
+def newer_than(held: str, name: str, pointed: str) -> bool:
+    """Whether HELD, a handoff the seat's file holds or held, is newer than the staged NAME. By the stamp
+    in the name. In the same minute HELD wins unless NAME is what the pointer names."""
+    if stamp_of(held) != stamp_of(name):
+        return stamp_of(held) > stamp_of(name)
+    return held != name and name != pointed
+
+
+def staged_of(seat: str) -> list:
+    return [f for f in staged_files() if seat_of(f) == seat]
+
+
+def newest_of(names: list, pointed: str) -> str:
+    """By stamp; in the same minute the one the pointer names, else the last by name."""
+    return max(names, key=lambda f: (stamp_of(f), f == pointed, f))
+
+
+def file_history(path: str, seat: str) -> list:
+    """The commits that touched PATH, newest first: commit time, "hash subject", full hash, the blob it
+    left there ("" for a merge or a deletion) and the handoffs of SEAT on its `placed:` lines."""
+    rc, raw = git_capture(["-C", dirname(path), "log", "--no-abbrev", "--raw",
+                           "--format=%x02%H%x00%ct%x00%h %s%x00%B%x03", "--", basename(path)])
+    got = []
+    for chunk in raw.decode("utf-8", "surrogateescape").split("\x02")[1:] if rc == 0 else []:
+        head, _, diff = chunk.partition("\x03")
+        full, ct, subject, body = head.split("\0", 3)
+        m = re.search(r"^:[0-7]+ [0-7]+ [0-9a-f]+ ([0-9a-f]+) ", diff, re.M)
+        placed = [line[len("placed: "):] for line in body.split("\n") if line.startswith("placed: ")]
+        got.append({"hash": full, "ct": int(ct), "subject": subject, "blob": m.group(1) if m else "",
+                    "placed": [n for n in placed if seat_of(n) == seat]})
+    return got
+
+
+def git_bytes(folder: str, spec: str):
+    rc, data = git_capture(["-C", folder, "cat-file", "blob", spec])
+    return data if rc == 0 else None
+
+
+def aside_name(path: str) -> str:
+    return "%s.aside-%s" % (path, time.strftime("%Y%m%d%H%M%S"))
+
+
+def unsaved_text(target: str, seat: str) -> str:
+    """Why writing over TARGET would lose something, "" when it would not: it is no plain file, or it (in
+    the folder or in Git's index) holds text that is in no commit and in no staged copy of SEAT."""
+    import shlex
     data = read_own(target)
     if data is None and os.path.lexists(target):
-        return "NOT-PLACED", ("%s is not a regular file with one link, at most %d bytes; it is left as it is, "
-                              "and the handoff stays in staging" % (target, HANDOFF_READ_MAX))
-    seat = seat_of(base)
-    staged = staged_texts(seat)
-    last = None if dated else last_commit_of(target)
-    named: list = []        # the handoffs the last commit is known to hold
-    if last is not None:
-        named = [line[len("placed: "):] for line in last[2].split("\n") if line.startswith("placed: ")]
-        named = [n for n in named if seat_of(n) == seat]
-        named = named or [f for f, text in staged.items() if text == last[3]]
-    held = named + ([] if dated else [f for f, text in staged.items() if text == data])
-    newer = [n for n in held if n > base]
-    if newer:
-        return "superseded", max(newer)
-    if data and data not in staged.values() and not in_placed_history_one(target, target):
-        tracked = git_capture(["-C", dirname(target), "ls-files", "--error-unmatch", "--", basename(target)])[0] == 0
+        return "%s is not a regular file with one link, at most %d bytes; it is left as it is" % (
+            target, HANDOFF_READ_MAX)
+    d, name = dirname(target), basename(target)
+    staged = [text for text in (read_own(staging_dir() + "/" + f) for f in staged_of(seat)) if text is not None]
+    index = git_bytes(d, ":./" + name)
+    if index is not None and index != data and index not in staged and index != git_bytes(d, "HEAD:./" + name):
+        entry = git_capture(["-C", d, "ls-files", "-s", "--", name])[1].decode("utf-8", "surrogateescape").split()
+        if len(entry) < 2 or entry[1] not in (history_blobs(d, [name]) or {}).get(name, set()):
+            return ("Git's index holds text for %s that is in no commit (`git add`, then changed again). To keep "
+                    "it and go on, run `git -C %s cat-file blob %s > %s && git -C %s reset -q -- %s` and then "
+                    "`place` again" % (target, shlex.quote(d), shlex.quote(":./" + name),
+                                       shlex.quote(aside_name(target)), shlex.quote(d), shlex.quote(name)))
+    if data and data not in staged and not in_placed_history_one(target, target):
+        tracked = git_capture(["-C", d, "ls-files", "--error-unmatch", "--", name])[0] == 0
         what = ("has uncommitted changes that are in no commit and in no staged copy" if tracked
                 else "is in no commit and in no staged copy (Git does not track it)")
-        start = [f for f, text in staged.items() if text.startswith(data)]
+        start = [f for f in staged_of(seat) if (read_own(staging_dir() + "/" + f) or b"").startswith(data)]
         if start:
             what += ("; it is the start of %s, as after a write that stopped part way, or an edit to that "
                      "staged copy" % max(start))
-        return "NOT-PLACED", ("%s %s; the handoff stays in staging. To keep that text aside and go on, run "
-                              "%s and then `place` again" % (target, what, aside_command(target)))
-    if last is not None and not named:
-        stamp = std_handoff_epoch(base, seat)
-        if stamp is not None and last[0] >= stamp + 60:        # a name holds the minute only
-            return "NEEDS-JUDGMENT", ("%s was committed after this handoff was staged, in %s, and git cannot "
-                                      "say which is newer; it stays in staging. If the staged one is, %s "
-                                      "stages it again under a new name" % (target, last[1], stage_command(base)))
-    return "", ""
+        return ("%s %s. To keep that text aside and go on, run `mv -n -- %s %s` and then `place` again"
+                % (target, what, shlex.quote(target), shlex.quote(aside_name(target))))
+    return ""
 
 
-def aside_command(path: str) -> str:
-    """The command that moves PATH out of `place`'s way and loses nothing."""
+def cannot_write(target: str) -> str:
+    """Why `place` could not write or commit TARGET, as far as that can be known without trying."""
+    d = dirname(target)
+    if not os.access(d, os.W_OK | os.X_OK):
+        return "%s cannot be written (no write permission)" % d
+    if place_commits() and git_capture(["-C", d, "ls-files", "--error-unmatch", "--", basename(target)])[0] != 0 \
+            and git_capture(["-C", d, "check-ignore", "-q", "--", basename(target)])[0] == 0:
+        return "Git ignores %s, so it could not be committed" % target
+    return ""
+
+
+def seat_verdict(seat: str, dest: str, tree, over: str = "") -> tuple:
+    """THE RULE for SEAT: (verdict, newest staged handoff, why, older staged copies never to be placed).
+    The first of these that holds:
+
+    "none"            nothing of the seat is staged.
+    "done"            the newest is under its own name in the handoffs tree, or says it was placed.
+    "NOT-PLACED"      <seat>.md is there and is not a plain file with one link.
+    "done"            a handoff newer than the newest staged one is, or was, in <seat>.md: named on a
+                      `placed:` line of a commit of it, or by the staged copy with the same text as the
+                      file or as HEAD.
+    "done"            a commit of <seat>.md holds the newest, or `place` commits nothing and the file does.
+    "NOT-PLACED"      the file or Git's index holds text kept nowhere else, or the file cannot be written.
+    "NEEDS-JUDGMENT"  the last commit of <seat>.md names no handoff and was made after the newest was
+                      staged: git cannot say which of the two is newer. OVER, that commit's hash, answers.
+    "place"           put it there."""
+    names = staged_of(seat)
+    if not names:
+        return "none", "", "", []
+    pointed = basename(read_pointer(seat, own=True))
+    base = newest_of(names, pointed)
+    staging, one = staging_dir(), "%s/%s" % (dest, placed_name(seat))
+
+    def kept(f: str) -> bool:      # already where it belongs: not one that was skipped
+        return (tree.first(f) is not None or declares_placed(staging + "/" + f)
+                or in_placed_history_one(staging + "/" + f, one))
+
+    older = [f for f in names if f != base and not kept(f)]
+    if tree.first(base) is not None or declares_placed(staging + "/" + base):
+        return "done", base, "", older
+    data = read_own(one)
+    if data is None and os.path.lexists(one):
+        return "NOT-PLACED", base, unsaved_text(one, seat), older
+    history = file_history(one, seat)
+    head = git_bytes(dest, "HEAD:./" + placed_name(seat))
+    texts = {f: read_own(staging + "/" + f) for f in names}
+    held = [n for commit in history for n in commit["placed"]]
+    held += [f for f, text in texts.items() if text is not None and text in (data, head)]
+    if any(newer_than(n, base, pointed) for n in held):
+        return "done", base, "", older + ([] if base in held or kept(base) else [base])
+    if in_placed_history_one(staging + "/" + base, one) or (not place_commits() and data is not None
+                                                            and data == texts[base]):
+        return "done", base, "", older
+    why = unsaved_text(one, seat) or cannot_write(one)
+    if why:
+        return "NOT-PLACED", base, why, older
+    if history and not history[0]["placed"] and head not in [t for t in texts.values() if t is not None] \
+            and not (over and history[0]["hash"].startswith(over)):
+        stamp = name_epoch(base, seat)
+        if stamp is not None and history[0]["ct"] >= stamp + 60:        # a name holds the minute only
+            short = history[0]["subject"].split(" ", 1)[0]
+            return "NEEDS-JUDGMENT", base, (
+                "%s was committed after this handoff was staged, in %s, and git cannot say which is newer. "
+                "Read both. If the staged one is newer, run `fleet-canonicals place --seat %s --over %s`. If "
+                "the commit's text is, run `fleet-canonicals place --seat %s --keep %s`, which moves the seat's "
+                "staged copies to %s/aside/" % (one, history[0]["subject"], seat, short, seat, short, staging)), older
+    return "place", base, "", older
+
+
+def held_back(seat: str, dest: str) -> str:
+    """What is wrong with <seat>.md itself, "" for nothing: it holds an older handoff than its last commit
+    names, or the pointer names it and it is not there."""
     import shlex
-    return "`mv -n -- %s %s`" % (shlex.quote(path), shlex.quote("%s.aside-%s" % (path, time.strftime("%Y%m%d%H%M%S"))))
-
-
-def stage_command(base: str) -> str:
-    import shlex
-    kind = " --kind checkpoint" if base.endswith("-checkpoint.md") else ""
-    return "`fleet-canonicals stage %s %s%s`" % (seat_of(base), shlex.quote(staging_dir() + "/" + base), kind)
+    one = "%s/%s" % (dest, placed_name(seat))
+    command = "`git -C %s checkout HEAD -- %s`" % (shlex.quote(dest), shlex.quote(placed_name(seat)))
+    if not os.path.lexists(one):
+        target = read_pointer(seat, own=True)
+        if basename(target) == placed_name(seat) and cd_pwd_p(dirname(target)) == cd_pwd_p(dest):
+            back = (". %s puts back what HEAD holds" % command
+                    if git_bytes(dest, "HEAD:./" + placed_name(seat)) is not None else "")
+            return "the pointer names %s, which is missing%s" % (one, back)
+        return ""
+    data = read_own(one)
+    history = file_history(one, seat)
+    if data is None or not history or not history[0]["placed"]:
+        return ""
+    # What the text is: the staged copy with the same bytes, else what the commit that left it named.
+    holds = [f for f in staged_of(seat) if read_own(staging_dir() + "/" + f) == data]
+    if not holds:
+        blob = git_capture(["-C", dest, "hash-object", "--", one])[1].decode("utf-8", "surrogateescape").strip()
+        holds = [n for commit in history if commit["blob"] == blob for n in commit["placed"]]
+    named = max(history[0]["placed"])
+    if not holds or named in holds or not newer_than(named, max(holds), ""):
+        return ""
+    if data != git_bytes(dest, "HEAD:./" + placed_name(seat)):
+        mend = "%s puts the newer one back" % command
+    elif os.path.isfile(staging_dir() + "/" + named):
+        mend = "To put the newer one back, run `cp -- %s %s && git -C %s commit -m %s -- %s`" % (
+            shlex.quote(staging_dir() + "/" + named), shlex.quote(one), shlex.quote(dest),
+            shlex.quote("docs(handoffs): put back " + named), shlex.quote(placed_name(seat)))
+    else:
+        mend = "Its staged copy is gone; `git log -p -- %s` shows what the file held" % placed_name(seat)
+    return "%s holds %s, older than %s which its last commit names. %s" % (one, max(holds), named, mend)
 
 
 # ---- git, for the placing verbs ---------------------------------------------------------------------
@@ -2159,6 +2257,12 @@ def history_blobs(dirpath: str, bases: list):
         if paths:
             got.setdefault(basename(paths[-1]), set()).add(m.group(2))
         i += 1 + npaths
+    # What HEAD holds is committed even where no diff of the log shows it (text a merge commit made).
+    rc, raw = git_capture(["-C", dirpath, "ls-tree", "-z", "HEAD", "--"] + bases)
+    for entry in raw.decode("utf-8", "surrogateescape").split("\0") if rc == 0 else []:
+        meta, _, path = entry.partition("\t")
+        if path:
+            got.setdefault(basename(path), set()).add(meta.split()[2])
     return got
 
 
@@ -2232,19 +2336,35 @@ def staged_files() -> list:
     return sorted(names, key=collate_key)
 
 
-def unplaced_handoffs(handoffs_search: str) -> list:
+def unplaced_handoffs(handoffs_search: str) -> tuple:
+    """(unplaced, {seat: older copies never to be placed}). Unplaced is each seat's newest staged handoff
+    that `place` has yet to place or refuses, and each staged file of no seat that is not in the tree."""
+    none: tuple = [], {}
     if not os.path.isdir(staging_dir()):
-        return []
+        return none
     # Unconfigured, or a tree this machine does not have: nothing to compare against.
     if not handoffs_search or not os.path.isdir(handoffs_search):
-        return []
+        return none
     staged = staged_files()
     if not staged:
-        return []
+        return none
     tree = tree_of(handoffs_search)
     dest = handoff_config()[0]
-    return [n for n in staged if not declares_placed(staging_dir() + "/" + n)
-            and placed_copy(tree, n, staging_dir() + "/" + n, dest) is None]
+    dest = (dest and cd_pwd(dest)) or ""
+    unplaced, older, seats = [], {}, []
+    for n in staged:
+        seat = seat_of(n) if dest else ""
+        if seat:
+            seats.append(seat)
+        elif not declares_placed(staging_dir() + "/" + n) and tree.first(n) is None:
+            unplaced.append(n)
+    for seat in dict.fromkeys(seats):
+        verdict, base, _why, skipped = seat_verdict(seat, dest, tree)
+        if verdict not in ("done", "none"):
+            unplaced.append(base)
+        if skipped:
+            older[seat] = skipped
+    return sorted(unplaced, key=collate_key), older
 
 
 # ---- the verbs -----------------------------------------------------------------------------------------
@@ -2348,34 +2468,23 @@ def cmd_status() -> int:
         unhealthy = 1
     handoffs_dir = config_value("FLEET_HANDOFFS_DIR", "handoffs")
     search = config_value("FLEET_HANDOFFS_SEARCH", "handoffs-search") or handoffs_dir
-    orphans = unplaced_handoffs(search)
-    later = superseded_by(orphans)
+    orphans, older = unplaced_handoffs(search)
     for o in orphans:
-        if o in later:
-            out("handoff SUPERSEDED  %s  (by %s, also staged; place places both, oldest first)\n" % (o, later[o]))
-        else:
-            out("handoff UNPLACED  %s\n" % o)
+        out("handoff UNPLACED  %s\n" % o)
+    for seat, skipped in older.items():
+        out("handoff SUPERSEDED  %s: %s  (older than the newest of the seat; place never places them)\n"
+            % (seat, " ".join(skipped)))
     if orphans:
-        heads = len(orphans) - len(later)
-        out("handoff UNPLACED  %d staged handoff(s) are machine-local only -- place them in %s%s\n"
-            % (heads, handoffs_dir, "; %d superseded one(s) go with them" % len(later) if later else ""))
+        out("handoff UNPLACED  %d staged handoff(s) are machine-local only -- place them in %s\n"
+            % (len(orphans), handoffs_dir))
         unhealthy = 1
+    dest = handoffs_dir and cd_pwd(handoffs_dir)
+    for seat in declared_names() if dest else []:
+        wrong = held_back(seat, dest)
+        if wrong:
+            out("handoff WRONG  %s  (%s)\n" % (seat, wrong))
+            unhealthy = 1
     return unhealthy
-
-
-def superseded_by(orphans: list) -> dict:
-    """{older: newer} for each unplaced staged handoff that a later unplaced staged one of the same seat will
-    replace: `place` places both, oldest name first, into the seat's one file, so the older is not a second
-    handoff that counts."""
-    later: dict = {}
-    by_seat: dict = {}
-    for n in orphans:      # in name order, which is the order of their stamps
-        seat = seat_of(n)
-        if seat in by_seat:
-            later[by_seat[seat]] = n
-        if seat:
-            by_seat[seat] = n
-    return later
 
 
 def sandbox_lock_listed() -> bool:
@@ -2541,18 +2650,29 @@ def prune_staging(dry: int, seat: str = "", names: list = ()) -> None:
             continue
         items.append((base, staging + "/" + base, placed))
     hist = in_placed_history_many([(f, placed) for _b, f, placed in items])
+    goes = {base for (base, _f, _placed), seen in zip(items, hist) if seen}
+    # The newest of a seat shows which handoff the file holds. It stays while an older copy stays, unless a
+    # `placed:` line of the file's history says the same.
+    shows: set = set()
+    for base, _f, placed in items:
+        owner = seat_of(base)
+        others = staged_of(owner) if owner else []
+        if base in goes and others and base == newest_of(others, "") and set(others) - goes \
+                and not any(base in commit["placed"] for commit in file_history(placed, owner)):
+            shows.add(base)
+    # While a seat's file is wrong, its staged copies are what tells which handoff it holds.
+    dest = handoff_config()[0]
+    dest = (dest and cd_pwd(dest)) or ""
+    owners = {seat_of(base) for base, _f, _placed in items} - {""}
+    wrong = {owner for owner in owners if dest and held_back(owner, dest)}
     kept = 0
-    held: set = set()    # seats with an older copy kept
-    commits = place_commits()
-    for (base, f, placed), seen in zip(items, hist):
-        # Beside an older copy that stays, a newer one stays too where nothing else says what the file holds:
-        # where `place` commits nothing, or the file's last commit has no `placed:` line.
-        if not seen or (seat_of(base) in held and (not commits or "\nplaced: " not in
-                                                   "\n" + (last_commit_of(placed) or (0, "", ""))[2])):
-            held.add(seat_of(base))
+    for base, f, placed in items:
+        if base not in goes or base in shows or seat_of(base) in wrong:
             kept += 1
             if dry == 1:
-                out("kept            %s  (content in no commit of %s)\n" % (base, placed))
+                out("kept            %s  (%s)\n" % (base, "committed; it stays while an older copy does, to show "
+                    "which one %s holds" % placed if base in shows else "committed; it stays while %s is wrong" % placed
+                    if base in goes else "content in no commit of %s" % placed))
             continue
         if dry == 1:
             out("would remove    %s  (committed in %s)\n" % (base, placed))
@@ -2569,8 +2689,7 @@ def prune_staging(dry: int, seat: str = "", names: list = ()) -> None:
         except OSError:
             err("note            could not remove %s\n" % f)
     if kept > 0 and dry == 0:
-        out("kept %d staging cop%s whose content is in no commit of the placed file (place --dry-run lists "
-            "them)\n" % (kept, "y" if kept == 1 else "ies"))
+        out("kept %d staging cop%s (place --dry-run says why)\n" % (kept, "y" if kept == 1 else "ies"))
 
 
 def handoff_set(name: str, set_to: str) -> str:
@@ -2702,17 +2821,23 @@ def git_locked_retry(args: list):
     return rc, lock
 
 
-def place_rollback(saved: dict, repo: str, paths: list, dfd: int) -> None:
-    """Take back what this run's copies did: unstage them, then put each file back as it was (the bytes
-    it held before, or gone where this run made it). A file this run did not touch is never in SAVED."""
-    if repo and paths:
-        git_locked_retry(["-C", repo, "reset", "-q", "--"] + paths)
-    for path, before in saved.items():
+def last_commit_hash(repo: str, path: str) -> bytes:
+    return git_capture(["-C", repo, "log", "-1", "--format=%H", "--", path])[1]
+
+
+def place_rollback(target: str, before, wrote: bytes, head: bytes, repo: str, dfd: int) -> None:
+    """Take back this run's write of WROTE over TARGET, which held BEFORE (None: nothing) when its last
+    commit was HEAD: unstage it and put BEFORE back. Where the file or its last commit has changed since,
+    someone else wrote it, and it is left as it is."""
+    if read_own(target) != wrote or last_commit_hash(repo, target) != head:
+        out("note            %s changed while this run was placing it, so it is left as it is\n" % target)
+    else:
+        git_locked_retry(["-C", repo, "reset", "-q", "--", target])
         try:
-            if before is None or os.path.islink(path):
-                os.unlink(basename(path), dir_fd=dfd)
-            if before is not None:
-                write_replace(dfd, basename(path), before, 0o666)
+            if before is None:
+                os.unlink(basename(target), dir_fd=dfd)
+            else:
+                write_replace(dfd, basename(target), before, 0o666)
         except OSError:
             pass
     tree_changed()
@@ -2813,6 +2938,7 @@ def place_look(seat: str, names: list, dest: str, search: str) -> tuple:
 def cmd_place(args: list) -> int:
     dry = 0
     seat = ""                   # --seat NAME: only that seat's staged handoffs
+    over, keep = "", ""         # the commit of <seat>.md a person has read, and which side is newer
     i = 0
     while i < len(args):
         a = args[i]
@@ -2824,8 +2950,15 @@ def cmd_place(args: list) -> int:
                 die("place: --seat needs a canonical's name")
             seat = args[i].strip()
             i += 1
+        elif a in ("--over", "--keep"):
+            if i >= len(args) or not re.fullmatch(r"[0-9a-f]{4,64}", args[i]):
+                die("place: %s needs a commit hash" % a)
+            over, keep = (args[i], keep) if a == "--over" else (over, args[i])
+            i += 1
         else:
             die("place: unknown argument %s" % a)
+    if (over or keep) and (not seat or (over and keep)):
+        die("place: --over and --keep take --seat NAME, and one of the two")
     staging = staging_dir()
     dest, prog = handoff_config()
     if not dest:
@@ -2866,8 +2999,8 @@ def cmd_place(args: list) -> int:
     refuse_planted("place", [staging, stub_dir()])
     stuck, passed = place_look(seat, names, dest, prog)
 
-    cands, judgment, left = [], [], 0
-    unplaced = unplaced_handoffs(prog)
+    left = 0
+    unplaced, _older = unplaced_handoffs(prog)
     for who in sorted(stuck):
         held = [b for b in unplaced if seat_of(b, names) == who]
         out("NOT-PLACED      %s  (%s. None of its handoffs is placed%s; a staged copy that is "
@@ -2881,21 +3014,17 @@ def cmd_place(args: list) -> int:
             ". %s has the same name, so it is not placed either; move the link to place it" % staged)
         out("NEEDS-JUDGMENT  %s  (%s; it is passed over%s)\n" % (base, passed[base], held))
         left = 1
-    for base in unplaced:
-        if base in passed or seat_of(base, names) in stuck:
-            continue
-        if seat:
-            # One seat's placement: another seat's handoff and a draft are not this run's to place or report.
-            if is_seat_handoff(base, seat, names):
-                cands.append(base)
-            continue
-        (cands if is_canonical_handoff(base, names) else judgment).append(base)
+    # One seat's placement: a draft is not this run's to report.
+    for base in [] if seat else unplaced:
+        if base not in passed and not is_canonical_handoff(base, names):
+            out("NEEDS-JUDGMENT  %s  (not a declared canonical's dated handoff; place it by hand)\n" % base)
+            left = 1
 
-    # A staged handoff edited after its placement is placed again, over the placed copy, only when
-    # nothing written since in the repository would be lost: the placed copy is in the handoffs
+    jobs: list = []      # (staged name, the file it goes to, whether it is a re-placement)
+    # A staged handoff edited after its placement under its own dated name is placed again, over that copy,
+    # only when nothing written since in the repository would be lost: the placed copy is in the handoffs
     # directory, has no uncommitted change, and its latest commit is a placement. Otherwise it is
     # reported for the hub to merge by hand.
-    replacing: list = []
     if commit == 1:
         for base, placed in edited_after_placement(names):
             if (seat and not is_seat_handoff(base, seat, names)) or seat_of(base, names) in stuck:
@@ -2905,83 +3034,58 @@ def cmd_place(args: list) -> int:
                     % (base, dest, placed))
                 left = 1
             elif git_capture(["-C", repo, "diff", "--quiet", "HEAD", "--", placed])[0] != 0:
+                import shlex
                 out("NEEDS-JUDGMENT  %s  (edited in staging after placement, and the placed copy %s has "
-                    "uncommitted changes. To keep them aside and go on, run %s and then `place` again)\n"
-                    % (base, placed, aside_command(placed)))
+                    "uncommitted changes. To keep them aside and go on, run `mv -n -- %s %s` and then `place` "
+                    "again)\n" % (base, placed, shlex.quote(placed), shlex.quote(aside_name(placed))))
                 left = 1
             else:
                 raw = git_capture(["-C", repo, "log", "-1", "--format=%h %s", "--", placed])[1]
                 subj = raw.decode("utf-8", "surrogateescape").rstrip("\n")
                 rest = subj.split(" ", 1)[1] if " " in subj else subj
-                if rest.startswith(PLACE_SUBJECTS):
-                    replacing.append(base)
-                else:
+                why = unsaved_text(placed, seat_of(base, names)) or cannot_write(placed)
+                if not rest.startswith(PLACE_SUBJECTS):
                     out("NEEDS-JUDGMENT  %s  (edited in staging after placement, and the placed copy %s was "
-                        "changed since, in %s; diff the two, merge by hand, and %s stages the result)\n"
-                        % (base, placed, subj, stage_command(base)))
+                        "changed since, in %s; diff the two, merge by hand, and stage the result)\n"
+                        % (base, placed, subj))
                     left = 1
-        cands = cands + replacing
-    if not cands and not judgment:
-        if left != 1:
-            out("nothing to place: every staged handoff is already in %s\n" % prog)
-        prune_staging(dry, seat, names)
-        return left
+                elif why:
+                    out("NOT-PLACED      %s  (%s; it stays in staging)\n" % (base, why))
+                    left = 1
+                else:
+                    jobs.append((base, placed, True))
 
-    for base in judgment:
-        out("NEEDS-JUDGMENT  %s  (not a declared canonical's dated handoff; place it by hand)\n" % base)
-        left = 1
+    tree = tree_of(prog)
+    for who in [seat] if seat else names:
+        if who in stuck:
+            continue
+        verdict, base, why, older = seat_verdict(who, dest, tree, over)
+        if base in passed:
+            continue
+        if keep and who == seat:
+            left = keep_the_file(who, dest, verdict, keep, dry) or left
+            continue
+        if verdict == "place":
+            jobs.append((base, "%s/%s" % (dest, placed_name(who)), False))
+        elif verdict not in ("done", "none"):
+            out("%-15s %s  (%s; it stays in staging)\n" % (verdict, base, why))
+            left = 1
+        if older:
+            out("older           %s: %s  (not placed: only a seat's newest handoff goes into %s; they stay in "
+                "staging)\n" % (who, " ".join(older), placed_name(who)))
 
-    cur = list(cands)
-
-    placing = [x for x in cur if x]
-    if not placing:
-        out("placed nothing\n")
-        prune_staging(dry, seat, names)
-        return left
-
-    staging_abs = cd_pwd_p(staging)
-    # One commit per placed file, oldest name first, so a seat's one file ends at its newest handoff.
-    # A file whose copy, add or commit fails is taken back (unstaged, and the placed copy restored to
-    # what it held) and stays in staging, and so does every later handoff of that seat in this run; the others are placed. A single commit for the whole run let one file a
-    # repository's commit gate refused block every other seat's placement (2026-12-06 22:59: codespell
-    # on a song title in one handoff).
-    # The dry run walks the same loop and asks the same rule; it stops short of the write.
     done: list = []      # placed (and committed, where place-commit is on); in a dry run, would be
-    refused: list = []   # left in staging this run, holding later ones of the seat back
-    written: set = set()     # targets an earlier handoff of this run is in, so the rule has nothing to guard
     lock_msg = ""
+    staging_abs = cd_pwd_p(staging)
     folders = []
-    for folder, follow in ((staging, False), (dest, True)):
+    for folder, follow in ((staging, False), (dest, True)) if jobs else ():
         try:
             folders.append(open_folder(folder, follow))
         except OSError as e:
             die("place: cannot open %s: %s. Nothing was written."
                 % (folder, "it is a symbolic link" if os.path.islink(folder) else e.strerror))
-    sfd, dfd = folders
-    for base in sorted(placing):
-        owner = seat_of(base, names)
-        # An earlier handoff of the same seat that was not placed holds this one back: placed first, this
-        # one would be replaced by the older one at the next place.
-        gone = [p for p in refused if seat_of(p, names) == owner and p < base]
-        if gone:
-            out("NOT-PLACED      %s  (an earlier handoff of %s, %s, was not placed; it stays in staging)\n"
-                % (base, owner, " ".join(gone)))
-            refused.append(base)
-            left = 1
-            continue
-        # The seat's one file, replaced by each placement; a staged copy edited after it was placed
-        # under a dated name (a handoff placed before there was one file for each seat) goes back there.
-        target = "%s/%s" % (dest, base if base in replacing else placed_name(owner))
-        if target not in written:
-            verdict, why = seat_file_rule(base, target, base in replacing)
-            if verdict == "superseded":
-                continue
-            if verdict:
-                out("%-15s %s  (%s)\n" % (verdict, base, why))
-                if verdict == "NOT-PLACED":
-                    refused.append(base)
-                left = 1
-                continue
+    for base, target, again in jobs:
+        sfd, dfd = folders
         # What the target held before this run (None: it did not exist), for a commit that fails.
         before = read_own(target) if os.path.lexists(target) else None
         reading = "%s/%s" % (staging, base)
@@ -2989,96 +3093,130 @@ def cmd_place(args: list) -> int:
             data, mode = read_nofollow(sfd if not dry else None, base if not dry else reading)
             if not dry:
                 reading = target
+                head_was = last_commit_hash(repo, target) if commit == 1 else b""
                 write_replace(dfd, basename(target), data, mode)
         except OSError as e:
             out("NOT-PLACED      %s  (could not copy it into %s: %s %s; it stays in staging)\n"
                 % (base, dest, os.path.join(dirname(reading), e.filename or basename(reading)), why_of(e)))
-            refused.append(base)
             left = 1
             continue
-        written.add(target)
         if dry == 1:
-            if base in replacing:
+            if again:
                 out("would re-place  %s -> %s/  (edited in staging after placement)\n" % (base, dest))
             else:
                 out("would place     %s -> %s\n" % (base, target))
             done.append(base)
             continue
-        saved = {target: before}
         tree_changed()
-        again = base in replacing
-        # A file deleted by hand that gets back what HEAD holds has nothing to commit.
-        committing = commit == 1 and not (
-            git_capture(["-C", repo, "ls-files", "--error-unmatch", "--", target])[0] == 0
-            and git_capture(["-C", repo, "diff", "--quiet", "HEAD", "--", target])[0] == 0)
-        if committing:
+        if commit == 1:
             rc, lock = git_locked_retry(["-C", repo, "add", "--", target])
             if not lock and rc == 0:
                 message = place_message([] if again else [base], [base] if again else [])
                 # The path on the commit line: only this file is committed, whatever else is in the index.
                 rc, lock = git_locked_retry(["-C", repo, "commit", "-q", "-m", message, "--", target])
             if lock:
-                place_rollback(saved, repo, [target], dfd)
+                place_rollback(target, before, data, head_was, repo, dfd)
                 lock_msg = ("place: %s is held by another git process, after %d tries; %s and every handoff "
                             "after it were not placed (this run's copy is removed and unstaged, so a later "
                             "`place` places them)" % (lock, LOCK_TRIES, base))
                 break
             if rc != 0:
-                place_rollback(saved, repo, [target], dfd)
+                place_rollback(target, before, data, head_was, repo, dfd)
                 out("NOT-PLACED      %s  (git refused its add or commit, its message above; the copy is "
                     "taken back and it stays in staging, so a later `place` tries it again)\n" % base)
-                refused.append(base)
                 left = 1
                 continue
         if again:
             out("re-placed       %s  (edited in staging after placement)\n" % base)
         else:
             out("placed          %s\n" % base)
-        if committing:
+        if commit == 1:
             short = git_capture(["-C", repo, "rev-parse", "--short", "HEAD"])[1].decode(
                 "utf-8", "surrogateescape").rstrip("\n")
             out("committed       %s in %s (not pushed)\n" % (short, repo))
         done.append(base)
-    if dry == 1:
-        if commit == 1 and done:
-            out("note            a commit gate or hook can still refuse one of these: a dry run commits "
-                "nothing, so it can't know\n")
-        prune_staging(dry, seat, names)
-        return left
-    if commit != 1:
+    if commit != 1 and done and not dry:
         out("not committed   place-commit is off; committing %s is up to whoever owns it\n" % dest)
-
-    for entry in pointer_entries():
-        ptr, pname = "%s/%s" % (FLEET_STATE, entry), entry[:-len(".handoff")]
-        why = planted(ptr)
-        if why:
-            # One that became a link after the first look: said here, and prune_staging keeps that seat's copies.
-            if pname in names and pname not in stuck and (not seat or pname == seat):
-                out("NOT-REPOINTED   %s  (%s %s, and it is not followed; its staged copies are kept)\n"
-                    % (pname, ptr, why))
-                left = 1
-            continue
-        target = read_pointer(pname, own=True)
-        if not target:
-            continue
-        base = basename(target)
-        if base not in done:
-            continue
-        if cd_pwd_p(dirname(target)) != staging_abs:
-            continue
-        stamp = handoff_set_at(pname, own=True) or ""
-        # The pointer always names the seat's one file (a copy edited in staging after a dated placement
-        # names that dated file, where it was put back).
-        placed = base if base in replacing else placed_name(seat_of(base, names))
-        # The write's status is that of its last command, so an empty stamp fails it, as it did.
-        problem = write_pointer(pname, "%s/%s\n%s" % (dest, placed, "# set-at %s\n" % stamp if stamp else ""))
-        if problem or not stamp:
-            die("place: could not rewrite the pointer %s%s" % (ptr, ": " + problem if problem else ""))
-        out("repointed       %s -> %s/%s (set-at kept)\n" % (pname, dest, placed))
+    replaced = {base for base, _target, again in jobs if again}
+    if not dry:
+        for entry in pointer_entries():
+            ptr, pname = "%s/%s" % (FLEET_STATE, entry), entry[:-len(".handoff")]
+            why = planted(ptr)
+            if why:
+                # One that became a link after the first look: said here, and prune_staging keeps that seat's copies.
+                if pname in names and pname not in stuck and (not seat or pname == seat):
+                    out("NOT-REPOINTED   %s  (%s %s, and it is not followed; its staged copies are kept)\n"
+                        % (pname, ptr, why))
+                    left = 1
+                continue
+            target = read_pointer(pname, own=True)
+            if not target:
+                continue
+            base = basename(target)
+            if base not in done:
+                continue
+            if cd_pwd_p(dirname(target)) != staging_abs:
+                continue
+            stamp = handoff_set_at(pname, own=True) or ""
+            # The pointer always names the seat's one file (a copy edited in staging after a dated placement
+            # names that dated file, where it was put back).
+            placed = base if base in replaced else placed_name(seat_of(base, names))
+            # The write's status is that of its last command, so an empty stamp fails it, as it did.
+            problem = write_pointer(pname, "%s/%s\n%s" % (dest, placed, "# set-at %s\n" % stamp if stamp else ""))
+            if problem or not stamp:
+                die("place: could not rewrite the pointer %s%s" % (ptr, ": " + problem if problem else ""))
+            out("repointed       %s -> %s/%s (set-at kept)\n" % (pname, dest, placed))
     if lock_msg:
         die(lock_msg)
+    for who in [seat] if seat else names:
+        # A dry run that would write the file says nothing of what the write mends.
+        wrong = "" if who in stuck or (dry and any(basename(t) == placed_name(who) for _b, t, _a in jobs)) \
+            else held_back(who, dest)
+        if wrong:
+            out("NOT-PLACED      %s  (%s)\n" % (who, wrong))
+            left = 1
+    if not jobs and not left and not keep:
+        out("nothing to place\n")
+    if dry and commit == 1 and done:
+        out("note            a commit gate, a hook or a held lock can still refuse one of these: a dry run "
+            "commits nothing, so it can't know\n")
     prune_staging(dry, seat, names)
     return left
+
+
+def keep_the_file(seat: str, dest: str, verdict: str, keep: str, dry: int) -> int:
+    """`place --seat NAME --keep HASH`: a person has read <seat>.md as commit HASH left it, and it is newer
+    than what is staged. The staged copies move to aside/ in the staging folder; a pointer that named one
+    names <seat>.md, with the set-at stamp it had, so nothing reads as parked later than it was."""
+    one = "%s/%s" % (dest, placed_name(seat))
+    history = file_history(one, seat)
+    if verdict != "NEEDS-JUDGMENT" or not history or not history[0]["hash"].startswith(keep):
+        out("NOT-PLACED      %s  (--keep %s: nothing is waiting on that commit of %s; run `place` to see what "
+            "is)\n" % (seat, keep, one))
+        return 1
+    names = staged_of(seat)
+    target = read_pointer(seat, own=True)
+    staging, aside = staging_dir(), staging_dir() + "/aside"
+    if dry:
+        out("would keep      %s  (and move %s to %s/)\n" % (one, " ".join(names), aside))
+        return 0
+    try:
+        os.makedirs(aside, exist_ok=True)
+        refuse_planted("place", [aside])
+        for f in names:
+            if os.path.lexists(aside + "/" + f):
+                die("place: %s/%s is there already; nothing more was moved" % (aside, f))
+            os.rename(staging + "/" + f, aside + "/" + f)
+    except OSError as e:
+        die("place: cannot move the staged copies to %s: %s" % (aside, e.strerror))
+    out("kept            %s  (%s moved to %s/)\n" % (one, " ".join(names), aside))
+    if target and basename(target) in names and cd_pwd_p(dirname(target)) == cd_pwd_p(staging):
+        stamp = handoff_set_at(seat, own=True) or ""
+        problem = write_pointer(seat, "%s\n%s" % (one, "# set-at %s\n" % stamp if stamp else ""))
+        if problem:
+            die("place: could not rewrite the pointer %s: %s" % (pointer_path(seat), problem))
+        out("repointed       %s -> %s (set-at kept)\n" % (seat, one))
+    return 0
 
 
 def check_copy(check: str, src: str, data: bytes) -> tuple:

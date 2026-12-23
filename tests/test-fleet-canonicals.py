@@ -3292,9 +3292,9 @@ def test_status_reports_staged_handoffs_nobody_placed(fx):
     chk("2 staged handoff(s)" in out, "the count reflects real orphans only", "orphan count wrong: %s" % out)
 
 
-# A seat that stages twice in a few minutes leaves two staged handoffs, the newer naming the older on its
-# Supersedes line. `place` places both, older first. `status` marks the older SUPERSEDED, naming the newer, so
-# the hub does not read it as a second handoff that still counts (2026-12-19: it asked the seat).
+# A seat that stages twice in a few minutes leaves two staged handoffs. `place` places the newest only.
+# `status` names the older ones on one SUPERSEDED line, so the hub does not read them as handoffs that still
+# count, and they are no fault.
 def test_status_marks_a_staged_handoff_a_newer_staged_one_supersedes(fx):
     up = fx.T / "fc-superseded"
     staging = up / "state" / "handoff-staging"
@@ -3306,24 +3306,21 @@ def test_status_marks_a_staged_handoff_a_newer_staged_one_supersedes(fx):
                                   "FLEET_HANDOFFS_SEARCH": up / "prog"})
         return r, [l for l in r.out.splitlines() if l.startswith("handoff")]
 
+    tail = "  (older than the newest of the seat; place never places them)"
     old, mid, new = ("2026-12-19-23%02d-alpha-canonical-park.md" % m for m in (10, 20, 30))
-    (staging / old).write_text("# Park\n\nSupersedes `2026-12-18-0900-alpha-canonical-park.md`\n")
-    (staging / mid).write_text("# Park\n\nSupersedes `%s`.\n" % old)
+    (staging / old).write_text("# Park\n")
+    (staging / mid).write_text("# Park, again\n")
     r, lines = ufc()
-    chk("handoff SUPERSEDED  %s  (by %s, also staged; place places both, oldest first)" % (old, mid) in lines,
-        "the older of two staged handoffs is marked superseded and names the newer", "\n".join(lines))
+    chk("handoff SUPERSEDED  alpha-canonical: %s%s" % (old, tail) in lines,
+        "the older of two staged handoffs is named superseded", "\n".join(lines))
     chk("handoff UNPLACED  %s" % mid in lines and not any(l.startswith("handoff UNPLACED  %s" % old) for l in lines),
         "the newer is UNPLACED and the older is not", "\n".join(lines))
-    chk("handoff UNPLACED  1 staged handoff(s) are machine-local only -- place them in %s; 1 superseded one(s) "
-        "go with them" % (up / "prog" / "handoffs") in lines, "the count holds the one that counts, and names the "
-        "superseded apart", "\n".join(lines))
-    chk(r.rc != 0, "a superseded staged handoff is still machine-local, so status stays unhealthy", r.rc)
-    # A chain of three: each older one is superseded by the next.
-    (staging / new).write_text("# Park\n\nSupersedes `%s`.\n" % mid)
+    chk("handoff UNPLACED  1 staged handoff(s) are machine-local only -- place them in %s"
+        % (up / "prog" / "handoffs") in lines, "the count holds the one that counts", "\n".join(lines))
+    (staging / new).write_text("# Park, a third time\n")
     r, lines = ufc()
-    chk("handoff SUPERSEDED  %s  (by %s, also staged; place places both, oldest first)" % (mid, new) in lines
-        and "handoff SUPERSEDED  %s  (by %s, also staged; place places both, oldest first)" % (old, mid) in lines
-        and "handoff UNPLACED  %s" % new in lines, "a chain of three marks the two older", "\n".join(lines))
+    chk("handoff SUPERSEDED  alpha-canonical: %s %s%s" % (old, mid, tail) in lines
+        and "handoff UNPLACED  %s" % new in lines, "one line names both older ones", "\n".join(lines))
     # The counter-arm: a predecessor already placed in the tree is not a staged one, so nothing is marked; and
     # an unrelated staged handoff that names nothing staged stays UNPLACED.
     for f in (old, mid, new):

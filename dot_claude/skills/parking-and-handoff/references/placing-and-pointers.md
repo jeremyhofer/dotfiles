@@ -11,32 +11,31 @@ Open this when you are the hub, or you place, repair or re-stamp a pointer. Path
 - **If you are the hub** (your shell can write the handoffs repository), write
   `<handoffs>/<name>.md` there (it replaces the one before; Git keeps that), commit it, and record it:
   `fleet-canonicals handoff <name> --set <path>`.
-- **Placing** copies each staged handoff into the handoffs directory as `<name>.md`, replacing the one
-  before, and commits each on its own there when
+- **Placing** copies each seat's newest staged handoff into the handoffs directory as `<name>.md`,
+  replacing the one before, and commits it on its own there when
   `place-commit` is on (it never pushes): `fleet-canonicals place --dry-run`, then `place`, run by the
   hub, or on a machine where no hub runs, by whoever can write the repository there. It reads only
   this machine's staging.
   - `follow` places before it queues a refresh or a stop. `request refresh` runs `place --seat <name>`
     in the requester's session before it writes the request, so a hub runs no `place` after it.
   - `--seat <name>` places only that seat's dated handoffs, and reports and prunes only those.
-  - It refuses a handoff whose commit the repository's gates refuse, and holds back every later
-    handoff of that seat (`NOT-PLACED`). Handoffs placed earlier under dated names stay where they
-    are, and a pointer that names one still resolves.
-  - It never puts an older handoff over a newer one that `<name>.md` or its last commit holds. The
-    older one stays in staging, unreported.
-  - It never replaces text that is in no commit and in no staged copy (`NOT-PLACED`). That is an
-    untracked `<name>.md`, one with uncommitted edits, or a half-written one. With `place-commit` off,
-    it is also a placed copy whose staged handoff was edited since. Run the `mv` command the line
-    gives, which keeps the text aside, then `place` again.
+  - It never places an older staged handoff. `place` and `status` name the older ones, which stay in
+    staging. "Newest" is by the stamp in the name, and counts what `<name>.md` holds or held.
+  - A newest one that the repository's gates refuse leaves the file and the pointer as they were
+    (`NOT-PLACED`). Handoffs placed earlier under dated names stay where they are, and a pointer that
+    names one still resolves.
+  - It never replaces text that is in no commit and in no staged copy (`NOT-PLACED`). Run the command
+    the line gives, which keeps the text aside, then `place` again.
   - Where the last commit of `<name>.md` names no handoff and is newer than the staged one, it cannot
-    tell which is newer (`NEEDS-JUDGMENT`). Read both. If the staged one is newer, run the `stage`
-    command the line gives.
-  - `--dry-run` gives the same verdicts and exit status. A commit gate or hook can still refuse the
-    real run.
+    tell which is newer (`NEEDS-JUDGMENT`). Read both. Then run the `--over` command to place the
+    staged one, or the `--keep` command to keep the file. Do not use `stage` for this: it restamps
+    the pointer.
+  - `--dry-run` gives the same verdicts and exit status. A commit gate, a hook or a held lock can
+    still refuse the real run.
   - It leaves files that are not a canonical's dated handoff for a judgment call (`NEEDS-JUDGMENT`).
   - It repoints each pointer that named the staged copy at `<name>.md`.
   - It then removes each staging copy whose content is in a commit of its placed copy and that no
-    pointer names. It keeps, and counts, any whose content is in no commit.
+    pointer names. It keeps, and counts, the rest; `--dry-run` says why for each.
   - With `place-commit` on, the next `place` places an edited staged handoff again, as one more
     commit of `<name>.md`. **So prefer not to edit a staged handoff once it is placed;** if you must,
     tell the hub, and point your pointer at the staging copy only until it is placed.
@@ -44,8 +43,8 @@ Open this when you are the hub, or you place, repair or re-stamp a pointer. Path
   only checks that the target exists. A canonical parking while the hub is down or busy leaves its
   pointer on the staging copy and parks normally; the successor resolves it and reads it. What lags is
   only the committed copy, and `$FLEET_STATE` is machine-local and backed up nowhere, so the handoff
-  says it is still staged. `fleet-canonicals status` lists each one as `handoff UNPLACED` until it is
-  placed, or as `handoff SUPERSEDED` where a later staged handoff of the same seat will replace it.
+  says it is still staged. `fleet-canonicals status` lists a seat's newest as `handoff UNPLACED` until
+  it is placed, and names the older ones on a `handoff SUPERSEDED` line.
 - **A stub is never placed.** After `init`, or `down` or `refresh` with `--stub`, the pointer names a
   generated stub under `$FLEET_STATE/stub-handoffs/`. The next handoff needs no line naming it.
 - **Do not use `Write` or `Edit` to reach a repository your Bash sandbox cannot write.** Those tools

@@ -3,7 +3,8 @@
 # requires-python = ">=3.15"
 # dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
-"""What `fleet-canonicals place` does with each state of a seat's one file, `<seat>.md`.
+"""What `fleet-canonicals place` does with each state of a seat's one file, `<seat>.md`. Only the newest
+staged handoff of a seat ever goes there.
 
 The table crosses the state of the file (absent, untracked, clean, with uncommitted edits, half written,
 a link) with whose text it holds (the handoff being placed, an older or a newer staged one, nobody's) and
@@ -16,6 +17,10 @@ Run: python3 tests/apply-suites.py run test-fleet-canonicals-place-states.py
 Everything a case writes is under one folder in $TMPDIR. FLEET_CANONICALS_TOOL points the suite at a
 modified copy.
 """
+import calendar
+import importlib.machinery
+import importlib.util
+import json
 import os
 import re
 import shlex
@@ -23,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -56,11 +62,11 @@ class World:
         self.hooks = root / "hooks"
         for d in (self.dest, self.staging, self.hooks, root / "home"):
             d.mkdir(parents=True)
-        (root / "roster").write_text("alpha-canonical\n")
+        (root / "roster").write_text("alpha-canonical\nbeta-canonical\n")
         self.one = self.dest / ONE
         self.env = {
             "PATH": os.environ["PATH"], "HOME": str(root / "home"), "TMPDIR": str(root),
-            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "TZ": "UTC",
             "FLEET_STATE": str(self.state), "CANONICAL_ROSTER": str(root / "roster"),
             "FLEET_HANDOFFS_DIR": str(self.dest), "FLEET_HANDOFFS_SEARCH": str(self.dest),
             "FLEET_PLACE_COMMIT": "true" if commit else "false",
@@ -107,6 +113,15 @@ class World:
                            capture_output=True, text=True, timeout=120)
         return p.returncode, p.stdout + p.stderr
 
+    def status(self):
+        snapshot = self.root / "sessions.json"
+        snapshot.write_text(json.dumps({"version": 1, "takenAt": int(time.time()), "seats": {}}) + "\n")
+        env = dict(self.env, FLEET_CLAUDE_CMD="false", FLEET_AGENTS_JSON_CMD="echo []",
+                   FLEET_SNAPSHOT_FILE=str(snapshot), SANDBOX_LOCK_CMD=str(self.root / "no-sandbox-lock"))
+        p = subprocess.run([str(TOOL), "status"], env=env, cwd=self.root, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=120)
+        return p.returncode, p.stdout + p.stderr
+
     def refuse_commits_of(self, needle: str) -> None:
         hook = self.hooks / "pre-commit"
         hook.write_text("#!/usr/bin/env python3\nimport subprocess, sys\n"
@@ -136,6 +151,17 @@ def make_fixture():
     yield make
     for root in roots:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def command(o: str, start: str) -> str:
+    """The command in backticks in O that starts with START."""
+    found = re.search(r"`(%s[^`]*)`" % re.escape(start), o)
+    assert found, o
+    return found.group(1)
+
+
+def refusing(o: str) -> list:
+    return [line for line in o.split("\n") if line.startswith(REFUSALS)]
 
 
 def verdicts(o: str) -> list:
@@ -168,7 +194,7 @@ def both(w: World):
 # too where the file holds its text. Expected:
 #   place       P2 ends up in the file
 #   there       P2 is there already: nothing to do
-#   superseded  a newer handoff keeps the file; P2 stays in staging
+#   newer       the newer handoff (P3) is what the file holds or gets; P2 stays in staging, named
 #   NOT-PLACED / NEEDS-JUDGMENT  refused, the file as it was, exit 1
 
 def absent(w, holder):
@@ -223,23 +249,23 @@ TABLE = [
     (absent,         NOBODY, "place",          "place"),
     (untracked,      SAME,   "place",          "there"),
     (untracked,      OLDER,  "place",          "place"),
-    (untracked,      NEWER,  "superseded",     "superseded"),
+    (untracked,      NEWER,  "newer",          "newer"),
     (untracked,      NOBODY, "NOT-PLACED",     "NOT-PLACED"),
     (clean,          SAME,   "there",          "there"),
     (clean,          OLDER,  "place",          "place"),
-    (clean,          NEWER,  "superseded",     "superseded"),
+    (clean,          NEWER,  "newer",          "newer"),
     (clean,          NOBODY, "place",          "place"),
     (clean_later,    NOBODY, "NEEDS-JUDGMENT", "NEEDS-JUDGMENT"),
     (edited,         SAME,   "place",          "there"),
     (edited,         OLDER,  "place",          "place"),
-    (edited,         NEWER,  "superseded",     "superseded"),
+    (edited,         NEWER,  "newer",          "newer"),
     (edited,         NOBODY, "NOT-PLACED",     "NOT-PLACED"),
     (half_untracked, SAME,   "NOT-PLACED",     "NOT-PLACED"),
     (half_untracked, OLDER,  "NOT-PLACED",     "NOT-PLACED"),
     (half_edited,    SAME,   "NOT-PLACED",     "NOT-PLACED"),
     (symbolic_link,  NOBODY, "NOT-PLACED",     "NOT-PLACED"),
     (hard_link,      NOBODY, "NOT-PLACED",     "NOT-PLACED"),
-    (deleted,        NEWER,  "superseded",     "superseded"),
+    (deleted,        NEWER,  "newer",          "newer"),
 ]
 CELLS = [pytest.param(state, holder, commit, want,
                       id="%s-%s-%s" % (state.__name__, {P2: "same", P1: "older", P3: "newer", None: "nobody"}[holder],
@@ -263,10 +289,11 @@ def test_cell(make, state, holder, commit, want):
         assert rc == 1 and any(line.startswith(want) for line in verdicts(o)), o
         assert now == was, "the file changed: %s" % o
         assert (w.staging / P2).exists(), o
-    elif want == "superseded":
+    elif want == "newer":
         assert rc == 0 and not verdicts(o) and P2 not in placed(o, False), o
         assert (w.staging / P2).read_text() == text(P2), o
         assert now in (text(P3), None), "the newer handoff is not the one kept: %r %s" % (now, o)
+        assert not (w.staging / P3).exists() or re.search(r"^older +alpha-canonical: .*%s" % P2, o, re.M), o
     else:
         assert rc == 0 and not verdicts(o), o
         assert now == text(P2), o
@@ -275,55 +302,337 @@ def test_cell(make, state, holder, commit, want):
             assert w.git("show", "HEAD:handoffs/" + ONE) == text(P2), o
 
 
-# ---- an older handoff never ends up over a newer one ---------------------------------------------------
+# ---- only the newest ----------------------------------------------------------------------------------
 
-def test_commit_by_hand_between_off_and_on_keeps_the_newest(make):
-    w = make(commit=False)
-    for name in (P1, P2):
+def parked(w, *names, commit_each=True) -> None:
+    """Stage and place NAMES one after the other, the pointer at each as `stage` leaves it."""
+    for name in names:
         w.stage(name)
         w.point_at(w.staging / name)
         assert w.place()[0] == 0
-    w.git("add", "--", str(w.one))
-    w.git("commit", "-q", "-m", "docs(handoffs): place by hand")
+
+
+def newest_for_a_start(w, monkeypatch) -> str:
+    """What the start gate reads as the seat's newest handoff."""
+    for k, v in w.env.items():
+        monkeypatch.setenv(k, v)
+    loader = importlib.machinery.SourceFileLoader("fc_states_under_test", str(TOOL))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return os.path.basename(mod.newest_standard_handoff("alpha-canonical")[1])
+
+
+@pytest.mark.parametrize("how", ["moved-aside", "deleted", "killed-at-a-write"])
+def test_a_refused_newest_lets_no_older_one_in(make, monkeypatch, how):
+    w = make(commit=False)
+    parked(w, P1, P2)
+    (w.staging / P2).write_text(text(P2) + "added since\n")
+    w.point_at(w.staging / P2)
     w.commit_on(True)
-    for _ in range(2):
+    if how == "deleted":
+        w.one.unlink()
+    else:
+        if how == "killed-at-a-write":
+            w.one.write_text(text(P2)[:12])
         rc, o = both(w)
-        assert rc == 0 and w.one.read_text() == text(P2), o
-        assert w.pointed() == str(w.one), o
+        assert rc == 1, o
+        settle(w, o)
+    w.refuse_commits_of("added since")
+    was = w.one.read_text() if w.one.exists() else None
+    rc, o = w.place()
+    assert rc == 1 and re.search(r"^NOT-PLACED +%s" % P2, o, re.M), o
+    assert re.search(r"^older +alpha-canonical: %s" % P1, o, re.M), o
+    assert (w.one.read_text() if w.one.exists() else None) == was, o
+    assert w.pointed() == str(w.staging / P2) and newest_for_a_start(w, monkeypatch) == P2, o
+    rc, o = w.place()
+    assert rc == 1 and (w.one.read_text() if w.one.exists() else None) == was, o
 
 
-def test_a_newer_untracked_file_the_gate_refuses_is_not_replaced_by_the_older(make):
+def test_a_newer_untracked_file_the_gate_refuses_stays(make):
     w = make(commit=False)
-    for name in (P1, P2):
-        w.stage(name)
-        w.point_at(w.staging / name)
-        assert w.place()[0] == 0
+    parked(w, P1, P2)
     w.commit_on(True)
     w.refuse_commits_of("text of " + P2)
     rc, o = w.place()
     assert rc == 1 and "NOT-PLACED" in o and w.one.read_text() == text(P2), o
     assert w.pointed() == str(w.one), o
-    (w.hooks / "pre-commit").unlink()
-    rc, o = w.place()
-    assert rc == 0 and w.git("show", "HEAD:handoffs/" + ONE) == text(P2), o
 
 
-def test_after_the_newer_staged_copy_is_pruned_the_older_stays_out(make):
+def test_commit_by_hand_between_off_and_on_keeps_the_newest(make):
+    w = make(commit=False)
+    parked(w, P1, P2)
+    w.git("add", "--", str(w.one))
+    w.git("commit", "-q", "-m", "docs(handoffs): place by hand")
+    w.commit_on(True)
+    for _ in range(2):
+        rc, o = both(w)
+        assert rc == 0 and w.one.read_text() == text(P2) and w.pointed() == str(w.one), o
+
+
+def test_copies_older_than_the_one_in_force_write_nothing(make):
+    w = make()
+    w.stage(P1, P2)
+    w.hand_commit(text(P3), message="docs(handoffs): place %s from staging\n\nplaced: %s" % (P3, P3))
+    head = w.git("rev-parse", "HEAD")
+    for _ in range(2):
+        rc, o = both(w)
+        assert rc == 0 and w.one.read_text() == text(P3) and w.git("rev-parse", "HEAD") == head, o
+        assert re.search(r"^older +alpha-canonical: %s %s" % (P1, P2), o, re.M), o
+
+
+PARK = "2026-09-27-1200-alpha-canonical-park.md"
+CHECK = "2026-09-27-1200-alpha-canonical-checkpoint.md"
+
+
+@pytest.mark.parametrize("commit", [True, False], ids=["on", "off"])
+def test_in_one_minute_the_copy_the_pointer_names_wins(make, commit):
+    w = make(commit)
+    parked(w, PARK)
+    w.stage(CHECK)
+    w.point_at(w.staging / CHECK)
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(CHECK) and w.pointed() == str(w.one), o
+    rc, o = both(w)      # the pointer names <seat>.md now: what is in force stays
+    assert rc == 0 and w.one.read_text() == text(CHECK), o
+
+
+def test_in_one_minute_without_a_pointer_the_park_is_taken(make):
+    w = make()
+    w.stage(PARK, CHECK)
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(PARK), o
+
+
+def test_one_typo_fix_gives_one_verdict_and_one_command_that_keeps_the_stamp(make):
+    w = make()
+    w.stage(P1, P2, P3)
+    w.point_at(w.staging / P3)
+    w.hand_commit("a typo fix\n", date=AFTER)
+    rc, o = both(w)
+    assert rc == 1 and len(refusing(o)) == 1 and refusing(o)[0].split()[1] == P3, o
+    over = command(o, "fleet-canonicals place --seat alpha-canonical --over")
+    rc, o = w.place("--seat", "alpha-canonical", "--over", "0000000")
+    assert rc == 1 and w.one.read_text() == "a typo fix\n", o
+    rc, o = w.place(*shlex.split(over)[2:])
+    assert rc == 0 and w.one.read_text() == text(P3), o
+    assert w.pointer().read_text() == "%s\n# set-at 5\n" % w.one, o
+    assert not (w.state / "alpha-canonical.follows").exists()
+    assert both(w)[0] == 0
+
+
+def test_the_file_being_newer_is_settled_without_a_new_stamp(make):
+    w = make()
+    w.stage(P1, P2)
+    w.point_at(w.staging / P2)
+    w.hand_commit(HAND, date=AFTER)
+    rc, o = both(w)
+    keep = command(o, "fleet-canonicals place --seat alpha-canonical --keep")
+    rc, o = w.place(*shlex.split(keep)[2:])
+    assert rc == 0 and w.one.read_text() == HAND, o
+    assert w.pointer().read_text() == "%s\n# set-at 5\n" % w.one, o
+    assert sorted(f.name for f in (w.staging / "aside").iterdir()) == [P1, P2], o
+    rc, o = both(w)
+    assert rc == 0 and not refusing(o) and w.one.read_text() == HAND, o
+
+
+def test_an_old_superseded_copy_and_a_typo_fix_are_no_fault(make):
     w = make()
     w.stage(P1)
     w.hand_commit(text(P2), message="docs(handoffs): place %s from staging\n\nplaced: %s" % (P2, P2))
+    w.hand_commit("a typo fix\n", date=AFTER)
     rc, o = both(w)
-    assert rc == 0 and w.one.read_text() == text(P2) and (w.staging / P1).exists(), o
+    assert rc == 0 and not refusing(o) and w.one.read_text() == "a typo fix\n", o
 
 
-def test_an_older_handoff_than_a_hand_commit_says_how_to_stage_it_again(make):
+def stamped(name: str, seconds: int) -> str:
+    """A commit date SECONDS after the minute in NAME (the tool runs in UTC here)."""
+    y, mo, d, h, mi = (int(x) for x in (name[0:4], name[5:7], name[8:10], name[11:13], name[13:15]))
+    return "@%d +0000" % (calendar.timegm((y, mo, d, h, mi, 0)) + seconds)
+
+
+@pytest.mark.parametrize("seconds,judged", [(-60, False), (30, False), (59, False), (60, True), (7200, True)])
+def test_a_hand_commit_within_the_minute_of_the_stamp_is_not_later(make, seconds, judged):
     w = make()
     w.stage(P2)
+    w.hand_commit(HAND, date=stamped(P2, seconds))
+    rc, o = both(w)
+    assert (rc == 1 and "NEEDS-JUDGMENT" in o) if judged else (rc == 0 and w.one.read_text() == text(P2)), o
+
+
+def test_only_the_seats_own_placed_line_counts(make):
+    w = make()
+    w.stage(P2)
+    other = "2026-10-01-1200-beta-canonical-park.md"
+    w.hand_commit(HAND, message="docs(handoffs): two seats\n\nplaced: %s\nplaced: %s" % (P1, other))
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(P2), o
+
+
+def test_a_hand_commit_of_a_staged_text_is_known_by_that_text(make):
+    w = make()
+    w.stage(P1, P2)
+    w.hand_commit(text(P1), date=AFTER)
+    w.one.unlink()
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(P2), o
+
+
+def test_what_head_holds_is_in_force_with_the_file_gone(make):
+    w = make()
+    w.stage(PARK, CHECK)
+    w.hand_commit(text(CHECK))
+    w.one.unlink()
+    rc, o = both(w)
+    assert rc == 0 and not w.one.exists(), o
+
+
+def test_a_dated_name_of_another_kind_is_judged_like_the_others(make):
+    w = make()
+    name = "2026-09-27-1200-alpha-canonical-notes.md"
+    w.stage(name)
     w.hand_commit(HAND, date=AFTER)
     rc, o = both(w)
-    command = re.search(r"`(fleet-canonicals stage [^`]+)`", o)
-    assert rc == 1 and command and str(w.one) in o, o
-    assert shlex.split(command.group(1))[1:] == ["stage", "alpha-canonical", str(w.staging / P2)], o
+    assert rc == 1 and "NEEDS-JUDGMENT  %s" % name in o and w.one.read_text() == HAND, o
+
+
+# ---- what else can go wrong with the file ----------------------------------------------------------------
+
+def test_text_that_only_a_merge_commit_holds_is_committed(make):
+    w = make()
+    w.hand_commit("base text\n")
+    w.git("checkout", "-q", "-b", "side")
+    w.hand_commit("side text\n")
+    w.git("checkout", "-q", "-")
+    (w.dest / "other").write_text("x\n")
+    w.git("add", "-A")
+    w.git("commit", "-q", "-m", "other", date=BEFORE)
+    w.git("merge", "-q", "--no-commit", "--no-ff", "side")
+    w.one.write_text("text made in the merge\n")
+    w.git("add", "--", str(w.one))
+    w.git("commit", "-q", "-m", "merge", date=BEFORE)
+    w.stage(P2)
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(P2), o
+
+
+def test_text_only_git_add_holds_is_named_and_kept(make):
+    w = make()
+    w.hand_commit("an earlier text\n")
+    w.one.write_text("added and not committed\n")
+    w.git("add", "--", str(w.one))
+    w.one.write_text("an earlier text\n")
+    w.stage(P2)
+    rc, o = both(w)
+    assert rc == 1 and str(w.one) in o and "git add" in o, o
+    cmd = command(o, "git -C")
+    subprocess.run(cmd, shell=True, env=w.env, check=True)
+    assert [f.read_text() for f in w.dest.glob(ONE + ".aside-*")] == ["added and not committed\n"]
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(P2), o
+
+
+@pytest.mark.parametrize("other", ["commits", "writes"])
+def test_a_failed_commit_leaves_what_another_run_wrote(make, other):
+    w = make()
+    w.hand_commit("an earlier text\n")
+    w.stage(P2)
+    shim = w.root / "shim"
+    shim.mkdir()
+    git = shutil.which("git")
+    then = ("subprocess.run([%r, '-C', %r, 'commit', '-q', '-m', 'docs(handoffs): other run', '--', %r], check=True)"
+            % (git, str(w.repo), str(w.one))) if other == "commits" else "pass"
+    (shim / "git").write_text(
+        "#!%s\nimport os, subprocess, sys\n"
+        "if 'commit' in sys.argv:\n"
+        "    open(%r, 'w').write(%r)\n"
+        "    %s\n"
+        "    sys.exit(1)\n"
+        "os.execv(%r, [%r] + sys.argv[1:])\n" % (sys.executable, str(w.one), text(P3), then, git, git))
+    (shim / "git").chmod(0o755)
+    w.env["PATH"] = "%s%s%s" % (shim, os.pathsep, w.env["PATH"])
+    rc, o = w.place()
+    assert rc == 1 and "left as it is" in o and w.one.read_text() == text(P3), o
+
+
+@pytest.mark.parametrize("commit", [True, False], ids=["on", "off"])
+def test_a_file_holding_older_than_its_last_commit_is_said(make, commit):
+    w = make(commit)
+    for name in (P1, P2):
+        w.hand_commit(text(name), message="docs(handoffs): place %s from staging\n\nplaced: %s" % (name, name))
+    w.one.write_text(text(P1))
+    rc, o = both(w)
+    assert rc == 1 and "older than %s" % P2 in o, o
+    assert "older than %s" % P2 in w.status()[1]
+    subprocess.run(shlex.split(command(o, "git -C")), env=w.env, check=True)
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(P2), o
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["committed-before", "never-committed"])
+def test_a_commit_that_holds_older_text_than_it_names(make, before):
+    """What two runs at once can leave: one commits the text the other has just written."""
+    w = make()
+    w.stage(P1, P2)
+    for name in (P2, P1) if before else (P1,):
+        w.hand_commit(text(name), message="docs(handoffs): place %s from staging\n\nplaced: %s" % (P2, P2))
+    if before:
+        rc, o = both(w)
+        assert rc == 1 and "older than %s" % P2 in o and w.one.read_text() == text(P1), o
+        assert "older than %s" % P2 in w.status()[1]
+        subprocess.run(command(o, "cp --"), shell=True, env=w.env, check=True)
+    else:
+        assert "UNPLACED  %s" % P2 in w.status()[1]
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(P2), o
+
+
+def test_a_pointer_at_a_missing_file_is_said(make):
+    w = make()
+    w.point_at(w.one)
+    rc, o = both(w)
+    assert rc == 1 and str(w.one) in o and "missing" in o, o
+    assert "missing" in w.status()[1]
+
+
+def test_status_names_skipped_copies_and_counts_them_as_no_fault(make):
+    w = make()
+    w.stage(P1)
+    w.hand_commit(text(P2), message="docs(handoffs): place %s from staging\n\nplaced: %s" % (P2, P2))
+    o = w.status()[1]
+    assert re.search(r"^handoff SUPERSEDED +alpha-canonical: %s" % P1, o, re.M), o
+    assert "UNPLACED" not in o and "WRONG" not in o, o
+
+
+def test_the_prune_keeps_a_skipped_copy_and_says_why(make):
+    w = make()
+    w.stage(P1, P2)
+    w.hand_commit(text(P2))
+    rc, o = w.place("--dry-run")
+    assert re.search(r"^kept +%s +\(content in no commit" % P1, o, re.M), o
+    assert re.search(r"^kept +%s +\(committed;" % P2, o, re.M), o
+    assert w.place()[0] == 0 and (w.staging / P1).exists() and (w.staging / P2).exists()
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(P2), o
+
+
+@pytest.mark.parametrize("commit", [True, False], ids=["on", "off"])
+def test_a_folder_that_cannot_be_written_is_the_same_verdict_dry_and_real(make, commit):
+    w = make(commit)
+    w.stage(P2)
+    w.dest.chmod(0o555)
+    try:
+        rc, o = both(w)
+    finally:
+        w.dest.chmod(0o755)
+    assert rc == 1 and "cannot be written" in o, o
+
+
+def test_an_ignored_file_is_the_same_verdict_dry_and_real(make):
+    w = make()
+    (w.repo / ".git" / "info" / "exclude").write_text("handoffs/%s\n" % ONE)
+    w.stage(P2)
+    rc, o = both(w)
+    assert rc == 1 and "ignores" in o and not w.one.exists(), o
 
 
 # ---- a refusal names the file, what is wrong, and a command that settles it ----------------------------
@@ -394,7 +703,7 @@ def test_the_dry_run_says_a_commit_gate_can_still_refuse(make):
     w = make()
     w.stage(P2)
     rc, o = w.place("--dry-run")
-    assert rc == 0 and "commit gate or hook can still refuse" in o, o
+    assert rc == 0 and "a commit gate, a hook or a held lock can still refuse" in o, o
     w.commit_on(False)
     rc, o = w.place("--dry-run")
     assert "commit gate" not in o, o
