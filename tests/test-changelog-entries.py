@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -154,6 +155,11 @@ def test_the_changelogs_command_ends_a_server_that_a_new_shell_cannot_reach(tmp_
             assert sh("tmux -S %s ls" % shlex.quote(sock)).returncode == 0, "the old server lives on"
             assert sh(fixture(kill), TMUX_TMPDIR=new).returncode == 0
             gone = sh(fixture(check), TMUX_TMPDIR=new)
+            # kill-server returns before the server has ended, so ask again while it is still leaving.
+            end = time.monotonic() + 10
+            while "server exited" in gone.stderr and time.monotonic() < end:
+                time.sleep(0.05)
+                gone = sh(fixture(check), TMUX_TMPDIR=new)
             assert gone.returncode != 0 and "no server running" in gone.stderr, (gone.returncode, gone.stderr)
         finally:
             sh("tmux -S %s kill-server" % shlex.quote(sock))

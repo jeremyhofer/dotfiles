@@ -540,7 +540,8 @@ layer's fragment, as `declared.sandbox.filesystem.allowRead`. Where the machine'
 
   The second command must fail with one of two answers, and both are good. `no server running on` and
   that socket: the server is gone. `error connecting to` and that socket, with
-  `(No such file or directory)`: there is no socket there. A server started with `-L` or
+  `(No such file or directory)`: there is no socket there. If it says `server exited unexpectedly`,
+  run the check again. A server started with `-L` or
   `-S` has another socket: `ls /tmp/tmux-$(id -u)/` lists the `-L` ones.
 - The hints that named `systemctl --user` (`fleet-canonicals`, `fleet-canonicals-queue`, `ntfy-inbox`)
   and skill `fault-isolation` now name `machine-log state <unit>`. They add that a session without
