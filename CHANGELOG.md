@@ -68,6 +68,8 @@ secrets. Most machines need nothing.
   uv does not use those two for it and the index answers 401.
 - A suite that skips for want of an asked path names the variable it needs.
 - The first run after this change replays no recorded pass, so it takes longer.
+- `env-copy-lint`, a check that refused a test that takes the whole environment, was added and taken
+  out again before this publish. No machine has it, so nothing needs doing.
 
 ## 2026-12-23 (skills and agents: a seat says why it is idle, and a stream keeps one branch; nothing to do)
 
