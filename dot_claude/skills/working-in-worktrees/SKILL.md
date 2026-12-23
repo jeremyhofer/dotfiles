@@ -90,8 +90,8 @@ across sessions).
 
 A stream that never ends, such as a daily log, has no standing worktree in a sandboxed session. Each
 session makes its own: from the stream's branch when that holds work that hasn't landed, and otherwise
-from the target branch, freshly fetched. The old one goes on the removal list (Removing it, step 4). A
-person, or a session with no sandbox, may keep a standing one.
+from the target branch, freshly fetched. The old one goes on the removal list once its work is on the
+target (Removing it, step 4). A person, or a session with no sandbox, may keep a standing one.
 
 **Reading or comparing code is not a stream.** Review a branch with `git diff <base>...<branch>`,
 `git log -p` or `git show`. A worktree made only to run an older commit goes on the removal list
@@ -109,9 +109,16 @@ on by its branch:
 3. The handoff names the branch and its commit. It does not name the worktree as the place to go on.
 4. The next session never writes in the old worktree. One new builder starts from the stream's
    branch, and pushes back to the same name: `git push origin HEAD:<stream>`.
+   - Its worktree starts from the remote's base. So its first steps are `git fetch`, then
+     `git merge --ff-only origin/<stream>`. When that can't fast-forward, it moves its own new, empty
+     branch there: `git reset --keep origin/<stream>`. Where the push was not allowed, it uses the
+     local commit id in place of `origin/<stream>`.
+   - Work that is only staged is not on the branch. A person or session that can commit in the old
+     worktree commits it. Otherwise the next builder reads it as a patch and applies it in its own:
+     `git -C <old worktree> diff --cached --binary | git apply --index`.
    - When that push is refused after a rebase, push to `<stream>-2`, and name `<stream>` in the
      report.
-   - Delete `<stream>` only with the human's yes, or once Git reads it as merged.
+   - Delete `<stream>` only as Removing it, step 5, allows.
 5. One builder does all the rounds of one stream in one session. Continue it by message.
 6. Where the repository has a `land` gate, a builder runs `land check` in its own worktree before it
    hands back. The next session runs it again only when the target branch has moved.
@@ -187,13 +194,13 @@ session, `wt merge` takes `--no-remove`: the worktree hook refuses it without th
 - **Cite the landed commit** on the target; a cherry-pick makes a new commit.
 - **Refresh the target checkout's dependencies** when the landing changed a lockfile.
 
-To go on, re-enter the worktree. If its branch is an ancestor of the target, `git merge --ff-only <target>`.
+To go on in the same session, re-enter the worktree. If its branch is an ancestor of the target, `git merge --ff-only <target>`.
 
 ## Removing it
 
-Only when its work is on the target, you are not inside it, and no session will write in it again.
-That is when its stream is finished (under a pull request route, when it merges), or you park. Stand
-where the layout says.
+Only when its work is on the target, you are not inside it, and no session will write in it again:
+its stream is finished (under a pull request route, when it merges), or you park. A park does not
+free a worktree whose branch holds work that isn't on the target. Stand where the layout says.
 
 1. **Prove the work landed**: `git branch --merged <target>`; for cherry-picked work
    `git cherry -v <target> <branch>` (`-` already on the target, `+` not). Ancestry reports every
@@ -211,6 +218,8 @@ where the layout says.
    - The seat then hands the one command, `worktree-removable <repo>`, to the seat (long-running
      session) it reports to. Its launch lines name it; with none, it hands the command to the person.
    - It does so once for each repository, and doesn't send it again while the last one hasn't been run.
+     Its handoff says that it sent the command, and for which worktrees; a successor reads it there.
+     The command counts as run when `git worktree list` shows none of them.
    - Not at each land, because seats land many times a day. "An earlier one" too, because a worktree
      often lands after the session that made it has ended.
    - A sandbox prints no removal. Outside one, run the tool (read-only) first, and send its "reflog
@@ -219,8 +228,8 @@ where the layout says.
    The command is `wt remove --no-hooks --foreground <branch>`,
    or `git worktree remove <path>` for a worktree with no branch. Never `-y`, `-D`,
    `-f`/`--force` or `--reap`. `rm -rf` is only for scratch under `$TMPDIR` (skill `scratch-copies`).
-5. **Delete the branch on every remote it reached** (`git push <remote> --delete <branch>`), then
-   confirm with `git ls-remote`.
+5. **Delete the branch on every remote it reached, only with the human's yes or once Git reads it
+   as merged** (`git push <remote> --delete <branch>`), then confirm with `git ls-remote`.
 
 If the person's removal is refused, or a leftover must be forced, read `references/removing.md`
 first: the forced removal is the person's too, after `git-snapshot --untracked -C <path>`.

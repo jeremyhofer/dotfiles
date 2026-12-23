@@ -74,13 +74,14 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   config can add names), else the request is refused naming the key. A `resume` takes none. The audit line names each one, and holds each id and name whole. An id or a name over 128 characters is refused. Its refusal's line holds the first 128, marked `id_cut` or `name_cut`, and so does the line of a withdrawn file with such an id or a name.
 - `request cancel <id|name>` withdraws a request the runner has not picked up. A second request for a seat that already
   has one queued is refused.
-- The runner refuses a stale request (older than 10 minutes), more actions for one seat per hour than
+- The runner refuses a stale request (older than 10 minutes, one waiting for a busy seat included), more actions for one seat per hour than
   `request-limit-canonical` allows, and a start, refresh or resume once 7-day usage passes 85%. Its result and an audit line are written for each request.
   The 85% refusal holds for every requester except those in `request-any` (the default is `director-canonical`;
   the config can add names). A request from those names is never refused for
   usage.
-- A stop or a refresh of a seat that is working waits until the seat is idle. So does one for a seat a human prompted in
-  the last 5 minutes, unless the seat recorded its handoff after that prompt.
+- A stop or a refresh of a seat that is working waits until the seat is idle, or is refused as stale. One for a seat a
+  human prompted in the last 5 minutes waits too, unless the seat recorded its handoff after that prompt. That hold adds
+  5 minutes to the stale limit.
 - `refresh` starts a seat again from its handoff, and `up` starts one that is missing. Both are behind the handoff gate: a seat
   that did not park is refused. Skill `canonical-takeover` has the sequence. Never pass `--force` or `--stub` yourself.
 - While the human is actively working with a seat, ask the human before you refresh or stop that seat. Actively means the
@@ -110,11 +111,14 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
 ## 3. Follow a seat that is parking
 
 - `fleet-canonicals follow <seat>` reads the seat's handoff for its "What follows this park" line, places the handoff,
-  and queues a refresh for (1) or a stop for (2) and (3). It refuses a seat that has not parked yet, and a seat whose line
+  and queues a refresh for (1) or a stop for (2) and (3). A seat has parked when its newest staged handoff has a "What follows this park"
+  line that `follow` can read; `status` alone doesn't show it. `follow <seat> --dry-run` checks that and queues nothing.
+  `follow` refuses a seat that has not parked yet, and a seat whose line
   says the human is working live with it. It also refuses a seat that holds a live presence mark (section 2). Pass `--human-ok` only on
   the human's own word: it passes both.
-- `follow` waits for the request's result, up to 900 s by default, and a seat that is working delays it.
-  That is longer than a command's 120-second limit, so run `follow` with `run_in_background: true`.
+- `follow` waits for the request's result, up to 900 s by default. A seat still working after 10 minutes gets the
+  request refused as stale: follow again once it is idle. If `follow` itself times out, the request stays queued, and the
+  runner serves or refuses it later. The default wait is longer than a command's 120-second limit, so run `follow` with `run_in_background: true`.
 - `follow` takes `--model`, `--effort` and `--compact-window` for the refresh, as `request refresh` does. Where the
   seat's last launch carried such an override and you give none, it refuses and names the flags that keep it.
   It refuses a partial set too, and names each flag left out. To refresh on the declared values, pass
@@ -180,11 +184,12 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
 
 **A hold for a dotfiles apply** is announced ahead.
 
-- The director names its start time at least 30 minutes ahead.
+- The director sends it as a message to each running seat, at least 30 minutes before its start time. It says in a
+  second message when the hold ends: once the apply's suites have ended too. It is not a `fleet-stop hold`.
 - From the notice, a seat starts no builder that can't finish before the hold.
 - A seat's running builders commit on their branches before the hold starts.
-- A private layer's full gate runs against the base commit that is about to be applied. It runs before the hold starts.
-- The apply waits for that gate's pass.
+- Every suite of the private dotfiles repository runs against the base commit about to be applied, before the hold
+  starts. The apply waits for that run to pass.
 - A hold for a security fault or lost data starts at once.
 
 ## 5. Wait, and be woken
@@ -219,13 +224,14 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
     this level. A seat at this level stops its step at once in a clean state, waits for no new result, and parks. If the
     human is working in the seat now, ask first. Stop every subagent; a builder commits its work first, or stages it
     where the commit fails.
-  - Never refresh a seat with live delegates, since a refresh ends them. When such a seat nears its context maximum,
-    tell the human to run `/compact` in it.
+  - Never refresh a seat with live delegates, since a refresh ends them. `follow` and `request refresh` don't check for
+    them: read the seat's handoff (`fleet-canonicals handoff <seat>`), or ask the seat, first. When such a seat nears its
+    context maximum, tell the human to run `/compact` in it.
   - A private layer may set its own values for these keys. The defaults hold where it sets none.
 - On each wake, read its lines, sweep what they name, then arm the next one. Keep one armed at a time, and stop it
   (`TaskStop`) before you park or refresh. `fleet-wait --armed` lists what is armed.
 - On each wake, also run `sandbox-route-scan --since <date>` bare, with the date of your last scan. It reads only. A finding
-  means stop, and tell the director. Do not remove or change what it names.
+  means stop your own work and tell the human (a seat tells the director). Do not remove or change what it names.
 - A Healthchecks check going `down` reaches the alerts copy through ntfy and wakes the wait. A check in `grace`
   sends no notification, so run `hc-status --problems` on each wake.
 - `--heartbeat-only` wakes only at the deadline, for a session that other sessions' traffic should not cost a turn.
@@ -238,7 +244,7 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
 - `fleet-slot status` shows the holder, the queue, the last slots and the machine's load. A grant made under load says
   `GRANTED-UNDER-LOAD`.
 - `fleet-slot request <holder> --minutes N --what TEXT` joins the queue. `release <holder>` ends a slot or withdraws a request.
-  `grant <holder>` is for arbiters only.
+  `grant <holder>` is for arbiters only; `fleet-slot status` names them.
 - While a timing run holds the slot, heavy work that is not timed runs `fleet-slot wait -- COMMAND`: it waits for a free slot and
   a quiet machine, and never takes the slot. Reading, writing and planning never wait.
 - `machine-snapshot now` shows what is loading the machine: the busiest processes, stalled tasks and sessions.
@@ -258,7 +264,8 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
 - `ntfy-inbox` is the local copy of the alerts, `alert-digest` shows what is new since a reader last looked, and
   `hc-status` shows the monitored checks. A machine's own skill says what each alert asks of a session.
 - `apply-status` prints this machine's dotfiles applies: the time, the instance, the event and the head. `apply-status wait
-  --since <time>` blocks until an apply lands. Do not hand over an apply while a machine runs a CI build.
+  --since <time>` blocks until each instance has a `deployed` or one is `refused`, or for 30 minutes; the apply's later
+  suites may still run then. Do not hand over an apply while a machine runs a CI build.
 
 ## 8. Usage and the weekly report
 

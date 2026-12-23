@@ -18,7 +18,8 @@ an edge the page does not cover. Headings follow the page's. Path:
 
 - **Step 1, the worktree.** The primary checkout is the directory the declared launch starts in
   (`canonicalLaunchDir`). Never park from a worktree entered mid-session.
-- **A kept worktree.** Enter it by path (`EnterWorktree` with `path`) before you commit in it.
+- **A kept worktree.** In the session that made it, enter it by path (`EnterWorktree` with `path`)
+  before you commit in it. A later session never writes in it.
 - **Step 1, the audit's limit.** Under the Bash sandbox the PID namespace is isolated, so `ps` sees only
   the sandbox and a session cannot enumerate its own OS descendants.
 - **A watch promised to a peer** ("X is armed and I'll tell you the moment Y") outlives the session in
@@ -27,8 +28,8 @@ an edge the page does not cover. Headings follow the page's. Path:
   carries forward fails silently: the peer goes on waiting for a message that never comes.
 - **Decision procedure for what is running.** At a natural stopping point, kill it: nobody is waiting
   for its result. A leftover that only served a finished step, or whose parent has ended, is residue: kill it. Meaningful work
-  still going, when the park only protects the main session against a usage limit: let it run.
-  Killing it spends finished work to save nothing.
+  still going, when no refresh or stop follows the park, so the session stays up: let it run.
+  Killing it spends finished work to save nothing. A refresh or a stop ends it, a builder included.
 - **Subagents** are listed by `ListAgents` where it exists; it also lists peer sessions, which are not
   yours to stop. Background jobs (`run_in_background`, `Workflow`) are ones you issued and hold ids
   for, so this is something you know, not something to discover.

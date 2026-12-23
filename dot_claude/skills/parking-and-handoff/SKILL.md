@@ -66,28 +66,33 @@ every turn of a background session. Update the tracker before the commit.
    register entry's research folder.** A seat that can't write there sends both to the session that
    keeps its register.
 
-   **Leave any worktree this session entered**: a canonical parks from its primary checkout
-   (the directory its declared launch starts in, `canonicalLaunchDir` in the fleet record). Merge the branch if done (skill `working-in-worktrees`), or keep it and say
-   so in its tracker entry; then `ExitWorktree` either way. A stream that goes on keeps one branch name
-   (skill `working-in-worktrees`, "A stream across sessions"). Left undecided, the stop can fail
-   (`references/refresh-stop-and-close.md`, "A worktree wedges the stop").
-
    **Audit what this session leaves running, decide what becomes of each, and report it**; never
    decide its fate silently. List its subagents (`ListAgents` where it exists; peers are not yours
    to stop), its background jobs, work dispatched to a peer still expected to report, and every
    watch it promised a peer (the tracker entry names each). Mark each meaningful work or residue.
-   Kill residue, orphans, and anything at a natural stopping point. Let meaningful work run only where no
-   refresh or stop follows this park, so the session stays up. You may stop a subagent whose result you
-   no longer need. Park only when that is safe. A park ends your session so that
-   a fresh one can go on; a checkpoint, where the session stays up, does not. When a refresh or a
-   stop follows this park, wait for your subagents or stop them first, because it ends them. Below
-   the critical level, wait for one whose result you need. Stop the others, because the fresh session
-   can't reach them. At the critical level wait for no result. Before a park, each builder commits
-   what it has. At the critical level, tell each builder to commit now, wait only for that, then stop
-   it. Where its commit fails, it leaves the work staged. Stop every other subagent. Name each one's
-   order, branch and commit in the handoff. For work that is only staged, name the worktree too, as
-   the place to read it from. **State the audit's limit:** the Bash sandbox hides other processes
-   from `ps`, so the list is what the session started, not proof the machine is quiet.
+   Kill residue, orphans, and anything at a natural stopping point. You may stop a subagent whose
+   result you no longer need. A park ends your session so that a fresh one can go on; a checkpoint,
+   where the session stays up, does not. A refresh or a stop that follows a park ends every subagent,
+   builders included, so wait for them or stop them first. Let meaningful work run on only where
+   neither follows. Park only when ending the session loses no running work.
+
+   Below the critical level, wait for a subagent whose result you need. At the critical level wait
+   for no result. Each builder that you stop, needed or not, first commits what it has, or stages it
+   where the commit fails; then stop it. At the critical level, tell it to commit now and wait only
+   for that. Stop every subagent you don't wait for and can't let run, because the fresh session
+   can't reach it. Name each one's order, branch and commit in the handoff. For work that is only
+   staged, name the worktree too (skill `working-in-worktrees`, "A stream across sessions"). Before
+   the park, commit what a builder
+   left outside its worktree (a report, a log), or put its content in the register entry or the
+   handoff. **State the audit's limit:** the Bash sandbox hides other processes from `ps`, so the
+   list is what the session started, not proof the machine is quiet.
+
+   **Then, with no subagent still running, leave any worktree this session entered**: a canonical
+   parks from its primary checkout (the directory its declared launch starts in, `canonicalLaunchDir`
+   in the fleet record). Merge the branch if done (skill `working-in-worktrees`), or keep it and say
+   so in its tracker entry; then `ExitWorktree` either way. A stream that goes on keeps one branch
+   name (same skill, "A stream across sessions"). Left undecided, the stop can fail
+   (`references/refresh-stop-and-close.md`, "A worktree wedges the stop").
 
    **Then audit what this session made and leaves behind:** each worktree, pushed branch and scratch
    tree outside its temporary root. Remove each branch and scratch tree once the work that needed it has
@@ -117,7 +122,7 @@ every turn of a background session. Update the tracker before the commit.
    fill; a fresh session beats it.
 
    **Clear the presence mark when the human ordered the park or said he is leaving.** Run
-   `fleet-canonicals presence clear <your name>` before you stop. Do not clear it at the context
+   `fleet-canonicals presence clear <your name>` before the last `handoff --check`. Do not clear it at the context
    gate: only his word, to park or that he is leaving, clears it. A pointer you record does not end
    the mark. What the mark is: `references/handoff-details.md`, "The presence mark".
 
@@ -159,7 +164,7 @@ The launcher shows you any order first, then the messages left for you, then the
 ## Check it before calling it ready
 
 **A handoff is not ready until `fleet-canonicals handoff --check <own name>` prints `READY`.** It
-changes nothing. Run it last, after `stage` and any work done since, then end your turn. Where you
+changes nothing. Run it last, after `stage`, any work done since and `presence clear` (step 5), then end your turn. Where you
 tell the human yourself that the park is ready, run it first. The commonest refusal is work
 done after the park. `NOT READY` prints the
 refusal a refresh would print and exits nonzero; answer it with a new park (a fresh `stage`, so a
