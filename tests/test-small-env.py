@@ -135,6 +135,8 @@ def test_the_home_is_removed_when_the_step_is_signalled(tmp_path):
 @pytest.mark.parametrize("name", ["SOPS_AGE_KEY_FILE", "ZZ_API_TOKEN", "ZZ_CLIENT_SECRET", "ZZ_PASSWORD",
                                   "SSH_AUTH_SOCK", "HTTPS_PROXY", "MISE_NO_ENV", "TMPPREFIX", "UV_INDEX_URL",
                                   "UV_CONFIG_FILE", "not-a-name", "SSHPASS", "PGPASS", "PGPASSFILE",
+                                  "SMTP_PASS", "DB_PASS", "REDIS_URL", "MONGODB_URI", "DB_URL", "JWT", "BEARER",
+                                  "MASTERKEY", "OP_SESSION_madeup",
                                   "MYSQL_PWD", "DATABASE_URL", "BW_SESSION", "PRIVATEKEY"])
 def test_a_name_that_cannot_be_asked_for_is_refused(tmp_path, name):
     ran = tmp_path / "ran"
@@ -381,17 +383,19 @@ def test_a_config_file_with_a_login_is_not_passed_and_only_the_setting_is_said(t
     assert ("zz-secret-mirror" in said, "made-up-login" in said, "uv.toml" in said) == (False,) * 3
 
 
+@pytest.mark.parametrize("mark", ["?", "#"])
 @pytest.mark.parametrize("name", ["UV_INDEX", "UV_DEFAULT_INDEX", "UV_FIND_LINKS"])
-def test_an_address_with_a_query_string_is_not_passed(tmp_path, name):
-    address = "https://zz-secret-mirror.invalid/simple?made-up=made-up-login"
+def test_an_address_with_a_query_string_or_a_fragment_is_not_passed(tmp_path, name, mark):
+    address = "https://zz-secret-mirror.invalid/simple" + mark + "made-up=made-up-login"
     env = caller(tmp_path, **{name: address})
     passed, withheld = small_env.index_settings(env)
     assert (name in passed, withheld) == (False, [name])
 
 
-def test_a_config_file_with_a_query_string_is_not_passed(tmp_path):
+@pytest.mark.parametrize("mark", ["?", "#"])
+def test_a_config_file_with_a_query_string_or_a_fragment_is_not_passed(tmp_path, mark):
     env = caller(tmp_path)
-    toml(Path(env["HOME"]) / ".config" / "uv" / "uv.toml", "https://zz.invalid/simple?made-up=made-up-login")
+    toml(Path(env["HOME"]) / ".config" / "uv" / "uv.toml", "https://zz.invalid/simple" + mark + "made-up=made-up-login")
     passed, withheld = small_env.index_settings(env)
     assert ("UV_CONFIG_FILE" in passed, withheld) == (False, ["UV_CONFIG_FILE"])
 

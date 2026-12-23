@@ -364,4 +364,4 @@ def test_real_mise_takes_the_printed_export_and_trust_lines(real):
 
 if __name__ == "__main__":
     import sys
-    sys.exit(pytest.main([__file__, *sys.argv[1:]]))
+    sys.exit(pytest.main([__file__, "-rs", *sys.argv[1:]]))

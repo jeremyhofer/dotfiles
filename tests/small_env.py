@@ -18,10 +18,10 @@ HOME. Where the caller holds no value, it is worked out here from the caller's X
 uv keys its cache by package index, and tests/seed-uv-cache.py fills it with the caller's settings,
 so the suite gets the same ones: UV_CONFIG_FILE naming the caller's own uv config file (its
 UV_CONFIG_FILE, else uv/uv.toml under XDG_CONFIG_HOME or ~/.config), and uv's index variables. A
-setting whose address holds a user name, password or query string is withheld, and only its name is
-printed. UV_CONFIG_FILE replaces every file uv would find, a system-wide one included. The cache
+setting whose address holds a user name, a password, or a part after `?` or `#` is withheld, and only
+its name is printed. UV_CONFIG_FILE replaces every file uv would find, a system-wide one included. The cache
 folder is the one the caller's uv says it uses (`uv cache dir`), so a `cache-dir` in a config file
-holds for the suites too.
+holds for the suites too. Nx's key does not cover that folder: a recorded pass is replayed under another.
 
 WHAT IS LEFT. A token written into an index address's path passes. And a suite can read the
 environment of the processes above it from /proc, since they keep the caller's: this keeps secrets
@@ -83,15 +83,15 @@ INDEX = re.compile(r"(?:UV_INDEX|UV_DEFAULT_INDEX|UV_DEFAULT_INDEX_IS_PROXY|UV_I
                    r"|UV_INDEX_\w+_ARTIFACT_BASE_URL)\Z")
 # A user name or password in front of a host. It may hold anything but a slash or a space.
 LOGIN = re.compile(r"://[^/\s\"']*@")
-# A query string, which some indexes take a token in.
-QUERY = re.compile(r"://[^\s\"']*\?")
+# A query string, which some indexes take a token in, or a fragment.
+QUERY = re.compile(r"://[^\s\"']*[?#]")
 URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'`<>)\]]+")
 
 # A name that may hold a secret, or a way to one (a key file, an agent's socket, a proxy address
 # with a password in it). SOPS_AGE_KEY_FILE is one.
 SECRET = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|COOKIE|WEBHOOK|PROXY|APIKEY"
-                    r"|SSHPASS|PGPASS|MYSQL_PWD|DATABASE_URL|BW_SESSION|PRIVATEKEY"
-                    r"|(?:^|_)(?:KEY|AUTH|PAT|DSN)(?:_|$)", re.IGNORECASE)
+                    r"|SSHPASS|PGPASS|MYSQL_PWD|(?:DATABASE|DB|REDIS|MONGODB)_UR[LI]|(?:BW|OP)_SESSION"
+                    r"|PRIVATEKEY|MASTERKEY|(?:^|_)(?:KEY|AUTH|PAT|DSN|PASS|JWT|BEARER)(?:_|$)", re.IGNORECASE)
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
@@ -263,8 +263,8 @@ def run(command, caller, ask=()):
         signal.signal(sig, forward)
     with fresh(caller, ask) as env:
         for name in index_settings(caller)[1]:
-            print("small_env: {} holds an address with a user name, password or query string, so no "
-                  "suite gets it".format(name), file=sys.stderr)
+            print("small_env: {} holds an address with a user name, a password, or a part after ? or #, "
+                  "so no suite gets it".format(name), file=sys.stderr)
         if pending:
             return 128 + pending[0]
         try:
