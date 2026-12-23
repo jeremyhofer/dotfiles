@@ -290,10 +290,13 @@ the seat that recorded the wait, else `no-seat`. Lines are grouped by seat, with
 `unlanded-limit` (the fleet-canonicals configuration, default 2) is marked `MORE THAN <limit>`.
 Left out: a branch `land` recorded as landed at that commit, a repository tagged `upstream`
 (--skip-tag replaces that tag), and a branch already integrated into the default branch. That last is
-decided by `git-branch-gone`'s own code (an ancestor; `git cherry` finds no patch missing, with no merge
-commit the default branch lacks and the same patch ids when whitespace counts; or merging the tip changes
-nothing), and their number is printed with the test that found each. A test that ends in a Git error
-finds nothing, so the branch stays. The merge writes its objects to a temporary folder that reads the
+decided by `git-branch-gone`'s own code, and any one of these tests finds it: its tree is the default
+branch's tree; it is an ancestor of the default branch; `git cherry` finds no patch of it missing, with no
+merge commit that the default branch lacks and the same patch ids when whitespace counts; or merging it
+changes nothing. The merge test does not count where a merge driver could hide an edit: Git's configuration
+sets merge.<name>.driver or merge.default, or a path that the branch changes or the default branch added
+has merge=union. The number of branches left out is printed with the test that found each. A test that
+ends in a Git error finds nothing, so the branch stays. The merge writes its objects to a temporary folder that reads the
 repository's own, so a read-only repository works, and a missing object is not fetched. Git may renew the
 file time of an object the repository already holds.
 A listed branch whose tip another listed branch of the repository contains is printed indented under

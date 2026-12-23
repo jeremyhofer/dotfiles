@@ -60,15 +60,19 @@ name that seats write for you>`. Without it, `idle set` and `land waits` accept 
 whole reason. Nothing else is needed: the snapshot's timer records the new keys once the apply has run.
 
 - **Activity.** Each live seat's line in `fleet-canonicals status` ends with `working`, `tasks`, `blocked`
-  or `idle` and for how long. `activity ?` means a source could not be read. A turn that ended with no end mark
-  (interrupted, refused or cut off) reads `idle` after 2 minutes. A turn that no snapshot saw still starts
-  a new spell. It is advisory, and the exit status is unchanged.
+  or `idle` and for how long. `activity ?` means a source could not be read, and names it. Examples: a
+  half-written last line, a folder that cannot be read, no process record for the seat. A turn that ended
+  with no end mark (interrupted, refused or cut off) reads as ended after 2 minutes.
+- **Spells.** A turn that no snapshot saw still starts a new spell. The activity is advisory, and the exit
+  status is unchanged.
 - **Tasks.** A seat is in `tasks` when its turn has ended and its own subagent or background command still
   runs.
 - **`down` and `refresh`.** Which queued request goes ahead does not change. From a terminal, both first name
   each seat whose own subagent or background command still runs, which they end.
+- **Odd transcripts.** A line of an odd shape, or a transcript that fails to read, no longer ends the
+  runner's pass for every seat. A `down` or `refresh` of the seat that cannot be read is refused.
 - **Unread activity.** `status` shows `activity ?` with its cause, and `fleet-wait` says `idle seats NOT all
-  watched`. The activity passes over the unreadable pid record of a process that no longer runs.
+  watched`, also for a seat with no process record. The activity passes over the unreadable pid record of a process that no longer runs.
 - **A FIFO** under a transcript's name no longer hangs a reader. It reads as unreadable. A FIFO under a pid
   record's name no longer hangs the snapshot.
 - **Reasons.** `fleet-canonicals idle set|clear|list` records why a seat is idle, and `status` ends an idle

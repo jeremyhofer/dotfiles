@@ -234,7 +234,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     `working 3m`, `tasks 5m` (its turn ended and its own subagent or background
                     command still runs), `blocked 12m: permission prompt`, `idle 34m: waits for ...,
                     look again 06:00` or `idle 34m, NO REASON` (`idle`, below), or `activity ?
-                    (<cause>)` where a source cannot be read. It changes no exit status.
+                    (<cause>)` where a source cannot be read, the newest line of a transcript cannot
+                    be parsed, or no process record names the seat. It changes no exit status.
                     A live seat's line also shows its context use and its
                     Claude Code build (`claude 2.1.319`), flagged VERSION-DIFFERS when that is
                     not the build `claude --version` reports (advisory: refresh the seat), and
@@ -497,8 +498,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
 
   snapshot          write each seat's state (live, dead or unknown), and a live seat's context
                     use and activity (working, tasks, blocked, idle or unknown, and since when; a turn
-                    with no end mark, as an interrupted one, reads idle once its last line is 2 minutes
-                    old),
+                    with no end mark, as an interrupted one, reads as ended once its last line is 2
+                    minutes old),
                     to $FLEET_STATE/sessions.json, from the sessions list, Claude Code's
                     pid records, the daemon roster and the transcripts. Run every 15 s OUTSIDE
                     every sandbox by fleet-canonicals-snapshot.timer (macOS: the
@@ -1572,7 +1573,10 @@ def user_active_of(session_ids: list) -> str:
         newest = None
         for i in ids:
             lines = q.transcript_lines_backward(i)
-            at = q.last_typed_prompt_in_raw(lines) if lines is not None else None
+            try:
+                at = q.last_typed_prompt_in_raw(lines) if lines is not None else None
+            except OSError:
+                return "  user-active ?"
             if at is not None and (newest is None or at > newest[0]):
                 newest = (at, i)
         if newest:

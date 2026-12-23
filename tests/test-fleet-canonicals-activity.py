@@ -15,6 +15,7 @@ It reuses the fixtures of test-fleet-canonicals-requests.py, loaded as a module.
 the pid records, /proc and transcripts are fixture files (so it needs no /proc of the machine's), and
 the snapshot's clock is the case's own.
 """
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -41,6 +42,7 @@ HUB = "director-canonical"
 PID = fcq.FAKE_PID
 # Read at import: the fixture clears every FLEET_* variable before a case runs.
 FLEET_WAIT = os.environ.get("FLEET_WAIT_BIN") or str(fcq.BIN / "executable_fleet-wait")
+FLEET_CANONICALS = os.environ.get("FLEET_CANONICALS_UNDER_TEST") or str(fcq.TOOL)
 T0 = 1_800_000_000          # the case's clock, in seconds
 
 
@@ -76,6 +78,7 @@ def test_no_live_record_is_unknown(fleet):
     fleet.live_row("11111111", SEAT, "idle", "s-a"); fleet.roster_worker("s-a")
     seat = snap(fleet)
     assert seat["state"] == "live" and got(seat) == ("unknown", T0), seat
+    assert "no process record" in seat["activityWhy"], seat
 
 
 def test_a_record_that_cannot_be_read_never_leaves_a_seat_idle(fleet):
@@ -129,7 +132,7 @@ def test_busy_is_tasks_only_once_the_turn_has_ended(fleet, turn, want):
 
 
 def test_shell_is_tasks(fleet):
-    record(fleet, "shell")
+    record(fleet, "shell"); fleet.transcript("s-a", "ended")
     assert snap(fleet)["activity"] == "tasks"
 
 
@@ -159,17 +162,20 @@ def test_a_seat_that_is_not_live_has_no_activity(fleet):
 # ================================================================= since when
 
 def test_since_is_the_records_status_time(fleet):
+    fleet.transcript("s-a", "ended")
     record(fleet, "shell", at=T0 - 300)
     assert got(snap(fleet)) == ("tasks", T0 - 300)
 
 
 def test_since_is_carried_across_two_snapshots(fleet):
+    fleet.transcript("s-a", "ended")
     record(fleet, "shell", at=T0 - 300)
     snap(fleet)
     assert got(snap(fleet, T0 + 15)) == ("tasks", T0 - 300)
 
 
 def test_a_new_session_id_starts_a_new_spell(fleet):
+    fleet.transcript("s-a", "ended"); fleet.transcript("s-b", "ended")
     record(fleet, "shell", "s-a", at=T0 - 300)
     snap(fleet)
     record(fleet, "shell", "s-b", at=T0 + 5)
@@ -178,12 +184,14 @@ def test_a_new_session_id_starts_a_new_spell(fleet):
 
 
 def test_a_status_time_in_the_future_is_cut_to_now(fleet):
+    fleet.transcript("s-a", "ended")
     record(fleet, "shell", at=T0 + 5000)
     assert got(snap(fleet)) == ("tasks", T0)
 
 
 @pytest.mark.parametrize("value", [None, "yesterday", True, -5, float("inf"), 10 ** 400])
 def test_a_status_time_that_is_no_time_counts_from_now(fleet, value):
+    fleet.transcript("s-a", "ended")
     record(fleet, "shell", at=None, statusUpdatedAt=value)
     assert got(snap(fleet)) == ("tasks", T0)
 
@@ -229,6 +237,7 @@ def _entry(**seat):
 ], ids=["missing", "not-json", "a-list", "empty", "seats-a-list", "seat-a-string", "nested",
         "strings", "wrong-types", "out-of-range", "takenAt-a-string", "fifo"])
 def test_a_bad_previous_snapshot_never_stops_the_snapshot(fleet, previous):
+    fleet.transcript("s-a", "ended")
     record(fleet, "shell", at=T0 - 300)
     fleet.no_snapshot()
     if previous == "fifo":
@@ -742,6 +751,13 @@ def test_fleet_wait_claims_no_idle_watch_while_a_source_cannot_be_read(fleet, ho
         unreadable_record(fleet, alive=True)
     fleet.q.now = lambda: int(time.time())
     fleet.snapshot()
+    first = wait_header(fleet)
+    assert ("idle seats watched" in first) is watched and "idle seats" in first, first
+
+
+def wait_header(fleet):
+    """The first line of one real `fleet-wait --once` over the snapshot the fixture wrote."""
+    (fleet.Q / HUB).mkdir(parents=True, exist_ok=True)
     env = {k: os.environ[k] for k in ("PATH", "HOME", "FLEET_CANONICALS_CONFIG", "FLEET_PID_RECORD_DIR",
                                       "FLEET_PROC_ROOT", "FLEET_TRANSCRIPT_DIR", "FLEET_RECORD",
                                       "FLEET_DAEMON_ROSTER", "FLEET_DEVEL_ROOT", "FLEET_ROOT") if k in os.environ}
@@ -751,7 +767,322 @@ def test_fleet_wait_claims_no_idle_watch_while_a_source_cannot_be_read(fleet, ho
     p = subprocess.run([FLEET_WAIT, "--heartbeat", "30m", "--interval", "0.05s", "--once"],
                        capture_output=True, text=True, timeout=60, env=env)
     first = next((x for x in p.stdout.splitlines() if x.startswith("fleet-wait: watching")), "")
-    assert ("idle seats watched" in first) is watched and "idle seats" in first, p.stdout + p.stderr
+    assert first, p.stdout + p.stderr
+    return first
+
+
+# ================================================================= odd files: what the display says of them
+
+def now_snap(fleet):
+    """A snapshot on the real clock, so that `status` and `fleet-wait` take it as current."""
+    fleet.q.now = lambda: int(time.time())
+    fleet.snapshot()
+    return json.loads(fleet.snap.read_text())["seats"][SEAT]
+
+
+def unknown_everywhere(fleet, *words):
+    """The snapshot reads the seat `unknown` and names each of WORDS in its cause, `status` shows that
+    cause, and `fleet-wait` does not claim to watch the seat."""
+    seat = now_snap(fleet)
+    why = seat.get("activityWhy", "")
+    assert seat["activity"] == "unknown" and all(w in why for w in words), seat
+    _r, line = status_line(fleet)
+    assert "activity ? (" in line and words[0] in line, line
+    first = wait_header(fleet)
+    assert "idle seats NOT all watched" in first and SEAT in first, first
+
+
+def add_line(fleet, text, session="s-a"):
+    with open(fleet.transcripts / (session + ".jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+@pytest.mark.parametrize("char", ["\u2028", "\u2029", "\u0085"], ids=["u2028", "u2029", "u0085"])
+def test_a_separator_inside_a_string_cuts_no_transcript_line(fleet, char):
+    record(fleet, "idle"); fleet.transcript("s-a", "ended")
+    add_line(fleet, json.dumps({"type": "user", "timestamp": stamp(T0 - 5), "message": {"content": "a" + char + "b"}},
+                               ensure_ascii=False) + "\n")
+    assert snap(fleet)["activity"] == "working"
+
+
+def test_a_separator_inside_a_reply_does_not_hide_its_context_figure(fleet):
+    record(fleet, "idle")
+    (fleet.transcripts / "s-a.jsonl").write_text(json.dumps(
+        {"type": "assistant", "timestamp": stamp(T0), "message": {
+            "stop_reason": "end_turn", "content": [{"type": "text", "text": "a\u2028b"}],
+            "usage": {"input_tokens": 1234}}}, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert snap(fleet)["context"]["tokens"] == 1234
+
+
+@pytest.mark.parametrize("torn", ['{"type": "user", "mess', "[" * 100000], ids=["half-written", "unclosed"])
+def test_a_newest_line_that_cannot_be_parsed_reads_unknown(fleet, torn):
+    record(fleet, "idle"); fleet.transcript("s-a", "ended")
+    add_line(fleet, torn)
+    unknown_everywhere(fleet, "newest line", "cannot be parsed")
+
+
+def test_a_bad_line_that_is_not_the_newest_is_passed_over(fleet):
+    record(fleet, "idle")
+    fleet.transcript("s-a", "ended")
+    path = fleet.transcripts / "s-a.jsonl"
+    path.write_text("{torn\n" + path.read_text() + "\n\n")
+    assert snap(fleet)["activity"] == "idle"
+
+
+def test_a_subagent_whose_newest_line_is_half_written_is_not_finished(fleet):
+    record(fleet, "idle", JOB_SESSION); fleet.transcript(JOB_SESSION, "ended")
+    path = subagent(fleet, [_agent(stop="end_turn")], int(time.time()) - T0)
+    add_line_to = open(path, "a")
+    add_line_to.write('{"type": "user", "mess'); add_line_to.close()
+    os.utime(path, (T0, T0))
+    assert snap(fleet)["activity"] == "tasks"
+
+
+@pytest.fixture
+def locked():
+    """Take every permission from a folder of the fixture, and give it back afterwards."""
+    done = []
+
+    def lock(folder):
+        folder.mkdir(parents=True, exist_ok=True)
+        folder.chmod(0)
+        done.append(folder)
+        if os.access(folder, os.R_OK):
+            pytest.skip("this user reads a folder of mode 0")
+    yield lock
+    for folder in done:
+        folder.chmod(0o700)
+
+
+def test_a_folder_that_cannot_be_read_changes_nothing_for_a_transcript_that_was_found(fleet, locked):
+    record(fleet, "idle"); fleet.transcript("s-a", "ended")
+    locked(fleet.transcripts.parent / "elsewhere")
+    seat = now_snap(fleet)
+    assert seat["activity"] == "idle", seat
+    assert "idle seats watched" in wait_header(fleet)
+
+
+@pytest.mark.parametrize("status", ["idle", "busy", "shell", "waiting"])
+def test_a_folder_that_could_hold_the_transcript_is_named(fleet, locked, status):
+    record(fleet, status)
+    locked(fleet.transcripts.parent / "elsewhere")
+    unknown_everywhere(fleet, "'elsewhere'", "cannot be read")
+
+
+def test_a_session_folder_that_cannot_be_read_never_reads_idle(fleet, locked):
+    record(fleet, "idle"); fleet.transcript("s-a", "ended")
+    locked(fleet.transcripts / "s-a")
+    unknown_everywhere(fleet, "s-a/subagents'", "cannot be read")
+
+
+def test_a_live_seat_with_no_process_record_names_the_cause(fleet):
+    fleet.live_row("11111111", SEAT, "idle", "s-a"); fleet.roster_worker("s-a")
+    unknown_everywhere(fleet, "no process record")
+
+
+@pytest.mark.parametrize("age, want", [(5, "working"), (900, "tasks")])
+def test_a_shell_record_beside_a_turn_with_no_end_reads_as_the_turn_does(fleet, age, want):
+    record(fleet, "shell"); interrupted(fleet, age)
+    assert snap(fleet)["activity"] == want
+
+
+def test_status_and_the_notice_do_not_call_a_running_turn_tasks(fleet):
+    seat_with_tasks(fleet, "shell", "idle")
+    (fleet.transcripts / (JOB_SESSION + ".jsonl")).write_text(json.dumps(
+        {"type": "user", "timestamp": stamp(int(time.time())), "message": {"content": "go"}}) + "\n")
+    assert now_snap(fleet)["activity"] == "working"
+    _r, line = status_line(fleet)
+    assert "  working " in line, line
+    assert SAYS not in fleet.fc("down", "--dry-run", SEAT).out
+
+
+def test_a_shell_record_with_no_transcript_is_unknown(fleet):
+    record(fleet, "shell")
+    unknown_everywhere(fleet, "cannot be read")
+
+
+def test_a_shell_records_time_never_dates_the_start_of_work(fleet):
+    record(fleet, "idle", at=T0 - 900); fleet.transcript("s-a", "ended")
+    snap(fleet)
+    record(fleet, "shell", at=T0 + 10)
+    interrupted(fleet, -9)
+    seat = snap(fleet, T0 + 15)
+    assert seat["activity"] == "working" and seat["workingSince"] <= T0, seat
+
+
+@pytest.mark.parametrize("name", ["\u00b2", "1\u00b2", "9" * 30], ids=["superscript", "digit-and-superscript", "huge"])
+def test_an_odd_record_name_ends_no_pass(fleet, name):
+    record(fleet, "idle"); fleet.transcript("s-a", "ended")
+    (fleet.pids / (name + ".json")).write_text("{not json")
+    seat = snap(fleet)
+    assert seat["activity"] == "unknown" and "cannot be read" in seat["activityWhy"], seat
+
+
+def second_record(fleet, status, session):
+    """A second record file for the same process, read after the first."""
+    (fleet.pids / "zz.json").write_text(json.dumps(
+        {"pid": PID, "sessionId": session, "name": SEAT, "procStart": "555", "status": status}))
+
+
+def test_two_record_files_with_one_pid_read_as_the_busier(fleet):
+    record(fleet, "busy"); fleet.transcript("s-a", "working")
+    second_record(fleet, "idle", "s-b"); fleet.transcript("s-b", "ended")
+    assert snap(fleet)["activity"] == "working"
+
+
+def test_the_notice_takes_the_busier_of_two_record_files(fleet):
+    seat_with_tasks(fleet, "shell", "idle")
+    second_record(fleet, "idle", "s-b"); fleet.transcript("s-b", "ended")
+    assert SAYS in fleet.fc("down", "--dry-run", SEAT).out
+
+
+@pytest.mark.parametrize("entries", [[_agent(BASH)], [_agent(stop="end_turn")]], ids=["unfinished", "finished"])
+def test_subagent_transcripts_with_no_main_transcript_are_not_idle(fleet, entries):
+    record(fleet, "idle", JOB_SESSION)
+    subagent(fleet, entries)
+    unknown_everywhere(fleet, "no transcript", "subagent")
+
+
+def test_a_token_count_that_is_no_number_ends_no_snapshot(fleet):
+    record(fleet, "idle")
+    (fleet.transcripts / "s-a.jsonl").write_text(
+        '{"type": "assistant", "message": {"stop_reason": "end_turn", "usage": {"input_tokens": Infinity}}}\n')
+    assert snap(fleet)["activity"] == "idle"
+
+
+def test_a_line_too_deep_to_parse_ends_no_reading_of_the_handoff_check(fleet, too_deep):
+    fleet.transcript("s-a", "ended")
+    path = fleet.transcripts / "s-a.jsonl"
+    path.write_text('{"x": "DEEP-MARK"}\n' + path.read_text())
+    assert fleet.q.transcript_start("s-a") == fleet.q.iso_epoch("2026-11-08T01:00:00Z")
+    assert fleet.q.tool_calls_after("s-a", 0) == 0
+
+
+def test_a_session_folder_that_cannot_be_read_is_named_without_a_transcript(fleet, locked):
+    record(fleet, "idle")
+    locked(fleet.transcripts / "s-a")
+    unknown_everywhere(fleet, "s-a/subagents'", "cannot be read")
+
+
+def test_a_transcripts_root_that_cannot_be_read_is_named(fleet, locked):
+    record(fleet, "idle")
+    locked(fleet.transcripts.parent)
+    unknown_everywhere(fleet, "transcripts root cannot be read")
+
+
+# ================================================================= one odd transcript ends no runner pass
+
+OTHER = "beta-canonical"
+ODD_LINES = {
+    "message-a-string": {"type": "user", "message": "user text"},
+    "message-a-list": {"type": "user", "message": ["user"]},
+    "message-a-number": {"type": "user", "message": 7},
+    "message-true": {"type": "user", "message": True},
+    "too-deep": '{"type": "user", "x": "DEEP-MARK"}',
+}
+
+
+@pytest.fixture
+def too_deep(fleet):
+    """A line marked DEEP-MARK is one that Python cannot parse for its depth. Which depth that is differs
+    between versions, so the parser is made to say so."""
+    real = fleet.q.json.loads
+
+    def loads(text, *a, **k):
+        if isinstance(text, str) and "DEEP-MARK" in text:
+            raise RecursionError("too deep")
+        return real(text, *a, **k)
+    fleet.mp.setattr(fleet.q.json, "loads", loads)
+
+
+def stoppable(fleet, seat=SEAT, session="s-a"):
+    """SEAT listed idle, parked, its turn ended: a `down` of it goes ahead."""
+    fleet.live_row(seat[:4] + "1111", seat, "idle", session)
+    fleet.transcript(session, "ended")
+
+
+def other_seat(fleet, line):
+    stoppable(fleet, OTHER, "s-b")
+    add_line(fleet, (line if isinstance(line, str) else json.dumps(line)) + "\n", "s-b")
+
+
+@pytest.mark.parametrize("line", ODD_LINES.values(), ids=ODD_LINES)
+def test_an_odd_line_in_another_seats_transcript_ends_no_pass(fleet, too_deep, line):
+    stoppable(fleet)
+    other_seat(fleet, line)
+    fleet.plant("r-b1", "down", SEAT, HUB)
+    fleet.serve()
+    fleet.expect("r-b1", "done", "", "the other seat's line is no typed prompt")
+    assert fleet.q.user_active("s-b", time.time()) != "user-active ?"
+
+
+@pytest.mark.parametrize("line", ODD_LINES.values(), ids=ODD_LINES)
+def test_an_odd_line_in_the_seats_own_transcript_ends_no_pass(fleet, too_deep, line):
+    stoppable(fleet)
+    add_line(fleet, (line if isinstance(line, str) else json.dumps(line)) + "\n")
+    fleet.plant("r-b2", "down", SEAT, HUB)
+    fleet.serve()
+    assert fleet.result("r-b2", "outcome") in ("waiting", "refused"), fleet.result_doc("r-b2")
+
+
+@pytest.mark.parametrize("message", ["text", ["x"], 7], ids=["a-string", "a-list", "a-number"])
+def test_an_odd_reply_in_the_seats_transcript_refuses_its_stop_and_ends_no_pass(fleet, message):
+    stoppable(fleet)
+    add_line(fleet, json.dumps({"type": "assistant", "message": message}) + "\n")
+    fleet.plant("r-b3", "down", SEAT, HUB)
+    fleet.serve()
+    fleet.expect("r-b3", "refused", "working", "a reply that cannot be read lets no stop through")
+
+
+def breaks_on_read(fleet, session):
+    """The transcript of SESSION opens and then fails to read."""
+    real = fleet.q.open_transcript
+
+    def opened(path):
+        fh = real(path)
+        if fh is not None and path.stem == session:
+            def read(*_a):
+                raise OSError(5, "Input/output error")
+            fh.read = read
+        return fh
+    fleet.mp.setattr(fleet.q, "open_transcript", opened)
+
+
+def test_another_seats_unreadable_transcript_stops_no_request(fleet):
+    stoppable(fleet)
+    stoppable(fleet, OTHER, "s-b")
+    breaks_on_read(fleet, "s-b")
+    fleet.plant("r-b4", "down", SEAT, HUB)
+    fleet.serve()
+    fleet.expect("r-b4", "done", "", "one seat's transcript holds no other seat's request")
+
+
+@pytest.mark.parametrize("requester, check", [(HUB, "presence"), (SEAT, "presence")], ids=["by-the-hub", "by-itself"])
+def test_a_seats_own_unreadable_transcript_refuses_its_stop(fleet, requester, check):
+    stoppable(fleet)
+    breaks_on_read(fleet, "s-a")
+    fleet.plant("r-b5", "down", SEAT, requester)
+    fleet.serve()
+    fleet.expect("r-b5", "refused", check, "a transcript that cannot be read lets no stop through")
+
+
+def test_the_human_recent_check_refuses_a_transcript_it_cannot_read(fleet):
+    stoppable(fleet)
+    breaks_on_read(fleet, "s-a")
+    ctx = fleet.q.Pass(fleet.q.config())
+    why = fleet.q.check_human_recent({"verb": "down", "name": SEAT, "requester": HUB}, ctx, fleet.T)
+    assert why and "cannot be read" in why, why
+
+
+def test_status_reads_every_seat_beside_an_unreadable_transcript(fleet):
+    stoppable(fleet)
+    breaks_on_read(fleet, "s-a")
+    assert fleet.q.user_active("s-a", time.time()) == "user-active ?"
+    loader = importlib.machinery.SourceFileLoader("fc_tool", FLEET_CANONICALS)
+    tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("fc_tool", loader))
+    loader.exec_module(tool)
+    fleet.mp.setattr(tool, "queue_module", lambda: fleet.q)
+    assert tool.user_active_of(["s-a", "s-b"]) == "  user-active ?", "a seat with several sessions too"
 
 
 # ================================================================= by hand, from a terminal

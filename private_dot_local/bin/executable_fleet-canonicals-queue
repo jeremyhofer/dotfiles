@@ -3222,7 +3222,8 @@ def typed_prompt_text(e: dict) -> str:
     above it by its opening too."""
     if e.get("type") != "user" or e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
         return ""
-    content = (e.get("message") or {}).get("content")
+    message = e.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, str):
         text = content
     elif isinstance(content, list):
@@ -3336,7 +3337,10 @@ def user_active(session_id: str, now: float) -> str:
     lines = transcript_lines_backward(session_id)
     if lines is None:
         return "user-active ?"
-    at = last_typed_prompt_in_raw(lines)
+    try:
+        at = last_typed_prompt_in_raw(lines)
+    except OSError:
+        return "user-active ?"
     if at is None:
         return "user-active none"
     age = max(0, int(now) - at) // 60
@@ -3347,7 +3351,7 @@ def last_typed_prompt_in(tail: list[str]) -> int | None:
     for line in reversed(tail):
         try:
             e = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(e, dict) or not typed_prompt_text(e):
             continue
@@ -3379,7 +3383,10 @@ def check_human_recent(req: dict, ctx: Pass, path: Path) -> str | None:
     row = newest_row(live, req["name"]) if live else None
     if row is None:
         return None
-    at = last_typed_prompt_at(str(row.get("sessionId") or ""))
+    try:
+        at = last_typed_prompt_at(str(row.get("sessionId") or ""))
+    except OSError:
+        return (f"'{req['name']}''s transcript cannot be read, so a human's recent prompt cannot be ruled out")
     if at is None:
         return None
     pointer = handoff_set_at(req["name"])
@@ -3408,22 +3415,49 @@ def aside(e: dict) -> bool:
                 and not e.get("turnOrigin") and not e.get("turnCompanion"))
 
 
+class NewestLineUnparsed(ValueError):
+    """The newest line of a transcript cannot be parsed, so no earlier line says where the turn stands."""
+
+
+def display_lines(session_id: str) -> list[str] | None:
+    """The last 512 KB of the session's transcript for the display, or None when it cannot be found or read:
+    split at "\\n" alone, since a JSON string may hold U+2028, U+2029 or U+0085 as they are, and without
+    the blank lines at the end. A stop reads transcript_tail."""
+    hits = transcript_hits(session_id)
+    fh = open_transcript(hits[0]) if hits else None
+    if fh is None:
+        return None
+    try:
+        with fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 512 * 1024))
+            lines = fh.read().decode("utf-8", errors="replace").split("\n")
+    except OSError:
+        return None
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return lines
+
+
 def last_turn_entry(session_id: str) -> dict | None:
     """The last main-thread entry that says where a turn stands, for the display: the turn's closing system
     line, an assistant message or a user entry. {} when the transcript holds none, None when it cannot be
-    read. A stop reads transcript_turn_ended, which passes over no line.
+    read; NewestLineUnparsed when its newest line cannot be parsed, as while it is being written. A stop
+    reads transcript_turn_ended, which passes over no line that it can parse.
 
     The line of a typed local command (marked_local) and a note (aside) are passed over, so that a seat that
     is only written to does not read `working`. A note that names a `turnCompanion` is not passed over.
     Measured: 6 lines marked `isMeta` with no `turnOrigin`, after an ended turn, were followed directly by a
     reply (Claude Code 2.1.309 to 2.1.357), 5 of them carrying `turnCompanion`."""
-    tail = transcript_tail(session_id)
+    tail = display_lines(session_id)
     if tail is None:
         return None
-    for line in reversed(tail):
+    for i, line in enumerate(reversed(tail)):
         try:
             e = json.loads(line)
         except (ValueError, RecursionError):
+            if i == 0:
+                raise NewestLineUnparsed(session_id) from None
             continue
         if not isinstance(e, dict) or e.get("isSidechain"):
             continue
@@ -3460,13 +3494,18 @@ def transcript_turn_ended(session_id: str) -> bool | None:
             e = json.loads(line)
         except ValueError:
             continue
+        except RecursionError:
+            return None
         if not isinstance(e, dict) or e.get("isSidechain"):
             continue
         typ = e.get("type")
         if typ == "system" and e.get("subtype") in ("turn_duration", "stop_hook_summary"):
             return True
         if typ == "assistant":
-            return (e.get("message") or {}).get("stop_reason") in ("end_turn", "stop_sequence")
+            message = e.get("message") or {}
+            if not isinstance(message, dict):
+                return None
+            return message.get("stop_reason") in ("end_turn", "stop_sequence")
         if typ == "user":
             return False
     return None
@@ -3550,7 +3589,7 @@ def may_hold(path: Path) -> bool:
     """May the pid record at PATH, which cannot be read, belong to a running process? The file's name is
     the process number. No when no process has that number, or the one that has it started after the file
     was last written: the number was then reused. A name that is no number cannot be ruled out."""
-    if not path.stem.isdigit():
+    if not re.fullmatch(r"[0-9]{1,9}", path.stem):      # `isdigit` takes `²`, which `int` refuses
         return True
     if not pid_alive(int(path.stem), ""):
         return False
@@ -3660,59 +3699,92 @@ WHY_MAX = 200
 INTERRUPT_SECONDS = 120
 
 
-def find_transcripts(session_id: str) -> tuple[list[Path], bool]:
-    """(the transcript files of SESSION_ID, whether some place could not be looked in). No file for an id
-    that is not a safe one: it may come from the snapshot, which every seat can write."""
+def find_transcripts(session_id: str) -> tuple[list[Path], list[Path], str]:
+    """(the transcript files of SESSION_ID; where a file of it would be beside subagent transcripts that
+    have no main one; a place that could not be looked in, else ""). Nothing for an id that is not a safe
+    one: it may come from the snapshot, which every seat can write."""
     if not SAFE_SESSION_ID.fullmatch(session_id or ""):
-        return [], False
+        return [], [], ""
     try:
         folders = sorted(d for d in TRANSCRIPTS.iterdir() if d.is_dir()) + [TRANSCRIPTS]
     except FileNotFoundError:
-        return [], False
+        return [], [], ""
     except OSError:
-        return [], True
-    hits, lost = [], False
+        return [], [], str(TRANSCRIPTS)
+    hits, beside, lost = [], [], ""
     for folder in folders:
         path = folder / f"{session_id}.jsonl"
         try:
             os.lstat(path)
             hits.append(path)
+            continue
         except FileNotFoundError:
             pass
         except OSError:
-            lost = True
-    return hits, lost
+            lost = lost or str(folder)
+            continue
+        try:
+            os.lstat(folder / session_id / "subagents")
+            beside.append(path)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            lost = lost or str(folder / session_id / "subagents")
+    return hits, beside, lost
 
 
 def seat_evidence(pid: int, record: dict, t: int) -> dict:
     """What one live process of a seat shows: its record's `status`, its session, the last turn of its
-    transcript (`ended`, as turn_ended says of last_turn_entry), whether it has run no turn
-    (`unrun`: an `idle` record and no transcript), and its subagents (subagent_state)."""
+    transcript (`ended`, as turn_ended says of last_turn_entry; `torn` when its newest line cannot be
+    parsed), whether it has run no turn (`unrun`: an `idle` record, and neither a transcript nor a
+    subagent's), and its subagents (subagent_state). `lost` is a place that could hold its transcript and
+    cannot be looked in: it says nothing once the transcript was found."""
     session = str(record.get("sessionId") or "")
     status = record.get("status")
-    hits, lost = find_transcripts(session)
+    hits, beside, lost = find_transcripts(session)
+    if hits:
+        lost = ""
+    torn = False
     try:
         entry = last_turn_entry(session)
         ended = turn_ended(entry)
+    except NewestLineUnparsed:
+        entry, ended, torn = None, None, True
     except Exception:       # noqa: BLE001 -- an entry of a shape the reader does not expect
         entry, ended = None, None
+    subagents, unread_at = subagent_state(hits + beside, lost, t)
     return {"pid": pid, "record": record, "status": status, "session": session, "entry": entry or {},
-            "ended": ended, "unrun": status == "idle" and bool(SAFE_SESSION_ID.fullmatch(session))
-            and not hits and not lost, "subagents": subagent_state(hits, lost, t)}
+            "ended": ended, "torn": torn, "lost": lost, "alone": bool(beside) and not hits,
+            "unrun": status == "idle" and bool(SAFE_SESSION_ID.fullmatch(session))
+            and not hits and not beside and not lost, "subagents": subagents, "unread_at": unread_at}
+
+
+def folder_cause(path: str) -> str:
+    """The end of a cause: the place under the transcripts root that cannot be read, or "" for none."""
+    if not path:
+        return ""
+    where = os.path.relpath(path, TRANSCRIPTS)
+    if where == ".":
+        return ": the transcripts root cannot be read"
+    return f": '{where}' under the transcripts root cannot be read"
 
 
 def unreadable_cause(ev: dict) -> str:
     """Why EV cannot be read, or "" when it can."""
     pid, status = ev["pid"], ev["status"]
-    if status in ("waiting", "shell") and ev["subagents"] != "unread":
+    if status == "waiting" and ev["subagents"] != "unread":
         return ""
     if status not in ("busy", "idle", "waiting", "shell"):
         said = "no status" if status is None else f"the status '{one_line(str(status))}'"
         return f"pid {pid}'s record gives {said}, which is not one this reads"
-    if status in ("busy", "idle") and ev["ended"] is None:
-        return f"the transcript of pid {pid}'s session cannot be read"
+    if status != "waiting" and ev["ended"] is None:
+        if ev["torn"]:
+            return f"the newest line of the transcript of pid {pid}'s session cannot be parsed"
+        if ev["alone"]:
+            return f"pid {pid}'s session has no transcript, but has subagent transcripts"
+        return f"the transcript of pid {pid}'s session cannot be read" + folder_cause(ev["lost"])
     if ev["subagents"] == "unread":
-        return f"a subagent's transcript of pid {pid}'s session cannot be read"
+        return f"a subagent's transcript of pid {pid}'s session cannot be read" + folder_cause(ev["unread_at"])
     return ""
 
 
@@ -3726,9 +3798,8 @@ def process_activity(ev: dict, t: int) -> tuple[str, str]:
         return "unknown", cause
     if status == "waiting":
         return "blocked", ""
-    if status == "shell":
-        return "tasks", ""
-    rest = "tasks" if ev["subagents"] == "runs" else "idle"
+    # A `shell` record says that a background command runs, and nothing about the turn.
+    rest = "tasks" if status == "shell" or ev["subagents"] == "runs" else "idle"
     if status == "busy":
         return ("tasks" if ev["ended"] else "working"), ""
     if ev["ended"]:
@@ -3758,15 +3829,22 @@ def seat_activity(records: list[dict], unread: list[str], t: int) -> tuple[str, 
         cause = cause or f"a pid record cannot be read ({unread[0]})"
         if activity == "idle":
             activity = "unknown"
+    if not records:
+        cause = cause or "no process record of a running process names the seat"
     return activity, [r for a, _c, r in rated if a == activity], cause if activity == "unknown" else ""
+
+
+def seat_records(name: str, records: list[tuple[Path, object]], listed: tuple | set | None) -> list[dict]:
+    """For the display: each of RECORDS that live_pid_entries would count for NAME. Two files that give one
+    `pid` are both kept, so that the busier of them shows."""
+    return [d for f, d in records if live_pid_entries(name, [(f, d)], listed)]
 
 
 def seat_runs_tasks(name: str, listed: tuple | set | None = ()) -> bool:
     """Is the seat's activity, read now, `tasks`? False where its processes cannot be seen (inside a
     sandbox)."""
     records, unread = scan_pid_records()
-    by_pid = {d["pid"]: d for _f, d in records}
-    live = [by_pid[p] for p, _s, _d in live_pid_entries(name, records, listed)]
+    live = seat_records(name, records, listed)
     return seat_activity(live, unread, now())[0] == "tasks"
 
 
@@ -3795,10 +3873,15 @@ def subagent_finished(path: Path) -> bool:
         if data is None:
             return False
         reply, last = None, None
-        for line in data.split(b"\n"):
+        lines = data.split(b"\n")
+        while lines and not lines[-1].strip():
+            lines.pop()
+        for i, line in enumerate(lines):
             try:
                 e = json.loads(line)
             except ValueError:
+                if i == len(lines) - 1:
+                    return False        # the newest line is being written: no earlier one ends it
                 continue
             if isinstance(e, dict) and e.get("type") in ("assistant", "user"):
                 last = e
@@ -3819,17 +3902,22 @@ def subagent_finished(path: Path) -> bool:
         return False
 
 
-def subagent_state(hits: list[Path], lost: bool, t: int) -> str:
-    """What the subagent transcripts beside the session's transcripts HITS say: "runs" (one written to
-    within SUBAGENT_QUIET that is not finished), "unread" (a folder or file that cannot be looked at, or
-    LOST, a place for the transcript itself), else ""."""
-    unread: list[OSError] = []
+def subagent_state(hits: list[Path], lost: str, t: int) -> tuple[str, str]:
+    """(what the subagent transcripts beside the session's transcripts HITS say, the place not read):
+    "runs" (one written to within SUBAGENT_QUIET that is not finished), "unread" (a folder or file that
+    cannot be looked at, or LOST, a place for the transcript itself), else ""."""
+    unread: list[str] = []
     running = False
     for hit in hits:
         root = hit.with_suffix("") / "subagents"
-        if not os.path.lexists(root):
+        try:
+            os.lstat(root)
+        except (FileNotFoundError, NotADirectoryError):
             continue
-        for folder, _dirs, files in os.walk(root, onerror=unread.append):
+        except OSError:
+            unread.append(str(root))
+            continue
+        for folder, _dirs, files in os.walk(root, onerror=lambda e: unread.append(str(e.filename))):
             for f in files:
                 if not f.endswith(".jsonl"):
                     continue
@@ -3837,11 +3925,14 @@ def subagent_state(hits: list[Path], lost: bool, t: int) -> str:
                 try:
                     quiet = t - path.stat().st_mtime
                 except OSError:
-                    unread.append(OSError(f))
+                    unread.append(str(path))
                     continue
                 if quiet <= SUBAGENT_QUIET and not subagent_finished(path):
                     running = True
-    return "runs" if running else "unread" if unread or lost else ""
+    if running:
+        return "runs", ""
+    where = unread[0] if unread else lost
+    return ("unread", where) if where else ("", "")
 
 
 def one_line(v, cap: int = WAITING_FOR_MAX) -> str:
@@ -3884,7 +3975,7 @@ def activity_fields(records: list[dict], unread: list[str], before: dict, taken:
     `workingSince` is when the session's last `working` spell began, as far as the snapshots can tell.
     It is never later than that spell's real start, since a reason for being idle that is written in
     the spell must not read as older than it. Where the record's time cannot date the start, it is the
-    time of the last pass that read the seat. An `idle` record's time never dates it. Where a record
+    time of the last pass that read the seat. An `idle` or `shell` record's time never dates it. Where a record
     that was `idle` or `blocked` has a later time, the seat worked after the earlier one."""
     activity, shown, cause = seat_activity(records, unread, t)
     newest = max(shown, key=lambda r: past_time(r.get("statusUpdatedAt"), t, 1000) or 0, default=None)
@@ -3926,7 +4017,7 @@ def activity_fields(records: list[dict], unread: list[str], before: dict, taken:
         if moved and (previous in ("idle", "blocked") or previous == activity == "working"):
             working = max(working or 0, min(last_ms // 1000, t))
         if activity == "working" and (previous != "working" or working is None):
-            if newest.get("status") == "idle":
+            if newest.get("status") in ("idle", "shell"):
                 dated = None
             first = dated if dated is not None else last_taken if last_taken is not None else t
             working = since if previous == "working" else first
@@ -4063,7 +4154,7 @@ def tool_calls_after(session_id: str, epoch: int) -> int | None:
             for line in fh:
                 try:
                     d = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(d, dict) or d.get("type") != "assistant" or d.get("isSidechain") is True:
                     continue
@@ -4107,7 +4198,7 @@ def transcript_start(session_id: str) -> int | None:
             for line in fh:
                 try:
                     ts = json.loads(line).get("timestamp")
-                except (ValueError, AttributeError):
+                except (ValueError, AttributeError, RecursionError):
                     continue
                 if isinstance(ts, str) and ts:
                     try:   # transcript timestamps are UTC, ISO 8601 with a trailing Z
@@ -4577,6 +4668,7 @@ class Presence:
         self.self_sets: dict[str, int] = {}
         self.ignored: list[str] = []
         self.problems: list[str] = []
+        self.unread: set[str] = set()       # seats whose transcript failed to read
 
     def age_of(self, name: str) -> int | None:
         """The age in seconds of NAME's mark when it holds the live one, else None."""
@@ -4675,6 +4767,7 @@ def presence_now(t: int, seats: list[str], rows: list[dict], cfg: dict[str, str]
         return cache[0]
 
     prompts: dict[str, int | None] = {}
+    unread: set[str] = set()
     for name in seats:
         ids = [str(r["sessionId"]) for r in rows or [] if isinstance(r, dict) and r.get("name") == name and r.get("sessionId")]
         ids = ids or snap.get(name, [])
@@ -4685,11 +4778,17 @@ def presence_now(t: int, seats: list[str], rows: list[dict], cfg: dict[str, str]
                 ids = []
         best = None
         for sid in dict.fromkeys(ids):
-            at = last_typed_prompt_at(sid)
+            try:
+                at = last_typed_prompt_at(sid)
+            except Exception:       # noqa: BLE001 -- one seat's transcript never stops the others being read
+                unread.add(name)
+                continue
             if at is not None and (best is None or at > best):
                 best = at
         prompts[name] = best
-    return presence_scan(t, seats, prompts, as_list(cfg["request-any"]))
+    mark = presence_scan(t, seats, prompts, as_list(cfg["request-any"]))
+    mark.unread = unread
+    return mark
 
 
 def presence_here() -> Presence:
@@ -4737,6 +4836,9 @@ def check_presence(req: dict, ctx: Pass, path: Path) -> str | None:
     if req["verb"] not in STOPPING or req["name"].startswith(ADHOC_PREFIX):
         return None
     P = ctx.presence()
+    if req["name"] in P.unread:
+        return (f"'{req['name']}''s transcript cannot be read, so it cannot be ruled out that the human is in "
+                "that seat")
     age = P.age_of(req["name"])
     if age is None:
         return None
@@ -5331,7 +5433,7 @@ def transcript_context(session_id: str) -> tuple[float, int, str] | None:
         with open(path, "rb") as fh:
             fh.seek(0, os.SEEK_END)
             fh.seek(max(0, fh.tell() - TRANSCRIPT_TAIL))
-            tail = fh.read().decode("utf-8", errors="replace").splitlines()
+            tail = fh.read().decode("utf-8", errors="replace").split("\n")
     except OSError:
         return None
     for line in reversed(tail):
@@ -5347,7 +5449,7 @@ def transcript_context(session_id: str) -> tuple[float, int, str] | None:
         try:
             tokens = sum(int(u.get(k) or 0) for k in
                          ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if tokens > 0:
             return mtime, tokens, str(e.get("timestamp") or "")
@@ -5510,7 +5612,7 @@ def take_snapshot(host: str, seat_list: list[str], models: dict[str, str]) -> di
                                                  if by_pid.get(p, {}).get("version")})}
         before = old_seats.get(name) if isinstance(old_seats.get(name), dict) else {}
         if state == "live":
-            seats[name].update(activity_fields([by_pid[p] for p, _s, _d in entries], unread_records, before, taken, t))
+            seats[name].update(activity_fields(seat_records(name, records, listed), unread_records, before, taken, t))
         elif state == "unknown":
             # A pass that could not read the sources forgets nothing about the seat's spells.
             fields = activity_fields([], unread_records, before, taken, t)

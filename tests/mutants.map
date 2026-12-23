@@ -11,6 +11,7 @@ tests/test-image-bump.py                private_dot_local/bin/executable_image-b
 # unread=19: the _off(...) rows, which a helper builds, so the check lists them and cannot read them.
 tests/test-fleet-canonicals-requests.py private_dot_local/bin/executable_fleet-canonicals-queue    list MUTANTS name={0} find={2} count=once unread=20
 tests/test-fleet-canonicals-requests.py private_dot_local/bin/executable_fleet-wait                  list WAIT_MUTANTS name={0} find={2} count=once
+tests/test-fleet-canonicals-requests.py private_dot_local/bin/executable_fleet-canonicals              list TOOL_MUTANTS name={0} find={2} count=once
 # mutant(tmp, name, anchor, inserted): asserts the anchor occurs once.
 tests/test-mise-fleet-trust.py          private_dot_local/bin/executable_mise-fleet-trust          call mutant name={1} find={2} count=once
 # mutant <label> <tag> [args]: sed "s/bad $tag /: /g", so the tag's text must be there at least once.

@@ -6270,11 +6270,11 @@ def make_mutant(directory, find, replace, src=None):
     # One directory per mutant: Python caches a module's bytecode by path, size and modification
     # time to the second, so two mutants of the same size at one path could run the first's code.
     path = directory / (src.name if src != QUEUE_SRC else "fleet-canonicals-queue-mutant")
-    path.write_text(mutated)
-    shutil.copymode(src, path)
     if src != QUEUE_SRC:            # it loads the queue from beside itself
         shutil.copy2(QUEUE_SRC, directory / "executable_fleet-canonicals-queue")
-    place_siblings(directory)
+    place_siblings(directory)       # first: a mutant of one of them must not be written over
+    path.write_text(mutated)
+    shutil.copymode(src, path)
     return path
 
 
@@ -6871,6 +6871,99 @@ MUTANTS = [
     ("compact-summary", "a compaction's resume turn counts as a typed prompt",
      ' or e.get("isCompactSummary")', "",
      "test_presence_a_compactions_resume_entry_alone_sets_no_mark_and_no_hold[as-seen]"),
+    ('display-splitlines', 'the display cuts a transcript line at a separator inside a string',
+     'split("\\n")\n    except OSError:\n        return None\n    while lines', 'splitlines()\n    except OSError:\n        return None\n    while lines',
+     'test-fleet-canonicals-activity.py::test_a_separator_inside_a_string_cuts_no_transcript_line[u2028]'),
+    ('context-splitlines', 'the context figure cuts a transcript line at a separator',
+     'TRANSCRIPT_TAIL))\n            tail = fh.read().decode("utf-8", errors="replace").split("\\n")', 'TRANSCRIPT_TAIL))\n            tail = fh.read().decode("utf-8", errors="replace").splitlines()',
+     'test-fleet-canonicals-activity.py::test_a_separator_inside_a_reply_does_not_hide_its_context_figure'),
+    ('context-overflow', 'a token count that is no number ends the snapshot',
+     '(TypeError, ValueError, OverflowError)', '(TypeError, ValueError)',
+     'test-fleet-canonicals-activity.py::test_a_token_count_that_is_no_number_ends_no_snapshot'),
+    ('torn-newest-line', 'the line before an unparsed newest line reads as the last turn',
+     'if i == 0:\n                raise NewestLineUnparsed', 'if False:\n                raise NewestLineUnparsed',
+     'test-fleet-canonicals-activity.py::test_a_newest_line_that_cannot_be_parsed_reads_unknown[half-written]'),
+    ('torn-cause', 'an unparsed newest line is not named',
+     'if ev["torn"]:', 'if False:',
+     'test-fleet-canonicals-activity.py::test_a_newest_line_that_cannot_be_parsed_reads_unknown[half-written]'),
+    ('torn-subagent', 'a half-written subagent line leaves the earlier reply to finish it',
+     'return False        # the newest line is being written', 'continue            # the newest line is being written',
+     'test-fleet-canonicals-activity.py::test_a_subagent_whose_newest_line_is_half_written_is_not_finished'),
+    ('message-shape', 'a message that is no object ends the pass',
+     'content = message.get("content") if isinstance(message, dict) else None', 'content = (message or {}).get("content")',
+     'test-fleet-canonicals-activity.py::test_an_odd_line_in_another_seats_transcript_ends_no_pass[message-a-string]'),
+    ('deep-prompt-line', 'a line too deep to parse ends the pass in the prompt scan',
+     'except (ValueError, RecursionError):\n            continue\n        if not isinstance(e, dict) or not typed_prompt_text', 'except ValueError:\n            continue\n        if not isinstance(e, dict) or not typed_prompt_text',
+     'test-fleet-canonicals-activity.py::test_an_odd_line_in_another_seats_transcript_ends_no_pass[too-deep]'),
+    ('deep-turn-line', 'a line too deep to parse ends the pass in the turn check',
+     'except RecursionError:\n            return None', 'except ZeroDivisionError:\n            return None',
+     'test-fleet-canonicals-activity.py::test_an_odd_line_in_the_seats_own_transcript_ends_no_pass[too-deep]'),
+    ('reply-shape', 'a reply whose message is no object ends the pass',
+     'if not isinstance(message, dict):\n                return None', 'if False:\n                return None',
+     'test-fleet-canonicals-activity.py::test_an_odd_reply_in_the_seats_transcript_refuses_its_stop_and_ends_no_pass[a-string]'),
+    ('deep-start-line', "a line too deep to parse ends the reading of a transcript's start",
+     '(ValueError, AttributeError, RecursionError)', '(ValueError, AttributeError)',
+     'test-fleet-canonicals-activity.py::test_a_line_too_deep_to_parse_ends_no_reading_of_the_handoff_check'),
+    ('deep-calls-line', 'a line too deep to parse ends the count of tool calls',
+     'except (ValueError, RecursionError):\n                    continue\n                if not isinstance(d, dict)', 'except ValueError:\n                    continue\n                if not isinstance(d, dict)',
+     'test-fleet-canonicals-activity.py::test_a_line_too_deep_to_parse_ends_no_reading_of_the_handoff_check'),
+    ('presence-per-seat', "one seat's unreadable transcript ends the pass",
+     'unread.add(name)\n                continue', 'raise',
+     'test-fleet-canonicals-activity.py::test_another_seats_unreadable_transcript_stops_no_request'),
+    ('presence-unread-refuses', 'a seat whose transcript failed to read is stopped',
+     'if req["name"] in P.unread:', 'if False:',
+     'test-fleet-canonicals-activity.py::test_a_seats_own_unreadable_transcript_refuses_its_stop[by-the-hub]'),
+    ('recent-unread', 'the human-recent check ends the pass on a read that fails',
+     'except OSError:\n        return (f"', 'except ZeroDivisionError:\n        return (f"',
+     'test-fleet-canonicals-activity.py::test_the_human_recent_check_refuses_a_transcript_it_cannot_read'),
+    ('user-active-unread', 'status ends on a transcript that fails to read',
+     'except OSError:\n        return "user-active ?"', 'except ZeroDivisionError:\n        return "user-active ?"',
+     'test-fleet-canonicals-activity.py::test_status_reads_every_seat_beside_an_unreadable_transcript'),
+    ('lost-beside-a-hit', 'another folder that cannot be read spoils a found transcript',
+     'if hits:\n        lost = ""', 'if False:\n        lost = ""',
+     'test-fleet-canonicals-activity.py::test_a_folder_that_cannot_be_read_changes_nothing_for_a_transcript_that_was_found'),
+    ('lost-folder-named', 'the folder that cannot be read is not named',
+     'return f": \'{where}\' under', 'return f": a place under',
+     'test-fleet-canonicals-activity.py::test_a_folder_that_could_hold_the_transcript_is_named[idle]'),
+    ('lost-subagent-folder-named', 'a subagent folder that cannot be read is not named',
+     ' + folder_cause(ev["unread_at"])', '',
+     'test-fleet-canonicals-activity.py::test_a_folder_that_could_hold_the_transcript_is_named[waiting]'),
+    ('session-folder-unread', 'a session folder that cannot be read hides its subagents',
+     'unread.append(str(root))\n', 'pass\n',
+     'test-fleet-canonicals-activity.py::test_a_session_folder_that_cannot_be_read_never_reads_idle'),
+    ('lost-beside-folder', 'a session folder with no transcript that cannot be read is passed over',
+     'lost = lost or str(folder / session_id / "subagents")', 'pass',
+     'test-fleet-canonicals-activity.py::test_a_session_folder_that_cannot_be_read_is_named_without_a_transcript'),
+    ('lost-root', 'a transcripts root that cannot be read is not named',
+     'return [], [], str(TRANSCRIPTS)', 'return [], [], ""',
+     'test-fleet-canonicals-activity.py::test_a_transcripts_root_that_cannot_be_read_is_named'),
+    ('subagents-alone', 'subagents with no main transcript are not seen',
+     'beside.append(path)', 'pass',
+     'test-fleet-canonicals-activity.py::test_subagent_transcripts_with_no_main_transcript_are_not_idle[unfinished]'),
+    ('subagents-alone-cause', 'subagents with no main transcript are not named',
+     'if ev["alone"]:', 'if False:',
+     'test-fleet-canonicals-activity.py::test_subagent_transcripts_with_no_main_transcript_are_not_idle[unfinished]'),
+    ('no-record-cause', 'a live seat with no process record names no cause',
+     'if not records:\n        cause', 'if False:\n        cause',
+     'test-fleet-canonicals-activity.py::test_a_live_seat_with_no_process_record_names_the_cause'),
+    ('shell-ignores-the-turn', 'a shell record reads tasks whatever the turn says',
+     '    # A `shell` record says', '    if status == "shell":\n        return "tasks", ""\n    # A `shell` record says',
+     'test-fleet-canonicals-activity.py::test_a_shell_record_beside_a_turn_with_no_end_reads_as_the_turn_does[5-working]'),
+    ('shell-ended-is-tasks', 'a shell record beside an ended turn reads idle',
+     'rest = "tasks" if status == "shell" or ', 'rest = "tasks" if ',
+     'test-fleet-canonicals-activity.py::test_shell_is_tasks'),
+    ('shell-dates-work', "a shell record's time dates the start of work",
+     'in ("idle", "shell"):', 'in ("idle",):',
+     'test-fleet-canonicals-activity.py::test_a_shell_records_time_never_dates_the_start_of_work'),
+    ('record-name', 'a record named with a superscript ends the pass',
+     'if not re.fullmatch(r"[0-9]{1,9}", path.stem):', 'if not path.stem.isdigit():',
+     'test-fleet-canonicals-activity.py::test_an_odd_record_name_ends_no_pass[superscript]'),
+    ('one-pid-snapshot', 'of two record files with one pid the last shows',
+     'activity_fields(seat_records(name, records, listed),', 'activity_fields([by_pid[p] for p, _s, _d in entries],',
+     'test-fleet-canonicals-activity.py::test_two_record_files_with_one_pid_read_as_the_busier'),
+    ('one-pid-notice', 'the notice takes the last of two record files with one pid',
+     'live = seat_records(name, records, listed)\n', 'live = [{d["pid"]: d for _f, d in records}[p] for p, _s, _d in live_pid_entries(name, records, listed)]\n',
+     'test-fleet-canonicals-activity.py::test_the_notice_takes_the_busier_of_two_record_files'),
 ]
 
 
@@ -6892,13 +6985,26 @@ WAIT_MUTANTS = [
 ]
 
 
+# The same for `fleet-canonicals` itself.
+TOOL_MUTANTS = [
+    ("user-active-unread-many", "status ends on an unreadable transcript of a seat with several sessions",
+     "            except OSError:\n                return \"  user-active ?\"",
+     "            except ZeroDivisionError:\n                return \"  user-active ?\"",
+     "test-fleet-canonicals-activity.py::test_status_reads_every_seat_beside_an_unreadable_transcript"),
+]
+
+# The programs beside the queue that have breaks: the list, the file, and the variable that names the copy.
+BESIDE = ((WAIT_MUTANTS, "executable_fleet-wait", "FLEET_WAIT_BIN"),
+          (TOOL_MUTANTS, "executable_fleet-canonicals", "FLEET_CANONICALS_UNDER_TEST"))
+
+
 @pytest.mark.mutant
-@pytest.mark.parametrize("name,description,find,replace,test", MUTANTS + WAIT_MUTANTS,
-                         ids=[m[0] for m in MUTANTS + WAIT_MUTANTS])
+@pytest.mark.parametrize("name,description,find,replace,test", MUTANTS + WAIT_MUTANTS + TOOL_MUTANTS,
+                         ids=[m[0] for m in MUTANTS + WAIT_MUTANTS + TOOL_MUTANTS])
 def test_mutant_is_caught(mutant_dir, name, description, find, replace, test):
-    src = BIN / "executable_fleet-wait" if name in [m[0] for m in WAIT_MUTANTS] else None
-    mutant = make_mutant(mutant_dir, find, replace, src)
-    queue, extra = (QUEUE_SRC, {"FLEET_WAIT_BIN": str(mutant)}) if src else (mutant, None)
+    beside = next(((BIN / file, var) for table, file, var in BESIDE if name in [m[0] for m in table]), None)
+    mutant = make_mutant(mutant_dir, find, replace, beside[0] if beside else None)
+    queue, extra = (QUEUE_SRC, {beside[1]: str(mutant)}) if beside else (mutant, None)
     status, output = run_one_test(test, queue, mutant_dir, extra)
     judge_mutant(status, output, name, description, test)
 
