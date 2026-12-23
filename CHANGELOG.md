@@ -30,6 +30,19 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (a merge commit or a change in whitespace keeps a branch; nothing to do)
+
+Nothing to do. An apply deploys both tools together, and `git-branch-gone` needs `worktree-removable`
+beside it.
+
+- **`git-branch-gone`.** Its `git cherry` test now counts only where two more things hold. The branch has no
+  merge commit that the integration branch lacks. Each commit's patch id is on the integration branch when
+  whitespace counts. Before, `--delete` could delete a conflict's resolution, an edit made in a merge, or a
+  change of indentation. The ancestor test and the merge-tree test are unchanged.
+- **Refusals.** A refusal over such a merge commit names it and leaves the deletion to a person.
+  `worktree-removable` names it too in the reason it keeps a worktree.
+- **`fleet-readout unlanded`** lists such a branch again, because it runs the same test.
+
 ## 2026-12-23 (a seat's idleness is seen, explained and reported, and so is a branch that waits; nothing to do)
 
 Nothing to do. The session snapshot's timer records the new keys once the apply has run.

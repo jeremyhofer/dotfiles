@@ -229,6 +229,31 @@ def picked(w, repo):
     w.forge(repo, "main", w.commit(repo, [main], {"picked": "changed since\n"}))
 
 
+def merged_with_an_edit(w, repo):
+    """origin/merged holds a commit and then a merge of origin/main with an edit made in the merge itself;
+    origin/main then took the commit as the same patch."""
+    one = w.commit(repo, ["refs/remotes/origin/main"], {"merged": "work\n"})
+    other = w.commit(repo, ["refs/remotes/origin/main"], {"other": "main moved\n"})
+    w.forge(repo, "merged", w.commit(repo, [one, other], {"other": "main moved\n", "in-the-merge": "only here\n"}))
+    w.forge(repo, "main", w.commit(repo, [other], {"merged": "work\n"}, at=T - HOUR))
+
+
+def test_a_branch_with_content_only_in_a_merge_commit_is_listed(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    merged_with_an_edit(w, a)
+    out = w.out()
+    assert line(out, "merged") and "left out, integrated" not in out
+
+
+def test_a_branch_that_differs_from_the_default_in_whitespace_alone_is_listed(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    w.forge(a, "indented", w.commit(a, ["refs/remotes/origin/main"], {"code": "if x:\n    y()\n    z()\n"}))
+    w.forge(a, "main", w.commit(a, ["refs/remotes/origin/main"], {"code": "if x:\n    y()\nz()\n"},
+                                at=T - HOUR))
+    out = w.out()
+    assert line(out, "indented") and "left out, integrated" not in out
+
+
 def test_a_branch_the_default_branch_already_holds_is_left_out_and_counted(w):
     a = w.repo("alpha", canonical="alpha-canonical")
     squashed(w, a)
@@ -277,8 +302,8 @@ def failing_git(w, word):
 
 
 @pytest.mark.parametrize("word,make,branch", [
-    ("cherry", picked, "picked"), ("merge-tree", squashed, "squashed"), ("^{tree}", squashed, "squashed"),
-], ids=["cherry", "merge-tree", "tree"])
+    ("cherry", picked, "picked"), ("--merges", picked, "picked"), ("merge-tree", squashed, "squashed"), ("^{tree}", squashed, "squashed"),
+], ids=["cherry", "merges", "merge-tree", "tree"])
 def test_a_git_error_in_a_test_never_counts_as_integrated(w, word, make, branch):
     a = w.repo("alpha", canonical="alpha-canonical")
     make(w, a)
@@ -315,6 +340,32 @@ def test_without_git_branch_gones_code_it_says_so_and_lists_nothing(w):
     del w.env["FLEET_BRANCH_GONE_TOOL"]
     p = w.run(tool=w.tmp / "alone" / "fleet-readout")
     assert p.returncode == 2 and p.stdout == "" and "git-branch-gone is not installed" in p.stderr, p.stderr
+
+
+def test_without_worktree_removables_code_it_says_so_and_lists_nothing(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    w.pushed(a, "feat")
+    (w.tmp / "alone").mkdir()
+    shutil.copy(GONE_TOOL, w.tmp / "alone" / "git-branch-gone")
+    w.env["FLEET_BRANCH_GONE_TOOL"] = str(w.tmp / "alone" / "git-branch-gone")
+    p = w.run()
+    assert p.returncode == 2 and p.stdout == "" and "worktree-removable is not installed" in p.stderr, p.stderr
+
+
+def test_a_missing_object_is_not_fetched_to_compare_a_picked_commit(w):
+    a = w.repo("alpha", canonical="alpha-canonical")
+    picked(w, a)
+    w.write_record()
+    assert "1 branch left out" in w.out()
+    copy = w.tmp / "promisor"
+    shutil.copytree(a, copy)
+    for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "lazy"),
+                       ("remote.lazy.url", str(copy)), ("remote.lazy.promisor", "true")):
+        w.git(a, "config", key, value)
+    blob = w.git(a, "rev-parse", "refs/remotes/origin/picked:picked")
+    (a / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    w.git(copy, "config", "uploadpack.allowAnySHA1InWant", "true")
+    assert line(w.out(), "picked")
 
 
 # -- 2c: a branch another waiting branch contains ------------------------------------------------
