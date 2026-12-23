@@ -7,7 +7,7 @@
 #
 # The checking is `python39-lint` (private_dot_local/bin/executable_python39-lint), the tool any
 # repository's hook can call; its header lists what it refuses and why, and tests/test-python39-lint.py
-# holds each check. This test selects which of this repository's files to hand it.
+# holds each check. tests/small_env.py is checked too: it starts every suite. This test selects which of this repository's files to hand it.
 #
 # PY39_FILES overrides the files checked, so a known-bad copy can be run to see the test fail.
 set -eu
@@ -20,7 +20,7 @@ if [ -n "${PY39_FILES:-}" ]; then
 else
   # Both shebangs: a tool that must not resolve python3 through PATH names /usr/bin/python3.
   files=$(grep -lE '^#!/usr/bin/(env )?python3' "$here"/private_dot_local/bin/executable_* 2>/dev/null || true)
-  files="$files $here/tests/apply-suites.py $here/tests/seed-uv-cache.py $here/setup/overlay-doctor"
+  files="$files $here/tests/apply-suites.py $here/tests/seed-uv-cache.py $here/tests/small_env.py $here/setup/overlay-doctor"
 fi
 [ -n "$files" ] || { echo "FAIL: no Python tools found to check" >&2; exit 1; }
 
