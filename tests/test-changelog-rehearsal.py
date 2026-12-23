@@ -48,7 +48,10 @@ class World:
         tool.chmod(0o755)
         (root / "roster").write_text(SEAT + "\n")
         (root / "gitconfig").write_text("[user]\n name = t\n email = t@example.invalid\n"
-                                        "[commit]\n gpgsign = false\n[init]\n defaultBranch = main\n")
+                                        "[commit]\n gpgsign = false\n[init]\n defaultBranch = main\n"
+                                        # A commit starts maintenance in the background, whose lock file
+                                        # would come and go between two listings.
+                                        "[maintenance]\n auto = false\n[gc]\n auto = 0\n")
         self.env = {"PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(self.home),
                     "TMPDIR": str(self.tmp), "XDG_CONFIG_HOME": str(self.home / "config"),
                     "XDG_STATE_HOME": str(self.home / "state-home"), "XDG_RUNTIME_DIR": str(self.tmp),
@@ -231,6 +234,36 @@ def test_the_rehearsal_stops_where_the_copy_leads_out(tmp_path, made, shell, arr
     p = w.rehearse(shell)
     assert originals() == before, p.stdout + p.stderr
     assert p.returncode != 0 and "stopped" in p.stderr and "placed" not in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_the_rehearsal_stops_where_the_refs_are_kept_outside(tmp_path, made, shell):
+    """No link shows this one: the repository's own config names the folder its refs are in. A Git that does
+    not know the setting refuses the repository, which stops the block too."""
+    w = World(tmp_path)
+    made.append(w)
+    refs = w.root / "refs kept elsewhere"
+    refs.mkdir()
+    shutil.copy(w.repo / ".git" / "HEAD", refs / "HEAD")
+    shutil.copytree(w.repo / ".git" / "refs", refs / "refs")
+    config = str(w.repo / ".git" / "config")
+    w.git(w.root, "config", "--file", config, "core.repositoryFormatVersion", "1")
+    w.git(w.root, "config", "--file", config, "extensions.refStorage", f"files://{refs}")
+    w.kept.append(refs)
+    before = w.listing()
+    p = w.rehearse(shell)
+    assert w.listing() == before, p.stdout + p.stderr
+    assert p.returncode != 0 and "placed" not in p.stdout, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_the_rehearsal_takes_the_handoffs_folder_as_a_path_inside_the_repository(tmp_path, made, shell):
+    w = World(tmp_path)
+    made.append(w)
+    w.folder = str(w.repo / "handoffs")
+    before = w.listing()
+    p = w.rehearse(shell)
+    assert w.listing() == before and p.returncode != 0 and "placed" not in p.stdout, p.stdout + p.stderr
 
 
 if __name__ == "__main__":

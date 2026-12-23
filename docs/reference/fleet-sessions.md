@@ -433,7 +433,7 @@ than the launch directory and its repository root.
    that named the staging copy at that file, keeping its `set-at` (a fresh stamp would let the next
    `refresh` accept a handoff that does not describe the successor's work). It reports
    `NOT-PLACED` for a handoff the repository's commit gate refused, or whose `<name>.md` has
-   uncommitted changes, and for every later handoff of the same seat staged beside it, and
+   uncommitted changes or is untracked, and for every later handoff of the same seat staged beside it, and
    `NEEDS-JUDGMENT` for a staged file that is not a canonical's dated handoff; either leaves exit
    status 1, and the file in staging. A handoff placed under its dated name before there was one
    file for each seat stays there; a staged copy of it edited since (content in no commit of the

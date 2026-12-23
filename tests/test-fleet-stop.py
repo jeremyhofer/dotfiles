@@ -666,8 +666,12 @@ def test_any_link_under_a_seats_name_is_not_clear_and_jeremy_mends_it(fleet, tmp
     assert "x-canonical mends it" not in fleet.run("check", "--repo", "a").stderr
 
 
-def test_a_plain_file_in_the_root_reads_as_before(fleet):
-    (fleet.req / "audit.jsonl").write_text("{}\n")
+@pytest.mark.parametrize("linked", [False, True])
+def test_the_runners_log_in_the_root_is_no_seats_folder(fleet, tmp_path, linked):
+    log = tmp_path / "a-log" if linked else fleet.req / "audit.jsonl"
+    log.write_text("{}\n")
+    if linked:
+        os.symlink(log, fleet.req / "audit.jsonl")
     r = fleet.run("check", "--repo", "a")
     assert r.returncode == 0 and "cannot be read" not in r.stderr, r
 

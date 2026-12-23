@@ -132,16 +132,19 @@ character added, and one launched before this change under standing stops.
 chain, so no handoff names the one it replaces. The pointer file keeps its `set-at` stamp and names that path.
 
 - `stage` no longer asks for a `Supersedes` line, and `place` no longer reports `BROKEN-CHAIN`; `place --accept-broken-chain` is
-  removed. A later handoff of a seat whose earlier one was refused stays in staging (`NOT-PLACED`), so an older park never
-  replaces a newer one. `status` marks an unplaced handoff `SUPERSEDED` when a later one of the same seat is staged too.
+  removed. A later handoff of a seat whose earlier one was refused stays in staging (`NOT-PLACED`), so an older park doesn't
+  replace a newer one in that run. `status` marks an unplaced handoff `SUPERSEDED` when a later one of the same seat is staged too.
   Every other check of `stage` stays, and `place --seat` still places one seat's handoffs.
 - Handoffs placed earlier keep their dated names, and a pointer that names one still resolves. Nothing is renamed or deleted.
 - The freshness gate (`up`, `down`, `refresh`, `follow`) dates `<seat>.md` by the staged name in its placement commit, else
   by a staged copy with the same content, else by its latest commit, never by the commit that first added the file.
   A newer handoff placed as `<seat>.md` refuses a pointer at an older one. With `place-commit` off, `place` no longer
-  places an older staged handoff over a newer one.
+  places an older staged handoff over a newer one. One case is left: an older handoff can replace a newer one after a
+  commit made by hand with `place-commit` off, once it is turned on. Git keeps both.
 - `place` and the follows record never write through a link: `place` leaves such a `<seat>.md` or pointer as it is and says
   so, and `status` reads no follows record that is a link or a special file.
+- With `place-commit` on, `place` leaves a `<seat>.md` that Git does not track as it is, and says so. With it off, `place`
+  replaces the file, uncommitted text included.
 - `stage` records a park's "What follows this park" line in `$FLEET_STATE/<seat>.follows`. `fleet-canonicals status` adds
   `[follows: back at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]` to a stopped seat. A refresh shows nothing.
 - **ACTION, where the handoffs repository gates its commits:** the gate now sees a changed file where it saw a new one. A check that
@@ -168,6 +171,8 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
     cp -a "$common/." "$copy/repo/.git" &&
     links=$(find "$copy/state" "$copy/repo/.git" -path "$copy/repo/.git/hooks" -prune -o -type l -print) &&
     { [ -z "$links" ] || { printf 'stopped: a write could follow a link:\n%s\n' "$links" >&2; false; }; } &&
+    { case "$(git config --file "$copy/repo/.git/config" --get extensions.refStorage)" in *:*) false ;; esac ||
+      { echo 'stopped: the repository keeps its refs in another folder' >&2; false; }; } &&
     cp "$own/HEAD" "$own/index" "$copy/repo/.git/" &&
     rm -rf "$copy/repo/.git/worktrees" "$copy/repo/.git/config.worktree" &&
     { [ ! -f "$own/config.worktree" ] || cp "$own/config.worktree" "$copy/repo/.git/"; } &&
@@ -184,10 +189,11 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
       FLEET_PLACE_COMMIT=true fleet-canonicals place
   ```
 
-  Fill in the two names with full paths and no `~`. The block follows a link to the repository or to
-  `$FLEET_STATE`. It stops before `place` where a link in the copied state, in the copy's `.git` outside
-  `hooks`, or in the handoffs folder's path could lead a write out of the copy. A linked `hooks` folder is
-  allowed. The repository's hooks run on the commit, and the block doesn't confine what they write. A
+  Fill in the repository as a full path with no `~`, and the handoffs folder as a path inside it, such as
+  `docs/handoffs`. The block follows a link to the repository or to `$FLEET_STATE`. It stops before `place`
+  where a link in the copied state, in the copy's `.git` outside `hooks`, or in the handoffs folder's path
+  could lead a write out of the copy. It also stops where `extensions.refStorage` names another folder for the
+  refs. A linked `hooks` folder is allowed. The repository's hooks run on the commit, and the block doesn't confine what they write. A
   pointer in the copied state still names the real staging folder. `place` leaves that pointer and the
   staged copy as they are, and writes nothing through it.
 
