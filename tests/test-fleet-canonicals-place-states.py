@@ -90,7 +90,9 @@ class World:
         return subprocess.run(["git", "-C", str(self.repo), *args], env=env, check=True,
                               capture_output=True, text=True).stdout
 
-    def hand_commit(self, body: str, date=BEFORE, message="docs(handoffs): by hand") -> None:
+    def hand_commit(self, body: str, date=None, message="docs(handoffs): by hand") -> None:
+        # A commit in place's own form is dated as place would date it: after the stamps it names.
+        date = date or ("2026-09-28T00:00:00" if "placed: " in message else BEFORE)
         self.one.write_text(body)
         self.git("add", "--", str(self.one))
         self.git("commit", "-q", "-m", message, date=date)
@@ -420,19 +422,35 @@ def test_one_typo_fix_gives_one_verdict_and_one_command_that_keeps_the_stamp(mak
     assert both(w)[0] == 0
 
 
-def test_the_file_being_newer_is_settled_without_a_new_stamp(make):
+NOTE = "> **SUPERSEDED**\n"
+
+
+def test_the_file_being_newer_is_settled_by_marking_the_staged_copies(make):
     w = make()
     w.stage(P1, P2)
     w.point_at(w.staging / P2)
     w.hand_commit(HAND, date=AFTER)
     rc, o = both(w)
-    keep = command(o, "fleet-canonicals place --seat alpha-canonical --keep")
-    rc, o = w.place(*shlex.split(keep)[2:])
-    assert rc == 0 and w.one.read_text() == HAND, o
-    assert w.pointer().read_text() == "%s\n# set-at 5\n" % w.one, o
-    assert sorted(f.name for f in (w.staging / "aside").iterdir()) == [P1, P2], o
+    assert rc == 1 and "--keep" not in o, o
+    listed = re.search(r"at the top of (.*?), and run `", o).group(1)
+    for path in shlex.split(listed.replace(" and ", " ")):
+        Path(path).write_text(NOTE + Path(path).read_text())
+    words = shlex.split(command(o, "fleet-canonicals handoff"))[1:]
+    p = subprocess.run([str(TOOL)] + words, env=w.env, capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
     rc, o = both(w)
     assert rc == 0 and not refusing(o) and w.one.read_text() == HAND, o
+    assert w.pointed() == str(w.one) and os.path.exists(w.pointed()), o
+
+
+def test_with_no_file_only_the_route_that_works_is_printed(make):
+    w = make()
+    w.stage(P2)
+    w.hand_commit(HAND)
+    w.git("rm", "-q", "--", str(w.one))
+    w.git("commit", "-q", "-m", "drop it", date=AFTER)
+    rc, o = both(w)
+    assert rc == 1 and "--over" in o and "SUPERSEDED" not in o, o
 
 
 def test_an_old_superseded_copy_and_a_typo_fix_are_no_fault(make):
@@ -463,7 +481,7 @@ def test_only_the_seats_own_placed_line_counts(make):
     w = make()
     w.stage(P2)
     other = "2026-10-01-1200-beta-canonical-park.md"
-    w.hand_commit(HAND, message="docs(handoffs): two seats\n\nplaced: %s\nplaced: %s" % (P1, other))
+    w.hand_commit(HAND, message="docs(handoffs): place two seats\n\nplaced: %s\nplaced: %s" % (P1, other), date="2026-10-02T00:00:00")
     rc, o = both(w)
     assert rc == 0 and w.one.read_text() == text(P2), o
 
@@ -532,7 +550,7 @@ def test_text_only_git_add_holds_is_named_and_kept(make):
 
 
 @pytest.mark.parametrize("other", ["commits", "writes"])
-def test_a_failed_commit_leaves_what_another_run_wrote(make, other):
+def test_a_failed_commit_takes_back_its_write_unless_head_moved(make, other):
     w = make()
     w.hand_commit("an earlier text\n")
     w.stage(P2)
@@ -551,7 +569,123 @@ def test_a_failed_commit_leaves_what_another_run_wrote(make, other):
     (shim / "git").chmod(0o755)
     w.env["PATH"] = "%s%s%s" % (shim, os.pathsep, w.env["PATH"])
     rc, o = w.place()
-    assert rc == 1 and "left as it is" in o and w.one.read_text() == text(P3), o
+    want = text(P3) if other == "commits" else "an earlier text\n"
+    assert rc == 1 and w.one.read_text() == want, o
+
+
+def hook(w, body: str) -> None:
+    path = w.root / "hooks" / "pre-commit"
+    path.write_text("#!%s\nimport subprocess, sys\nONE = %r\n%s" % (sys.executable, str(w.one), body))
+    path.chmod(0o755)
+
+
+def test_a_hook_that_rewrites_and_refuses_leaves_file_and_index_as_they_were(make):
+    w = make()
+    w.hand_commit("an earlier text\n")
+    w.stage(P2)
+    hook(w, "open(ONE, 'a').write('reformatted\\n')\nsys.exit(1)\n")
+    rc, o = w.place()
+    assert rc == 1 and w.one.read_text() == "an earlier text\n", o
+    assert w.git("status", "--porcelain") == "", w.git("status", "--porcelain")
+    (w.root / "hooks" / "pre-commit").unlink()
+    rc, o = w.place()
+    assert rc == 0 and w.one.read_text() == text(P2), o
+
+
+def test_a_hook_that_reformats_and_succeeds_is_placed_once(make):
+    w = make()
+    w.stage(P2)
+    os.utime(w.staging / P2, (1, 1))     # staged before the second it is placed in
+    w.point_at(w.staging / P2)
+    hook(w, "open(ONE, 'a').write('reformatted\\n')\nsubprocess.run(['git', 'add', ONE], check=True)\n")
+    assert w.place()[0] == 0
+    head = w.git("rev-parse", "HEAD")
+    w.point_at(w.staging / P2)
+    for _ in range(2):
+        rc, o = both(w)
+        assert rc == 0 and w.git("rev-parse", "HEAD") == head, o
+    assert "UNPLACED" not in w.status()[1]
+
+
+@pytest.mark.parametrize("message", ["notes on a commit\n\nplaced: {0}",
+                                     "docs(handoffs): place {0} from staging\n\nplaced: {0}"],
+                         ids=["quoted", "stamped-after-the-commit"])
+def test_a_placed_line_that_place_did_not_write_marks_nothing_old(make, message):
+    w = make()
+    wrong = "2030-06-01-1200-alpha-canonical-park.md"
+    w.hand_commit(HAND, message=message.format(wrong), date="2026-09-01T00:00:00")
+    w.stage(P2)
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(P2), o
+
+
+def test_a_reverted_handoff_staged_again_is_placed(make):
+    w = make()
+    parked(w, P1, P2)
+    w.git("revert", "--no-edit", "HEAD", date=BEFORE)
+    assert w.one.read_text() == text(P1)
+    (w.staging / P3).write_text(text(P2))
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(P2), o
+
+
+def test_a_refused_newest_whose_text_is_in_history_is_not_pruned(make):
+    w = make()
+    parked(w, P1, P2)
+    w.git("revert", "--no-edit", "HEAD", date=BEFORE)
+    (w.staging / P3).write_text(text(P2))
+    w.refuse_commits_of("text of " + P2)
+    rc, o = w.place()
+    assert rc == 1 and (w.staging / P3).exists() and w.one.read_text() == text(P1), o
+
+
+def test_a_file_deleted_but_committed_is_written_again_without_a_commit(make):
+    w = make()
+    w.stage(P2)
+    w.hand_commit(text(P2))
+    w.one.unlink()
+    head = w.git("rev-parse", "HEAD")
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(P2) and w.git("rev-parse", "HEAD") == head, o
+
+
+def test_control_characters_in_a_commit_message_stop_no_seat(make):
+    w = make()
+    w.hand_commit(HAND, message="odd \x02 subject \x03\x01\n\nbody \x02 \x03")
+    w.stage(P2)
+    other = "2026-09-27-1200-beta-canonical-park.md"
+    w.stage(other)
+    rc, o = both(w)
+    assert rc == 0 and "Traceback" not in o, o
+    assert w.one.read_text() == text(P2) and (w.dest / "beta-canonical.md").read_text() == text(other), o
+
+
+def test_an_edit_by_hand_after_a_hooks_rewrite_is_not_taken_for_it(make):
+    w = make()
+    w.stage(P2)
+    os.utime(w.staging / P2, (1, 1))
+    w.point_at(w.staging / P2)
+    hook(w, "open(ONE, 'a').write('reformatted\\n')\nsubprocess.run(['git', 'add', ONE], check=True)\n")
+    assert w.place()[0] == 0
+    w.one.write_text("edited by hand\n")
+    rc, o = both(w)
+    assert rc == 1 and "no commit and in no staged copy" in o, o
+
+
+def test_a_marked_newest_copy_leaves_the_next_one_as_the_candidate(make):
+    w = make()
+    w.stage(P1, P2)
+    (w.staging / P2).write_text(NOTE + text(P2))
+    rc, o = both(w)
+    assert rc == 0 and w.one.read_text() == text(P1), o
+
+
+def test_an_undeclared_seats_staged_files_are_each_named(make):
+    w = make()
+    names = ["2026-09-27-%s-gamma-canonical-park.md" % t for t in ("1100", "1200")]
+    w.stage(*names)
+    rc, o = both(w)
+    assert rc == 1 and all("NEEDS-JUDGMENT  %s" % n in o for n in names), o
 
 
 @pytest.mark.parametrize("commit", [True, False], ids=["on", "off"])
@@ -570,18 +704,15 @@ def test_a_file_holding_older_than_its_last_commit_is_said(make, commit):
 
 @pytest.mark.parametrize("before", [True, False], ids=["committed-before", "never-committed"])
 def test_a_commit_that_holds_older_text_than_it_names(make, before):
-    """What two runs at once can leave: one commits the text the other has just written."""
+    """What two runs at once can leave: one commits the text the other has just written. While the newer
+    one is staged, `place` writes it again."""
     w = make()
     w.stage(P1, P2)
+    os.utime(w.staging / P2, (1, 1))     # staged before the commit that names it
     for name in (P2, P1) if before else (P1,):
         w.hand_commit(text(name), message="docs(handoffs): place %s from staging\n\nplaced: %s" % (P2, P2))
-    if before:
-        rc, o = both(w)
-        assert rc == 1 and "older than %s" % P2 in o and w.one.read_text() == text(P1), o
-        assert "older than %s" % P2 in w.status()[1]
-        subprocess.run(command(o, "cp --"), shell=True, env=w.env, check=True)
-    else:
-        assert "UNPLACED  %s" % P2 in w.status()[1]
+    o = w.status()[1]
+    assert "UNPLACED  %s" % P2 in o and "older than %s" % P2 in o, o
     rc, o = both(w)
     assert rc == 0 and w.one.read_text() == text(P2), o
 

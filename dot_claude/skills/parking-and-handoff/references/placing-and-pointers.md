@@ -20,16 +20,18 @@ Open this when you are the hub, or you place, repair or re-stamp a pointer. Path
     in the requester's session before it writes the request, so a hub runs no `place` after it.
   - `--seat <name>` places only that seat's dated handoffs, and reports and prunes only those.
   - It never places an older staged handoff. `place` and `status` name the older ones, which stay in
-    staging. "Newest" is by the stamp in the name, and counts what `<name>.md` holds or held.
+    staging. "Newest" is by the stamp in the name, and counts the handoff in force. A staged copy
+    marked `> **SUPERSEDED**` or `> **PLACED**` is left out.
   - A newest one that the repository's gates refuse leaves the file and the pointer as they were
     (`NOT-PLACED`). Handoffs placed earlier under dated names stay where they are, and a pointer that
     names one still resolves.
   - It never replaces text that is in no commit and in no staged copy (`NOT-PLACED`). Run the command
     the line gives, which keeps the text aside, then `place` again.
   - Where the last commit of `<name>.md` names no handoff and is newer than the staged one, it cannot
-    tell which is newer (`NEEDS-JUDGMENT`). Read both. Then run the `--over` command to place the
-    staged one, or the `--keep` command to keep the file. Do not use `stage` for this: it restamps
-    the pointer.
+    tell which is newer (`NEEDS-JUDGMENT`), and the start gate refuses the seat. Read both.
+  - If the staged one is newer, run the `--over` command the line gives. Do not use `stage`.
+  - If the file is newer, mark the staged copies the line names with `> **SUPERSEDED**`. Then run its
+    `handoff --set` command, if it gives one.
   - `--dry-run` gives the same verdicts and exit status. A commit gate, a hook or a held lock can
     still refuse the real run.
   - It leaves files that are not a canonical's dated handoff for a judgment call (`NEEDS-JUDGMENT`).

@@ -134,7 +134,8 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
 - `stage` no longer asks for a `Supersedes` line, and `place` no longer reports `BROKEN-CHAIN`; `place --accept-broken-chain` is
   removed. Every other check of `stage` stays, and `place --seat` still places one seat's handoff.
 - `place` puts only the newest staged handoff of a seat in `<seat>.md`, never an older one. Older staged copies stay in
-  staging; `place` and `status` name them. A refused newest one leaves the file and the pointer as they were.
+  staging; `place` and `status` name them. A refused newest one leaves the file and the pointer as they were. A staged copy
+  marked `> **SUPERSEDED**` or `> **PLACED**` is left out, and the newest unmarked one is the candidate.
 - Handoffs placed earlier keep their dated names, and a pointer that names one still resolves. Nothing is renamed or deleted.
 - The freshness gate (`up`, `down`, `refresh`, `follow`) dates `<seat>.md` by the staged name in its placement commit, else
   by a staged copy with the same content, else by its latest commit, never by the commit that first added the file.
@@ -145,8 +146,10 @@ chain, so no handoff names the one it replaces. The pointer file keeps its `set-
   covers an untracked file, uncommitted edits, text added with `git add` and a half-written file. It says `NOT-PLACED`
   and gives the command that keeps the text aside.
 - **A later commit to `<seat>.md` that names no handoff stops a staged handoff until someone decides.** A typo fix or a
-  bulk reformat is such a commit. `place` says `NEEDS-JUDGMENT` and gives two commands: `--over` places the staged one,
-  `--keep` keeps the file. Neither restamps the pointer.
+  bulk reformat is such a commit. `place` says `NEEDS-JUDGMENT`, and `up`, `down` and `refresh` refuse the seat. If the
+  staged one is newer, run `place --seat <name> --over <commit>`. If the file is newer, mark the staged copy
+  `> **SUPERSEDED**`, and run `handoff <name> --set <seat>.md` where the pointer names it.
+- A `placed:` line counts only in a commit that `place` made, stamped no later than that commit.
 - `place --dry-run` gives the same verdicts and exit status as `place`. `status` also reports a `<seat>.md` that holds an
   older handoff than its last commit names, and a pointer at a missing `<seat>.md`.
 - `stage` records a park's "What follows this park" line in `$FLEET_STATE/<seat>.follows`. `fleet-canonicals status` adds
