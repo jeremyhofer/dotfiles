@@ -230,6 +230,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     place of the lock (`NOT WHOLE`) or cannot be checked (`NOT CHECKED`). It stops no
                     launch, refresh or queue run
                     (SANDBOX_LOCK_CMD names another program than `sandbox-lock`, for a test).
+                    A live seat's line ends with its activity and for how long, from the snapshot:
+                    `working 3m`, `tasks 5m` (its turn ended and its own subagent or background
+                    command still runs), `blocked 12m: permission prompt`, `idle 34m`, or
+                    `activity ?` where a source cannot be read. It changes no exit status.
                     A live seat's line also shows its context use and its
                     Claude Code build (`claude 2.1.319`), flagged VERSION-DIFFERS when that is
                     not the build `claude --version` reports (advisory: refresh the seat), and
@@ -273,6 +277,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     ended, or started after the session did, and then nothing is signaled); its temp
                     root is kept. A stopped session whose row `claude rm` cannot delete is reported
                     and exits 0.
+                    Run from a terminal, `down` and `refresh` first name each seat whose own subagent
+                    or background command still runs, which they end (`tasks <name> ...`).
   refresh [--dry-run] [--stub [reason] | --force [reason]] <name>
                     stop that canonical and start it again as the fleet record declares it,
                     verifying BETWEEN the halves that its row really went away. Pre-flights
@@ -489,7 +495,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     rather than refused; a pointer naming any other file is still refused.
 
   snapshot          write each seat's state (live, dead or unknown), and a live seat's context
-                    use, to $FLEET_STATE/sessions.json, from the sessions list, Claude Code's
+                    use and activity (working, tasks, blocked, idle or unknown, and since when),
+                    to $FLEET_STATE/sessions.json, from the sessions list, Claude Code's
                     pid records, the daemon roster and the transcripts. Run every 15 s OUTSIDE
                     every sandbox by fleet-canonicals-snapshot.timer (macOS: the
                     local.dotfiles.fleet-canonicals-snapshot LaunchAgent), which the machine's owner
@@ -679,7 +686,10 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     reports an override active), up/resume in an untrusted workspace,
                     and any verb for a name a live process holds that the sessions list omits.
                     A stop of a session that is working waits, queued, until it is idle or
-                    stale. So does a down or refresh of a session a human prompted within the last
+                    stale. A down or refresh also waits while the seat's own subagent or background
+                    command still runs after its turn (activity `tasks`). A seat's request for
+                    itself goes ahead then, once its turn has ended, and the result says that its
+                    running tasks end with it. So does a down or refresh of a session a human prompted within the last
                     5 minutes, unless the session recorded its handoff after that prompt: its last
                     typed prompt in the transcript is a stand-in for "a human is attached", a
                     signal that does not exist; replace it if one appears. A resume of a session still listed, in any state, is served only
@@ -2237,6 +2247,45 @@ def presence_notice(names: list, rows, verb: str) -> None:
                 "refused by it\n" % (name, name, age // 60, verb))
 
 
+def activity_suffix(name: str) -> str:
+    """What `status` adds to a live seat's line: its activity and for how long, and for a blocked seat
+    what it waits for, from the snapshot, which snapshot_gate has found fresh. "" for a seat that is not
+    live or a snapshot that records none. Every seat can write the file, so each value is checked."""
+    seat = seat_entry(name)
+    if not isinstance(seat, dict) or seat.get("state") != "live":
+        return ""
+    activity = seat.get("activity")
+    if activity == "unknown":
+        return "  activity ?"
+    if activity not in ("working", "tasks", "blocked", "idle"):
+        return ""
+    text = "  " + activity
+    since = seat.get("activitySince")
+    if is_number(since) and 0 < since < math.inf:
+        t = time.time()
+        text += " %dm" % ((t - min(since, t)) // 60)
+    q = queue_module()
+    waiting = q.one_line(seat.get("waitingFor")) if activity == "blocked" and q is not None else ""
+    return text + ": " + waiting if waiting else text
+
+
+def tasks_notice(names: list, rows, verb: str) -> None:
+    """Before a `down` or `refresh` run from a terminal: one line for each of NAMES whose own subagent or
+    background command still runs, which the verb ends. It changes nothing the verb does. Skipped for the
+    runner's own run, which has already decided; inside a sandbox the processes cannot be seen."""
+    q = queue_module()
+    if os.environ.get("FLEET_VERB_FROM_RUNNER") or q is None:
+        return
+    for name in names:
+        listed = {str(r.get("sessionId") or "") for r in rows or [] if isinstance(r, dict) and r.get("name") == name}
+        try:
+            running = q.tasks_session(name, listed) is not None
+        except (Exception, SystemExit):
+            running = False
+        if running:
+            out("tasks    %-24s its own subagent or background command still runs; this %s ends it\n" % (name, verb))
+
+
 def cmd_status() -> int:
     snapshot_gate("status")
     rows = agents_json()
@@ -2250,7 +2299,8 @@ def cmd_status() -> int:
         age = marks.age_of(name) if marks is not None else None
         if age is not None:
             line += "  present %dm" % (age // 60)
-        out(line + follows_suffix(name, line) + "\n")
+        # The activity comes last: `waitingFor` is free text, which the health words below must not match.
+        out(line + follows_suffix(name, line) + activity_suffix(name) + "\n")
         if any(w in line for w in ("MISSING", "DUPLICATE", "LIVE-UNLISTED", "UNKNOWN", "LISTED-STOPPED", "STARTING")):
             unhealthy = 1
     for line in adhoc_lines(rows):
@@ -5260,6 +5310,7 @@ def cmd_down(args: list) -> int:
         wanted = " ".join(expected_names()) + " "
     names = [n for n in re.split(r"[ \t\n]+", wanted) if n]       # `for name in $wanted`: IFS is space, tab, newline
     presence_notice(names, rows, "down")
+    tasks_notice(names, rows, "down")
 
     # A seat this session's list omits is not necessarily stopped: a sandbox hides other sessions from
     # the list and their processes from live_holder_ids, and the snapshot sees from outside. Read it for
@@ -8315,6 +8366,7 @@ def cmd_refresh(args: list) -> int:
 
     rows = agents_json()         # None: the body's `die` ended only its command substitution
     presence_notice([name], rows, "refresh")
+    tasks_notice([name], rows, "refresh")
     rows_text, bad = named_rows_text(rows, name)
     if bad:
         err(bad)

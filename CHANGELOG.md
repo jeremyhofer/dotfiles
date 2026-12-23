@@ -51,6 +51,19 @@ entry that names another entry "below" can mean one in an archive.
 
 ---
 
+## 2026-12-23 (`fleet-canonicals status` shows each live seat's activity; `down` and `refresh` wait for its tasks; nothing to do)
+
+Nothing to do. The session snapshot's timer records the new keys once the apply has run.
+
+- **Activity.** Each live seat's line in `status` ends with `working`, `tasks`, `blocked` or `idle` and
+  for how long, such as `idle 34m` or `blocked 12m: permission prompt`. `activity ?` means a source
+  could not be read. It is advisory, and the exit status is unchanged.
+- **Tasks.** A seat is in `tasks` when its turn has ended and its own subagent or background command
+  still runs. A requested `down` or `refresh` of it now waits, as for a turn, and is refused as stale at
+  `request-max-age`. A seat's request for itself goes ahead, and the result says its tasks end with it.
+- **From a terminal**, `down` and `refresh` first name each seat whose tasks they will end, then go on
+  as before.
+
 ## 2026-12-23 (this repository's suites run in a small environment)
 
 The suites of this repository, which `chezmoi apply` runs too, now start in a small environment that

@@ -589,6 +589,34 @@ from each. `init` starts through `up` and refuses the same way; `refresh` refuse
 anything, since its relaunch would refuse and leave the seat stopped. The runner's own verbs skip the
 check, since the request they serve is the one it would find.
 
+**Activity.** For each live seat the snapshot records `activity` and `activitySince`. They come from the
+`status` and `statusUpdatedAt` of its processes' pid records. `status` ends the seat's line with both,
+such as `idle 34m`. The first rule that matches a process wins:
+
+| The pid record | Activity |
+|---|---|
+| `waiting` | `blocked` (a permission prompt or an open question); `waitingFor` is kept as one short line |
+| `busy`, the transcript's last turn ended | `tasks`: a subagent of the seat still runs |
+| `busy`, otherwise | `working` |
+| `shell` | `tasks`: a background command of the seat still runs |
+| `idle`, the turn ended | `idle` |
+| `idle`, the turn not ended | `working`: a turn has begun and the record lags |
+| `idle` with an unreadable transcript, another status, or no live record | `unknown` |
+
+Of two live processes of one seat the busiest counts: `working`, `blocked`, `tasks`, then `idle`. With one
+`unknown` and none `working`, the seat is `unknown`. A seat that would read `idle` is also `unknown` while
+some pid record cannot be read: an unread source never reads as idle.
+
+`activitySince` is carried from the previous snapshot while the session and the activity stay the same.
+So a restart of the timer resets nothing. A new session starts a new spell, and a time in the future is
+cut to now. `busy` covers both a turn and the tasks after it. So where the activity changed under an
+unchanged record time, the spell starts at the snapshot that saw the change.
+
+`workingSince` keeps when the session's last `working` spell began. `activitySessionId` names the session
+all of this is about. A spell shorter than the timer's interval can go unseen. Like the rest of the
+snapshot, the activity is advisory. Measured on Claude Code 2.1.357: with only a subagent running, the
+record stayed `busy` for at least 112 seconds after the turn ended.
+
 **Context use.** For each live seat the snapshot also records `context`: the prompt size of the
 seat's last main-thread reply, read from its transcript (`input_tokens` + `cache_read_input_tokens` +
 `cache_creation_input_tokens` of that entry's `message.usage`), against its context window, as
@@ -757,13 +785,23 @@ No notification is sent. The runner refuses, in this order, a request that:
   a running one. `up` and `resume` stay refused. A `down` or `refresh` waits instead of being refused, unless every
   live pid record for the name says `idle` and the session's transcript shows its last turn ended;
   then the process is treated as the session (see below), and a transcript that cannot be read
-  refuses;
+  refuses. A seat's request for its own stop or refresh also goes ahead while its activity is
+  `tasks` ("A `down` or `refresh` waits for a seat's own tasks", below);
 - is `down` or `refresh` while the session's listing or transcript cannot be read; or is `resume`
   while the session is running. For `resume`, running means a process: a live pid record holds the
   name, or the daemon roster lists a worker for the session, or the roster cannot be read. A
   session still listed with no process behind it, in any state (an idle retirement often leaves one
   `blocked`), is resumed, and the result says `done` only once the same session id is listed with a
   process again (a copy under a new id is `failed`, and nothing is closed).
+
+**A `down` or `refresh` waits for a seat's own tasks.** The runner reads the seat's activity afresh, by
+the rules under "The session-state snapshot" above. While it is `tasks`, the request waits as for a turn.
+Its result file says that the seat's own subagent or background command still runs, beside any other
+reason to wait.
+
+A seat's request for its own stop or refresh goes ahead once its turn has ended. It does not where its
+listed row waits on a prompt or a question. The result says that its running tasks end with it. `down`
+and `refresh` typed in a terminal print a `tasks` line for such a seat and then behave as before.
 
 **A request for a working session waits** rather than being refused: when the only check that
 fails is that the session's listed state is not in `request-idle-states` or its transcript's last

@@ -166,6 +166,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 VERBS = ("up", "down", "refresh", "resume", "init", "adhoc")
@@ -3075,6 +3076,134 @@ def live_pid_records(name: str, listed: tuple | set | None = ()) -> list[str]:
     return [desc for _pid, _sid, desc in live_pid_entries(name, listed=listed)]
 
 
+# ---- a seat's activity -----------------------------------------------------------------------
+# What a live seat is doing, from each of its processes' pid records (`status`) and, where that
+# status does not settle it, its transcript: `working`; `blocked` (a permission prompt or an open
+# question); `tasks` (its turn ended and its own subagent or background command still runs); `idle`;
+# or `unknown`. A source that cannot be read never gives `idle`. Measured on Claude Code 2.1.357: with
+# only a subagent running, the record stays `busy` after the turn has ended; with only a background
+# command, it says `shell`. The snapshot records it, and the runner reads it afresh before a stop.
+ACTIVITIES = ("working", "blocked", "tasks", "idle")
+WAITING_FOR_MAX = 80
+
+
+def process_activity(record: dict) -> str:
+    """One live process's activity, by the first rule that matches its record."""
+    status = record.get("status")
+    if status == "waiting":
+        return "blocked"
+    if status == "shell":
+        return "tasks"
+    if status not in ("busy", "idle"):
+        return "unknown"
+    try:
+        ended = transcript_turn_ended(str(record.get("sessionId") or ""))
+    except Exception:       # noqa: BLE001 -- an entry of a shape the reader does not expect
+        ended = None
+    if status == "busy":
+        return "tasks" if ended is True else "working"
+    if ended is None:
+        return "unknown"
+    return "idle" if ended else "working"      # not ended: a turn has begun and the record lags
+
+
+def combined_activity(records: list[dict], complete: bool) -> tuple[str, list[dict]]:
+    """(the seat's activity, the records that show it) from the records of its live processes: the
+    busiest of them. With one unknown and none working it is unknown; so is an `idle` where some pid
+    record could not be read (COMPLETE False), since it could be a second process at work."""
+    rated = [(process_activity(r), r) for r in records]
+    kinds = {a for a, _r in rated}
+    if "working" in kinds:
+        activity = "working"
+    elif not kinds or "unknown" in kinds:
+        activity = "unknown"
+    else:
+        activity = next(a for a in ACTIVITIES if a in kinds)
+    if activity == "idle" and not complete:
+        activity = "unknown"
+    return activity, [r for a, r in rated if a == activity]
+
+
+def tasks_session(name: str, listed: tuple | set | None = ()) -> str | None:
+    """The session id of the seat's process when the seat's activity, read now, is `tasks`; None for
+    any other activity, and where its processes cannot be seen (inside a sandbox)."""
+    records, complete = read_pid_records_checked()
+    by_pid = {d["pid"]: d for _f, d in records if isinstance(d, dict) and isinstance(d.get("pid"), int)}
+    activity, shown = combined_activity(
+        [by_pid[p] for p, _s, _d in live_pid_entries(name, records, listed)], complete)
+    return str(shown[0].get("sessionId") or "") if activity == "tasks" else None
+
+
+def tasks_verdict(req: dict, session_id: str) -> str | None:
+    """A seat's own `down` or `refresh` while its activity is `tasks`: it goes ahead once its turn has
+    ended, and its tasks end with it."""
+    name = req["name"]
+    ended = transcript_turn_ended(session_id)
+    if ended is None:
+        return f"'{name}''s transcript cannot be read, so work in flight cannot be ruled out"
+    if not ended:
+        return Wait(f"'{name}' is working: its transcript's last turn has not ended")
+    req["_ends_tasks"] = True
+    req["_admitted"] = "the seat's own request; its turn has ended and its own tasks still run"
+    return None
+
+
+def with_tasks(why: str | None, name: str) -> str | None:
+    """WHY, the other rules' answer to a `down` or `refresh`, for a seat whose activity is `tasks` and
+    that did not ask for it itself: it waits, as for a turn, and the wait's text says why. A refusal
+    that would not clear stays as it is."""
+    running = "the seat's own subagent or background command still runs"
+    if why is None:
+        return Wait(f"'{name}' is not idle: its turn has ended, and {running}")
+    return Wait(f"{why}; {running}") if isinstance(why, Wait) else why
+
+
+def one_line(v) -> str:
+    """V as one short printable line: "" for anything but a string; control and format characters out,
+    runs of whitespace as one space, cut to WAITING_FOR_MAX characters."""
+    if not isinstance(v, str):
+        return ""
+    kept = "".join(c for c in v[:4096] if c.isspace() or unicodedata.category(c)[0] != "C")
+    return " ".join(kept.split())[:WAITING_FOR_MAX].rstrip()
+
+
+def past_time(v, t: int, per_second: int = 1) -> int | None:
+    """The epoch second V names (in units of 1/PER_SECOND s), cut to T when it is later; None when V
+    is no time."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < math.inf:
+        return None
+    return int(min(v, t * per_second) // per_second)
+
+
+def activity_fields(records: list[dict], complete: bool, before: dict, taken: int | None, t: int) -> dict:
+    """A live seat's activity keys in the snapshot. BEFORE is its entry in the previous snapshot,
+    taken at TAKEN; every value read from it is checked, since any seat can write that file.
+
+    `activitySince` is the record's statusUpdatedAt, carried while the session and the activity stay
+    the same, so a restart of the timer changes nothing. `busy` covers a turn and the tasks after it,
+    and `idle` lags behind a new turn: where the activity has changed and the status time is older
+    than the previous snapshot, the spell starts now. `workingSince` is when the session's last
+    `working` spell began, as far as the snapshots saw one."""
+    activity, shown = combined_activity(records, complete)
+    newest = max(shown, key=lambda r: past_time(r.get("statusUpdatedAt"), t, 1000) or 0, default=None)
+    session = str((before.get("activitySessionId") if newest is None else newest.get("sessionId")) or "")
+    same = bool(session) and before.get("activitySessionId") == session
+    previous = before.get("activity") if same else None
+    since = past_time(before.get("activitySince"), t) if previous == activity else None
+    if since is None:
+        since = None if newest is None else past_time(newest.get("statusUpdatedAt"), t, 1000)
+        changed = previous in ACTIVITIES and previous != activity
+        if since is None or (changed and taken is not None and since < taken):
+            since = t
+    fields = {"activity": activity, "activitySince": since, "activitySessionId": session}
+    working = since if activity == "working" else past_time(before.get("workingSince"), t) if same else None
+    if working is not None:
+        fields["workingSince"] = working
+    if activity == "blocked":
+        fields["waitingFor"] = one_line(newest.get("waitingFor"))
+    return fields
+
+
 def check_live_process(req: dict, ctx: Pass, path: Path) -> str | None:
     # Measured 2026-11-08: a canonical resumed after the supervisor's idle stop ran, idle, while
     # the sessions list had its job as `done` and left it out of the live listing. Every verb
@@ -3088,6 +3217,9 @@ def check_live_process(req: dict, ctx: Pass, path: Path) -> str | None:
     if not holders:
         return None
     if req["verb"] in STOPPING:
+        session = tasks_session(req["name"])
+        if session is not None and req.get("requester") == req["name"]:
+            return tasks_verdict(req, session)
         # A stop or refresh may act on such a process, as the working check does on a listed row,
         # but only when it is provably between turns: every record for the name says `idle` and the
         # session's last turn ended. `fleet-canonicals` then treats the process as the session.
@@ -3096,7 +3228,7 @@ def check_live_process(req: dict, ctx: Pass, path: Path) -> str | None:
         why = unlisted_idle_signals(req["name"])
         if why is None:
             req["_admitted"] = "no live row in the sessions list; a live process whose pid records say idle and whose last turn ended"
-        return why
+        return why if session is None else with_tasks(why, req["name"])
     return (f"'{req['name']}' has no live row in the sessions list, but a live process holds the "
             f"name: {holders[0]}. The list cannot be trusted for it, so nothing is done; its "
             "operator decides, from a terminal")
@@ -3557,6 +3689,25 @@ def stuck_working_signals(name: str, session_id: str) -> str | None:
 
 
 def check_working(req: dict, ctx: Pass, path: Path) -> str | None:
+    """The turn's signals (turn_signals), and for a `down` or `refresh` the seat's own tasks."""
+    live = ctx.live() if req["verb"] in STOPPING else None
+    row = newest_row(live, req["name"]) if live else None
+    session = None if row is None else tasks_session(
+        req["name"], {str(r.get("sessionId") or "") for r in live if r.get("name") == req["name"]})
+    if session is None:
+        return turn_signals(req, ctx)
+    if req.get("requester") != req["name"]:
+        return with_tasks(turn_signals(req, ctx), req["name"])
+    # A seat's own request passes a row that is `working` only for its tasks. A row that waits on
+    # something (a prompt, a question) keeps the turn's rules.
+    state = str(row.get("state") or "")
+    if not row.get("waitingFor") and (state == "working" or state in as_list(ctx.cfg["request-idle-states"])):
+        return tasks_verdict(req, session)
+    return turn_signals(req, ctx)
+
+
+def turn_signals(req: dict, ctx: Pass) -> str | None:
+    """Is a turn of the listed session in progress, as far as its row, pid record and transcript say?"""
     if req["verb"] not in STOPPING + ("resume",):
         return None
     live = ctx.live()
@@ -3602,7 +3753,7 @@ def check_working(req: dict, ctx: Pass, path: Path) -> str | None:
             # Measured 2026-11-08: a turn end sometimes writes no final job state, so the listing
             # keeps saying `working` for a session that is idle (seen for over an hour). Accepted as
             # idle only on two independent signals: its own pid record says `idle` (`shell` means a
-            # background shell still runs, `busy` a turn), and, below, the transcript's last turn ended.
+            # background shell still runs, `busy` a turn or a subagent), and, below, the transcript's last turn ended.
             stuck = stuck_working_signals(req["name"], str(row.get("sessionId") or ""))
             why = " with no waitingFor, and " + (stuck or "")
         if not ((state == "blocked" and not row.get("waitingFor") and parked is None)
@@ -4201,6 +4352,9 @@ def serve_one(path: Path, ctx: Pass) -> None:
     if not check:
         outcome, detail = execute(req, ctx)
         os.replace(claimed, served)
+        if req.get("_ends_tasks"):
+            detail = (f"{detail.rstrip()}\n'{req['name']}' asked for this itself while its own subagent or "
+                      "background command still ran: its running tasks end with it.")
         if req.get("_stops"):
             # Last, so that `follow`, which prints a done result's last lines, shows it.
             detail = f"{detail.rstrip()}\nThe queue lets `down` through: {req['_stops']}"
@@ -4474,11 +4628,11 @@ def transcript_context(session_id: str) -> tuple[float, int, str] | None:
     for line in reversed(tail):
         try:
             e = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(e, dict) or e.get("isSidechain") or e.get("type") != "assistant":
             continue
-        u = (e.get("message") or {}).get("usage")
+        u = e["message"].get("usage") if isinstance(e.get("message"), dict) else None
         if not isinstance(u, dict):
             continue
         try:
@@ -4594,6 +4748,9 @@ def take_snapshot(host: str, seat_list: list[str], models: dict[str, str]) -> di
     not detect a sandbox, a known gap."""
     t = now()
     cfg = config()
+    previous = read_snapshot() or {}
+    old_seats = previous.get("seats") if isinstance(previous.get("seats"), dict) else {}
+    taken = past_time(previous.get("takenAt"), t)
     live = agents()
     records, complete = read_pid_records_checked()
     # A record that cannot be parsed leaves the source unread (it could name a seat), but the records
@@ -4641,6 +4798,12 @@ def take_snapshot(host: str, seat_list: list[str], models: dict[str, str]) -> di
                        # (undocumented, read as the rest of the record is): usually one.
                        "claudeVersions": sorted({str(by_pid[p]["version"]) for p, _s, _d in entries
                                                  if by_pid.get(p, {}).get("version")})}
+        before = old_seats.get(name) if isinstance(old_seats.get(name), dict) else {}
+        if state == "live":
+            seats[name].update(activity_fields([by_pid[p] for p, _s, _d in entries], complete, before, taken, t))
+        elif state == "unknown":
+            # A pass that could not read the sources forgets nothing about the seat's last working spell.
+            seats[name].update({k: before[k] for k in ("activitySessionId", "workingSince") if k in before})
     return {"version": SNAPSHOT_VERSION, "takenAt": t, "takenAtIso": stamp(t), "host": host,
             "claudeInstalled": installed_claude_version(),
             "sources": {"agents": "ok" if live is not None else "error",

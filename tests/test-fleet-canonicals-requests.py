@@ -4181,6 +4181,15 @@ def test_serve_refresh_of_a_done_seat_whose_process_is_busy_waits(fleet):
     assert fleet.claude_calls() == "", "...and nothing was stopped: %s" % fleet.claude_calls()
 
 
+def test_serve_refresh_of_a_done_seat_whose_process_waits_on_a_prompt_waits(fleet):
+    # Its turn has ended and nothing of its own runs, so only the record's status holds it.
+    _done_seat(fleet, 8, "ended", "waiting")
+    fleet.plant("r-dn8", "refresh", "alpha-canonical", "director-canonical")
+    fleet.serve()
+    fleet.expect("r-dn8", "waiting", "live-process", "a refresh of a done seat whose process is waiting is not served")
+    assert fleet.claude_calls() == "", "...and nothing was stopped: %s" % fleet.claude_calls()
+
+
 def test_serve_down_of_a_done_seat_with_a_background_shell_waits(fleet):
     _done_seat(fleet, 3, "ended", "shell")
     fleet.plant("r-dn3", "down", "alpha-canonical", "director-canonical")
@@ -6460,7 +6469,7 @@ MUTANTS = [
     ("unlisted-busy", "a done seat whose process is busy is stopped",
      '    if not statuses or any(st != "idle" for st in statuses):\n        return Wait(f"\'{name}\' has no live row',
      '    if not statuses:\n        return Wait(f"\'{name}\' has no live row',
-     "test_serve_refresh_of_a_done_seat_whose_process_is_busy_waits"),
+     "test_serve_refresh_of_a_done_seat_whose_process_waits_on_a_prompt_waits"),
     ("unlisted-turn", "a done seat whose turn has not ended is stopped",
      "        if not ended:\n            return Wait(f\"'{name}' has a live process (pid {pid}) with no live row",
      "        if False:\n            return Wait(f\"'{name}' has a live process (pid {pid}) with no live row",
