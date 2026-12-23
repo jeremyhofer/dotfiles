@@ -7,45 +7,75 @@ usage: env-copy-lint [--all | --staged]
 WHY. A test that hands a child program a copy of the whole environment, or prints or asserts on the
 whole of one, puts every variable of the session that ran it, secrets among them, one failure away
 from a log: test tools print a failed call's arguments and a failed assertion's values.
+This check is a second defense. The first is to run the tests in a small environment.
 
-WHAT IT FINDS. In the test files (below), each place that takes the whole environment:
-  Python, read with `ast`: `os.environ` as `env=` (or an "env" key, or an exec argument), a copy
-    (`dict(...)`, `.copy()`, `{**...}`, `... | {...}`, `.update(...)`, a comprehension that keeps
-    all but the names it drops), a print of it, or an assert that holds it, also through a plain
-    local name of the same function or module; `env` or `printenv` as a command's argument list;
-    and the same in a script held in a string: one that starts with `#!`, or Python that imports
-    what it uses (an f-string's placeholders read as names).
-  JavaScript and TypeScript, by pattern: `process.env` anywhere but before `.NAME` or `[...]`, in
-    `x in process.env`, `Object.keys(...)` or a destructuring without `...rest`.
-  Shell, by pattern: `env` with no command, `printenv` with no name, `export -p`, bare `set`,
-    `declare -x`, `typeset -x` and their bare forms; also in `$(...)`, in `sh -c '...'`, and in a
-    here-document that is a script or is fed to Python.
-Reading single names, and building a small mapping from named ones, is not a finding.
-The cure: build the child's environment from a list of names, and print names only.
+WHAT IT FINDS, in the test files (below). Each finding has a kind.
+  Python, read with `ast`. Every use of `os.environ` or `os.environb` (also `environ` imported from
+  os, `getattr(os, "environ")`, and a plain name assigned either) is a `use`, but for these forms,
+  which read or set single names, or take only names: `[...]`, `.get()`, `.pop()`, `.setdefault()`,
+  `.update()`, `in`, `not in`, `patch.dict(os.environ, ...)` without `as`, `sorted()`, `list()` or
+  `set()` of it or of `.keys()`, and a loop over its names that does not read each one's value.
+  Inside an `assert` statement or an argument of an `assert*` method each of these but `[...]` is an
+  `assert` finding: pytest prints the mapping when such an assert fails.
+  JavaScript and TypeScript, read as tokens (text in a string, a comment or a regular expression is
+  no code). Every use of `process.env` (also `process["env"]`, `env` taken or imported from
+  process) is a `use`, but for `.NAME`, `[...]` (read, assigned or deleted),
+  `Object.hasOwn(process.env, ...)` and `"A" in process.env`. A destructuring is a `use`.
+  Commands written as literals (`command`): `env` with no command, `printenv` with no name,
+  `export -p`, `declare -x`/`-p`, `typeset` the same, bare `set`; behind `timeout`, `env`,
+  `sh -c` (also `-lc`, `-ec`), `eval` and `trap`; and `python -c` text that uses the environment as
+  above. Read in: shell files, their `$(...)`, `${...:-$(...)}`, arrays, here-documents fed to a
+  shell or Python; Python argument lists, `os.system`, `os.popen`, `subprocess.run("...")` and
+  `shell=True`; JavaScript `exec`, `execSync`, `spawn`, `execFile` and their forms; a script held in
+  a Python string that starts with `#!`, or Python source that imports what it uses.
+  `unread`: a test in a language it cannot read (.bats .csh .fish .ksh .nu .pl .ps1 .rb .tcsh, or
+  such a `#!` line).
+A file it cannot parse or follow (a quote that never closes, a shell form it does not know) is
+refused by name, and no line of the list allows it.
+
+WHAT IT MISSES. A pass does not show that no test copies the environment:
+  - a copy made in a helper outside the test paths, or in a module it imports from one;
+  - a child that inherits everything without being handed it (no `env=`);
+  - a merge without conflicts, which runs no commit hook;
+  - a command built from variables, or a list made before the call that runs it;
+  - the values read one by one under names taken earlier (`names = list(os.environ)`, then
+    `os.environ[n]` for each);
+  - other routes to the mapping: `process[key]`, `console.log(process)`, `/proc/self/environ`,
+    `os.__dict__`, a copy kept in an attribute, a second name for an alias;
+  - a command in a JavaScript string other than in the calls above, and `node -e` text;
+  - test files in other languages (Go, Rust and the rest), and a `#!` line it does not know;
+  - in .tsx and .jsx, a brace expression between two quotation marks in the text of one line.
 
 A finding is `path:line: what; cure: ...`. No value and no source line is ever printed.
+The cure: build the child's environment from a list of names, and print names only.
 
 THE LIST. `.env-copy-allow` at the repository root turns the check on; without it `--staged` passes
-and says nothing. Each line is `path count`: that file may hold that many findings, for now.
+and says nothing. Each line is `path kind count`: that file holds that many findings of that kind.
     include: <glob>   also read these files as tests. A glob without a slash matches the file name
                       at any depth; `*` in one with a slash also crosses slashes.
-    <path> <count>    the path may hold spaces; the count is the last word.
-Refused: a finding in a file that is not listed, a file above its count, a file that cannot be
-parsed, and a list that grew against the last commit (a new line, a higher count, an include line
-taken away) or is gone from a commit that had it. A renamed file takes its count to its new line.
-In a merge, a count that either side lowered stays lowered. The first list may hold no more than
-today's findings. A file that got better is named, with the count it can go down to.
+    <path> <kind> <count>    the path may hold spaces.
+The list keeps no room. Refused: a finding in a file that is not listed; a count that is not the
+file's own today (above or below, or a line for a file that is gone), with the line to write; a
+file that cannot be followed; and a list that grew against the last commit (a new line, a higher
+count, an include line taken away) or is gone from a commit that had it. A renamed file takes its
+count to its new line. In a merge, a count that either side lowered stays lowered. The first list
+holds exactly today's findings, as does the repair of a committed list that cannot be read.
+Two branches that each fix one finding of the same kind in one file both write the same lower
+count, so Git merges them with no conflict and the list claims one finding too many. The next
+commit is refused, whatever it changes, and names the line to write: put that line in it.
 
 TEST FILES: any file below a folder `tests`, `test`, `__tests__` or `e2e`, one named `test_*`,
 `test-*`, `*_test.*`, `*.test.*`, `*.spec.*` or `conftest.py`, and what an include line adds.
 Its language is told by its suffix, else by its `#!` line.
 
 MODES. --staged reads the list and the test files from the index, so it judges what is committed.
-It reads the test files staged against HEAD and those whose line in the list changed; every test file
-where HEAD has no list or an include line changed.
+It reads every listed file, and the test files staged against HEAD; every test file where HEAD has
+no list it can read or an include line changed.
 --all (the default) reads the working tree, tracked and untracked files that Git does not ignore;
-with no list it reports every finding. --init writes the list from today's findings, and writes
-.githooks/pre-commit where the repository has no pre-commit gate of its own to add the call to.
+with no list it reports every finding. --init writes the list from today's findings, writes
+.githooks/pre-commit where the repository has no pre-commit gate of its own to add the call to, and
+says when Git does not run that hook. The hook it writes passes with a warning where the tool is not
+installed.
 
 Exit 0 passed or off, 1 refused, 2 error (a check that did not run must not read as a pass).
 Python 3.9 syntax, standard library only.
@@ -65,9 +95,11 @@ SCRIPT = "env-copy-lint"
 LIST = ".env-copy-allow"
 TEST_DIRS = {"tests", "test", "__tests__", "e2e"}
 TEST_NAMES = ("test_*", "test-*", "*_test.*", "*.test.*", "*.spec.*", "conftest.py")
-SUFFIXES = {".py": "python", ".pyi": "python", ".js": "node", ".mjs": "node", ".cjs": "node", ".ts": "node",
-            ".mts": "node", ".cts": "node", ".tsx": "node", ".jsx": "node", ".sh": "shell", ".bash": "shell",
-            ".zsh": "shell"}
+SUFFIXES = dict.fromkeys((".py", ".pyi"), "python")
+SUFFIXES.update(dict.fromkeys((".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx"), "node"))
+SUFFIXES.update(dict.fromkeys((".sh", ".bash", ".zsh"), "shell"))
+SUFFIXES.update(dict.fromkeys((".bats", ".csh", ".fish", ".ksh", ".nu", ".pl", ".ps1", ".rb", ".tcsh"), "unread"))
+KINDS = ("use", "assert", "command", "unread")
 CURE = "cure: build the environment from a list of names, and print names only"
 GATE = """#!/bin/sh
 # Refuses a test that takes the whole environment; .env-copy-allow lists the files that still may.
@@ -75,23 +107,118 @@ tool=$(command -v env-copy-lint 2>/dev/null) || tool="$HOME/.local/bin/env-copy-
 [ -x "$tool" ] || { echo 'pre-commit: env-copy-lint is not installed, so it did not run' >&2; exit 0; }
 exec "$tool" --staged
 """
-UNPARSED = "cannot be parsed, so it cannot be checked"
+UNPARSED = "cannot be parsed or cannot be followed, so it cannot be checked"
+USE = ("use", "a use of the whole environment")
+ASSERT = ("assert", "an assert that can print the whole environment")
 
 
 class Fail(Exception):
     """An error that ends the run with exit 2."""
 
 
+class Refusal(Exception):
+    """The list itself is refused."""
+
+
+class Unfollowed(ValueError):
+    """Text a reader here has lost its place in: refused, never passed."""
+
+
 def shown(path):
     return "".join(c if c.isprintable() else "?" for c in path)
 
 
+# --- commands, as a list of words ---------------------------------------------------------------
+
+SHELL_NAMES = {"sh", "bash", "zsh", "dash"}
+PYTHON_NAME = re.compile(r"python[\d.]*\Z")
+
+
+def listing(words):
+    """Does this command (name first) print the whole environment by itself?"""
+    name, args = os.path.basename(words[0]), words[1:]
+    if name == "env":
+        rest = env_command(args)
+        return rest == []
+    flags = "".join(a[1:] for a in args if a[:1] in "-+")
+    bare = all(a[:1] in "-+" for a in args)
+    if name == "printenv" or words[0] == "export":
+        return bare
+    if words[0] == "set":
+        return not args
+    return words[0] in ("declare", "typeset") and bare and (not args or "x" in flags or "p" in flags)
+
+
+def env_command(args):
+    """What `env ARGS` runs: the words of the command, [] where it lists, None where it starts
+    from a small environment or cannot be told."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-", "-i", "--ignore-environment") or arg.startswith("-S"):
+            return None
+        if arg in ("-u", "-C", "--unset", "--chdir"):
+            i += 2
+        elif arg.startswith("-") or re.match(r"[^=\s]+=", arg):
+            i += 1
+        else:
+            return args[i:]
+    return []
+
+
+def command_findings(words, depth=0):
+    """[what] for one command whose words are literal ("$" stands for one that is not)."""
+    if not words or depth > 20:
+        return []
+    name, args = os.path.basename(words[0]), words[1:]
+    if listing(words):
+        return ["`{}` lists the whole environment".format(name)]
+    if name == "env":
+        return command_findings(env_command(args) or [], depth + 1)
+    if name == "timeout":
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            i += 2 if args[i] in ("-k", "-s", "--kill-after", "--signal") else 1
+        return command_findings(args[i + 1:], depth + 1)
+    code = None
+    if name == "eval":
+        code = " ".join(args)
+    elif name == "trap":
+        rest = [a for a in args if not a.startswith("-")]
+        code = rest[0] if len(rest) > 1 else None
+    elif name in SHELL_NAMES:
+        code = after_c(args)
+    if code is not None:
+        return [what for _line, _kind, what in shell_findings(code)]
+    for at, word in enumerate(words):
+        if PYTHON_NAME.match(os.path.basename(word)):
+            code = after_c(words[at + 1:])
+            return [what for _line, _kind, what in python_text(code)] if code is not None else []
+    return []
+
+
+def after_c(args):
+    """The word after the first `-c`, `-lc`, `-Ic` and so on."""
+    for at, arg in enumerate(args[:-1]):
+        if re.match(r"-[A-Za-z]*c\Z", arg):
+            return args[at + 1]
+    return None
+
+
+def python_text(text):
+    """The findings of Python source held in another file. Source that does not parse (a shell
+    writes into it first) is refused where it names the environment."""
+    try:
+        return python_findings(textwrap.dedent(text))
+    except (SyntaxError, ValueError, RecursionError):
+        return [(1, "use", "Python text that names the environment and cannot be parsed")] if "environ" in text else []
+
+
 # --- Python -------------------------------------------------------------------------------------
 
-PRINTERS = {"print", "pprint", "pformat", "repr", "str", "format", "dumps", "dump", "write", "debug", "info",
-            "warning", "error", "exception", "critical", "log", "fail"}
-EXECS = re.compile(r"(?:exec|spawn)[lv]p?e\Z|posix_spawnp?\Z")
 SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+RUNNERS = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput", "system",
+           "popen", "create_subprocess_shell"}
 
 
 def called(node):
@@ -99,26 +226,18 @@ def called(node):
     return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
 
 
-def negative(test):
-    """Does this comprehension filter only drop names (so that all the others are kept)?"""
-    if isinstance(test, ast.UnaryOp):
-        return isinstance(test.op, ast.Not)
-    if isinstance(test, ast.Compare):
-        return all(isinstance(op, (ast.NotEq, ast.NotIn, ast.IsNot)) for op in test.ops)  # codespell:ignore notin
-    return isinstance(test, ast.BoolOp) and all(negative(v) for v in test.values)
+def literal(node):
+    """The text of a string or f-string node (a placeholder reads as a name), else None."""
+    if isinstance(node, ast.JoinedStr):
+        return "".join(p.value if isinstance(p, ast.Constant) else "_x" for p in node.values)
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
 class Python:
     def __init__(self, tree):
-        self.os_names, self.imported = set(), set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                self.os_names.update(a.asname or a.name for a in node.names if a.name == "os")
-            elif isinstance(node, ast.ImportFrom) and node.module == "os":
-                self.imported.update(a.asname or a.name for a in node.names
-                                     if a.name in ("environ", "environb"))
-        self.parents, self.scope_of, self.bound = {}, {}, {}
-        self.outer = {tree: None}
+        self.os_names, self.imported, self.subprocess_names = set(), set(), set()
+        self.judged = set()  # strings a command's finding already covers
+        self.parents, self.scope_of, self.outer = {}, {}, {tree: None}
         stack = [(tree, tree)]
         while stack:
             node, scope = stack.pop()
@@ -130,144 +249,127 @@ class Python:
             for child in ast.iter_child_nodes(node):
                 self.parents[child] = node
                 stack.append((child, inner))
-        for scope in self.outer:
-            names = self.bound.setdefault(scope, {})
-            if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                args = scope.args
-                for arg in args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg]:
-                    if arg is not None:
-                        names[arg.arg] = None
-        self.tree = tree
-        self.bind()
-
-    def bind(self):
-        """Which local names hold the whole environment, or a copy of it. Repeated, for a name
-        taken from a name."""
-        binds = []
+            if isinstance(node, ast.Import):
+                self.os_names.update(a.asname or a.name for a in node.names if a.name in ("os", "posix"))
+            elif isinstance(node, ast.ImportFrom) and node.module in ("os", "posix"):
+                for a in node.names:
+                    if a.name in ("environ", "environb", "*"):
+                        self.imported.update([a.asname or a.name] if a.name != "*" else ["environ", "environb"])
+                    elif a.name in ("system", "popen"):
+                        self.subprocess_names.add(a.asname or a.name)
+            elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+                self.subprocess_names.update(a.asname or a.name for a in node.names)
+        self.bound = {scope: {} for scope in self.outer}
+        aliases = []
         for node, scope in self.scope_of.items():
-            if isinstance(node, ast.Assign):
-                binds += [(scope, t.id, node.value) for t in node.targets if isinstance(t, ast.Name)]
-            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
-                if isinstance(node.target, ast.Name):
-                    binds.append((scope, node.target.id, node.value))
-            elif (isinstance(node, ast.Call) and called(node) == "update" and node.args
-                  and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)):
-                binds.append((scope, node.func.value.id, node))
-        for scope, name, _value in binds:
-            self.bound[scope].setdefault(name, None)
-        for _round in range(4):
-            for scope, name, value in binds:
-                if isinstance(value, ast.Call) and called(value) == "update":
-                    kind = "copy" if self.kind(value.args[0]) else None
-                else:
-                    kind = self.kind(value)
-                if kind:
-                    self.bound[scope][name] = kind
+            if isinstance(node, ast.arg):
+                self.bound.get(self.parents.get(self.parents.get(node)), {}).setdefault(node.arg, False)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                self.bound[scope].setdefault(node.id, False)
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                aliases += [(scope, t.id, node.value) for t in targets if isinstance(t, ast.Name)]
+        for _round in range(3):  # for a name taken from a name
+            for scope, name, value in aliases:
+                if self.is_environ(value):
+                    self.bound[scope][name] = True
 
-    def lookup(self, node):
-        scope = self.scope_of.get(node)
-        while scope is not None:
-            if node.id in self.bound[scope]:
-                return self.bound[scope][node.id]
-            scope = self.outer[scope]
-        return "whole" if node.id in self.imported else None
-
-    def operands(self, node):
-        """What NODE copies, when it is a construct that copies a mapping."""
-        if isinstance(node, ast.Call):
-            name = called(node)
-            if name in ("dict", "copy", "deepcopy") and node.args:
-                return node.args[:1]
-            if name == "copy" and isinstance(node.func, ast.Attribute):
-                return [node.func.value]
-            if name == "update" and node.args:
-                return node.args[:1]
-        elif isinstance(node, ast.Dict):
-            return [v for k, v in zip(node.keys, node.values) if k is None]
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-            return [node.left, node.right]
-        elif isinstance(node, ast.DictComp):
-            gen = node.generators[0]
-            if all(negative(t) for t in gen.ifs):
-                source = gen.iter
-                if isinstance(source, ast.Call) and called(source) in ("list", "sorted") and source.args:
-                    source = source.args[0]
-                return [source]
-        return []
-
-    def kind(self, node):
-        """"whole" for the environment itself, "copy" for a copy of it, else None."""
+    def is_environ(self, node):
         if isinstance(node, ast.Attribute):
-            named = node.attr in ("environ", "environb") and isinstance(node.value, ast.Name)
-            return "whole" if named and node.value.id in self.os_names else None
-        if isinstance(node, ast.Name):
-            return self.lookup(node)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
-                and node.func.attr in ("items", "keys", "values"):
-            return self.kind(node.func.value)
-        if isinstance(node, (ast.BoolOp, ast.IfExp)):
-            values = node.values if isinstance(node, ast.BoolOp) else [node.body, node.orelse]
-            kinds = [self.kind(v) for v in values]
-            return "whole" if "whole" in kinds else "copy" if "copy" in kinds else None
-        if any(self.kind(v) for v in self.operands(node)):
-            return "copy"
+            value = node.value
+            os_module = isinstance(value, ast.Name) and value.id in self.os_names or (
+                isinstance(value, ast.Call) and called(value) == "__import__")
+            return node.attr in ("environ", "environb") and os_module
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            scope = self.scope_of.get(node)
+            while scope is not None:
+                if node.id in self.bound[scope]:
+                    return self.bound[scope][node.id]
+                scope = self.outer[scope]
+            return node.id in self.imported
+        return (isinstance(node, ast.Call) and called(node) == "getattr" and len(node.args) > 1
+                and isinstance(node.args[0], ast.Name) and node.args[0].id in self.os_names
+                and literal(node.args[1]) in ("environ", "environb"))
+
+    def names_only(self, node):
+        """Is only the NAMES of NODE, the mapping, taken: by sorted(), list() or set(), or by a
+        loop that does not then read the value under each name?"""
+        parent = self.parents.get(node)
+        if isinstance(parent, ast.Attribute) and parent.attr == "keys":
+            node = self.parents.get(parent)  # the call, where there is one
+            if not (isinstance(node, ast.Call) and node.func is parent):
+                return False
+        parent, wrapped = self.parents.get(node), False
+        if isinstance(parent, ast.Call) and called(parent) in ("sorted", "list", "set") and parent.args[:1] == [node]:
+            node, parent, wrapped = parent, self.parents.get(parent), True
+        if not (isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is node):
+            return wrapped
+        loop = parent if isinstance(parent, ast.For) else self.parents[parent]
+        names = {n.id for n in ast.walk(parent.target) if isinstance(n, ast.Name)}
+        for read in ast.walk(loop):
+            if isinstance(read, ast.Subscript) and isinstance(read.ctx, ast.Load):
+                holder, key = read.value, read.slice
+                key = getattr(key, "value", key) if type(key).__name__ == "Index" else key  # Python < 3.9
+            elif isinstance(read, ast.Call) and isinstance(read.func, ast.Attribute) and read.args \
+                    and read.func.attr in ("get", "pop", "setdefault") and not isinstance(self.parents[read], ast.Expr):
+                holder, key = read.func.value, read.args[0]
+            else:
+                continue
+            if self.is_environ(holder) and getattr(key, "id", None) in names:
+                return False
+        return True
+
+    def form(self, node):
+        """The allowed form NODE, the mapping, stands in: "subscript", "other", or None."""
+        parent = self.parents.get(node)
+        if self.names_only(node):
+            return "other"
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            return "subscript"
+        if isinstance(parent, ast.Attribute) and parent.attr in ("get", "pop", "setdefault", "update"):
+            call = self.parents.get(parent)
+            return "other" if isinstance(call, ast.Call) and call.func is parent else None
+        if isinstance(parent, ast.Compare):
+            for op, right in zip(parent.ops, parent.comparators):
+                if right is node and isinstance(op, (ast.In, ast.NotIn)):  # codespell:ignore notin
+                    return "other"
+        if isinstance(parent, ast.Call) and parent.args and parent.args[0] is node:
+            func = parent.func
+            patch = func.value if isinstance(func, ast.Attribute) and func.attr == "dict" else None
+            if getattr(patch, "id", getattr(patch, "attr", None)) == "patch":
+                item = self.parents.get(parent)
+                return None if isinstance(item, ast.withitem) and item.optional_vars else "other"
         return None
 
-    def plain(self, node):
-        """Is NODE the environment or a name for it or its copy, and not itself a construct that
-        copies (which is its own finding)?"""
-        return bool(self.kind(node)) and not self.operands(node)
-
-    def held(self, node):
-        """The places in an assert that hold the environment whole."""
-        stack = [node]
-        while stack:
-            node = stack.pop()
-            if self.operands(node) and self.kind(node):
-                continue
-            if isinstance(node, (ast.Name, ast.Attribute, ast.Call)) and self.plain(node):
-                parent = self.parents.get(node)
-                if not (isinstance(parent, (ast.Subscript, ast.Attribute)) and parent.value is node):
-                    yield node
-                continue
-            stack.extend(ast.iter_child_nodes(node))
+    def asserted(self, node):
+        while node in self.parents:
+            node = self.parents[node]
+            if isinstance(node, ast.Assert):
+                return True
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and re.match(r"assert[A-Z]", node.func.attr):
+                return True
+        return False
 
     def findings(self):
         for node in self.scope_of:
-            if any(self.kind(v) == "whole" for v in self.operands(node)):
-                yield node.lineno, "a copy of the whole environment"
+            if self.is_environ(node):
+                form = self.form(node)
+                if form != "subscript" and self.asserted(node):
+                    yield (node.lineno,) + ASSERT
+                elif form is None:
+                    yield (node.lineno,) + USE
             if isinstance(node, ast.Call):
-                yield from self.call(node)
-            elif isinstance(node, ast.FormattedValue) and self.plain(node.value):
-                yield node.value.lineno, "the whole environment put into a string"
-            elif isinstance(node, ast.Assert):
-                for part in (node.test, node.msg):
-                    for found in self.held(part) if part is not None else ():
-                        yield found.lineno, "an assert that holds the whole environment"
-            elif isinstance(node, ast.Dict):
-                for key, value in zip(node.keys, node.values):
-                    if isinstance(key, ast.Constant) and key.value == "env" and self.plain(value) \
-                            and self.kind(value) == "whole":
-                        yield value.lineno, "the whole environment handed on as env"
-            elif isinstance(node, ast.Assign) and self.plain(node.value) and self.kind(node.value) == "whole":
-                for target in node.targets:
-                    if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) \
-                            and target.slice.value == "env":
-                        yield node.lineno, "the whole environment handed on as env"
-            elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and self.plain(node.right):
-                if isinstance(node.left, ast.Constant) and re.search(r"%[sr]", str(node.left.value)):
-                    yield node.lineno, "the whole environment put into a string"
+                for line, what in self.call(node):
+                    yield line, "command", what
             elif isinstance(node, (ast.Constant, ast.JoinedStr)):
                 yield from self.held_script(node)
 
     def held_script(self, node):
         """The findings of a script held in a string: one that starts with `#!`, or Python source
-        that imports what it uses. In an f-string each placeholder reads as a name."""
-        if isinstance(node, ast.JoinedStr):
-            text = "".join(p.value if isinstance(p, ast.Constant) else "_x" for p in node.values)
-        elif isinstance(node.value, str) and not isinstance(self.parents.get(node), ast.JoinedStr):
-            text = node.value
-        else:
+        that imports what it uses."""
+        text = literal(node)
+        if text is None or node in self.judged or isinstance(self.parents.get(node), ast.JoinedStr):
             return
         if text.startswith("#!") and shebang(text):
             found = script(text)
@@ -279,32 +381,38 @@ class Python:
         else:
             return
         last = node.end_lineno or node.lineno
-        for line, what in found:
-            yield min(node.lineno + line - 1, last), what + ", in a script held in a string"
+        for line, kind, what in found:
+            yield min(node.lineno + line - 1, last), kind, what + ", in a script held in a string"
 
     def call(self, node):
-        name = called(node)
-        for word in node.keywords:
-            if word.arg == "env" and self.plain(word.value) and self.kind(word.value) == "whole":
-                yield word.value.lineno, "the whole environment handed on as env"
-        if EXECS.match(name):
-            for arg in node.args:
-                if self.plain(arg) and self.kind(arg) == "whole":
-                    yield arg.lineno, "the whole environment handed on to a program"
-        if name in PRINTERS:
-            for arg in node.args + [w.value for w in node.keywords if w.arg != "env"]:
-                if self.plain(arg):
-                    yield arg.lineno, "the whole environment printed"
-        argv = node.args[0] if node.args else next((w.value for w in node.keywords if w.arg == "args"), None)
-        if isinstance(argv, (ast.List, ast.Tuple)) and argv.elts:
-            words = [e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else None
-                     for e in argv.elts]
-            if None not in words and os.path.basename(words[0]) in ("env", "printenv") and listing(words):
-                yield argv.lineno, "a command that lists the whole environment"
-        shell = any(w.arg == "shell" and isinstance(w.value, ast.Constant) and w.value.value for w in node.keywords)
-        if shell and isinstance(argv, ast.Constant) and isinstance(argv.value, str):
-            for _line, what in shell_findings(argv.value):
-                yield argv.lineno, what
+        name, func = called(node), node.func
+        first = node.args[0] if node.args else next((w.value for w in node.keywords if w.arg == "args"), None)
+        shell = any(w.arg == "shell" and getattr(w.value, "value", None) for w in node.keywords)
+        if isinstance(func, ast.Attribute):
+            module = getattr(func.value, "id", None)
+            runs = name in RUNNERS and (module in self.os_names or module in ("subprocess", "asyncio"))
+        else:
+            runs = name in self.subprocess_names
+        text = literal(first) if first is not None else None
+        if text is not None and (shell or runs):
+            for _line, _kind, what in shell_findings(text):
+                yield first.lineno, what
+        lists = [first] if not re.match(r"(exec|spawn|posix_spawn)", name) else node.args
+        for argv in lists:
+            if isinstance(argv, (ast.List, ast.Tuple)) and argv.elts:
+                words = []
+                for element in argv.elts:
+                    word = element.value if isinstance(element, ast.Constant) else None
+                    if isinstance(element, ast.Attribute) and element.attr == "executable" \
+                            and getattr(element.value, "id", None) == "sys":
+                        word = "python3"
+                    words.append(word if isinstance(word, str) else "$")
+                program = os.path.basename(words[0])
+                if program in ("env", "printenv", "timeout") or program in SHELL_NAMES \
+                        or PYTHON_NAME.match(program):
+                    for what in command_findings(words):
+                        self.judged.update(argv.elts)
+                        yield argv.lineno, what
 
 
 def python_findings(text):
@@ -314,62 +422,201 @@ def python_findings(text):
     return list(Python(tree).findings())
 
 
-# --- Node ---------------------------------------------------------------------------------------
+# --- JavaScript and TypeScript ------------------------------------------------------------------
 
-def node_findings(text):
-    blank = lambda m: "\n" * m.group(0).count("\n")
-    code = re.sub(r"(?m)(?<![^\s;{}(),])//.*$|/\*[\s\S]*?\*/", blank, text)
-    for found in re.finditer(r"\bprocess\.env\b", code):
-        before, after = code[max(0, found.start() - 400):found.start()], code[found.end():found.end() + 40]
-        if re.match(r"\s*(?:\.(?!\.)|\[|\?\.|!\.)", after):
+# Before a `/` or a quote, these words read as an operator and not as a value.
+JS_WORDS = {"return", "typeof", "case", "in", "of", "new", "delete", "void", "throw", "instanceof", "else",
+            "do", "yield", "await", "from", "import", "as", "default", "extends"}
+JS_SPACE = re.compile(r"\s+|//[^\n]*|/\*[\s\S]*?\*/")
+JS_QUOTED = re.compile(r"'((?:[^'\\\n]|\\[\s\S])*)'|\"((?:[^\"\\\n]|\\[\s\S])*)\"")
+JS_REGEX = re.compile(r"/(?![*/])(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
+JS_WORD = re.compile(r"[\w$]+")
+JS_PUNCT = re.compile(r"\.\.\.|\?\.|=>|[=!]==?|[\s\S]")
+
+
+class Script:
+    """JavaScript text as tokens (kind, value, line): "word", "str", "regex" or "punct". Comments
+    are dropped, and a string's text is one token, so nothing in either is read as code."""
+
+    def __init__(self, text, jsx=False):
+        self.text, self.jsx, self.at, self.line = text, jsx, 0, 1
+        self.tokens = []
+        if text.startswith("#!"):
+            self.at = len(text.split("\n", 1)[0])
+        self.read()
+
+    def take(self, piece):
+        self.at += len(piece)
+        self.line += piece.count("\n")
+
+    def operator_next(self):
+        """Does a value end here, so that a `/` divides?"""
+        if not self.tokens:
+            return False
+        kind, value, _line = self.tokens[-1]
+        if kind == "punct":
+            return value in (")", "]") or (value == "!" and len(self.tokens) > 1
+                                           and self.tokens[-2][0] == "word")
+        return kind != "word" or value not in JS_WORDS
+
+    def read(self, template=False, depth=0):
+        """Tokens up to the end of the text, or in a template to the `}` that ends a `${`."""
+        if depth > 40:
+            raise RecursionError
+        braces, text = 0, self.text
+        while self.at < len(text):
+            space = JS_SPACE.match(text, self.at)
+            if space:
+                self.take(space.group(0))
+                continue
+            char, line = text[self.at], self.line
+            if text.startswith("/*", self.at) and not self.jsx:
+                raise Unfollowed
+            if char in "'\"":
+                # `don't`, in the text of a JSX element, opens no string.
+                glued = self.at and re.match(r"[\w$]", text[self.at - 1]) and self.operator_next()
+                found = None if glued else JS_QUOTED.match(text, self.at)
+                if found:
+                    self.take(found.group(0))
+                    self.tokens.append(("str", found.group(1) or found.group(2) or "", line))
+                    continue
+                if not self.jsx:
+                    raise Unfollowed
+            elif char == "`":
+                self.template(depth)
+                continue
+            elif char == "/" and not self.operator_next():
+                found = JS_REGEX.match(text, self.at)
+                if found:
+                    self.take(found.group(0))
+                    self.tokens.append(("regex", "", line))
+                    continue
+            word = JS_WORD.match(text, self.at)
+            if word:
+                self.take(word.group(0))
+                self.tokens.append(("word", word.group(0), line))
+                continue
+            punct = JS_PUNCT.match(text, self.at).group(0)
+            self.take(punct)
+            if template and punct == "}" and not braces:
+                return
+            braces += (punct == "{") - (punct == "}")
+            self.tokens.append(("punct", punct, line))
+        if template:
+            raise Unfollowed
+
+    def template(self, depth):
+        where, line, parts = len(self.tokens), self.line, []
+        self.take("`")
+        while not self.text.startswith("`", self.at):
+            if self.at >= len(self.text):
+                raise Unfollowed
+            if self.text.startswith("${", self.at):
+                self.take("${")
+                self.tokens.append(("punct", "${", self.line))
+                self.read(True, depth + 1)
+                parts.append("$")
+            else:
+                piece = self.text[self.at:self.at + (2 if self.text[self.at] == "\\" else 1)]
+                self.take(piece)
+                parts.append(piece)
+        self.take("`")
+        self.tokens.insert(where, ("str", "".join(parts), line))
+
+
+def node_findings(text, jsx=False):
+    tokens = Script(text, jsx).tokens
+    values = [t[1] if t[0] != "str" else None for t in tokens] + [None] * 8
+
+    def string(i):
+        return tokens[i][1] if 0 <= i < len(tokens) and tokens[i][0] == "str" else None
+
+    def value(i):
+        return values[i] if i >= 0 else None
+
+    def process_end(i):
+        """Where the expression for `process` that starts at I ends, or None."""
+        if value(i) in names and value(i - 1) not in ("as", "*"):
+            return i + 1
+        if value(i) == "require" and value(i + 1) == "(" and string(i + 2) in ("process", "node:process"):
+            return i + 4
+        return None
+
+    names = {"process"}
+    for i in range(len(tokens)):  # other names for the module
+        if value(i) == "as" and value(i - 1) == "*" and string(i + 3) in ("process", "node:process"):
+            names.add(value(i + 1))
+        elif value(i) == "=" and value(i + 1) == "process" and value(i + 2) not in (".", "[", "?."):
+            names.add(value(i - 1))
+    for i, (kind, word, line) in enumerate(tokens):
+        if word == "{" and kind == "punct":
+            # `{ env } = process` and `import { env } from "process"`
+            close = next((j for j in range(i + 1, len(tokens)) if value(j) in ("{", "}")), None)
+            if close is None or value(close) != "}":
+                continue
+            taken = any(value(j) == "env" and value(j - 1) in ("{", ",") for j in range(i + 1, close))
+            source = (value(close + 1) == "=" and process_end(close + 2) is not None
+                      and value(process_end(close + 2)) not in (".", "[", "?.")) \
+                or (value(close + 1) == "from" and string(close + 2) in ("process", "node:process"))
+            if taken and source:
+                yield line, USE[0], "the whole of process.env"
             continue
-        if re.search(r"(?:\bin|\btypeof)\s+\Z|Object\.keys\(\s*\Z", before):
+        end = process_end(i) if kind == "word" else None
+        if end is None:
+            if kind == "word" and value(i + 1) == "(":
+                for what in node_command(word, tokens, i + 2):
+                    yield line, "command", what
             continue
-        pulled = re.search(r"\{([^{}]*)\}\s*=\s*\Z", before)
-        if pulled and "..." not in pulled.group(1):
+        if value(end) in (".", "?.") and value(end + 1) == "env":
+            end += 2
+        elif value(end) == "?." and value(end + 1) == "[" and string(end + 2) == "env":
+            end += 4
+        elif value(end) == "[" and string(end + 1) == "env" and value(end + 2) == "]":
+            end += 3
+        else:
             continue
-        yield code.count("\n", 0, found.start()) + 1, "the whole of process.env"
+        if value(end) in (".", "?.", "[") or (value(end) == "!" and value(end + 1) == "."):
+            continue
+        before = i - 2 if value(i - 1) == "." and value(i - 2) in ("globalThis", "global") else i
+        if value(before - 1) == "in" and (string(before - 2) is not None or (
+                value(before - 2) is not None and value(before - 3) not in ("const", "let", "var", "("))):
+            continue
+        if value(before - 1) == "(" and value(before - 2) == "hasOwn" and value(before - 4) == "Object" \
+                and value(end) == ",":
+            continue
+        yield line, USE[0], "the whole of process.env"
+
+
+def node_command(name, tokens, at):
+    """The findings of a call that runs a literal command."""
+    if name not in ("exec", "execSync", "spawn", "spawnSync", "execFile", "execFileSync", "execa", "execaSync"):
+        return []
+    if at >= len(tokens) or tokens[at][0] != "str":
+        return []
+    if name in ("exec", "execSync"):
+        return [what for _line, _kind, what in shell_findings(tokens[at][1])]
+    words, i = [tokens[at][1]], at + 1
+    if i + 1 < len(tokens) and tokens[i][1] == "," and tokens[i + 1][1] == "[":
+        i += 2
+        while i < len(tokens) and not (tokens[i][0] == "punct" and tokens[i][1] == "]"):
+            if tokens[i][0] != "punct":
+                words.append(tokens[i][1] if tokens[i][0] == "str" else "$")
+            i += 1
+    return command_findings(words)
 
 
 # --- shell --------------------------------------------------------------------------------------
 
 KEYWORDS = {"!", "then", "do", "else", "elif", "if", "while", "until", "{", "}", "time", "exec", "command",
             "sudo", "nohup", "noglob", "builtin", "done", "fi"}
-SHELL_NAMES = {"sh", "bash", "zsh", "dash"}
-
-
-def listing(words):
-    """Does this command (name first) print the whole environment?"""
-    name, args = os.path.basename(words[0]), words[1:]
-    if name == "env":
-        i = 0
-        while i < len(args):
-            arg = args[i]
-            if arg in ("-", "-i", "--ignore-environment") or arg.startswith("-S"):
-                return False
-            if arg in ("-u", "-C", "--unset", "--chdir"):
-                i += 2
-            elif arg.startswith("-") or re.match(r"[^=\s]+=", arg):
-                i += 1
-            else:
-                return False
-        return True
-    flags = "".join(a[1:] for a in args if a[:1] in "-+")
-    bare = all(a[:1] in "-+" for a in args)
-    if name == "printenv":
-        return bare
-    if words[0] == "export":
-        return bare
-    if words[0] == "set":
-        return not args
-    if words[0] in ("declare", "typeset"):
-        return bare and (not args or "x" in flags or "p" in flags)
-    return False
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(\[[^]]*\])?\+?=")
+HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([\w.-]+))(?=[\s;&|<>()`]|\Z)")
 
 
 class Shell:
     """A small reader of shell text: it splits it into commands, knows quotes, comments,
-    substitutions, case patterns and here-documents, and runs nothing."""
+    substitutions, arrays, case patterns and here-documents, and runs nothing. Where it loses its
+    place it raises Unfollowed."""
 
     def __init__(self, text):
         self.text, self.at, self.line = text, 0, 1
@@ -384,30 +631,68 @@ class Shell:
         self.line += piece.count("\n")
         return piece
 
-    def until(self, closer):
-        end = self.text.find(closer, self.at)
-        end = len(self.text) if end < 0 else end
-        piece = self.take(end - self.at)
-        self.take(len(closer))
+    def single(self, escapes=False):
+        """The rest of a '...' string, or of $'...' where a backslash escapes."""
+        start = self.at
+        while self.at < len(self.text) and not self.peek("'"):
+            self.take(2 if escapes and self.peek("\\") else 1)
+        if self.at >= len(self.text):
+            raise Unfollowed
+        piece = self.text[start:self.at]
+        self.take()
         return piece
 
-    def balanced(self, opener, closer):
-        depth = 1
-        while self.at < len(self.text) and depth:
-            char = self.take()
-            depth += (char == opener) - (char == closer)
+    def group(self, closer, depth, comments=False, in_quotes=False):
+        """Skip to the CLOSER of an array, `${` or `$((`, reading what is quoted or substituted."""
+        if depth > 40:
+            raise RecursionError
+        start = True
+        while self.at < len(self.text):
+            char = self.text[self.at]
+            if char == closer:
+                self.take()
+                return
+            space = char in " \t\n"
+            if char == "\\":
+                self.take(2)
+            elif char == "'" and not in_quotes:
+                self.take()
+                self.single()
+            elif char == '"':
+                self.take()
+                self.quoted(depth)
+            elif char == "`":
+                self.take()
+                self.commands("`", depth + 1)
+            elif char == "$":
+                self.dollar(depth + 1, in_quotes)
+            elif char == "(" and closer == ")":
+                self.take()
+                self.group(")", depth + 1, comments, in_quotes)
+            elif char == "#" and comments and start:
+                end = self.text.find("\n", self.at)
+                self.take((len(self.text) if end < 0 else end) - self.at)
+            else:
+                self.take()
+            start = space
+        raise Unfollowed
 
-    def dollar(self, depth):
+    def dollar(self, depth, in_quotes=False):
         if self.peek("$(("):
             self.take(3)
-            self.balanced("(", ")")
+            self.group(")", depth)
+            if not self.peek(")"):
+                raise Unfollowed
             self.take()
         elif self.peek("$("):
             self.take(2)
             self.commands(")", depth + 1)
         elif self.peek("${"):
             self.take(2)
-            self.balanced("{", "}")
+            self.group("}", depth, in_quotes=in_quotes)
+        elif self.peek("$'") and not in_quotes:
+            self.take(2)
+            return self.single(escapes=True)
         else:
             self.take()
         return "$"
@@ -418,52 +703,72 @@ class Shell:
             if self.peek("\\"):
                 out.append(self.take(2)[1:])
             elif self.peek("$"):
-                out.append(self.dollar(depth))
+                out.append(self.dollar(depth, True))
             elif self.peek("`"):
                 self.take()
                 self.commands("`", depth + 1)
+                out.append("$")
             else:
                 out.append(self.take())
+        if self.at >= len(self.text):
+            raise Unfollowed
         self.take()
         return "".join(out)
 
     def judge(self, words, line, documents):
-        while words and (words[0] in KEYWORDS or re.match(r"[A-Za-z_]\w*(\[[^]]*\])?\+?=", words[0])):
+        while words and (words[0] in KEYWORDS or ASSIGNMENT.match(words[0])):
             words = words[1:]
         if not words:
             return
-        name = os.path.basename(words[0])
-        if listing(words):
-            self.found.append((line, "`{}` lists the whole environment".format(
-                name if name in ("env", "printenv", "set", "export", "declare", "typeset") else "it")))
-        if name in SHELL_NAMES and "-c" in words[1:-1]:
-            inner = words[words.index("-c") + 1]
-            self.found += [(line, what) for _line, what in shell_findings(inner)]
+        self.found += [(line, "command", what) for what in command_findings(words)]
+        names = [os.path.basename(w) for w in words]
         for document in documents:
-            document["python"] = any(re.match(r"(python[\d.]*|uv)\Z", os.path.basename(w)) for w in words)
+            if any(PYTHON_NAME.match(n) or n == "uv" for n in names):
+                document["as"] = "python"
+            elif any(n in SHELL_NAMES for n in names) and after_c(words[1:]) is None:
+                document["as"] = "shell"
 
     def documents(self, waiting):
         for document in waiting:
             start, body = self.line, []
-            while self.at < len(self.text):
-                row = self.until("\n")
+            while True:
+                if self.at >= len(self.text):
+                    raise Unfollowed
+                end = self.text.find("\n", self.at)
+                row = self.take((len(self.text) if end < 0 else end) - self.at)
+                self.take()
                 if (row.lstrip("\t") if document["tabs"] else row) == document["end"]:
                     break
                 body.append(row)
             text = "\n".join(body)
-            found = script(text) if text.startswith("#!") else []
-            if document["python"] and not text.startswith("#!"):
-                try:
-                    found = python_findings(text)
-                except (SyntaxError, ValueError, RecursionError):
-                    found = []  # the shell writes into it before Python reads it
-            self.found += [(start + line - 1, what) for line, what in found]
+            found = []
+            if text.startswith("#!"):
+                found = script(text)
+            elif document["as"] == "python":
+                found = python_text(text)
+            elif document["as"] == "shell":
+                found = shell_findings(text)
+            if not document["literal"] and not text.startswith("#!"):
+                # The outer shell runs what it substitutes, whoever reads the text.
+                inner = Shell(text)
+                while inner.at < len(text):
+                    if inner.peek("\\"):
+                        inner.take(2)
+                    elif inner.peek("$"):
+                        inner.dollar(0, True)
+                    elif inner.peek("`"):
+                        inner.take()
+                        inner.commands("`", 1)
+                    else:
+                        inner.take()
+                found = found + inner.found
+            self.found += [(start + line - 1, kind, what) for line, kind, what in found]
 
     def commands(self, closer="", depth=0):
         if depth > 40:
             raise RecursionError
         words, word, line, waiting, unjudged = [], None, self.line, [], []
-        cases, pattern, redirected = 0, False, False
+        cases, pattern, redirected, closed = 0, False, False, not closer
 
         def end_word():
             nonlocal word, redirected, words, cases, pattern
@@ -475,7 +780,7 @@ class Shell:
                 cases, pattern, words = cases - 1, False, []
             else:
                 words.append(word)
-                if word == "in" and words[0] == "case":
+                if word == "in" and next((w for w in words if w not in KEYWORDS), "") == "case":
                     cases, pattern, words = cases + 1, True, []
             word = None
 
@@ -500,6 +805,7 @@ class Shell:
             char = self.text[self.at]
             if closer and self.peek(closer) and not (pattern and closer == ")"):
                 self.take()
+                closed = True
                 break
             if self.peek("\\\n"):
                 self.take(2)
@@ -520,7 +826,7 @@ class Shell:
             elif char == "'":
                 add("")
                 self.take()
-                add(self.until("'"))
+                add(self.single())
             elif char == '"':
                 add("")
                 self.take()
@@ -538,12 +844,13 @@ class Shell:
                 redirected = True
             elif self.peek("<<"):
                 end_word()
-                opening = re.compile(r"<<(-?)[ \t]*\\?([\"']?)([\w.-]+)\2").match(self.text, self.at)
-                if opening:
-                    self.take(len(opening.group(0)))
-                    waiting.append({"end": opening.group(3), "tabs": bool(opening.group(1)), "python": False})
-                else:
-                    self.take(2)
+                opening = HEREDOC.match(self.text, self.at)
+                if not opening:
+                    raise Unfollowed
+                self.take(len(opening.group(0)))
+                waiting.append({"end": opening.group(2) or opening.group(3) or opening.group(4),
+                                "tabs": bool(opening.group(1)), "as": "",
+                                "literal": opening.group(4) is None or "\\" in opening.group(0)})
             elif char in "<>" or self.peek("&>"):
                 if word is not None and word.isdigit():
                     word = None
@@ -565,25 +872,33 @@ class Shell:
             elif char == "(":
                 if word is None and self.peek("((") and not words:
                     self.take(2)
-                    self.balanced("(", ")")
+                    self.group(")", depth)
                     self.take()
                 elif pattern:
                     self.take()
+                elif word is not None and word.endswith("="):  # an array
+                    self.take()
+                    self.group(")", depth, comments=True)
+                    add("()")
                 elif word is not None or words:
-                    # `name()`, an array, or a glob's group: no command starts here
-                    add(self.take())
-                    self.balanced("(", ")")
+                    # `name()` or a glob's group: no command starts here
+                    self.take()
+                    self.group(")", depth)
                     words, word = [], None
                 else:
                     self.take()
                     self.commands(")", depth + 1)
             elif char == ")":
+                if not pattern:
+                    raise Unfollowed
                 end_word()
                 self.take()
                 pattern, words = False, []
             else:
                 add(self.take())
         end_command()
+        if not closed or cases or waiting:
+            raise Unfollowed
 
 
 def shell_findings(text):
@@ -598,10 +913,7 @@ def script(text):
     if language == "shell":
         return shell_findings(text)
     if language == "python":
-        try:
-            return python_findings(text)
-        except (SyntaxError, ValueError, RecursionError):
-            return []
+        return python_text(text)
     return list(node_findings(text)) if language == "node" else []
 
 
@@ -613,30 +925,32 @@ def shebang(text):
         return "python"
     if re.search(r"\b(node|deno|bun|tsx)\b", first):
         return "node"
-    return "shell" if re.search(r"\b(sh|bash|zsh|dash)\b", first) else ""
+    if re.search(r"\b(sh|bash|zsh|dash)\b", first):
+        return "shell"
+    return "unread" if re.search(r"\b(bats|csh|tcsh|fish|ksh|nu|perl|pwsh|ruby)\b", first) else ""
 
 
 def findings(path, data):
-    """[(line, what)] for one test file."""
+    """[(line, kind, what)] for one test file."""
     text = data.decode("utf-8", errors="replace").lstrip("\ufeff")
-    language = SUFFIXES.get(os.path.splitext(path)[1].lower()) or shebang(text)
+    suffix = os.path.splitext(path)[1].lower()
+    language = SUFFIXES.get(suffix) or shebang(text)
     try:
         if language == "python":
-            # No finding is possible without one of these, so a file without them is not parsed.
-            if not re.search(r"environ|printenv|[\"']#!|shell\s*=|[\"'](?:/usr/bin/|/bin/)?env[\"']", text):
-                return []
             found = python_findings(text)
         elif language == "node":
-            found = node_findings(text)
+            found = node_findings(text, suffix in (".tsx", ".jsx"))
         elif language == "shell":
             found = shell_findings(text)
+        elif language == "unread":
+            found = [(1, "unread", "a test in a language this check cannot read")]
         else:
             return []
         return sorted(found)
     except SyntaxError as e:
-        return [(e.lineno or 1, UNPARSED)]
+        return [(e.lineno or 1, None, UNPARSED)]
     except (ValueError, RecursionError, MemoryError):
-        return [(1, UNPARSED)]
+        return [(1, None, UNPARSED)]
 
 
 # --- the repository -----------------------------------------------------------------------------
@@ -685,16 +999,14 @@ def is_test(path, includes):
     return any(fnmatch.fnmatchcase(path if "/" in g else parts[-1], g) for g in includes)
 
 
-def touched(includes, counts):
-    """The paths a commit can have changed the verdict of: those staged against HEAD, and those
-    whose line in the list changed. None, for every test file, where HEAD has no list or the include
-    lines changed."""
+def touched(includes):
+    """The paths staged against HEAD. None, for every test file, where HEAD has no list that can be
+    read or the include lines changed."""
     head = committed_list("HEAD") if "HEAD" in parents() else None
     if head is None or set(head[0]) != set(includes):
         return None
-    changed = set(records(git("diff", "--cached", "--no-renames", "--name-only", "-z", "--no-ext-diff",
-                              "HEAD", "--")))
-    return changed | {p for p in set(counts) | set(head[1]) if counts.get(p) != head[1].get(p)}
+    return set(records(git("diff", "--cached", "--no-renames", "--name-only", "-z", "--no-ext-diff",
+                           "HEAD", "--")))
 
 
 def tree_files(staged, includes, only=None):
@@ -728,12 +1040,9 @@ def current_list(staged):
         return handle.read().decode("utf-8", errors="replace")
 
 
-class Refusal(Exception):
-    """The list itself is refused."""
-
-
-def parse_list(text):
-    """(include globs, {path: count}). A line that cannot be read is named by its number only."""
+def parse_list(text, strict=True):
+    """(include globs, {(path, kind): count}), or None for a list that cannot be read where not
+    STRICT. A line that cannot be read is named by its number only."""
     includes, counts = [], {}
     for number, line in enumerate(text.split("\n"), 1):
         line = line.strip()
@@ -742,23 +1051,25 @@ def parse_list(text):
         if line.startswith("include:"):
             includes.append(line[len("include:"):].strip())
             continue
-        found = re.match(r"(.*\S)\s+(\d{1,9})\Z", line)
-        if not found or found.group(1) in counts:
-            raise Refusal("{} line {}: not `include: <glob>` or `path count`, or a path listed twice".format(
-                LIST, number))
-        counts[found.group(1)] = int(found.group(2))
+        found = re.match(r"(.*\S)\s+({})\s+([1-9]\d{{0,8}})\Z".format("|".join(KINDS)), line)
+        if not found or (found.group(1), found.group(2)) in counts:
+            if not strict:
+                return None
+            raise Refusal("{} line {}: not `include: <glob>` or `path kind count` (kinds: {}), or listed "
+                          "twice".format(LIST, number, ", ".join(KINDS)))
+        counts[found.group(1), found.group(2)] = int(found.group(3))
     return includes, counts
 
 
 def committed_list(rev):
-    """(include globs, {path: count}) of the list at REV, or None where it has none."""
+    """The list at REV, or None where it has none or one that cannot be read: a normal commit can
+    then repair it, under the rules for a first list."""
     data = git("cat-file", "blob", "{}:{}".format(rev, LIST), check=False)
-    if data is None:
-        return None
-    try:
-        return parse_list(data.decode("utf-8", errors="replace"))
-    except Refusal:
-        raise Fail("{} of an earlier commit cannot be read".format(LIST))
+    return None if data is None else parse_list(data.decode("utf-8", errors="replace"), strict=False)
+
+
+def had_list():
+    return any(git("cat-file", "-e", "{}:{}".format(rev, LIST), check=False) is not None for rev in parents())
 
 
 def renames(rev, staged):
@@ -774,10 +1085,11 @@ def moved(listed, rev, staged, now):
     includes, counts = listed
     out = dict(counts)
     for old, new in renames(rev, staged).items():
-        if old in counts:
-            out[new] = max(counts[old], out.get(new, 0))
-            if new in now:
-                del out[old]
+        for kind in KINDS:
+            if (old, kind) in counts:
+                out[new, kind] = max(counts[old, kind], out.get((new, kind), 0))
+                if (new, kind) in now:
+                    del out[old, kind]
     return includes, out
 
 
@@ -793,12 +1105,12 @@ def parents():
 
 
 def grown(includes, counts, staged):
-    """(whether any parent has a list, what grew against it)."""
+    """What grew against the lists of the parents."""
     revs = parents()
     lists = [(rev, committed_list(rev)) for rev in revs]
     sides = [moved(found, rev, staged, counts) for rev, found in lists if found is not None]
     if not sides:
-        return False, []
+        return []
     base = None
     if len(revs) > 1:
         common = git("merge-base", "--octopus", *revs, check=False)
@@ -807,24 +1119,23 @@ def grown(includes, counts, staged):
         if found is not None:
             base = moved(found, rev, staged, counts)
     why = []
-    for path, count in sorted(counts.items()):
-        values = [side[1].get(path) for side in sides]
-        if base is not None and path in base[1]:
+    for key, count in sorted(counts.items()):
+        values = [side[1].get(key) for side in sides]
+        if base is not None and key in base[1]:
             allowed = min(v or 0 for v in values)
         else:
             allowed = max((v for v in values if v is not None), default=None)
         if allowed is None:
-            why.append("{}: a new line, and the list may not grow".format(shown(path)))
+            why.append("{} {}: a new line, and the list may not grow".format(shown(key[0]), key[1]))
         elif count > allowed:
-            why.append("{}: {} is above the {} committed, and a count may not grow".format(
-                shown(path), count, allowed))
+            why.append("{} {}: {} is above the {} committed, and a count may not grow".format(
+                shown(key[0]), key[1], count, allowed))
     lost = {glob for side in sides for glob in side[0]} - set(includes)
-    why += ["an include line was taken away: {}".format(shown(g)) for g in sorted(lost)]
-    return True, why
+    return why + ["an include line was taken away: {}".format(shown(g)) for g in sorted(lost)]
 
 
 def report(path, found):
-    for line, what in found:
+    for line, _kind, what in found:
         print("{}:{}: {}; {}".format(shown(path), line, what, CURE), file=sys.stderr)
 
 
@@ -844,7 +1155,7 @@ def scan(files):
 def check(staged):
     text = current_list(staged)
     if text is None:
-        if any(committed_list(rev) is not None for rev in parents()):
+        if had_list():
             say("{} is gone, and the last commit has it: restore it".format(LIST))
             return 1
         if staged:
@@ -854,51 +1165,73 @@ def check(staged):
             report(path, found[path])
         return 1 if found else 0
     includes, counts = parse_list(text)
-    listed, why = grown(includes, counts, staged)
-    only = touched(includes, counts) if staged else None
+    why = grown(includes, counts, staged)
+    only = touched(includes) if staged else None
+    if only is not None:
+        only |= {path for path, _kind in counts}
     found = scan(tree_files(staged, includes, only))
-    if not listed:
-        why += ["{}: listed with {}, and it has {} finding(s) today".format(shown(p), n, len(found.get(p, [])))
-                for p, n in sorted(counts.items()) if n > len(found.get(p, []))]
-        why = ["the first list may not grow past today's findings; " + w for w in why]
     refused = bool(why)
     for message in why:
         say(message)
-    for path in sorted(found):
-        limit, has = counts.get(path, 0), len(found[path])
-        unparsed = [f for f in found[path] if f[1] == UNPARSED]
-        if has > limit:
-            refused = True
-            report(path, found[path])
-            say("{}: {} finding(s), and {}".format(
-                shown(path), has, "the list allows {}".format(limit) if path in counts else "it is not listed"))
-        elif unparsed:
+    for path in sorted(set(found) | {path for path, _kind in counts}):
+        here = found.get(path, [])
+        unparsed = [f for f in here if f[1] is None]
+        if unparsed:
             refused = True
             report(path, unparsed)
-    for path, count in sorted(counts.items()):
-        has = len(found.get(path, []))
-        if has < count and (only is None or path in only):
-            say("{}: the count can go down to {}".format(shown(path), has) if has
-                else "{}: no finding is left, so its line can be removed".format(shown(path)))
+            continue
+        for kind in KINDS:
+            mine = [f for f in here if f[1] == kind]
+            has, limit = len(mine), counts.get((path, kind), 0)
+            if has == limit:
+                continue
+            refused = True
+            old, new = ("`{} {} {}`".format(shown(path), kind, n) for n in (limit, has))
+            if has > limit:
+                report(path, mine)
+                say("{}: {} `{}` finding(s), and {}".format(
+                    shown(path), has, kind, "the list allows {}".format(limit) if limit else "none is listed"))
+            elif has:
+                say("the list claims more than there is: write {} in place of {}".format(new, old))
+            else:
+                say("the list claims more than there is: remove the line {}".format(old))
     if refused:
         say("refused (see `{} --help`)".format(SCRIPT))
     return 1 if refused else 0
 
 
+def hook_state():
+    """What to say where Git does not run .githooks/pre-commit here, else None."""
+    set_to = git("config", "--type=path", "--get", "core.hooksPath", check=False)
+    folder = set_to.decode(errors="replace").rstrip("\n") if set_to else ""
+    if folder and os.path.realpath(folder) == os.path.realpath(".githooks"):
+        return None
+    if not folder:
+        return ("the hook .githooks/pre-commit is not active here: core.hooksPath is unset. Run "
+                "`git config core.hooksPath .githooks` in this clone (it stops the hooks in .git/hooks).")
+    return ("the hook .githooks/pre-commit is not active here unless the hooks in core.hooksPath ({}) run "
+            "it. If they do not, add a call to env-copy-lint --staged there.".format(shown(folder)))
+
+
 def init(includes):
-    if os.path.lexists(LIST) or any(committed_list(rev) is not None for rev in parents()):
+    if os.path.lexists(LIST) or had_list():
         raise Fail("{} is already there; it only gets shorter".format(LIST))
     found = scan(tree_files(False, includes))
-    broken = {p: [f for f in v if f[1] == UNPARSED] for p, v in found.items()}
-    for path in sorted(p for p in broken if broken[p]):
+    broken = {p: v for p, v in found.items() if v[0][1] is None}
+    for path in sorted(broken):
         report(path, broken[path])
+    counts = {}
+    for path, here in found.items():
+        for _line, kind, _what in here:
+            if kind:
+                counts[path, kind] = counts.get((path, kind), 0) + 1
     with open(LIST, "x", encoding="utf-8", errors="surrogateescape") as handle:
-        handle.write("# env-copy-lint: the test files that still take the whole environment, and how often.\n"
+        handle.write("# env-copy-lint: the test files that still take the whole environment: path, kind, count.\n"
                      "# A line or a count may only go away or go down. `env-copy-lint --help` has the rest.\n")
         handle.writelines("include: {}\n".format(g) for g in includes)
-        handle.writelines("{} {}\n".format(p, len(found[p])) for p in sorted(found))
-    say("wrote {}: {} file(s), {} finding(s). Commit it.".format(LIST, len(found),
-                                                                 sum(len(v) for v in found.values())))
+        handle.writelines("{} {} {}\n".format(p, k, counts[p, k]) for p, k in sorted(counts))
+    say("wrote {}: {} file(s), {} finding(s). Commit it.".format(LIST, len({p for p, _k in counts}),
+                                                                 sum(counts.values())))
     gates = [g for g in (".githooks/pre-commit", ".husky/pre-commit", ".pre-commit-config.yaml",
                          "lefthook.yml") if os.path.exists(g)]
     if gates:
@@ -909,7 +1242,10 @@ def init(includes):
             handle.write(GATE)
         os.chmod(".githooks/pre-commit", 0o755)
         say("wrote .githooks/pre-commit, which calls env-copy-lint --staged. Commit it too.")
-    return 1 if any(broken.values()) else 0
+    inactive = hook_state() if not gates or gates[0] == ".githooks/pre-commit" else None
+    if inactive:
+        say(inactive)
+    return 1 if broken else 0
 
 
 def main(argv):

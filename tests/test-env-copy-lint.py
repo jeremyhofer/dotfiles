@@ -93,6 +93,39 @@ PYTHON_BAD = {
     "json": "s = json.dumps(dict(os.environ)) + ZZ",
     "bare-assert": "assert not os.environ, ZZ",
     "assert-membership": "assert ZZ in os.environ",
+    "assert-get": "assert os.environ.get(ZZ) == '1'",
+    "assert-pop": "assert os.environ.pop(ZZ, None)",
+    "assert-setdefault": "assert os.environ.setdefault('A', ZZ) is None",
+    "assert-not-in": "assert ZZ not in os.environ",
+    "assert-in-message": "assert ZZ, os.environ.get(ZZ)",
+    "unittest-in": "self.assertIn(ZZ, os.environ)",
+    "unittest-get": "self.assertEqual(os.environ.get(ZZ), '1')",
+    "splat-call": "dict(**os.environ); ZZ",
+    "splat-second": "dict({}, **os.environ); ZZ",
+    "update-splat": "e = {}; e.update(**os.environ); ZZ",
+    "union-assign": "e = {}; e |= os.environ; ZZ",
+    "list-items": "print(list(os.environ.items()), ZZ)",
+    "for-items": "for k, v in os.environ.items():\n    pass  # " + "x",
+    "attribute": "self.env = os.environ; ZZ",
+    "returned": "def f():\n    return os.environ  # " + "x",
+    "keys-view": "k = os.environ.keys(); ZZ",
+    "names-then-values": "e = {k: os.environ[k] for k in sorted(os.environ)}; ZZ",
+    "loop-then-values": "for k in list(os.environ):\n    e[k] = os.environ.get(k)  # " + "x",
+    "assert-names": "assert ZZ in sorted(os.environ)",
+    "bound-method": "g = os.environ.get; ZZ",
+    "getattr": "e = getattr(os, 'environ'); ZZ",
+    "star-import": "from os " + IMP + " *\ne = dict(environ); ZZ",
+    "patch-as": "with mock.patch.dict(os.environ, {'A': ZZ}) as e:\n    pass",
+    "sh-c-env": "subprocess.run(['sh', '-c', 'env'], input=ZZ)",
+    "bash-lc-env": "subprocess.run(['bash', '-lc', 'env'], input=ZZ)",
+    "run-string": "subprocess.run('env', input=ZZ)",
+    "os-system": "os.system('env'); ZZ",
+    "os-popen": "os.popen('printenv | cat'); ZZ",
+    "shell-true": "subprocess.check_output('set; true', shell=True, input=ZZ)",
+    "python-c": "subprocess.run([sys.executable, '-c', 'import os; print(os.environ)'], input=ZZ)",
+    "python-c-name": "subprocess.run(['python3', '-Ic', 'from os import environ; print(dict(environ))'], input=ZZ)",
+    "timeout-env": "subprocess.run(['timeout', '5', 'env'], input=ZZ)",
+    "exec-env": "os.execvp('env', ['env']); ZZ",
     "alias-env": "e = os.environ\nsubprocess.run([ZZ], env=e)",
     "alias-print": "def f():\n    e = os.environ\n    print(e, ZZ)",
     "module-alias": "E = os.environ\ndef f():\n    subprocess.run([ZZ], env=E)",
@@ -110,16 +143,22 @@ PYTHON_BAD = {
     "shebang-in-f-string": "STUB = f'" + BANG + "/bin/sh\\nenv > {ZZ}\\n'",
 }
 PYTHON_GOOD = [
-    "x = os.environ['A']; y = os.environ.get('A', ZZ); 'A' in os.environ",
+    "x = os.environ['A']; y = os.environ.get('A', ZZ); 'A' in os.environ; 'A' not in os.environ",
     "os.environ['A'] = ZZ; os.environ.pop('A', None); del os.environ['A']; os.environ.setdefault('A', ZZ)",
     "e = {'PATH': os.environ['PATH'], 'A': ZZ}\nsubprocess.run([ZZ], env=e)\nprint(e)",
-    "e = {k: os.environ[k] for k in ('PATH',) if k in os.environ}",
-    "e = {k: v for k, v in os.environ.items() if k in ('PATH', ZZ)}",
-    "e = {k: v for k, v in os.environ.items() if k.startswith('LC_')}",
-    "names = sorted(os.environ); print(sorted(os.environ.keys()), ZZ)",
-    "def f():\n    e = dict(PATH=ZZ)\n    print(e)\ndef g():\n    e = os.environ\n    return e.get('A')",
+    "with mock.patch.dict(os.environ, {'A': ZZ}):\n    pass",
+    "@mock.patch.dict(os.environ, {'A': ZZ}, clear=True)\ndef f():\n    pass",
+    "assert os.environ['A'] == ZZ",
+    "def f():\n    e = dict(PATH=ZZ)\n    print(e)",
     "S = 'e = dict(os.environ) is only text here ' + ZZ",
     "subprocess.run(['env', '-i', 'A=1', 'true'], input=ZZ)",
+    "subprocess.run(['sh', '-c', 'echo env'], input=ZZ); os.system('printenv A')",
+    "subprocess.run(['python3', '-c', 'import os; os.environ.get(1)'], input=ZZ)",
+    "cli(['set']); NAMES = ['env', ZZ]",
+    "names = sorted(os.environ); print(list(os.environ.keys()), set(os.environ), ZZ)",
+    "for k in [k for k in os.environ if k.startswith('A_')]:\n    del os.environ[k]",
+    "for k in os.environ:\n    print(k, ZZ)",
+    "os.environ.update({'A': ZZ})",
 ]
 NODE_BAD = {
     "spread": "run({ env: { ...process.env, A: '%s' } });",
@@ -127,14 +166,35 @@ NODE_BAD = {
     "assign": "const e = Object.assign({}, process.env, { A: '%s' });",
     "print": "console.log(process.env, '%s');",
     "rest": "const { A, ...rest } = process.env; const z = '%s';",
+    "destructure": "const { A } = process.env; const z = '%s';",
     "second-line": "const z = '%s'; const e = {\n  ...process.env,\n};",
+    "keys": "const k = Object.keys(process.env); // %s",
+    "for-in": "for (const k in process.env) {} // %s",
+    "typeof": "const t = typeof process.env; // %s",
+    "between-globs": "glob('src/*.ts'); f(process.env, '%s'); glob('**/x.ts');",
+    "after-regex": "const r = /a\\/*/; f(process.env, '%s'); // */",
+    "in-template": "const s = `a ${JSON.stringify(process.env)} b %s`;",
+    "after-url": "const u = 'http://x'; f(process.env, '%s');",
+    "from-process": "const { env } = process; const z = '%s';",
+    "from-require": "const { env } = require('node:process'); const z = '%s';",
+    "import-env": "import {env} from 'node:process'; const z = '%s';",
+    "import-env-as": "import { argv, env as e } from 'process'; const z = '%s';",
+    "bracket": "f(process['env'], '%s');",
+    "namespace": "import * as p from 'node:process'; f(p.env, '%s');",
+    "alias": "const p = process; f(p.env, '%s');",
+    "exec-sync": "execSync('env'); const z = '%s';",
+    "exec-file": "execFileSync('sh', ['-c', 'env']); const z = '%s';",
+    "spawn-printenv": "spawnSync('printenv'); const z = '%s';",
 }
 NODE_GOOD = [
     "const a = process.env.A ?? '%s'; process.env['B'] = a; delete process.env.C;",
-    "const { A, B } = process.env; const z = '%s';",
-    "if ('A' in process.env) { Object.keys(process.env); } // %s",
+    "const a = process.env?.A; const b = process.env[name]; const z = '%s';",
+    "if ('A' in process.env) { Object.hasOwn(process.env, 'A'); } // %s",
     "// {...process.env} %s\n/* env: process.env */",
     "const e = { PATH: process.env.PATH, A: '%s' };",
+    "const t = 'f(process.env) %s'; const u = `env: process.env`; const r = /process.env/;",
+    "const x = a / 2; const y = \"it's\"; const z = b / c; // %s",
+    "regex.exec('a'); execSync('ls env'); spawnSync('env', ['A=1', 'true']); // %s",
 ]
 SHELL_BAD = {
     "env": "env # %s",
@@ -151,6 +211,21 @@ SHELL_BAD = {
     "typeset-x": "typeset -x > '%s'",
     "continued": "x='%s' \\\n  env",
     "heredoc-script": "cat > stub <<'EOF'\n" + BANG + "/bin/sh\nenv > '%s'\nEOF",
+    "after-ansi-quote": "x=$'don\\'t'; env > '%s'",
+    "after-array": "y=(a \"b)\" c); env > '%s'",
+    "in-default": "x='%s'; : \"${y:-$(env)}\"",
+    "in-array": "a=($(env)); x='%s'",
+    "bash-lc": "bash -lc 'env' '%s'",
+    "sh-ec": "sh -ec 'printenv' '%s'",
+    "eval": "eval 'env > x' # %s",
+    "trap": "trap 'env >&2' EXIT # %s",
+    "timeout": "timeout 5 env > '%s'",
+    "timeout-flags": "timeout -k 2 -s KILL 5s sh -c env > '%s'",
+    "env-runs-shell": "env A=1 sh -c 'env' > '%s'",
+    "fed-to-bash": "bash <<'EOF'\nenv\nEOF\n# %s",
+    "subst-in-heredoc": "cat <<EOF\n$(env)\nEOF\n# %s",
+    "python-c": "python3 -c 'import os; print(os.environ)' '%s'",
+    "uv-python-c": "uv run python -c 'import os; print(dict(os.environ))' '%s'",
     "after-case": "case x in a) env > '%s' ;; esac",
 }
 SHELL_GOOD = [
@@ -162,6 +237,10 @@ SHELL_GOOD = [
     "# env\necho 'env' \"printenv %s\"",
     "cat <<EOF\nenv\nset\n%s\nEOF",
     "case \"$x\" in env|set) echo '%s' ;; printenv) : ;; esac",
+    "x=$'don\\'t env'; y=(env \"b)\" printenv); echo \"${y:-env}\" '%s'",
+    "echo \"$((1 + (2)))\" \"${x//\\'/}\" '%s'; [[ $x =~ ^(a|b)$ ]]",
+    "eval \"$cmd\"; trap - EXIT; trap 'rm -f x' EXIT; timeout 5 ls env '%s'",
+    "python3 -c 'import os; os.environ.get(1)' '%s'",
     "git config set a.b '%s'; command -v env; x=$((1 + 2)); echo ${#x}",
 ]
 
@@ -175,7 +254,8 @@ def findings(said):
 def test_a_python_pattern_is_found(repo, case):
     repo.write("tests/test_x.py", py(PYTHON_BAD[case]))
     found = findings(repo.lint("--all", rc=1))
-    assert len(found) == 1, repo.said
+    # an alias is a use where it is made and again where it is used
+    assert len(found) == (2 if "alias" in case and case != "os-alias" else 1), repo.said
     assert "cure:" in found[0]
 
 
@@ -241,8 +321,112 @@ def test_a_file_that_is_not_text_does_not_crash(repo, name):
                                   "x = " + "(" * 500 + " environ %s\n"])
 def test_a_file_that_cannot_be_parsed_is_refused(repo, body):
     repo.write("tests/test_x.py", body % MARK)
-    repo.write(LIST, "tests/test_x.py 9\n")
+    repo.write(LIST, "tests/test_x.py use 9\n")
     assert "cannot be parsed" in repo.lint("--staged", rc=1)
+
+
+@pytest.mark.parametrize("body", [
+    "x='%s\n", 'x="%s\n', "x=$'%s\n", "y=(a %s\n", "x=$(echo %s\n", "x=${y:-%s\n", "cat <<EOF\n%s\n", "echo %s )\n",
+    "case a in a) : ; # %s\n", "x=`echo %s\n",
+])
+def test_shell_the_reader_cannot_follow_is_refused_by_name(repo, body):
+    repo.write("tests/test-x.sh", body % MARK)
+    said = repo.lint("--all", rc=1)
+    assert "tests/test-x.sh" in said and "cannot be followed" in said
+    repo.write(LIST, "tests/test-x.sh unread 9\n")
+    assert "cannot be followed" in repo.lint("--staged", rc=1)
+
+
+@pytest.mark.parametrize("body", ["const s = '%s\n", "const s = `%s\n", "/* %s\n"])
+def test_javascript_that_cannot_be_followed_is_refused(repo, body):
+    repo.write("tests/x.test.js", body % MARK)
+    assert "cannot be followed" in repo.lint("--all", rc=1)
+
+
+def test_an_apostrophe_in_jsx_text_hides_nothing(repo):
+    repo.write("tests/x.test.tsx", "const a = <p>don't</p>;\nf(process.env);\nconst b = <p>can't</p>; // %s\n" % MARK)
+    assert findings(repo.lint("--all", rc=1))[0].startswith("tests/x.test.tsx:2: ")
+
+
+@pytest.mark.parametrize("name,text", [
+    ("tests/x.bats", "@test a { env; }\n"), ("tests/x.ksh", "env\n"), ("tests/x.fish", "env\n"),
+    ("tests/stub", BANG + "/usr/bin/env bats\n"), ("tests/stub", BANG + "/bin/ksh\n"),
+    ("tests/stub", BANG + "/usr/bin/fish\n"),
+])
+def test_a_language_it_cannot_read_is_refused_unless_listed(repo, name, text):
+    repo.write(name, text)
+    said = repo.lint("--all", rc=1)
+    assert name in said and "cannot read" in said
+    repo.lint("--init")
+    assert rows((repo.top / LIST).read_text()) == [name + " unread 1"]
+    repo.git("add", "--", LIST)
+    repo.lint("--staged")
+
+
+def test_a_count_above_todays_findings_is_refused_with_the_right_line(repo):
+    adopted(repo)
+    repo.write("tests/test_x.py", ONE)
+    assert "`tests/test_x.py use 1`" in repo.lint("--staged", rc=1)
+    repo.write(LIST, "tests/test_x.py use 1\n")
+    repo.lint("--staged")
+    repo.lint("--all")
+
+
+@pytest.mark.parametrize("flag", ["--staged", "--all"])
+def test_a_line_for_a_file_that_is_gone_is_refused(repo, flag):
+    adopted(repo)
+    repo.git("rm", "-q", "--", "tests/test_x.py")
+    assert "remove the line `tests/test_x.py use 2`" in repo.lint(flag, rc=1)
+
+
+def test_room_left_by_a_commit_that_skipped_the_hook_is_refused_at_the_next(repo):
+    adopted(repo)
+    repo.write("tests/test_x.py", ONE)
+    repo.commit()
+    repo.write("other", "y\n")
+    assert "`tests/test_x.py use 1`" in repo.lint("--staged", rc=1)
+
+
+def test_one_kind_cannot_be_swapped_for_another(repo):
+    adopted(repo)
+    repo.write("tests/test_x.py", ONE + "assert 'A' in os.environ\n")
+    said = repo.lint("--staged", rc=1)
+    assert "tests/test_x.py:3:" in said and "assert" in said
+
+
+@pytest.mark.parametrize("bad", ["tests/test_x.py\\t2\n", "nonsense\n"])
+def test_a_committed_list_that_cannot_be_read_can_be_repaired(repo, bad):
+    repo.write("tests/test_x.py", TWO)
+    repo.write(LIST, bad)
+    repo.commit()
+    repo.write(LIST, "tests/test_x.py use 2\n")
+    repo.lint("--staged")
+    repo.lint("--all")
+
+
+def test_init_says_when_the_hook_it_wrote_is_not_active(repo):
+    repo.write("tests/test_x.py", ONE)
+    said = repo.lint("--init")
+    assert "not active" in said and "git config core.hooksPath .githooks" in said
+
+
+def test_init_says_nothing_of_it_where_the_hook_is_active(repo):
+    repo.git("config", "core.hooksPath", ".githooks")
+    repo.write("tests/test_x.py", ONE)
+    assert "not active" not in repo.lint("--init")
+
+
+def test_init_does_not_offer_to_override_another_hooks_folder(repo):
+    repo.git("config", "core.hooksPath", "elsewhere")
+    repo.write("tests/test_x.py", ONE)
+    said = repo.lint("--init")
+    assert "not active" in said and "elsewhere" in said and "git config core.hooksPath" not in said
+
+
+@pytest.mark.parametrize("limit", ["outside the test paths", "without being handed", "no commit hook",
+                                   "built from variables"])
+def test_the_help_states_the_limit(repo, limit):
+    assert limit in " ".join(repo.lint("--help").split())
 
 
 # --- the list ---------------------------------------------------------------------------------
@@ -272,7 +456,7 @@ def test_an_absent_list_is_off_at_commit(repo):
 
 def test_init_lists_todays_findings_and_they_pass(repo):
     assert rows(adopted(repo, {"tests/test_x.py": TWO, "tests/test_y.py": ONE, "tests/test_z.py": CLEAN})) == [
-        "tests/test_x.py 2", "tests/test_y.py 1"]
+        "tests/test_x.py use 2", "tests/test_y.py use 1"]
     assert repo.lint("--staged") == ""
     repo.lint("--all")
     repo.lint("--init", rc=2)
@@ -283,7 +467,7 @@ def test_init_keeps_the_include_lines_asked_for(repo):
     repo.lint("--init", "--include", "scripts/*.sh")
     text = (repo.top / LIST).read_text()
     assert "include: scripts/*.sh\n" in text
-    assert rows(text) == ["scripts/smoke.sh 1"]
+    assert rows(text) == ["scripts/smoke.sh command 1"]
 
 
 def test_init_adds_the_gate_only_where_there_is_none(repo):
@@ -319,7 +503,7 @@ def test_a_file_above_its_count_is_refused(repo):
     assert "tests/test_x.py:3:" in repo.said
 
 
-@pytest.mark.parametrize("listed", ["tests/test_x.py 3\n", "tests/test_x.py 2\ntests/test_new.py 1\n"])
+@pytest.mark.parametrize("listed", ["tests/test_x.py use 3\n", "tests/test_x.py use 2\ntests/test_new.py use 1\n"])
 def test_a_grown_list_is_refused_with_the_test_in_the_same_commit(repo, listed):
     adopted(repo)
     repo.write("tests/test_x.py", TWO + "g = dict(os.environ)\n")
@@ -330,22 +514,22 @@ def test_a_grown_list_is_refused_with_the_test_in_the_same_commit(repo, listed):
 
 def test_a_grown_list_is_refused_with_no_other_change(repo):
     text = adopted(repo)
-    repo.write(LIST, text + "tests/test_later.py 1\n")
+    repo.write(LIST, text + "tests/test_later.py use 1\n")
     assert "grow" in repo.lint("--staged", rc=1)
     assert "grow" in repo.lint("--all", rc=1)
 
 
-def test_a_file_that_got_better_says_the_count_can_go_down(repo):
+def test_a_file_that_got_better_is_told_the_line_to_write(repo):
     adopted(repo)
     repo.write("tests/test_x.py", ONE)
-    assert "can go down to 1" in repo.lint("--staged")
+    assert "write `tests/test_x.py use 1`" in repo.lint("--staged", rc=1)
     repo.write("tests/test_x.py", CLEAN)
-    assert "can be removed" in repo.lint("--staged")
+    assert "remove the line" in repo.lint("--staged", rc=1)
 
 
 def test_a_count_lowered_under_an_unchanged_file_is_refused(repo):
     adopted(repo)
-    repo.write(LIST, "tests/test_x.py 1\n")
+    repo.write(LIST, "tests/test_x.py use 1\n")
     repo.lint("--staged", rc=1)
 
 
@@ -363,7 +547,7 @@ def test_a_commit_reads_only_what_it_can_have_changed(repo):
 def test_a_new_include_line_reads_every_file_it_adds(repo):
     repo.write("scripts/smoke.sh", BANG + "/bin/sh\nenv\n")
     adopted(repo, {"tests/test_x.py": ONE})
-    repo.write(LIST, "include: scripts/*.sh\ntests/test_x.py 1\n")
+    repo.write(LIST, "include: scripts/*.sh\ntests/test_x.py use 1\n")
     repo.lint("--staged", rc=1)
     assert "scripts/smoke.sh:2:" in repo.said
 
@@ -371,7 +555,7 @@ def test_a_new_include_line_reads_every_file_it_adds(repo):
 def test_the_list_is_read_from_what_is_staged(repo):
     adopted(repo, {"tests/test_x.py": ONE})
     repo.write("tests/test_new.py", ONE)
-    repo.write(LIST, "tests/test_x.py 1\ntests/test_new.py 1\n", stage=False)
+    repo.write(LIST, "tests/test_x.py use 1\ntests/test_new.py use 1\n", stage=False)
     repo.lint("--staged", rc=1)
 
 
@@ -409,8 +593,9 @@ def test_an_include_line_cannot_be_taken_away(repo):
     assert "include" in repo.lint("--staged", rc=1)
 
 
-@pytest.mark.parametrize("line", ["tests/test_x.py", "tests/test_x.py -1", "tests/test_x.py many " + MARK,
-                                  "tests/test_x.py 2\ntests/test_x.py 2"])
+@pytest.mark.parametrize("line", ["tests/test_x.py", "tests/test_x.py use -1", "tests/test_x.py many " + MARK,
+                                  "tests/test_x.py use 0",
+                                  "tests/test_x.py use 2\ntests/test_x.py use 2"])
 def test_a_line_of_the_list_that_cannot_be_read_is_refused_and_not_printed(repo, line):
     adopted(repo)
     repo.write(LIST, line + "\n")
@@ -421,7 +606,7 @@ def test_a_renamed_file_takes_its_count_along(repo):
     adopted(repo)
     repo.git("mv", "tests/test_x.py", "tests/test_moved.py")
     assert "tests/test_moved.py" in repo.lint("--staged", rc=1)
-    repo.write(LIST, "tests/test_moved.py 2\n")
+    repo.write(LIST, "tests/test_moved.py use 2\n")
     repo.lint("--staged")
     repo.lint("--all")
 
@@ -430,18 +615,18 @@ def test_a_rename_gives_no_room_for_more(repo):
     adopted(repo)
     repo.git("mv", "tests/test_x.py", "tests/test_moved.py")
     repo.write("tests/test_moved.py", TWO + "g = dict(os.environ)\n")
-    repo.write(LIST, "tests/test_moved.py 3\n")
+    repo.write(LIST, "tests/test_moved.py use 3\n")
     repo.lint("--staged", rc=1)
 
 
 def test_a_copy_does_not_take_the_count_along(repo):
     adopted(repo)
     repo.write("tests/test_copy.py", TWO)
-    repo.write(LIST, "tests/test_x.py 2\ntests/test_copy.py 2\n")
+    repo.write(LIST, "tests/test_x.py use 2\ntests/test_copy.py use 2\n")
     repo.lint("--staged", rc=1)
 
 
-@pytest.mark.parametrize("listed", [("tests/test_x.py 2\ntests/test_more.py 1\n"), "tests/test_x.py 3\n"])
+@pytest.mark.parametrize("listed", [("tests/test_x.py use 2\ntests/test_more.py use 1\n"), "tests/test_x.py use 3\n"])
 def test_the_first_list_holds_no_more_than_todays_findings(repo, listed):
     repo.write("tests/test_x.py", TWO)
     repo.write("tests/test_more.py", CLEAN)
@@ -451,12 +636,12 @@ def test_the_first_list_holds_no_more_than_todays_findings(repo, listed):
 
 def test_the_first_commit_of_a_repository_can_bring_the_list(repo):
     repo.write("tests/test_x.py", TWO)
-    repo.write(LIST, "tests/test_x.py 2\n")
+    repo.write(LIST, "tests/test_x.py use 2\n")
     repo.lint("--staged")
 
 
 def test_a_file_name_with_a_space(repo):
-    assert rows(adopted(repo, {"tests/test one two.py": TWO})) == ["tests/test one two.py 2"]
+    assert rows(adopted(repo, {"tests/test one two.py": TWO})) == ["tests/test one two.py use 2"]
     repo.lint("--staged")
     repo.write("tests/test one two.py", TWO + "g = dict(os.environ)\n")
     repo.lint("--staged", rc=1)
@@ -488,7 +673,7 @@ def test_a_merge_takes_the_other_sides_first_list(repo):
 
     def theirs():
         repo.write("tests/test_x.py", TWO)
-        repo.write(LIST, "tests/test_x.py 2\n")
+        repo.write(LIST, "tests/test_x.py use 2\n")
 
     merging(repo, lambda: repo.write("other-file", "y\n"), theirs)
     repo.lint("--staged")
@@ -499,12 +684,12 @@ def test_a_merge_cannot_bring_back_what_one_side_took_off_the_list(repo):
 
     def ours():
         repo.write("tests/test_x.py", ONE)
-        repo.write(LIST, "tests/test_x.py 1\ntests/test_y.py 1\n")
+        repo.write(LIST, "tests/test_x.py use 1\ntests/test_y.py use 1\n")
 
     merging(repo, ours, lambda: repo.write("other-file", "y\n"))
     repo.lint("--staged")
     repo.write("tests/test_x.py", TWO)
-    repo.write(LIST, "tests/test_x.py 2\ntests/test_y.py 1\n")
+    repo.write(LIST, "tests/test_x.py use 2\ntests/test_y.py use 1\n")
     assert "grow" in repo.lint("--staged", rc=1)
 
 
@@ -512,7 +697,7 @@ def test_a_merge_cannot_add_a_line_neither_side_has(repo):
     text = adopted(repo)
     merging(repo, lambda: repo.write("a", "1\n"), lambda: repo.write("b", "1\n"))
     repo.write("tests/test_new.py", ONE)
-    repo.write(LIST, text + "tests/test_new.py 1\n")
+    repo.write(LIST, text + "tests/test_new.py use 1\n")
     repo.lint("--staged", rc=1)
 
 
