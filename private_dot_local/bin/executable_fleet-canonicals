@@ -762,6 +762,7 @@ configuration (file, then the variable that overrides each key):
                                                     the handoffs directory (default false)
   the request queue's keys (no variable overrides them; defaults in brackets):
   person-name = <name>         the human's name; `idle set` and `land waits` refuse a wait that says no more [none]
+  unlanded-limit = <n>  [2]    `fleet-readout unlanded` marks a seat with more unlanded branches than this
   snapshot-max-age = <secs>  [45]    a session snapshot older than this is refused (FLEET_SNAPSHOT_MAX_AGE)
   context-window = <tokens>  [200000]  a seat's context window when its status line recorded none (the
                                      base's status line records the measured window per session, which

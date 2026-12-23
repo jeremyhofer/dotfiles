@@ -78,7 +78,8 @@ order). Where the machine has a skill for alerts or for CI runs, use it for thos
   The 85% refusal holds for every requester except those in `request-any` (the default is `director-canonical`;
   the config can add names). A request from those names is never refused for
   usage.
-- A stop or a refresh of a seat that is working waits until the seat is idle, or is refused as stale. One for a seat a
+- A stop or a refresh of a seat waits while it works or its subagent runs, or is refused as stale. A background
+  command holds it too until the seat has parked. One typed in a terminal waits for neither. A request for a seat a
   human prompted in the last 5 minutes waits too, unless the seat recorded its handoff after that prompt. That hold adds
   5 minutes to the stale limit.
 - `refresh` starts a seat again from its handoff, and `up` starts one that is missing. Both are behind the handoff gate: a seat
@@ -210,6 +211,8 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
   alerts, an alerts copy that stopped or can't be read, a snapshot gone stale, and with `--ci` a CI run.
   It also exits on a park that looks wrong (section 3), once for each park. Its first line says what it watches and
   what it does not.
+- The director's wait also exits for a seat idle 20 minutes with no reason, or blocked 5, and when an idle seat's
+  reason ends. `idle-wake-seats` names who is told.
 - A line that says a seat is at a percent of its context means the seat passed the high or the critical level. If it
   isn't parking, ask it to. `fleet-wait` is silent at the watch level, which is no reason to park.
 - **The director's context bands** are three keys in the fleet-canonicals config. They are percents of a seat's
@@ -224,9 +227,8 @@ whose folder holds it mends it. Where that seat isn't running, the human mends i
     this level. A seat at this level stops its step at once in a clean state, waits for no new result, and parks. If the
     human is working in the seat now, ask first. Stop every subagent; a builder commits its work first, or stages it
     where the commit fails.
-  - Never refresh a seat with live delegates, since a refresh ends them. `follow` and `request refresh` don't check for
-    them: read the seat's handoff (`fleet-canonicals handoff <seat>`), or ask the seat, first. When such a seat nears its
-    context maximum, tell the human to run `/compact` in it.
+  - Never refresh a seat with live delegates, since a refresh ends them. A requested one waits for them (section 2).
+    When such a seat nears its context maximum, tell the human to run `/compact` in it.
   - A private layer may set its own values for these keys. The defaults hold where it sets none.
 - On each wake, read its lines, sweep what they name, then arm the next one. Keep one armed at a time, and stop it
   (`TaskStop`) before you park or refresh. `fleet-wait --armed` lists what is armed.
@@ -249,7 +251,9 @@ project itself.
 Section 5's context levels come first. At a level where a waiting seat parks, the seat parks and gives
 its reason in its handoff.
 
-1. **Land first.** What has the seat built and not landed, and what does each branch wait for? Split off the part that
+1. **Land first.** What has the seat built and not landed, and what does each branch wait for?
+   `fleet-readout unlanded` lists the pushed branches. Record a wait with
+   `land waits <branch> --for "<what>" --look-again <time>`. Split off the part that
    waits for nobody, and land it as its repository or launch lines rule. Where that rule wants the director's word, ask
    for it and name the branch: that is the usual wait. The director looks first at the branches that wait on the
    director's word. It answers all of them in one message.
@@ -265,14 +269,13 @@ its reason in its handoff.
 5. **Prepare.** Draft the goals page or the decision that frees the most work. A goals page puts a big piece of work's aims
    to the human. At most three pages for each project wait for the human. Where three already wait, draft none.
 6. **Only then is it idle.** Give a reason with four parts: the task, what it waits for, what was tried, and when to look
-   again. "Waits on the human" alone is no reason: name the act, the question or the page that is waited for. If what it
-   waits for can't come before the next morning, park with line (2) and name the return. Section 3
-   has the stop that follows.
+   again. Record it with `fleet-canonicals idle set --task --waits-for --tried --look-again`. "Waits on the human"
+   alone is no reason: name the act, the question or the page that is waited for. If what it waits for can't come
+   before the next morning, park with line (2) and name the return. Section 3 has the stop that follows.
 
-A seat that stays up sends the reason in a message to whoever its launch lines name for its reports. A seat that parks
-writes it in its handoff, below the line that opens "What follows this park". The rules for that line are under the
-heading "What follows the park" in skill `parking-and-handoff`. The director reads the reason in the message or the
-handoff. Where it went to a program manager, that seat passes it on, or the director asks that seat. Where the director
+A seat that stays up records the reason with that command. A seat that parks writes it in its handoff, below the line
+that opens "What follows this park". The rules for that line are under the heading "What follows the park" in skill
+`parking-and-handoff`. The director reads a recorded reason in `fleet-canonicals status`, or the handoff. Where it
 finds no reason, it asks the idle seat.
 
 ## 6. The timing slot, and the load on a machine
@@ -312,6 +315,8 @@ finds no reason, it asks the idle seat.
 - `fleet-readout <week|usage|fleet|closure|trend>` prints the fixed form of a readout. Each mechanical value is filled. Each
   judged value is a slot, `[judge: <what to write>]`, that you fill. `fleet-readout lint READOUT.md` checks the finished
   readout against its form. Run the verb, fill every slot, then lint.
+- `fleet-readout unlanded` lists each seat's pushed branches that wait to land, and what each waits for. It has no
+  slots and no lint.
 
 `fleet-readout week` has a `Sittings` section: how each seat's sittings split into start, resume, work and park, against
 the week before (`claude-usage-report --phases`). It adds a ninth section for each register in the new form (an entry as a folder with `state.md`). It

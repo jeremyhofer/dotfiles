@@ -81,7 +81,7 @@ This section is for a seat that has launch lines. If you have none, ask the huma
 ## 7. Messages between seats
 
 - **Send a message when the other seat has to do something or would decide differently, or when you finish something it asked you for.** Don't send one to say that you got a message, recorded an answer, parked or started again.
-- **A seat that goes idle and stays up sends its reason** to whoever its launch lines name for its reports. Skill `running-the-fleet`, "Why is this seat idle?", has the steps to take first and the reason's parts.
+- **A seat that goes idle and stays up records why** with `fleet-canonicals idle set`. Skill `running-the-fleet`, "Why is this seat idle?", has the steps to take first and the reason's parts.
 - **Put what you need in the first line.** Write about one subject, and say which entry it belongs to. To pass a file that nobody needs afterward, use the folder `~/.local/state/fleet-exchange/<from>-to-<to>/`. Its files are deleted after seven days. <!-- scratch-ok: the rule names the area; nothing here depends on a file in it -->
 - **`asks` is the tool that carries the questions for the human and their answers.**
   - Send them a question with `asks add --entry <id> --searched "<where you looked>" "<question>"`. `--entry` names the entry or record it belongs to. `asks add` refuses a question with no recorded search. The director sees it there, so don't send a message as well. `asks list` is the one list of what waits on them.

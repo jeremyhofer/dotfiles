@@ -30,15 +30,30 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-23 (fleet-wait: the director is woken for an idle or a blocked seat; nothing to do)
+## 2026-12-23 (a seat's idleness is seen, explained and reported, and so is a branch that waits; nothing to do)
 
-The new `idle-wake-seats` key names the seats that are told, by default the director. Such a seat's wait
-now ends for a seat idle for `idle-wake-minutes` (20) with no reason. It also ends for a reason that is
-over while its seat is still idle, and for a seat blocked for `blocked-wake-minutes` (5). Each spell
-wakes it once, and once more when its reason ends.
+Nothing to do. The session snapshot's timer records the new keys once the apply has run.
 
-The marks are `idle-marks.json` in that seat's own request folder. Every
-other seat's wait is unchanged. `fleet-wait --help` has the rules.
+- **Activity.** Each live seat's line in `fleet-canonicals status` ends with `working`, `tasks`, `blocked`
+  or `idle` and for how long. `activity ?` means a source could not be read. A turn the human interrupted
+  reads `idle` after 2 minutes. It is advisory, and the exit status is unchanged.
+- **Tasks.** A seat is in `tasks` when its turn has ended and its own subagent or background command still
+  runs.
+- **`down` and `refresh`.** A request by another seat waits while the subagent runs. It is refused as stale
+  at `request-max-age`, and names what it waited for. A background command holds it too until the seat has
+  parked. A seat's request for itself goes ahead. From a terminal, both first name the tasks they will end.
+- **Reasons.** `fleet-canonicals idle set|clear|list` records why a seat is idle, and `status` ends an idle
+  seat's line with the reason that counts, or `NO REASON`. `land waits <branch> --for TEXT --look-again
+  TIME` records what a branch waits for.
+- **The wake.** `idle-wake-seats` names who is told, by default the director. Their `fleet-wait` also ends
+  for a seat idle for `idle-wake-minutes` (20) with no reason. It ends for an idle seat whose reason is
+  over, and for a seat blocked for `blocked-wake-minutes` (5). Each spell wakes it once, and once more when
+  its reason ends. `fleet-wait --help` has the rules.
+- **The list.** `fleet-readout unlanded` lists, by seat, the branches on each repository's `origin` that are
+  not on its default branch, with what each waits for.
+- **The texts.** The last step of a waiting seat's lines, and skill `running-the-fleet`, name these commands.
+- **Optional keys** in `~/.config/fleet-canonicals/config`: `person-name` (a wait that says no more than
+  that name is refused) and `unlanded-limit` (2).
 
 **Older entries.** This file starts at 2026-12-01. Older entries are in one file for each month,
 beside this one:
@@ -60,38 +75,6 @@ entry that names another entry "below" can mean one in an archive.
 - When you move entries, change the start date and the list above.
 
 ---
-
-## 2026-12-23 (a seat records why it is idle, and what a waiting branch waits for; nothing to do)
-
-- `fleet-canonicals idle set|clear|list` records why a seat is idle, in its own request folder. `status`
-  ends an idle seat's line with the reason that counts, or `NO REASON`.
-- `land waits <branch> --for TEXT --look-again TIME` records what a branch waits for.
-- A new optional key `person-name` in `~/.config/fleet-canonicals/config`: a wait that says no more than
-  that name is refused. Unset, no name is taken for the person.
-- The snapshot reads a turn the human interrupted as `idle` after 2 minutes, not `working` for ever, and
-  `workingSince` is never later than the spell's start.
-
-## 2026-12-23 (a parked seat's background command no longer holds a `down` or `refresh`; nothing to do)
-
-Nothing to do.
-
-- **Changed from the entry below.** A requested `down` or `refresh` by another seat still waits while the
-  seat's subagent runs. Where only a background command runs and the seat has parked, it now goes ahead.
-  The result says that a background command ended with it. A seat that has not parked still waits.
-- A request that goes stale names what it waited for. A seat's request for itself is unchanged.
-
-## 2026-12-23 (`fleet-canonicals status` shows each live seat's activity; `down` and `refresh` wait for its tasks; nothing to do)
-
-Nothing to do. The session snapshot's timer records the new keys once the apply has run.
-
-- **Activity.** Each live seat's line in `status` ends with `working`, `tasks`, `blocked` or `idle` and
-  for how long, such as `idle 34m` or `blocked 12m: permission prompt`. `activity ?` means a source
-  could not be read. It is advisory, and the exit status is unchanged.
-- **Tasks.** A seat is in `tasks` when its turn has ended and its own subagent or background command
-  still runs. A requested `down` or `refresh` of it now waits, as for a turn, and is refused as stale at
-  `request-max-age`. A seat's request for itself goes ahead, and the result says its tasks end with it.
-- **From a terminal**, `down` and `refresh` first name each seat whose tasks they will end, then go on
-  as before.
 
 ## 2026-12-23 (this repository's suites run in a small environment)
 

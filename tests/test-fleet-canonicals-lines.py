@@ -178,6 +178,15 @@ def test_the_text_is_the_accepted_one_with_the_bold_markers_gone():
     assert text.count("6. If you find a problem serious enough to stop work, stop yours") == 1
 
 
+def test_the_last_step_of_a_waiting_seat_records_why_before_it_says_so():
+    text = " ".join(TEMPLATE.read_text().split())
+    shared, director = text.split("@@ shared")[1].split("@@ director")
+    assert ("- Run `fleet-canonicals idle set` with your task, what it waits for, what you tried and when to look "
+            "again. Tell `<the director, or the program manager>` you are idle, and stop.") in shared
+    # the director's own wait never names it, so its lines ask for no record
+    assert "idle set" not in director
+
+
 # ============================================================================== filling each role
 
 def test_a_project_seat_gets_its_lines_and_its_duties_in_one_file(fl):

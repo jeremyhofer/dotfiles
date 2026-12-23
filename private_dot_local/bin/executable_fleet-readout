@@ -17,6 +17,7 @@ slot. `lint` then checks the finished readout against its skeleton.
     fleet-readout trend [--by day|week|month] [--from ISO] [--to ISO] [--now ISO] [--svg FILE] [--json]
     fleet-readout trend --json --minutes [--from ISO] [--to ISO] [--now ISO]
     fleet-readout trend --from-json FILE [--by day|week|month] [--svg FILE] [--json]
+    fleet-readout unlanded [--now ISO] [--skip-tag TAG]...
     fleet-readout lint READOUT.md
 
 STATE OF THE BUILD. Each verb renders from a JSON data file (--from-json). Every verb also collects
@@ -278,6 +279,24 @@ tool or a file is cleaned as in closure. The sources, by section:
               and a slot for the holds the coordinating seat announced.
   for-jeremy, usage-plan   one slot each.
 
+UNLANDED BRANCHES. `unlanded` is not a skeleton either: it prints one plain list, with no data file and no
+`lint`. For each repository of the manifest it lists the branches of the local copy of `origin` that
+are not merged into `origin/<default branch>` (`fleet-decl --values branch`, default `main`). It
+fetches nothing and writes nothing; it says when each copy was last fetched. A line holds the project,
+the branch, the commit, the commit's age, the seat, and what the branch waits for or `NO REASON`. The
+seat is the one whose `canonicalWrites` names the repository, else the repository's own `canonical`, else
+the seat that recorded the wait, else `no-seat`. Lines are grouped by seat, with a count; a count over
+`unlanded-limit` (the fleet-canonicals configuration, default 2) is marked `MORE THAN <limit>`.
+Left out: a branch `land` recorded as landed at that commit, and a repository tagged `upstream`
+(--skip-tag replaces that tag). What a branch waits for is what `land waits` wrote to
+$FLEET_REQUESTS/<seat>/waits.jsonl, read by `fleet-canonicals-queue`'s own code: the last record for a
+repository and branch counts, and `clear` ends it. A record matches by the repository's common Git
+folder, or by origin's address for another clone. A wait whose time to look again has passed prints
+`NO REASON` and says what it waited for. A record that `land waits` would refuse counts for nothing.
+A repository that cannot be read is named with its reason under `Not read`, and the rest print. Exit 2:
+the manifest is unusable, the queue's code is missing, the request folders cannot be listed, or
+`unlanded-limit` is not a whole number.
+
 TREND COLLECTION. `trend` is not one of the four skeletons: it prints one section, with no judged slots,
 so `lint` does not apply to it. It is the usage over a series of days, weeks or months. Without
 --from-json it makes no network call and writes no file except the one --svg names. Its one source is
@@ -408,6 +427,8 @@ lines is "slot filled with nothing".
 import argparse
 import datetime
 import hashlib
+import importlib.machinery
+import importlib.util
 import io
 import json
 import math
@@ -1213,29 +1234,30 @@ def _fetch_time(repo):
         return "never"
 
 
-def _unmerged(repo, integration):
-    """[(short name, tip date)] of the branches not merged into the integration branch."""
-    for base in ("refs/heads/" + integration, "refs/remotes/origin/" + integration):
+def _no_merged(repo, integration, bases, namespaces, fields):
+    """[[full ref name, *fields]] of the refs under `namespaces` not merged into the first of `bases` that
+    exists. The integration branch itself and origin/HEAD are left out."""
+    for base in bases:
         if _run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", base]).returncode == 0:
             break
     else:
         raise CollectError("%s: integration branch %s not found" % (repo, integration))
     r = _run(["git", "-C", repo, "for-each-ref", "--no-merged=" + base,
-              "--format=%(refname)\t%(committerdate:short)\t%(refname:short)",
-              "refs/heads", "refs/remotes/origin"])
+              "--format=" + "\t".join(("%(refname)",) + fields)] + list(namespaces))
     if r.returncode != 0:
         tail = r.stderr.strip().splitlines()
         raise CollectError("%s: git for-each-ref exited %d%s"
                            % (repo, r.returncode, ": " + tail[-1] if tail else ""))
     skip = {"refs/remotes/origin/HEAD", "refs/heads/" + integration,
             "refs/remotes/origin/" + integration}
-    out = []
-    for ln in r.stdout.splitlines():
-        ref, _, rest = ln.partition("\t")
-        date, _, short = rest.partition("\t")
-        if ref not in skip and short:
-            out.append((short, date))
-    return out
+    return [row for row in (ln.split("\t") for ln in r.stdout.splitlines()) if row[0] not in skip]
+
+
+def _unmerged(repo, integration):
+    """[(short name, tip date)] of the branches not merged into the integration branch."""
+    rows = _no_merged(repo, integration, ("refs/heads/" + integration, "refs/remotes/origin/" + integration),
+                      ("refs/heads", "refs/remotes/origin"), ("%(committerdate:short)", "%(refname:short)"))
+    return [(short, date) for _ref, date, short in rows if short]
 
 
 def manifest_branches():
@@ -1531,6 +1553,166 @@ def collect_fleet(now, alerts, applies, nodes, skip_tags=("external",)):
     return {"schema": SCHEMA, "verb": "fleet", "window": {"start": start, "end": now}, "generated": now,
             "sections": [{"id": sid, "title": title, "blocks": blocks[sid]}
                          for sid, title in VERBS["fleet"]["sections"]]}
+
+
+# --- unlanded branches -------------------------------------------------------------------------
+
+def _queue():
+    """`fleet-canonicals-queue` as a module, so that the rules for what a branch waits for, and the reading
+    of `land`'s record, are that file's own and not copies. No bytecode is written beside it."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    cands = [os.environ.get("FLEET_QUEUE_TOOL"), os.path.join(here, "fleet-canonicals-queue"),
+             os.path.join(here, "executable_fleet-canonicals-queue")]
+    path = next((c for c in cands if c and os.path.isfile(c)), None)
+    if path is None:
+        raise CollectError("fleet-canonicals-queue is not installed, so what branches wait for is unread")
+    loader = importlib.machinery.SourceFileLoader("fleet_canonicals_queue", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = before
+    return mod
+
+
+def _pairs(form, key):
+    """[(project, value)] from `fleet-decl <form> <key>`; none declared is an empty list."""
+    r = _run([_tool("fleet-decl"), form, key])
+    if r.returncode == 1:
+        return []
+    if r.returncode != 0:
+        raise CollectError("fleet-decl %s %s failed (exit %d)" % (form, key, r.returncode))
+    return [(p, v.strip()) for p, sep, v in (ln.partition("\t") for ln in r.stdout.splitlines())
+            if sep and v.strip()]
+
+
+def _repo_seats():
+    """{project: the seat that looks after it}: the seat whose canonicalWrites names it, else its own."""
+    own = dict(_pairs("--values", "canonical"))
+    seats = dict(own)
+    for declaring, written in _pairs("--values-list", "canonicalWrites"):
+        if declaring in own:
+            seats[written] = own[declaring]
+    return seats
+
+
+def _age(seconds):
+    for size, unit in ((86400, "d"), (3600, "h")):
+        if seconds >= size:
+            return "%d%s" % (seconds // size, unit)
+    return "%dm" % (max(seconds, 0) // 60)
+
+
+def _waits_for(q, found, seat, t):
+    """What a line says after its seat. `found` is the branch's last record that counts, or None."""
+    if found is None or found[1]["kind"] == "clear":
+        return "NO REASON"
+    folder, rec = found
+    by = "" if folder == seat else " (recorded by %s)" % folder
+    what = q.one_line(rec["for"], 200)
+    if t >= rec["lookAgain"]:
+        return "NO REASON, the time to look again passed (%s); it waited for %s%s" % (
+            q.when(rec["lookAgain"]), what, by)
+    return "waits for %s, look again %s%s" % (what, q.when(rec["lookAgain"]), by)
+
+
+def unlanded(now, skip_tags=("upstream",)):
+    """The text of the list. It runs only Git's reading commands, and fetches nothing."""
+    t = int(_parse_iso(now).timestamp())
+    q = _queue()
+    raw = q.config()["unlanded-limit"]
+    if not raw.isdigit():
+        raise CollectError("the configuration key unlanded-limit is not a whole number: %r" % raw)
+    limit = int(raw)
+    try:
+        os.listdir(str(q.QUEUE))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise CollectError("the request folders are unreadable, so what branches wait for is unread (%s)"
+                           % exc.strerror)
+    repos = manifest_repos()
+    integration = manifest_branches()
+    skipped = manifest_tagged(skip_tags)
+    seats = _repo_seats()
+    records = q.wait_records(t)
+    by_seat, fetched, unread, seen, nskip = {}, [], [], set(), 0
+    for proj, repo in repos:
+        if proj in skipped:
+            nskip += 1
+            continue
+        try:
+            if not os.path.isdir(repo):
+                raise CollectError("there is no folder %s" % repo)
+            r = _run(["git", "-C", repo, "rev-parse", "--git-common-dir"])
+            if r.returncode != 0:
+                raise CollectError((r.stderr.strip().splitlines() or ["git rev-parse failed"])[0])
+            common = os.path.realpath(os.path.join(repo, r.stdout.strip()))
+            if common in seen:      # two entries of the record on one repository
+                continue
+            seen.add(common)
+            r = _run(["git", "-C", repo, "remote", "get-url", "origin"])
+            if r.returncode != 0:
+                raise CollectError("no origin remote")
+            url = q.without_user(r.stdout)
+            default = integration.get(proj, "main")
+            base = "refs/remotes/origin/" + default
+            if _run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", base]).returncode != 0:
+                raise CollectError("there is no origin/%s in the local copy of the remote" % default)
+            tips = _no_merged(repo, default, (base,), ("refs/remotes/origin",),
+                              ("%(objectname)", "%(committerdate:unix)"))
+        except CollectError as exc:
+            unread.append("%s: not read: %s" % (proj, _clean(str(exc))))
+            continue
+        fetched.append("%s: last fetch %s" % (proj, _fetch_time(repo)))
+        for ref, commit, date in tips:
+            branch = ref[len("refs/remotes/origin/"):]
+            try:
+                landed = any(head == commit for head, _when in q.landed_lines(common, branch))
+            except OSError as exc:
+                landed = False
+                note = "%s: its record of landed branches is not read (%s)" % (proj, exc.strerror or exc)
+                if note not in unread:
+                    unread.append(note)
+            if landed:
+                continue
+            seat = seats.get(proj)
+            found = None
+            for folder, rec in records:     # oldest first, so the last match holds
+                if rec["branch"] == branch and (rec["repo"] == common or (url and rec.get("url") == url)):
+                    found = (folder, rec)
+            seat = seat or (found[0] if found else "no-seat")
+            by_seat.setdefault(seat, []).append("%s %s %s %s %s: %s" % (
+                proj, q.one_line(branch, 200), commit[:8], _age(t - int(date)), seat,
+                _waits_for(q, found, seat, t)))
+    out = ["Unlanded branches on origin at %s. Nothing was fetched." % _minutes(now)]
+    for seat in sorted(by_seat, key=lambda s: (s == "no-seat", s)):
+        n = len(by_seat[seat])
+        out += ["", seat] + ["  " + ln for ln in by_seat[seat]]
+        out.append("  %d %s%s" % (n, "branch" if n == 1 else "branches",
+                                  ": MORE THAN %d" % limit if n > limit else ""))
+    if not by_seat:
+        out += ["", "No unlanded branch in the repositories read."]
+    if fetched:
+        out += ["", "Local copies of the remotes"] + ["  " + ln for ln in fetched]
+    if nskip:
+        out += ["", "%d %s left out, tagged %s" % (nskip, "repository" if nskip == 1 else "repositories",
+                                                 " or ".join(skip_tags))]
+    if unread:
+        out += ["", "Not read"] + ["  " + ln for ln in unread]
+    return "\n".join(out) + "\n"
+
+
+def run_unlanded(a):
+    now = a.now or datetime.datetime.now(datetime.timezone.utc).strftime(ISO_FMT)
+    skip = tuple(a.skip_tag) if a.skip_tag is not None else ("upstream",)
+    try:
+        sys.stdout.write(unlanded(now, skip))
+    except (CollectError, OSError) as exc:
+        sys.stderr.write("fleet-readout: %s\n" % exc)
+        return 2
+    return 0
 
 
 # --- usage collection --------------------------------------------------------------------------
@@ -3369,6 +3551,11 @@ def main(argv):
                     "priced, as schema trend/3 (at most 31 days)")
     tp.add_argument("--from-json", metavar="FILE", help="render this series instead of collecting")
     tp.add_argument("--svg", metavar="FILE", help="write the chart here, and link it from the markdown")
+    up = sub.add_parser("unlanded", help="the branches on each forge remote that wait to land, by seat")
+    up.add_argument("--now", metavar="ISO", help="the time ages and waits are judged at (default: now, UTC)")
+    up.add_argument("--skip-tag", action="append", metavar="TAG",
+                    help="leave out repositories with this manifest tag (repeatable; default: upstream, the "
+                         "clones of other people's projects)")
     lp = sub.add_parser("lint", help="check a finished readout against its embedded skeleton")
     lp.add_argument("readout", metavar="READOUT.md")
     a = ap.parse_args(argv)
@@ -3376,6 +3563,8 @@ def main(argv):
         return run_lint(a.readout)
     if a.cmd == "trend":
         return run_trend(a)
+    if a.cmd == "unlanded":
+        return run_unlanded(a)
     try:
         if a.from_json:
             with open(a.from_json, encoding="utf-8") as fh:

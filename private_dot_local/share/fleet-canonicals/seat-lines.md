@@ -101,7 +101,8 @@
    - Prepare what comes after the answer: research, a measurement, a review, or a draft of the design you
      recommend. Don't commit code or configuration that depends on the answer.
    - Take the next item in your register.
-   - Tell `<the director, or the program manager>` you are idle, and stop.
+   - Run `fleet-canonicals idle set` with your task, what it waits for, what you tried and when to look again.
+     Tell `<the director, or the program manager>` you are idle, and stop.
 @@ director
 1. You are `<director>`, the director. You see all the work, and you answer to Jeremy for it. He gives you orders, and
    you report to him. Keep the work moving, in line with his goals and in the order he set. You don't plan a project's

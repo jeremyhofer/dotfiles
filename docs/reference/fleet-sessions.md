@@ -650,6 +650,12 @@ repository. It reads the snapshot and the reasons, and starts, stops, orders and
 | `idle-wake-minutes` | `20` | how long a seat is idle with no reason before the line |
 | `blocked-wake-minutes` | `5` | how long a seat is blocked before the line |
 
+**The branches that wait.** `fleet-readout unlanded` lists them by seat. A line is a branch on a
+repository's `origin` that is not on its default branch. It has the commit, its age, and what `land waits`
+recorded, or `NO REASON`. A seat with more than `unlanded-limit` of them (default 2) is marked. A branch
+`land` recorded as landed, and a repository tagged `upstream`, are left out. It reads the local copies of
+the remotes and says when each was last fetched. It fetches and changes nothing. Its `--help` has the rules.
+
 **Context use.** For each live seat the snapshot also records `context`: the prompt size of the
 seat's last main-thread reply, read from its transcript (`input_tokens` + `cache_read_input_tokens` +
 `cache_creation_input_tokens` of that entry's `message.usage`), against its context window, as

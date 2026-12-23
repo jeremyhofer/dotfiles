@@ -228,6 +228,7 @@ DEFAULTS = {
     "request-adhoc-max": "3",             # ad hoc sessions live at once; `none` (or empty): no cap
     "snapshot-max-age": "45",             # seconds before the session snapshot is too old to use
     "person-name": "",                    # the human's name: a wait that says no more than it is refused
+    "unlanded-limit": "2",                # `fleet-readout unlanded` marks a seat with more branches than this
     "context-window": "200000",           # a seat's context window in tokens when its status line
                                           # recorded none and its launch model does not end in [1m]
                                           # (then 1,000,000)
@@ -2531,19 +2532,43 @@ def idle_reasons() -> dict[str, dict]:
     return {folder: rec for folder, rec in folder_records(IDLE_FILE) if rec.get("kind") in ("set", "clear")}
 
 
+def record_problem(parts: dict, written: object, look_again: object, t: int) -> str:
+    """Why a recorded wait is malformed at T, or "": the recording rule, asked again of what is read."""
+    if not all(type(v) is int and 0 < v < 10 ** 11 for v in (written, look_again)):
+        return "it has no times"
+    if written > t + 60:
+        return "it is dated ahead of the clock"
+    if reason_problem(parts, written, written + 1, config()) or not 0 < look_again - written <= LOOK_AGAIN_SECONDS:
+        return "its command would refuse it"
+    return ""
+
+
+def wait_records(t: int) -> list[tuple[str, dict]]:
+    """(folder, record) for each `wait` and `clear` of waits.jsonl that counts at T, oldest first, so that
+    the last one for a repository and a branch is the one that holds. A wait whose time to look again has
+    passed is one of them."""
+    out = []
+    for folder, rec in folder_records(WAITS_FILE):
+        kind, written = rec.get("kind"), rec.get("written")
+        if not isinstance(rec.get("repo"), str) or not isinstance(rec.get("branch"), str):
+            continue
+        if ((kind == "clear" and type(written) is int and 0 < written <= t + 60)
+                or (kind == "wait" and not record_problem({"--for": rec.get("for")}, written,
+                                                          rec.get("lookAgain"), t))):
+            out.append((folder, rec))
+    return sorted(out, key=lambda found: found[1]["written"])
+
+
 def reason_ended(rec: dict, seat: object, taken: object, t: int) -> str:
     """Why REC does not count at T, or "" while it does. SEAT is its seat's entry in the snapshot taken at
     TAKEN; every value read from either is checked."""
     if rec["kind"] == "clear":
         return "cleared by hand"
     written, look_again = rec.get("written"), rec.get("lookAgain")
-    if not all(type(v) is int and 0 < v < 10 ** 11 for v in (written, look_again)):
-        return "malformed: it has no times"
-    if written > t + 60:
-        return "malformed: it is dated ahead of the clock"
     parts = {"--task": rec.get("task"), "--waits-for": rec.get("waitsFor"), "--tried": rec.get("tried")}
-    if reason_problem(parts, written, written + 1, config()) or not 0 < look_again - written <= LOOK_AGAIN_SECONDS:
-        return "malformed: `idle set` would refuse it"
+    why = record_problem(parts, written, look_again, t)
+    if why:
+        return "malformed: " + why.replace("its command", "`idle set`")
     if t >= look_again:
         return TIME_PASSED
     if event_happened(rec.get("event"), written):
@@ -2657,6 +2682,11 @@ def cmd_idle(argv: list[str]) -> int:
     return 0
 
 
+def without_user(url: str) -> str:
+    """A remote's address without its user name or token, which are no part of the repository's name."""
+    return re.sub(r"^([a-z+]+://)[^/@]*@", r"\1", url.strip())
+
+
 def cmd_waits(argv: list[str]) -> int:
     """`land waits`: what a branch of the repository here waits for, in the caller's own folder."""
     if "-h" in argv or "--help" in argv:
@@ -2678,9 +2708,8 @@ def cmd_waits(argv: list[str]) -> int:
         if not any(run(["git", "rev-parse", "--verify", "-q", r], timeout=20)[0] == 0 for r in refs):
             die(f"waits: there is no branch '{one_line(branch)}' here or on origin. Nothing was written.", 1)
         rc, url = run(["git", "remote", "get-url", "origin"], timeout=20)
-        # A user name or token in the address is no part of the repository's name.
         rec.update({"kind": "wait", "for": given["--for"].strip(), "lookAgain": look_again,
-                    "url": re.sub(r"^([a-z+]+://)[^/@]*@", r"\1", url.strip()) if rc == 0 else ""})
+                    "url": without_user(url) if rc == 0 else ""})
     append_wait(writer, WAITS_FILE, rec, "waits")
     if rec["kind"] == "clear":
         print(f"cleared  what '{branch}' waits for")
