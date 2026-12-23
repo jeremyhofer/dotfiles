@@ -57,14 +57,15 @@ entry that names another entry "below" can mean one in an archive.
 chain, so no handoff names the one it replaces. The pointer file keeps its `set-at` stamp and names that path.
 
 - `stage` no longer asks for a `Supersedes` line, and `place` no longer reports `BROKEN-CHAIN`; `place --accept-broken-chain` is
-  removed. A later handoff of a seat whose earlier one was refused stays in staging (`NOT-PLACED`), so an older park never
-  replaces a newer one. `status` marks an unplaced handoff `SUPERSEDED` when a later one of the same seat is staged too.
+  removed. A later handoff of a seat whose earlier one was refused stays in staging (`NOT-PLACED`), so an older park doesn't
+  replace a newer one in that run. `status` marks an unplaced handoff `SUPERSEDED` when a later one of the same seat is staged too.
   Every other check of `stage` stays, and `place --seat` still places one seat's handoffs.
 - Handoffs placed earlier keep their dated names, and a pointer that names one still resolves. Nothing is renamed or deleted.
 - The freshness gate (`up`, `down`, `refresh`, `follow`) dates `<seat>.md` by the staged name in its placement commit, else
   by a staged copy with the same content, else by its latest commit, never by the commit that first added the file.
   A newer handoff placed as `<seat>.md` refuses a pointer at an older one. With `place-commit` off, `place` no longer
-  places an older staged handoff over a newer one.
+  places an older staged handoff over a newer one. One case is left: an older handoff can replace a newer one after a
+  commit made by hand with `place-commit` off, once it is turned on. Git keeps both.
 - `place` and the follows record never write through a link: `place` leaves such a `<seat>.md` or pointer as it is and says
   so, and `status` reads no follows record that is a link or a special file.
 - With `place-commit` on, `place` leaves a `<seat>.md` that Git does not track as it is, and says so. With it off, `place`
