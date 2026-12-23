@@ -183,6 +183,20 @@ def test_a_detached_landed_worktree_gets_the_git_removal(repo: Path) -> None:
     assert out[out.index(entry(r, "removable", "detached")) + 1] == f"git worktree remove {path}"
 
 
+@pytest.mark.parametrize("where", ["info", "variable"])
+def test_a_graft_does_not_make_a_branch_landed(repo: Path, tmp_path: Path, where: str) -> None:
+    wt = add(repo, "grafted")
+    commit(wt, "g")
+    commit(repo, "main-moved-on")
+    # gives main's tip the unmerged branch as a second parent, in this clone only
+    line = " ".join(git("rev-parse", x, cwd=repo) for x in ("main", "main~1", "grafted")) + "\n"
+    path = repo / ".git" / "info" / "grafts" if where == "info" else tmp_path / "grafts"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(line)
+    r = lister(repo, **({} if where == "info" else {"GIT_GRAFT_FILE": str(path)}))
+    assert "its work is not on main" in entry(r, "kept", "grafted")
+
+
 def test_an_unpushed_worktree_is_kept(repo: Path) -> None:
     wt = add(repo, "unpushed")
     commit(wt, "d")
@@ -228,7 +242,8 @@ def test_a_merge_commit_that_main_lacks_keeps_a_picked_branch(repo: Path) -> Non
     git("merge", "-q", "--no-commit", "main", cwd=wt)
     commit(wt, "only-in-the-merge")
     git("cherry-pick", "merged~1", cwd=repo)
-    assert "its work is not on main" in entry(lister(repo), "kept", "merged")
+    got = entry(lister(repo), "kept", "merged")
+    assert "its work is not on main" in got and git("rev-parse", "--short=12", "merged", cwd=repo) in got, got
 
 
 def test_a_new_worktree_has_no_commit_yet_and_is_kept_with_its_age(repo: Path) -> None:
@@ -786,6 +801,77 @@ def test_a_tag_named_main_changes_nothing(repo: Path) -> None:
     commit(wt, "not-on-main")
     git("tag", "main", "shadowed", cwd=repo)
     assert "its work is not on main" in entry(lister(repo), "kept", "shadowed")
+
+
+# -- what must not count as landed ------------------------------------------------------------------
+
+def test_a_half_landed_branch_is_kept(repo: Path) -> None:
+    wt = add(repo, "half")
+    commit(wt, "h1")
+    commit(wt, "h2")
+    commit(repo, "main-on")
+    git("cherry-pick", "half~1", cwd=repo)
+    assert "its work is not on main" in entry(lister(repo), "kept", "half")
+
+
+def test_two_commits_with_one_patch_need_it_twice_on_main(repo: Path) -> None:
+    (repo / "list").write_text("1\n")
+    git("add", "list", cwd=repo)
+    git("commit", "-q", "-m", "list", cwd=repo)
+    wt = add(repo, "again")
+    for text in ("1\nX\n", "1\n", "1\nX\n"):
+        (wt / "list").write_text(text)
+        git("commit", "-q", "-a", "-m", "list", cwd=wt)
+    commit(repo, "main-on")
+    git("cherry-pick", "again~2", "again~1", cwd=repo)
+    assert "its work is not on main" in entry(lister(repo), "kept", "again")
+
+
+def test_a_patch_that_holds_a_nul_is_no_proof(repo: Path) -> None:
+    wt = add(repo, "nul")
+    for where, gap in ((wt, b"    "), (repo, b"  ")):
+        (where / "f").write_bytes(b"x" * 9000 + b"\nk\0" + gap + b"v\n")
+        git("add", "f", cwd=where)
+        git("commit", "-q", "-m", "f", cwd=where)
+    assert "its work is not on main" in entry(lister(repo), "kept", "nul")
+
+
+def test_a_submodule_move_that_git_is_told_to_ignore_is_seen(repo: Path) -> None:
+    def link(where: Path, sha: str) -> None:
+        git("update-index", "--add", "--cacheinfo", f"160000,{sha},sub", cwd=where)
+
+    first = git("rev-parse", "HEAD", cwd=repo)
+    (repo / ".gitmodules").write_text('[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n')
+    git("add", ".gitmodules", cwd=repo)
+    link(repo, first)
+    (repo / "sub").mkdir()
+    git("commit", "-q", "-m", "submodule", cwd=repo)
+    wt = add(repo, "moved-sub")
+    (wt / "a").write_text("a\n")
+    git("add", "a", cwd=wt)
+    link(wt, git("rev-parse", "HEAD", cwd=repo))
+    git("commit", "-q", "-m", "a", cwd=wt)
+    commit(repo, "main-on")
+    commit(repo, "a")
+    assert "its work is not on main" in entry(lister(repo), "kept", "moved-sub")
+
+
+def test_a_replace_ref_does_not_make_a_branch_landed(repo: Path) -> None:
+    wt = add(repo, "swapped")
+    commit(wt, "s")
+    commit(repo, "main-on")
+    fake = git("commit-tree", "-p", "main~1", "-p", "swapped", "-m", "m", "main^{tree}", cwd=repo)
+    git("replace", "main", fake, cwd=repo)
+    assert "its work is not on main" in entry(lister(repo), "kept", "swapped")
+
+
+@pytest.mark.parametrize("variable", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_LITERAL_PATHSPECS"])
+def test_the_callers_pathspec_settings_change_nothing(repo: Path, variable: str) -> None:
+    wt = add(repo, "spec")
+    commit(wt, "c")
+    commit(repo, "main-on")
+    git("cherry-pick", "spec", cwd=repo)
+    assert "every commit already in main" in entry(lister(repo, **{variable: "1"}), "removable", "spec")
 
 
 # -- what a removal would delete ------------------------------------------------------------------

@@ -21,6 +21,6 @@ This page holds the failure-signature table of the skill, whole, moved from SKIL
 | A new worktree far behind | its base was never fetched (`wt-fetch-base` not enabled, `--no-hooks`, or a plain git worktree) | fetch every remote, recreate from a named base |
 | Tests pass here and fail there, or pass suspiciously fast | a borrowed install, missing build output, or an ignored input | install and build in this worktree |
 | `address already in use` | another worktree's server | use this worktree's ports; stop the server by its pid |
-| A cherry-picked branch reads as unmerged | ancestry cannot see a cherry-pick | `git cherry -v <target> <branch>` |
+| A cherry-picked branch reads as unmerged | ancestry cannot see a cherry-pick | `git cherry -v <target> <branch>`; before a deletion, it passes over merge commits and whitespace (`references/removing.md`) |
 | `wt: command not found` in a script or over SSH, or `wt switch` leaves you in the old directory | the shell function is absent; only the binary ran | `command wt … --no-cd`, then `cd` yourself |
 | `git commit` exits non-zero but the commit is there | a stale lock after the commit was written | check `git log` before retrying |

@@ -14,6 +14,13 @@ from where the layout says to stand.
    already on the target, a `+` line is one that is not. An ancestry check reports every
    cherry-picked branch as unlanded.
 
+   `-` lines alone do not prove it. `git cherry` passes over merge commits and over whitespace:
+   - `git rev-list --merges <target>..<branch>` must print nothing. A merge commit it prints can hold
+     a conflict's resolution or an edit that `git cherry` never reads. A person decides.
+   - A `-` commit can differ from the target's in whitespace alone, such as indentation.
+     `worktree-removable` compares with whitespace counting (`git patch-id --verbatim`). Where it keeps
+     the branch, do not delete it on `git cherry`'s word.
+
    A squash of two or more commits shows `+` lines though its work landed:
    - `worktree-removable` keeps such a branch, so its list never names it.
    - Check the merged pull request. Then, when a list is due, hand over
@@ -74,7 +81,9 @@ from where the layout says to stand.
    entered worktree's `.claude/` (2026-12-11, platform and build not recorded). The base no longer
    exempts the removal, so a session does not repeat it: the person removes the worktree from their terminal.
 5. **Delete the branch on every remote it reached.** Do it only with the human's yes, or once Git
-   reads it as merged: `git push <remote> --delete <branch>` for each. Confirm with `git ls-remote`.
+   reads it as merged: `git-branch-gone <branch> --delete`. It deletes only a tip that it finds
+   integrated, and confirms with `git ls-remote`. Where it isn't installed, or it refuses, the deletion
+   is the person's call.
    A branch only ever local needs nothing.
 
 If a removal is refused and you cannot see why, stop and hand it to the person, with the exact plain

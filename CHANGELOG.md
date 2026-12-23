@@ -30,6 +30,39 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (`git-branch-gone` and `worktree-removable` refuse more; nothing to do)
+
+Nothing to do. An apply deploys both tools together, and `git-branch-gone` needs `worktree-removable`
+beside it. With an older, empty or broken one, `git-branch-gone` exits 2 and says so.
+
+- **The `git cherry` test**, in both tools, now counts only where more holds. The branch has no merge commit
+  that the integration branch lacks. Each patch id is on the integration branch as often as the branch has
+  it, when whitespace counts. A committed submodule move counts though Git is told to ignore the submodule,
+  and a patch that holds a NUL byte proves nothing. Before, `--delete` could delete a conflict's resolution,
+  an edit made in a merge, a change of indentation, or a submodule move. The same patch at another place in
+  the file still counts.
+- **The merge-tree test** does not count where a merge driver could hide an edit. That is a clone whose
+  Git configuration, at any level, sets `merge.<name>.driver` or `merge.default`. It is also a branch for
+  which a changed or added path has `merge=union`. It runs with `merge.renormalize` off and rename
+  detection on, with Git's default rename limit. Before, a merge could hide a line the
+  branch deleted or an edit it made. Where the integration branch renamed and rewrote a file that the
+  branch deleted, the deletion can still be lost.
+- **Equal trees.** A branch whose remote tip holds the same tree as the integration branch is integrated,
+  whatever merge driver is set. As with the merge-tree test, only what the tip holds counts: a branch whose
+  work was reverted on it is integrated.
+- **Grafts and replace refs.** Neither tool reads them, so neither can make an unlanded branch look landed.
+- **The deletion.** `git-branch-gone` refuses a remote whose push URLs differ from the one URL its tip is
+  read from, such as a fan-out remote. It refuses a remote branch that is a symbolic ref, and names the
+  branch it points to; before, deleting one deleted that branch. A server too old for protocol
+  version 2 does not say that a branch is one, so there it is not seen. It deletes only the tip it judged,
+  so a commit pushed meanwhile stays, and it sends no tags.
+- **Runs.** Two `git-branch-gone` runs at once no longer share temporary refs. It answers the same from a
+  subfolder.
+- **Refusals** name the merge commit, setting or path, and leave the deletion to a person.
+  `worktree-removable` names a merge commit too in the reason it keeps a worktree.
+- **A known limit of `worktree-removable`**, now in its `--help`: a submodule that Git is told to ignore can
+  hold edits, new commits or untracked files that it does not see.
+
 **Older entries.** This file starts at 2026-12-01. Older entries are in one file for each month,
 beside this one:
 
