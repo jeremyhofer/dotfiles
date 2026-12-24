@@ -30,6 +30,43 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (a settings fragment that is not read keeps the live grants and hooks, and `sandbox-lock status` sees a quoted `"true"`; nothing to do)
+
+- An apply keeps the live grants when a settings fragment fails or prints no JSON object. Those are
+  `sandbox.filesystem.allowWrite`, `sandbox.excludedCommands` and `sandbox.network.allowedDomains`.
+  Before, the base's grants replaced them. The live entries are now joined with the base's, and the
+  line on stderr names the fragment.
+- Its live hooks stay too, joined with the base's. Before, each event that the base declares got the
+  base's list only.
+- One rule narrows that. A live hook goes when the base hooks the same program in the same event.
+  So an old form does not run beside the new one. The program is the first word that is no
+  `NAME=value`, by its last path part. A hook of your own for that program is then missing until the
+  fragment works. stderr names its event and program.
+- `sandbox-lock status` no longer answers `in` where `sandbox.filesystem.disabled` is a quoted `"true"`,
+  in the user or the managed settings. A managed value that is neither a boolean nor a quoted one no
+  longer lifts the user's.
+
+## 2026-12-24 (`fleet-canonicals refresh` updates before it stops a seat whose launch folder is missing; nothing to do)
+
+- `refresh` of a seat whose declared launch folder is missing now runs the checkout update before the
+  handoff check and before any stop. A folder that stays missing is refused, and no session is stopped
+  or started. Before, the session was stopped and its successor then failed to launch.
+- The update names the fleet record that `fleet-canonicals` read to `fleet-repo`, in `FLEET_RECORD`.
+  A second `mani.yaml` near the launch folder no longer redirects it.
+- A record that cannot be read, and a `FLEET_ROOT` that is no folder, are named as such in the
+  `checkout` line.
+
+## 2026-12-24 (the settings merge keeps live values under a bad block, and `sandbox-lock status` reads `sandbox.enabled` strictly; nothing to do)
+
+- A fragment whose `permissions`, `sandbox`, `sandbox.filesystem` or `sandbox.network` is not an object
+  now has that block dropped, with a line on stderr that names it. The live values stand, and the rest
+  of the fragment applies. Before, a `null` removed live values and a string failed the merge.
+- `sandbox-lock status` no longer answers `in` where `sandbox.enabled` is neither true nor false, such as
+  `null` or a quoted `"true"`. A quoted `"true"` or `"false"` in the managed settings counts as that
+  boolean, as Claude Code reads it.
+- Skill `writing-zsh-commands` has a rule: start no program that opens a window, unless the work needs
+  it, and say so first.
+
 ## 2026-12-24 (`local-context-sync` asks `repo-read` and runs no git itself)
 
 No private-layer change. An apply starts `local-context-sync` outside a sandbox, and it ran git in clones

@@ -5,7 +5,8 @@
 # ///
 """Tests for the order of a seat's start in `fleet-canonicals`: the checkout is updated first, the handoff
 is checked after it, and nothing updates it a second time. That is `up`, `resume-at` and `init --up`.
-`refresh` checks, stops, then updates and launches; its cases here hold it to that.
+`refresh` checks, stops, then updates and launches; its cases here hold it to that. Where its launch
+folder is missing, it updates first, before the check and the stop.
 
 Run: python3 tests/apply-suites.py run test-fleet-canonicals-update-order.py
  or: uv run --script tests/test-fleet-canonicals-update-order.py [-k <pattern>]
@@ -15,6 +16,7 @@ fixture is used here as it is). The seat is `delta-canonical`, whose launch dire
 repository that also holds the handoffs. The `fleet-repo` stand-in runs a real `git merge --ff-only`, and
 the `claude` stand-in records each call beside the updates, so a case can assert their order.
 """
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -462,6 +464,8 @@ for _case in SAME_AS_BEFORE:
     _folder = "proj/sub" if _case == "folder-arrives" else "proj"
     EXPECTED[_case, True] = (*RUNNING, started(_folder))
     EXPECTED[_case, False] = (*OFF, started(_folder))
+# The one difference since: a launch folder that is missing gets its update before the stop.
+EXPECTED["folder-arrives", True] = (["update", "rm", "launch"], 0, started("proj/sub"))
 
 
 @pytest.mark.parametrize("seat_runs", [True, False], ids=["running", "not-running"])
@@ -548,13 +552,153 @@ def test_a_folder_that_the_update_brings_in_is_not_updated_from_the_callers(w, c
     assert r.rc == 0 and updates(w) == ["update proj"], "%s\n%s" % (w.lines(), r.out)
 
 
+# ---- `refresh` of a seat whose launch folder is missing updates before it stops or checks anything ----
+
+STUB = {"plain": (), "stub": ("--stub", "nothing to inherit")}
+
+
+def pointed(w):
+    """The seat's pointer and the generated handoffs, as they are now."""
+    return (w.fx.state / (SEAT + ".handoff")).read_bytes(), sorted(w.fx.state.glob("stub-handoffs/*"))
+
+
+@pytest.mark.parametrize("flags", list(STUB.values()), ids=list(STUB))
+@pytest.mark.parametrize("seat_runs", [True, False], ids=["running", "not-running"])
+def test_refresh_refuses_a_launch_folder_that_stays_missing_and_stops_nothing(w, seat_runs, flags):
+    w.history()
+    never_made(w)
+    if seat_runs:
+        w.running()
+    before = pointed(w)
+    r = w.run("refresh", SEAT, *flags)
+    assert r.rc != 0 and w.kinds() == ["update"], "a session was stopped or started: %s\n%s" % (w.lines(), r.out)
+    assert "the launch folder %s/proj/no/sub of %s does not exist" % (w.fx.T, SEAT) in r.out, r.out
+    assert pointed(w) == before, r.out
+
+
+@pytest.mark.parametrize("seat_runs", [True, False], ids=["running", "not-running"])
+def test_refresh_updates_once_and_first_for_a_folder_that_the_update_brings_in(w, seat_runs):
+    w.history()
+    if seat_runs:
+        w.running()
+    folder_arrives(w)
+    r = w.run("refresh", SEAT)
+    assert r.rc == 0, r.out
+    assert w.kinds() == (["update", "rm", "launch"] if seat_runs else ["update", "launch"]), w.lines()
+    assert r.out.index("updating from") < r.out.index("handoff  "), r.out
+
+
+def test_refresh_checks_the_handoff_that_the_update_for_a_missing_folder_brings_in(w):
+    w.history()
+    w.upstream("HEAD")
+    w.running()
+    folder_arrives(w)
+    r = w.run("refresh", SEAT)
+    assert r.rc != 0 and "written BEFORE the session started" in r.out, "%s\n%s" % (r.out, w.lines())
+    assert w.kinds() == ["update"], w.lines()
+
+
+def test_the_update_for_a_missing_folder_comes_before_the_sessions_are_read(w):
+    """An update can take minutes, so no row read before it may steer the stop."""
+    w.history()
+    w.running()
+    folder_arrives(w)
+    listing = w.script("list-stub", "#!%s\nwith open(%r, 'a') as fh:\n    fh.write('list\\n')\nprint(open(%r).read())\n"
+                       % (sys.executable, str(w.events), str(w.agents)))
+    r = w.run("refresh", SEAT, env={"FLEET_AGENTS_JSON_CMD": listing})
+    assert r.rc == 0, r.out
+    order = [line.split()[0] if line != "claude rm ddd1" else "stop" for line in w.lines()]
+    assert order[0] == "update" and order.index("list") < order.index("stop"), w.lines()
+    assert order.count("update") == 1, w.lines()
+
+
+@pytest.mark.parametrize("seat_runs", [True, False], ids=["running", "not-running"])
+def test_a_dry_run_of_refresh_with_a_missing_folder_updates_nothing_and_says_so(w, seat_runs):
+    w.history()
+    never_made(w)
+    if seat_runs:
+        w.running()
+    r = w.run("refresh", SEAT, "--dry-run")
+    assert w.lines() == [], w.lines()
+    said = ("the launch folder %s/proj/no/sub does not exist: a real run would update the checkout first, and "
+            "refuse if the folder stays missing" % w.fx.T)
+    assert r.rc == 0 and said in r.out, r.out
+
+
 def test_with_no_root_for_the_launch_folder_nothing_is_updated(w, caller):
     w.history()
     root = w.fx.T / "no-root"
     r = w.run("up", SEAT, env={"FLEET_ROOT": root})
     assert updates(w) == [], "%s\n%s" % (w.lines(), r.out)
-    said = "checkout %-24s the launch folder %s/proj does not exist; not updated, the start goes on\n" % (SEAT, root)
+    said = "checkout %-24s the fleet root %s is not a folder; not updated, the start goes on\n" % (SEAT, root)
     assert said in r.out, r.out
+
+
+# ---- the update is told which record was read ----
+
+@pytest.mark.parametrize("record", ["", "rec.yaml"], ids=["the-default", "a-relative-path"])
+def test_the_update_gets_the_record_that_was_read_as_an_absolute_path(w, monkeypatch, record):
+    """Unnamed, `fleet-repo` takes the nearest record above the launch folder, which may be another one."""
+    home = w.fx.T / "record-home"       # the fixture's own HOME must stay unwritten
+    default = home / "Devel" / "mani.yaml"
+    default.parent.mkdir(parents=True, exist_ok=True)
+    default.write_text((w.fx.T / "rec.yaml").read_text())
+    (w.proj / "mani.yaml").write_text("projects: {}\n")
+    told = w.fx.T / "told"
+    writes_env = "open(%r, 'w').write(os.environ.get('FLEET_RECORD') or '')" % str(told)
+    during_update(w, writes_env)
+    monkeypatch.chdir(w.fx.T)
+    w.history()
+    r = w.run("up", SEAT, env={"FLEET_RECORD": record, "HOME": home})
+    assert updates(w) == ["update proj"], "%s\n%s" % (w.lines(), r.out)
+    assert told.read_text() == str(w.fx.T / record if record else default), r.out
+
+
+# ---- a record that cannot be read is not called a missing declaration ----
+
+def load_tool():
+    path = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-canonicals"
+    loader = importlib.machinery.SourceFileLoader("fleet_canonicals_under_test", str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("read", ["--values", "--canonical"])
+@pytest.mark.parametrize("rc,said", [(124, "fleet-decl failed (exit 124) reading "), (2, "the fleet record cannot be read")])
+def test_a_failed_read_of_the_record_is_named(monkeypatch, capsys, read, rc, said):
+    tool = load_tool()
+    monkeypatch.setattr(tool, "DECL", lambda *args, **kw: (rc, "") if args[0] == read else (0, "p\t%s\n" % SEAT))
+    monkeypatch.setattr(tool, "run_bounded", lambda *args, **kw: pytest.fail("nothing is updated"))
+    tool.update_checkout(SEAT)
+    line = capsys.readouterr().out
+    assert said in line and "not updated" in line, line
+    assert "no launch folder is declared" not in line and "no project declares it" not in line, line
+
+
+# ---- a launch folder that holds `..` and lies outside FLEET_ROOT ----
+
+def outside_the_root(w):
+    """The seat is declared to start below a folder beside FLEET_ROOT, in a folder that nothing makes."""
+    beyond = w.fx.T.parent / (w.fx.T.name + "-beyond")
+    beyond.mkdir()
+    declared = "../%s/no/sub" % beyond.name
+    record = w.fx.T / "rec.yaml"
+    record.write_text(record.read_text().replace(block(SEAT), block(SEAT).replace("canonicalLaunchDir: proj",
+                                                                                  "canonicalLaunchDir: " + declared)))
+    return beyond, "%s/%s" % (w.fx.T, declared)
+
+
+@pytest.mark.parametrize("verb", ["up", "refresh"])
+def test_a_launch_folder_outside_the_root_is_updated_from_on_the_way_to_it(w, verb):
+    w.history()
+    beyond, folder = outside_the_root(w)
+    if verb == "refresh":
+        w.running()
+    r = w.run(verb, SEAT)
+    assert w.kinds() == ["update"] and updates(w) == ["update %s" % beyond.name], "%s\n%s" % (w.lines(), r.out)
+    assert "the launch folder %s does not exist; updating from %s/../%s\n" % (folder, w.fx.T, beyond.name) in r.out, r.out
+    assert r.rc != 0 and "the launch folder %s of %s does not exist" % (folder, SEAT) in r.out, r.out
 
 
 @pytest.mark.parametrize("mode", [[], ["--fork"]], ids=["wake", "fork"])

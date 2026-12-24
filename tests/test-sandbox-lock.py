@@ -911,6 +911,214 @@ def test_a_null_sandbox_or_filesystem_keeps_the_live_denies_and_is_named(tmp_pat
     assert_live_denies_kept(tmp_path, declared, key)
 
 
+# Live settings with a value under each block a fragment can get wrong, none of them one the base declares.
+LIVE_BLOCKS = {"permissions": {"allow": ["Bash(live:*)"], "deny": ["Bash(rm:*)"], "defaultMode": "plan"},
+               "sandbox": {"enabled": True, "excludedCommands": ["live *"],
+                           "filesystem": {"allowWrite": ["~/live-write"], "denyRead": ["/srv/live-read"],
+                                          "denyWrite": ["/srv/live-deny"], "allowRead": ["/srv/live-open"]},
+                           "network": {"allowedDomains": ["live.example"], "allowLocalBinding": True}}}
+
+
+def lost(live, out, at=""):
+    """The dotted names under which OUT no longer holds a value of LIVE."""
+    if isinstance(live, dict):
+        out = out if isinstance(out, dict) else {}
+        return [n for k, v in live.items() for n in lost(v, out.get(k), (at + "." + k).lstrip("."))]
+    if isinstance(live, list):
+        return [] if isinstance(out, list) and all(x in out for x in live) else [at]
+    return [] if out == live else [at]
+
+
+@needs_chezmoi
+@needs_linux
+@pytest.mark.parametrize("value", [None, "x"], ids=repr)
+@pytest.mark.parametrize("key", ["permissions", "sandbox", "sandbox.filesystem", "sandbox.network"])
+def test_a_block_that_is_not_an_object_loses_no_live_value_and_is_named(tmp_path, key, value):
+    h = tmp_path / "home"
+    h.mkdir()
+    declared, mine = value, LIVE_BLOCKS
+    for part in reversed(key.split(".")):
+        declared = {part: declared}
+    plain = merge(tmp_path, h, live=json.dumps(LIVE_BLOCKS), fragment={"declared": {"editorMode": "emacs"}},
+                  name="plain")
+    warnings = []
+    out = merge(tmp_path, h, live=json.dumps(LIVE_BLOCKS), fragment={"declared": dict(declared, editorMode="emacs")},
+                warnings=warnings)
+    theirs = out
+    for part in key.split("."):
+        mine, theirs = mine[part], theirs[part]
+    assert lost(mine, theirs) == [], (declared, theirs)
+    assert lost(plain, out) == [], "nothing is worse off than with the key left out: %r" % out
+    assert out["editorMode"] == "emacs", "the rest of the fragment still applies"
+    named = [w for w in warnings if "settings fragment" in w]
+    assert len(named) == 1 and re.search(r"declares %s(?![.\w])" % re.escape(key), named[0]), (declared, warnings)
+
+
+@needs_chezmoi
+@needs_linux
+def test_a_bad_block_leaves_the_fragments_other_grants_and_blocks_applying(tmp_path):
+    h = tmp_path / "home"
+    h.mkdir()
+    fragment = {"declared": {"permissions": "x", "sandbox": {"excludedCommands": ["domain *"], "network": None,
+                             "filesystem": {"allowWrite": ["~/domain"]}}}}
+    out = merge(tmp_path, h, live=json.dumps(LIVE_BLOCKS), fragment=fragment)
+    write = out["sandbox"]["filesystem"]["allowWrite"]
+    assert "~/domain" in write and "~/live-write" not in write, write
+    assert "domain *" in out["sandbox"]["excludedCommands"], out["sandbox"]
+    assert "live *" not in out["sandbox"]["excludedCommands"], out["sandbox"]
+    assert "live.example" in out["sandbox"]["network"]["allowedDomains"], out["sandbox"]
+
+
+@needs_chezmoi
+@needs_linux
+@pytest.mark.parametrize("text", ["exit 1\n", "echo not json\n", "echo '{\"declared\": {'\n", "echo '[]'\n", ":\n"])
+def test_a_fragment_that_is_not_read_keeps_every_live_grant_and_is_named(tmp_path, text):
+    h = tmp_path / "home"
+    h.mkdir()
+    warnings = []
+    plain = merge(tmp_path, h, name="plain")
+    out = merge(tmp_path, h, live=json.dumps(LIVE_BLOCKS), fragment_text=text, warnings=warnings)
+    assert lost(LIVE_BLOCKS, out) == [], out
+    assert lost({"sandbox": plain["sandbox"]}, out) == [], "the base's grants still arrive: %r" % out
+    named = [w for w in warnings if "settings fragment" in w]
+    assert len(named) == 1 and str(tmp_path / "fragment") in named[0], warnings
+
+
+# --- the live hooks while the fragment is not read --------------------------------------------------------------------
+
+UNREAD_FRAGMENTS = ["exit 1\n", "echo not json\n", "echo '{\"declared\": {'\n", "echo '[]'\n", ":\n"]
+
+
+def cmd(command):
+    return {"type": "command", "command": command}
+
+
+def entry(matcher, *commands):
+    return dict({"hooks": [cmd(c) for c in commands]}, **({} if matcher is None else {"matcher": matcher}))
+
+
+def commands(out, event):
+    return [(e.get("matcher"), h["command"]) for e in out["hooks"].get(event, []) for h in e.get("hooks", [])]
+
+
+def unread(tmp_path, hooks, text="exit 1\n", name="unread"):
+    """The merge over live HOOKS with a fragment that is not read: what it wrote, and its stderr lines."""
+    h = tmp_path / "home"
+    h.mkdir(exist_ok=True)
+    warnings = []
+    out = merge(tmp_path, h, live=json.dumps({"hooks": hooks}), fragment_text=text, name=name, warnings=warnings)
+    return out, warnings
+
+
+def base_hook(tmp_path, tail):
+    return "%s/.local/bin/%s" % (tmp_path / "home", tail)
+
+
+def removed(warnings):
+    return [w for w in warnings if "live hook" in w and "removed" in w]
+
+
+@needs_chezmoi
+@needs_linux
+@pytest.mark.parametrize("text", UNREAD_FRAGMENTS)
+def test_a_fragment_that_is_not_read_keeps_the_live_hooks_of_every_event_once(tmp_path, text):
+    plain, _ = unread(tmp_path, {}, text, "plain")
+    live = json.loads(json.dumps(plain["hooks"]))
+    for event in ("PreToolUse", "SubagentStart", "Stop"):
+        live.setdefault(event, []).append(entry("Bash", "/layer/guard-%s" % event))
+    out, warnings = unread(tmp_path, live, text)
+    assert {e: sorted(commands(out, e), key=repr) for e in out["hooks"]} \
+        == {e: sorted(commands({"hooks": live}, e), key=repr) for e in live}, out["hooks"]
+    named = [w for w in warnings if "settings fragment" in w]
+    assert len(named) == 1 and str(tmp_path / "fragment") in named[0] and "hooks" in named[0], warnings
+    assert not removed(warnings), warnings
+    again, _ = unread(tmp_path, out["hooks"], text, "again")
+    assert again["hooks"] == out["hooks"], "a second apply changes nothing"
+
+
+@needs_chezmoi
+@needs_linux
+@pytest.mark.parametrize("matcher,tail", [("Bash|Task", "claude-worktree-hook bash"),
+                                          ("Bash", "claude-worktree-hook --old-argument")],
+                         ids=["matcher", "argument"])
+def test_a_changed_base_hook_stands_only_in_its_new_form(tmp_path, matcher, tail):
+    plain, _ = unread(tmp_path, {}, name="plain")
+    out, warnings = unread(tmp_path, {"PreToolUse": [entry(matcher, base_hook(tmp_path, tail))]})
+    assert out["hooks"] == plain["hooks"], out["hooks"]
+    said = removed(warnings)
+    assert len(said) == 1 and "PreToolUse" in said[0] and "claude-worktree-hook" in said[0], warnings
+    assert "--old-argument" not in said[0] and "bash" not in said[0].lower(), said
+
+
+@needs_chezmoi
+@needs_linux
+def test_a_guard_in_the_same_entry_as_an_old_base_hook_stays(tmp_path):
+    old = entry("Bash|Task", base_hook(tmp_path, "claude-worktree-hook bash"), "/layer/guard")
+    out, _ = unread(tmp_path, {"PreToolUse": [old]})
+    mine = [c for c in commands(out, "PreToolUse") if c[1].endswith(("/layer/guard", "claude-worktree-hook bash"))]
+    assert sorted(mine) == [("Bash", base_hook(tmp_path, "claude-worktree-hook bash")), ("Bash|Task", "/layer/guard")], mine
+
+
+@needs_chezmoi
+@needs_linux
+def test_a_base_program_where_the_base_does_not_declare_it_stays(tmp_path):
+    live = {"Stop": [entry(None, base_hook(tmp_path, "claude-worktree-hook stop"))],
+            "SubagentStart": [entry(None, base_hook(tmp_path, "claude-message-stamp-hook"))]}
+    out, warnings = unread(tmp_path, live)
+    assert commands(out, "Stop") == commands({"hooks": live}, "Stop"), out["hooks"]
+    assert commands({"hooks": live}, "SubagentStart")[0] in commands(out, "SubagentStart"), out["hooks"]
+    assert not removed(warnings), warnings
+
+
+@needs_chezmoi
+@needs_linux
+def test_the_program_of_a_live_command_is_the_first_word_that_is_no_assignment(tmp_path):
+    old = "TOKEN=hush A_2=b /elsewhere/claude-worktree-hook --secret-argument"
+    other = "TOOL=/x/claude-worktree-hook /layer/guard"
+    out, warnings = unread(tmp_path, {"PreToolUse": [entry("Bash", old, other)]})
+    mine = [c for _, c in commands(out, "PreToolUse")]
+    assert old not in mine and other in mine, mine
+    said = removed(warnings)
+    assert len(said) == 1 and not any(w in said[0] for w in ("TOKEN", "hush", "secret", "elsewhere")), warnings
+
+
+@needs_chezmoi
+@needs_linux
+@pytest.mark.parametrize("hooks", [
+    "x", None, ["x"], {"PreToolUse": "x"}, {"PreToolUse": {"a": 1}, "Stop": "x"},
+    {"PreToolUse": ["x", 1, None, {"matcher": "Bash"}, {"hooks": "x"}, {"hooks": [1, "x", {"command": 5}]}]},
+], ids=repr)
+def test_live_hooks_of_a_wrong_shape_do_not_stop_the_merge(tmp_path, hooks):
+    plain, _ = unread(tmp_path, {}, name="plain")
+    out, _ = unread(tmp_path, hooks)
+    for event, entries in plain["hooks"].items():
+        assert all(e in out["hooks"][event] for e in entries), out["hooks"]
+
+
+@needs_chezmoi
+@needs_linux
+@pytest.mark.parametrize("event", ["SessionStart", "PreToolUse"])
+def test_a_retired_hook_still_goes_and_its_neighbor_stays(tmp_path, event):
+    live = {event: [entry("Bash", base_hook(tmp_path, "claude-mise-path-hook --shims /s"), "/layer/guard")]}
+    out, _ = unread(tmp_path, live)
+    mine = [c for _, c in commands(out, event)]
+    assert "/layer/guard" in mine and not any("mise" in c for c in mine), mine
+
+
+@needs_chezmoi
+@needs_linux
+def test_a_fragment_that_works_still_removes_a_hook_it_no_longer_declares(tmp_path):
+    h = tmp_path / "home"
+    h.mkdir()
+    fragment = {"declared": {"hooks": {"PreToolUse": [entry("Bash", "/layer/kept")]}}}
+    live = {"hooks": {"PreToolUse": [entry("Bash", "/layer/kept"), entry("Bash", "/layer/dropped")]}}
+    warnings = []
+    out = merge(tmp_path, h, live=json.dumps(live), fragment=fragment, warnings=warnings)
+    mine = [c for _, c in commands(out, "PreToolUse")]
+    assert "/layer/kept" in mine and "/layer/dropped" not in mine, mine
+    assert not removed(warnings), warnings
+
+
 @needs_chezmoi
 @needs_linux
 @pytest.mark.parametrize("key", sorted(KEYS))
@@ -1064,6 +1272,12 @@ def test_the_hidden_process_1_refusal_and_help_give_the_next_step(tool, home, mo
     if sys.platform == "linux":
         assert STEP in run(tool, monkeypatch, capsys, "off", pid1=name)[2]
     assert STEP in flat(run(tool, monkeypatch, capsys, "--help")[1])
+
+
+def test_the_help_says_that_only_a_plain_boolean_is_read(tool, home, monkeypatch, capsys):
+    said = flat(run(tool, monkeypatch, capsys, "--help")[1])
+    assert "`sandbox.enabled` set to anything but true or false" in said, said
+    assert 'a quoted "true" or "false" in the managed settings counts as that boolean' in said, said
 
 
 def test_the_help_says_that_off_leaves_a_layers_own_entries(tool, home, monkeypatch, capsys):
@@ -1304,6 +1518,78 @@ def test_a_managed_true_alone_stays_in(tool, home, monkeypatch, capsys, no_manag
 def test_managed_settings_that_cannot_be_read_are_not_in(tool, home, monkeypatch, capsys, no_managed_settings):
     (no_managed_settings / "managed-settings.json").write_text("{cut")
     assert run(tool, monkeypatch, capsys, "status", "--porcelain")[1] == "unchecked\n"
+
+
+NEITHER = "which is neither true nor false"
+
+
+@pytest.mark.parametrize("value,shown", [(None, "null"), ("true", '"true"'), ("false", '"false"'), (1, "1")])
+def test_a_users_sandbox_enabled_that_is_neither_true_nor_false_is_a_cause(tool, home, monkeypatch, capsys, value, shown):
+    settings_with(home, {"enabled": value})
+    answer = run(tool, monkeypatch, capsys, "status", "--porcelain")[1]
+    assert answer == "cancelled sandbox.enabled is set to %s, %s\n" % (shown, NEITHER), answer
+    out = run(tool, monkeypatch, capsys, "status")[1]
+    assert "sandbox lock: IN" not in out and "NOT IN EFFECT" in out and NEITHER in out, out
+
+
+@pytest.mark.parametrize("name", ["managed-settings.json", "managed-settings.d/50-x.json"])
+@pytest.mark.parametrize("value,shown", [(None, "null"), ("True", '"True"'), (1, "1")])
+def test_a_managed_sandbox_enabled_that_is_neither_true_nor_false_is_a_cause(tool, home, monkeypatch, capsys,
+                                                                             no_managed_settings, name, value, shown):
+    target = no_managed_settings / name
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(json.dumps({"sandbox": {"enabled": value}}))
+    answer = run(tool, monkeypatch, capsys, "status", "--porcelain")[1]
+    assert answer == "cancelled sandbox.enabled is set to %s, %s in the managed settings\n" % (shown, NEITHER), answer
+
+
+# Claude Code's managed-settings page: a quoted "true" or "false" there counts as that boolean
+# (the sandbox grants reference, Sandbox off).
+@pytest.mark.parametrize("value,answer", [("true", "in\n"),
+                                          ("false", "cancelled sandbox.enabled is false in the managed settings\n")])
+def test_a_quoted_managed_boolean_counts_as_claude_code_reads_it(tool, home, monkeypatch, capsys, no_managed_settings,
+                                                                 value, answer):
+    (no_managed_settings / "managed-settings.json").write_text(json.dumps({"sandbox": {"enabled": value}}))
+    assert run(tool, monkeypatch, capsys, "status", "--porcelain")[1] == answer
+
+
+def quoted_disabled(value):
+    return {"sandbox": {"filesystem": {"disabled": value}}}
+
+
+@pytest.mark.parametrize("name", ["", "managed-settings.json", "managed-settings.d/50-x.json"])
+def test_a_quoted_true_in_filesystem_disabled_is_a_cause(tool, home, monkeypatch, capsys, no_managed_settings, name):
+    settings_with(home, fs_extra={} if name else {"disabled": "true"})
+    where = ""
+    if name:
+        target = no_managed_settings / name
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(json.dumps(quoted_disabled("true")))
+        where = " in the managed settings"
+    answer = run(tool, monkeypatch, capsys, "status", "--porcelain")[1]
+    assert answer == "cancelled sandbox.filesystem.disabled is true%s\n" % where, answer
+    out = run(tool, monkeypatch, capsys, "status")[1]
+    assert "sandbox lock: IN" not in out and "NOT IN EFFECT" in out, out
+
+
+# A managed value that is neither a boolean nor a quoted one lifts nothing of the user's.
+@pytest.mark.parametrize("user,managed,answer", [
+    ("true", None, "cancelled sandbox.filesystem.disabled is true\n"),
+    (True, "x", "cancelled sandbox.filesystem.disabled is true\n"),
+    ("true", "false", "in\n"),
+    ("false", None, "in\n"),
+    (1, None, "in\n"),
+])
+def test_only_a_value_that_counts_decides_filesystem_disabled(tool, home, monkeypatch, capsys, no_managed_settings,
+                                                              user, managed, answer):
+    settings_with(home, fs_extra={"disabled": user})
+    (no_managed_settings / "managed-settings.json").write_text(json.dumps(quoted_disabled(managed)))
+    assert run(tool, monkeypatch, capsys, "status", "--porcelain")[1] == answer
+
+
+def test_the_help_says_that_a_quoted_true_turns_the_file_rules_off(tool, home, monkeypatch, capsys):
+    said = flat(run(tool, monkeypatch, capsys, "--help")[1])
+    assert '`sandbox.filesystem.disabled` true or a quoted "true"' in said, said
 
 
 @needs_chezmoi

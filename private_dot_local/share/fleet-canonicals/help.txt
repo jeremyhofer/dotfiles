@@ -198,9 +198,14 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     refused before the stub is written.
                     With no handoff recorded it is refused, and starts nothing: the refusal names
                     `resume` for a seat that has run (listed, or in its transcripts), else `init --up`.
-                    It checks the handoff, stops the session, and only then updates the checkout,
-                    just before the launch, with no second check. So the update can bring in handoff
-                    text that nobody checked, where that checkout holds the handoffs. For a seat that
+                    Where the declared launch folder is missing, the checkout update that may bring it
+                    in runs first: before the sessions are read, the handoff is checked and anything
+                    is stopped. It does not run again at the launch. A folder that is still missing is refused: no session is
+                    stopped or started, and no handoff is written. A dry run updates nothing and says
+                    that the folder is missing.
+                    Where the folder exists, it checks the handoff, stops the session, and only then
+                    updates the checkout, just before the launch, with no second check. So the update
+                    can bring in handoff text that nobody checked, where that checkout holds the handoffs. For a seat that
                     is running, `down` and then `up` checks after the update. For a seat that is not,
                     `up` does.
 
@@ -250,7 +255,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     The check reads the checkout as it is and updates nothing. `up` updates first,
                     so it can refuse a text that this check passed; another seat's update can still
                     move that checkout after its check. `refresh` updates after its check and does
-                    not check again (see `refresh`).
+                    not check again, unless the launch folder is missing (see `refresh`).
   stage <name> <content-file> [--kind park|checkpoint]
                     write a canonical's handoff into staging under the standard dated
                     name and point the canonical at it. The parking session supplies

@@ -74,10 +74,12 @@
 # DENY VALUES THAT CANNOT BE MEANT. A declared array replaces the live one, so a fragment that renders
 # a broken deny would drop every deny the live file holds. So sandbox.filesystem.denyRead,
 # sandbox.filesystem.denyWrite and permissions.deny are taken from the fragment only as a list of
-# text entries, none of them blank, "null" or holding a template's "no value" mark, and sandbox and
-# sandbox.filesystem never as null. Any other value is dropped from the declared block with one line
-# on stderr that names the key, and the live denies stand. An empty list [] is meant, and removes them
-# (the base's own stay). A live file that is not valid JSON is merged as empty, as it always was; one
+# text entries, none of them blank, "null" or holding a template's "no value" mark. permissions,
+# sandbox, sandbox.filesystem and sandbox.network are taken only as objects: a null or a string there
+# would replace the live block. Any other value is dropped from the declared block with one line on
+# stderr that names the key, and the live values stand; the grant arrays under a dropped block then
+# join the base's and the live ones. The rest of the fragment applies. An empty list [] is meant, and
+# removes the live denies (the base's own stay). A live file that is not valid JSON is merged as empty, as it always was; one
 # line on stderr says that its denies cannot be read.
 #
 # THE WAY BACK. `sandbox-lock off`, run by the person in a terminal (the tool refuses a session),
@@ -123,6 +125,15 @@
 # replace the base's, silently unwiring the base's hook. So for each event under "hooks" the two
 # declared lists are joined, base first, an entry both declare kept once, and the join then replaces
 # the live list as any declared array does. Events only the live file has are kept.
+#
+# THE LIVE HOOKS OF A FRAGMENT THAT IS NOT READ. A fragment that fails may declare any hook, a guard
+# among them, so each event the base declares gets the base's list joined with the live one, an equal
+# entry kept once. One kind of live hook gives way: one that runs a program that the base hooks in the
+# same event, so that an older form of a base hook does not run beside the new one. A program is the
+# first word of the command that is not a NAME=value assignment, by its last path part. Where such a
+# hook is not one of the base's own (the same hook under the same matcher), stderr names its event and
+# program, never its arguments. The other hooks of its entry stay, with the matcher. A retired hook
+# (below) goes the same way, alone.
 #
 # env.NX_DAEMON=false AND env.NX_ISOLATE_PLUGINS=false ARE DECLARED for every session, so Nx in a
 # Claude Code session needs no socket at all (skill working-with-nx, section 1). Two defects forced it,
@@ -209,7 +220,9 @@
 # nothing -- a dotfiles apply must never be the reason a machine loses its Claude settings. Empty or
 # unparseable input starts from an empty object, which is how a fresh machine gets these defaults.
 # A fragment that fails or prints anything but a JSON object is skipped with a warning on stderr,
-# and the base block still applies: the live file keeps whatever the fragment declared last time.
+# and the base block still applies: the live file keeps what the fragment declared last time, its
+# grant arrays joined with the base's grants, its hooks with the base's (header, THE LIVE HOOKS OF A
+# FRAGMENT THAT IS NOT READ).
 
 set -uo pipefail
 
@@ -350,7 +363,7 @@ if [ -e "$cap_path" ] || [ -L "$cap_path" ]; then
 fi
 
 frag_path=${CLAUDE_SETTINGS_FRAGMENT:-"$HOME/.dotlocal/claude/settings-declared"}
-domain='{}'; retired='[]'; ensure='[]'; domain_retired_env='[]'
+domain='{}'; retired='[]'; ensure='[]'; domain_retired_env='[]'; dropped='[]'; unread=false
 if [ -f "$frag_path" ]; then
   if out=$(bash "$frag_path" 2>/dev/null) \
      && printf '%s' "$out" | jq -e '(type == "object") and ((.declared // {}) | type == "object")' >/dev/null 2>&1; then
@@ -372,16 +385,18 @@ if [ -f "$frag_path" ]; then
       printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, a percent of the pinned auto-compact window; the key is dropped (set CLAUDE_CODE_AUTO_COMPACT_WINDOW instead)\n' "$frag_path" >&2
       domain=$(printf '%s' "$domain" | jq -c 'del(.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)')
     fi
-    # A deny value that nobody can have meant (header, DENY VALUES THAT CANNOT BE MEANT) is dropped
-    # from the declared block, so the live one stands. Line 1: the dropped keys; line 2: the block.
+    # A deny value or a block that nobody can have meant (header, DENY VALUES THAT CANNOT BE MEANT) is
+    # dropped from the declared block, so the live one stands. Line 1: the dropped keys; line 2: the block.
     if ! checked=$(printf '%s' "$domain" | jq -r '
           def obj: type == "object";
           def meant: type == "string"
             and (gsub("^\\s+|\\s+$"; "") | . != "" and . != "null" and (contains("<no " + "value>") | not));
           def texts: type == "array" and all(.[]; meant);
-          [ (if has("sandbox") and .sandbox == null then ["sandbox"] else empty end),
-            (if (.sandbox | obj) and (.sandbox | has("filesystem")) and .sandbox.filesystem == null
-             then ["sandbox", "filesystem"] else empty end),
+          [ (("permissions", "sandbox") as $k
+             | if has($k) and (.[$k] | obj | not) then [$k] else empty end),
+            (("filesystem", "network") as $k
+             | if (.sandbox | obj) and (.sandbox | has($k)) and (.sandbox[$k] | obj | not)
+               then ["sandbox", $k] else empty end),
             (("denyRead", "denyWrite") as $k
              | if (.sandbox | obj) and (.sandbox.filesystem | obj) and (.sandbox.filesystem | has($k))
                   and (.sandbox.filesystem[$k] | texts | not) then ["sandbox", "filesystem", $k] else empty end),
@@ -392,16 +407,21 @@ if [ -f "$frag_path" ]; then
       exit 1
     fi
     domain=${checked#*$'\n'}
+    dropped=$(printf '%s' "${checked%%$'\n'*}" | jq -Rsc 'split(" ")')
     for key in ${checked%%$'\n'*}; do
       case $key in
         sandbox|sandbox.filesystem)
-          printf 'modify_settings.json: settings fragment %s declares %s as null; it is dropped and the live denies are kept (leave the key out or declare an object; to remove a list of denies, declare [] at sandbox.filesystem.denyRead or sandbox.filesystem.denyWrite)\n' "$frag_path" "$key" >&2 ;;
+          printf 'modify_settings.json: settings fragment %s declares %s, but not as an object; it is dropped and the live values under it are kept (leave the key out or declare an object; to remove a list of denies, declare [] at sandbox.filesystem.denyRead or sandbox.filesystem.denyWrite)\n' "$frag_path" "$key" >&2 ;;
+        permissions|sandbox.network)
+          printf 'modify_settings.json: settings fragment %s declares %s, but not as an object; it is dropped and the live values under it are kept (leave the key out or declare an object)\n' "$frag_path" "$key" >&2 ;;
         *)
           printf 'modify_settings.json: settings fragment %s declares %s as null, or not as a list of text entries (a blank entry, "null" and "<no %s>" do not count); it is dropped and the live denies are kept (correct the value; an empty list [] is what removes them)\n' "$frag_path" "$key" value >&2 ;;
       esac
     done
   else
-    printf 'modify_settings.json: settings fragment %s failed or did not print a JSON object; applying the base block only\n' "$frag_path" >&2
+    printf 'modify_settings.json: settings fragment %s failed or did not print a JSON object; applying the base block, with the live grants, denies and hooks kept (a live hook of a program that the base hooks in the same event gives way to the base'"'"'s)\n' "$frag_path" >&2
+    unread=true
+    dropped='["sandbox"]'     # nothing is known of what it declares, so the live grant arrays join the base's
   fi
 fi
 retired=$(jq -cn --argjson b "$base_retired" --argjson d "$retired" '$b + $d | unique') || retired=$base_retired
@@ -414,9 +434,42 @@ retired_env=$(jq -cn --argjson b "$retired_env" --argjson d "$domain_retired_env
   | ($b + $d) | unique | map(select(. as $k | $declared | index([$k]) | not))') \
   || retired_env='["NX_SOCKET_DIR","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]'
 
+# What the merge and the lines below ask of a hook (header, THE LIVE HOOKS OF A FRAGMENT THAT IS NOT READ).
+# A program is the first word of a command that is not a NAME=value assignment, by its last path part.
+hookdefs='
+  def prog: [objects | .command | strings | splits("\\s+")
+             | select(length > 0 and (test("^[A-Za-z_][A-Za-z0-9_]*=") | not))][0] // "" | split("/") | last // "";
+  def base_programs($bh; $e): [$bh[$e][]? | .hooks[]? | prog | select(length > 0)];
+  def live_entries($e): [.hooks? | objects | .[$e] | arrays | .[] | objects];
+  # An entry with only the hooks that pass KEEP; the entry goes when it held some and none passes.
+  def only(keep):
+    if type != "object" or (.hooks | type) != "array" then .
+    else [.hooks[] | select(keep)] as $left
+      | if $left == .hooks then . elif ($left | length) == 0 then empty else .hooks = $left end
+    end;
+  def without_base($programs):
+    only(type == "object" and (.command | type == "string" or type == "null")
+         and (prog as $p | any($programs[]; . == $p) | not));
+  def without_retired($retired):
+    only(((objects | .command | strings) // "") as $c | any($retired[]; . as $r | $c | contains($r)) | not);'
+
+# Each live hook that gives way and is not one of the base's own is named, by event and program only.
+if [ "$unread" = true ]; then
+  printf '%s' "$live" | jq -r --argjson base "$base" "$hookdefs"'
+    . as $live | ($base.hooks // {}) as $bh
+    | [ ($bh | keys_unsorted[]) as $e | base_programs($bh; $e) as $programs
+        | $live | live_entries($e)[] | .matcher as $m | .hooks | arrays | .[] | . as $h
+        | prog as $p | select(any($programs[]; . == $p))
+        | select(any($bh[$e][]; .matcher == $m and any(.hooks[]; . == $h)) | not)
+        | "\($e) \($p)" ] | unique[]' |
+  while read -r event program; do
+    printf 'modify_settings.json: live hook under %s that runs %s is removed; the base declares its own hooks for that program there\n' "$event" "$program" >&2
+  done
+fi
+
 # The merge is captured, with a sentinel so its trailing newline survives, and printed unchanged
 # after the env-change lines below; its exit status is the script's, as when it went straight out.
-merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson grants "$grants" --argjson lockEntries "$lock_entries" --argjson lockActive "$lock_active" '
+merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson grants "$grants" --argjson lockEntries "$lock_entries" --argjson lockActive "$lock_active" --argjson dropped "$dropped" --argjson unread "$unread" "$hookdefs"'
   def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
   def arr: if type == "array" then . else [] end;
   ($base.hooks // {}) as $bh | ($domain.hooks // {}) as $dh
@@ -430,7 +483,9 @@ merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$d
       + (if ($domainDeny | type) == "array" then $domainDeny else $liveDeny end) | once) as $deny
   | if ($deny | length) > 0 then .permissions.deny = $deny else . end
   | reduce (["write", ["filesystem", "allowWrite"]], ["command", ["excludedCommands"]], ["host", ["network", "allowedDomains"]]) as [$k, $p] (.;
-      (($grants[$k] | arr) + ($ds | try getpath($p) catch null | arr) | once) as $joined
+      (if any($dropped[]; . == "sandbox" or . == "sandbox." + $p[0])
+       then (try getpath(["sandbox"] + $p) catch null) else ($ds | try getpath($p) catch null) end) as $theirs
+      | (($grants[$k] | arr) + ($theirs | arr) | once) as $joined
       | if ($joined | length) > 0 then setpath(["sandbox"] + $p; $joined) else . end)
   | ((if $lockActive then $lockEntries else [] end)
       + (if ($domainRead | type) == "array" then $domainRead
@@ -439,12 +494,21 @@ merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$d
     elif ((.sandbox.filesystem.denyRead? // null) | type) == "array" and (.sandbox.filesystem.denyRead | length) > 0 then
       del(.sandbox.filesystem.denyRead)
     else . end
-  | if (($bh | length) + ($dh | length)) > 0 then
+  | if $unread and ($bh | length) > 0 then
+      . as $merged
+      | .hooks = ((if ($merged.hooks | type) == "object" then $merged.hooks else {} end)
+        + reduce ($bh | keys_unsorted[]) as $e ({};
+            base_programs($bh; $e) as $programs
+            | .[$e] = ($bh[$e] + [$merged | live_entries($e)[] | without_base($programs)] | once)))
+    elif (($bh | length) + ($dh | length)) > 0 then
       .hooks = ((if (.hooks | type) == "object" then .hooks else {} end)
         + reduce ((($bh | keys_unsorted) + ($dh | keys_unsorted)) | unique[]) as $e ({};
             .[$e] = reduce (($bh[$e] // []) + ($dh[$e] // []))[] as $h ([]; if index([$h]) then . else . + [$h] end)))
     else . end
-  | if (.hooks | type) == "object" and ($retired | length) > 0 then
+  | if (.hooks | type) == "object" and ($retired | length) > 0 and $unread then
+      .hooks |= (with_entries(if (.value | type) == "array" then .value |= map(without_retired($retired)) else . end)
+        | with_entries(select(.value != [])))
+    elif (.hooks | type) == "object" and ($retired | length) > 0 then
       .hooks |= (with_entries(
         .value |= map(select(any(.hooks[]?; (.command // "") as $c | any($retired[]; . as $r | $c | contains($r))) | not)))
       | with_entries(select(.value | length > 0)))

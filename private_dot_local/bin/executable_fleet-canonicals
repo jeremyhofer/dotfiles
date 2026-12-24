@@ -7353,18 +7353,28 @@ def update_checkout(name: str, goes_on: str = "launching anyway") -> None:
     """Bring the seat's checkout up to date before a session starts in it: `fleet-repo update --batch
     --project <its project> --skip-no-url`, from the seat's launch directory (FLEET_REPO_CMD names another program).
     Never from the caller's folder: fleet-repo looks for the manifest from where it runs, so from there it
-    could update another checkout. A launch directory that does not exist (an update can bring it in) is
-    stood in for by the deepest folder on the way to it from FLEET_ROOT; with none declared, or no
-    FLEET_ROOT, nothing is updated.
+    could update another checkout. FLEET_RECORD names the record read here, so that `fleet-repo` takes no
+    other one near that folder. A launch directory that does not exist (an update can bring it in) is
+    stood in for by the deepest folder on the way to it from FLEET_ROOT; a declared one may hold `..` and
+    lie outside FLEET_ROOT. With none declared, a record that cannot be read, or a FLEET_ROOT that is no
+    folder, nothing is updated.
     A dirty tree is held and named rather than moved. --batch, because a start from the request queue's
     service has no one to answer a prompt. It never stops the start by itself: what the update says is
     shown on its own lines, a failure, a timeout or a missing tool is said too, with GOES_ON, and the
     start goes on, since a stale tree is better than no seat.
     `up` and `init --up` run it BEFORE the handoff check and not again (update_for_start), so that an
     update after the check cannot bring an older handoff back. `refresh` runs it from the launch, after
-    its check and its stop."""
+    its check and its stop, unless the launch folder is missing: then before it reads any session, and
+    not again (update_for_missing_folder)."""
+    def unread(rc: int, key: str) -> None:    # fleet-decl: 0 a value, 1 not declared, else no answer
+        why = decl_tool_failure(rc, "reading %s" % key) or "the fleet record cannot be read"
+        out("checkout %-24s %s; not updated, %s\n" % (name, why, goes_on))
+
     project = ""
-    for line in decl_lines(DECL("--values", "canonical")[1]):
+    rc, values = DECL("--values", "canonical")
+    if rc not in (0, 1):
+        return unread(rc, "canonical")
+    for line in decl_lines(values):
         k, _, v = line.partition("\t")
         if v.strip() == name:
             project = k
@@ -7373,6 +7383,8 @@ def update_checkout(name: str, goes_on: str = "launching anyway") -> None:
         out("checkout %-24s no project declares it; not updated, %s\n" % (name, goes_on))
         return
     rc, d = DECL("--canonical", name, "canonicalLaunchDir")
+    if rc not in (0, 1):
+        return unread(rc, "canonicalLaunchDir")
     if rc != 0 or not d.strip():
         out("checkout %-24s no launch folder is declared; not updated, %s\n" % (name, goes_on))
         return
@@ -7382,8 +7394,8 @@ def update_checkout(name: str, goes_on: str = "launching anyway") -> None:
         if not os.path.isdir("%s/%s" % (cwd, part)):
             break
         cwd = "%s/%s" % (cwd, part)
-    if not os.path.isdir(cwd):
-        out("checkout %-24s the launch folder %s does not exist; not updated, %s\n" % (name, folder, goes_on))
+    if not os.path.isdir(cwd):       # the walk above enters only folders, so this is FLEET_ROOT itself
+        out("checkout %-24s the fleet root %s is not a folder; not updated, %s\n" % (name, FLEET_ROOT, goes_on))
         return
     cmd = os.environ.get("FLEET_REPO_CMD") or "fleet-repo"
     exe = find_exe(cmd, os.environ.get("PATH"))
@@ -7392,8 +7404,10 @@ def update_checkout(name: str, goes_on: str = "launching anyway") -> None:
         return
     if not os.path.isdir(folder):
         out("checkout %-24s the launch folder %s does not exist; updating from %s\n" % (name, folder, cwd))
+    # fleet-decl's own default, made absolute: the update runs from another folder
+    record = os.path.abspath(os.environ.get("FLEET_RECORD") or HOME + "/Devel/mani.yaml")
     rc, data = run_bounded(UPDATE_SECS, [exe, "update", "--batch", "--project", project, "--skip-no-url"],
-                           cwd=cwd, with_stderr=True)
+                           env=dict(os.environ, FLEET_RECORD=record), cwd=cwd, with_stderr=True)
     for line in data.decode("utf-8", "replace").splitlines():
         out("checkout %-24s %s\n" % (name, line))
     if rc == 124:
@@ -7773,7 +7787,7 @@ def launch_canonical(name: str) -> int:
     if not record_tmproot(name, root):
         return 1
     # `up` and `init --up` updated before their handoff check; a second update could bring in text that
-    # check never saw. `refresh` has not updated yet.
+    # check never saw. `refresh` has not updated yet, unless its launch folder was missing.
     if name in CHECKOUT_SECS:
         t_update = CHECKOUT_SECS[name]
     else:
@@ -8177,8 +8191,8 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             refused = 1
             continue
         # THE CHECKOUT IS UPDATED HERE, once, for a seat that nothing above skipped or refused, and what the
-        # start reads from it is read below. `init` has done it already, and `refresh` updates at its launch
-        # (both gate_done).
+        # start reads from it is read below. `init` has done it already, and `refresh` updates at its launch,
+        # or did before its check where the launch folder was missing (both gate_done).
         update_secs = 0.0
         if not gate_done:
             # What can be seen to be held or refused already gets no update.
@@ -8668,8 +8682,30 @@ def refuse_where_the_row_would_stay(name: str, found: list) -> None:
         die("refresh: '%s' was not stopped. Nothing was stopped, changed or started.\n  %s" % (name, why))
 
 
+def update_for_missing_folder(name: str, dry: int) -> None:
+    """A `refresh` of NAME whose launch folder is missing: the update that may bring it in runs now, before
+    the sessions are read, the handoff is checked and anything is stopped, and not again at the launch
+    (update_for_start). What the launch needs is asked again after it, so a folder that stays missing ends
+    the verb here. With the folder there, nothing happens: `refresh` updates at its launch."""
+    rc, d = DECL("--canonical", name, "canonicalLaunchDir")
+    folder = "%s/%s" % (FLEET_ROOT, d.rstrip("\n"))
+    if rc != 0 or os.path.isdir(folder):
+        return
+    if dry == 1:
+        out("note     %-24s the launch folder %s does not exist: a real run would update the checkout first, "
+            "and refuse if the folder stays missing\n" % (name, folder))
+        return
+    update_for_start(name)
+    why = launch_problem(name)
+    if why is not None:
+        die("refresh: %s\n  This is after the checkout update. No session was stopped or started, and no handoff "
+            "was written." % why.rstrip("\n"))
+
+
 def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_set: int, force_text: str) -> int:
-    """`refresh`, once its arguments are read."""
+    """`refresh`, once its arguments are read. It checks, stops, and then updates and launches. Where the
+    launch folder is missing, it updates first instead, before it reads any session
+    (update_for_missing_folder)."""
     # (1) Pre-flight, and it is what makes the verb safe to reach for: if the name cannot be launched,
     # nothing is stopped and the fleet is exactly as it was.
     script = launch_desc(name)
@@ -8687,6 +8723,9 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
     why = launch_preflight()
     if why is not None:
         die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why.rstrip("\n"))
+    # A missing launch folder's update runs here, ahead of every read of the sessions, rows and snapshot: it
+    # can take minutes, and nothing read before it may steer the stop.
+    update_for_missing_folder(name, dry)
     # The relaunch (`up`) refuses a missing, unreadable or stale snapshot; refuse on one here, before the
     # stop, rather than stop the seat and then refuse to start it again.
     snapshot_gate("refresh")
