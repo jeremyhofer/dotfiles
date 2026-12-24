@@ -20,7 +20,7 @@
 # That script logs each creation's start and end, with the worktree's path and how many entries the
 # package cache held, into <repo>/seam-probe-boot.log, and runs wt-bootstrap. Its lockfile is the
 # smallest real one that installs: one npm package with no dependencies, in app/, so the install is
-# `wt-bootstrap -C app` (npm ci). npm rather than uv because the real settings set UV_OFFLINE for
+# `wt-bootstrap -C app` (npm ci --no-audit). npm rather than uv because the real settings set UV_OFFLINE for
 # every session, which a cold uv install would fail on before any timeout mattered. The package
 # cache is <repo>/seam-probe-npm-cache, new with each fixture, so the first install is cold and the
 # next is warm.

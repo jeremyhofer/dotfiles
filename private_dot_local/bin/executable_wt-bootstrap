@@ -30,7 +30,8 @@
 #   repository with a nested package that has a lockfile of its own: the directories are
 #   processed in the order given, each by the rules below, and the first failure stops the run
 #   with that failure's exit status. With more than one, every message is prefixed with the
-#   directory it concerns ("wt-bootstrap: <dir>: npm ci"); with one, the output is as ever.
+#   directory it concerns ("wt-bootstrap: <dir>: npm ci --no-audit"); with one, the output is as
+#   ever.
 #   With more than one, a directory that does not exist is reported ("wt-bootstrap: <dir>: not a
 #   directory here, skipped") and skipped, exit status unaffected: a worktree of an older branch may
 #   predate a declared nested package, and failing this blocking hook would break its creation. A
@@ -44,11 +45,15 @@
 #
 # WHAT RUNS, KEYED BY LOCKFILE:
 #   pnpm-lock.yaml        -> pnpm install --frozen-lockfile
-#   package-lock.json     -> npm ci
+#   package-lock.json     -> npm ci --no-audit
 #   yarn.lock              -> yarn install --immutable
 #   bun.lock / bun.lockb  -> bun install --frozen-lockfile
 #   uv.lock                -> uv sync --frozen
 #   none of the above     -> nothing; exit 0
+#
+# --no-audit: without it `npm ci` sends the names and versions of the installed packages, a
+# private one's included, to the registry's audit endpoint. This runs in every new worktree with
+# nobody asking for a report, so it sends none. `npm audit` still gives one when asked.
 #
 # At most ONE JavaScript package manager runs. Two JS lockfiles in the same directory (e.g.
 # a leftover package-lock.json beside an adopted pnpm-lock.yaml) is refused as ambiguous
@@ -115,7 +120,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -C) dirs="$dirs${dirs:+
 }${2:-.}"; count=$((count + 1)); shift 2 ;;
-    -h|--help) sed -n '2,106p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,111p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf 'wt-bootstrap: unknown argument: %s\n' "$1" >&2; exit 1 ;;
   esac
 done
@@ -294,7 +299,7 @@ EOF
       npm)
         # npm ci reads a shrinkwrap file in preference to package-lock.json.
         [ -f npm-shrinkwrap.json ] && js_lock=npm-shrinkwrap.json
-        frozen_install "$js_lock" npm ci
+        frozen_install "$js_lock" npm ci --no-audit
         ;;
       yarn) frozen_install "$js_lock" yarn install --immutable ;;
       bun) frozen_install "$js_lock" bun install --frozen-lockfile ;;
