@@ -7289,6 +7289,10 @@ UPDATE_SECS = 180
 def update_checkout(name: str, goes_on: str = "launching anyway") -> None:
     """Bring the seat's checkout up to date before a session starts in it: `fleet-repo update --batch
     --project <its project> --skip-no-url`, from the seat's launch directory (FLEET_REPO_CMD names another program).
+    Never from the caller's folder: fleet-repo looks for the manifest from where it runs, so from there it
+    could update another checkout. A launch directory that does not exist (an update can bring it in) is
+    stood in for by the deepest folder on the way to it from FLEET_ROOT; with none declared, or no
+    FLEET_ROOT, nothing is updated.
     A dirty tree is held and named rather than moved. --batch, because a start from the request queue's
     service has no one to answer a prompt. It never stops the start by itself: what the update says is
     shown on its own lines, a failure, a timeout or a missing tool is said too, with GOES_ON, and the
@@ -7306,14 +7310,27 @@ def update_checkout(name: str, goes_on: str = "launching anyway") -> None:
         out("checkout %-24s no project declares it; not updated, %s\n" % (name, goes_on))
         return
     rc, d = DECL("--canonical", name, "canonicalLaunchDir")
-    cwd = "%s/%s" % (FLEET_ROOT, d.rstrip("\n")) if rc == 0 and d.strip() else ""
+    if rc != 0 or not d.strip():
+        out("checkout %-24s no launch folder is declared; not updated, %s\n" % (name, goes_on))
+        return
+    folder = "%s/%s" % (FLEET_ROOT, d.rstrip("\n"))
+    cwd = FLEET_ROOT
+    for part in d.rstrip("\n").split("/"):
+        if not os.path.isdir("%s/%s" % (cwd, part)):
+            break
+        cwd = "%s/%s" % (cwd, part)
+    if not os.path.isdir(cwd):
+        out("checkout %-24s the launch folder %s does not exist; not updated, %s\n" % (name, folder, goes_on))
+        return
     cmd = os.environ.get("FLEET_REPO_CMD") or "fleet-repo"
     exe = find_exe(cmd, os.environ.get("PATH"))
     if not exe or not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
         out("checkout %-24s %s not found; not updated, %s\n" % (name, cmd, goes_on))
         return
+    if not os.path.isdir(folder):
+        out("checkout %-24s the launch folder %s does not exist; updating from %s\n" % (name, folder, cwd))
     rc, data = run_bounded(UPDATE_SECS, [exe, "update", "--batch", "--project", project, "--skip-no-url"],
-                           cwd=cwd if os.path.isdir(cwd) else None, with_stderr=True)
+                           cwd=cwd, with_stderr=True)
     for line in data.decode("utf-8", "replace").splitlines():
         out("checkout %-24s %s\n" % (name, line))
     if rc == 124:

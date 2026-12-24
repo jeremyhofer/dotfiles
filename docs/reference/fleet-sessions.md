@@ -488,7 +488,10 @@ run is placed by whoever can write a clone of the handoffs repository there, usu
 
 Every launch of a seat, wake and fork runs
 `fleet-repo update --batch --project <the seat's project> --skip-no-url`
-once, from the seat's launch directory, so the seat starts on the current tree.
+once, from the seat's launch directory, so the seat starts on the current tree. It never runs from the
+folder of whoever typed the command. When the launch directory does not exist, the update runs from the
+deepest folder on the way to it under `FLEET_ROOT`. A `checkout <name>` line says so. With no launch
+directory declared, or no `FLEET_ROOT`, nothing is updated, and the line says that.
 
 `up`, `init --up`, `resume-at` and the request queue's `up` and `init` run it **before** the handoff
 check, and not again before the launch. An update after the check could bring an older handoff back

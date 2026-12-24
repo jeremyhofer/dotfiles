@@ -44,8 +44,8 @@ FORMS = HERE.parent / "dot_config" / "handing-over-work" / "forms.json"
 DRAFT = ("## What follows\n\n**What follows this park: (1) refresh now.**\n\n## Read first\n\n%s\n\n"
          "## Next step\n\nGo on.\n\n## Not written elsewhere\n\nNothing.\n")
 # Every call of either stand-in adds one line, in order: "update <directory>", "claude <arguments>".
-# The update runs Git only inside the fixture. A seat whose launch folder does not exist is updated from the
-# folder the tool was started in, which is the checkout under test: Git there would fetch and merge for real.
+# The update runs Git only inside the fixture. The folder the tool was started in is the checkout under test:
+# Git there would fetch and merge for real, should the tool ever run the update in it again.
 UPDATE = """#!%s
 import os, subprocess, sys
 with open(%%r, "a") as fh:
@@ -497,12 +497,77 @@ def test_no_git_runs_in_the_folder_the_suite_starts_in(w, seat_runs, tmp_path_fa
     r = w.run("refresh", SEAT, env={"GIT_TRACE2_EVENT": trace})
     got = (w.kinds(), r.rc, results(r))
     assert got == EXPECTED["folder-arrives", seat_runs], "%r\n%s\n%s" % (got, r.out, w.lines())
-    assert "update checkout" in w.lines(), "the update did not start in the outside folder: %s" % w.lines()
+    assert "update proj" in w.lines() and "update checkout" not in w.lines(), w.lines()
     events = [json.loads(line) for f in trace.iterdir() for line in f.read_text().splitlines()]
     ran_in = {os.path.realpath(e["worktree"]) for e in events if e["event"] == "def_repo"}
     assert os.path.realpath(w.proj) in ran_in, "the trace saw no Git at all: %s" % ran_in
     assert os.path.realpath(checkout) not in ran_in, "Git ran outside the fixture"
     assert w.git(checkout, "rev-parse", "HEAD").stdout == before and not (checkout / ".git" / "FETCH_HEAD").exists()
+
+
+# ---- a missing launch folder never sends the update to the folder the caller stands in ----
+
+@pytest.fixture
+def caller(w, monkeypatch):
+    """The tool is started from a folder of its own, `caller`, which no seat declares."""
+    d = w.fx.T / "caller"
+    d.mkdir()
+    monkeypatch.chdir(d)
+    return d
+
+
+def never_made(w):
+    """The seat is declared to start below `proj`, in a folder that nothing makes."""
+    record = w.fx.T / "rec.yaml"
+    record.write_text(record.read_text().replace(block(SEAT), block(SEAT).replace("canonicalLaunchDir: proj",
+                                                                                  "canonicalLaunchDir: proj/no/sub")))
+    # Its earlier session is filed under that folder.
+    filed = [d for d in w.fx.ftd.iterdir() if (d / (SID + ".jsonl")).exists()][0]
+    filed.rename(filed.with_name(filed.name + "-no-sub"))
+
+
+def updates(w):
+    return [line for line in w.lines() if line.startswith("update ")]
+
+
+@pytest.mark.parametrize("verb", ["up", "refresh"])
+def test_a_missing_launch_folder_is_updated_from_its_nearest_folder_not_the_callers(w, caller, verb):
+    w.history()
+    never_made(w)
+    r = w.run(verb, SEAT)
+    assert updates(w) == ["update proj"], "%s\n%s" % (w.lines(), r.out)
+    said = "checkout %-24s the launch folder %s/proj/no/sub does not exist; updating from %s/proj\n" % (
+        SEAT, w.fx.T, w.fx.T)
+    assert said in r.out, r.out
+
+
+def test_a_folder_that_the_update_brings_in_is_not_updated_from_the_callers(w, caller):
+    w.history()
+    folder_arrives(w)
+    r = w.run("refresh", SEAT)
+    assert r.rc == 0 and updates(w) == ["update proj"], "%s\n%s" % (w.lines(), r.out)
+
+
+def test_with_no_root_for_the_launch_folder_nothing_is_updated(w, caller):
+    w.history()
+    root = w.fx.T / "no-root"
+    r = w.run("up", SEAT, env={"FLEET_ROOT": root})
+    assert updates(w) == [], "%s\n%s" % (w.lines(), r.out)
+    said = "checkout %-24s the launch folder %s/proj does not exist; not updated, the start goes on\n" % (SEAT, root)
+    assert said in r.out, r.out
+
+
+@pytest.mark.parametrize("mode", [[], ["--fork"]], ids=["wake", "fork"])
+def test_resume_with_no_declared_launch_folder_updates_nothing(w, caller, mode):
+    w.history()
+    record = w.fx.T / "rec.yaml"
+    record.write_text(record.read_text().replace(block(SEAT),
+                                                 block(SEAT).replace("    canonicalLaunchDir: proj\n", "")))
+    w.agents.write_text(json.dumps([{"id": SID[:8], "name": SEAT, "sessionId": SID, "startedAt": w.fx.now - 3600,
+                                     "kind": "background", "cwd": str(w.proj), "state": "stopped"}]))
+    r = w.run("resume", SEAT, *mode, env={"FLEET_RESUME_WAIT": "0"})
+    assert updates(w) == [], "%s\n%s" % (w.lines(), r.out)
+    assert "checkout %-24s no launch folder is declared; not updated, " % SEAT in r.out, r.out
 
 
 if __name__ == "__main__":
