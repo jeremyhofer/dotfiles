@@ -42,14 +42,19 @@ Nothing to do.
 
 Nothing to do.
 
-- After a stop, a closing verb asks the daemon roster for the session. An entry whose process
-  (`replPid`, else `pid`) has ended is stale: the row is deleted at once.
+- After a stop, a closing verb asks the daemon roster for the session. An entry is stale when nothing
+  in it is a session's live process: the row is deleted at once. A live parent counts as the old one
+  only where the entry named it, unchanged, before the stop.
 - Any other entry has until 5.5 seconds after the signal to go; else the row is kept. The daemon
-  starts a signaled session again after 10 seconds unless its row is deleted first.
+  starts a session again about 10 seconds after its process ended unless its row is deleted first.
+- A dead seat whose entry is stale can be refreshed. An entry in doubt still keeps the row, as does a
+  start time that cannot be read as one.
 - One line says when the roster listed the session and then let it go.
 - `refresh` refuses before it stops anything where the roster cannot be read, or a row with a live
   process has no session id.
-- A `refresh` that stops a seat and does not start it ends with the command that does.
+- A `refresh` that stops a seat and does not start it ends with the command that does, also when
+  TERM, HUP or INT ends it. Where the handoff check can no longer find the stopped session, that
+  command is `refresh --force`, for a terminal.
 - `refresh --stub` no longer writes the stub and then refuses over a holder with no session id.
 - A stub that cannot be written is refused before any process is stopped.
 - A half-written pid record is read again, and seen before the stop. The output says when a process

@@ -151,14 +151,15 @@ Each acts on the list of live sessions, and inside a session's sandbox that list
   - a process that refuses the signal, or outlives TERM and KILL;
   - a live process that holds the name or runs the session;
   - an unreadable pid record, where the request queue's script is installed;
-  - a daemon roster that lists the session. After a stop, an entry whose process has ended is stale
-    and is ignored; any other has until 5.5 seconds after the signal to go. The daemon starts a
-    signaled session again after 10 seconds unless its row is deleted first.
+  - a daemon roster that lists the session in an entry that is not stale. Stale means that nothing in
+    it is a session's live process; the old parent, seen before the stop, does not count. After a
+    stop, such another entry has until 5.5 seconds after the signal to go. The daemon starts a
+    session again about 10 seconds after its process ended unless its row is deleted first.
 - The line for a kept row says what was seen and what to do. Run the `claude rm` it names only once
   you have seen that the session does not run.
 - `refresh` refuses before any signal where a live process is listed and the roster cannot be read,
   or the row has no session id. Where it signaled and did not start the seat, run the command on its
-  last line.
+  last line. A `--force` there is for a person at a terminal, while the seat has not run since.
 - With `--stub`, the recorded handoff changes only once the seat is stopped. A stub that cannot be
   written is refused before any stop.
 - A row kept for a live holder stays while that process runs. It may be a working seat, so do not

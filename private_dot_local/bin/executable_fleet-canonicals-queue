@@ -4482,28 +4482,34 @@ def roster_workers(session_id: str) -> list | None:
             if isinstance(w, dict) and w.get("sessionId") and str(w["sessionId"]) == session_id]
 
 
+def start_time(value) -> str:
+    """A roster entry's start time as /proc writes it; "" where VALUE cannot be read as one."""
+    if type(value) is int:
+        return str(value)
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9]+", value) else ""
+
+
 def worker_process(entry: dict) -> tuple:
     """The process a roster entry is judged by, as (pid, start time): `replPid` with `replProcStart`, the
     session's own process and the one its pid record names; where an entry has no `replPid` (at a cold start),
-    `pid` with `procStart`, the parent that holds its terminal. The parent outlives the session by a moment,
-    so it says nothing where `replPid` is there. (None, "") when that pid is no process number."""
+    `pid` with `procStart`, the parent that holds its terminal. The parent outlives the session for a while,
+    so it is not the one judged where `replPid` is there (entry_stale asks about it too). (None, "") when that
+    pid is no process number; "" for a start time that cannot be read as one."""
     pid_key, start_key = ("replPid", "replProcStart") if entry.get("replPid") is not None else ("pid", "procStart")
     pid = entry.get(pid_key)
-    if type(pid) is not int or not 1 < pid < 10 ** 10:
+    if type(pid) is not int:
         return None, ""
-    return pid, str(entry.get(start_key) or "")
+    return (pid, start_time(entry.get(start_key))) if 1 < pid < 10 ** 10 else (None, "")
 
 
 def worker_pid(entry: dict) -> int | None:
     return worker_process(entry)[0]
 
 
-def worker_ended(entry: dict) -> bool:
-    """Is the process a roster entry is judged by (worker_process) shown to have ended? It has when no process
-    has the number, when the one that has it is a zombie, or, where there is a /proc and the entry carries its
-    start time, when the start times differ (the number was reused). No usable pid, and anything that cannot be
-    read, is not shown."""
-    pid, start = worker_process(entry)
+def process_ended(pid: int | None, start: str) -> bool:
+    """Is the process PID, started at START ("" where unknown), shown to have ended? It has when no process
+    has the number, when the one that has it is a zombie, or, where there is a /proc and START is given, when
+    the start times differ (the number was reused). No pid, and anything that cannot be read, is not shown."""
     if pid is None:
         return False
     try:
@@ -4525,12 +4531,42 @@ def worker_ended(entry: dict) -> bool:
         return False
 
 
-def unread_evidence(session_id: str, listed: list | None = None) -> str | None:
+def worker_ended(entry: dict) -> bool:
+    """Is the process a roster entry is judged by (worker_process) shown to have ended (process_ended)?"""
+    return process_ended(*worker_process(entry))
+
+
+def entry_identity(entry: dict) -> tuple:
+    return tuple(entry.get(k) for k in ("pid", "procStart", "replPid", "attempt"))
+
+
+def ran_under(entries: list) -> list:
+    """What ENTRIES say of each session process that runs now, for entry_stale after a stop: it shows which
+    parent is the one that session ran under."""
+    return [entry_identity(e) for e in entries
+            if e.get("replPid") is not None and worker_pid(e) is not None and not worker_ended(e)]
+
+
+def entry_stale(entry: dict, ran: list) -> bool:
+    """Is it shown that nothing a roster entry names is a session's live process? The process it is judged by
+    must have ended. Its parent (`pid`), where that is another one, must have ended too, or be the parent of the
+    session that was stopped: the entry still reads as it did while that session ran (RAN, from ran_under). The
+    daemon's first entry for a session it has started again names the new parent and still the old `replPid`
+    (measured, Claude Code 2.1.358), so a live parent that was not seen before is doubt."""
+    if not worker_ended(entry):
+        return False
+    if entry.get("replPid") is None or entry.get("pid") is None or entry_identity(entry) in ran:
+        return True
+    pid = entry["pid"]
+    return type(pid) is int and 1 < pid < 10 ** 10 and process_ended(pid, start_time(entry.get("procStart")))
+
+
+def unread_evidence(session_id: str, listed: list | None = None, ran: list | None = None) -> str | None:
     """For a listed row that no live process was found for: None when the sources that would show one were read
     and show none; else what was not read, or the worker that was found. The sources are the pid records
     (scan_pid_records, which passes over a record of a process that is gone) and the daemon's roster, where
-    there is one. LISTED is given for the look after a stop: it gets the roster's entries for the session, and
-    an entry whose process has ended (worker_ended) then says nothing."""
+    there is one. With RAN given (ran_under, or [] where no session was seen running), a stale entry
+    (entry_stale) says nothing; LISTED then gets the roster's entries for the session."""
     unread = scan_pid_records()[1]
     if unread:
         return f"the pid record {unread[0]} cannot be read, so it may be this session's"
@@ -4547,7 +4583,8 @@ def unread_evidence(session_id: str, listed: list | None = None) -> str | None:
         return f"the row carries no session id, so the daemon roster {ROSTER} cannot be checked for it"
     if listed is not None:
         listed.extend(entries)
-        entries = [e for e in entries if not worker_ended(e)]
+    if ran is not None:
+        entries = [e for e in entries if not entry_stale(e, ran)]
     if entries:
         return f"the daemon roster {ROSTER} lists a worker for session {session_id}"
     return None

@@ -635,29 +635,34 @@ session keeps the row too, under any name, and is looked for again after the sto
 After a stop, the daemon roster is asked for the row's session:
 
 - It does not list the session, or there is no roster: nothing is waited for.
-- It lists the session, in an entry whose process has ended: the entry is stale. Nothing is waited
-  for, and the row is deleted.
-- It lists the session in an entry whose process runs, or that names none. The verb waits for the
-  entry to go until 5.5 seconds after the signal. A live pid that cannot be told from the worker is
-  taken as the worker's.
+- It lists the session, in a stale entry (below): nothing is waited for, and the row is deleted.
+- It lists the session in any other entry. The verb waits for the entry to go until 5.5 seconds after
+  the first signal. A live pid that cannot be told from the worker is taken as the worker's.
 - The entry stays, or the roster cannot be read: the row is kept. The line says that the process
   ended, and names `claude rm <id>`. For `refresh` it also says that a second one works once the
   roster has cleared.
 
 An entry names two processes. `replPid`, started at `replProcStart`, is the session's own, the one
 its pid record names. `pid`, started at `procStart`, is the parent that holds its terminal. The
-entry is judged by `replPid`, and by `pid` only where there is no `replPid`, as at a cold start. The
-parent outlives the session by up to about 5 seconds, so it says nothing where `replPid` is there.
-The process has ended when no process has the number, or it is a zombie. With a `/proc` and a start
-time in the entry, it has also ended when the start times differ. Another program then holds the
-number. The entry also holds the session's secrets. No output prints more of it than the session id.
+entry is judged by `replPid`, and by `pid` where there is no `replPid`, as at a cold start. The
+process has ended when no process has the number, or it is a zombie. With a `/proc`, it has also
+ended when the entry's start time differs: another program then holds the number. A start time that
+cannot be read as one shows nothing. The entry also holds the session's secrets. No output prints
+more of it than the session id and pid facts.
 
-The daemon starts a signaled session again 10 seconds after the signal, under the same session id.
-It does not where `claude rm` has deleted its row first (measured, Claude Code 2.1.358). Until then the entry names
-the ended processes. So the wait is counted from the signal, and `claude rm` runs before 8 seconds.
-After a wait, or a stop that took longer than 5.5 seconds, both sources are read once more. The pid
-records come first, then the roster, last before `claude rm`. A session that came back keeps its row. A kept row is one
-the daemon may start again, so look before you delete it.
+An entry is stale only when nothing it names is a session's live process. The judged process has
+ended. A `pid` beside a `replPid` has ended too, or is the old parent. The old parent is the one the
+entry named before the first signal, while the session ran, with `pid`, `procStart`, `replPid` and
+`attempt` all unchanged. The parent can outlive its session by up to about 5 seconds. Where no entry was
+read before a stop, as for a row already dead, a live parent keeps the row until it ends.
+
+Measured (Claude Code 2.1.358): the daemon starts a session again 10.0 to 10.1 seconds after its
+process ended, under the same session id. That was 10.3 to 12.5 seconds after the signal. It does
+not where `claude rm` has deleted its row first. Its first entry then has the new `pid`, the old
+`replPid` and a higher `attempt`, for under half a second. So a live parent not seen before keeps
+the row. Nothing bounds how long a stop takes. After a wait, or a stop that took longer than
+5.5 seconds, both sources are read once more. The pid records come first, then the roster, last
+before `claude rm`. A kept row is one the daemon may start again, so look before you delete it.
 
 Where the roster listed the session and then let it go, one line says so. It gives the seconds
 waited and whether the entry named a pid.
@@ -668,9 +673,17 @@ file. Or the roster exists and the row has no session id. `down` and `dedupe` st
 both cases, and keep the row.
 
 Where `refresh` signaled a process and did not start the seat, its last line is the command that
-starts it. Run it once the cause named above it has cleared. From a terminal it is the same `refresh`. Where the
-request queue's runner ran it, it is a `request refresh`, in the requester's name, with the same
-launch override. A message the first request carried is not repeated.
+starts it. That holds too when TERM, HUP or INT ends the verb after the first signal; it then exits
+nonzero. Run the command once the cause named above it has cleared. From a terminal it is the same
+`refresh`. Where the request queue's runner ran it, it is a `request refresh`, in the requester's
+name, with the same launch override. A message the first request carried is not repeated. The result
+of such a request ends with a line that says so, after the command.
+
+The handoff check may no longer find the stopped session. Its row is gone, and no transcript is under
+the launch folder, as for a seat that worked in a worktree. A plain `refresh` would then be refused.
+The last line is `refresh <name> --force`, which keeps the handoff that passed the check before the
+stop. No request carries `--force`, so a person runs it. Run it only while the seat has not run since.
+Where the session listing cannot be read at that moment, the last line is the plain `refresh`.
 
 A pid record that cannot be read is read again for a moment. It is looked for before anything is
 stopped. A process that only the estimate from `startedAt` calls another program's keeps the row, and
@@ -692,7 +705,7 @@ A closing verb cannot see these:
 - A session with no pid record, on a machine with no daemon roster.
 - A process whose record names another seat or none, under another session id.
 - An unreadable pid record, where the request queue's script is missing.
-- A process that starts after the last look and before `claude rm`.
+- A process that starts after the last look and before `claude rm` has finished.
 
 `dedupe` exit codes, so that a zero is safe to read as done:
 

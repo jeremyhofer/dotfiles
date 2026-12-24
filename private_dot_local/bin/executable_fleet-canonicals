@@ -3249,7 +3249,7 @@ def unproven_end(ident: str) -> str:
     sid = str(SESSION_OF.get(ident) or "")
     q = queue_module()
     if q is not None:
-        return q.unread_evidence(sid) or ""
+        return q.unread_evidence(sid, ran=[]) or ""
     roster = os.environ.get("FLEET_DAEMON_ROSTER") or os.path.expanduser("~/.claude/daemon/roster.json")
     ended = sid and any(r.is_file and isinstance(r.qdoc, dict) and r.qdoc.get("sessionId") == sid
                         for r in pid_records())
@@ -3277,10 +3277,11 @@ def wait_seconds(var: str, default: float) -> float:
 
 
 RECORD_WAIT = 2.0
-# The daemon starts a signaled session again, under the same session id, 10 s after the signal unless `claude rm`
-# has deleted its row (measured, Claude Code 2.1.358); until then its roster entry names the ended processes. So
-# the roster is waited for only until ROSTER_WAIT after the first signal, never for a set time of its own: what a
-# half-written pid record can then add (RECORD_WAIT) still leaves `claude rm` before 8 s.
+# The daemon starts a signaled session again, under the same session id, about 10 s after its process ended
+# (measured, Claude Code 2.1.358: 10.0 to 10.1 s) unless `claude rm` has deleted its row. So the roster is waited
+# for only until ROSTER_WAIT after the first signal, never for a set time of its own. Nothing bounds how long a
+# stop takes, so the last look is right before `claude rm`, not on the clock: it keeps a session that has come back
+# by then. One that comes back while `claude rm` runs (0.45 to 0.69 s in five recorded runs) is not seen.
 ROSTER_WAIT = 5.5
 
 
@@ -3308,11 +3309,11 @@ def doubt_line(pids: list, record: str) -> str:
             "run this again" % (", ".join(pids), listed, record))
 
 
-def roster_after_stop(name: str, ident: str, pid: str, rows: list, verb: str, signaled: float) -> str:
+def roster_after_stop(name: str, ident: str, pid: str, rows: list, verb: str, signaled: float, ran: list) -> str:
     """Why row IDENT must still be kept after a stop, else "". The daemon roster may show a worker with no pid
     record yet; its entry for the stopped one can lag, so it is waited for until ROSTER_WAIT after SIGNALED,
-    the time of the first signal. An entry whose process has ended is that lagging one, and is not waited for
-    (the queue's worker_ended: a process just stopped has ended). Where the roster did list the session and then
+    the time of the first signal. A stale entry is that lagging one, and is not waited for (the queue's
+    entry_stale, told by RAN what the roster held of the session before the signal). Where the roster did list the session and then
     let it go, one line says so. After a wait, or a stop that took longer than ROSTER_WAIT, the pid records and
     then the roster are read once more, last before the caller's `claude rm`: the session may be back."""
     q = queue_module()
@@ -3325,7 +3326,7 @@ def roster_after_stop(name: str, ident: str, pid: str, rows: list, verb: str, si
         if q is None:
             return unproven_end(ident), []
         entries: list = []
-        return q.unread_evidence(own, entries) or "", entries
+        return q.unread_evidence(own, entries, ran) or "", entries
 
     began = time.monotonic()
     why, entries = look()
@@ -3349,7 +3350,7 @@ def roster_after_stop(name: str, ident: str, pid: str, rows: list, verb: str, si
         out("  daemon roster: it listed session %s after the stop, in an entry that named %s pid; %s after %.1fs%s\n"
             % (own, "a" if named else "no",
                "judged stale" if entries else "the entry cleared", took,
-               ", as its process has ended" if entries else ""))
+               ", as no session runs under it" if entries else ""))
     if not why:
         return ""
     line = not_shown(why, own, ident)
@@ -3476,6 +3477,9 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
             out("  not %s: %s. No signal was sent\n" % (ving, unread_line(q, unread[0])))
             NOT_ENDED.setdefault(name, []).extend((p, proc_start(p)) for p in alive_before)
             return False
+    # What the roster says of the session while it runs: the parent named now is the old one after the stop.
+    own = str(SESSION_OF.get(ident) or "")
+    ran = q.ran_under(q.roster_workers(own) or []) if q is not None and own else []
     # An exited session has a row but no live process: signaling is a no-op there.
     starts: dict = {}
     refused: set = set()
@@ -3486,11 +3490,13 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
         if seen and now and seen != now:
             out("  not signaling pid %s: it now belongs to another process; the session's own has ended\n" % p)
         else:
+            if verb == "refresh":
+                SIGNALED.append(p)      # before the signal: an interrupt right after it must find it here
             sent = send_signal(p, signal.SIGTERM)
             if sent == "refused":
                 refused.add(p)
-            elif sent == "sent" and verb == "refresh":
-                SIGNALED.append(p)
+            if sent != "sent" and verb == "refresh":
+                SIGNALED.remove(p)
 
     def ended(p: str) -> bool:
         return has_ended(p, starts[p])
@@ -3530,7 +3536,7 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
         return False
     why = kept_by(name, ident, pid, rows, was_dead=was_dead and not alive_before) if ident else ""
     if not why and ident and alive_before:
-        why = roster_after_stop(name, ident, pid, rows, verb, signaled)
+        why = roster_after_stop(name, ident, pid, rows, verb, signaled, ran)
     if why:
         NOT_ENDED.setdefault(name, []).append(("", ""))
         if alive_before:
@@ -8436,32 +8442,94 @@ def cmd_refresh(args: list) -> int:
     # With --stub, every way out that left the pointer as it was says so.
     before = (read_pointer(name), handoff_set_at(name))
     rc = 1
+
+    def on_signal(signum, _frame):
+        if not SIGNALED:        # nothing is stopped yet: the signal does what it did before
+            signal.signal(signum, saved[signum])
+            os.kill(os.getpid(), signum)
+            return
+        for s in saved:         # one is enough: the lines below must come out whole
+            signal.signal(s, signal.SIG_IGN)
+        raise Interrupted(signum)
+
+    saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+    for s, was in saved.items():
+        if was != signal.SIG_IGN:       # as under `nohup`: it stays ignored
+            signal.signal(s, on_signal)
     try:
         rc = refresh_checked(name, dry, stub_set, stub_text, force_set, force_text)
         return rc
+    except Interrupted as e:
+        rc = 128 + e.signum
+        err("\n  `refresh` was ended by %s after it began to stop '%s'.\n" % (signal.Signals(e.signum).name, name))
+        return rc
     finally:
+        if SIGNALED:        # a signal from here on would cut off the closing lines
+            for s in saved:
+                signal.signal(s, signal.SIG_IGN)
         if stub_set == 1 and rc and (read_pointer(name), handoff_set_at(name)) == before:
             err("  The recorded handoff is unchanged: --stub writes only once the seat is stopped.\n")
         if SIGNALED and rc:        # LAST: the command that starts the seat this stopped
-            err("  To start '%s' again, once what the lines above name has cleared, run:\n  %s\n"
-                % (name, start_again(name, args)))
+            note, command = start_again(name, args)
+            err("%s  To start '%s' again, once what the lines above name has cleared, run:\n  %s\n"
+                % (note, name, command))
 
 
-def start_again(name: str, args: list) -> str:
-    """The command that finishes a `refresh` of NAME, as its reader can run it. From a terminal, the same
-    `refresh` with the same arguments. Where the request queue's runner ran it, its result is read by the
-    requester (FLEET_VERB_MESSAGE_FROM), who cannot run `refresh`, so a request, with the launch override the
-    first one carried. A message is not repeated."""
-    if not os.environ.get("FLEET_VERB_FROM_RUNNER"):
-        return "fleet-canonicals refresh %s" % " ".join(map(shlex.quote, [name] + [a for a in args if a != name]))
+class Interrupted(BaseException):
+    """TERM, HUP or INT, once `refresh` has begun to stop the seat."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+# `--force`'s reason in the command start_again names where a plain `refresh` would be refused.
+PASSED_BEFORE_THE_STOP = "the handoff passed the check before this refresh stopped the seat"
+
+
+def gate_cannot_compare(name: str) -> bool:
+    """Would a plain `refresh` of NAME be refused now only because the handoff gate cannot compare? The gate
+    passed before the stop. With the row gone and no transcript under the launch directory (a seat that worked
+    elsewhere), it no longer can. The gate itself answers, as a dry run; a fault here reads as no, and so does
+    a listing that could not be read, which says nothing of the row."""
+    def judge() -> None:
+        rows = agents_list(agents_all_cmd())
+        if rows is not None:
+            handoff_gate(name, rows, 0, "", "refresh", 0, "", 1)
+
+    del GATE_UNDECIDED[:]
+    try:
+        rc = capture_both(judge)[1]
+    except Exception:
+        return False
+    return rc != 0 and bool(GATE_UNDECIDED)
+
+
+def start_again(name: str, args: list) -> tuple:
+    """(a line to print first, the command that finishes a `refresh` of NAME, as its reader can run it). From a
+    terminal, the same `refresh` with the same arguments. Where the request queue's runner ran it, its result is
+    read by the requester (FLEET_VERB_MESSAGE_FROM), who cannot run `refresh`, so a request, with the launch
+    override the first one carried. A message is not repeated. Where the gate can no longer compare
+    (gate_cannot_compare), a plain one would be refused: `--force`, which no request carries."""
+    command = "fleet-canonicals refresh %s" % " ".join(map(shlex.quote, [name] + [a for a in args if a != name]))
+    from_runner = os.environ.get("FLEET_VERB_FROM_RUNNER")
+    if not {"--stub", "--force"} & set(args) and gate_cannot_compare(name):
+        note = ("  The handoff check can no longer find the stopped session, so a plain `refresh` would be refused.\n"
+                "  `--force` keeps the handoff that passed it. Use it only while the seat has not run since.\n")
+        if from_runner:
+            note += ("  No request serves this: a person runs it from a terminal. A launch override or message that "
+                     "the request\n  carried is not repeated.\n")
+        return note, "%s --force %s" % (command, shlex.quote(PASSED_BEFORE_THE_STOP))
+    if not from_runner:
+        return "", command
     reason = shlex.quote("start the seat after a refresh that stopped it")
     who = os.environ.get("FLEET_VERB_MESSAGE_FROM") or ""
     if not who:
-        return request_form("refresh", name).replace("'<why>'", reason)
+        return "", request_form("refresh", name).replace("'<why>'", reason)
     extra = "".join(" %s %s" % (flag, shlex.quote(os.environ[var])) for flag, var in (
         ("--model", "FLEET_VERB_OVERRIDE_MODEL"), ("--effort", "FLEET_VERB_OVERRIDE_EFFORT"),
         ("--compact-window", "FLEET_VERB_OVERRIDE_COMPACT_WINDOW")) if os.environ.get(var))
-    return "fleet-canonicals request refresh %s --reason %s --as %s%s" % (name, reason, shlex.quote(who), extra)
+    return "", "fleet-canonicals request refresh %s --reason %s --as %s%s" % (name, reason, shlex.quote(who), extra)
 
 
 def refuse_where_the_row_would_stay(name: str, found: list) -> None:
