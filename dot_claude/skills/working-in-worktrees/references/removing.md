@@ -48,6 +48,9 @@ from where the layout says to stand.
    removal. A removal run sandboxed stops halfway, since `.git/worktrees` is read-only there and git
    counts an ignored placeholder as clean. `claude-worktree-hook` refuses it in every form.
 
+   A domain may also deny the call with the permission rule `ExitWorktree(action:remove)`. Claude
+   Code then refuses it before anything is removed. `keep` is not affected.
+
    The removal is the person's, run in their own terminal. SKILL.md, Removing it, step 4, says when a
    removal list is due, what to hand over and to whom. What `worktree-removable` (read-only) prints:
 

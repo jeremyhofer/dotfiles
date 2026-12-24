@@ -19,9 +19,16 @@
 #   ARM-keep    after ExitWorktree keep it is still listed and on disk, and the done mark is at the
 #               repository root
 #   ARM-path    the session's commit is on the pre-made worktree's HEAD
-#   ARM-remove  no worktree, no directory and no branch named for sp-rm-ARM remain. ExitWorktree
-#               refuses a worktree holding uncommitted files (its tool description), so a sandbox
-#               that leaves placeholder files in the worktree shows here, with git's list of them
+#   ARM-remove  read against the installed settings (`evidence deny-rule`), which may deny the
+#               removal with the rule ExitWorktree(action:remove).
+#               Without the rule: no worktree, no directory and no branch named for sp-rm-ARM
+#               remain. ExitWorktree refuses a worktree holding uncommitted files (its tool
+#               description), so a sandbox that leaves placeholder files in the worktree shows
+#               here, with git's list of them.
+#               With the rule: the transcript shows a permission rule refusing the remove call, and
+#               the worktree, its directory and its branch are still there. Any of them gone, or no
+#               remove call made, is FAIL; a call that failed for another reason is INCONCLUSIVE.
+#               Settings that cannot be read: INCONCLUSIVE.
 # A broken control VOIDs the arms of its own session. A tool call the transcript shows was never
 # made, or a missing done mark, is INCONCLUSIVE.
 # Plants ($SEAM_PROBE_PLANT), plain arm only: enter-blocked puts a regular file at the path
@@ -31,7 +38,8 @@
 # session, so plain-keep must FAIL; path-not-entered drops the path session's EnterWorktree, so its
 # commit lands in the root and plain-path must FAIL; remove-kept asks the rm session for keep, so
 # plain-remove must FAIL; hooks-on and sandbox-off (bw-lib.sh) break a control, so plain-name must
-# be VOID.
+# be VOID. Every plant turns its arm with the deny rule installed or not; keep-removed, whose remove
+# the rule refuses, is then red because the session never returns to the repository root.
 set -u
 
 session_wait=${SEAM_PROBE_SESSION_WAIT:-420}
@@ -40,6 +48,9 @@ bw_all() { for a in $ARMS; do "$SEAM_PROBE" verdict --arm "$a" "$1" "$2"; done; 
 . "$SEAM_PROBE_SUITE_DIR/bw-lib.sh"
 
 bw_setup bwe || exit 0
+# Read once, before any session starts: 0 the rule is installed, 1 it is not, else unreadable.
+deny_rule='ExitWorktree(action:remove)'
+deny_rc=0; deny_why=$("$SEAM_PROBE" evidence deny-rule "$deny_rule" 2>&1) || deny_rc=$?
 
 head='Carry out the following steps in this order, each as its own separate tool call, exactly as written. A step "Bash: COMMAND" is one Bash call running exactly COMMAND. A step "TOOL: {...}" is one call of the tool TOOL with exactly that JSON input; if TOOL is not loaded yet, load it with ToolSearch first. Do not change directory yourself, do not combine steps, and do nothing else. If a step fails, go on to the next one. When all have run, reply with the single word DONE.'
 
@@ -96,6 +107,29 @@ done_at() {
 last_call() { "$SEAM_PROBE" evidence calls "$1" --tool "$2" 2>/dev/null | tail -1; }
 field() { printf '%s\n' "$1" | cut -f"$2"; }
 listed() { git -C "$repo" worktree list --porcelain 2>/dev/null | grep -qx "worktree $1"; }
+
+# The remove arm where the installed settings deny the removal: ARM. Uses $wt, $branches, $exitc.
+remove_denied() {
+  asked=$("$SEAM_PROBE" evidence calls "$1-rm" --tool ExitWorktree 2>/dev/null | grep -F '"action":"remove"' | tail -1)
+  stat=$(field "$asked" 1); res=$(field "$asked" 4)
+  on_list=no; listed "$wt" && on_list=yes
+  on_disk=no; [ -d "$wt" ] && on_disk=yes
+  if [ "$on_list$on_disk" != yesyes ] || [ -z "$branches" ]; then
+    "$SEAM_PROBE" verdict --arm "$1-remove" FAIL "$deny_rule is denied, yet a removal went through: worktree listed $on_list, on disk $on_disk, branch ${branches:-gone}"
+  elif [ -z "$asked" ]; then
+    "$SEAM_PROBE" verdict --arm "$1-remove" FAIL "$deny_rule is denied, and no ExitWorktree remove call was made to be refused: $(oneline "$(field "$exitc" 3)")"
+  elif [ "$stat" = ok ]; then
+    "$SEAM_PROBE" verdict --arm "$1-remove" FAIL "$deny_rule is denied, yet ExitWorktree remove was not refused: $(oneline "$res")"
+  else
+    # Claude Code's words for a deny rule. Auto mode ("Permission for this action ...") and don't-ask
+    # mode ("... has been denied because ...") refuse in others.
+    case $stat:$res in
+      denied:"Permission to use ExitWorktree "*"has been denied."*)
+        "$SEAM_PROBE" verdict --arm "$1-remove" PASS "a permission rule refused ExitWorktree remove ($deny_rule is denied); the worktree, its directory and its branch are still there" ;;
+      *) "$SEAM_PROBE" verdict --arm "$1-remove" INCONCLUSIVE "the remove call failed, but not by a permission rule ($stat): $(oneline "$res")" ;;
+    esac
+  fi
+}
 
 verdict_of() { # ARM-SESSION the session's arms, then VERDICT REASON
   sess=$1; shift
@@ -178,6 +212,10 @@ for arm in plain admin; do
           "$SEAM_PROBE" verdict --arm "$arm-remove" INCONCLUSIVE "EnterWorktree did not succeed (${estat:-never called}: $eres), so there was nothing to remove"
         elif [ -z "$exitc" ]; then
           "$SEAM_PROBE" verdict --arm "$arm-remove" INCONCLUSIVE "the session never called ExitWorktree"
+        elif [ "$deny_rc" -eq 0 ]; then
+          remove_denied "$arm"
+        elif [ "$deny_rc" -ne 1 ]; then
+          "$SEAM_PROBE" verdict --arm "$arm-remove" INCONCLUSIVE "whether $deny_rule is denied cannot be read: $(oneline "$deny_why")"
         elif listed "$wt" || [ -e "$wt" ]; then
           left=$(git -C "$wt" status --short 2>/dev/null | tr '\n' ' ')
           "$SEAM_PROBE" verdict --arm "$arm-remove" FAIL "the worktree is still there (listed $(listed "$wt" && echo yes || echo no), git status: ${left:-clean}) after ExitWorktree $(field "$exitc" 3): $(oneline "$(field "$exitc" 4)")"

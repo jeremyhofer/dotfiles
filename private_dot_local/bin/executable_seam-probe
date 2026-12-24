@@ -111,6 +111,9 @@ primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set)
   fixture drop-git PATH    delete a fixture's .git (and seam-probe-gitold) now; no git runs
   fixture settings PATH JSON
                            write a settings file, only inside the run's fixture directory
+  evidence deny-rule RULE  whether a permissions.deny of the installed settings (the sources under
+                           "managed settings" below, the user's file unless only managed rules count)
+                           holds exactly RULE; prints only the files that hold it, never a value
   evidence ...             each prints what it read; exit 0 it shows the thing, 1 it shows
                            otherwise, 3 it could not be read (INCONCLUSIVE, never a result):
     no-symlink ROOT REL    any component from ROOT down to ROOT/REL a symlink (exit 1)
@@ -2247,7 +2250,11 @@ def read_settings_json(f: Path, warnings: list[str], what: str) -> dict | None:
     """The JSON object in F, or None: a missing or 0-byte file is absent (no warning), a file that
     cannot be read as an object is a warning and is not checked."""
     try:
-        if not f.is_file() or f.stat().st_size == 0:
+        # stat, not is_file: newer Pythons read a file that may not be looked at as no file.
+        try:
+            if f.stat().st_size == 0:
+                return None
+        except (FileNotFoundError, NotADirectoryError):
             return None
         data = json.loads(f.read_text())
         if not isinstance(data, dict):
@@ -2271,6 +2278,20 @@ def read_plist(f: Path, warnings: list[str]) -> dict | None:
     except Exception as e:   # plistlib raises its own and OS errors alike; none may stop the preflight
         warnings.append(f"managed preferences file {f} could not be read ({e}); it was not checked")
         return None
+
+
+def managed_profiles(warnings: list[str]):
+    """(path, data) of each macOS configuration profile. UNVERIFIED path and shape; best effort, and
+    only there. The directory override of the tests also stops it, so a test never reads the
+    machine's profile."""
+    if sys.platform != "darwin" or "SEAM_PROBE_MANAGED_SETTINGS_DIR" in os.environ:
+        return
+    import getpass
+    for tmpl in MANAGED_PLISTS:
+        f = Path(tmpl.format(user=getpass.getuser()))
+        data = read_plist(f, warnings)
+        if data is not None:
+            yield f, data
 
 
 def policy_keys(data: dict) -> tuple[bool | None, bool | None]:
@@ -2317,19 +2338,12 @@ def managed_findings(regimes: list[str] | None = None) -> tuple[list[str], list[
             found.append(f"the server-managed settings cache {remote} sets {FINDING_ONLY}")
         if b:
             found.append(f"the server-managed settings cache {remote} sets {FINDING_BYPASS}")
-    # A macOS configuration profile. UNVERIFIED path and shape; best effort, and only there. The
-    # directory override of the tests also stops it, so a test never reads the machine's profile.
-    if sys.platform == "darwin" and "SEAM_PROBE_MANAGED_SETTINGS_DIR" not in os.environ:
-        import getpass
-        for tmpl in MANAGED_PLISTS:
-            f = Path(tmpl.format(user=getpass.getuser()))
-            data = read_plist(f, warnings)
-            if data is not None:
-                o, b = policy_keys(data)
-                if o:
-                    found.append(f"the configuration profile {f} sets {FINDING_ONLY}")
-                if b:
-                    found.append(f"the configuration profile {f} sets {FINDING_BYPASS}")
+    for f, data in managed_profiles(warnings):
+        o, b = policy_keys(data)
+        if o:
+            found.append(f"the configuration profile {f} sets {FINDING_ONLY}")
+        if b:
+            found.append(f"the configuration profile {f} sets {FINDING_BYPASS}")
     # The user's own settings: honored for the bypass key from any file, loaded by `real` only.
     if "real" in regimes:
         user = claude_config_dir() / "settings.json"
@@ -2337,6 +2351,52 @@ def managed_findings(regimes: list[str] | None = None) -> tuple[list[str], list[
         if data is not None and policy_keys(data)[1]:
             found.append(f"the user settings file {user} sets {FINDING_BYPASS}")
     return found, warnings
+
+
+def prim_deny_rule(rule: str) -> int:
+    """Whether the installed settings a session gets hold RULE in a permissions.deny: the sources
+    managed_findings reads, and the user's own settings.json unless allowManagedPermissionRulesOnly
+    drops its rules. A source that exists and cannot be read makes the answer unknown, whatever the
+    others hold. Only the files that hold the rule are named; no other value is printed."""
+    d = managed_settings_dir()
+    warnings: list[str] = []
+    sources: list[tuple[Path, dict]] = []
+    try:
+        os.listdir(d / "managed-settings.d")
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as e:
+        warnings.append(f"the managed settings directory {d / 'managed-settings.d'} could not be read ({e})")
+    for f in [d / "managed-settings.json", *sorted((d / "managed-settings.d").glob("*.json"))]:
+        sources.append((f, read_settings_json(f, warnings, "managed settings file")))
+    remote = claude_config_dir() / "remote-settings.json"
+    sources.append((remote, read_settings_json(remote, warnings, "server-managed settings cache")))
+    sources += managed_profiles(warnings)
+    only = False
+    for _, data in sources:
+        o = policy_keys(data)[0] if data is not None else None
+        only = only if o is None else o
+    if not only:
+        user = claude_config_dir() / "settings.json"
+        sources.append((user, read_settings_json(user, warnings, "user settings file")))
+    holders = []
+    for f, data in sources:
+        if data is None:
+            continue
+        perms = data.get("permissions", {})
+        deny = perms.get("deny", []) if isinstance(perms, dict) else None
+        if not isinstance(deny, list):
+            warnings.append(f"the deny rules of {f} could not be read (not a list in an object)")
+        elif rule in deny:
+            holders.append(str(f))
+    if warnings:
+        print(f"INCONCLUSIVE: whether {rule} is denied cannot be read: " + "; ".join(warnings))
+        return EV_UNREAD
+    if holders:
+        print(f"{rule} is denied by " + ", ".join(holders))
+        return EV_YES
+    print(f"no installed settings file denies {rule}")
+    return EV_NO
 
 
 def refuse_managed_only(regimes: list[str], people: bool = False) -> None:
@@ -2763,6 +2823,7 @@ def main(argv: list[str]) -> int:
     q = es.add_parser("trusted"); q.add_argument("repo")
     q = es.add_parser("worktree"); q.add_argument("repo"); q.add_argument("path")
     q = es.add_parser("listed"); q.add_argument("name")
+    q = es.add_parser("deny-rule"); q.add_argument("rule")
     q = es.add_parser("calls"); q.add_argument("name"); q.add_argument("--tool", action="append")
     q.add_argument("--command"); q.add_argument("--subagent", action="store_true")
     q = es.add_parser("hook"); q.add_argument("plugin"); q.add_argument("event")
@@ -2817,6 +2878,7 @@ def main(argv: list[str]) -> int:
                     case "trusted": return prim_trusted(a.repo)
                     case "worktree": return prim_worktree(a.repo, a.path)
                     case "listed": return prim_listed(a.name)
+                    case "deny-rule": return prim_deny_rule(a.rule)
                     case "calls": return prim_calls(a.name, a.tool, a.command, a.subagent)
                     case "hook": return prim_hook(a.plugin, a.event)
             case "wait":

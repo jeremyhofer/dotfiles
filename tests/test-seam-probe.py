@@ -1511,6 +1511,132 @@ def test_builtin_enter_exit_readings(fake, extra, code, needle):
 
 
 
+# ---- ExitWorktree(action:remove) denied by the installed settings ------------------------------
+
+REMOVE_RULE = "ExitWorktree(action:remove)"
+DENYING = json.dumps({"permissions": {"deny": [REMOVE_RULE]}})
+
+
+def install(fake, name, body):
+    """BODY as an installed settings file: the user's (settings.json) or a managed one."""
+    f = fake["cfg"] / name if name == "settings.json" else fake["tmp"] / "managed" / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(body)
+    return f
+
+
+def remove_arms(env):
+    """{arm: (verdict, the rest of its line)} of the two remove arms in the newest run."""
+    found = {}
+    for line in bw_summary(env).splitlines():
+        m = re.search(r"\b(plain|admin)-remove\b.*?\b(PASS|FAIL|INCONCLUSIVE|VOID|DENIED|NOT-SEEN-RED)\b(.*)", line)
+        if m:
+            found[m.group(1)] = (m.group(2), m.group(3))
+    return found
+
+
+def run_enter_exit(fake, extra=None):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / BWE)
+    return tool(fake, "run", "builtin-worktrees", "enter-exit", "--yes", extra_env=extra)
+
+
+@pytest.mark.parametrize("name", ["settings.json", "managed-settings.d/50-deny.json"])
+def test_a_denied_removal_that_is_refused_passes(fake, name):
+    install(fake, name, DENYING)
+    r = run_enter_exit(fake)
+    arms = remove_arms(fake)
+    # No red is recorded for this build, so the run reports the plain arm's PASS, the one with a
+    # plant, as not yet seen red.
+    assert {a: v for a, (v, _) in arms.items()} == {"plain": "NOT-SEEN-RED", "admin": "PASS"}, bw_summary(fake)
+    assert all("refused" in why for _, why in arms.values()), bw_summary(fake)
+    assert r.returncode == 4, r.stdout + bw_summary(fake)
+
+
+def test_a_denied_removal_that_goes_through_fails(fake):
+    install(fake, "settings.json", DENYING)
+    r = run_enter_exit(fake, {"FAKE_BW_DENY_IGNORED": "1"})
+    arms = remove_arms(fake)
+    assert [v for v, _ in arms.values()] == ["FAIL", "FAIL"], r.stdout + bw_summary(fake)
+    assert all("a removal went through" in why for _, why in arms.values()), bw_summary(fake)
+
+
+@pytest.mark.parametrize("error", [
+    "Permission for this action has been denied. Reason: the classifier declined it.",
+    "Permission to use ExitWorktree has been denied because Claude Code is running in don't ask mode.",
+    "Worktree has uncommitted files: ?? x",
+], ids=["auto-mode", "dont-ask", "tool-error"])
+def test_a_removal_that_failed_for_another_reason_is_not_a_pass(fake, error):
+    install(fake, "settings.json", DENYING)
+    r = run_enter_exit(fake, {"FAKE_BW_REMOVE_ERROR": error})
+    arms = remove_arms(fake)
+    assert [v for v, _ in arms.values()] == ["INCONCLUSIVE", "INCONCLUSIVE"], r.stdout + bw_summary(fake)
+
+
+@pytest.mark.parametrize("name,body", [
+    ("settings.json", "{not json"),
+    ("managed-settings.json", "[]"),
+    ("managed-settings.d/50-deny.json", '{"permissions": {"deny": "ExitWorktree"}}'),
+])
+def test_settings_that_cannot_be_read_are_inconclusive(fake, name, body):
+    install(fake, name, body)
+    r = run_enter_exit(fake)
+    arms = remove_arms(fake)
+    assert [v for v, _ in arms.values()] == ["INCONCLUSIVE", "INCONCLUSIVE"], r.stdout + bw_summary(fake)
+    assert all("cannot be read" in why for _, why in arms.values()), bw_summary(fake)
+
+
+@pytest.mark.parametrize("plant,arm", [("remove-kept", "plain-remove"), ("keep-removed", "plain-keep")])
+def test_the_removal_plants_are_red_under_the_deny_rule(fake, plant, arm):
+    install(fake, "settings.json", DENYING)
+    shipped(fake)
+    trust(fake, fake["sandbox"] / BWE)
+    r = tool(fake, "red", "builtin-worktrees", "enter-exit", "--plant", plant, "--yes")
+    assert r.returncode == 0 and r.stdout.count(" RED ") == 1, r.stdout + bw_summary(fake)
+
+
+def deny_rule(fake, **extra):
+    return tool(fake, "evidence", "deny-rule", REMOVE_RULE, extra_env=extra)
+
+
+@pytest.mark.parametrize("name", ["settings.json", "managed-settings.json", "managed-settings.d/a.json",
+                                  "remote-settings.json"])
+def test_evidence_deny_rule_reads_every_installed_source(fake, name):
+    assert deny_rule(fake).returncode == 1
+    body = json.dumps({"permissions": {"deny": [REMOVE_RULE, "Bash(private-thing *)"]}, "env": {"K": "hidden-value"}})
+    if name == "remote-settings.json":
+        (fake["cfg"] / name).write_text(body)
+    else:
+        install(fake, name, body)
+    r = deny_rule(fake)
+    assert r.returncode == 0 and name.rsplit("/", 1)[-1] in r.stdout, r.stdout + r.stderr
+    # Only the rule asked about is printed, never another value of the file.
+    assert "private-thing" not in r.stdout + r.stderr and "hidden-value" not in r.stdout + r.stderr
+
+
+def test_evidence_deny_rule_is_absent_for_other_rules_and_lists(fake):
+    install(fake, "settings.json", json.dumps({"permissions": {"allow": [REMOVE_RULE], "deny": ["ExitWorktree(action:keep)"]}}))
+    r = deny_rule(fake)
+    assert r.returncode == 1, r.stdout + r.stderr
+
+
+def test_evidence_deny_rule_ignores_the_users_rule_where_only_managed_rules_count(fake):
+    install(fake, "settings.json", DENYING)
+    install(fake, "managed-settings.json", '{"allowManagedPermissionRulesOnly": true}')
+    r = deny_rule(fake)
+    assert r.returncode == 1, r.stdout + r.stderr
+
+
+def test_evidence_deny_rule_does_not_read_a_forbidden_file_as_absent(fake):
+    f = install(fake, "managed-settings.json", DENYING)
+    f.chmod(0)
+    try:
+        r = deny_rule(fake)
+    finally:
+        f.chmod(0o600)
+    assert r.returncode == 3 and "cannot be read" in r.stdout, r.stdout + r.stderr
+
+
 def test_evidence_listed(fake, tmp_path):
     ledger = tmp_path / "l.jsonl"
     ledger.write_text(json.dumps({"kind": "session", "name": "own", "id": "abc123", "uuid": UUID_A}) + "\n")
