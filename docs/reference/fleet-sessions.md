@@ -490,9 +490,12 @@ run is placed by whoever can write a clone of the handoffs repository there, usu
 Every launch of a seat, wake and fork runs
 `fleet-repo update --batch --project <the seat's project> --skip-no-url`
 once, from the seat's launch directory, so the seat starts on the current tree. It never runs from the
-folder of whoever typed the command. When the launch directory does not exist, the update runs from the
-deepest folder on the way to it under `FLEET_ROOT`. A `checkout <name>` line says so. With no launch
-directory declared, or no `FLEET_ROOT`, nothing is updated, and the line says that.
+folder of whoever typed the command. `FLEET_RECORD` names the record that `fleet-canonicals` read, so
+`fleet-repo` takes no other one. When the launch directory does not exist, the update runs from the
+deepest folder on the way to it from `FLEET_ROOT`. A declared folder may hold `..` and lie outside
+`FLEET_ROOT`. A `checkout <name>` line says which folder. Nothing is updated in three cases: no
+launch directory is declared, the record cannot be read, or `FLEET_ROOT` is no folder. The line
+says which.
 
 `up`, `init --up`, `resume-at` and the request queue's `up` and `init` run it **before** the handoff
 check, and not again before the launch. An update after the check could bring an older handoff back
@@ -505,6 +508,12 @@ check and the moment the session reads it. So a seat does not always start from 
 updates, before the launch, with no second check. So its update can bring in handoff text that
 nobody checked. For a seat that is running, `down` and then `up` checks after the update. For a seat
 that is not, `up` does.
+
+One case differs. Where the declared launch folder is missing, `refresh` runs the update first: before
+it reads the sessions, checks the handoff or stops anything. It does not update again at the launch. It then
+asks again what the launch needs, as `up` does. A folder that is still missing is refused: no session
+is stopped or started, and no handoff is written. `--dry-run` updates nothing and says that the folder
+is missing.
 
 - `up` updates each seat that it is about to start. A seat that it skips gets no update (running, on
   demand, unknown in the snapshot, held by a process, queued). Nor does one that it can already see

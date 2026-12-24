@@ -30,6 +30,16 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (`fleet-canonicals refresh` updates before it stops a seat whose launch folder is missing; nothing to do)
+
+- `refresh` of a seat whose declared launch folder is missing now runs the checkout update before the
+  handoff check and before any stop. A folder that stays missing is refused, and no session is stopped
+  or started. Before, the session was stopped and its successor then failed to launch.
+- The update names the fleet record that `fleet-canonicals` read to `fleet-repo`, in `FLEET_RECORD`.
+  A second `mani.yaml` near the launch folder no longer redirects it.
+- A record that cannot be read, and a `FLEET_ROOT` that is no folder, are named as such in the
+  `checkout` line.
+
 ## 2026-12-24 (the settings merge keeps live values under a bad block, and `sandbox-lock status` reads `sandbox.enabled` strictly; nothing to do)
 
 - A fragment whose `permissions`, `sandbox`, `sandbox.filesystem` or `sandbox.network` is not an object
