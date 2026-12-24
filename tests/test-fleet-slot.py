@@ -1841,15 +1841,18 @@ t = os.times()
 print(t.user + t.system + t.children_user + t.children_system)
 """
 
-# argv: the tool, the task script, where to write what was used, "direct" or "isolated"
+# argv: the tool, the task script, where to write what was used, "direct" or "isolated", and how the
+# tool is started: "python" or "first-line", its own, as every real caller starts it
 NX = BURN + """
-tool, task, out, mode = sys.argv[1:5]
-hold = [sys.executable, tool, "share", "--hold", "--as", "alpha", "--job", "nx"]
+tool, task, out, mode, start = sys.argv[1:6]
+command = [tool] if start == "first-line" else [sys.executable, tool]
+hold = [*command, "share", "--hold", "--as", "alpha", "--job", "nx"]
 if mode == "direct":
     holder = subprocess.Popen(hold, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 else:
-    holder = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(task), "plugin-worker.js"), *hold],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    holder = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(task), "plugin-worker.js")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                              env=dict(os.environ, HOLD_COMMAND=json.dumps(hold)))
 ticket = holder.stdout.readline().split()[-1]
 
 def total():
@@ -1876,10 +1879,11 @@ holder.wait()
 open(out, "w").write(json.dumps(used_by))
 """
 
-# Nx's isolated plugin worker: the holder's parent, which only relays the pipe and uses nothing.
+# Nx's isolated plugin worker: the holder's parent, which only relays the pipe and uses nothing. Like
+# the real one, its command line does not hold the holder's.
 WORKER = """
-import subprocess, sys
-p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE)
+import json, os, subprocess, sys
+p = subprocess.Popen(json.loads(os.environ["HOLD_COMMAND"]), stdin=subprocess.PIPE)
 for line in sys.stdin:
     p.stdin.write(line.encode())
     p.stdin.flush()
@@ -1888,14 +1892,15 @@ p.wait()
 """
 
 
-def run_nx(tmp_path, mode="direct", command=None):
+def run_nx(tmp_path, mode="direct", start="python"):
     d = tmp_path / "nx"
     d.mkdir()
     for name, text in (("task.py", TASK), ("nx.py", NX), ("plugin-worker.js", WORKER)):
         (d / name).write_text(text)
-    r = subprocess.run([*(command or [sys.executable]), str(d / "nx.py"), str(TOOL), str(d / "task.py"),
-                        str(d / "used"), mode], capture_output=True, text=True, timeout=WAIT_BOUND * 2,
-                       env=dict(os.environ, **budget(tmp_path)))
+    r = subprocess.run([sys.executable, str(d / "nx.py"), str(TOOL), str(d / "task.py"), str(d / "used"), mode,
+                        start], capture_output=True, text=True, timeout=WAIT_BOUND * 2,
+                       # uv starts the tool on the interpreter running this suite, wherever it looks.
+                       env=dict(os.environ, **budget(tmp_path), UV_PYTHON=sys.executable))
     assert r.returncode == 0, r.stderr
     return json.loads((d / "used").read_text()), r
 
@@ -1905,9 +1910,10 @@ def ledger(tmp_path):
 
 
 @linux_only
+@pytest.mark.parametrize("start", ["python", "first-line"])
 @pytest.mark.parametrize("mode", ["direct", "isolated"])
-def test_a_held_runs_mean_cores_is_the_nx_processs_own_and_reaped_time(isolated, mode):
-    used, _ = run_nx(isolated, mode)
+def test_a_held_runs_mean_cores_is_the_nx_processs_own_and_reaped_time(isolated, mode, start):
+    used, _ = run_nx(isolated, mode, start)
     (e,) = ends(isolated)
     assert abs(e["mean_cores"] * e["wall_seconds"] - used["nx"]) < 0.5, (e, used)
     assert "mean_cores_reason" not in e
@@ -1982,6 +1988,27 @@ def test_a_chain_that_ends_within_one_interval_top_included_counts_each_second_o
     assert used - 0.8 < figure < used + 0.3, (figure, used)
 
 
+# A caller that keeps a program of another file, under the tool's name, between itself and the holder.
+# That program hands on the holder's arguments as the tool's own launcher does.
+WRAPPER = """
+import subprocess, sys
+sys.exit(subprocess.run([{tool!r}, *sys.argv[1:]]).returncode)
+"""
+
+
+@linux_only
+def test_a_launcher_that_does_not_run_this_script_leaves_mean_cores_empty_with_a_reason(isolated):
+    wrapper = isolated / "fleet-slot"
+    wrapper.write_text(WRAPPER.format(tool=str(TOOL)))
+    r = subprocess.run([sys.executable, str(wrapper), "share", "--hold", "--as", "alpha", "--job", "k"], input="",
+                       capture_output=True, text=True, timeout=WAIT_BOUND,
+                       env=dict(os.environ, **budget(isolated), UV_PYTHON=sys.executable))
+    assert r.returncode == 0 and r.stdout.startswith("admitted v1 "), r.stderr
+    (e,) = ends(isolated)
+    assert e["mean_cores"] is None, e
+    assert e["mean_cores_reason"] == "not measured: the program that holds the claim could not be shown", e
+
+
 # The tool with one thing changed before it runs: argv is the change, the tool, then the tool's own.
 PATCHED = """
 import importlib.machinery, importlib.util, sys, time
@@ -1995,12 +2022,25 @@ def broken(*_args):
 
 if change == "darwin":
     sys.platform = "darwin"
+elif change == "orphan":
+    mod.os.getppid = lambda: 1   # what a holder reads once its caller has ended
 elif change == "broken":
     mod.proc_stat = mod.task_env = broken
 elif change == "stuck":
     mod.proc_stat = mod.task_env = lambda *_args: time.sleep(600)
 sys.exit(mod.main(argv))
 """
+
+
+@linux_only
+def test_a_hold_whose_caller_has_ended_leaves_mean_cores_empty_with_a_reason(isolated):
+    tool = [sys.executable, "-c", PATCHED, "orphan", str(TOOL), "share", "--hold", "--as", "alpha", "--job", "k"]
+    r = subprocess.run(tool, input="", capture_output=True, text=True, timeout=WAIT_BOUND,
+                       env=dict(os.environ, **budget(isolated)))
+    assert r.returncode == 0, r.stderr
+    (e,) = ends(isolated)
+    assert (e["mean_cores"], e["mean_cores_reason"]) == (
+        None, "not measured: the program that held the claim had ended"), e
 
 
 @pytest.mark.parametrize("change,reason", [("darwin", "not measured"),

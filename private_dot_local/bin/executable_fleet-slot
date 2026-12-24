@@ -189,9 +189,13 @@ fails one or changes its exit.
                   most 10, in a process of its own. It is the whole session's peak in the run's
                   window, so it includes the session's other work. A peak that cannot be had is
                   recorded with its `reason` and not tried again
-  mean_cores      (share-end) processor time over wall time. share: its command's. --hold: the Nx
-                  process's own and reaped time (the holder's parent, or that parent's parent
-                  under plugin isolation), from the admission to the end of input
+  mean_cores      (share-end) processor time over wall time. share: its command's. --hold: the own
+                  and reaped time of the program that holds the claim (Nx's process, for the
+                  plugin), from the admission to the end of input. That program is the nearest
+                  process above the holder that is not a launcher of this script (`uv`, which the
+                  first line runs it through), or under plugin isolation the one above the plugin
+                  worker. A process not reaped by the end of input is not in the figure. A
+                  measured 0.0 is recorded as 0.0: a run that did next to nothing
   cpu_seconds     (tasks.jsonl) a task's processor time, sampled twice a second from the
                   processes that carry this claim's FLEET_SLOT_SHARE and Nx's NX_TASK_TARGET_*
                   variables (no other variable is kept), each second counted once. A task
@@ -1409,10 +1413,50 @@ def task_env(pid: int) -> dict[bytes, str]:
             for k, _, v in (e.partition(b"=") for e in entries if e.startswith(TASK_ENV))}
 
 
+def command_line(pid: int) -> list[bytes]:
+    return Path(f"/proc/{pid}/cmdline").read_bytes().removesuffix(b"\0").split(b"\0")
+
+
+class NotShown(Exception):
+    """Which process holds the claim cannot be shown, for the reason this carries."""
+
+
+def holding_process() -> int:
+    """The pid of the process whose time a hold records: the program that holds the claim, or Nx.
+
+    It is not always this process's parent. A start by the first line of this file leaves `uv` as the
+    parent, waiting and using no processor time. Such a launcher is known by its command line, which
+    ends in this very file and this run's arguments; each one is passed over. A process that hands on
+    the same arguments to another file cannot be shown to be a launcher, so no figure is taken. Under
+    Nx's plugin isolation the next process up is the plugin worker, and Nx is the worker's parent."""
+    ours = [os.fsencode(a) for a in sys.argv[1:]]
+    pid = os.getppid()
+    args = []
+    while pid > 1:
+        args = command_line(pid)
+        at = len(args) - len(ours) - 1   # where a launcher would name the script
+        if at < 1 or args[at + 1:] != ours:
+            break
+        script = os.fsdecode(args[at])
+        try:
+            same = os.path.samefile(os.path.join(f"/proc/{pid}/cwd", script), __file__)
+        except OSError:
+            same = False
+        if not same:
+            raise NotShown("the program that holds the claim could not be shown")
+        pid = proc_stat(pid)[0]
+    if pid > 1 and any(WORKER_RE.match(os.path.basename(a)) for a in args):
+        pid = proc_stat(pid)[0]
+        args = command_line(pid) if pid > 1 else []
+    # A process whose parent has ended is given to init or to the user's systemd: neither holds a claim.
+    if pid <= 1 or os.path.basename(args[0]) == b"systemd":
+        raise NotShown("the program that held the claim had ended")
+    return pid
+
+
 class NxTime:
-    """The Nx process's own and reaped processor time between a hold's admission and the end of its
-    input. Nx is the holder's parent; under plugin isolation the parent is the plugin worker and Nx
-    is the worker's parent. Both reads run in threads, so one that hangs holds up neither the
+    """The own and reaped processor time, between a hold's admission and the end of its input, of the
+    process that holds the claim: Nx, for the plugin (`holding_process`). Both reads run in threads, so one that hangs holds up neither the
     admission nor, past SAMPLER_END_WAIT, the release."""
 
     def __init__(self) -> None:
@@ -1424,6 +1468,8 @@ class NxTime:
         def run() -> None:
             try:
                 fn()
+            except NotShown as e:
+                self.reason = f"{NOT_MEASURED}: {e}"
             except (FileNotFoundError, ProcessLookupError):
                 self.reason = f"{NOT_MEASURED}: the Nx process had ended"
             except Exception as e:   # noqa: BLE001 -- measuring never fails a run
@@ -1438,10 +1484,7 @@ class NxTime:
         return t
 
     def find(self) -> None:
-        pid = os.getppid()
-        args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-        if any(WORKER_RE.match(os.path.basename(a)) for a in args):
-            pid = proc_stat(pid)[0]
+        pid = holding_process()
         _, own, reaped, start = proc_stat(pid)
         self.pid, self.start, self.before = pid, start, own + reaped
 

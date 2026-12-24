@@ -30,6 +30,15 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (`fleet-slot` recorded `mean_cores` 0.0 for held runs; don't use those figures)
+
+- **Don't use the `mean_cores` of a held run** (`share-end` with `hold` true) recorded before this
+  change reached the machine. The tool measured its own launcher, `uv`, which uses no processor time,
+  so the figure reads 0.0 or close to it whatever the run used. Peaks and task figures are not
+  affected, and nor is a `share` that runs its command itself.
+- Held runs now record the mean of the program that holds the claim. Where that process cannot be
+  shown, the figure is null with `mean_cores_reason`. No action.
+
 ## 2026-12-23 (the sandbox lock also hides 24 sockets of system services under `/run`; ACTION)
 
 **ACTION, before the apply:** check whether a tool of yours reaches one of these sockets from inside a
