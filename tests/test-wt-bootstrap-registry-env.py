@@ -120,7 +120,7 @@ def case(tmp_path):
     return Case(tmp_path)
 
 
-def line(cmd="npm ci", env="", tok="no", other="no", by="path"):
+def line(cmd="npm ci --no-audit", env="", tok="no", other="no", by="path"):
     return f"{cmd}|env={env}|tok={tok}|other={other}|by={by}"
 
 
@@ -135,7 +135,7 @@ def test_without_an_entry_nothing_changes(case, setting):
         case.configure(setting)
     case.stand_ins("npm")
     case.lock()
-    assert case.run() == (0, "wt-bootstrap: npm ci\n")
+    assert case.run() == (0, "wt-bootstrap: npm ci --no-audit\n")
     assert case.calls() == [PLAIN]
     assert case.asked() == ""
 
@@ -149,13 +149,30 @@ def test_another_host_is_not_the_registry(case, url):
     case.configure()
     case.stand_ins("npm")
     case.lock(text=f'"resolved": "{url}"\n')
-    assert case.run() == (0, "wt-bootstrap: npm ci\n")
+    assert case.run() == (0, "wt-bootstrap: npm ci --no-audit\n")
     assert case.calls() == [PLAIN]
+
+
+# --- npm sends no audit request, on either route -------------------------------------------------
+# An audit sends the names of the installed packages to the registry.
+def test_npm_is_told_not_to_audit_on_the_plain_route(case):
+    case.stand_ins("npm")
+    case.lock()
+    case.run()
+    assert case.calls() == [line("npm ci --no-audit")]
+
+
+def test_npm_is_told_not_to_audit_on_the_token_route(case):
+    case.configure()
+    case.stand_ins("npm")
+    case.lock()
+    case.run()
+    assert case.calls() == [line("npm ci --no-audit", env="example", by="shim")]
 
 
 # --- each install is judged by its own lockfile ----------------------------------------------
 MANAGERS = [
-    ("package-lock.json", "npm ci"),
+    ("package-lock.json", "npm ci --no-audit"),
     ("pnpm-lock.yaml", "pnpm install --frozen-lockfile"),
     ("yarn.lock", "yarn install --immutable"),
     ("bun.lock", "bun install --frozen-lockfile"),
@@ -273,7 +290,7 @@ def test_a_request_that_gives_no_value_is_refused(case, answer):
     case.lock()
     rc, err = case.run(extra={"FAKE_MISE": answer})
     assert rc != 0, err
-    for word in ("example", VAR, "config.example.toml", "npm ci was not run"):
+    for word in ("example", VAR, "config.example.toml", "npm ci --no-audit was not run"):
         assert word in err, err
     assert case.calls() == []
 
@@ -301,7 +318,7 @@ def test_a_trace_of_the_script_does_not_hold_the_value(case):
     case.stand_ins("npm")
     case.lock()
     rc, err = case.run(extra={VAR: TOKEN}, sh=("sh", "-x"))  # run() refuses the value anywhere
-    assert rc == 0 and "npm ci" in err, "the traced run failed"
+    assert rc == 0 and "npm ci --no-audit" in err, "the traced run failed"
 
 
 def test_a_failing_install_keeps_its_own_status(case):
@@ -428,7 +445,7 @@ GRANTED = line(env="example", tok="yes", by="tool")
 @pytest.mark.parametrize("how", HOWS)
 def test_real_install_gets_the_token(real, how):
     rc, err = real.start(how)
-    assert rc == 0 and "npm ci with mise environment example" in err, err
+    assert rc == 0 and "npm ci --no-audit with mise environment example" in err, err
     assert real.calls() == [GRANTED]
 
 
@@ -438,7 +455,7 @@ def test_real_control_a_plain_prefix_gets_no_token_inside_mise(real, starter):
     starter = [s.format(shims=real.shims) for s in starter]
     rc, err = real.command([*starter, "sh", "-c", "MISE_ENV=example npm ci"])
     assert rc == 0, err
-    assert real.calls() == [line(env="example", tok="no", by="tool")]
+    assert real.calls() == [line("npm ci", env="example", tok="no", by="tool")]
 
 
 @needs_mise
@@ -455,7 +472,7 @@ def test_real_callers_environment_is_kept(real, how):
 def test_real_no_value_is_refused(real, how, content):
     real.token_file.unlink() if content is None else real.token_file.write_text(content)
     rc, err = real.start(how)
-    assert rc != 0 and VAR in err and "npm ci was not run" in err, err
+    assert rc != 0 and VAR in err and "npm ci --no-audit was not run" in err, err
     assert real.calls() == []
 
 
@@ -465,7 +482,7 @@ def test_real_a_broken_token_file_is_not_quoted(real):
     mise would start does not start with such a file."""
     real.token_file.write_text(f'{VAR}="{TOKEN}\n')
     rc, err = real.start("shell")
-    assert rc != 0 and VAR in err and "npm ci was not run" in err, err
+    assert rc != 0 and VAR in err and "npm ci --no-audit was not run" in err, err
     assert real.calls() == []
 
 

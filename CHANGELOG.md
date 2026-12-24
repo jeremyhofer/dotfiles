@@ -30,6 +30,14 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (`wt-bootstrap` runs `npm ci --no-audit`; nothing to do)
+
+`npm ci` sends the names and versions of the installed packages, private ones included, to the
+registry's audit endpoint. `wt-bootstrap` runs it in every new worktree, so it now passes
+`--no-audit` and that request is not sent. This covers the plain route and the one with a mise
+environment. The line it prints names the flag. pnpm's route is unchanged:
+`pnpm install --frozen-lockfile` has no audit step. To get a report, run `npm audit`.
+
 ## 2026-12-23 (the sandbox lock also hides 24 sockets of system services under `/run`; ACTION)
 
 **ACTION, before the apply:** check whether a tool of yours reaches one of these sockets from inside a

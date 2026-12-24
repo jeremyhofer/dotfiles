@@ -158,7 +158,7 @@ inSession = true
 tool = "npm"
 kind = "write"
 value = "~/.npm"
-reason = "npm's cache, written by the `npm ci` that wt-bootstrap runs in a new worktree."
+reason = "npm's cache, written by the `npm ci --no-audit` that wt-bootstrap runs in a new worktree."
 inSession = true
 
 [[sandboxGrants]]

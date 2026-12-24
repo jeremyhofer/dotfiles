@@ -90,11 +90,11 @@ run
 eq "exits 0" "$rc" "0"
 eq "runs exactly the pnpm frozen install" "$(calls)" "pnpm install --frozen-lockfile"
 
-echo "== package-lock.json -> npm ci =="
+echo "== package-lock.json -> npm ci --no-audit =="
 new_case; : > "$WD/package-lock.json"; stub npm
 run
 eq "exits 0" "$rc" "0"
-eq "runs exactly npm ci" "$(calls)" "npm ci"
+eq "runs exactly npm ci --no-audit" "$(calls)" "npm ci --no-audit"
 
 echo "== yarn.lock -> yarn install --immutable =="
 new_case; : > "$WD/yarn.lock"; stub yarn
@@ -158,7 +158,7 @@ echo "== a failing install's exit status is propagated =="
 new_case; : > "$WD/package-lock.json"; stub npm 3
 run
 eq "wt-bootstrap exits with the failing install's own status" "$rc" "3"
-eq "the failing install did run" "$(calls)" "npm ci"
+eq "the failing install did run" "$(calls)" "npm ci --no-audit"
 
 # --- mise: a switched machine reports a missing version, and never installs it -------------
 missing_row='node    26.13.0 (missing)  /w/.nvmrc  26.13.0'
@@ -170,8 +170,8 @@ echo "== switched to mise, a pinned version not installed -> one report line nam
 new_case; switch_mise true; : > "$WD/package-lock.json"; stub npm; stub_mise "$missing_row"
 run
 eq "exits 0 (the report does not fail the hook)" "$rc" "0"
-eq "mise was asked which versions are missing, then npm ci ran" "$(calls)" "$asked
-npm ci"
+eq "mise was asked which versions are missing, then npm ci --no-audit ran" "$(calls)" "$asked
+npm ci --no-audit"
 eq "mise install was never run" "$(installs)" "0"
 eq "exactly one line names mise install" "$(reports)" "1"
 case "$out" in
@@ -198,15 +198,15 @@ echo "== miseActive = false, mise on PATH -> mise never called, as before =="
 new_case; switch_mise false; : > "$WD/package-lock.json"; stub npm; stub_mise "$missing_row"
 run
 eq "exits 0" "$rc" "0"
-eq "only npm ci ran" "$(calls)" "npm ci"
-eq "only the install line was printed" "$out" "wt-bootstrap: npm ci"
+eq "only npm ci --no-audit ran" "$(calls)" "npm ci --no-audit"
+eq "only the install line was printed" "$out" "wt-bootstrap: npm ci --no-audit"
 
 echo "== switched, mise ls fails -> says so, installs still run, exit 0 =="
 new_case; switch_mise true; : > "$WD/package-lock.json"; stub npm; stub_mise "" 2
 run
 eq "exits 0" "$rc" "0"
-eq "mise was asked, then npm ci ran" "$(calls)" "$asked
-npm ci"
+eq "mise was asked, then npm ci --no-audit ran" "$(calls)" "$asked
+npm ci --no-audit"
 case "$out" in
   *"could not list"*) ok "the failure is reported" ;;
   *) bad "the failure is reported (got: $out)" ;;
@@ -247,19 +247,19 @@ new_case; SHIMS="$work/shims$n"; switch_mise true; stub_mise ""; : > "$WD/packag
 stub npm; stub_shim npm
 runs "$SHIMS"
 eq "exits 0" "$rc" "0"
-eq "the shim's npm ran, not the plain one" "$(calls | grep -v '^mise')" "shim-npm ci"
+eq "the shim's npm ran, not the plain one" "$(calls | grep -v '^mise')" "shim-npm ci --no-audit"
 
 echo "== not switched, DOTFILES_MISE_SHIMS set -> PATH as given, as before =="
 new_case; SHIMS="$work/shims$n"; switch_mise false; : > "$WD/package-lock.json"
 stub npm; stub_shim npm
 runs "$SHIMS"
-eq "the plain npm ran" "$(calls)" "npm ci"
+eq "the plain npm ran" "$(calls)" "npm ci --no-audit"
 
 echo "== switched, DOTFILES_MISE_SHIMS names no directory -> PATH as given =="
 new_case; switch_mise true; stub_mise ""; : > "$WD/package-lock.json"; stub npm
 runs "$work/no-such-shims$n"
 eq "exits 0" "$rc" "0"
-eq "the plain npm ran" "$(calls | grep -v '^mise')" "npm ci"
+eq "the plain npm ran" "$(calls | grep -v '^mise')" "npm ci --no-audit"
 
 # --- several -C directories: each is installed in the order given -------------------------
 # These stubs also record the directory they ran in (its basename), so the order of DIRECTORIES
@@ -285,7 +285,7 @@ new_case; mkdir "$WD/front" "$WD/other"; : > "$WD/package-lock.json"; : > "$WD/f
 stub_pwd npm; stub_pwd pnpm; stub_pwd uv
 runm -C "$WD" -C "$WD/front" -C "$WD/other"
 eq "exits 0" "$rc" "0"
-eq "root, then front, then other" "$(calls | tr '\n' '|')" "npm ci @wd$n|pnpm install --frozen-lockfile @front|uv sync --frozen @other|"
+eq "root, then front, then other" "$(calls | tr '\n' '|')" "npm ci --no-audit @wd$n|pnpm install --frozen-lockfile @front|uv sync --frozen @other|"
 case "$out" in
   *"$WD/front"*) ok "messages name the directory" ;;
   *) bad "messages name the directory (got: $out)" ;;
@@ -295,27 +295,27 @@ echo "== the order given is the order run (reversed) =="
 new_case; mkdir "$WD/front"; : > "$WD/package-lock.json"; : > "$WD/front/pnpm-lock.yaml"
 stub_pwd npm; stub_pwd pnpm
 runm -C "$WD/front" -C "$WD"
-eq "front first, then root" "$(calls | tr '\n' '|')" "pnpm install --frozen-lockfile @front|npm ci @wd$n|"
+eq "front first, then root" "$(calls | tr '\n' '|')" "pnpm install --frozen-lockfile @front|npm ci --no-audit @wd$n|"
 
 echo "== a failure in the first directory stops the rest, with that exit status =="
 new_case; mkdir "$WD/front"; : > "$WD/package-lock.json"; : > "$WD/front/pnpm-lock.yaml"
 stub_pwd npm 3; stub_pwd pnpm
 runm -C "$WD" -C "$WD/front"
 eq "exits with the failing install's status" "$rc" "3"
-eq "the second directory never ran" "$(calls | tr '\n' '|')" "npm ci @wd$n|"
+eq "the second directory never ran" "$(calls | tr '\n' '|')" "npm ci --no-audit @wd$n|"
 
 echo "== a failure in the second directory propagates its status =="
 new_case; mkdir "$WD/front"; : > "$WD/package-lock.json"; : > "$WD/front/pnpm-lock.yaml"
 stub_pwd npm; stub_pwd pnpm 4
 runm -C "$WD" -C "$WD/front"
 eq "exits with the second install's status" "$rc" "4"
-eq "both ran" "$(calls | tr '\n' '|')" "npm ci @wd$n|pnpm install --frozen-lockfile @front|"
+eq "both ran" "$(calls | tr '\n' '|')" "npm ci --no-audit @wd$n|pnpm install --frozen-lockfile @front|"
 
 echo "== with several -C, a missing directory is reported and skipped; the rest still install =="
 new_case; mkdir "$WD/other"; : > "$WD/package-lock.json"; : > "$WD/other/uv.lock"; stub_pwd npm; stub_pwd uv
 runm -C "$WD" -C "$WD/nosuchdir" -C "$WD/other"
 eq "exit status is unaffected" "$rc" "0"
-eq "the directories around it were installed" "$(calls | tr '\n' '|')" "npm ci @wd$n|uv sync --frozen @other|"
+eq "the directories around it were installed" "$(calls | tr '\n' '|')" "npm ci --no-audit @wd$n|uv sync --frozen @other|"
 case "$out" in
   *"wt-bootstrap: $WD/nosuchdir: not a directory here, skipped"*) ok "the skip is reported, naming the directory" ;;
   *) bad "the skip is reported, naming the directory (got: $out)" ;;
@@ -323,7 +323,7 @@ esac
 new_case; : > "$WD/package-lock.json"; stub_pwd npm
 runm -C "$WD/nosuchdir" -C "$WD"
 eq "a missing first directory is skipped too" "$rc" "0"
-eq "and the next one installs" "$(calls | tr '\n' '|')" "npm ci @wd$n|"
+eq "and the next one installs" "$(calls | tr '\n' '|')" "npm ci --no-audit @wd$n|"
 
 echo "== a single missing -C is still refused, exit 1 =="
 new_case; stub npm
@@ -346,7 +346,7 @@ esac
 echo "== a single -C prints no directory prefix (unchanged output) =="
 new_case; : > "$WD/package-lock.json"; stub npm
 run
-eq "output is exactly the one action line" "$out" "wt-bootstrap: npm ci"
+eq "output is exactly the one action line" "$out" "wt-bootstrap: npm ci --no-audit"
 
 echo
 echo "passed: $pass   failed: $fail"
