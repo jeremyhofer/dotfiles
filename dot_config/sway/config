@@ -73,8 +73,10 @@ exec uwsm finalize
 # and restarted on failure; that unit's header says why.
 
 # Idle + lock manager: hypridle locks the screen (hyprlock) after 30 min idle (matches
-# i3's `xset s 1800`) and before the system sleeps. Config: ~/.config/hypr/hypridle.conf,
-# which carries the full rationale. Wrapped in `uwsm app` for proper session-unit scoping.
+# i3's `xset s 1800`) and when the system is about to sleep, which does not wait for the
+# lock; swaylock takes over if hyprlock ends without an unlock. Config:
+# ~/.config/hypr/hypridle.conf, which carries the full rationale. Wrapped in `uwsm app`
+# for proper session-unit scoping.
 #
 # THIS WAS swayidle, AND THE COMMENT HERE WAS WRONG IN A LOAD-BEARING WAY. It claimed
 # "`-w` waits for the locker to map before the sleep completes". It does not: `-w` waits

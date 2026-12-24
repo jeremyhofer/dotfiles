@@ -1,0 +1,129 @@
+#!/usr/bin/python3
+"""hyprlock-or-swaylock: lock the screen with hyprlock, and start swaylock when hyprlock ends
+without an unlock.
+
+hypridle's lock_cmd runs it; it takes no arguments. A hyprlock that ends while the screen is
+still locked leaves the compositor holding the lock with no program to unlock it, and a second
+locker takes it over.
+
+The judgment reads hyprlock's line "Unlocked, exiting!", which it prints right after it unlocks,
+and not its exit code: it can crash after a good unlock, and can end with 0 with the screen still
+locked. When in doubt, swaylock starts: a second lock screen is a nuisance, a locked screen with
+no locker is a shutout.
+
+A run does nothing while hyprlock, swaylock or another run is up. Another run is seen by a kernel
+lock on a file in $XDG_RUNTIME_DIR, which ends with its holder, so a left-over file means nothing.
+swaylock inherits that lock.
+
+The name holds the word "hyprlock" because hypridle looks for it, to choose how it holds off sleep;
+on Sway that does not make sleep wait for the lock. lock_cmd starts swaylock itself when this script
+cannot run. The interpreter is the system's,
+by path: a version manager's python3 on PATH must not decide whether the screen locks.
+
+Exit status: 0 unlocked or nothing to do; 1 swaylock could not be started; else swaylock's own.
+"""
+import fcntl
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+
+UNLOCKED = b"Unlocked, exiting!"
+FALLBACK = ["swaylock", "-c", "000000"]
+
+
+def say(text):
+    try:
+        os.write(2, ("hyprlock-or-swaylock: %s\n" % text).encode())
+    except OSError:
+        pass
+
+
+def single_instance():
+    """False when another run holds the lock. True also when no lock can be taken."""
+    try:
+        directory = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
+        held = os.open(os.path.join(directory, "hyprlock-or-swaylock.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        os.set_inheritable(held, True)  # across the exec of swaylock; hyprlock is started without it
+    except OSError as error:
+        say("going on without the single-run lock: %s" % error)
+    return True
+
+
+def locker_running():
+    try:
+        return subprocess.run(["pidof", "hyprlock", "swaylock"], stdout=subprocess.DEVNULL,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as error:
+        say("could not look for a running locker: %s" % error)
+        return False
+
+
+def relay(data):
+    """Pass hyprlock's output on at once. A stream that is gone does not stop the watch."""
+    try:
+        while data:
+            data = data[os.write(1, data):]
+    except OSError:
+        pass
+
+
+def follow(proc):
+    """Relay hyprlock's output until it ends; True when it said that it unlocked."""
+    stream = proc.stdout.fileno()
+    unlocked, tail, deadline = False, b"", None
+    while True:
+        if deadline is None and proc.poll() is not None:
+            deadline = time.monotonic() + 1  # a helper of hyprlock's may hold the pipe open
+        if deadline is not None and time.monotonic() > deadline:
+            break
+        if select.select([stream], [], [], 0.2)[0]:
+            data = os.read(stream, 65536)
+            if not data:
+                break
+            unlocked = unlocked or UNLOCKED in tail + data
+            tail = (tail + data)[1 - len(UNLOCKED):]
+            relay(data)
+    return unlocked
+
+
+def run_hyprlock():
+    proc = subprocess.Popen(["hyprlock"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        return follow(proc)
+    finally:
+        # After a failed watch, the closed pipe cannot fill and stall hyprlock. Never start the
+        # second locker beside a live one: the compositor would refuse it.
+        proc.stdout.close()
+        proc.wait()
+
+
+def main():
+    # hyprlock takes these two (unlock, reload), and a `pkill hyprlock` without -x sends them here
+    # too. A handler, not SIG_IGN, so that the lockers start with the default.
+    for number in (signal.SIGUSR1, signal.SIGUSR2):
+        signal.signal(number, lambda *_: None)
+    try:
+        if not single_instance() or locker_running():
+            return 0
+        if run_hyprlock():
+            return 0
+        say("hyprlock ended without an unlock; starting swaylock")
+    except BaseException as error:  # whatever went wrong, the screen still gets a locker
+        say("%s: %s; starting swaylock" % (type(error).__name__, error))
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python ignores it, and exec would hand that on
+    try:
+        os.execvp(FALLBACK[0], FALLBACK)
+    except OSError as error:
+        say("cannot start swaylock: %s; the screen may have no locker" % error)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

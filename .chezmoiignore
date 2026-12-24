@@ -56,6 +56,8 @@ setup/
 .config/i3status
 .config/sway
 .config/hypr
+# hypridle's lock_cmd, part of the hypr configs above.
+.local/bin/hyprlock-or-swaylock
 .config/mako
 # XDG autostart (freedesktop/Linux-only)
 .config/autostart

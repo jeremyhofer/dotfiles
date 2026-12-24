@@ -99,7 +99,8 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   `launch-count` (process launches and forks a command causes, split tool and harness; Linux, needs `strace`;
   `--cost`: what one launch costs, any machine) ·
   `ui-shot` (headless render for visual review) · `sops-key-loader` (Linux: the machine's SOPS age
-  key file, once per login) · `nvim-healthdump` · `spell-capture`.
+  key file, once per login) · `hyprlock-or-swaylock` (Linux: hypridle's screen lock, with `swaylock` when `hyprlock`
+  ends without an unlock) · `nvim-healthdump` · `spell-capture`.
 
 **Assumed third-party:** `chezmoi` (two instances) · `wt` (worktree lifecycle; `wt switch --create`
 makes one) · `mani` (multi-repo sync/fan-out) · `just` · `git` with SSH-signed commits · `zsh` ·

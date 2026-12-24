@@ -292,6 +292,7 @@ test-fleet-slot.py                  private_dot_local/bin/executable_fleet-slot 
 test-disk-audit.py                  private_dot_local/bin/executable_disk-audit
 test-fleet-wait.py                  private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-decl
 test-fleet-wait-idle.py             private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_asks
+test-hyprlock-or-swaylock.py        private_dot_local/bin/executable_hyprlock-or-swaylock dot_config/hypr/hypridle.conf .chezmoiignore
 test-scratch-expiring.py            private_dot_local/bin/executable_scratch-expiring
 test-start-user-timers.py           run_onchange_after_start-user-timers.sh.tmpl dot_config/systemd/user/*.timer dot_config/systemd/user/disk-audit.service dot_config/systemd/user/machine-snapshot.service dot_config/systemd/user/timers.target.wants/* .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** .chezmoiremove tests/source_copy.py
 test-git-branch-gone.py             private_dot_local/bin/executable_git-branch-gone private_dot_local/bin/executable_worktree-removable

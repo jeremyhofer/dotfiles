@@ -30,6 +30,19 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (`swaylock` takes over when `hyprlock` ends without an unlock; ACTION)
+
+**ACTION, after the apply, on a Linux desktop that runs hypridle:** log out and in again. A running
+`hypridle` keeps the `lock_cmd` it started with. `swaylock` and its PAM file must be installed; without
+them a failed `hyprlock` leaves the screen with no locker, and the journal says so.
+
+A `hyprlock` that crashed on a locked screen left no program that could unlock it. `hypridle`'s
+`lock_cmd` now names a script of the base, `~/.local/bin/hyprlock-or-swaylock`. It starts `hyprlock`,
+and starts `swaylock -c 000000` when `hyprlock` ends without saying `Unlocked, exiting!`. `lock_cmd` also
+starts `swaylock` itself when the script cannot run. A second lock
+screen right after an unlock means a new `hyprlock` changed those words. The suite
+`suite-hyprlock-or-swaylock` checks the installed program for them.
+
 ## 2026-12-24 (a note no longer goes into Claude Code's memory store; ACTION)
 
 Skill `recording-what-you-learn` no longer sends a `promote--<slug>.md` note to the memory store. A
