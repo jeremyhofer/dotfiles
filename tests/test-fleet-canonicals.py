@@ -279,6 +279,7 @@ class Fx:
             "FLEET_REQUESTS": str(T / "requests"),
             "FLEET_CLAUDE_CMD": str(w / "claude-stub"), "TMPROOT_LAUNCHLOG": str(self.launchlog),
             "FLEET_REPO_CMD": str(w / "fleet-repo-stub"),
+            "FLEET_HELP_TEXT": str(BIN.parent / "share" / "fleet-canonicals" / "help.txt"),
             "FLEET_AGENTS_JSON_CMD": "cat %s" % (T / "agents.json"),
             # No sandbox-lock tool: the machine's own is never asked (a case that wants one sets it).
             "SANDBOX_LOCK_CMD": str(T / "no-sandbox-lock"),
@@ -416,6 +417,14 @@ def fx(tmp_path, world):
     # HOME (a cache, a state file) would leave something here: nothing may.
     left = sorted(str(p.relative_to(f.T / "home")) for p in (f.T / "home").rglob("*"))
     assert not left, "a case wrote under its HOME: %s" % left
+
+
+@pytest.mark.parametrize("args", [("list",), ("status",), ("refresh", "--dry-run", "alpha-canonical")])
+def test_the_verbs_work_without_the_help_text(fx, args):
+    there = fx.run(*args)
+    r = fx.run(*args, env={"FLEET_HELP_TEXT": fx.T / "no-help.txt"})
+    chk((r.rc, r.out) == (there.rc, there.out), "%s is the same without the file" % args[0],
+        "with: rc=%s %s / without: rc=%s %s" % (there.rc, there.out, r.rc, r.out))
 
 
 # ============================================================================== the roster and dedupe

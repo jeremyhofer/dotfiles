@@ -30,6 +30,8 @@ import pytest
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "private_dot_local" / "bin"
 TOOL = Path(os.environ.get("FLEET_CANONICALS_TOOL") or BIN / "executable_fleet-canonicals")
+# The text in this source tree, not a deployed copy.
+HELP_TEXT = HERE.parent / "private_dot_local" / "share" / "fleet-canonicals" / "help.txt"
 
 
 def chk(cond, label, detail=""):
@@ -40,10 +42,15 @@ def chk(cond, label, detail=""):
 USAGE_SHA256 = "3ce890840a373cb4fecd582c8d275d0a7abe52efb1c7723093a70a90a9f8dcb2"
 
 
-def _help_run(*args):
-    """The tool with these arguments, stdout and stderr kept apart."""
+def _help_run(*args, help_text=HELP_TEXT, home=None):
+    """The tool with these arguments, stdout and stderr kept apart. HELP_TEXT: what FLEET_HELP_TEXT names
+    (None: unset, so the deployed place under HOME is read)."""
+    env = dict(os.environ, HOME=str(home or os.environ.get("TMPDIR") or "/tmp"))
+    env.pop("FLEET_HELP_TEXT", None)
+    if help_text is not None:
+        env["FLEET_HELP_TEXT"] = str(help_text)
     p = subprocess.run([str(TOOL), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       text=True, env=dict(os.environ, HOME=os.environ.get("TMPDIR") or "/tmp"), timeout=60)
+                       text=True, env=env, timeout=60)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -104,6 +111,45 @@ def test_an_unknown_word_prints_the_usage_on_stderr_and_exits_2():
         rc, o, e = _help_run(*args)
         chk(rc == 2 and o == "" and e == usage, "unknown word %r prints the usage on stderr, exit 2" % (args,),
             "unknown word %r: rc=%s stdout=%r stderr is usage=%s" % (args, rc, o[:80], e == usage))
+
+
+HELP_ARGS = ((), ("help",), ("-h",), ("--help",))
+
+
+def test_help_prints_the_file_in_the_deployed_place(tmp_path):
+    deployed = tmp_path / ".local" / "share" / "fleet-canonicals" / "help.txt"
+    deployed.parent.mkdir(parents=True)
+    deployed.write_text("a text of its own\n")
+    chk(_help_run("help", help_text=None, home=tmp_path) == (0, "a text of its own\n", ""),
+        "with no FLEET_HELP_TEXT the file under HOME is printed")
+
+
+@pytest.mark.parametrize("how", ["missing", "a-directory", "no-permission"])
+def test_help_with_no_readable_text_is_one_line_that_names_the_path(tmp_path, how):
+    path = tmp_path / "help.txt"
+    if how == "a-directory":
+        path.mkdir()
+    elif how == "no-permission":
+        if os.geteuid() == 0:
+            pytest.skip("root reads any file")
+        path.write_text("text\n")
+        path.chmod(0)
+    for args in HELP_ARGS:
+        rc, o, e = _help_run(*args, help_text=path)
+        chk(rc == 1 and o == "" and e.count("\n") == 1 and str(path) in e and "Traceback" not in e,
+            "%r says which file it cannot read, and fails" % (args,), "rc=%s out=%r err=%r" % (rc, o[:200], e[:400]))
+    rc, o, e = _help_run("bogus", help_text=path)
+    chk(rc == 2 and o == "" and e.count("\n") == 1 and "unknown command 'bogus'" in e and str(path) in e,
+        "a usage error keeps its message and its exit code", "rc=%s out=%r err=%r" % (rc, o[:200], e[:400]))
+
+
+@pytest.mark.parametrize("args", [("down",), ("refresh",), ("dedupe", "--bogus"), ("list", "extra"),
+                                  ("request", "--help")])
+def test_no_other_verb_reads_the_text(tmp_path, args):
+    there = _help_run(*args)
+    gone = _help_run(*args, help_text=tmp_path / "gone.txt")
+    chk(gone == there and "gone.txt" not in gone[1] + gone[2], "%r is the same without the file" % (args,),
+        "with: %r / without: %r" % (there, gone))
 
 
 if __name__ == "__main__":

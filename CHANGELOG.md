@@ -30,6 +30,14 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (`fleet-canonicals`: the help is a data file; nothing to do)
+
+Nothing to do.
+
+- New deployed file `~/.local/share/fleet-canonicals/help.txt`, the text `fleet-canonicals help`
+  prints. `FLEET_HELP_TEXT` names another. Without the file, help prints one line that names the path
+  and fails. Every other verb works as before.
+
 ## 2026-12-23 (`fleet-canonicals`: the roster is asked after a stop; `--stub` refuses earlier; nothing to do)
 
 Nothing to do.
