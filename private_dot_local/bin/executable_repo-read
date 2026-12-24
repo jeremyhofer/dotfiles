@@ -31,6 +31,15 @@ Usage:
       last commit), and contents (the ids of all contents it had under this name). --only gives
       just that group (state: tracked and unchanged), and may be repeated. A path that can't be answered has error instead: it is outside the checkout, or a
       .git lies between the checkout and the file.
+  repo-read name [--others] DIR -- NAME
+      JSON, for one file NAME at the top of the checkout (no folder in it): toplevel (git's own answer,
+      which core.worktree can set elsewhere), git_dir, exclude (the info/exclude path, as `rev-parse
+      --git-path` gives it from DIR), tracked, committed (null where git can't say), head and index (the
+      SHA-256 of the contents in the last commit and in the index, null where there is none or it can't be
+      read), ignored (by the checkout's own .gitignore files and info/exclude; no ignore file of the
+      user's counts; null where git can't say), negated ("FILE:LINE" of an ignore line that un-ignores
+      NAME, or null), and others (null without --others, or where git can't say): the other paths that the
+      index adds or changes against the last commit, each as [path, SHA-256].
 
 DIR is the top of a checkout: a folder with a .git of its own, or a linked worktree. Nothing searches
 upward. These are the only questions, and a git option can never be passed on. --timeout SECONDS
@@ -38,7 +47,7 @@ upward. These are the only questions, and a git option can never be passed on. -
 
 What the answers leave out, because the repository's config is not read: a filter such as Git LFS, and
 settings such as core.autocrlf. Where the index can't settle by itself that such a file is unchanged,
-the file reads as changed. The user's own ignore file is used, and so is info/exclude.
+the file reads as changed. The user's own ignore file is used (not by `name`), and so is info/exclude.
 
 Git runs from a private folder, mode 700, made for the call and removed after it: in /run/user/<uid> on
 Linux, else in ~/.local/state/repo-read, which no session is granted. A link, another user's folder or one
@@ -50,6 +59,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import hashlib
 import json
 import os
 import re
@@ -513,12 +523,88 @@ def ask_file(r, args):
     return {"files": files}
 
 
+def ask_name(r, args):
+    """What a tool that keeps a file of its own at the top of a checkout must know about that file."""
+    name = args.paths[0]
+    if os.sep in name or name in ("", ".", "..", ".git"):
+        raise Problem("%r is not the name of a file at the top of a checkout" % name)
+    # With GIT_DIR set, git answers with the folder it runs in, or with the config's core.worktree.
+    top = os.fsdecode(r.run(["rev-parse", "--show-toplevel"], r.real_env, r.top)[1]).rstrip("\n")
+    # As git prints it from the checkout's top.
+    exclude = ".git/info/exclude" if r.dir == r.common else os.path.join(r.common, "info", "exclude")
+    tracked = bool(r.tree("ls-files", "-z", "--", name)[1])         # also copies the index
+    commit = r.commit()
+
+    def answer(ask):
+        """What ASK gives, None where git can't say: one lost object must not take the other answers."""
+        try:
+            return ask()
+        except Problem:
+            return None
+
+    def digest(spec):
+        code, out = r.git("cat-file", "blob", spec, codes=(0, 128))
+        return hashlib.sha256(out).hexdigest() if code == 0 else None
+
+    # check-ignore takes paths, not pathspecs, and refuses GIT_LITERAL_PATHSPECS. "./" keeps a name that
+    # starts with ":" from being read as pathspec magic.
+    ignore_env = dict(r.own_env, GIT_WORK_TREE=r.top, GIT_LITERAL_PATHSPECS="0")
+
+    def check_ignore(*more, data=None):
+        return r.run(["-c", "core.excludesFile=" + os.devnull, "check-ignore"] + list(more), ignore_env,
+                     r.top, (0, 1), data)
+
+    def negated():
+        code, out = check_ignore("-v", "-z", "--no-index", "--stdin", data=os.fsencode("./" + name) + b"\0")
+        if code != 0:
+            return None
+        source, line, pattern = [os.fsdecode(f) for f in out.split(b"\0")[:3]]
+        if not pattern.startswith("!"):
+            return None
+        # The program's own copy of info/exclude stands for the checkout's.
+        if os.path.realpath(os.path.join(r.top, source)) == os.path.realpath(os.path.join(r.own, "info", "exclude")):
+            source = exclude
+        return "%s:%s" % (source, line)
+
+    def others():
+        if not commit:
+            return []
+        toks = r.tree("diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff",
+                      "--no-textconv", "--ignore-submodules=all", "--diff-filter=AMT", commit, "--")[1].split(b"\0")
+        staged = [(meta.split()[3], path) for meta, path in zip(toks[::2], toks[1::2]) if path != os.fsencode(name)]
+        if not staged:
+            return []
+        buf = r.git("cat-file", "--batch", data=b"".join(ident + b"\n" for ident, _ in staged))[1]
+        found = []
+        for _, path in staged:
+            head, _, buf = buf.partition(b"\n")
+            fields = head.split()
+            if len(fields) != 3:                        # missing
+                continue
+            size = int(fields[2])
+            body, buf = buf[:size], buf[size + 1:]
+            found.append([text(path), hashlib.sha256(body).hexdigest()])
+        return sorted(found)
+
+    return {"toplevel": top,
+            "git_dir": r.dir,
+            "exclude": exclude,
+            "tracked": tracked,
+            "committed": answer(lambda: bool(r.git("ls-tree", "-z", "--name-only", commit, "--", name)[1]))
+            if commit else False,
+            "head": answer(lambda: digest("%s:%s" % (commit, name))) if commit else None,
+            "index": answer(lambda: digest(":0:" + name)),
+            "ignored": answer(lambda: check_ignore("-q", "--", "./" + name)[0] == 0),
+            "negated": answer(negated),
+            "others": answer(others) if args.others else None}
+
+
 def main(argv):
     top = argparse.ArgumentParser(prog="repo-read", description=__doc__, allow_abbrev=False,
                                   formatter_class=argparse.RawDescriptionHelpFormatter)
     subs = top.add_subparsers(dest="question", metavar="QUESTION", required=True)
     asks = {"head": ask_head, "changed": ask_changed, "worktrees": ask_worktrees, "commits": ask_commits,
-            "file": ask_file}
+            "file": ask_file, "name": ask_name}
     for name in asks:
         p = subs.add_parser(name, allow_abbrev=False)
         p.add_argument("--timeout", type=float, default=120.0, metavar="SECONDS")
@@ -531,15 +617,19 @@ def main(argv):
             p.add_argument("--until", type=int, required=True, metavar="EPOCH")
         elif name == "file":
             p.add_argument("--only", action="append", choices=("last", "added", "state", "contents"))
+        elif name == "name":
+            p.add_argument("--others", action="store_true")
         p.add_argument("dir", metavar="DIR")
     paths = []
-    if argv[:1] == ["file"] and "--" in argv:               # argparse takes a PATH such as -x for an option
+    if argv[:1] in (["file"], ["name"]) and "--" in argv:                 # argparse takes a PATH such as -x for an option
         at = argv.index("--")
         argv, paths = argv[:at], argv[at + 1:]
     args = top.parse_args(argv)
     args.paths = paths
     if args.question == "file" and not paths:
         top.error("file needs -- and a PATH")
+    if args.question == "name" and len(paths) != 1:
+        top.error("name needs -- and one NAME")
     for signum in (signal.SIGTERM, signal.SIGHUP):              # so the private folder is removed
         if signum != signal.SIGHUP or signal.getsignal(signum) != signal.SIG_IGN:      # nohup stays
             signal.signal(signum, lambda got, _: sys.exit(128 + got))

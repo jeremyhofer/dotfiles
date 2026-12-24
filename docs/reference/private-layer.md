@@ -1208,6 +1208,12 @@ a text that left: its file, and every file below a refused linked folder, stays 
 `local-context-sync --check [FOLDER]` runs those tests (name, regular file, readable, ten lines, not at the
 folder's root, not below a linked folder) and writes nothing.
 
+`local-context-sync` runs no git itself: it asks `repo-read`, which reads no config of the clone. That
+program knows an ordinary checkout and a linked worktree only. It refuses a submodule, a clone made
+with `--separate-git-dir` and a `.git` that is a link. There nothing is written or removed, and the run
+fails with one line that names the folder. The line gives the way out: remove the text for that folder, or
+make it an ordinary clone. Where the record names the file, removing the text also takes removing that entry.
+
 `local-context-sync` writes a file only where the folder is the root of a Git clone, no folder from home
 down to it is a link, the root holds no entry whose name starts `.chezmoi`, `git check-ignore` says the
 clone's own ignore files ignore the path, and nothing stands there but a text the tool wrote,

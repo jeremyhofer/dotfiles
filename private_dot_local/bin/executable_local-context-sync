@@ -17,6 +17,12 @@ depth, is skipped with no line. A text with any other file name, a text that is 
 than 10 lines, a text at the folder's own root and a linked folder inside it are refused with a line,
 and fail the run.
 
+GIT. The tool runs no git itself. An apply starts it outside a sandbox, and a clone's config can name
+a program that git would run, so it asks `repo-read name`, which reads no config of the clone. The
+git commands named below are what `repo-read` answers for. It knows an ordinary checkout and a linked
+worktree only. In a submodule, in a clone made with `--separate-git-dir` and where `.git` is a link,
+nothing is written or removed, one line names the folder and the way out, and the run fails.
+
 A FILE IS WRITTEN ONLY WHERE ALL OF THESE HOLD.
   1. The file's folder is the root of a Git clone (a `.git` entry exists and `git rev-parse
      --show-toplevel` names the folder), no folder from home down to it is a link, and its root holds
@@ -139,15 +145,6 @@ kept: the tool watches HEAD and the folder at each run; an entry is never remove
 revert or a clone again at the path that brings a text of the tool's back is caught. Where the clone
 folder or its `.git` entry is missing, or a link is on the way, the run skips the entry. The cost:
 the record keeps an entry for every path the tool ever wrote, and each run looks at each one.
-Counts are Git calls per run, measured with a counting wrapper on git. An untracked file holding the
-tool's text takes four, and five where HEAD is unborn (the clone has no commit yet). The tool from
-before release takes three in both. The run that releases an entry takes five, and the run after it
-takes six. A gone file takes three where Git does not track the path, and four where HEAD is unborn.
-It takes four where HEAD holds the path with the tool's text. It takes four where only the index
-tracks the path and HEAD holds a commit without it. The index may hold the tool's text or other
-text. It takes five there where HEAD is unborn. It takes five where HEAD holds the path and its
-removal is staged, and five where the entry is released. A clone whose folder or .git entry is
-missing takes none.
 Where lstat fails otherwise (a folder on the way lacks its search (x) permission, which the
 read bit does not give, or is a link that loops or ends too long a chain of links), the entry is kept,
 one line names the clone, the error and, where the tool finds it on the way down from `/`, the folder
@@ -524,62 +521,73 @@ class GitFailed(Exception):
     pass
 
 
-def git_env():
-    env = dict(os.environ)
-    for k in list(env):
-        if k.startswith("GIT_") and k not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT"):
-            if not k.startswith("GIT_CONFIG_KEY_") and not k.startswith("GIT_CONFIG_VALUE_"):
-                del env[k]
-    env["GIT_OPTIONAL_LOCKS"] = "0"
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    return env
+class OtherLayout(GitFailed):
+    """A checkout of a layout that `repo-read` does not read; OTHER_LAYOUTS holds its words for each."""
 
 
-def git(clone, *args, env=None, config=(), input=None):
-    cmd = ["git", "-c", "core.fsmonitor=false"]
-    for c in config:
-        cmd += ["-c", c]
+# A submodule and a --separate-git-dir clone, then a `.git` that is a link.
+OTHER_LAYOUTS = ("names no worktree of a main checkout", "is a symbolic link, which is not followed")
+
+
+def way_out(e, rec, rel, has_text):
+    """The step that ends the line of a failed look at a clone. For a layout that is not read, `git status`
+    would show nothing wrong. With a record entry, removing the text alone would not let a run pass."""
+    if not isinstance(e, OtherLayout):
+        return "check the clone with git status"
+    ordinary = "make it an ordinary clone"
+    if rel not in rec.files:
+        return "%s, or %s" % (text_step(rel), ordinary)
+    if has_text:
+        return "%s, or %s and %s" % (ordinary, text_step(rel), record_step(rec, rel))
+    return "%s, or move any %s there out of the folder and %s" % (ordinary, NAME, record_step(rec, rel))
+
+
+def ask(clone, others=False):
+    """What `repo-read name` says about NAME in `clone`. The tool runs no git itself: an apply starts it
+    outside a sandbox, and a clone's config, which a sandboxed session may have written, can name a
+    program. Raises GitFailed where there is no answer."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    tool = next((p for p in (os.path.join(here, "repo-read"), os.path.join(here, "executable_repo-read"))
+                 if os.path.isfile(p)), None)
+    if tool is None:
+        raise GitFailed("repo-read is not beside this program")
+    cmd = [sys.executable, "-I", tool, "name", "--timeout", "60"] + (["--others"] if others else [])
     try:
-        p = subprocess.run(cmd + ["-C", clone] + list(args), env=env or git_env(), input=input,
-                           stdin=subprocess.DEVNULL if input is None else None, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as e:
+        # The longer limit here is only for a repo-read that hangs; it ends each git command itself.
+        p = subprocess.run(cmd + [clone, "--", NAME], env=dict(os.environ), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
+        if p.returncode == 0:
+            return json.loads(p.stdout.decode("ascii"))
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
         raise GitFailed(str(e))
-    return p
+    said = p.stderr.decode("utf-8", "replace").strip().replace("\n", " ")
+    said = said[len("repo-read: "):] if said.startswith("repo-read: ") else said or "repo-read exit %d" % p.returncode
+    raise (OtherLayout if any(words in said for words in OTHER_LAYOUTS) else GitFailed)(said)
 
 
 def is_clone_root(clone):
     """True when git names `clone` as its own top level. Raises GitFailed otherwise."""
-    p = git(clone, "rev-parse", "--show-toplevel")
-    if p.returncode != 0:
-        raise GitFailed("git rev-parse failed: %s" % p.stderr.decode("utf-8", "replace").strip().replace("\n", " "))
-    top = p.stdout.decode("utf-8", "replace").rstrip("\n")
+    top = ask(clone)["toplevel"]
     if os.path.realpath(top) != os.path.realpath(clone):
         raise GitFailed("the top level is %s, not the folder" % top)
 
 
 def git_dir(clone):
     """The clone's absolute Git folder; `.git` may be a file in a worktree."""
-    p = git(clone, "rev-parse", "--absolute-git-dir")
-    if p.returncode != 0:
-        raise GitFailed("git rev-parse --absolute-git-dir failed")
-    return p.stdout.decode("utf-8", "replace").rstrip("\n")
+    return ask(clone)["git_dir"]
 
 
 def exclude_file(clone):
     """The absolute path of the clone's info/exclude (a linked worktree's `.git` is a file)."""
-    p = git(clone, "rev-parse", "--git-path", "info/exclude")
-    out = p.stdout.decode("utf-8", "replace").rstrip("\n") if p.returncode == 0 else ""
-    if not out:
+    try:
+        out = ask(clone)["exclude"]
+    except GitFailed:
         return "the clone's info/exclude"
     return os.path.normpath(os.path.join(clone, out))
 
 
 def is_tracked(clone):
-    p = git(clone, "ls-files", "-z", "--", NAME)
-    if p.returncode != 0:
-        raise GitFailed("git ls-files failed")
-    return bool(p.stdout)
+    return ask(clone)["tracked"]
 
 
 def is_committed(clone):
@@ -592,10 +600,7 @@ def is_committed(clone):
     own file. None gets the same advice, the side that stages nothing, and keeps the entry active;
     the line says Git could not tell rather than that HEAD holds the file."""
     try:
-        p = git(clone, "ls-tree", "-z", "--name-only", "HEAD", "--", NAME)
-        if p.returncode == 0:
-            return bool(p.stdout)
-        return None if git(clone, "rev-parse", "-q", "--verify", "HEAD").returncode == 0 else False
+        return ask(clone)["committed"]
     except GitFailed:
         return None
 
@@ -606,12 +611,10 @@ def blob_is_own(clone, spec, own):
     if not own:
         return False
     try:
-        p = git(clone, "cat-file", "blob", spec)
+        found = ask(clone)["head" if spec.startswith("HEAD:") else "index"]
     except GitFailed:
         return None
-    if p.returncode != 0:
-        return None
-    return sha(p.stdout) in own
+    return None if found is None else found in own
 
 
 def head_text_is_own(clone, own, committed):
@@ -667,26 +670,10 @@ def index_over_head_line(clone, rel, rec, committed, prefix):
 def staged_others(clone, own):
     """The other paths where the index differs from HEAD and holds a text of `own` (a `git mv`, or a
     copy of the text staged by hand), sorted."""
-    p = git(clone, "diff", "--cached", "-z", "--name-only", "--no-renames", "--diff-filter=AMT", "HEAD", "--")
-    if p.returncode != 0:
+    others = ask(clone, others=True)["others"]
+    if others is None:
         raise GitFailed("git diff --cached failed")
-    paths = [x for x in p.stdout.split(b"\0") if x and x != NAME.encode()]
-    if not paths:
-        return []
-    q = git(clone, "cat-file", "--batch", "-z", input=b"".join(b":" + x + b"\0" for x in paths))
-    if q.returncode != 0:
-        raise GitFailed("git cat-file --batch failed")
-    found, buf = [], q.stdout
-    for x in paths:
-        head, _, buf = buf.partition(b"\n")
-        fields = head.rsplit(b" ", 2)
-        if len(fields) != 3 or fields[1] in (b"missing", b"ambiguous") or not fields[2].isdigit():
-            continue
-        size = int(fields[2])
-        body, buf = buf[:size], buf[size + 1:]
-        if sha(body) in own:
-            found.append(x.decode("utf-8", "replace"))
-    return sorted(found)
+    return [path for path, digest in others if digest in own]
 
 
 def staged_line(clone, rel, rec, own, path, prefix):
@@ -771,39 +758,16 @@ def is_ignored(clone):
     """True when the clone's own ignore files (`.gitignore`, `.git/info/exclude`) ignore the name.
 
     No global or per-user ignore file counts: a Git run under another HOME would not see it, and
-    would list the file as untracked. `-c core.excludesFile=/dev/null` is what keeps them out: it
-    outranks every config file, and Git reads $XDG_CONFIG_HOME/git/ignore even with no global
-    config. Emptying the global and system config as well keeps any other setting of theirs from
-    changing the answer; the tests do not tell the two apart."""
-    env = git_env()
-    env["GIT_CONFIG_GLOBAL"] = os.devnull
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    p = git(clone, "check-ignore", "-q", "--", NAME, env=env, config=("core.excludesFile=" + os.devnull,))
-    if p.returncode == 0:
-        return True
-    if p.returncode == 1:
-        return False
-    raise GitFailed("git check-ignore failed")
+    would list the file as untracked."""
+    ignored = ask(clone)["ignored"]
+    if ignored is None:
+        raise GitFailed("git check-ignore failed")
+    return ignored
 
 
 def negating_line(clone):
-    """'FILE:LINE' of an ignore line of the clone's own files that un-ignores the name, or None.
-
-    Same isolation as is_ignored. --no-index so a tracked path is still judged by the patterns."""
-    env = git_env()
-    env["GIT_CONFIG_GLOBAL"] = os.devnull
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    p = git(clone, "check-ignore", "-v", "--no-index", "--", NAME, env=env,
-            config=("core.excludesFile=" + os.devnull,))
-    if p.returncode != 0:
-        return None
-    for out in p.stdout.decode("utf-8", "replace").splitlines():
-        meta = out.split("\t", 1)[0]
-        src, _, rest = meta.partition(":")
-        num, _, pattern = rest.partition(":")
-        if pattern.startswith("!"):
-            return "%s:%s" % (src, num)
-    return None
+    """'FILE:LINE' of an ignore line of the clone's own files that un-ignores the name, or None."""
+    return ask(clone)["negated"]
 
 
 def git_entry_above(folder):
@@ -1021,7 +985,7 @@ def sync_text(home, rel, data, rec):
             else:
                 own = frozenset()       # released: the file is the repository's own
     except GitFailed as e:
-        fail_line(clone, "%s; nothing written; check the clone with git status, then run again" % e)
+        fail_line(clone, "%s; nothing written; %s, then run again" % (e, way_out(e, rec, rel, True)))
         return False
     has_entry = rel in rec.files and not released
     state = classify(path, own)
@@ -1200,7 +1164,7 @@ def sync_gone(home, rel, rec):
             if not tracked and staged_line(clone, rel, rec, own, path, "its text left, but "):
                 return False
         except GitFailed as e:
-            fail_line(clone, "%s; left %s; check the clone with git status, then run again" % (e, NAME))
+            fail_line(clone, "%s; left %s; %s, then run again" % (e, NAME, way_out(e, rec, rel, False)))
             return False
     else:
         # The clone's Git entry is gone, but Claude Code loads the file by walking up the folders,
@@ -1304,7 +1268,7 @@ def gone_file(home, clone, rel, rec):
         if git_says(blob_is_own(clone, ":" + NAME, own), "the index"):
             return index_over_head_line(clone, rel, rec, committed, prefix)
     except GitFailed as e:
-        fail_line(clone, "%s%s; the record entry is kept; check the clone with git status, then run again" % (prefix, e))
+        fail_line(clone, "%s%s; the record entry is kept; %s, then run again" % (prefix, e, way_out(e, rec, rel, False)))
         return False
     if committed:
         rec.release(rel)

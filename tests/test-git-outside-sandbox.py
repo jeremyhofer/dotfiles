@@ -86,7 +86,6 @@ OPEN = {
     "its `status` and `ls-files` read worktrees": "worktree-removable",
     "its clean-up DELETES the worktrees that a record names, and a session can write that record: look at the "
     "folders before you start it": "seam-probe",
-    "its call is still open: the apply runs it in clones whose config a session can write": "local-context-sync",
 }
 # What stays outside and is no Python file of bin, so no call of it is read here.
 ELSEWHERE = {

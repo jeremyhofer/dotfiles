@@ -30,6 +30,16 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (`local-context-sync` asks `repo-read` and runs no git itself)
+
+No private-layer change. An apply starts `local-context-sync` outside a sandbox, and it ran git in clones
+whose config a sandboxed session can write. It now asks `repo-read name`, a new question for one file at
+the top of a checkout. In an ordinary checkout and a linked worktree it decides and prints as before.
+
+It now refuses a submodule, a clone made with `--separate-git-dir` and a `.git` that is a link. There
+it writes and removes nothing, names the folder in one line, and fails the run. Remove the text for such
+a clone from the private layer, or make it an ordinary clone. The line says when the record needs an edit.
+
 ## 2026-12-24 (`repo-read` asks git for the tools that run outside the sandbox; ACTION)
 
 A repository's own config can name a program, and git runs it. `fleet-canonicals`, its request runner,
