@@ -201,6 +201,10 @@ such as tmux-continuum's.
 set -g @continuum-restore 'off'   # this domain builds its starting session itself
 ```
 
+On Linux with Wayland, install `wl-clipboard`: tmux gives each copy to its `wl-copy`. Ghostty there
+refuses a copy that a program makes through the terminal (OSC 52), so without `wl-copy` a copy made in
+tmux doesn't leave it.
+
 ## SSH
 
 `~/.ssh/config` starts with `Include ~/.dotlocal/ssh/config`. ssh takes the FIRST value it finds for

@@ -30,6 +30,18 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (Ghostty on Linux no longer takes copies from programs; tmux uses `wl-copy`; ACTION)
+
+**ACTION, on a Linux machine with Wayland:** install `wl-clipboard`, if `command -v wl-copy` finds
+nothing. After the apply, reload tmux (prefix, then `r`) and Ghostty's configuration (Ctrl+Shift+comma).
+
+On sway, a copy that a program made through Ghostty (OSC 52) could make that Ghostty paste its own old
+text from then on. Ghostty now has `clipboard-write = deny` on Linux. Where `wl-copy` exists, tmux hands it
+each copy: from copy mode, a mouse drag, and a program's OSC 52. macOS does not change.
+
+**What stops working:** a copy by OSC 52 in a Ghostty window without tmux, for example from a program
+over SSH. Selecting with the mouse and Ctrl+Shift+C still work.
+
 ## 2026-12-24 (`swaylock` takes over when `hyprlock` ends without an unlock; ACTION)
 
 **ACTION, after the apply, on a Linux desktop that runs hypridle:** log out and in again. A running

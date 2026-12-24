@@ -421,9 +421,10 @@ exempt .verify-task-io.toml
 # Configuration and content deployed as is.
 exempt dot_claude/skills/** .claude/skills/*
 exempt dot_config/** private_Library/** private_dot_local/share/**
-exempt dot_editorconfig dot_ssh/** dot_tmux.conf dot_xbindkeysrc dot_xinitrc dot_Xresources.tmpl
+exempt dot_editorconfig dot_ssh/** dot_xbindkeysrc dot_xinitrc dot_Xresources.tmpl
 test-hook-doctor-wiring.py          private_dot_local/bin/executable_hook-doctor private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
 test-wt-bootstrap-husky.py          private_dot_local/bin/executable_wt-bootstrap
 test-wt-bootstrap-registry-env.py   private_dot_local/bin/executable_wt-bootstrap
 test-asks.py                        private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py dot_claude/tooling-reference.md private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_land
 test-fleet-stop.py                  private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl
+test-terminal-clipboard.py          dot_config/ghostty/config.tmpl .chezmoitemplates/ghostty.linux dot_tmux.conf

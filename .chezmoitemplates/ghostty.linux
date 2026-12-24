@@ -1,0 +1,6 @@
+
+# No program copies through Ghostty here (OSC 52). On sway, a copy that a program makes some time after
+# the last key press is refused by the compositor, and Ghostty (GTK, 1.4.0) isn't told. From then on it
+# pastes its own old text, whatever the clipboard holds. tmux copies with wl-copy instead (~/.tmux.conf).
+# Outside tmux a program can't copy, over SSH too. Selecting and Ctrl+Shift+C still work.
+clipboard-write = deny
