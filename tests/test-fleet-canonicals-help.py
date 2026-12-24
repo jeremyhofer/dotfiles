@@ -37,7 +37,7 @@ def chk(cond, label, detail=""):
     assert cond, "%s: %s" % (label, detail) if detail != "" else label
 
 
-USAGE_SHA256 = "aa6937b39588412e9d9efd774524f31e5498b77f169f8fe5cb137c2344940214"
+USAGE_SHA256 = "aa7897bcc5030dd20cf838211867ca11993b1ad43b67c909464d5307a32d3200"
 
 
 def _help_run(*args):
@@ -57,7 +57,7 @@ def test_help_forms_print_the_usage_on_stdout():
     # The text itself is the interface (callers and people read it), so it is pinned whole: the digest was that
     # of the usage the bash original printed, and a deliberate change to the help updates it with the text.
     digest = hashlib.sha256(first.encode("utf-8")).hexdigest()
-    chk(digest == USAGE_SHA256 and first.count("\n") == 695, "help prints the usage text the bash original printed",
+    chk(digest == USAGE_SHA256 and first.count("\n") == 690, "help prints the usage text the bash original printed",
         "help text differs from the pinned usage: sha256 %s, %d lines" % (digest, first.count("\n")))
     for args in ((), ("",), ("help",), ("-h",), ("--help",), ("help", "up"), ("-h", "--bogus")):
         rc, o, e = _help_run(*args)
@@ -85,8 +85,9 @@ def test_handoff_check_help_names_what_the_check_cannot_see():
                  "`stage` of an old text", "`handoff --set`",
                  "read the file that `handoff <name>` names"):
         chk(part in words, "the help of handoff --check says %r" % part, words)
-    # A start updates the checkout before this check (the help of `refresh` says so), so no update is a gap.
-    chk("do not check again" not in words, "the help of handoff --check names no update after the check", words)
+    # `up` updates before this check; `refresh` does not, and the help says so.
+    chk("`up` updates first" in words and "`refresh` updates after its check" in words,
+        "the help of handoff --check names the update of each start", words)
 
 
 def test_help_says_a_builder_commits_before_a_park():

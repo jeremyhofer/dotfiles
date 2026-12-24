@@ -30,32 +30,28 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-23 (`fleet-canonicals`: a start updates the checkout before the handoff check, not after it; nothing to do)
+## 2026-12-23 (`fleet-canonicals`: `up` updates the checkout before the handoff check, not after it; nothing to do)
 
 Nothing to do.
 
 A seat whose checkout holds the handoffs could start from text that nobody had checked. The update
-ran after the check, and could bring a revert of the handoff in. `up`, `refresh`, `init --up` and
-`resume-at` now update once, then check. `refresh` stops the old session only after that.
+ran after the check, and could bring a revert of the handoff in. `up`, `init --up` and `resume-at`
+now update once, then check.
 
-Before that stop, `refresh` also checks what the launch needs and the snapshot's age. The request
-queue's `refresh` refuses a seat that is then working. `init --up` exits nonzero for a seat that it
+After that update they also check what the launch needs. `init --up` exits nonzero for a seat that it
 does not start. A seat with no handoff file gets no update. Nor does one under a stop that
-`resume-at` obeys.
+`resume-at` obeys. `--dry-run` updates nothing and says so.
 
 One limit stays. Another seat's update can move the checkout that holds a seat's handoff, between
 the check and the moment the session reads it. So a seat does not always start from the checked
 text.
 
-The accepted cost: `refresh` can move the checkout and its declared worktrees under a session that
-still runs, also when it then refuses. A running test or server can read a mix of old and new files.
-Instructions, skills and hooks change on disk. Installed dependencies can stop matching the lockfile.
-Nothing tells the session.
+`refresh` is unchanged and has a hole. It checks, stops the old session, and only then updates, with
+no second check. So its update can bring in handoff text that nobody checked. For a seat that is
+running, `down` and then `up` checks after the update. For a seat that is not, `up` does.
 
-The update only fast-forwards, and it holds a tree with tracked changes. `--dry-run`
-updates nothing and says so.
-
-A start whose update fails now prints `the start goes on` where it printed `launching anyway`.
+A start by `up` or `init --up` whose update fails now prints `the start goes on` where it printed
+`launching anyway`.
 
 ## 2026-12-23 (`asks`: a seat's `--spoke-to-me` answer is a report to every other seat, not a yes; nothing to do)
 

@@ -4,9 +4,8 @@
 # dependencies = ["pytest==8.4.2"]
 # ///
 """Tests for the order of a seat's start in `fleet-canonicals`: the checkout is updated first, the handoff
-is checked after it, and nothing updates it a second time. What the start needs, and what the update can
-change while it runs, is checked before the old session is stopped. One limit no case here covers: another
-seat's update can move the checkout that holds this seat's handoff before its session reads it.
+is checked after it, and nothing updates it a second time. That is `up`, `resume-at` and `init --up`.
+`refresh` checks, stops, then updates and launches; its cases here hold it to that.
 
 Run: python3 tests/apply-suites.py run test-fleet-canonicals-update-order.py
  or: uv run --script tests/test-fleet-canonicals-update-order.py [-k <pattern>]
@@ -169,52 +168,33 @@ def w(fx):
 
 # ---- a revert of the handoff that the update brings in ----
 
-@pytest.mark.parametrize("verb,seat_runs", [("up", False), ("refresh", True), ("refresh", False)],
-                         ids=["up", "refresh-running", "refresh-not-running"])
-def test_a_revert_that_the_update_brings_in_is_checked_and_refused(w, verb, seat_runs):
+def test_a_revert_that_the_update_brings_in_is_checked_and_refused_by_up(w):
     w.history()
     w.upstream("HEAD")
-    if seat_runs:
-        w.running()
     assert "NEW ORIENTATION" in w.text()
-    r = w.run(verb, SEAT)
+    r = w.run("up", SEAT)
     assert "OLD ORIENTATION" in w.text(), "the update did not bring the revert in: %s" % r.out
     assert r.rc != 0 and "written BEFORE the session started" in r.out, "the old text passed: %s\n%s" % (r.out, w.lines())
-    assert w.kinds() == ["update"], "a refused start launches nothing and stops nothing: %s\n%s" % (w.lines(), r.out)
+    assert w.kinds() == ["update"], "a refused start launches nothing: %s\n%s" % (w.lines(), r.out)
 
 
-def test_refresh_force_updates_before_the_check_and_leaves_the_old_session_up_when_refused(w):
-    # The revert of the only park removes the file, which --force does not carry through.
-    w.git(w.fx.T, "init", "-q", "-b", "main", str(w.proj))
-    (w.proj / "README").write_text("x\n")
-    w.git(w.proj, "add", "README")
-    w.git(w.proj, "commit", "-q", "-m", "start")
-    w.session(w.fx.now - 3600)
-    w.park("THE PARK", w.fx.now - 600)
+def test_down_then_up_checks_what_the_update_brings_in(w):
+    """The way round the hole of `refresh` that `--help` names."""
+    w.history()
     w.upstream("HEAD")
     w.running()
-    r = w.run("refresh", "--force", "why", SEAT)
-    assert r.rc != 0 and "missing file" in r.out, r.out
-    assert w.kinds() == ["update"], "%s\n%s" % (w.lines(), r.out)
+    r = w.run("down", SEAT)
+    assert r.rc == 0 and w.kinds() == ["rm"], "%s\n%s" % (r.out, w.lines())
+    r = w.run("up", SEAT)
+    assert r.rc != 0 and "written BEFORE the session started" in r.out, r.out
+    assert w.kinds() == ["rm", "update"], "%s\n%s" % (w.lines(), r.out)
 
 
 # ---- one update for each start, in one order ----
 
-@pytest.mark.parametrize("flag", [(), ("--force", "why"), ("--stub", "why")], ids=["plain", "force", "stub"])
-def test_refresh_updates_checks_stops_and_starts_in_that_order(w, flag):
+def test_up_gets_one_update_before_its_check(w):
     w.history()
-    w.running()
-    r = w.run("refresh", *flag, SEAT)
-    assert r.rc == 0, r.out
-    assert w.kinds() == ["update", "rm", "launch"], "%s\n%s" % (w.lines(), r.out)
-    gate = {"--force": "FORCED", "--stub": "stub written"}.get(flag[0] if flag else "", "handoff  ")
-    assert r.out.index("stopping") > r.out.index(gate), "the check comes before the stop: %s" % r.out
-
-
-@pytest.mark.parametrize("verb", ["up", "refresh"])
-def test_a_seat_that_is_not_running_gets_one_update_before_its_check(w, verb):
-    w.history()
-    r = w.run(verb, SEAT)
+    r = w.run("up", SEAT)
     assert r.rc == 0, r.out
     assert w.kinds() == ["update", "launch"], "%s\n%s" % (w.lines(), r.out)
     assert r.out.index("handoff  ") < r.out.index("starting "), r.out
@@ -268,14 +248,9 @@ def test_init_up_checks_the_kickoff_after_the_update(w):
 
 # ---- no update ----
 
-@pytest.mark.parametrize("args,seat_runs", [(("up", SEAT), False), (("refresh", SEAT), True),
-                                            (("refresh", SEAT), False)],
-                         ids=["up", "refresh-running", "refresh-not-running"])
-def test_a_dry_run_updates_nothing_and_says_what_it_checked(w, args, seat_runs):
+def test_a_dry_run_of_up_updates_nothing_and_says_what_it_checked(w):
     w.history()
-    if seat_runs:
-        w.running()
-    r = w.run(*args, "--dry-run")
+    r = w.run("up", SEAT, "--dry-run")
     assert r.rc == 0 and "as it is before an update" in r.out, r.out
     assert w.lines() == [], w.lines()
 
@@ -323,21 +298,6 @@ def test_a_seat_that_is_skipped_or_refused_for_another_reason_gets_no_update(w, 
     assert "update proj" not in w.lines(), "%s\n%s" % (w.lines(), r.out)
 
 
-@pytest.mark.parametrize("seat_runs", [True, False], ids=["running", "not-running"])
-def test_a_start_queued_during_the_update_refuses_the_refresh_before_the_stop(w, seat_runs):
-    w.history()
-    if seat_runs:
-        w.running()
-    queue_up(w)
-    request = w.fx.T / "requests" / "director-canonical" / "q-1.request.json"
-    body = request.read_text()
-    request.unlink()
-    w.update.write_text(w.update.read_text() + "open(%r, 'w').write(%r)\n" % (str(request), body))
-    r = w.run("refresh", SEAT)
-    assert r.rc != 0 and "the request queue is about to start" in r.out, r.out
-    assert w.kinds() == ["update"], "%s\n%s" % (w.lines(), r.out)
-
-
 def test_a_refresh_of_its_own_session_moves_nothing(w):
     w.history()
     w.running()
@@ -360,7 +320,7 @@ def test_a_refresh_refused_for_a_doubted_process_moves_nothing(w):
     assert r.rc != 0 and "may still be running" in r.out and w.lines() == [], "%s\n%s" % (r.out, w.lines())
 
 
-# ---- what the update changes is checked before the stop ----
+# ---- what the update changes is checked before a start of `up` and `init --up` ----
 
 def during_update(w, code):
     """The `fleet-repo` stand-in also runs CODE, as though the update had brought its effect in."""
@@ -388,10 +348,6 @@ def gone(w, seat, key):
     redeclare(w, seat, line, "")
 
 
-def added(w, seat, lines):
-    redeclare(w, seat, "    canonicalLaunchModel:", lines + "    canonicalLaunchModel:")
-
-
 def elsewhere(w, seat):
     redeclare(w, seat, "canonicalMachines: [%s]" % T.HOST, "canonicalMachines: [some-other-host]")
 
@@ -401,29 +357,10 @@ CHANGES = {
     "identity": (lambda w: gone(w, SEAT, "canonicalIdentity"), "canonicalIdentity"),
     "folder": (lambda w: redeclare(w, SEAT, "canonicalLaunchDir: proj", "canonicalLaunchDir: nowhere"),
                "launch folder"),
-    "model": (lambda w: gone(w, SEAT, "canonicalLaunchModel"), "not a canonical declared"),
-    "duties": (lambda w: added(w, SEAT, "    canonicalRole: independent\n    canonicalDuties: nope.md\n"), "nope.md"),
-    "settings": (lambda w: added(w, SEAT, "    canonicalLaunchSettings: nope.json\n"), "nope.json"),
-    "fragment": (lambda w: writes(w, w.fx.T / "no-launch-env", "not a pair\n"), "is not KEY=VALUE"),
 }
 
 
-@pytest.mark.parametrize("flag", [(), ("--force", "why"), ("--stub", "why")], ids=["plain", "force", "stub"])
 @pytest.mark.parametrize("change,said", list(CHANGES.values()), ids=list(CHANGES))
-def test_refresh_refuses_before_the_stop_what_the_update_made_unlaunchable(w, change, said, flag):
-    w.history()
-    w.running()
-    pointer = w.fx.state / (SEAT + ".handoff")
-    before = pointer.read_text()
-    change(w)
-    r = w.run("refresh", *flag, SEAT)
-    assert r.rc != 0 and said in r.out and "Refusing to stop" in r.out, "rc %s\n%s\n%s" % (r.rc, r.out, w.lines())
-    assert w.kinds() == ["update"], "the old session stays up: %s\n%s" % (w.lines(), r.out)
-    assert pointer.read_text() == before, "a refused refresh replaces no pointer: %s" % r.out
-
-
-@pytest.mark.parametrize("change,said", [CHANGES[k] for k in ("machines", "identity", "folder")],
-                         ids=["machines", "identity", "folder"])
 def test_up_refuses_and_says_what_the_update_made_unlaunchable(w, change, said):
     w.history()
     change(w)
@@ -452,73 +389,6 @@ def test_init_up_of_a_listed_seat_refuses_and_writes_no_pointer(w):
     r = w.run("init", "--up", "theta-canonical")
     assert r.rc != 0 and "listed" in r.out, "rc %s\n%s" % (r.rc, r.out)
     assert w.lines() == [] and not (w.fx.state / "theta-canonical.handoff").exists(), "%s\n%s" % (w.lines(), r.out)
-
-
-# ---- the snapshot's age ----
-
-@pytest.mark.parametrize("seat_runs", [True, False], ids=["running", "not-running"])
-def test_a_snapshot_that_goes_stale_during_the_update_refuses_the_refresh_before_the_stop(w, seat_runs):
-    w.history()
-    if seat_runs:
-        w.running()
-    writes(w, w.fx.T / "sessions.json", json.dumps({"version": 1, "takenAt": w.fx.now - 999999, "seats": {}}) + "\n")
-    r = w.run("refresh", SEAT)
-    assert r.rc != 0 and "fleet-canonicals: refresh: the session snapshot is" in r.out, "rc %s\n%s" % (r.rc, r.out)
-    assert w.kinds() == ["update"], "%s\n%s" % (w.lines(), r.out)
-
-
-# ---- the seat's activity, read again after the update ----
-
-def turn(w, *entries):
-    """Append main-thread entries to the running session's transcript."""
-    d = w.fx.ftd / "".join(c if c.isascii() and c.isalnum() else "-" for c in os.path.realpath(w.proj))
-    return d / (SID + ".jsonl"), "".join(json.dumps(dict(e, isSidechain=False, timestamp=T.iso(w.fx.now - 1800)),
-                                                    separators=(",", ":")) + "\n" for e in entries)
-
-
-def idle_seat(w):
-    w.history()
-    w.running()
-    path, text = turn(w, {"type": "assistant", "message": {"stop_reason": "end_turn", "content": []}})
-    path.write_text(path.read_text() + text)
-
-
-def a_turn_begins(w):
-    path, text = turn(w, {"type": "user", "message": {"content": "go"}})
-    during_update(w, "open(%r, 'a').write(%r)" % (str(path), text))
-
-
-def the_row_reads_working(w):
-    writes(w, w.agents, w.agents.read_text().replace('"state": "done"', '"state": "working"')
-           .replace('"status": "idle"', '"status": "busy"'))
-
-
-RUNNER = {"FLEET_VERB_FROM_RUNNER": "1"}
-
-
-@pytest.mark.parametrize("begins", [a_turn_begins, the_row_reads_working], ids=["transcript", "listing"])
-def test_the_runners_refresh_refuses_a_seat_that_began_work_during_the_update(w, begins):
-    idle_seat(w)
-    begins(w)
-    r = w.run("refresh", SEAT, env=RUNNER)
-    assert r.rc != 0 and "is working" in r.out and "Refusing to stop" in r.out, "rc %s\n%s" % (r.rc, r.out)
-    assert w.kinds() == ["update"], "%s\n%s" % (w.lines(), r.out)
-
-
-def test_the_runners_refresh_of_a_seat_still_idle_goes_on(w):
-    idle_seat(w)
-    r = w.run("refresh", SEAT, env=RUNNER)
-    assert r.rc == 0 and w.kinds() == ["update", "rm", "launch"], "%s\n%s" % (r.out, w.lines())
-
-
-def test_a_persons_refresh_gives_its_notice_of_work_that_began_during_the_update(w):
-    idle_seat(w)
-    w.fx.live_holder(T.P1, SEAT, SID)
-    record = w.fx.pids / ("%s.json" % T.P1)
-    writes(w, record, record.read_text().replace('"status": "idle"', '"status": "shell"'))
-    r = w.run("refresh", SEAT)
-    assert "tasks    %s" % SEAT in r.out, "rc %s\n%s" % (r.rc, r.out)
-    assert r.rc == 0 and w.kinds() == ["update", "rm", "launch"], "a person's run is not refused: %s\n%s" % (r.out, w.lines())
 
 
 # ---- no update of a seat already seen to be refused or held ----
@@ -550,16 +420,56 @@ def test_resume_at_updates_no_seat_once_a_stop_holds(w):
     assert w.lines() == ["update theta"], "the seat after the stop is not updated: %s\n%s" % (w.lines(), r.out)
 
 
-# ---- the timing line ----
+# ---- `refresh` does what it did before this change ----
 
-def test_the_timing_line_of_refresh_counts_its_own_checks(w):
+# EXPECTED is what the tool of commit 2d86920 did in these same cases: its events, its exit status and
+# the lines that give the result. `refresh` checks, stops, then updates and launches, so what the update
+# changes in the declaration reaches the launch unchecked.
+
+def results(r):
+    return [" ".join(l.split()) for l in r.out.splitlines()
+            if l.startswith(("REFUSED", "FAILED", "started ", "fleet-canonicals:", "starting "))]
+
+
+def folder_arrives(w):
+    """The seat is declared to start in a folder that only the update makes."""
+    record = w.fx.T / "rec.yaml"
+    was = block(SEAT)
+    record.write_text(record.read_text().replace(was, was.replace("canonicalLaunchDir: proj",
+                                                                  "canonicalLaunchDir: proj/sub")))
+    during_update(w, "os.makedirs(%r, exist_ok=True)" % str(w.proj / "sub"))
+    # Its earlier session is filed under that folder.
+    filed = [d for d in w.fx.ftd.iterdir() if (d / (SID + ".jsonl")).exists()][0]
+    filed.rename(filed.with_name(filed.name + "-sub"))
+
+
+SAME_AS_BEFORE = dict((k, v[0]) for k, v in CHANGES.items())
+SAME_AS_BEFORE["folder-arrives"] = folder_arrives
+
+RUNNING, OFF = (["rm", "update", "launch"], 0), (["update", "launch"], 0)
+
+
+def started(folder):
+    return ["starting delta-canonical %s (fable)" % folder, "started 1"]
+
+
+EXPECTED = {}
+for _case in SAME_AS_BEFORE:
+    _folder = "proj/sub" if _case == "folder-arrives" else "proj"
+    EXPECTED[_case, True] = (*RUNNING, started(_folder))
+    EXPECTED[_case, False] = (*OFF, started(_folder))
+
+
+@pytest.mark.parametrize("seat_runs", [True, False], ids=["running", "not-running"])
+@pytest.mark.parametrize("case", list(SAME_AS_BEFORE))
+def test_refresh_does_what_it_did_before(w, case, seat_runs):
     w.history()
-    slow = w.script("slow-all", "#!/bin/sh\nsleep 2\ncat %s\n" % w.agents)
-    during_update(w, "import time\ntime.sleep(5)")
-    r = w.run("refresh", SEAT, env={"FLEET_AGENTS_JSON_ALL_CMD": slow})
-    assert r.rc == 0, r.out
-    checks, checkout = r.out.split("launched %-23s checks " % SEAT)[1].split("s, ")[:2]
-    assert 2.0 <= float(checks) < 5.0 and float(checkout.split()[-1]) >= 5.0, r.out
+    if seat_runs:
+        w.running()
+    SAME_AS_BEFORE[case](w)
+    r = w.run("refresh", SEAT)
+    got = (w.kinds(), r.rc, results(r))
+    assert got == EXPECTED[case, seat_runs], "%r\n%s\n%s" % (got, r.out, w.lines())
 
 
 if __name__ == "__main__":

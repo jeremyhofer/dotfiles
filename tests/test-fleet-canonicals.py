@@ -2562,7 +2562,7 @@ def test_resume_applies_the_launch_fragment_to_every_launch(fx, rs):
         "resume over SSH on Linux does not read the launch fragment (control)", "the fragment reached a launch over SSH: %s" % r.out)
 
 
-# Every launch, wake and fork of a seat brings the seat's project up to date first, a start before its
+# Every launch, wake and fork of a seat brings the seat's project up to date first, `up` before its
 # handoff check (tests/test-fleet-canonicals-update-order.py): `fleet-repo update --batch --project
 # <project>`, run from the seat's launch directory. It never stops the start: a hold, a failure or a
 # missing tool is said on the tool's own lines and the start goes on, since a stale tree beats no seat.
