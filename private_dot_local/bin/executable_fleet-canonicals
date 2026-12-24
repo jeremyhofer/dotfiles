@@ -1792,6 +1792,16 @@ def stopped_next(name: str, rows) -> str:
     return "the handoff gate cannot tell which serves: %s" % ", or ".join(ways)
 
 
+def snapshot_shows_listed(name: str) -> bool:
+    """Whether the snapshot, which snapshot_gate has found fresh and which reads NAME live, also shows that
+    the sessions list outside every sandbox names it: `listed` true, one process, and a `takenAt` that is not
+    ahead of this clock. Anything else is doubt."""
+    seat = seat_entry(name)
+    pids = seat.get("pids") if isinstance(seat, dict) else None
+    return (isinstance(pids, list) and len(pids) == 1 and seat.get("listed") is True
+            and int(snapshot_taken() or 0) <= int(time.time()))
+
+
 def report_line(name: str, rows) -> str:
     mine = [r for r in (rows or []) if isinstance(r, dict) and r.get("name") == name]
     if rows is None:
@@ -1800,8 +1810,11 @@ def report_line(name: str, rows) -> str:
     if count == 0:
         sst, swhy = snapshot_seat(name)
         if sst == "live":
-            return "%-28s LIVE-UNLISTED (%s; the sessions list here omits it)%s" % (
-                name, swhy, snapshot_context(name) + snapshot_version(name) + unlisted_user_active(name))
+            parts = snapshot_context(name) + snapshot_version(name) + unlisted_user_active(name)
+            # A sandbox's list omits seats that run, so there the snapshot's own listing decides.
+            if in_sandbox() and snapshot_shows_listed(name):
+                return "%-28s OK        (from the session snapshot; the sessions list here omits it)%s" % (name, parts)
+            return "%-28s LIVE-UNLISTED (%s; the sessions list here omits it)%s" % (name, swhy, parts)
         if sst == "unknown":
             return "%-28s UNKNOWN (%s)" % (name, swhy)
         # Not MISSING: `up` reads that word as absent, and a stopped seat's old row would remain.

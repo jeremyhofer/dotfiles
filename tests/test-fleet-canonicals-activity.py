@@ -72,6 +72,78 @@ def got(entry):
     return entry.get("activity"), entry.get("activitySince")
 
 
+# ================================================================= a seat that the sandbox's list omits
+
+SANDBOX = {"SANDBOX_RUNTIME": "1"}
+OTHERS = ("beta-canonical", "gamma-canonical", "director-canonical")
+
+
+def omitted(fleet, state="live", age=5, **seat):
+    """A fresh snapshot of SEAT as a live, listed seat (SEAT's keys replace these), with SEAT left out of
+    the sessions list and every other seat in it."""
+    for name in OTHERS:
+        fleet.live_row(name[:4] + "0000", name, "idle", "s-" + name)
+    entry = {"listed": True, "pids": [PID], "sessionIds": ["s-a"], "claudeVersions": ["1.2.3"],
+             "context": {"tokens": 50000, "window": 200000, "percent": 25.0}, "activity": "working",
+             "activitySince": int(time.time()) - 125}
+    entry.update(seat)
+    fleet.write_snapshot(age, SEAT, state, "pid 9 (fixture)", **entry)
+
+
+def sandboxed_status(fleet, env=SANDBOX):
+    r = fleet.fc("status", env=env)
+    return r, next((line for line in r.out.splitlines() if line.startswith(SEAT)), "")
+
+
+def test_status_in_a_sandbox_reads_ok_from_the_snapshot_for_an_omitted_seat(fleet):
+    omitted(fleet)
+    r, line = sandboxed_status(fleet)
+    assert line.split()[1] == "OK" and "session snapshot" in line and "LIVE-UNLISTED" not in r.out, r.out
+    for part in ("context 25.0% (50k of 200k)", "claude 1.2.3", "user-active ?"):
+        assert part in line, r.out
+    assert line.endswith("  working 2m") and r.status == 0, r.out
+
+
+@pytest.mark.parametrize("seat", [
+    {"listed": False}, {"listed": None}, {"listed": "true"}, {"listed": 1},
+    {"pids": []}, {"pids": None}, {"pids": [PID, PID + 1]}, {"age": -600},
+], ids=["unlisted", "no-listed", "listed-a-string", "listed-a-number", "no-pid", "no-pids", "two-pids",
+        "taken-in-the-future"])
+def test_status_in_a_sandbox_keeps_live_unlisted_in_any_doubt(fleet, seat):
+    omitted(fleet, **seat)
+    r, line = sandboxed_status(fleet)
+    assert line.split()[1] == "LIVE-UNLISTED" and r.status == 1, r.out
+
+
+@pytest.mark.parametrize("state, word", [("unknown", "UNKNOWN"), ("dead", "MISSING")])
+def test_status_in_a_sandbox_never_reads_ok_for_a_seat_not_read_live(fleet, state, word):
+    omitted(fleet, state=state)
+    r, line = sandboxed_status(fleet)
+    assert line.split()[1] == word and r.status == 1, r.out
+
+
+def test_status_outside_a_sandbox_keeps_live_unlisted(fleet):
+    omitted(fleet)
+    r, line = sandboxed_status(fleet, env={})
+    assert line.split()[1] == "LIVE-UNLISTED" and r.status == 1, r.out
+
+
+def test_status_refuses_a_stale_snapshot_in_a_sandbox(fleet):
+    omitted(fleet, age=100)
+    r, line = sandboxed_status(fleet)
+    assert r.status != 0 and line == "" and "old" in r.out, r.out
+
+
+def test_the_other_verbs_still_treat_an_omitted_seat_as_running(fleet):
+    omitted(fleet)
+    r = fleet.fc("up", "--dry-run", SEAT, env=SANDBOX)
+    assert "REFUSED %-24s the session snapshot shows it running" % SEAT in r.out, r.out
+    assert "would start" not in r.out, r.out
+    for verb in ("down", "refresh"):
+        r = fleet.fc(verb, "--dry-run", SEAT, env=SANDBOX)
+        assert r.status != 0 and "request %s %s" % (verb, SEAT) in r.out, r.out
+
+
 # ================================================================= the rules, first match wins
 
 def test_no_live_record_is_unknown(fleet):
