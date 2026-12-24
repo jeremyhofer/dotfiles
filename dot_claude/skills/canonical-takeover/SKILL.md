@@ -141,6 +141,10 @@ Each acts on the list of live sessions, and inside a session's sandbox that list
   it acts, unless `--dry-run`: request it. A bare `up` skips a seat with autostart off
   (`canonicalAutostart`; shown `off (on demand)`). An unknown name is refused, not treated as "no
   filter".
+- In a sandbox, a seat that the list omits reads `OK (from the session snapshot; ...)` when a fresh
+  snapshot shows it live, listed and run by one process. It runs: do not start or delete it.
+  `LIVE-UNLISTED` also means that it runs. `blocked 12m, no reason recorded` claims no open prompt.
+- The request runner alerts once when the snapshot is missing or over 10 minutes old.
 - For a stopped seat, `status` and `up` name what to run, by the handoff gate. It may be `refresh`,
   `resume`, or the `handoff --set` that corrects the pointer. Run the command as the line gives it.
   Outside a sandbox, a seat that the list lacks gets "retry after the next snapshot" for a refresh.

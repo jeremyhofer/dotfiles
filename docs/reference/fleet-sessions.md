@@ -671,9 +671,29 @@ that could have could not be read). Every field of those Claude Code files is re
 they are undocumented, and a field missing on an older version reads as no evidence, not as dead.
 The verb refuses inside a sandbox, where it would report hidden sessions as dead.
 
+**A run has a limit.** One run took 31 to 169 seconds on a loaded machine with 29 seats, and a hung
+one would hold the timer. So a run past `snapshot-run-limit` (240 seconds) is ended with every process
+in its process group. It leaves the old snapshot, prints one line and exits 1. A program that leaves
+the group to run as a daemon is not ended. The Linux unit ends a run at 300 seconds.
+
+**A snapshot that stops is reported** by the request runner, a job of its own, at each pass. A
+snapshot that is missing, unreadable, or more than 10 minutes old or ahead of the clock counts.
+Two passes at least 60 seconds apart must both see it. So the pass that follows a wake sends nothing.
+A first snapshot after a wake that takes more than a minute can still be reported. Two sights more
+than 5 minutes apart start over. One message per outage
+goes to the alert hook (`~/.config/dotfiles/alert`); without a hook the runner's log has the line.
+The hook runs beside the queue and is ended after 30 seconds. One that exits non-zero is tried three
+times in all. The next fresh snapshot ends the outage. The mark is
+`$FLEET_STATE/snapshot-watch.json`, which every seat may write, so it is no more proof than the
+snapshot. A machine that runs no request runner reports nothing.
+
 `status`, `up` and `clean` use a snapshot no older than `snapshot-max-age` (45 seconds): a live seat
 the listing omits reads `LIVE-UNLISTED`, an unknown one `UNKNOWN (<why>)` and never `MISSING`, and
-`up` refuses to start either. A seat it reads dead while a pid record started after the snapshot reads
+`up` refuses to start either. A sandbox's list omits seats that run. So there a live seat reads
+`OK (from the session snapshot; ...)` instead, where the snapshot shows it `listed: true` with one
+process. A snapshot dated ahead of the clock does not count. In any other case, and outside a
+sandbox, the seat stays `LIVE-UNLISTED`. `up`, `down` and `refresh` go by the snapshot's state. So
+both words name a running seat to them. A seat it reads dead while a pid record started after the snapshot reads
 `STARTING`, and from inside a sandbox a declared seat the fresh snapshot lacks reads `UNKNOWN`, since the
 direct reads there cannot see other sessions' processes. A stale snapshot makes them refuse, naming the timer. A missing one
 (the timer not enabled yet) gives a one-line note and the direct reads these verbs made before. The
@@ -698,7 +718,7 @@ seat's line with both, such as `idle 34m`. The first row that matches a process 
 | `idle`, with no transcript and no subagent transcript: it has run no turn | `unknown`, with no cause named |
 | any status but `waiting`, `busy`, `shell` and `idle`, or none | `unknown` |
 | a subagent transcript that cannot be read | `unknown` |
-| `waiting` | `blocked` (a permission prompt or an open question); `waitingFor` is kept as one short line |
+| `waiting` | `blocked` (a permission prompt or an open question); `waitingFor` is kept as one short line, and without one `status` says `no reason recorded` |
 | `busy`, `idle` or `shell`, with a missing or unreadable transcript, or a newest line that cannot be parsed or is longer than 512 KB | `unknown` |
 | `busy`, the turn ended | `tasks`: a subagent of the seat still runs |
 | `busy`, the turn not ended | `working` |

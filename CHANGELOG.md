@@ -30,6 +30,19 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (`fleet-canonicals`: what `status` says of a seat, and a snapshot that hangs or stops; ACTION on Linux where the snapshot timer runs)
+
+**ACTION, on Linux where `fleet-canonicals-snapshot.timer` is enabled:** after the apply, run
+`systemctl --user daemon-reload`, or log in again. Until then systemd ends a snapshot run after 30
+seconds. On macOS there is nothing to do.
+
+- In a sandbox, a live seat that the sessions list omits now reads `OK (from the session snapshot;
+  ...)` when the snapshot shows it listed. It read `LIVE-UNLISTED` and `status` exited 1.
+- A blocked seat with no recorded reason now reads `blocked 12m, no reason recorded`.
+- A `snapshot` run past `snapshot-run-limit` (240 seconds) ends itself and keeps the old snapshot.
+- The request runner now reports a snapshot that is missing or over 10 minutes old, once per outage.
+  The report goes through `~/.config/dotfiles/alert` where a machine has that hook.
+
 ## 2026-12-23 (`fleet-canonicals`: advice that runs for its reader; two more reasons to keep a row; nothing to do)
 
 Nothing to do.

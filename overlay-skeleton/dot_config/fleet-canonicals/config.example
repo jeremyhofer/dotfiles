@@ -17,6 +17,11 @@
 # branch contained in another one doesn't count (default 2).
 # unlanded-limit = 2
 #
+# snapshot-run-limit: the seconds a `fleet-canonicals snapshot` run may take before it ends itself
+# (default 240). A loaded machine with many seats can take minutes. On Linux the unit ends a run at
+# 300 whatever this says.
+# snapshot-run-limit = 240
+#
 # idle-wake-seats: the seats whose `fleet-wait` names the seats that are idle with no reason, or blocked
 # (names with spaces or commas between). Unset, the director. Empty, no seat.
 # idle-wake-seats = director-canonical
