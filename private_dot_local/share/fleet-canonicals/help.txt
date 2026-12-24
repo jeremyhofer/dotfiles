@@ -132,9 +132,18 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     the seat is stopped. A row for which no process is found, or whose listed pid was gone
                     before the stop, is deleted only when each pid record was read (one of a process that
                     is gone may be passed over) and the daemon roster, where there is one, was read and
-                    lists no worker for it. After a process was stopped, the roster gets 15 seconds to drop
-                    the session, the records are then read again, and a row it still lists, or a roster
-                    that cannot be read, keeps the row. A record that cannot be read is read again for a
+                    lists no worker for it. After a process was stopped, an entry is judged by its
+                    `replPid`, the session's own process, or with none by its `pid`, the parent that
+                    holds its terminal. That process has ended: the entry is stale, and nothing is
+                    waited for (with a /proc and a start time, another start time is another program). An
+                    entry whose process runs, or that names none, has until 5.5 seconds after the signal
+                    to go. The daemon starts a signaled session again 10 seconds after the signal unless
+                    `claude rm` ran first, so the wait ends early enough for `claude rm` to run before 8.
+                    A row the roster still lists, or a roster that cannot be read, keeps the row. After a
+                    wait, or a stop that took longer, the records and then the roster are read once more,
+                    so a session that came back keeps its row. One line says when the roster listed the
+                    session and then let it go, after how long, and whether the entry named a pid. A
+                    record that cannot be read is read again for a
                     moment, before anything is stopped. A process that only its start time, against the
                     record's startedAt, calls another program's keeps the row, in doubt. A row kept for
                     the roster names `claude rm`; one kept for a record or a holder says what ends that.
@@ -158,7 +167,12 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     the declared launch before stopping anything, so a name it cannot start
                     is a name it will not stop. Refuses when the target is the session you
                     are running it from, and, like `down`, inside a sandbox. A session that it could
-                    not stop keeps its row, and nothing is started. A name that is NOT running is
+                    not stop keeps its row, and nothing is started. Before any signal, it refuses where
+                    a live process is listed and the daemon roster exists but cannot be read (it is
+                    read again for a moment), or the row has no session id to look up in it. Where it
+                    signaled a process and did not start the seat, its last line is the command that
+                    does: the same `refresh` from a terminal, a `request refresh` where the request
+                    queue's runner ran it. A name that is NOT running is
                     launched rather than
                     refused -- the handoff gate still applies (run once, here; `up` skips its
                     own for this call), never a way around it. A seat that the sessions list lacks and

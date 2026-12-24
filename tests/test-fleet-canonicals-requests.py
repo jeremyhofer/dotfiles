@@ -61,6 +61,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -4036,6 +4037,36 @@ def test_serve_refresh_fails_loudly_when_another_process_still_holds_the_name(fl
     fleet.expect("r-rf", "failed", "", "a refresh whose name another live process still holds after the stop fails")
     assert "was stopped but a live process still holds the name" in fleet.result("r-rf", "output"), \
         "...saying the stop took but another process still holds the name: %s" % fleet.result("r-rf", "output")
+
+
+def test_the_request_a_stopped_refresh_prints_brings_the_seat_up(fleet, monkeypatch):
+    """A served refresh that stopped the seat and kept its row for the roster ends with a request. Once the
+    roster has cleared, that request, run as printed and served, starts the seat."""
+    proc = subprocess.Popen([shutil.which("sleep"), "300"])
+    threading.Thread(target=proc.wait, daemon=True).start()
+    try:
+        fleet.live_row("rl000001", "alpha-canonical", "idle", "s-rl"); fleet.transcript("s-rl", "ended")
+        fleet.pid_for(proc.pid, "alpha-canonical", "s-rl", "idle")
+        fleet.roster.write_text(json.dumps({"workers": {"w": {"sessionId": "s-rl"}}}))
+        monkeypatch.setenv("FLEET_ROSTER_WAIT", "1")
+        fleet.plant("r-rl", "refresh", "alpha-canonical", "director-canonical")
+        fleet.serve()
+        fleet.expect("r-rl", "failed", "", "the roster still lists the stopped session")
+        assert proc.wait(timeout=10) is not None and "--bg" not in fleet.claude_calls(), "stopped, not started"
+    finally:
+        proc.kill()
+    last = fleet.result("r-rl", "output").rstrip("\n").split("\n")[-1].strip()
+    words = shlex.split(last)
+    assert words[:2] == ["fleet-canonicals", "request"], "the last line is a request: %s" % fleet.result("r-rl", "output")
+    fleet.roster.write_text('{"workers":{}}')
+    (fleet.pids / ("%s.json" % proc.pid)).unlink(missing_ok=True)     # Claude Code removes it when its process ends
+    r = fleet.request(*words[2:])
+    assert r.status == 0, r
+    before = {p.name for p in fleet.queued()}
+    fleet.serve()
+    rid = min(before)[: -len(".request.json")]
+    fleet.expect(rid, "done", "", "the printed request is served")
+    assert "--bg" in fleet.claude_calls(), "and the seat comes up: %s" % fleet.claude_calls()
 
 
 # live-process: a live process holds the name while the sessions list has no live row for it

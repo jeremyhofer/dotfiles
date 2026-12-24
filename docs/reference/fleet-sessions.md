@@ -635,10 +635,42 @@ session keeps the row too, under any name, and is looked for again after the sto
 After a stop, the daemon roster is asked for the row's session:
 
 - It does not list the session, or there is no roster: nothing is waited for.
-- It lists the session: the verb waits up to 15 seconds for the entry to go, then reads the pid
-  records again.
+- It lists the session, in an entry whose process has ended: the entry is stale. Nothing is waited
+  for, and the row is deleted.
+- It lists the session in an entry whose process runs, or that names none. The verb waits for the
+  entry to go until 5.5 seconds after the signal. A live pid that cannot be told from the worker is
+  taken as the worker's.
 - The entry stays, or the roster cannot be read: the row is kept. The line says that the process
-  ended, and names `claude rm <id>`.
+  ended, and names `claude rm <id>`. For `refresh` it also says that a second one works once the
+  roster has cleared.
+
+An entry names two processes. `replPid`, started at `replProcStart`, is the session's own, the one
+its pid record names. `pid`, started at `procStart`, is the parent that holds its terminal. The
+entry is judged by `replPid`, and by `pid` only where there is no `replPid`, as at a cold start. The
+parent outlives the session by up to about 5 seconds, so it says nothing where `replPid` is there.
+The process has ended when no process has the number, or it is a zombie. With a `/proc` and a start
+time in the entry, it has also ended when the start times differ. Another program then holds the
+number. The entry also holds the session's secrets. No output prints more of it than the session id.
+
+The daemon starts a signaled session again 10 seconds after the signal, under the same session id.
+It does not where `claude rm` has deleted its row first (measured, Claude Code 2.1.358). Until then the entry names
+the ended processes. So the wait is counted from the signal, and `claude rm` runs before 8 seconds.
+After a wait, or a stop that took longer than 5.5 seconds, both sources are read once more. The pid
+records come first, then the roster, last before `claude rm`. A session that came back keeps its row. A kept row is one
+the daemon may start again, so look before you delete it.
+
+Where the roster listed the session and then let it go, one line says so. It gives the seconds
+waited and whether the entry named a pid.
+
+`refresh` looks before it sends a signal. Where a live process is listed, it refuses and stops
+nothing in two cases. The roster exists but cannot be read, after a moment's wait for a half-written
+file. Or the roster exists and the row has no session id. `down` and `dedupe` stop the process in
+both cases, and keep the row.
+
+Where `refresh` signaled a process and did not start the seat, its last line is the command that
+starts it. Run it once the cause named above it has cleared. From a terminal it is the same `refresh`. Where the
+request queue's runner ran it, it is a `request refresh`, in the requester's name, with the same
+launch override. A message the first request carried is not repeated.
 
 A pid record that cannot be read is read again for a moment. It is looked for before anything is
 stopped. A process that only the estimate from `startedAt` calls another program's keeps the row, and

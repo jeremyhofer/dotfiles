@@ -3277,7 +3277,11 @@ def wait_seconds(var: str, default: float) -> float:
 
 
 RECORD_WAIT = 2.0
-ROSTER_WAIT = 15.0
+# The daemon starts a signaled session again, under the same session id, 10 s after the signal unless `claude rm`
+# has deleted its row (measured, Claude Code 2.1.358); until then its roster entry names the ended processes. So
+# the roster is waited for only until ROSTER_WAIT after the first signal, never for a set time of its own: what a
+# half-written pid record can then add (RECORD_WAIT) still leaves `claude rm` before 8 s.
+ROSTER_WAIT = 5.5
 
 
 def scan_settled(q) -> tuple:
@@ -3304,31 +3308,63 @@ def doubt_line(pids: list, record: str) -> str:
             "run this again" % (", ".join(pids), listed, record))
 
 
-def roster_after_stop(name: str, ident: str, pid: str, rows: list) -> str:
+def roster_after_stop(name: str, ident: str, pid: str, rows: list, verb: str, signaled: float) -> str:
     """Why row IDENT must still be kept after a stop, else "". The daemon roster may show a worker with no pid
-    record yet; its entry for the stopped one can lag, so it gets ROSTER_WAIT."""
+    record yet; its entry for the stopped one can lag, so it is waited for until ROSTER_WAIT after SIGNALED,
+    the time of the first signal. An entry whose process has ended is that lagging one, and is not waited for
+    (the queue's worker_ended: a process just stopped has ended). Where the roster did list the session and then
+    let it go, one line says so. After a wait, or a stop that took longer than ROSTER_WAIT, the pid records and
+    then the roster are read once more, last before the caller's `claude rm`: the session may be back."""
     q = queue_module()
     if q is None and not os.path.lexists(os.environ.get("FLEET_DAEMON_ROSTER")
                                          or os.path.expanduser("~/.claude/daemon/roster.json")):
         return ""
-    why = unproven_end(ident)
+    own = str(SESSION_OF.get(ident) or "")
+
+    def look() -> tuple:
+        if q is None:
+            return unproven_end(ident), []
+        entries: list = []
+        return q.unread_evidence(own, entries) or "", entries
+
+    began = time.monotonic()
+    why, entries = look()
+    first = entries         # the entries as the roster first showed them
+    end = signaled + wait_seconds("FLEET_ROSTER_WAIT", ROSTER_WAIT)
+    waited = False
+    while own and why and time.monotonic() < end:     # with no session id there is nothing to wait for
+        waited = True
+        time.sleep(max(0.0, min(0.5, end - time.monotonic())))
+        why, entries = look()
+        first = first or entries
+    took = time.monotonic() - began if waited else 0.0
+    if waited or why or time.monotonic() >= end:
+        again = kept_by(name, ident, pid, rows, was_dead=False)
+        if again:
+            return again
+        why, entries = look()
+        first = first or entries
+    if first and not why:
+        named = [q.worker_pid(e) for e in first if q.worker_pid(e) is not None]
+        out("  daemon roster: it listed session %s after the stop, in an entry that named %s pid; %s after %.1fs%s\n"
+            % (own, "a" if named else "no",
+               "judged stale" if entries else "the entry cleared", took,
+               ", as its process has ended" if entries else ""))
     if not why:
         return ""
-    own = str(SESSION_OF.get(ident) or "")
-    end = time.monotonic() + wait_seconds("FLEET_ROSTER_WAIT", ROSTER_WAIT)
-    while own and why and time.monotonic() < end:     # with no session id there is nothing to wait for
-        time.sleep(0.5)
-        why = unproven_end(ident)
-    again = kept_by(name, ident, pid, rows, was_dead=False)
-    if again:
-        return again
-    return not_shown(why, own, ident) if why else ""
+    line = not_shown(why, own, ident)
+    if verb == "refresh" and q is not None and own and "the daemon roster" in why:
+        line += ". Or run it again: a second `refresh` works once the roster has cleared"
+    return line
 
 
 def not_shown(why: str, own: str, ident: str) -> str:
     return ("not shown to have ended: %s. Its row is kept. Once you have seen that no process runs session %s, "
             "`claude rm %s` from a terminal deletes the row" % (why, own or "(no id)", ident))
 
+
+# The processes `refresh` has sent a signal to: from then on, the seat may be down.
+SIGNALED: list = []
 
 # Rows kept although their process was stopped.
 STOPPED_KEPT: set = set()
@@ -3443,13 +3479,18 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
     # An exited session has a row but no live process: signaling is a no-op there.
     starts: dict = {}
     refused: set = set()
+    signaled = time.monotonic()     # ROSTER_WAIT is counted from here
     for p in pids:
         seen, now = SEEN_STARTS.get(p, ""), proc_start(p)
         starts[p] = seen or now
         if seen and now and seen != now:
             out("  not signaling pid %s: it now belongs to another process; the session's own has ended\n" % p)
-        elif send_signal(p, signal.SIGTERM) == "refused":
-            refused.add(p)
+        else:
+            sent = send_signal(p, signal.SIGTERM)
+            if sent == "refused":
+                refused.add(p)
+            elif sent == "sent" and verb == "refresh":
+                SIGNALED.append(p)
 
     def ended(p: str) -> bool:
         return has_ended(p, starts[p])
@@ -3489,7 +3530,7 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
         return False
     why = kept_by(name, ident, pid, rows, was_dead=was_dead and not alive_before) if ident else ""
     if not why and ident and alive_before:
-        why = roster_after_stop(name, ident, pid, rows)
+        why = roster_after_stop(name, ident, pid, rows, verb, signaled)
     if why:
         NOT_ENDED.setdefault(name, []).append(("", ""))
         if alive_before:
@@ -8401,6 +8442,58 @@ def cmd_refresh(args: list) -> int:
     finally:
         if stub_set == 1 and rc and (read_pointer(name), handoff_set_at(name)) == before:
             err("  The recorded handoff is unchanged: --stub writes only once the seat is stopped.\n")
+        if SIGNALED and rc:        # LAST: the command that starts the seat this stopped
+            err("  To start '%s' again, once what the lines above name has cleared, run:\n  %s\n"
+                % (name, start_again(name, args)))
+
+
+def start_again(name: str, args: list) -> str:
+    """The command that finishes a `refresh` of NAME, as its reader can run it. From a terminal, the same
+    `refresh` with the same arguments. Where the request queue's runner ran it, its result is read by the
+    requester (FLEET_VERB_MESSAGE_FROM), who cannot run `refresh`, so a request, with the launch override the
+    first one carried. A message is not repeated."""
+    if not os.environ.get("FLEET_VERB_FROM_RUNNER"):
+        return "fleet-canonicals refresh %s" % " ".join(map(shlex.quote, [name] + [a for a in args if a != name]))
+    reason = shlex.quote("start the seat after a refresh that stopped it")
+    who = os.environ.get("FLEET_VERB_MESSAGE_FROM") or ""
+    if not who:
+        return request_form("refresh", name).replace("'<why>'", reason)
+    extra = "".join(" %s %s" % (flag, shlex.quote(os.environ[var])) for flag, var in (
+        ("--model", "FLEET_VERB_OVERRIDE_MODEL"), ("--effort", "FLEET_VERB_OVERRIDE_EFFORT"),
+        ("--compact-window", "FLEET_VERB_OVERRIDE_COMPACT_WINDOW")) if os.environ.get(var))
+    return "fleet-canonicals request refresh %s --reason %s --as %s%s" % (name, reason, shlex.quote(who), extra)
+
+
+def refuse_where_the_row_would_stay(name: str, found: list) -> None:
+    """Die before `refresh` signals anything, where what it can see now would keep a row after the stop for
+    certain: a daemon roster that exists and cannot be read, or, where there is a roster, a row with a live
+    process and no session id to look up in it. FOUND is (pid, id) for each row. A row with no live process
+    gets no signal and is judged by kept_by, which follows."""
+    q = queue_module()
+    rows = [(pid, ident) for pid, ident in found if ident]
+    if q is None or not rows:
+        return
+    end = time.monotonic() + wait_seconds("FLEET_RECORD_WAIT", RECORD_WAIT)
+    workers = q.roster_workers("")
+    while workers is None and time.monotonic() < end:      # it may be half-written
+        time.sleep(0.2)
+        workers = q.roster_workers("")
+    live = [(pid, ident) for pid, ident in rows if pid and not has_ended(pid, SEEN_STARTS.get(pid, ""))]
+    why = ""
+    if live and workers is None:
+        why = ("the daemon roster %s cannot be read, so no row could be shown to have ended after a stop. Make it "
+               "a readable JSON file with a `workers` table, or wait for the daemon to rewrite it, then run this "
+               "again" % q.ROSTER)
+    elif os.path.lexists(q.ROSTER):
+        for pid, ident in live:
+            if not str(SESSION_OF.get(ident) or ""):
+                why = ("row %s lists the live process %s and no session id, so the daemon roster %s cannot be "
+                       "checked for it after a stop. Look with `ps -p %s`; once that process has ended, delete "
+                       "the row with `claude rm %s` from a terminal, then run this again"
+                       % (ident, pid, q.ROSTER, pid, ident))
+                break
+    if why:
+        die("refresh: '%s' was not stopped. Nothing was stopped, changed or started.\n  %s" % (name, why))
 
 
 def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_set: int, force_text: str) -> int:
@@ -8503,6 +8596,8 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
         die("refresh: '%s' may still be running: a process started after its session did, so it may be another "
             "program or the session itself. Nothing was stopped, changed or started.\n  %s"
             % (name, "\n  ".join(doubts)))
+
+    refuse_where_the_row_would_stay(name, [pid_id(line) for line in rows_text.split("\n")])
 
     # Every row is looked at BEFORE any is closed: deleting one and then refusing over the next leaves half a seat.
     for pid, ident in map(pid_id, rows_text.split("\n")):
