@@ -64,6 +64,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -5899,12 +5900,10 @@ def test_a_refused_signal_keeps_the_row(fx, verb):
     args, env = close_case(fx, verb, P1)
     r = fx.run(*args, tool=tool, env=dict(env, TEST_REFUSE_PIDS=str(P1), **wenv))
     chk("rm aaa1" not in fx.launches(), "%s deletes no row of a process that refused the signal" % verb, r.out)
-    chk(r.rc != 0 and "still running" in r.out and "from a terminal" in r.out, "%s says so and where to run it" % verb,
-        "rc=%s: %s" % (r.rc, r.out))
-    if verb != "dedupe":
-        chk("fleet-canonicals request %s alpha-canonical" % verb in r.out, "it names the request queue's runner", r.out)
+    chk(r.rc != 0 and "still running" in r.out and "ps -p %s" % P1 in r.out and "from a terminal" not in r.out,
+        "%s says so and names the pid to look at" % verb, "rc=%s: %s" % (r.rc, r.out))
     if verb == "refresh":
-        chk("NOT launching" in r.out and "--bg" not in fx.launches(), "refresh starts nothing beside it", r.out)
+        chk("was not stopped" in r.out and "--bg" not in fx.launches(), "refresh starts nothing beside it", r.out)
 
 
 @pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
@@ -5924,17 +5923,20 @@ SLOW_TO_END = "import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *a
               "print('ready', flush=True)\ntime.sleep(60)\n"
 
 
-@pytest.mark.parametrize("verb", ["dedupe", "down"])
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
 def test_a_process_that_ends_between_two_polls_loses_its_row(fx, verb):
     proc = subprocess.Popen([sys.executable, "-c", SLOW_TO_END], stdout=subprocess.PIPE, text=True)
     try:
         assert proc.stdout.readline() == "ready\n"
         threading.Thread(target=proc.wait, daemon=True).start()
         args, env = close_case(fx, verb, proc.pid)
+        if verb == "refresh":       # it then waits for the row to leave the listing, and starts the seat
+            env["FLEET_CLAUDE_CMD"] = command_stub(fx)
+            env["FLEET_AGENTS_JSON_CMD"] = fx.cat(fx.T / "close.json")
         r = fx.run(*args, env=env)
     finally:
         proc.kill()
-    chk(r.rc == 0 and "rm aaa1" in fx.launches(), "%s deletes the row once the process has ended" % verb,
+    chk(r.rc == 0 and "rm aaa1" in (fx.launches() + called(fx)), "%s deletes the row once the process has ended" % verb,
         "rc=%s: %s" % (r.rc, r.out))
 
 
@@ -5956,7 +5958,7 @@ def test_the_fork_s_close_keeps_the_row_of_a_process_that_refuses_the_signal(fx,
     r = fx.run("resume", "one-canonical", "--fork", tool=tool, env=dict(env, TEST_REFUSE_PIDS=str(P2), **wenv))
     calls = rs.calls()
     chk("rm: rm b2b2b2b2" not in calls, "the row is kept", "%s / %s" % (calls, r.out))
-    chk("still running" in r.out and "from a terminal" in r.out, "and the line says where to close it", r.out)
+    chk("still running" in r.out and "ps -p %s" % P2 in r.out, "and the line names the pid to look at", r.out)
     chk("rm: rm a1a1a1a1" in calls, "control: the other old row is closed", "%s / %s" % (calls, r.out))
 
 
@@ -5981,41 +5983,227 @@ def test_from_a_sandbox_a_closing_verb_refuses_before_it_acts(fx, verb):
 
 # ---- what a stopped seat is told to do next is what the gate refresh runs would say ----------------------------
 
-def stopped_case(fx, listed, gate):
-    """alpha, which the snapshot reads stopped. LISTED: the sessions list still shows its row. GATE: whether the
-    gate `refresh` runs would pass, refuse, or cannot compare. Returns the environment."""
+def command_stub(fx):
+    """A `claude` that does what the commands a line names need: it logs each call; `rm` empties the listings and
+    retakes the snapshot; a wake leaves the pid record of the woken session."""
+    stub = fx.T / "command-stub"
+    stub.write_text("""#!/bin/sh
+[ "$1" = --help ] && { echo "  --append-system-prompt-file <file>"; exit 0; }
+printf '%%s\\n' "$*" >> '%(T)s/called.log'
+if [ "$1" = rm ]; then
+  for f in close.json stopped-all.json stopped-live.json; do [ -f '%(T)s'/$f ] && echo '[]' > '%(T)s'/$f; done
+  printf '{"version": 1, "takenAt": %%s, "seats": {}}' $(( $(date +%%s) + 2 )) > '%(T)s/sessions.json'
+fi
+if [ "$2" = --resume ]; then
+  printf '{"pid": 4999955, "sessionId": "s1", "name": "alpha-canonical", "startedAt": %%s}' \\
+    $(( $(date +%%s) * 1000 + 999 )) > '%(T)s/pids/4999955.json'
+fi
+""" % {"T": fx.T})
+    stub.chmod(0o755)
+    return stub
+
+
+def called(fx):
+    f = fx.T / "called.log"
+    return f.read_text() if f.exists() else ""
+
+
+def stopped_case(fx, listed, gate, transcript=True):
+    """alpha, which the snapshot reads stopped. LISTED: the sessions list still shows its row. GATE: what the gate
+    `refresh` runs finds: it passes; refuses; cannot compare (no transcript to count the work in, no session found,
+    no start, no date for the document); or the pointer is wrong (its file is gone, a newer handoff exists).
+    TRANSCRIPT: whether `resume` has one. Returns the environment."""
     row = {"id": "aaa1", "cwd": str(fx.T), "name": "alpha-canonical", "sessionId": "s1", "startedAt": 5000000}
     (fx.T / "sessions.json").write_text(json.dumps(
         {"version": 1, "takenAt": fx.now, "seats": {"alpha-canonical": {"state": "stopped", "why": "no process"}}}))
-    listing = fx.agents("stopped-all.json", [row])
+    if gate == "no-start":
+        del row["startedAt"]
+    listing = fx.agents("stopped-all.json", [] if gate == "no-session" else [row])
     fx.ftd_from(listing)
-    set_at = fx.now if gate != "refuse" else 1000       # a pointer recorded before the session started
-    fx.pointer(fx.state, "alpha-canonical", fx.hdoc("alpha-handoff.md"), set_at)
-    if gate == "cannot":
-        (fx.ftd / "proj" / "s1.jsonl").unlink()          # the work since the park cannot be counted
+    if transcript:
+        (fx.ftd / "proj" / "aaa1-transcript.jsonl").write_text('{"type":"user","timestamp":"2026-01-01T00:00:00.000Z"}\n')
+    target = fx.hdoc("alpha-handoff.md")
+    if gate == "undated":       # a name with no stamp, in no git repository
+        target = fx.state / "handoff-staging" / "alpha-undated.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("undated\n")
+    set_at = {"refuse": 1000, "newer": fx.now - 600}.get(gate, fx.now)
+    fx.pointer(fx.state, "alpha-canonical", target, set_at)
+    if gate in ("cannot", "no-start"):     # no transcript of s1: its work cannot be counted, nor its start read
+        (fx.ftd / "proj" / "s1.jsonl").unlink()
+    if gate == "gone":
+        fx.pointer(fx.state, "alpha-canonical", fx.T / "no-such-handoff.md", set_at)
+    if gate == "newer":
+        newer = fx.state / "handoff-staging" / ("%s-alpha-canonical-park.md" % gstamp(fx.now - 300))
+        newer.parent.mkdir(parents=True, exist_ok=True)
+        newer.write_text("newer\n")
     live = listing if listed else fx.agents("stopped-live.json", [])
     return {"FLEET_AGENTS_JSON_CMD": fx.cat(live), "FLEET_AGENTS_JSON_ALL_CMD": fx.cat(listing)}
 
 
-ADVICE = {"pass": ("refresh",), "refuse": ("resume",), "cannot": ("resume", "refresh")}
+NAMED = re.compile(r"fleet-canonicals (?:handoff alpha-canonical --set (?:<path-to-handoff>|[^ ,]+)"
+                   r"|request (?:resume|refresh) alpha-canonical --reason '<why>'"
+                   r"|(?:resume|refresh) alpha-canonical(?: --force '<why>')?)")
 
 
-def advised(text):
-    return tuple(v for v in ("resume", "refresh") if "fleet-canonicals %s alpha-canonical" % v in text)
+def advice_of(line):
+    """The commands the line names, each cut to its verbs and flags."""
+    def short(c):
+        w = c.split()[1:]
+        return ("request " if w[0] == "request" else "") + (w[1] if w[0] == "request" else w[0]) \
+            + (" --force" if "--force" in w else "")
+    return sorted(short(c) for c in NAMED.findall(line))
 
 
-@pytest.mark.parametrize("gate", sorted(ADVICE))
-@pytest.mark.parametrize("listed", [True, False], ids=["listed", "unlisted"])
-def test_status_and_up_advise_a_stopped_seat_as_the_gate_would(fx, listed, gate):
-    env = stopped_case(fx, listed, gate)
+def expected_advice(listed, gate, transcript, sandbox):
+    refresh = "request refresh" if sandbox or not listed else "refresh"
+    resume = "request resume" if sandbox else "resume"
+    record = ["handoff", refresh]
+    if gate == "pass":
+        return [refresh]
+    if gate == "refuse":
+        return [resume] if transcript else sorted(record)
+    if gate in ("gone", "newer"):
+        return sorted(record)
+    ways = [resume] if transcript else []
+    if listed:      # unlisted, only the runner is known to be able to refresh, and it takes no --force
+        ways.append("refresh --force")
+    return sorted(ways)
+
+
+def stopped_line(r, word):
+    lines = [l for l in r.out.split("\n") if "alpha-canonical" in l and word in l]
+    chk(len(lines) == 1, "one %s line" % word, r.out)
+    return lines[0]
+
+
+CASES = [(listed, gate, transcript, sandbox)
+         for listed in (True, False) for gate in ("pass", "refuse", "cannot", "gone", "newer")
+         for transcript, sandbox in ((True, False), (False, False), (True, True))]
+
+
+@pytest.mark.parametrize("listed,gate,transcript,sandbox", CASES)
+def test_status_and_up_name_commands_that_serve_a_stopped_seat(fx, listed, gate, transcript, sandbox):
+    env = stopped_case(fx, listed, gate, transcript)
+    if sandbox:
+        (fx.proc / "1").mkdir()
+        (fx.proc / "1" / "comm").write_text("bwrap\n")
     pointer = (fx.state / "alpha-canonical.handoff").read_text()
+    want = expected_advice(listed, gate, transcript, sandbox)
     for args, word in ((("status",), "LISTED-STOPPED"), (("up", "--dry-run", "alpha-canonical"), "REFUSED")):
-        r = fx.run(*args, env=env)
-        line = [l for l in r.out.split("\n") if "alpha-canonical" in l and word in l]
-        chk(len(line) == 1 and advised(line[0]) == ADVICE[gate], "%s advises %s" % (args[0], "/".join(ADVICE[gate])), r.out)
-        if gate == "cannot":
-            chk(" if " in line[0], "and says when each is right", line[0])
+        line = stopped_line(fx.run(*args, env=env), word)
+        chk(advice_of(line) == want, "%s names %s" % (args[0], want), line)
+        if gate == "cannot" and want:
+            chk(" if " in line, "and says when each is right", line)
+        if gate == "gone":
+            chk("missing file" in line, "and says the file is gone", line)
+        if gate == "newer":
+            chk("newer handoff" in line, "and says a newer handoff exists", line)
     chk((fx.state / "alpha-canonical.handoff").read_text() == pointer and fx.launches() == "", "nothing is written", "")
+
+
+@pytest.mark.parametrize("listed,gate,transcript,sandbox", [c for c in CASES if expected_advice(*c)])
+def test_each_command_a_stopped_seat_s_line_names_runs(fx, listed, gate, transcript, sandbox):
+    env = dict(stopped_case(fx, listed, gate, transcript), FLEET_CLAUDE_CMD=command_stub(fx), FLEET_RESUME_WAIT="0",
+               PIDDIR=fx.pids, FLEET_REFRESH_SNAPSHOT_WAIT="10")
+    if sandbox:
+        (fx.proc / "1").mkdir()
+        (fx.proc / "1" / "comm").write_text("bwrap\n")
+    line = stopped_line(fx.run("status", env=env), "LISTED-STOPPED")
+    kept = {p: p.read_bytes() for p in [fx.T / "sessions.json", fx.T / "stopped-all.json", fx.T / "stopped-live.json",
+                                        fx.state / "alpha-canonical.handoff"] if p.exists()}
+    commands = NAMED.findall(line)
+    record = [c for c in commands if " handoff " in c]
+    for command in [c for c in commands if c not in record]:
+        for p, data in kept.items():
+            p.write_bytes(data)
+        (fx.pids / "4999955.json").unlink(missing_ok=True)
+        for queued in fx.T.rglob("*.request.json"):     # an earlier command's request is not this one's state
+            queued.unlink()
+        # A command for a terminal is run outside the sandbox; a request is made from inside it.
+        shutil.rmtree(fx.proc / "1", ignore_errors=True)
+        if sandbox and " request " in command:
+            (fx.proc / "1").mkdir()
+            (fx.proc / "1" / "comm").write_text("bwrap\n")
+        for first in record:
+            path = first.split("--set ")[1]
+            if path == "<path-to-handoff>":
+                path = str(fx.hdoc("alpha-recorded.md"))
+            r = fx.run("handoff", "alpha-canonical", "--set", path, env=env)
+            chk(r.rc == 0, "%s runs" % first, r.out)
+        words = shlex.split(command.replace("'<why>'", "why"))[1:]
+        asking = env
+        if words[0] == "request":       # asked from inside the seat's own session, whose name the queue reads
+            (fx.T / "run" / "claude-usage").mkdir(parents=True, exist_ok=True)
+            (fx.T / "run" / "claude-usage" / "sx.json").write_text('{"session_name": "alpha-canonical"}')
+            asking = dict(env, XDG_RUNTIME_DIR=fx.T / "run", CLAUDE_CODE_SESSION_ID="sx")
+        r = fx.run(*words, env=asking)
+        chk(r.rc == 0, "%s runs" % command, "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("gate", ["cannot", "no-session", "no-start", "undated"])
+def test_a_gate_that_cannot_compare_is_not_read_as_a_refusal(fx, gate):
+    env = stopped_case(fx, gate != "no-session", gate)
+    line = stopped_line(fx.run("status", env=env), "LISTED-STOPPED")
+    chk("cannot tell" in line, "the line says the gate cannot tell", line)
+
+
+def test_status_reads_the_full_listing_at_most_once(fx):
+    env = stopped_case(fx, False, "pass")
+    (fx.T / "sessions.json").write_text(json.dumps({"version": 1, "takenAt": fx.now, "seats": {
+        n: {"state": "stopped", "why": "no process"} for n in ("alpha-canonical", "beta-canonical")}}))
+    counted = fx.T / "counted-listing"      # the listing command is run without a shell
+    counted.write_text("#!/bin/sh\necho read >> %s\nexec %s\n" % (fx.T / "reads.log", env["FLEET_AGENTS_JSON_ALL_CMD"]))
+    counted.chmod(0o755)
+    env["FLEET_AGENTS_JSON_ALL_CMD"] = str(counted)
+    r = fx.run("status", env=env)
+    chk(r.out.count("LISTED-STOPPED") == 2 and (fx.T / "reads.log").read_text() == "read\n", "one read", r.out)
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+def test_the_held_seats_line_names_what_starts_them_from_here(fx, sandbox):
+    (fx.state / "resume-held").write_text("delta-canonical\n")
+    if sandbox:
+        (fx.proc / "1").mkdir()
+        (fx.proc / "1" / "comm").write_text("bwrap\n")
+    line = [l for l in fx.run("status").out.split("\n") if l.startswith("resume-at HELD")]
+    want = "fleet-canonicals request up delta-canonical --reason" if sandbox else "fleet-canonicals up delta-canonical"
+    chk(len(line) == 1 and want in line[0], "the line names %s" % want, str(line))
+
+
+def test_init_up_with_a_kickoff_in_a_sandbox_names_the_request_that_carries_it(fx):
+    (fx.proc / "1").mkdir()
+    (fx.proc / "1" / "comm").write_text("bwrap\n")
+    kickoff = fx.T / "kickoff.md"
+    r = fx.run("init", "--up", "--handoff", kickoff, "theta-canonical")
+    chk(r.rc != 0 and "fleet-canonicals request init theta-canonical --handoff %s" % kickoff in r.out,
+        "the refusal names the kickoff", r.out)
+
+
+def test_resume_at_in_a_sandbox_names_a_terminal(fx):
+    (fx.proc / "1").mkdir()
+    (fx.proc / "1" / "comm").write_text("bwrap\n")
+    r = fx.run("resume-at", "--at", at_wall_clock(fx.now - 3600), timeout=60)
+    chk(r.rc != 0 and "from a terminal" in r.out and "request up <seat>" in r.out and "one seat now" in r.out,
+        "a terminal is the way, and a request only starts one seat now", r.out)
+
+
+CLOSE_DEAF = """
+import io, contextlib
+mod.os.kill = lambda pid, sig: None
+mod.time.sleep = lambda n: None
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    mod.close_one("x-canonical", "%d", "a1", 0, "stop", "stopping")
+emit(buf.getvalue())
+"""
+
+
+def test_the_still_running_line_in_a_sandbox_names_a_terminal_or_the_queue(fx):
+    (fx.proc / "1").mkdir()
+    (fx.proc / "1" / "comm").write_text("bwrap\n")
+    said = probe(fx, CLOSE_DEAF % P1)
+    chk("from a terminal" in said and "fleet-canonicals request down x-canonical" in said, "where to run it", said)
 
 
 @pytest.mark.parametrize("ran", ["never", "listed", "transcript"])

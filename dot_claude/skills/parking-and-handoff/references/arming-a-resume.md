@@ -10,7 +10,9 @@ are decided by one question: will a session still be alive to wake up?
   through the Bash tool with `run_in_background: true`. It blocks until the window resets and exits;
   the harness re-invokes the session on exit, so the session resumes itself. It launches nothing and
   leaves nothing to clean up.
-- **No session will be alive:** `fleet-canonicals resume-at &`, the same wait followed by `up`.
+- **No session will be alive:** `fleet-canonicals resume-at &`, the same wait followed by `up`. Run
+  it from a terminal. Inside a sandbox it refuses before it waits. There, ask the human to run it.
+  `fleet-canonicals request up <seat> --reason '<why>'` only starts one seat now.
 
 Both read the reset time from a cached status-line payload, the only place Claude Code reports rate
 limits, where this machine has a status line that caches it. They wait for a **5-hour** window only:

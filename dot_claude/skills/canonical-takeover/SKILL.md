@@ -141,8 +141,8 @@ Each acts on the list of live sessions, and inside a session's sandbox that list
   it acts, unless `--dry-run`: request it. A bare `up` skips a seat with autostart off
   (`canonicalAutostart`; shown `off (on demand)`). An unknown name is refused, not treated as "no
   filter".
-- For a stopped seat that the list still shows, `status` and `up` name the verb to run. The handoff
-  gate decides: `resume` or `refresh`, or both where it cannot tell.
+- For a stopped seat, `status` and `up` name what to run, by the handoff gate. It may be `refresh`,
+  `resume`, or the `handoff --set` that corrects the pointer. Run the command as the line gives it.
 - A `refresh` with no recorded handoff names `resume`, or `init --up` for a seat that never ran.
 - `down [--dry-run] <name>... | --all`: stop and delete the rows (transcripts kept, so resumable).
   A process that refuses the signal, or outlives TERM and KILL, keeps its row, under every closing

@@ -78,10 +78,15 @@ that should start only when someone asks sets `canonicalAutostart: false` in its
 - `up` with no names starts the missing seats that autostart and prints a `skipped` line for each
   on-demand one. `up <name>...` starts the named seats whatever their key. `up --all` starts every
   missing seat. Names together with `--all` are refused.
-- For a stopped seat that the list still shows, `status` and `up` say which verb to run. They run
-  the handoff gate that `refresh` runs, which writes nothing. It passes: `refresh`. It refuses:
-  `resume`. It cannot make its comparison: the line names both, and when each is right. It cannot
-  where the start, the document's date or the transcript cannot be read.
+- For a stopped seat, `status` and `up` say what to run. They run the handoff gate that `refresh`
+  runs, which writes nothing.
+  - It passes: `refresh`.
+  - It refuses: `resume`, where there is a transcript to resume.
+  - The pointer is wrong (its file is gone, or a newer handoff exists): the line names the `handoff
+    --set` that records the right one.
+  - It cannot make its comparison (no session start, document date or transcript): `resume`,
+    `refresh --force`, or both, and when each is right.
+  - In a sandbox, or where only the runner acts on the seat, the command is the `request` form.
 - `status` prints a down on-demand seat as `off (on demand)` and counts it healthy: the exit status
   and the health check read only `MISSING`, `DUPLICATE`, `LIVE-UNLISTED`, `UNKNOWN`, `LISTED-STOPPED` and
   `STARTING` as unhealthy. A live
@@ -563,8 +568,10 @@ Some of them refuse inside a sandbox, before they act:
 - `down`, `refresh`, `dedupe` and `resume --fork`, under any sandbox. A sandbox with its own process
   list answers "no such process" for a process outside it. A running session would read as ended and
   lose its row. `--dry-run` runs.
-- `up`, `start`, `init --up` and `resume-at`, under any sandbox. They name `fleet-canonicals request`.
+- `up`, `start` and `init --up`, under any sandbox. They name `fleet-canonicals request`.
   `up --dry-run` runs.
+- `resume-at`, under any sandbox, before it waits. Run it from a terminal. `request up <seat>` only
+  starts one seat now.
 
 A session inside its sandbox requests `up`, `down`, `refresh` or `resume` through the queue instead
 (below). `status`, `list`, `handoff`, `stage` and `place` run inside it.
@@ -598,8 +605,8 @@ A refusal or a dry run changes nothing; none of the verbs was run for real.
 
 A closing verb deletes a row only once its process is gone, a zombie, or another's by its start
 time. A process that refuses the signal, or lives on after TERM and KILL, keeps its row. The line
-says to close it from a terminal, and for `down` and `refresh` also names the request queue.
-`refresh` then starts nothing. `resume --fork` then exits nonzero.
+names the pid to look at. In a sandbox it says to close it from a terminal, and for `down` and
+`refresh` also names the request queue. `refresh` then starts nothing. `resume --fork` then exits nonzero.
 
 Every process of the session is stopped before its row goes. A row for which no process is found is
 not proof that it ended. It is deleted only when both hold:

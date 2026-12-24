@@ -228,10 +228,13 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     and refresh cannot see it either), or `off (on demand)` (down, and its
                     autostart is false: the intended state, not a gap); exit 0 only if every
                     one is OK or off. A stopped seat that the list still shows reads LISTED-STOPPED and
-                    names `resume` or `refresh`, as `up` does: the handoff gate below, run as `refresh`
-                    runs it and writing nothing, passes (`refresh`) or refuses (`resume`). Where it
-                    cannot make its comparison (no session start, document date or transcript), the line
-                    names both and when each is right. While the sandbox lock is out (`sandbox-lock off`), a line
+                    names what to run, as `up` does, by the handoff gate below, run as `refresh` runs it
+                    and writing nothing. It passes: `refresh`. It refuses: `resume`, where there is
+                    a transcript to resume. The pointer is wrong (a gone file, a newer handoff): the
+                    step that records the right one. It cannot make its comparison (no session start,
+                    document date or transcript): `resume`, `refresh --force`, or both, and when each
+                    is right. In a sandbox, or where only the runner acts on the seat, the command is
+                    the `request` form. While the sandbox lock is out (`sandbox-lock off`), a line
                     `sandbox lock: OUT since <date>` and the command `sandbox-lock on` follows the
                     seat lines and the exit status is 1; so does a line when the settings lack a
                     place of the lock (`NOT WHOLE`) or cannot be checked (`NOT CHECKED`). It stops no
@@ -285,7 +288,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     process holds though the sessions list omits it (a second session would
                     start). Names and --all together are refused. In a sandbox, `up` refuses before
                     it acts and names `request up`; --dry-run runs. So do `init --up` (naming
-                    `request init`) and `resume-at`, before it waits.
+                    `request init`, with its --handoff) and `resume-at`, before it waits.
   down | stop [--dry-run] [--stub [reason] | --force [reason]] <name>... | --all
                     stop the named canonical(s) and delete their rows (transcripts kept,
                     so they stay resumable). Names are required; --all must be explicit.
@@ -473,7 +476,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     it is armed" is one check.
   resume-at [--at <time>] [--dry-run]
                     same wait, then run `up`. For when no session will be alive to wake.
-                    Run it backgrounded (`fleet-canonicals resume-at &`). While a stop on
+                    Run it from a terminal, backgrounded (`fleet-canonicals resume-at &`): in a
+                    sandbox it refuses before it waits, and `request up <seat>` only starts one seat
+                    now. While a stop on
                     everything is on, or the record of stops cannot be read, it starts no seat,
                     says so with the stop and the seats, by the alert hook too where the machine
                     has one (~/.config/dotfiles/alert), and exits 1. It does not start them when
@@ -1654,25 +1659,71 @@ def unlisted_user_active(name: str) -> str:
     return user_active_of(ids)
 
 
+# The full listing, read at most once a process for the advice to stopped seats.
+_ADVICE_ROWS: list = []
+
+
+def advice_rows():
+    if not _ADVICE_ROWS:
+        _ADVICE_ROWS.append(agents_list(agents_all_cmd(), quiet=True))
+    return _ADVICE_ROWS[0]
+
+
+def request_form(verb: str, name: str) -> str:
+    return "fleet-canonicals request %s %s --reason '<why>'" % (verb, name)
+
+
 def stopped_next(name: str, rows) -> str:
     """What `status` and `up` tell a stopped seat's reader to run: `refresh` where the handoff freshness gate that
-    `refresh` runs passes, `resume` where it refuses, both where it cannot make the comparison. The gate is run dry
-    and its text dropped, so this writes nothing and updates no checkout."""
-    refresh, resume = "fleet-canonicals refresh %s" % name, "fleet-canonicals resume %s" % name
+    `refresh` runs passes, `resume` where it refuses and there is a transcript to resume, the step that records
+    the right handoff where the pointer is wrong, and what can serve where the gate cannot make the comparison.
+    Each is named in the form that works from here. The gate is run dry and its text dropped, so this writes
+    nothing and updates no checkout."""
+    listed = rows is not None and row_listed(rows, name)
+    everything = advice_rows()
     # The rows `refresh` gates on: the listing where it shows the seat, else the full one.
-    gate_rows = rows if rows is not None and row_listed(rows, name) else agents_list(agents_all_cmd(), quiet=True)
+    gate_rows = rows if listed else everything
+    sandbox = in_sandbox()
+    # Outside a sandbox, `refresh` refuses a stopped seat that the list omits and no live process holds
+    # (refuse_unlisted_by_snapshot): only the runner acts on it, and the runner takes no --force.
+    runner_only = not sandbox and rows is not None and not listed and not live_holder_ids(name)
+    refresh = request_form("refresh", name) if sandbox or runner_only else "fleet-canonicals refresh %s" % name
+    resume = request_form("resume", name) if sandbox else "fleet-canonicals resume %s" % name
+    newest = newest_id(everything, name, ())
+    resumable = bool(newest) and transcript_uuid_for(newest) is not None
     verdict = None
+    del GATE_UNDECIDED[:]
+    del GATE_POINTER[:]
     if rows is not None and gate_rows is not None:
-        del GATE_UNDECIDED[:]
         try:
             _said, rc = capture_both(handoff_gate, name, gate_rows, 0, "", "refresh", 0, "", 1)
             verdict = None if GATE_UNDECIDED else rc == 0
         except Exception:       # a gate that fails has judged nothing; `refresh` itself would show the failure
             pass
-    if verdict is None:
-        return ("the handoff gate cannot tell which serves: %s if its last sitting wrote no handoff, %s if the "
-                "recorded handoff covers that sitting" % (resume, refresh))
-    return "refresh it: %s" % refresh if verdict else "resume it: %s" % resume
+
+    def record(path: str) -> str:
+        return "record the right one with fleet-canonicals handoff %s --set %s, then %s" % (name, path, refresh)
+
+    if GATE_POINTER:
+        why, path = GATE_POINTER[0]
+        return "refresh is refused, as %s: %s" % (why, record(shlex.quote(path) if path else "<path-to-handoff>"))
+    if verdict is True:
+        return "refresh it: %s" % refresh
+    if verdict is False:
+        if resumable:
+            return "resume it: %s" % resume
+        return "refresh is refused and there is no transcript to resume: %s" % record("<path-to-handoff>")
+    ways = []
+    if resumable:
+        ways.append("%s if its last sitting wrote no handoff" % resume)
+    # --force needs a terminal, where `refresh` acts only on a seat the list shows or a process holds.
+    if listed or not (sandbox or runner_only):
+        ways.append("%sfleet-canonicals refresh %s --force '<why>' if the recorded handoff covers that sitting"
+                    % ("from a terminal, " if sandbox else "", name))
+    if not ways:
+        return ("the handoff gate cannot tell, and no verb serves from here: there is no transcript to resume, and "
+                "the queue takes no --force")
+    return "the handoff gate cannot tell which serves: %s" % ", or ".join(ways)
 
 
 def report_line(name: str, rows) -> str:
@@ -3953,9 +4004,12 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
     if alive:
         for p in alive:
             NOT_ENDED.setdefault(name, []).append((p, starts.get(p) or proc_start(p)))
+        # Only a sandboxed reader is sent elsewhere: a terminal or the runner is where this is run from already.
         out("  still running: pid %s %s. Its row %s is kept. %s\n"
             % (", ".join(alive), "refused the signal (this process may not stop it)" if refused
-               else "is not shown to have ended", ident or "(none)", where_to_close(name, verb)))
+               else "is not shown to have ended", ident or "(none)",
+               where_to_close(name, verb) if in_sandbox()
+               else "Look with `ps -p %s`: the row is kept because of that process" % ",".join(alive)))
         return False
     why = unproven_end(ident) if ident and not pid else ""
     if why:
@@ -5121,6 +5175,9 @@ def hm(epoch: int) -> str:
 # failed: stopped_next then names both verbs.
 GATE_UNDECIDED: list = []
 
+# Filled by handoff_gate when it refuses because the pointer is wrong: (why, the file to record instead, or "").
+GATE_POINTER: list = []
+
 
 def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str, force_set: int,
                  force_text: str, dry: int) -> None:
@@ -5147,6 +5204,7 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
         if target:
             why = resolve_handoff_error(name, target)
             if why is not None:
+                GATE_POINTER.append(("the %s" % why, ""))
                 die("%s: the %s\n  Record the handoff that exists, then retry:\n"
                     "      fleet-canonicals handoff %s --set <path-to-handoff>" % (verb, why, name))
 
@@ -5332,6 +5390,7 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
     if newest is not None:
         newest_e, newest_p = newest
         if basename(newest_p) != basename(ptr_target) and newest_e > floor_e:
+            GATE_POINTER.append(("a newer handoff exists than the one recorded", newest_p))
             die("%s: a NEWER handoff exists for '%s' than the one recorded.\n"
                 "      recorded           %s\n"
                 "      newer              %s  (stamped %s)\n"
@@ -8241,13 +8300,13 @@ def refuse_no_handoff(name: str, why: str) -> None:
         err(handoff_next_step(name))
 
 
-def refuse_up_in_sandbox(verb: str, name: str, requested: str = "up") -> None:
+def refuse_up_in_sandbox(verb: str, name: str, requested: str = "up", extra: str = "") -> None:
     """Die before VERB acts, inside a sandbox: a start needs writes that a sandbox refuses, and a sandbox cannot
     see whether a session of the seat already runs."""
     if in_sandbox():
         die("%s: refused in a sandbox, where a start fails or runs a seat twice. Nothing was done.\n"
-            "  Ask the runner, which works outside every sandbox: fleet-canonicals request %s %s --reason '<why>'"
-            % (verb, requested, name))
+            "  Ask the runner, which works outside every sandbox: fleet-canonicals request %s %s%s --reason '<why>'"
+            % (verb, requested, name, extra))
 
 
 def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
@@ -8639,7 +8698,8 @@ def cmd_init(args: list) -> int:
     if name not in expected_names():
         die("init: '%s' is not a canonical declared for this machine (known: %s)" % (name, known_names()))
     if up and not dry:      # before the handoff is written; the runner's `request init` starts the seat too
-        refuse_up_in_sandbox("init --up", name, "init")
+        refuse_up_in_sandbox("init --up", name, "init",
+                             " --handoff %s" % shlex.quote(os.path.abspath(kickoff)) if kickoff else "")
     if dry == 1:
         # What a start would give the seat, printed by `access` (the same function the launch uses), first:
         # a seat that has run before is refused below, and its access is still wanted.
@@ -9576,7 +9636,8 @@ def held_line(rows) -> str:
     if not left:
         return ""
     return ("resume-at HELD    %s  (a stop on everything kept resume-at from starting them; once it has ended, "
-            "start them: fleet-canonicals up %s)" % (", ".join(left), " ".join(left)))
+            "start them: %s)" % (", ".join(left), "; ".join(request_form("up", n) for n in left) if in_sandbox()
+                                 else "fleet-canonicals up %s" % " ".join(left)))
 
 
 def resume_stop() -> str:
@@ -9621,8 +9682,9 @@ def cmd_resume_at(args: list) -> int:
     wait as wait-for-reset, followed by `up`. It installs nothing and schedules nothing (the wait is a sleep
     in this process): kill it and no trace survives."""
     dry, at, grace = reset_args("resume-at", args)
-    if not dry:     # refused before the wait, not after it
-        refuse_up_in_sandbox("resume-at", "<name>")
+    if not dry and in_sandbox():    # refused before the wait, not after it
+        die("resume-at: refused in a sandbox, where a start fails or runs a seat twice. Nothing was done.\n"
+            "  Run it from a terminal. To start one seat now, without the wait: %s" % request_form("up", "<seat>"))
     target, delay = reset_plan("resume-at", at, grace)
     out("resume-at: window resets %s; waking %ds after that, in %dm\n"
         % (fmt_epoch(target, "%H:%M %Z"), grace, (delay or 0) // 60))

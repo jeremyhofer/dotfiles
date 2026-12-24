@@ -39,12 +39,15 @@ roster, could show the session running. It is now kept, and the line names what 
 process of a session is stopped before its row goes. `resume --fork` exits nonzero when an old session
 or row is left.
 
-## 2026-12-23 (`fleet-canonicals`: what a stopped seat is told to run; `up` refuses in any sandbox; nothing to do)
+## 2026-12-23 (`fleet-canonicals`: what a stopped seat is told to run; `up` and `resume-at` refuse in any sandbox)
 
-Nothing to do.
+To do: run `resume-at` from a terminal. A session that armed it from inside its sandbox no longer can.
+It can ask its human, or use `wait-for-reset`, which starts no seat.
 
 - `status` and `up` told a stopped seat to `refresh` even where the handoff check would refuse it.
-  They now name `resume` then, and both verbs where the check cannot tell.
+  They now name `resume` then, where there is a transcript. Where the pointer is wrong they name the
+  `handoff --set` that corrects it, and in a sandbox the `request` form. Where the check cannot tell,
+  they name `resume`, `refresh --force`, or both.
 - A `refresh` with no recorded handoff now also names `resume`, or `init --up` for a seat that never
   ran.
 - `up`, `start`, `init --up` and `resume-at` now refuse inside a sandbox before they act, and name
