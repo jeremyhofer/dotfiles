@@ -30,6 +30,12 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (a settings fragment that prints two JSON values counts as failed; nothing to do)
+
+- A private settings fragment must print exactly one JSON object. Before, one that printed `[]` and then
+  `{}` counted as working, and the base's grants replaced the live ones. Two objects stopped the merge.
+  Both now count as a failed fragment: the live grants, denies and hooks stay, and stderr names it.
+
 ## 2026-12-24 (a settings fragment that is not read keeps the live grants and hooks, and `sandbox-lock status` sees a quoted `"true"`; nothing to do)
 
 - An apply keeps the live grants when a settings fragment fails or prints no JSON object. Those are

@@ -979,6 +979,18 @@ def test_a_fragment_that_is_not_read_keeps_every_live_grant_and_is_named(tmp_pat
     assert len(named) == 1 and str(tmp_path / "fragment") in named[0], warnings
 
 
+@needs_chezmoi
+@pytest.mark.parametrize("text", ["echo '[]'; echo '{}'\n", "echo '{}'; echo '{}'\n"], ids=["a-list-first", "two-objects"])
+def test_a_fragment_that_prints_two_values_keeps_the_live_grants_and_is_named(tmp_path, text):
+    h = tmp_path / "home"
+    h.mkdir()
+    warnings = []
+    out = merge(tmp_path, h, live=json.dumps(LIVE_BLOCKS), fragment_text=text, warnings=warnings)
+    assert lost(LIVE_BLOCKS, out) == [], out
+    named = [w for w in warnings if "settings fragment" in w]
+    assert len(named) == 1 and str(tmp_path / "fragment") in named[0], warnings
+
+
 # --- the live hooks while the fragment is not read --------------------------------------------------------------------
 
 UNREAD_FRAGMENTS = ["exit 1\n", "echo not json\n", "echo '{\"declared\": {'\n", "echo '[]'\n", ":\n"]

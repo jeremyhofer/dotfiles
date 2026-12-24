@@ -435,7 +435,7 @@ Rules the merge imposes:
   apply prints the step (the env-change lines, above).
 - Managed settings (`/etc/claude-code/managed-settings.json`, or the macOS equivalent) outrank this
   file; a key they enforce cannot be changed from here.
-- A fragment that fails or prints anything but a JSON object is skipped with a warning; the base's
+- A fragment that fails or prints anything but exactly one JSON object is skipped with a warning; the base's
   block still applies. The live grant arrays, denies and hooks stay, joined with the base's. One kind
   of live hook gives way: one that runs a program that the base hooks in the same event. The base's
   own hooks stand there, and stderr names the event and program of a removed hook that differs. While
