@@ -555,7 +555,7 @@ moves one, the entry moves with it.
 granted; a sandboxed `up` once failed with `EROFS` there. Stopping a session signals another
 session's process, which a sandboxed shell may not be able to see. So `up`, `refresh`, `down`,
 `dedupe`, `resume`, `resume-at` and `clean` run from a plain terminal or from a session that runs the
-command outside its sandbox; do not grant `~/.claude` to make them fit.
+command outside its sandbox. Do not grant `~/.claude` to make them fit.
 
 Some of them refuse inside a sandbox, before they act:
 
