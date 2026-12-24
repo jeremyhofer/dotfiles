@@ -116,6 +116,48 @@ process that outlived TERM and KILL. Both now keep the row, and the line says wh
 sandbox cannot see another session's process, so a running one read as ended. Run them from a
 terminal, or for `down` and `refresh` use `fleet-canonicals request`.
 
+## 2026-12-23 (the sandbox lock also hides 24 sockets of system services under `/run`; ACTION)
+
+**ACTION, before the apply:** check whether a tool of yours reaches one of these sockets from inside a
+sandbox. Such a tool stops. Commands that run outside the sandbox are not affected. Linux only.
+
+The sandbox lock hid four folders. It now also hides these sockets, so the list holds 28 places:
+
+- under `/run/systemd`: `io.systemd.` `AskPassword`, `Credentials`, `FactoryReset`, `Hostname`,
+  `Import`, `Login`, `ManagedOOM`, `Manager`, `sysext`, `SysInstall`, `SysUpdate`, and the link
+  `Shutdown` (to `Login`);
+- also there: `resolve/io.systemd.Resolve` and `.Resolve.Monitor`, `userdb/io.systemd.DynamicUser`,
+  `machine/io.systemd.Machine` and the link `MachineImage` (to `Machine`),
+  `io.systemd.StorageProvider/block` and `/fs`, `netif/io.systemd.Network`;
+- outside it: `/run/polkit/agent-helper.socket`, `/run/cups/cups.sock`, `/run/avahi-daemon/socket`,
+  `/run/seatd.sock`.
+
+Inside a sandbox, printing through CUPS stops, and so does local network discovery through Avahi. So
+do `systemd-creds` run as a user, and name lookups through `systemd-resolved`'s socket. A direct
+lookup of a public or `.local` name fails in a sandbox. systemd's dynamic users are not found there.
+Both are by reading, not tried.
+
+**`bwrap` 0.5.0 or newer.** A link and its target put two masks on one socket (by the public source of
+sandbox-runtime 0.0.74, not tried). `bwrap` 0.4.x would refuse the second (by reading its source).
+
+- **Limits.** A socket that does not exist when a command starts is skipped, and the command runs
+  (seen on Claude Code 2.1.357, Linux). One that appears during a command stays reachable by it (by
+  the public source of sandbox-runtime 0.0.74, not tried). One that its service deletes and makes again
+  may not be hidden from a command that is already running; not measured.
+- **An exception.** Declare the socket's exact path in `declared.sandbox.filesystem.allowRead` of the
+  domain's settings fragment, or in the managed settings where they set `allowManagedReadPathsOnly`.
+  A folder above it does not re-open it. `Login` or `Machine` needs its link declared too
+  (`Shutdown`, `MachineImage`). Both are by the public source of sandbox-runtime 0.0.74, not tried.
+
+  `sandbox-lock status` then answers `cancelled`, and `fleet-canonicals status` reports the lock as
+  not in effect. There is no exception that keeps them quiet.
+- **An `allowRead` you already have** on a folder above a socket, such as `/run/systemd`, re-opens no
+  socket. That is by the public source of sandbox-runtime 0.0.74, not tried. `sandbox-lock status` still
+  answers `cancelled` for it: remove or narrow it.
+- **After the apply.** `sandbox-lock status` answers `in`. An answer of `partial 4/28` means that the
+  apply did not rewrite the settings: check `jq` and apply again. With the lock out (`sandbox-lock
+  off`), the apply leaves all 28 out.
+
 ## 2026-12-23 (the fleet record: `canonicalDefaults:` holds what seats share; nothing to do)
 
 Nothing to do.
