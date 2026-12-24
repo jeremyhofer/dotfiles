@@ -57,6 +57,7 @@ if name == "pidof":
             sys.exit(0)
     sys.exit(1)
 
+time.sleep(float(os.environ.get("FAKE_DELAY", "0")))     # a busy machine: started, and not seen by pidof yet
 open(os.path.join(T, "run", "%s.%d" % (name, os.getpid())), "w").close()
 note(" ".join([name] + sys.argv[1:]))
 
@@ -92,6 +93,9 @@ elif mode == "crash-with-child":
     # A helper that outlives hyprlock and keeps its output open.
     child = subprocess.Popen(["/bin/sleep", "30"])
     note("child %d" % child.pid)
+    sys.exit(1)
+elif mode == "crash-with-noisy-child":
+    note("child %d" % subprocess.Popen(["/usr/bin/yes"]).pid)
     sys.exit(1)
 '''
 
@@ -402,11 +406,20 @@ def test_a_script_that_cannot_start_starts_nothing_beside_a_live_locker(box, bro
 REACHED = "open(os.environ['HOME'] + '/reached', 'w').close()"
 
 
+# Waits until the fake hyprlock has said all that it says before it holds. Until then pidof does not see
+# it, or its next line would meet a closed pipe and end it: a real hyprlock has its name from the start.
+UNTIL_IT_HOLDS = '''        seen, end = b"", time.monotonic() + 10
+        while b"on stderr\\n" not in seen:
+            assert time.monotonic() < end, "hyprlock said only %r" % seen
+            if select.select([proc.stdout], [], [], 0.1)[0]:
+                seen += os.read(proc.stdout.fileno(), 4096)
+'''
+
+
 @pytest.mark.parametrize("end", ["os._exit(1)", "os.kill(os.getpid(), signal.SIGKILL)"])
 def test_a_script_that_fails_beside_a_live_hyprlock_starts_no_second_locker(box, end):
-    plant(box, "        return follow(proc)\n",
-          "        time.sleep(0.5)\n        %s\n        %s\n" % (REACHED, end))
-    code, out, err = box.run("hold")
+    plant(box, "        return follow(proc)\n", UNTIL_IT_HOLDS + "        %s\n        %s\n" % (REACHED, end))
+    code, out, err = box.run("hold", FAKE_DELAY="1")
     assert (box.home / "reached").exists(), err
     assert box.started("hyprlock") == ["hyprlock"] and box.started("swaylock") == [], err
 
@@ -417,6 +430,27 @@ def test_a_script_killed_after_an_unlock_starts_no_second_lock_screen(box):
     code, out, err = box.run("unlock")
     assert (box.home / "reached").exists(), err
     assert box.started("swaylock") == [], err
+
+
+def test_an_unlock_is_read_when_the_script_stood_still(box):
+    # A busy machine: hyprlock has unlocked and ended, and the script gets no turn until after its limit.
+    plant(box, "    stream = proc.stdout.fileno()\n", "    stream = proc.stdout.fileno()\n    proc.wait()\n")
+    limit = "        # Past the deadline, "
+    plant(box, limit, "        if not os.path.exists(os.environ['HOME'] + '/reached'):\n"
+          "            %s\n            time.sleep(1.2)\n%s" % (REACHED, limit))
+    code, out, err = box.run("unlock")
+    assert (box.home / "reached").exists(), err
+    assert MARKER in out and box.started("swaylock") == [], err
+
+
+def test_a_helper_that_writes_without_end_still_gets_the_second_locker(box):
+    # The script is the slower of the two, so the pipe is never empty.
+    plant(box, "        while data:\n", "        time.sleep(0.01)\n        while data:\n")
+    proc = box.start("crash-with-noisy-child")
+    proc.stdout.close()          # nobody has to read what the helper writes
+    proc.wait(timeout=20)
+    proc.stdout = None
+    assert box.started("swaylock") == SWAYLOCK
 
 
 def test_the_script_is_deployed_only_where_the_hypr_configs_are():

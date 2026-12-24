@@ -78,18 +78,25 @@ def follow(proc):
     """Relay hyprlock's output until it ends; True when it said that it unlocked."""
     stream = proc.stdout.fileno()
     unlocked, tail, deadline = False, b"", None
+    left = 1 << 20  # more than a pipe holds, so all of hyprlock's own output; a helper may write without end
     while True:
         if deadline is None and proc.poll() is not None:
             deadline = time.monotonic() + 1  # a helper of hyprlock's may hold the pipe open
-        if deadline is not None and time.monotonic() > deadline:
+        # Past the deadline, what the pipe already holds is still read: on a busy machine this program can
+        # stand still for longer than that, with hyprlock's last lines unread.
+        late = deadline is not None and time.monotonic() > deadline
+        if late and left <= 0:
             break
-        if select.select([stream], [], [], 0.2)[0]:
+        if select.select([stream], [], [], 0 if late else 0.2)[0]:
             data = os.read(stream, 65536)
             if not data:
                 break
+            left -= len(data) if late else 0
             unlocked = unlocked or UNLOCKED in tail + data
             tail = (tail + data)[1 - len(UNLOCKED):]
             relay(data)
+        elif late:
+            break
     return unlocked
 
 
