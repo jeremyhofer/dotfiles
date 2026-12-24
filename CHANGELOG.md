@@ -30,6 +30,22 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (a settings fragment that is not read keeps the live grants and hooks, and `sandbox-lock status` sees a quoted `"true"`; nothing to do)
+
+- An apply keeps the live grants when a settings fragment fails or prints no JSON object. Those are
+  `sandbox.filesystem.allowWrite`, `sandbox.excludedCommands` and `sandbox.network.allowedDomains`.
+  Before, the base's grants replaced them. The live entries are now joined with the base's, and the
+  line on stderr names the fragment.
+- Its live hooks stay too, joined with the base's. Before, each event that the base declares got the
+  base's list only.
+- One rule narrows that. A live hook goes when the base hooks the same program in the same event.
+  So an old form does not run beside the new one. The program is the first word that is no
+  `NAME=value`, by its last path part. A hook of your own for that program is then missing until the
+  fragment works. stderr names its event and program.
+- `sandbox-lock status` no longer answers `in` where `sandbox.filesystem.disabled` is a quoted `"true"`,
+  in the user or the managed settings. A managed value that is neither a boolean nor a quoted one no
+  longer lifts the user's.
+
 ## 2026-12-24 (`fleet-canonicals refresh` updates before it stops a seat whose launch folder is missing; nothing to do)
 
 - `refresh` of a seat whose declared launch folder is missing now runs the checkout update before the

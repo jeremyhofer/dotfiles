@@ -390,7 +390,7 @@ Rules the merge imposes:
   The lock needs a sandbox that is on. `status` also names `sandbox.enabled` false, or set in neither
   the user nor the managed settings. It names a value that is neither true nor false. A quoted
   `"true"` or `"false"` in the managed settings counts as that boolean. It also names
-  `sandbox.filesystem.disabled` true. It does not read a project's or
+  `sandbox.filesystem.disabled` true or a quoted `"true"`. It does not read a project's or
   a launch's own settings, and one of those may turn the sandbox on.
 - **`sandbox.filesystem.denyRead` is joined with the base's too.** The base hides folders and system
   service sockets from every sandboxed command (the sandbox lock), listed as data in
@@ -432,7 +432,9 @@ Rules the merge imposes:
 - Managed settings (`/etc/claude-code/managed-settings.json`, or the macOS equivalent) outrank this
   file; a key they enforce cannot be changed from here.
 - A fragment that fails or prints anything but a JSON object is skipped with a warning; the base's
-  block still applies.
+  block still applies. The live grant arrays, denies and hooks stay, joined with the base's. One kind
+  of live hook gives way: one that runs a program that the base hooks in the same event. The base's
+  own hooks stand there, and stderr names the event and program of a removed hook that differs.
 
 The base's apply runs this fragment, so after the private layer changes it, re-apply the base's
 target: `chezmoi apply ~/.claude/settings.json`.
