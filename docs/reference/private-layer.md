@@ -377,15 +377,22 @@ Rules the merge imposes:
   them blank, `null` or `<no value>`, and `sandbox` and `sandbox.filesystem` never as `null`. Any other
   value is dropped with one line on stderr that names the key, and the live denies stand. An empty list
   `[]` removes a list's live entries.
-  A fragment that needs a path inside one of the four places declares it in
+  A fragment that needs a path inside one of the lock's folders declares it in
   `sandbox.filesystem.allowRead`, or in the managed settings where they set
   `allowManagedReadPathsOnly`. Name the path itself. An `allowRead` entry that is one of the places,
   or a folder above one, cancels the lock there. `sandbox-lock status` says so.
+  A listed socket has no quiet exception: it is one of the places. The sandbox re-opens it only for an
+  `allowRead` entry that names it exactly, not for a folder above it, and `status` then answers
+  `cancelled`. Two listed paths are links (`io.systemd.Shutdown` to `io.systemd.Login`,
+  `io.systemd.MachineImage` to `io.systemd.Machine`). Re-opening either target takes an entry for the
+  target and one for its link, because the mask through the link lands on the target.
   The lock needs a sandbox that is on. `status` also names `sandbox.enabled` false, or set in neither the
   user nor the managed settings, and `sandbox.filesystem.disabled` true. It does not read a project's or
   a launch's own settings, and one of those may turn the sandbox on.
-- **`sandbox.filesystem.denyRead` is joined with the base's too.** The base hides four places from
-  every sandboxed command (the sandbox lock), listed as data in `.chezmoitemplates/sandbox-lock.linux`.
+- **`sandbox.filesystem.denyRead` is joined with the base's too.** The base hides folders and system
+  service sockets from every sandboxed command (the sandbox lock), listed as data in
+  `.chezmoitemplates/sandbox-lock.linux`. A listed socket that does not exist when a command starts is
+  not hidden from that command.
   A fragment's own `denyRead` joins that list, base first, an entry both declare kept once. The join
   replaces the live array. List only this domain's own entries (live data, snapshots), never the base's.
   A fragment that fails, or that declares no `denyRead` list, gets the base's entries followed by the

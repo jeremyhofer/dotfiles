@@ -30,6 +30,39 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (the sandbox lock also hides 24 sockets of system services under `/run`; ACTION)
+
+**ACTION, before the apply:** check whether a tool of yours reaches one of these sockets from inside a
+sandbox. Such a tool stops. Commands that run outside the sandbox are not affected. Linux only.
+
+The sandbox lock hid four folders. It now also hides these sockets, so the list holds 28 places:
+
+- under `/run/systemd`: `io.systemd.` `AskPassword`, `Credentials`, `FactoryReset`, `Hostname`,
+  `Import`, `Login`, `ManagedOOM`, `Manager`, `sysext`, `SysInstall`, `SysUpdate`, and the link
+  `Shutdown` (to `Login`);
+- also there: `resolve/io.systemd.Resolve` and `.Resolve.Monitor`, `userdb/io.systemd.DynamicUser`,
+  `machine/io.systemd.Machine` and the link `MachineImage` (to `Machine`),
+  `io.systemd.StorageProvider/block` and `/fs`, `netif/io.systemd.Network`;
+- outside it: `/run/polkit/agent-helper.socket`, `/run/cups/cups.sock`, `/run/avahi-daemon/socket`,
+  `/run/seatd.sock`.
+
+Inside a sandbox, printing through CUPS stops, and so does local network discovery through Avahi. So
+do `systemd-creds` run as a user, and name lookups through `systemd-resolved`'s socket.
+
+- **Limits.** A socket that does not exist when a command starts is not hidden from that command. So
+  one that appears during a command stays reachable by it. The same may hold for one that its service
+  deletes and makes again meanwhile.
+- **An exception.** Declare the socket's exact path in `declared.sandbox.filesystem.allowRead` of the
+  domain's settings fragment, or in the managed settings where they set `allowManagedReadPathsOnly`.
+  A folder above it does not re-open it. For `Login` or `Machine`, declare the link too (`Shutdown`,
+  `MachineImage`). `sandbox-lock status` then answers `cancelled`, and `fleet-canonicals status`
+  reports the lock as not in effect. There is no exception that keeps them quiet.
+- **An `allowRead` you already have** on a folder above a socket, such as `/run/systemd`, re-opens no
+  socket. `sandbox-lock status` still answers `cancelled` for it: remove or narrow it.
+- **After the apply.** `sandbox-lock status` answers `in`. An answer of `partial 4/28` means that the
+  apply did not rewrite the settings: check `jq` and apply again. With the lock out (`sandbox-lock
+  off`), the apply leaves all 28 out.
+
 ## 2026-12-23 (the fleet record: `canonicalDefaults:` holds what seats share; nothing to do)
 
 Nothing to do.

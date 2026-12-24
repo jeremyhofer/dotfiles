@@ -28,6 +28,7 @@ in)
     for place in {{ range (includeTemplate "sandbox-lock.linux" . | splitList "\n" | compact) }}{{ . | squote }} {{ end }}; do
         echo "    $place"
     done
+    echo "  A socket among them that does not exist when a command starts is not hidden from that command."
     echo "  Tools that reach those places fail from a session. $running"
     echo "  To take the lock out, run in your own terminal, not in a session: sandbox-lock off"
     echo "  (the opposite is: sandbox-lock on)"

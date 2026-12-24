@@ -68,6 +68,24 @@ needs_linux = pytest.mark.skipif(sys.platform != "linux", reason="the lock is Li
 
 # The entries of a fixture HOME's deployed copy, the way the apply renders them (a made-up user id).
 ENTRIES = ["/run/user/4242", "/tmp/.X11-unix", "/run/ssh-unix-local", "/run/dbus"]
+# The sockets the lock's list names beside its four folders, in the list's order.
+LOCK_SOCKETS = ["/run/systemd/%s" % n for n in (
+    "io.systemd.AskPassword", "io.systemd.Credentials", "io.systemd.FactoryReset", "io.systemd.Import",
+    "io.systemd.SysInstall", "io.systemd.SysUpdate", "io.systemd.sysext", "io.systemd.Login", "io.systemd.Shutdown",
+    "io.systemd.Manager", "io.systemd.ManagedOOM", "io.systemd.Hostname", "resolve/io.systemd.Resolve",
+    "resolve/io.systemd.Resolve.Monitor", "netif/io.systemd.Network", "userdb/io.systemd.DynamicUser",
+    "machine/io.systemd.Machine", "machine/io.systemd.MachineImage", "io.systemd.StorageProvider/block",
+    "io.systemd.StorageProvider/fs")] + [
+    "/run/polkit/agent-helper.socket", "/run/cups/cups.sock",
+    "/run/avahi-daemon/socket", "/run/seatd.sock"]
+
+
+def lock_places(uid=None):
+    """The whole list as the apply renders it on Linux."""
+    uid = os.getuid() if uid is None else uid
+    return ["/run/user/%d" % uid, "/tmp/.X11-unix", "/run/ssh-unix-local", "/run/dbus"] + LOCK_SOCKETS
+
+
 ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d"
 
 
@@ -428,12 +446,12 @@ def base_denies(out):
 
 @needs_chezmoi
 @needs_linux
-def test_the_shared_settings_hide_the_four_places_with_the_machines_user_id(tmp_path):
+def test_the_shared_settings_hide_the_folders_and_the_sockets_each_once(tmp_path):
     h = tmp_path / "home"
     h.mkdir()
     out = merge(tmp_path, h)
-    uid = os.getuid()
-    assert base_denies(out) == ["/run/user/%d" % uid, "/tmp/.X11-unix", "/run/ssh-unix-local", "/run/dbus"]
+    assert len(LOCK_SOCKETS) == 24 == len(set(LOCK_SOCKETS))
+    assert base_denies(out) == lock_places()
 
 
 @needs_chezmoi
@@ -441,11 +459,9 @@ def test_the_shared_settings_hide_the_four_places_with_the_machines_user_id(tmp_
 def test_a_domains_denyread_joins_the_bases_each_entry_once_base_first(tmp_path):
     h = tmp_path / "home"
     h.mkdir()
-    uid = os.getuid()
     frag = {"declared": {"sandbox": {"filesystem": {"denyRead": ["~/live-data", "/run/dbus", "/home/.snapshots"]}}}}
     out = merge(tmp_path, h, live='{"sandbox":{"filesystem":{"denyRead":["~/hand-added"]}}}', fragment=frag)
-    assert base_denies(out) == ["/run/user/%d" % uid, "/tmp/.X11-unix", "/run/ssh-unix-local", "/run/dbus",
-                                "~/live-data", "/home/.snapshots"], base_denies(out)
+    assert base_denies(out) == lock_places() + ["~/live-data", "/home/.snapshots"], base_denies(out)
     again = merge(tmp_path, h, live=json.dumps(out), fragment=frag, name="again")
     assert again == out, "a second apply changes nothing"
     print(json.dumps(out["sandbox"]["filesystem"]["denyRead"]))
@@ -464,7 +480,7 @@ SEALED_RULES = ["%s(%s)" % (verb, p) for p in SEALED for verb in ("Read", "Edit"
 def test_a_fragment_that_fails_or_lists_no_denyread_keeps_every_live_read_deny(tmp_path, text):
     h = tmp_path / "home"
     h.mkdir()
-    lock = ["/run/user/%d" % os.getuid(), "/tmp/.X11-unix", "/run/ssh-unix-local", "/run/dbus"]
+    lock = lock_places()
     declared = {"declared": {"sandbox": {"filesystem": {"denyRead": KEPT}}, "permissions": {"deny": SEALED_RULES}}}
     good = merge(tmp_path, h, fragment=declared, name="good")
     assert base_denies(good) == lock + KEPT and set(SEALED_RULES) <= set(good["permissions"]["deny"])
@@ -522,7 +538,7 @@ def test_the_deny_rules_render_on_macos_too_but_no_entry_does(tmp_path):
     h.mkdir()
     out = merge(tmp_path, h, os_name="darwin")
     assert "Edit(~/.claude/settings.json)" in out["permissions"]["deny"]
-    assert base_denies(out) == [], "on macOS the settings hide none of the four places"
+    assert base_denies(out) == [], "on macOS the settings hide none of the lock's places"
     out = merge(tmp_path, h, live='{"sandbox":{"filesystem":{"denyRead":["~/x"]}}}', os_name="darwin", name="d2")
     assert base_denies(out) == ["~/x"], "and a live entry there is left as it was"
 
@@ -536,9 +552,7 @@ def test_the_darwin_fragment_is_empty_and_the_deployed_copy_lists_nothing_there(
 @needs_chezmoi
 @needs_linux
 def test_the_deployed_copy_lists_the_fragments_entries(tmp_path):
-    uid = os.getuid()
-    assert json.loads(render(tmp_path, JSON_TMPL))["entries"] == [
-        "/run/user/%d" % uid, "/tmp/.X11-unix", "/run/ssh-unix-local", "/run/dbus"]
+    assert json.loads(render(tmp_path, JSON_TMPL))["entries"] == lock_places()
 
 
 @needs_chezmoi
@@ -552,11 +566,11 @@ def test_the_entries_are_data_a_new_line_needs_no_code(tmp_path):
     h = tmp_path / "home"
     h.mkdir()
     out = merge(tmp_path, h, source=work)
-    assert base_denies(out)[-1] == "/run/added-by-a-later-part" and len(base_denies(out)) == 5
+    assert base_denies(out) == lock_places() + ["/run/added-by-a-later-part"]
     assert "/run/added-by-a-later-part" in json.loads(render(tmp_path, JSON_TMPL, source=work))["entries"]
     for code in (TOOL, MODIFY, JSON_TMPL, AFTER_TMPL):
         text = code.read_text()
-        for place in ("X11-unix", "ssh-unix-local", "/run/dbus", "/run/user"):
+        for place in ("X11-unix", "ssh-unix-local", "/run/dbus", "/run/user", "/run/polkit", "/run/cups"):
             assert place not in text, "%s names %s: the entries are data" % (code.name, place)
 
 
@@ -639,7 +653,7 @@ def test_every_state_but_a_whole_one_the_tool_wrote_means_the_lock_is_in(tmp_pat
     deploy_tool(h)
     plant_case(h, tmp_path)
     out = merge(tmp_path, h)
-    assert len(base_denies(out)) == 4, "%s: the lock must be in, got %s" % (label, base_denies(out))
+    assert base_denies(out) == lock_places(), "%s: the lock must be in, got %s" % (label, base_denies(out))
 
 
 @needs_chezmoi
@@ -648,8 +662,7 @@ def test_a_state_file_the_tool_wrote_leaves_the_entries_out_and_a_later_apply_ke
     h = tmp_path / "home"
     (h / ".claude").mkdir(parents=True)
     (h / ".local" / "share" / "dotfiles").mkdir(parents=True)
-    uid = os.getuid()
-    entries = ["/run/user/%d" % uid, "/tmp/.X11-unix", "/run/ssh-unix-local", "/run/dbus"]
+    entries = lock_places()
     (h / ".local" / "share" / "dotfiles" / "sandbox-lock.json").write_text(json.dumps({"entries": entries}))
     live = {"sandbox": {"filesystem": {"denyRead": entries + ["~/domain-only"]}}}
     (h / ".claude" / "settings.json").write_text(json.dumps(live))
@@ -669,7 +682,72 @@ def test_a_state_file_the_tool_wrote_leaves_the_entries_out_and_a_later_apply_ke
     assert not set(entries) & set(base_denies(out3))
     assert run(tool, monkeypatch, capsys, "on")[0] == 0
     back = merge(tmp_path, h, live=(h / ".claude" / "settings.json").read_text(), name="fourth")
-    assert base_denies(back)[:4] == entries, "only the opposite brings the lock back"
+    assert base_denies(back)[:len(entries)] == entries, "only the opposite brings the lock back"
+
+
+# --- the whole list: off, on, status, and a machine that holds the old four --------------------------------
+
+@needs_chezmoi
+@needs_linux
+def test_off_on_and_status_handle_the_whole_list_and_a_machine_that_holds_only_the_folders(tmp_path, tool,
+                                                                                         monkeypatch, capsys):
+    """The new list arrives where the settings hold the four folders alone: `partial 4/28`, which `on`
+    completes; then `off` takes all 28 out, and `on` puts them back in order. The domain's entry stays."""
+    h = applied_home(tmp_path, {})
+    listed = json.loads(render(tmp_path, JSON_TMPL))["entries"]
+    assert listed == lock_places()
+    (h / ".local" / "share" / "dotfiles" / "sandbox-lock.json").write_text(json.dumps({"entries": listed}))
+    set_live(h, listed[:4] + ["~/domain-only"])
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+
+    def porcelain():
+        return run(tool, monkeypatch, capsys, "status", "--porcelain")[1].strip()
+
+    assert porcelain() == "partial 4/28"
+    assert "4 of 28 places" in run(tool, monkeypatch, capsys, "status")[1]
+    said = announce(tmp_path, h)
+    assert "NOT CONFIRMED" in said and "partial 4/28" in said and "sandbox lock: IN" not in said, said
+    rc, out, _ = run(tool, monkeypatch, capsys, "on")
+    assert rc == 0 and "put back 24" in out and deny(h) == listed + ["~/domain-only"], out
+    assert porcelain() == "in"
+    rc, out, _ = run(tool, monkeypatch, capsys, "off")
+    assert rc == 0 and "removed 28" in out and deny(h) == ["~/domain-only"], out
+    assert porcelain().startswith("out ")
+    rc, out, _ = run(tool, monkeypatch, capsys, "on")
+    assert rc == 0 and "put back 28" in out and deny(h) == listed + ["~/domain-only"], out
+    assert porcelain() == "in"
+
+
+@needs_chezmoi
+@needs_linux
+def test_an_apply_over_settings_that_hold_only_the_folders_completes_the_lock(tmp_path):
+    h = applied_home(tmp_path, {})
+    listed = json.loads(render(tmp_path, JSON_TMPL))["entries"]
+    (h / ".local" / "share" / "dotfiles" / "sandbox-lock.json").write_text(json.dumps({"entries": listed}))
+    old = {"sandbox": {"enabled": True, "filesystem": {"denyRead": listed[:4] + ["~/domain-only"]}}}
+    (h / ".claude" / "settings.json").write_text(json.dumps(merge(tmp_path, h, live=json.dumps(old))))
+    assert deny(h) == listed + ["~/domain-only"]
+    said = announce(tmp_path, h)
+    assert "sandbox lock: IN" in said and "/run/seatd.sock" in said, said
+    assert "does not exist when a command starts is not hidden" in said, said
+
+
+@pytest.mark.parametrize("allowed", ["/run/systemd/io.systemd.Login", "/run/systemd/io.systemd.Shutdown"])
+def test_status_counts_a_reopened_socket_or_its_link_as_cancelling(tool, home, tmp_path, monkeypatch, capsys,
+                                                                  allowed):
+    """Both names reach one socket, so the tool names both, on a tree of its own in place of /run."""
+    base = tmp_path / "run" / "systemd"
+    base.mkdir(parents=True)
+    login, shutdown = base / "io.systemd.Login", base / "io.systemd.Shutdown"
+    login.write_text("")
+    os.symlink(login, shutdown)
+    entries = [str(login), str(shutdown)]
+    (home / ".local" / "share" / "dotfiles" / "sandbox-lock.json").write_text(json.dumps({"entries": entries}))
+    (home / ".claude" / "settings.json").write_text(json.dumps({"sandbox": {"enabled": True, "filesystem": {
+        "denyRead": entries, "allowRead": [str(tmp_path) + allowed]}}}))
+    answer = run(tool, monkeypatch, capsys, "status", "--porcelain")[1]
+    assert answer.startswith("cancelled ") and answer.count("re-opens") == 2, answer
 
 
 # --- no grant covers the lock's own paths -------------------------------------------------------------
@@ -919,9 +997,9 @@ def test_without_jq_neither_status_nor_the_apply_message_says_in(tmp_path):
     assert out == {"keep": 1}, "with no jq the merge changes nothing"
     p = subprocess.run([str(h / ".local" / "bin" / "sandbox-lock"), "status", "--porcelain"],
                        env={**os.environ, "HOME": str(h), "PATH": str(bare)}, capture_output=True, text=True)
-    assert p.stdout == "partial 0/4\n", (p.stdout, p.stderr)
+    assert p.stdout == "partial 0/28\n", (p.stdout, p.stderr)
     text = announce(tmp_path, h, path=bare)
-    assert "sandbox lock: IN" not in text and "NOT CONFIRMED" in text and "partial 0/4" in text, text
+    assert "sandbox lock: IN" not in text and "NOT CONFIRMED" in text and "partial 0/28" in text, text
     assert "sandbox-lock status" in text, text
 
 
@@ -986,6 +1064,12 @@ def test_the_hidden_process_1_refusal_and_help_give_the_next_step(tool, home, mo
     if sys.platform == "linux":
         assert STEP in run(tool, monkeypatch, capsys, "off", pid1=name)[2]
     assert STEP in flat(run(tool, monkeypatch, capsys, "--help")[1])
+
+
+def test_the_help_says_that_off_leaves_a_layers_own_entries(tool, home, monkeypatch, capsys):
+    said = flat(run(tool, monkeypatch, capsys, "--help")[1])
+    assert "`off` takes out the base's list only." in said, said
+    assert "stays hidden until that layer's line goes and an apply runs" in said, said
 
 
 # --- the tmux check's good answers, and who is affected ------------------------------------------------------
