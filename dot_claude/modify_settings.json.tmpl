@@ -74,10 +74,12 @@
 # DENY VALUES THAT CANNOT BE MEANT. A declared array replaces the live one, so a fragment that renders
 # a broken deny would drop every deny the live file holds. So sandbox.filesystem.denyRead,
 # sandbox.filesystem.denyWrite and permissions.deny are taken from the fragment only as a list of
-# text entries, none of them blank, "null" or holding a template's "no value" mark, and sandbox and
-# sandbox.filesystem never as null. Any other value is dropped from the declared block with one line
-# on stderr that names the key, and the live denies stand. An empty list [] is meant, and removes them
-# (the base's own stay). A live file that is not valid JSON is merged as empty, as it always was; one
+# text entries, none of them blank, "null" or holding a template's "no value" mark. permissions,
+# sandbox, sandbox.filesystem and sandbox.network are taken only as objects: a null or a string there
+# would replace the live block. Any other value is dropped from the declared block with one line on
+# stderr that names the key, and the live values stand; the grant arrays under a dropped block then
+# join the base's and the live ones. The rest of the fragment applies. An empty list [] is meant, and
+# removes the live denies (the base's own stay). A live file that is not valid JSON is merged as empty, as it always was; one
 # line on stderr says that its denies cannot be read.
 #
 # THE WAY BACK. `sandbox-lock off`, run by the person in a terminal (the tool refuses a session),
@@ -350,7 +352,7 @@ if [ -e "$cap_path" ] || [ -L "$cap_path" ]; then
 fi
 
 frag_path=${CLAUDE_SETTINGS_FRAGMENT:-"$HOME/.dotlocal/claude/settings-declared"}
-domain='{}'; retired='[]'; ensure='[]'; domain_retired_env='[]'
+domain='{}'; retired='[]'; ensure='[]'; domain_retired_env='[]'; dropped='[]'
 if [ -f "$frag_path" ]; then
   if out=$(bash "$frag_path" 2>/dev/null) \
      && printf '%s' "$out" | jq -e '(type == "object") and ((.declared // {}) | type == "object")' >/dev/null 2>&1; then
@@ -372,16 +374,18 @@ if [ -f "$frag_path" ]; then
       printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, a percent of the pinned auto-compact window; the key is dropped (set CLAUDE_CODE_AUTO_COMPACT_WINDOW instead)\n' "$frag_path" >&2
       domain=$(printf '%s' "$domain" | jq -c 'del(.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)')
     fi
-    # A deny value that nobody can have meant (header, DENY VALUES THAT CANNOT BE MEANT) is dropped
-    # from the declared block, so the live one stands. Line 1: the dropped keys; line 2: the block.
+    # A deny value or a block that nobody can have meant (header, DENY VALUES THAT CANNOT BE MEANT) is
+    # dropped from the declared block, so the live one stands. Line 1: the dropped keys; line 2: the block.
     if ! checked=$(printf '%s' "$domain" | jq -r '
           def obj: type == "object";
           def meant: type == "string"
             and (gsub("^\\s+|\\s+$"; "") | . != "" and . != "null" and (contains("<no " + "value>") | not));
           def texts: type == "array" and all(.[]; meant);
-          [ (if has("sandbox") and .sandbox == null then ["sandbox"] else empty end),
-            (if (.sandbox | obj) and (.sandbox | has("filesystem")) and .sandbox.filesystem == null
-             then ["sandbox", "filesystem"] else empty end),
+          [ (("permissions", "sandbox") as $k
+             | if has($k) and (.[$k] | obj | not) then [$k] else empty end),
+            (("filesystem", "network") as $k
+             | if (.sandbox | obj) and (.sandbox | has($k)) and (.sandbox[$k] | obj | not)
+               then ["sandbox", $k] else empty end),
             (("denyRead", "denyWrite") as $k
              | if (.sandbox | obj) and (.sandbox.filesystem | obj) and (.sandbox.filesystem | has($k))
                   and (.sandbox.filesystem[$k] | texts | not) then ["sandbox", "filesystem", $k] else empty end),
@@ -392,10 +396,13 @@ if [ -f "$frag_path" ]; then
       exit 1
     fi
     domain=${checked#*$'\n'}
+    dropped=$(printf '%s' "${checked%%$'\n'*}" | jq -Rsc 'split(" ")')
     for key in ${checked%%$'\n'*}; do
       case $key in
         sandbox|sandbox.filesystem)
-          printf 'modify_settings.json: settings fragment %s declares %s as null; it is dropped and the live denies are kept (leave the key out or declare an object; to remove a list of denies, declare [] at sandbox.filesystem.denyRead or sandbox.filesystem.denyWrite)\n' "$frag_path" "$key" >&2 ;;
+          printf 'modify_settings.json: settings fragment %s declares %s, but not as an object; it is dropped and the live values under it are kept (leave the key out or declare an object; to remove a list of denies, declare [] at sandbox.filesystem.denyRead or sandbox.filesystem.denyWrite)\n' "$frag_path" "$key" >&2 ;;
+        permissions|sandbox.network)
+          printf 'modify_settings.json: settings fragment %s declares %s, but not as an object; it is dropped and the live values under it are kept (leave the key out or declare an object)\n' "$frag_path" "$key" >&2 ;;
         *)
           printf 'modify_settings.json: settings fragment %s declares %s as null, or not as a list of text entries (a blank entry, "null" and "<no %s>" do not count); it is dropped and the live denies are kept (correct the value; an empty list [] is what removes them)\n' "$frag_path" "$key" value >&2 ;;
       esac
@@ -416,7 +423,7 @@ retired_env=$(jq -cn --argjson b "$retired_env" --argjson d "$domain_retired_env
 
 # The merge is captured, with a sentinel so its trailing newline survives, and printed unchanged
 # after the env-change lines below; its exit status is the script's, as when it went straight out.
-merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson grants "$grants" --argjson lockEntries "$lock_entries" --argjson lockActive "$lock_active" '
+merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson grants "$grants" --argjson lockEntries "$lock_entries" --argjson lockActive "$lock_active" --argjson dropped "$dropped" '
   def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
   def arr: if type == "array" then . else [] end;
   ($base.hooks // {}) as $bh | ($domain.hooks // {}) as $dh
@@ -430,7 +437,9 @@ merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$d
       + (if ($domainDeny | type) == "array" then $domainDeny else $liveDeny end) | once) as $deny
   | if ($deny | length) > 0 then .permissions.deny = $deny else . end
   | reduce (["write", ["filesystem", "allowWrite"]], ["command", ["excludedCommands"]], ["host", ["network", "allowedDomains"]]) as [$k, $p] (.;
-      (($grants[$k] | arr) + ($ds | try getpath($p) catch null | arr) | once) as $joined
+      (if any($dropped[]; . == "sandbox" or . == "sandbox." + $p[0])
+       then (try getpath(["sandbox"] + $p) catch null) else ($ds | try getpath($p) catch null) end) as $theirs
+      | (($grants[$k] | arr) + ($theirs | arr) | once) as $joined
       | if ($joined | length) > 0 then setpath(["sandbox"] + $p; $joined) else . end)
   | ((if $lockActive then $lockEntries else [] end)
       + (if ($domainRead | type) == "array" then $domainRead

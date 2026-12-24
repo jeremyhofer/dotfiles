@@ -387,8 +387,10 @@ Rules the merge imposes:
   does not. Both this and the next sentence are by the public source of sandbox-runtime 0.0.74, not tried. Re-opening either target takes an
   entry for the target and one for its link, because the mask through the link lands on the target.
   `status` answers `cancelled` for a folder above a socket, or for one of the two names, all the same.
-  The lock needs a sandbox that is on. `status` also names `sandbox.enabled` false, or set in neither the
-  user nor the managed settings, and `sandbox.filesystem.disabled` true. It does not read a project's or
+  The lock needs a sandbox that is on. `status` also names `sandbox.enabled` false, or set in neither
+  the user nor the managed settings. It names a value that is neither true nor false. A quoted
+  `"true"` or `"false"` in the managed settings counts as that boolean. It also names
+  `sandbox.filesystem.disabled` true. It does not read a project's or
   a launch's own settings, and one of those may turn the sandbox on.
 - **`sandbox.filesystem.denyRead` is joined with the base's too.** The base hides folders and system
   service sockets from every sandboxed command (the sandbox lock), listed as data in

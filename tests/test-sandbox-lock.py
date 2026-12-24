@@ -911,6 +911,64 @@ def test_a_null_sandbox_or_filesystem_keeps_the_live_denies_and_is_named(tmp_pat
     assert_live_denies_kept(tmp_path, declared, key)
 
 
+# Live settings with a value under each block a fragment can get wrong, none of them one the base declares.
+LIVE_BLOCKS = {"permissions": {"allow": ["Bash(live:*)"], "deny": ["Bash(rm:*)"], "defaultMode": "plan"},
+               "sandbox": {"enabled": True, "excludedCommands": ["live *"],
+                           "filesystem": {"allowWrite": ["~/live-write"], "denyRead": ["/srv/live-read"],
+                                          "denyWrite": ["/srv/live-deny"], "allowRead": ["/srv/live-open"]},
+                           "network": {"allowedDomains": ["live.example"], "allowLocalBinding": True}}}
+
+
+def lost(live, out, at=""):
+    """The dotted names under which OUT no longer holds a value of LIVE."""
+    if isinstance(live, dict):
+        out = out if isinstance(out, dict) else {}
+        return [n for k, v in live.items() for n in lost(v, out.get(k), (at + "." + k).lstrip("."))]
+    if isinstance(live, list):
+        return [] if isinstance(out, list) and all(x in out for x in live) else [at]
+    return [] if out == live else [at]
+
+
+@needs_chezmoi
+@needs_linux
+@pytest.mark.parametrize("value", [None, "x"], ids=repr)
+@pytest.mark.parametrize("key", ["permissions", "sandbox", "sandbox.filesystem", "sandbox.network"])
+def test_a_block_that_is_not_an_object_loses_no_live_value_and_is_named(tmp_path, key, value):
+    h = tmp_path / "home"
+    h.mkdir()
+    declared, mine = value, LIVE_BLOCKS
+    for part in reversed(key.split(".")):
+        declared = {part: declared}
+    plain = merge(tmp_path, h, live=json.dumps(LIVE_BLOCKS), fragment={"declared": {"editorMode": "emacs"}},
+                  name="plain")
+    warnings = []
+    out = merge(tmp_path, h, live=json.dumps(LIVE_BLOCKS), fragment={"declared": dict(declared, editorMode="emacs")},
+                warnings=warnings)
+    theirs = out
+    for part in key.split("."):
+        mine, theirs = mine[part], theirs[part]
+    assert lost(mine, theirs) == [], (declared, theirs)
+    assert lost(plain, out) == [], "nothing is worse off than with the key left out: %r" % out
+    assert out["editorMode"] == "emacs", "the rest of the fragment still applies"
+    named = [w for w in warnings if "settings fragment" in w]
+    assert len(named) == 1 and re.search(r"declares %s(?![.\w])" % re.escape(key), named[0]), (declared, warnings)
+
+
+@needs_chezmoi
+@needs_linux
+def test_a_bad_block_leaves_the_fragments_other_grants_and_blocks_applying(tmp_path):
+    h = tmp_path / "home"
+    h.mkdir()
+    fragment = {"declared": {"permissions": "x", "sandbox": {"excludedCommands": ["domain *"], "network": None,
+                             "filesystem": {"allowWrite": ["~/domain"]}}}}
+    out = merge(tmp_path, h, live=json.dumps(LIVE_BLOCKS), fragment=fragment)
+    write = out["sandbox"]["filesystem"]["allowWrite"]
+    assert "~/domain" in write and "~/live-write" not in write, write
+    assert "domain *" in out["sandbox"]["excludedCommands"], out["sandbox"]
+    assert "live *" not in out["sandbox"]["excludedCommands"], out["sandbox"]
+    assert "live.example" in out["sandbox"]["network"]["allowedDomains"], out["sandbox"]
+
+
 @needs_chezmoi
 @needs_linux
 @pytest.mark.parametrize("key", sorted(KEYS))
@@ -1064,6 +1122,12 @@ def test_the_hidden_process_1_refusal_and_help_give_the_next_step(tool, home, mo
     if sys.platform == "linux":
         assert STEP in run(tool, monkeypatch, capsys, "off", pid1=name)[2]
     assert STEP in flat(run(tool, monkeypatch, capsys, "--help")[1])
+
+
+def test_the_help_says_that_only_a_plain_boolean_is_read(tool, home, monkeypatch, capsys):
+    said = flat(run(tool, monkeypatch, capsys, "--help")[1])
+    assert "`sandbox.enabled` set to anything but true or false" in said, said
+    assert 'a quoted "true" or "false" in the managed settings counts as that boolean' in said, said
 
 
 def test_the_help_says_that_off_leaves_a_layers_own_entries(tool, home, monkeypatch, capsys):
@@ -1304,6 +1368,39 @@ def test_a_managed_true_alone_stays_in(tool, home, monkeypatch, capsys, no_manag
 def test_managed_settings_that_cannot_be_read_are_not_in(tool, home, monkeypatch, capsys, no_managed_settings):
     (no_managed_settings / "managed-settings.json").write_text("{cut")
     assert run(tool, monkeypatch, capsys, "status", "--porcelain")[1] == "unchecked\n"
+
+
+NEITHER = "which is neither true nor false"
+
+
+@pytest.mark.parametrize("value,shown", [(None, "null"), ("true", '"true"'), ("false", '"false"'), (1, "1")])
+def test_a_users_sandbox_enabled_that_is_neither_true_nor_false_is_a_cause(tool, home, monkeypatch, capsys, value, shown):
+    settings_with(home, {"enabled": value})
+    answer = run(tool, monkeypatch, capsys, "status", "--porcelain")[1]
+    assert answer == "cancelled sandbox.enabled is set to %s, %s\n" % (shown, NEITHER), answer
+    out = run(tool, monkeypatch, capsys, "status")[1]
+    assert "sandbox lock: IN" not in out and "NOT IN EFFECT" in out and NEITHER in out, out
+
+
+@pytest.mark.parametrize("name", ["managed-settings.json", "managed-settings.d/50-x.json"])
+@pytest.mark.parametrize("value,shown", [(None, "null"), ("True", '"True"'), (1, "1")])
+def test_a_managed_sandbox_enabled_that_is_neither_true_nor_false_is_a_cause(tool, home, monkeypatch, capsys,
+                                                                             no_managed_settings, name, value, shown):
+    target = no_managed_settings / name
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(json.dumps({"sandbox": {"enabled": value}}))
+    answer = run(tool, monkeypatch, capsys, "status", "--porcelain")[1]
+    assert answer == "cancelled sandbox.enabled is set to %s, %s in the managed settings\n" % (shown, NEITHER), answer
+
+
+# Claude Code's managed-settings page: a quoted "true" or "false" there counts as that boolean
+# (the sandbox grants reference, Sandbox off).
+@pytest.mark.parametrize("value,answer", [("true", "in\n"),
+                                          ("false", "cancelled sandbox.enabled is false in the managed settings\n")])
+def test_a_quoted_managed_boolean_counts_as_claude_code_reads_it(tool, home, monkeypatch, capsys, no_managed_settings,
+                                                                 value, answer):
+    (no_managed_settings / "managed-settings.json").write_text(json.dumps({"sandbox": {"enabled": value}}))
+    assert run(tool, monkeypatch, capsys, "status", "--porcelain")[1] == answer
 
 
 @needs_chezmoi

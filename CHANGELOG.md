@@ -30,6 +30,17 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (the settings merge keeps live values under a bad block, and `sandbox-lock status` reads `sandbox.enabled` strictly; nothing to do)
+
+- A fragment whose `permissions`, `sandbox`, `sandbox.filesystem` or `sandbox.network` is not an object
+  now has that block dropped, with a line on stderr that names it. The live values stand, and the rest
+  of the fragment applies. Before, a `null` removed live values and a string failed the merge.
+- `sandbox-lock status` no longer answers `in` where `sandbox.enabled` is neither true nor false, such as
+  `null` or a quoted `"true"`. A quoted `"true"` or `"false"` in the managed settings counts as that
+  boolean, as Claude Code reads it.
+- Skill `writing-zsh-commands` has a rule: start no program that opens a window, unless the work needs
+  it, and say so first.
+
 ## 2026-12-24 (`repo-read` asks git for the tools that run outside the sandbox; ACTION)
 
 A repository's own config can name a program, and git runs it. `fleet-canonicals`, its request runner,

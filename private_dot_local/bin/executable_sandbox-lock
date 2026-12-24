@@ -13,7 +13,9 @@ nothing cancels them; `out <date>`, when `off` took the lock out; `none`, when t
 
 WHAT CANCELS AN ENTRY. An `allowRead` path that is one of the places, or a folder above one;
 `sandbox.filesystem.disabled` true; `sandbox.enabled` false, or set in neither file read, because
-Claude Code's default is off. They are read from the live settings file and from the managed settings
+Claude Code's default is off; `sandbox.enabled` set to anything but true or false, such as null or a
+quoted "true", which is not shown to turn the sandbox on (a quoted "true" or "false" in the managed
+settings counts as that boolean, as Claude Code reads it). They are read from the live settings file and from the managed settings
 (SANDBOX_LOCK_MANAGED_DIR names another folder for those). A managed switch overrides the user's, and
 with `allowManagedReadPathsOnly` only the managed `allowRead` counts. An `allowRead` path inside a
 place re-opens that path alone, and cancels nothing. A project's or a launch's own settings are not
@@ -682,10 +684,14 @@ def cancels(p):
             holder = fs if key == "disabled" else sb
             if key in holder:
                 value, where = holder[key], label
+                if key == "enabled" and label and value in ("true", "false"):  # managed only: see the help
+                    value = value == "true"
         if key == "disabled" and value is True:
             causes.append("sandbox.filesystem.disabled is true" + where)
         if key == "enabled" and value is False:
             causes.append("sandbox.enabled is false" + where)
+        if key == "enabled" and value is not unset and not isinstance(value, bool):
+            causes.append("sandbox.enabled is set to %s, which is neither true nor false%s" % (json.dumps(value), where))
         if key == "enabled" and value is unset:
             causes.append("sandbox.enabled is not set in the user or the managed settings: a project's or a "
                           "launch's own settings are not read, and one of those may turn the sandbox on")

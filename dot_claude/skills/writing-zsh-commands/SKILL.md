@@ -186,6 +186,8 @@ near` the `()`. The command goes on, and each later call of that name runs the a
 half. `gg` opens a window on the person's display, and `gp` is `git push`. Full text and the
 incident: `references/aliases-quotes-and-bounds.md`.
 
+**Start no program that opens a window, unless the work needs it. Say so first.**
+
 ## 14. LOUD — `/tmp` is read-only inside the agent's Bash sandbox
 
 `> /tmp/out.txt` fails with `read-only file system: /tmp/out.txt`. Write to the session's scratch
