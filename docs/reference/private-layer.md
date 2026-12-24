@@ -438,7 +438,8 @@ Rules the merge imposes:
 - A fragment that fails or prints anything but a JSON object is skipped with a warning; the base's
   block still applies. The live grant arrays, denies and hooks stay, joined with the base's. One kind
   of live hook gives way: one that runs a program that the base hooks in the same event. The base's
-  own hooks stand there, and stderr names the event and program of a removed hook that differs.
+  own hooks stand there, and stderr names the event and program of a removed hook that differs. While
+  the fragment fails, its own `retiredHooks` list isn't applied.
 
 The base's apply runs this fragment, so after the private layer changes it, re-apply the base's
 target: `chezmoi apply ~/.claude/settings.json`.

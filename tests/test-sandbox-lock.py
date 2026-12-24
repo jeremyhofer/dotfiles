@@ -412,9 +412,9 @@ def render(tmp_path, template, source=None, os_name=None, data=""):
 
 
 def merge(tmp_path, home, live="", fragment=None, fragment_text=None, os_name=None, source=None, name="modify",
-          warnings=None, path=None):
+          warnings=None, path=None, data=""):
     script = tmp_path / (name + ".sh")
-    script.write_text(render(tmp_path, MODIFY, source=source, os_name=os_name))
+    script.write_text(render(tmp_path, MODIFY, source=source, os_name=os_name, data=data))
     frag = tmp_path / "absent-fragment"
     if fragment is not None:
         frag = tmp_path / "fragment"
@@ -896,7 +896,6 @@ def assert_live_denies_kept(tmp_path, declared, key):
 
 
 @needs_chezmoi
-@needs_linux
 @pytest.mark.parametrize("key", sorted(KEYS))
 @pytest.mark.parametrize("value", NOT_TEXTS, ids=repr)
 def test_a_deny_value_that_is_not_a_list_of_text_keeps_the_live_denies_and_is_named(tmp_path, key, value):
@@ -904,7 +903,6 @@ def test_a_deny_value_that_is_not_a_list_of_text_keeps_the_live_denies_and_is_na
 
 
 @needs_chezmoi
-@needs_linux
 @pytest.mark.parametrize("key,declared", [("sandbox", {"sandbox": None}),
                                           ("sandbox.filesystem", {"sandbox": {"filesystem": None}})])
 def test_a_null_sandbox_or_filesystem_keeps_the_live_denies_and_is_named(tmp_path, key, declared):
@@ -930,7 +928,6 @@ def lost(live, out, at=""):
 
 
 @needs_chezmoi
-@needs_linux
 @pytest.mark.parametrize("value", [None, "x"], ids=repr)
 @pytest.mark.parametrize("key", ["permissions", "sandbox", "sandbox.filesystem", "sandbox.network"])
 def test_a_block_that_is_not_an_object_loses_no_live_value_and_is_named(tmp_path, key, value):
@@ -955,7 +952,6 @@ def test_a_block_that_is_not_an_object_loses_no_live_value_and_is_named(tmp_path
 
 
 @needs_chezmoi
-@needs_linux
 def test_a_bad_block_leaves_the_fragments_other_grants_and_blocks_applying(tmp_path):
     h = tmp_path / "home"
     h.mkdir()
@@ -970,7 +966,6 @@ def test_a_bad_block_leaves_the_fragments_other_grants_and_blocks_applying(tmp_p
 
 
 @needs_chezmoi
-@needs_linux
 @pytest.mark.parametrize("text", ["exit 1\n", "echo not json\n", "echo '{\"declared\": {'\n", "echo '[]'\n", ":\n"])
 def test_a_fragment_that_is_not_read_keeps_every_live_grant_and_is_named(tmp_path, text):
     h = tmp_path / "home"
@@ -1001,12 +996,13 @@ def commands(out, event):
     return [(e.get("matcher"), h["command"]) for e in out["hooks"].get(event, []) for h in e.get("hooks", [])]
 
 
-def unread(tmp_path, hooks, text="exit 1\n", name="unread"):
+def unread(tmp_path, hooks, text="exit 1\n", name="unread", data=""):
     """The merge over live HOOKS with a fragment that is not read: what it wrote, and its stderr lines."""
     h = tmp_path / "home"
     h.mkdir(exist_ok=True)
     warnings = []
-    out = merge(tmp_path, h, live=json.dumps({"hooks": hooks}), fragment_text=text, name=name, warnings=warnings)
+    out = merge(tmp_path, h, live=json.dumps({"hooks": hooks}), fragment_text=text, name=name, warnings=warnings,
+                data=data)
     return out, warnings
 
 
@@ -1019,7 +1015,6 @@ def removed(warnings):
 
 
 @needs_chezmoi
-@needs_linux
 @pytest.mark.parametrize("text", UNREAD_FRAGMENTS)
 def test_a_fragment_that_is_not_read_keeps_the_live_hooks_of_every_event_once(tmp_path, text):
     plain, _ = unread(tmp_path, {}, text, "plain")
@@ -1037,7 +1032,6 @@ def test_a_fragment_that_is_not_read_keeps_the_live_hooks_of_every_event_once(tm
 
 
 @needs_chezmoi
-@needs_linux
 @pytest.mark.parametrize("matcher,tail", [("Bash|Task", "claude-worktree-hook bash"),
                                           ("Bash", "claude-worktree-hook --old-argument")],
                          ids=["matcher", "argument"])
@@ -1051,7 +1045,6 @@ def test_a_changed_base_hook_stands_only_in_its_new_form(tmp_path, matcher, tail
 
 
 @needs_chezmoi
-@needs_linux
 def test_a_guard_in_the_same_entry_as_an_old_base_hook_stays(tmp_path):
     old = entry("Bash|Task", base_hook(tmp_path, "claude-worktree-hook bash"), "/layer/guard")
     out, _ = unread(tmp_path, {"PreToolUse": [old]})
@@ -1060,7 +1053,6 @@ def test_a_guard_in_the_same_entry_as_an_old_base_hook_stays(tmp_path):
 
 
 @needs_chezmoi
-@needs_linux
 def test_a_base_program_where_the_base_does_not_declare_it_stays(tmp_path):
     live = {"Stop": [entry(None, base_hook(tmp_path, "claude-worktree-hook stop"))],
             "SubagentStart": [entry(None, base_hook(tmp_path, "claude-message-stamp-hook"))]}
@@ -1071,7 +1063,6 @@ def test_a_base_program_where_the_base_does_not_declare_it_stays(tmp_path):
 
 
 @needs_chezmoi
-@needs_linux
 def test_the_program_of_a_live_command_is_the_first_word_that_is_no_assignment(tmp_path):
     old = "TOKEN=hush A_2=b /elsewhere/claude-worktree-hook --secret-argument"
     other = "TOOL=/x/claude-worktree-hook /layer/guard"
@@ -1083,7 +1074,6 @@ def test_the_program_of_a_live_command_is_the_first_word_that_is_no_assignment(t
 
 
 @needs_chezmoi
-@needs_linux
 @pytest.mark.parametrize("hooks", [
     "x", None, ["x"], {"PreToolUse": "x"}, {"PreToolUse": {"a": 1}, "Stop": "x"},
     {"PreToolUse": ["x", 1, None, {"matcher": "Bash"}, {"hooks": "x"}, {"hooks": [1, "x", {"command": 5}]}]},
@@ -1096,7 +1086,6 @@ def test_live_hooks_of_a_wrong_shape_do_not_stop_the_merge(tmp_path, hooks):
 
 
 @needs_chezmoi
-@needs_linux
 @pytest.mark.parametrize("event", ["SessionStart", "PreToolUse"])
 def test_a_retired_hook_still_goes_and_its_neighbor_stays(tmp_path, event):
     live = {event: [entry("Bash", base_hook(tmp_path, "claude-mise-path-hook --shims /s"), "/layer/guard")]}
@@ -1106,7 +1095,6 @@ def test_a_retired_hook_still_goes_and_its_neighbor_stays(tmp_path, event):
 
 
 @needs_chezmoi
-@needs_linux
 def test_a_fragment_that_works_still_removes_a_hook_it_no_longer_declares(tmp_path):
     h = tmp_path / "home"
     h.mkdir()
@@ -1120,7 +1108,37 @@ def test_a_fragment_that_works_still_removes_a_hook_it_no_longer_declares(tmp_pa
 
 
 @needs_chezmoi
-@needs_linux
+def test_the_bases_denies_arrive_while_a_fragment_is_not_read(tmp_path):
+    h = tmp_path / "home"
+    h.mkdir()
+    plain = merge(tmp_path, h, name="plain")["permissions"]["deny"]
+    assert plain, "the base declares denies"
+    out = merge(tmp_path, h, live='{"permissions":{"deny":["Bash(live:*)"]}}', fragment_text="exit 1\n")
+    assert out["permissions"]["deny"] == plain + ["Bash(live:*)"], out["permissions"]
+
+
+@needs_chezmoi
+def test_a_live_hook_with_no_command_stays_while_a_fragment_is_not_read(tmp_path):
+    prompt = {"type": "prompt", "prompt": "is this allowed?"}
+    out, warnings = unread(tmp_path, {"PreToolUse": [{"matcher": "Write", "hooks": [prompt]}]})
+    assert {"matcher": "Write", "hooks": [prompt]} in out["hooks"]["PreToolUse"], out["hooks"]
+    assert not removed(warnings), warnings
+
+
+@needs_chezmoi
+def test_with_mise_active_the_bases_session_hook_stands_once_and_a_guard_stays(tmp_path):
+    on = "miseActive = true"
+    plain, _ = unread(tmp_path, {}, name="plain", data=on)
+    new = commands(plain, "SessionStart")
+    assert len(new) == 1 and "claude-mise-path-hook" in new[0][1], plain["hooks"]
+    old = entry(None, base_hook(tmp_path, "claude-mise-path-hook --shims /old"), "/layer/guard")
+    out, warnings = unread(tmp_path, {"SessionStart": [old]}, data=on)
+    assert commands(out, "SessionStart") == new + [(None, "/layer/guard")], out["hooks"]
+    said = removed(warnings)
+    assert len(said) == 1 and "SessionStart" in said[0] and "claude-mise-path-hook" in said[0], warnings
+
+
+@needs_chezmoi
 @pytest.mark.parametrize("key", sorted(KEYS))
 def test_an_empty_deny_list_still_counts_as_meant(tmp_path, key):
     h = tmp_path / "home"

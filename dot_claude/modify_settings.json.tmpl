@@ -133,7 +133,8 @@
 # first word of the command that is not a NAME=value assignment, by its last path part. Where such a
 # hook is not one of the base's own (the same hook under the same matcher), stderr names its event and
 # program, never its arguments. The other hooks of its entry stay, with the matcher. A retired hook
-# (below) goes the same way, alone.
+# (below) goes the same way, alone. While the fragment fails, its own
+# retiredHooks list is not applied.
 #
 # env.NX_DAEMON=false AND env.NX_ISOLATE_PLUGINS=false ARE DECLARED for every session, so Nx in a
 # Claude Code session needs no socket at all (skill working-with-nx, section 1). Two defects forced it,
