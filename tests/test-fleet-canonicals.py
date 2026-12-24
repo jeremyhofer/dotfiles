@@ -6379,3 +6379,75 @@ def test_without_the_queue_a_record_s_start_time_says_whose_the_process_is(fx, r
         signalled = proc.poll() is not None
     chk(signalled == (start == "same"), "only the session's own process is signalled", r.out)
     chk("rm aaa1" in fx.launches() and r.rc == 0, "the row is deleted", "rc=%s: %s" % (r.rc, r.out))
+
+
+# ---- a live process that holds the seat's name keeps the row --------------------------------------------------
+@pytest.mark.parametrize("sid", ["s-other", ""], ids=["another-id", "no-id"])
+@pytest.mark.parametrize("row", ["no-pid", "live-pid"])
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_live_process_that_holds_the_name_keeps_the_row(fx, verb, row, sid):
+    with fx.sleeper(2) as (own, holder):
+        if row == "live-pid":
+            args, env = close_case(fx, verb, own.pid)
+        else:
+            args, env = no_pid_case(fx, verb)
+        fx.live_holder(holder.pid, "alpha-canonical", sid)
+        r = fx.run(*args, env=env)
+        chk(alive(holder.pid) or verb != "dedupe", "the holder gets no signal from dedupe", r.out)
+    chk("rm aaa1" not in fx.launches(), "%s keeps the row" % verb, r.out)
+    chk(r.rc != 0 and str(holder.pid) in r.out, "%s fails and names the process" % verb, "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_dedupe_closes_the_older_row_while_the_newer_session_holds_the_name(fx):
+    args, env = no_pid_case(fx, "dedupe")
+    with fx.sleeper(1) as (holder,):
+        fx.live_holder(holder.pid, "alpha-canonical", "s9")         # the id of the newer row
+        r = fx.run(*args, env=env)
+    chk(r.rc == 0 and "rm aaa1" in fx.launches(), "the older row is closed", "rc=%s: %s" % (r.rc, r.out))
+
+
+# ---- --stub replaces the pointer only once the seat is stopped ------------------------------------------------
+def pointer_of(fx):
+    return (fx.state / "alpha-canonical.handoff").read_text()
+
+
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+def test_a_stub_is_recorded_only_once_the_seat_is_stopped(fx, verb):
+    tool, wenv = wrapped(fx)
+    args, env = close_case(fx, verb, P1)
+    before = pointer_of(fx)
+    r = fx.run(*args, "--stub", "why", tool=tool, env=dict(env, TEST_REFUSE_PIDS=str(P1), **wenv))
+    chk(r.rc != 0 and pointer_of(fx) == before, "%s leaves the pointer alone" % verb, r.out)
+    chk("handoff is unchanged" in r.out, "and says so", r.out)
+
+
+def test_down_with_a_stub_records_it_once_the_seat_is_stopped(fx):
+    args, env = no_pid_case(fx, "down")
+    before = pointer_of(fx)
+    r = fx.run(*args, "--stub", "why", env=env)
+    chk(r.rc == 0 and "rm aaa1" in fx.launches() and pointer_of(fx) != before, "the stub is recorded", r.out)
+
+
+def two_row_case(fx, blocked):
+    """alpha with two listed rows and no live process; the roster lists a worker for BLOCKED's session."""
+    args, env = no_pid_case(fx, "refresh")
+    rows = json.loads((fx.T / "close.json").read_text())
+    rows[0]["startedAt"] = 2000000
+    rows.append(dict(rows[0], id="bbb2", sessionId="s2", startedAt=1000000))
+    fx.ftd_from(fx.agents("close.json", rows))
+    env.update(roster(fx, json.dumps({"workers": {"w": {"sessionId": blocked}}})))
+    return args, env
+
+
+@pytest.mark.parametrize("extra", [[], ["--stub", "why"], ["--dry-run"], ["--dry-run", "--stub", "why"]],
+                         ids=["plain", "stub", "dry", "dry-stub"])
+@pytest.mark.parametrize("blocked", ["s1", "s2"])
+def test_refresh_deletes_no_row_when_another_would_be_kept(fx, blocked, extra):
+    args, env = two_row_case(fx, blocked)
+    before = pointer_of(fx)
+    r = fx.run(*args, *extra, env=env)
+    chk("rm " not in fx.launches() and "--bg" not in fx.launches(), "nothing is deleted or started", r.out)
+    chk(r.rc != 0 and pointer_of(fx) == before and "roster" in r.out, "and the line says why", "rc=%s: %s" % (r.rc, r.out))
+    if "--dry-run" in extra:
+        chk("would keep" in r.out and "would start" not in r.out and "would write" not in r.out,
+            "the rehearsal says that the row would be kept", r.out)

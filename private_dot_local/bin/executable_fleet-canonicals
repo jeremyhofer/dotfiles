@@ -298,10 +298,16 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     A row is deleted only once its process is gone, a zombie, or another's by its
                     start time. A process that refuses the signal, or lives on after TERM and KILL,
                     keeps its row, and the line says where to close it from. Every process of the
-                    session is stopped. A row for which no process is found is deleted only when each
+                    session is stopped. A row is kept while a live process holds the seat's name, under
+                    any session id or none, or while a pid record cannot be read; `dedupe` passes over
+                    a process under the session id of another listed row of the name. `refresh` looks
+                    at every row before it stops one. With --stub the pointer is replaced only once the
+                    seat is stopped. A row for which no process is found is deleted only when each
                     pid record was read (one of a process that is gone may be passed over) and the
                     daemon roster, where there is one, was read and lists no worker for it. What this
-                    cannot see: a session with no pid record, on a machine with no daemon roster.
+                    cannot see: a session with no pid record, on a machine with no daemon roster; a
+                    process whose record names another seat or none, under another session id; and,
+                    once a process was stopped, a second one of that session with no pid record.
                     Exit 1: a session was found and may still run (its process is not shown to have
                     ended, or started after the session did, and then nothing is signaled); its row
                     and temp root are kept. A stopped session whose row `claude rm` cannot delete is
@@ -3929,7 +3935,40 @@ def unproven_end(ident: str) -> str:
     return ("the request queue's script, which reads the pid records and the daemon roster, cannot be loaded")
 
 
-def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing"):
+def kept_by(name: str, ident: str, pid: str, rows: list, stopping: tuple = ()) -> str:
+    """Why row IDENT, whose own process (PID, "" for none found) has ended or is among STOPPING (the pids about
+    to be stopped), must still be kept: "" when nothing says so. A live process that holds NAME keeps it, under
+    any session id or none. One under the session id of another listed row of NAME (ROWS) is that row's: so
+    `dedupe` closes an older row while the newer session holds the name. A record that cannot be read may be
+    such a process. A row with no process needs unproven_end's sources too."""
+    own = str(SESSION_OF.get(ident) or "")
+    elsewhere = {r.get("sessionId") for r in rows if isinstance(r, dict) and r.get("name") == name
+                 and jq_str(r.get("id")) != ident and isinstance(r.get("sessionId"), str)} - {own, ""}
+    del _PIDS[:]    # read again: a process may have started since
+    q = queue_module()
+    holders: list = []
+    if q is not None:
+        records, unread = q.scan_pid_records()
+        if unread:
+            return ("the pid record %s cannot be read, so it may be a live process of this seat. "
+                    "Its row is kept" % unread[0])
+        holders = [(str(p), sid) for p, sid, _d in q.live_pid_entries(name, records, listed=None)]
+    else:
+        for r in pid_records():
+            d = r.qdoc
+            if r.is_file and isinstance(d, dict) and d.get("name") == name and isinstance(d.get("pid"), int) \
+                    and d["pid"] > 1 and same_process(str(d["pid"]), d):
+                holders.append((str(d["pid"]), str(d.get("sessionId") or "")))
+    live = [p for p, sid in holders if p not in stopping and sid not in elsewhere and not has_ended(p, "")]
+    if live:
+        return ("a live process holds the name: pid %s. Look with `ps -p %s`. Its row is kept"
+                % (", ".join(live), ",".join(live)))
+    why = unproven_end(ident) if not pid else ""
+    return "not shown to have ended: %s. Its row is kept" % why if why else ""
+
+
+def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing",
+              rows: list = ()):
     """Stop a session's process (TERM, five one-second polls, then KILL), then delete its row.
     BOTH halves are required: a TERMed session leaves the default listing but stays in `--all` as a
     `done` row, which is the clutter closing exists to remove. `claude rm` deletes the row and keeps
@@ -3958,6 +3997,10 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
     pids = [pid] + others if pid else []
     listed = ", ".join(pids)
     if dry == 1:
+        why = kept_by(name, ident, pid, rows, tuple(pids)) if ident else ""
+        if why:
+            out("would keep %-21s row %s: %s\n" % (name, ident, why))
+            return False
         out("would %s %-21s pid %s (id %s)\n" % (verb, name, listed, ident))
         return True
     out("%-8s %-24s pid %s (id %s)\n" % (ving, name, listed or "none", ident))
@@ -4011,10 +4054,10 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
                where_to_close(name, verb) if in_sandbox()
                else "Look with `ps -p %s`: the row is kept because of that process" % ",".join(alive)))
         return False
-    why = unproven_end(ident) if ident and not pid else ""
+    why = kept_by(name, ident, pid, rows) if ident else ""
     if why:
         NOT_ENDED.setdefault(name, []).append(("", ""))
-        out("  not shown to have ended: %s. Its row %s is kept\n" % (why, ident))
+        out("  row %s: %s\n" % (ident, why))
         return False
     removed = True
     if ident:
@@ -4159,7 +4202,7 @@ def cmd_dedupe(args: list) -> int:
                 stayed += 1
                 continue
             targets += 1
-            if not close_one(name, pid, ident, dry, "close", "closing"):
+            if not close_one(name, pid, ident, dry, "close", "closing", rows):
                 stayed += 1
         if dry != 1:
             cleanup_tmproot_if_gone(name)
@@ -5616,6 +5659,8 @@ def cmd_down(args: list) -> int:
             snap_checked = True
         refuse_unlisted_by_snapshot("down", name)
 
+    # --stub REPLACES the recorded handoff, so it is written only once the seat is stopped: after its rows.
+    stub_due: dict = {}
     # Handoff gate, as a PRE-PASS over every named target before anything is closed: gating inside the
     # close loop would let the first name be stopped and a later one refused. THREE EXEMPTIONS: `--all`
     # (the ramp-down path), a row that is not its name's HOLDER (a superseded duplicate), and this
@@ -5649,7 +5694,10 @@ def cmd_down(args: list) -> int:
             mine = [r for r in rows if isinstance(r, dict) and r.get("name") == name]
             if mine and all(not row_pid(r) and doubted_now(jq_str(r.get("id"))) for r in mine):
                 continue        # close_one stops none of them, so nothing is gated and no stub is written
-            handoff_gate(name, gate_rows, stub_set, stub_text, "down", force_set, force_text, dry)
+            if stub_set == 1:
+                stub_due[name] = gate_rows
+            else:
+                handoff_gate(name, gate_rows, stub_set, stub_text, "down", force_set, force_text, dry)
             warn_if_worktree(name, gate_rows)
 
     targets = 0
@@ -5676,6 +5724,7 @@ def cmd_down(args: list) -> int:
                 if all_ != 1:
                     out("not running %-20s nothing to stop\n" % name)
                 continue
+        kept = 0        # rows of this name left as they are
         for line in text.split("\n"):
             # `IFS=' ' read -r pid id`: the first field, then the rest with its edge spaces gone.
             parts = line.lstrip(" ").split(" ", 1)
@@ -5686,13 +5735,19 @@ def cmd_down(args: list) -> int:
             if ((self_pid and (pid or DOUBTED.get(ident)) == self_pid) or (ident and ident in self_ids)
                     or (unl == 1 and is_self_pid(pid))):
                 out("skip     %-24s pid %s is this session\n" % (name, pid or "unknown"))
+                kept += 1
                 continue
             targets += 1
-            closed = close_one(name, pid, ident, dry, "stop", "stopping")
+            closed = close_one(name, pid, ident, dry, "stop", "stopping", rows)
             if closed is False:
                 stayed += 1
+                kept += 1
             elif closed is None:
                 rows_left += 1
+        if stub_set == 1 and kept:
+            out("handoff  %-24s the recorded handoff is unchanged: --stub writes only once the seat is stopped\n" % name)
+        elif name in stub_due:
+            handoff_gate(name, stub_due[name], stub_set, stub_text, "down", force_set, force_text, dry)
         # `down` is the verb that can legitimately empty a name entirely, so this is where
         # cleanup_tmproot_if_gone's zero-rows check actually fires in the ordinary case.
         if dry != 1:
@@ -8920,7 +8975,19 @@ def cmd_refresh(args: list) -> int:
             "program or the session itself. Nothing was stopped, changed or started.\n  %s"
             % (name, "\n  ".join(doubts)))
 
-    handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
+    unchanged = ("\n  The recorded handoff is unchanged: --stub writes only once the seat is stopped."
+                 if stub_set == 1 else "")
+    # Every row is looked at BEFORE any is closed: deleting one and then refusing over the next leaves half a seat.
+    for pid, ident in map(pid_id, rows_text.split("\n")):
+        if ident and dry != 1:
+            why = kept_by(name, ident, pid, cur, tuple([pid] + pids_for_session(SESSION_OF.get(ident))))
+            if why:
+                die("refresh: '%s' was not stopped, and nothing was stopped, changed or started.\n  row %s: %s%s"
+                    % (name, ident, why, unchanged))
+
+    # --stub REPLACES the recorded handoff, so it is written only once the seat is stopped.
+    if stub_set != 1:
+        handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
     warn_if_worktree(name, gate_rows)
 
     stayed = 0
@@ -8928,12 +8995,18 @@ def cmd_refresh(args: list) -> int:
         pid, ident = pid_id(line)
         if not pid and not ident:
             continue
-        if close_one(name, pid, ident, dry, "refresh", "stopping") is False:
+        if close_one(name, pid, ident, dry, "refresh", "stopping", cur) is False:
             stayed += 1
     if stayed and dry != 1:
-        die("refresh: '%s' was not stopped (the line above says why); NOT launching a second one." % name)
+        die("refresh: '%s' was not stopped (the line above says why); NOT launching a second one.%s"
+            % (name, unchanged))
 
     if dry == 1:
+        if stayed:
+            out("refresh: dry run -- the row would be kept, so nothing would be started\n")
+            return 1
+        if stub_set == 1:
+            handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
         out("would start %-20s %s\n" % (name, script))
         out("refresh: dry run -- nothing stopped, nothing started\n")
         return 0
@@ -8961,8 +9034,10 @@ def cmd_refresh(args: list) -> int:
             "  Check 'fleet-canonicals status' and clear it before retrying." % (name, waited))
     if holder:
         die("refresh: '%s' was stopped but a live process still holds the name after %ds\n"
-            "  (%s); NOT launching a second one. Check 'fleet-canonicals status' before retrying."
-            % (name, waited, holder))
+            "  (%s); NOT launching a second one. Check 'fleet-canonicals status' before retrying.%s"
+            % (name, waited, holder, unchanged))
+    if stub_set == 1:       # the seat is stopped now
+        handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
 
     # WAIT FOR A SESSION SNAPSHOT TAKEN AFTER THE STOP. The snapshot current now was taken up to one timer
     # interval ago, while the old session was still running, so it lists the process just stopped and `up`
@@ -9419,7 +9494,7 @@ def cmd_resume(args: list) -> int:
                     out("skip     %-24s pid %s is this session\n" % (name, pid or "unknown"))
                     left += 1
                     continue
-                if close_one(name, pid, ident, 0, "close", "closing") is not True:
+                if close_one(name, pid, ident, 0, "close", "closing", rows) is not True:
                     left += 1
     return 1 if left else 0
 

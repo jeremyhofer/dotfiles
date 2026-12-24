@@ -608,7 +608,10 @@ time. A process that refuses the signal, or lives on after TERM and KILL, keeps 
 names the pid to look at. In a sandbox it says to close it from a terminal, and for `down` and
 `refresh` also names the request queue. `refresh` then starts nothing. `resume --fork` then exits nonzero.
 
-Every process of the session is stopped before its row goes. A row for which no process is found is
+Every process of the session is stopped before its row goes. A row is also kept while a live process
+holds the seat's name, under any session id or none, or while a pid record cannot be read. `dedupe`
+passes over a process under the session id of another listed row of the name. With `--stub`, `down`
+and `refresh` replace the recorded handoff only once the seat is stopped. A row for which no process is found is
 not proof that it ended. It is deleted only when both hold:
 
 - Each pid record was read. A record of a process that is gone may be passed over.

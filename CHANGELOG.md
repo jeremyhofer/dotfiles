@@ -30,6 +30,15 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (`fleet-canonicals`: a live process that holds a seat's name keeps its row; nothing to do)
+
+Nothing to do.
+
+`down` and `refresh` deleted a row while a live process held the seat's name under another session id.
+They now keep it, as `dedupe` does for a process that no other listed row accounts for. `down --stub`
+and `refresh --stub` replaced the recorded handoff before the stop. They now do so only once the seat
+is stopped.
+
 ## 2026-12-23 (`fleet-canonicals`: a row is kept unless its session is shown to have ended; nothing to do)
 
 Nothing to do.
