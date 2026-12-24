@@ -78,6 +78,10 @@ that should start only when someone asks sets `canonicalAutostart: false` in its
 - `up` with no names starts the missing seats that autostart and prints a `skipped` line for each
   on-demand one. `up <name>...` starts the named seats whatever their key. `up --all` starts every
   missing seat. Names together with `--all` are refused.
+- For a stopped seat that the list still shows, `status` and `up` say which verb to run. They run
+  the handoff gate that `refresh` runs, which writes nothing. It passes: `refresh`. It refuses:
+  `resume`. It cannot make its comparison: the line names both, and when each is right. It cannot
+  where the start, the document's date or the transcript cannot be read.
 - `status` prints a down on-demand seat as `off (on demand)` and counts it healthy: the exit status
   and the health check read only `MISSING`, `DUPLICATE`, `LIVE-UNLISTED`, `UNKNOWN`, `LISTED-STOPPED` and
   `STARTING` as unhealthy. A live
@@ -278,6 +282,10 @@ for this machine with no `fleet-decl --check` finding on its project, refuses a 
 transcript under its launch directory (a seat that has run has a real handoff somewhere, and a
 generated one would hide it), then writes a first-launch handoff from the record into the stub
 directory, records the pointer, and with `--up` launches.
+
+A `refresh` of a seat with no recorded handoff is refused, and never starts it. The refusal names
+`resume` for a seat that has run: the listing shows it, or a transcript names it. Else it names
+`init --up`.
 
 A seat set up from a written kickoff, recorded with `handoff --set` before its first launch, has a
 pointer, so plain `init` refuses it, and the launch gate passes a seat with no transcript only on
@@ -547,12 +555,19 @@ moves one, the entry moves with it.
 granted; a sandboxed `up` once failed with `EROFS` there. Stopping a session signals another
 session's process, which a sandboxed shell may not be able to see. So `up`, `refresh`, `down`,
 `dedupe`, `resume`, `resume-at` and `clean` run from a plain terminal or from a session that runs the
-command outside its sandbox; do not grant `~/.claude` to make them fit. `clean` refuses inside the
-Linux sandbox by itself (below). Under any sandbox, `down`, `refresh`, `dedupe` and `resume --fork`
-refuse before they act. A sandbox with its own process list answers "no such process" for a
-process outside it, so a running session would read as ended and lose its row. `--dry-run` runs. A session inside its sandbox requests `up`, `down`, `refresh` or
-`resume` through the queue instead (below). `status`, `list`, `handoff`, `stage` and `place` run
-inside it.
+command outside its sandbox; do not grant `~/.claude` to make them fit.
+
+Some of them refuse inside a sandbox, before they act:
+
+- `clean`, inside the Linux sandbox (below).
+- `down`, `refresh`, `dedupe` and `resume --fork`, under any sandbox. A sandbox with its own process
+  list answers "no such process" for a process outside it. A running session would read as ended and
+  lose its row. `--dry-run` runs.
+- `up`, `start`, `init --up` and `resume-at`, under any sandbox. They name `fleet-canonicals request`.
+  `up --dry-run` runs.
+
+A session inside its sandbox requests `up`, `down`, `refresh` or `resume` through the queue instead
+(below). `status`, `list`, `handoff`, `stage` and `place` run inside it.
 
 **Inside a sandbox, the list of live sessions can be wrong, and every session verb trusts it.** The
 tool reads `claude agents --json` (active sessions) and, for some checks, `--all` (stopped ones

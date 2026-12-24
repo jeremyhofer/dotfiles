@@ -5976,3 +5976,93 @@ def test_from_a_sandbox_a_closing_verb_refuses_before_it_acts(fx, verb):
     if verb != "dedupe":
         r = fx.run(*args, "--dry-run", env=env)
         chk("refused in a sandbox" not in r.out and fx.launches() == "", "%s --dry-run still works there" % verb, r.out)
+
+
+# ---- what a stopped seat is told to do next is what the gate refresh runs would say ----------------------------
+
+def stopped_case(fx, listed, gate):
+    """alpha, which the snapshot reads stopped. LISTED: the sessions list still shows its row. GATE: whether the
+    gate `refresh` runs would pass, refuse, or cannot compare. Returns the environment."""
+    row = {"id": "aaa1", "cwd": str(fx.T), "name": "alpha-canonical", "sessionId": "s1", "startedAt": 5000000}
+    (fx.T / "sessions.json").write_text(json.dumps(
+        {"version": 1, "takenAt": fx.now, "seats": {"alpha-canonical": {"state": "stopped", "why": "no process"}}}))
+    listing = fx.agents("stopped-all.json", [row])
+    fx.ftd_from(listing)
+    set_at = fx.now if gate != "refuse" else 1000       # a pointer recorded before the session started
+    fx.pointer(fx.state, "alpha-canonical", fx.hdoc("alpha-handoff.md"), set_at)
+    if gate == "cannot":
+        (fx.ftd / "proj" / "s1.jsonl").unlink()          # the work since the park cannot be counted
+    live = listing if listed else fx.agents("stopped-live.json", [])
+    return {"FLEET_AGENTS_JSON_CMD": fx.cat(live), "FLEET_AGENTS_JSON_ALL_CMD": fx.cat(listing)}
+
+
+ADVICE = {"pass": ("refresh",), "refuse": ("resume",), "cannot": ("resume", "refresh")}
+
+
+def advised(text):
+    return tuple(v for v in ("resume", "refresh") if "fleet-canonicals %s alpha-canonical" % v in text)
+
+
+@pytest.mark.parametrize("gate", sorted(ADVICE))
+@pytest.mark.parametrize("listed", [True, False], ids=["listed", "unlisted"])
+def test_status_and_up_advise_a_stopped_seat_as_the_gate_would(fx, listed, gate):
+    env = stopped_case(fx, listed, gate)
+    pointer = (fx.state / "alpha-canonical.handoff").read_text()
+    for args, word in ((("status",), "LISTED-STOPPED"), (("up", "--dry-run", "alpha-canonical"), "REFUSED")):
+        r = fx.run(*args, env=env)
+        line = [l for l in r.out.split("\n") if "alpha-canonical" in l and word in l]
+        chk(len(line) == 1 and advised(line[0]) == ADVICE[gate], "%s advises %s" % (args[0], "/".join(ADVICE[gate])), r.out)
+        if gate == "cannot":
+            chk(" if " in line[0], "and says when each is right", line[0])
+    chk((fx.state / "alpha-canonical.handoff").read_text() == pointer and fx.launches() == "", "nothing is written", "")
+
+
+@pytest.mark.parametrize("ran", ["never", "listed", "transcript"])
+def test_refresh_with_no_handoff_names_the_verb_that_serves(fx, ran):
+    name = "alpha-canonical" if ran == "listed" else "delta-canonical"
+    (fx.state / (name + ".handoff")).unlink()
+    if ran == "transcript":
+        tdir = fx.ftd / "proj"
+        tdir.mkdir(exist_ok=True)
+        probe_dir = probe(fx, "emit(mod.launch_transcript_dir(%r))" % name)
+        Path(probe_dir).mkdir(parents=True, exist_ok=True)
+        (Path(probe_dir) / "dddd.jsonl").write_text("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in (
+            {"type": "agent-name", "agentName": name, "sessionId": "dddd"},
+            {"type": "user", "isSidechain": False, "timestamp": iso(fx.now - 600)})))
+    r = fx.run("refresh", name)
+    chk(r.rc != 0 and "no handoff is recorded" in r.out and fx.launches() == "", "refresh refuses and starts nothing", r.out)
+    init, resume = "fleet-canonicals init --up %s" % name in r.out, "fleet-canonicals resume %s" % name in r.out
+    chk((init, resume) == (ran == "never", ran != "never"), "it names the verb that serves a seat that %s ran"
+        % ("never" if ran == "never" else "has"), r.out)
+
+
+# ---- up in a sandbox stops before it acts ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("args", [("up", "theta-canonical"), ("up",), ("start", "theta-canonical"),
+                                  ("init", "--up", "theta-canonical"), ("resume-at",)],
+                         ids=["up-name", "up-bare", "start", "init-up", "resume-at"])
+def test_up_in_a_sandbox_stops_before_it_acts(fx, args):
+    (fx.proc / "1").mkdir()
+    (fx.proc / "1" / "comm").write_text("bwrap\n")
+    (fx.T / "sessions.json").write_text(json.dumps(     # a seat the snapshot reads dead passed every check before
+        {"version": 1, "takenAt": fx.now, "seats": {"theta-canonical": {"state": "dead", "why": "x"}}}))
+    if args[0] == "init":
+        (fx.state / "theta-canonical.handoff").unlink()
+    before = sorted(str(p) for p in fx.state.rglob("*"))
+    env = {"FLEET_AGENTS_JSON_CMD": fx.cat(fx.agents("none.json", []))}
+    if args == ("resume-at",):
+        args = ("resume-at", "--at", at_wall_clock(fx.now - 3600))
+    r = fx.run(*args, env=env, timeout=60)
+    asked = "request init" if args[0] == "init" else "request up"
+    chk(r.rc != 0 and "sandbox" in r.out and "fleet-canonicals %s" % asked in r.out, "%s is refused, naming the runner" % args[0],
+        "rc=%s: %s" % (r.rc, r.out))
+    chk(fx.launches() == "" and sorted(str(p) for p in fx.state.rglob("*")) == before, "nothing was done", r.out)
+
+
+def test_up_dry_run_still_works_in_a_sandbox(fx):
+    (fx.proc / "1").mkdir()
+    (fx.proc / "1" / "comm").write_text("bwrap\n")
+    (fx.T / "sessions.json").write_text(json.dumps(
+        {"version": 1, "takenAt": fx.now, "seats": {"theta-canonical": {"state": "dead", "why": "x"}}}))
+    r = fx.run("up", "--dry-run", "theta-canonical", env={"FLEET_AGENTS_JSON_CMD": fx.cat(fx.agents("none.json", []))})
+    chk("refused in a sandbox" not in r.out and fx.launches() == "", "up --dry-run is not refused for the sandbox", r.out)

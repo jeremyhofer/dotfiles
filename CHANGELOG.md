@@ -30,6 +30,18 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (`fleet-canonicals`: what a stopped seat is told to run; `up` refuses in any sandbox; nothing to do)
+
+Nothing to do.
+
+- `status` and `up` told a stopped seat to `refresh` even where the handoff check would refuse it.
+  They now name `resume` then, and both verbs where the check cannot tell.
+- A `refresh` with no recorded handoff now also names `resume`, or `init --up` for a seat that never
+  ran.
+- `up`, `start`, `init --up` and `resume-at` now refuse inside a sandbox before they act, and name
+  `fleet-canonicals request`. Before, `up` refused only a seat that the session snapshot lacked.
+  `--dry-run` still runs.
+
 ## 2026-12-23 (`fleet-canonicals`: a session that may still run keeps its row; closing verbs refuse in a sandbox; nothing to do)
 
 Nothing to do.

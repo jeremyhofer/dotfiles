@@ -226,7 +226,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     live process holds the name though `claude agents --json` omits it, so down
                     and refresh cannot see it either), or `off (on demand)` (down, and its
                     autostart is false: the intended state, not a gap); exit 0 only if every
-                    one is OK or off. While the sandbox lock is out (`sandbox-lock off`), a line
+                    one is OK or off. A stopped seat that the list still shows reads LISTED-STOPPED and
+                    names `resume` or `refresh`, as `up` does: the handoff gate below, run as `refresh`
+                    runs it and writing nothing, passes (`refresh`) or refuses (`resume`). Where it
+                    cannot make its comparison (no session start, document date or transcript), the line
+                    names both and when each is right. While the sandbox lock is out (`sandbox-lock off`), a line
                     `sandbox lock: OUT since <date>` and the command `sandbox-lock on` follows the
                     seat lines and the exit status is 1; so does a line when the settings lack a
                     place of the lock (`NOT WHOLE`) or cannot be checked (`NOT CHECKED`). It stops no
@@ -278,7 +282,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     them (a bare `up`, `resume-at`) starts one that does not. An unknown name
                     is refused rather than treated as "no filter", and so is a name a live
                     process holds though the sessions list omits it (a second session would
-                    start). Names and --all together are refused.
+                    start). Names and --all together are refused. In a sandbox, `up` refuses before
+                    it acts and names `request up`; --dry-run runs. So do `init --up` (naming
+                    `request init`) and `resume-at`, before it waits.
   down | stop [--dry-run] [--stub [reason] | --force [reason]] <name>... | --all
                     stop the named canonical(s) and delete their rows (transcripts kept,
                     so they stay resumable). Names are required; --all must be explicit.
@@ -307,6 +313,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     launched rather than
                     refused -- the handoff gate still applies (run once, here; `up` skips its
                     own for this call), never a way around it.
+                    With no handoff recorded it is refused, and starts nothing: the refusal names
+                    `resume` for a seat that has run (listed, or in its transcripts), else `init --up`.
                     It checks the handoff, stops the session, and only then updates the checkout,
                     just before the launch, with no second check. So the update can bring in handoff
                     text that nobody checked, where that checkout holds the handoffs. For a seat that
@@ -1641,6 +1649,27 @@ def unlisted_user_active(name: str) -> str:
     return user_active_of(ids)
 
 
+def stopped_next(name: str, rows) -> str:
+    """What `status` and `up` tell a stopped seat's reader to run: `refresh` where the handoff freshness gate that
+    `refresh` runs passes, `resume` where it refuses, both where it cannot make the comparison. The gate is run dry
+    and its text dropped, so this writes nothing and updates no checkout."""
+    refresh, resume = "fleet-canonicals refresh %s" % name, "fleet-canonicals resume %s" % name
+    # The rows `refresh` gates on: the listing where it shows the seat, else the full one.
+    gate_rows = rows if rows is not None and row_listed(rows, name) else agents_list(agents_all_cmd(), quiet=True)
+    verdict = None
+    if rows is not None and gate_rows is not None:
+        del GATE_UNDECIDED[:]
+        try:
+            _said, rc = capture_both(handoff_gate, name, gate_rows, 0, "", "refresh", 0, "", 1)
+            verdict = None if GATE_UNDECIDED else rc == 0
+        except Exception:       # a gate that fails has judged nothing; `refresh` itself would show the failure
+            pass
+    if verdict is None:
+        return ("the handoff gate cannot tell which serves: %s if its last sitting wrote no handoff, %s if the "
+                "recorded handoff covers that sitting" % (resume, refresh))
+    return "refresh it: %s" % refresh if verdict else "resume it: %s" % resume
+
+
 def report_line(name: str, rows) -> str:
     mine = [r for r in (rows or []) if isinstance(r, dict) and r.get("name") == name]
     if rows is None:
@@ -1655,7 +1684,7 @@ def report_line(name: str, rows) -> str:
             return "%-28s UNKNOWN (%s)" % (name, swhy)
         # Not MISSING: `up` reads that word as absent, and a stopped seat's old row would remain.
         if sst == "stopped":
-            return "%-28s LISTED-STOPPED (%s; refresh it: fleet-canonicals refresh %s)" % (name, swhy, name)
+            return "%-28s LISTED-STOPPED (%s; %s)" % (name, swhy, stopped_next(name, rows))
         if sst == "dead":
             nrc, newer = snapshot_newer_record(name)
             if nrc == 0:
@@ -1680,7 +1709,7 @@ def report_line(name: str, rows) -> str:
     if count == 1:
         sst1, swhy1 = snapshot_seat(name)
         if sst1 == "stopped":
-            return "%-28s LISTED-STOPPED (%s; refresh it: fleet-canonicals refresh %s)" % (name, swhy1, name)
+            return "%-28s LISTED-STOPPED (%s; %s)" % (name, swhy1, stopped_next(name, rows))
         row = mine[0]
         return "%-28s OK        (%s, started %s)%s" % (
             name, jq_str(row.get("id")), fmt_started(jq_str(row.get("startedAt"))),
@@ -5025,6 +5054,11 @@ def hm(epoch: int) -> str:
     return fmt_epoch(str(epoch), "%Y-%m-%d %H:%M")
 
 
+# Filled by handoff_gate when it refuses because it cannot make its comparison, not because the comparison
+# failed: stopped_next then names both verbs.
+GATE_UNDECIDED: list = []
+
+
 def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str, force_set: int,
                  force_text: str, dry: int) -> None:
     """Return to proceed, die when it refuses. THE TEST IS A COMPARISON, NOT AN AGE: was the handoff
@@ -5057,6 +5091,14 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
     set_at = handoff_set_at(name)
     set_at_s = to_secs(set_at)
     if stub_set != 1 and set_at_s is None:
+        served = ""
+        if verb == "refresh":       # a `refresh` never starts a seat without a handoff; say what does
+            if holder_field(rows, name, "name") or last_session_from_transcripts(name) is not None:
+                served = ("\n  The seat has run. To bring its last session back from its transcript instead:\n"
+                          "      fleet-canonicals resume %s" % name)
+            else:
+                served = ("\n  No session of it is listed or in its transcripts. To start a seat that never ran:\n"
+                          "      fleet-canonicals init --up %s" % name)
         die("%s: no handoff is recorded for '%s', so its successor would start with no orientation.\n"
             "  Park properly, then retry:\n"
             "      fleet-canonicals handoff %s --set <path-to-handoff>\n"
@@ -5064,8 +5106,8 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
             "      fleet-canonicals %s %s --stub 'why there is nothing to hand over'\n"
             "  --force is NOT the hatch for this one. It keeps the recorded handoff and skips the freshness\n"
             "  comparison -- but there is no recorded handoff here, so it would launch the successor blind.\n"
-            "  --force is for when a GOOD handoff exists and only the comparison is wrong."
-            % (verb, name, name, verb, name))
+            "  --force is for when a GOOD handoff exists and only the comparison is wrong.%s"
+            % (verb, name, name, verb, name, served))
 
     # --force is the OPERATOR'S JUDGMENT: it leaves the pointer exactly as it is and says what it skipped.
     if force_set == 1:
@@ -5127,6 +5169,7 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
                 tdir = launch_transcript_dir(name)
                 if tdir is None:
                     tdir = "(no launch directory is declared for it)"
+                GATE_UNDECIDED.append(name)
                 die("%s: the listing has no row for '%s', and no transcript naming it was found, so its last session\n"
                     "  cannot be found and the handoff recorded for it cannot be compared against that session.\n"
                     "      looked for         a transcript recording \"agentName\":\"%s\" in %s\n"
@@ -5148,6 +5191,7 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
 
     # A row exists but gave no start, and no transcript was found either.
     if started_s is None and holder_field(rows, name, "name"):
+        GATE_UNDECIDED.append(name)
         die("%s: the start of '%s''s session is not known (the listing has no startedAt and no\n"
             "  transcript was found), so the handoff recorded for it cannot be compared against the session.\n"
             "  Park properly, then retry once the session's start can be read:\n"
@@ -5185,6 +5229,7 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
             if one and tgt_e is not None:
                 floor_e = tgt_e - tgt_e % 60
             if tgt_e is None:
+                GATE_UNDECIDED.append(name)
                 die("%s: the handoff recorded for '%s' names a document whose date cannot be read.\n"
                     "      document           %s\n"
                     "  Its name carries no standard stamp (YYYY-MM-DD-HHMM-%s-park.md), and no commit that added it\n"
@@ -5255,6 +5300,7 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
                     % (verb, name, ptr_target, tgt_label, hm(tgt_e), calls, WORK_SINCE_PARK_MAX, name,
                        force_stub_lines(verb, name)))
         elif sid or holder_field(rows, name, "name"):
+            GATE_UNDECIDED.append(name)
             # FAILS CLOSED: a session that was identified and whose transcript cannot be counted cannot
             # be shown not to have worked past its park.
             die("%s: the work '%s' did after its recorded handoff cannot be counted: no readable transcript for session %s.\n"
@@ -8131,6 +8177,15 @@ def refuse_no_handoff(name: str, why: str) -> None:
         err(handoff_next_step(name))
 
 
+def refuse_up_in_sandbox(verb: str, name: str, requested: str = "up") -> None:
+    """Die before VERB acts, inside a sandbox: a start needs writes that a sandbox refuses, and a sandbox cannot
+    see whether a session of the seat already runs."""
+    if in_sandbox():
+        die("%s: refused in a sandbox, where a start fails or runs a seat twice. Nothing was done.\n"
+            "  Ask the runner, which works outside every sandbox: fleet-canonicals request %s %s --reason '<why>'"
+            % (verb, requested, name))
+
+
 def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
     started = refused = failed = dry = 0
     order_text = runner_message_parts()[0]       # ends the verb here when over a limit
@@ -8179,6 +8234,8 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             "  --stub REPLACES the recorded handoff with a generated 'nothing to inherit' note.\n"
             "  --force KEEPS the recorded handoff and skips the freshness comparison.\n"
             "  Pick the one that matches which of the two is actually wrong.")
+    if not dry:
+        refuse_up_in_sandbox("up", wanted.split()[0] if len(wanted.split()) == 1 else "<name>")
     if order_text and (all_ or len(wanted.split()) != 1):
         die("up: an order is for one seat; this start names %s. The order was NOT delivered."
             % (("%d seats" % len(wanted.split())) if wanted else "every seat"), 1)
@@ -8204,7 +8261,7 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             lst, lwhy = snapshot_seat(name)
             if lst == "stopped":
                 err("REFUSED %-24s the sessions list still shows it, but it is not running (%s); a start would "
-                    "leave its old row beside the new one. Use: fleet-canonicals refresh %s\n" % (name, lwhy, name))
+                    "leave its old row beside the new one, so %s\n" % (name, lwhy, stopped_next(name, rows)))
                 refused = 1
             elif order_text:
                 err("REFUSED %-24s it is already running, so its order was NOT delivered\n" % name)
@@ -8231,7 +8288,7 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             continue
         if sst == "stopped":
             err("REFUSED %-24s the sessions list still shows it, but it is not running (%s); a start would leave "
-                "its old row beside the new one. Use: fleet-canonicals refresh %s\n" % (name, swhy, name))
+                "its old row beside the new one, so %s\n" % (name, swhy, stopped_next(name, rows)))
             refused = 1
             continue
         if sst == "dead":
@@ -8517,6 +8574,8 @@ def cmd_init(args: list) -> int:
         die("init: need a canonical name")
     if name not in expected_names():
         die("init: '%s' is not a canonical declared for this machine (known: %s)" % (name, known_names()))
+    if up and not dry:      # before the handoff is written; the runner's `request init` starts the seat too
+        refuse_up_in_sandbox("init --up", name, "init")
     if dry == 1:
         # What a start would give the seat, printed by `access` (the same function the launch uses), first:
         # a seat that has run before is refused below, and its access is still wanted.
@@ -9494,6 +9553,8 @@ def cmd_resume_at(args: list) -> int:
     wait as wait-for-reset, followed by `up`. It installs nothing and schedules nothing (the wait is a sleep
     in this process): kill it and no trace survives."""
     dry, at, grace = reset_args("resume-at", args)
+    if not dry:     # refused before the wait, not after it
+        refuse_up_in_sandbox("resume-at", "<name>")
     target, delay = reset_plan("resume-at", at, grace)
     out("resume-at: window resets %s; waking %ds after that, in %dm\n"
         % (fmt_epoch(target, "%H:%M %Z"), grace, (delay or 0) // 60))

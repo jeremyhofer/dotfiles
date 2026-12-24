@@ -137,9 +137,13 @@ or, for `up`, `down`, `refresh` and `resume`, requests it** (next section).
 Each acts on the list of live sessions, and inside a session's sandbox that list can be wrong
 (`references/lifecycle-verbs.md`).
 
-- `up [--dry-run] [name...]`: launch missing canonicals as declared. A bare `up` skips a seat with
-  autostart off (`canonicalAutostart`; shown `off (on demand)`). An unknown name is refused, not
-  treated as "no filter".
+- `up [--dry-run] [name...]`: launch missing canonicals as declared. In a sandbox it refuses before
+  it acts, unless `--dry-run`: request it. A bare `up` skips a seat with autostart off
+  (`canonicalAutostart`; shown `off (on demand)`). An unknown name is refused, not treated as "no
+  filter".
+- For a stopped seat that the list still shows, `status` and `up` name the verb to run. The handoff
+  gate decides: `resume` or `refresh`, or both where it cannot tell.
+- A `refresh` with no recorded handoff names `resume`, or `init --up` for a seat that never ran.
 - `down [--dry-run] <name>... | --all`: stop and delete the rows (transcripts kept, so resumable).
   A process that refuses the signal, or outlives TERM and KILL, keeps its row, under every closing
   verb. `down`, `refresh`, `dedupe` and `resume --fork` refuse in a sandbox unless `--dry-run`.
