@@ -83,7 +83,7 @@ def omitted(fleet, state="live", age=5, **seat):
     the sessions list and every other seat in it."""
     for name in OTHERS:
         fleet.live_row(name[:4] + "0000", name, "idle", "s-" + name)
-    entry = {"listed": True, "pids": [PID], "sessionIds": ["s-a"], "claudeVersions": ["1.2.3"],
+    entry = {"listed": True, "rows": 1, "rowProcess": True, "pids": [PID], "sessionIds": ["s-a"], "claudeVersions": ["1.2.3"],
              "context": {"tokens": 50000, "window": 200000, "percent": 25.0}, "activity": "working",
              "activitySince": int(time.time()) - 125}
     entry.update(seat)
@@ -107,8 +107,11 @@ def test_status_in_a_sandbox_reads_ok_from_the_snapshot_for_an_omitted_seat(flee
 @pytest.mark.parametrize("seat", [
     {"listed": False}, {"listed": None}, {"listed": "true"}, {"listed": 1},
     {"pids": []}, {"pids": None}, {"pids": [PID, PID + 1]}, {"age": -600},
+    {"rows": 2}, {"rows": None}, {"rows": True}, {"rowProcess": False}, {"rowProcess": None},
+    {"rowProcess": 1},
 ], ids=["unlisted", "no-listed", "listed-a-string", "listed-a-number", "no-pid", "no-pids", "two-pids",
-        "taken-in-the-future"])
+        "taken-in-the-future", "two-rows", "rows-unread", "rows-a-bool", "not-the-rows-process",
+        "no-row-process", "row-process-a-number"])
 def test_status_in_a_sandbox_keeps_live_unlisted_in_any_doubt(fleet, seat):
     omitted(fleet, **seat)
     r, line = sandboxed_status(fleet)
@@ -158,6 +161,38 @@ def test_a_waiting_record_reaches_a_sandboxed_status(fleet, extra, want):
     fleet.agents.write_text("[]")
     r, line = sandboxed_status(fleet)
     assert line.split()[1] == "OK" and line.endswith(want), r.out
+
+
+@pytest.mark.parametrize("rows, process, want", [
+    ([("11111111", "idle", "s-a")], "s-a", "OK"),
+    ([("11111111", "idle", "s-a"), ("22222222", "idle", "s-b")], "s-a", "LIVE-UNLISTED"),
+    ([("11111111", "done", "s-old")], "s-new", "LIVE-UNLISTED"),
+    ([("11111111", "idle", "s-a")], "", "LIVE-UNLISTED"),
+], ids=["its-own-process", "two-rows", "an-old-row-and-another-process", "a-process-with-no-session"])
+def test_an_omitted_seat_reads_ok_only_for_one_row_run_by_its_own_process(fleet, rows, process, want):
+    """The whole way: rows and a pid record, the snapshot taken outside every sandbox, `status` inside one."""
+    at = int(time.time())
+    for rid, state, session in rows:
+        fleet.live_row(rid, SEAT, state, session)
+    record(fleet, "busy", session=process, at=at)
+    snap(fleet, at=at)
+    fleet.agents.write_text("[]")
+    r, line = sandboxed_status(fleet)
+    assert line.split()[1] == want, r.out
+
+
+@pytest.mark.parametrize("field", ["version", "installed", "percent"])
+def test_status_prints_no_control_character_or_line_from_a_snapshot_field(fleet, field):
+    planted = "9\x1b[2J\u2028\r\nbeta-canonical  OK  FORGED\x07"
+    context = {"tokens": 50000, "window": 200000, "percent": planted if field == "percent" else 25.0}
+    omitted(fleet, context=context, claudeVersions=[planted if field == "version" else "1.2.3"])
+    if field == "installed":
+        doc = json.loads(fleet.snap.read_text())
+        doc["claudeInstalled"] = planted
+        fleet.snap.write_text(json.dumps(doc))
+    r, line = sandboxed_status(fleet)
+    assert "FORGED" in line and line.split()[1] == "OK", "the text stays on the seat's own line: %r" % r.out
+    assert not [c for c in r.out if c != "\n" and not c.isprintable()], repr(r.out)
 
 
 # ================================================================= the rules, first match wins

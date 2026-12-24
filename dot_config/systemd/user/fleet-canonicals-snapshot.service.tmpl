@@ -22,6 +22,7 @@ Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 {{ end -}}
 ExecStart=%h/.local/bin/fleet-canonicals snapshot
 # The run limits itself (`snapshot-run-limit`, 240 s by default) and ends what it started. This is the
-# backstop, above that limit: a loaded machine's run can take minutes and still succeed. A limit set
-# above this value is cut off here.
+# backstop, above that limit, which is itself above the slowest run on record (169 s, under macOS's
+# Background throttle; 5 s for the same run from a terminal). A limit set above this value is cut off
+# here.
 TimeoutStartSec=300s

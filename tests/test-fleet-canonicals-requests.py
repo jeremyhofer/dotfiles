@@ -4567,7 +4567,7 @@ def test_contract_serve_requests_usage_errors(fleet):
 
 # ================================================================= the session-state snapshot
 # `snapshot`, run outside every sandbox by a timer, writes each seat's state to sessions.json; the
-# readers use a fresh one, refuse a stale one and note a missing one. Every source is a fixture.
+# readers use a fresh one and refuse a missing or stale one. Every source is a fixture.
 
 def test_snapshot_states(fleet):
     fleet.live_row("11111111", "alpha-canonical", "idle", "sa")

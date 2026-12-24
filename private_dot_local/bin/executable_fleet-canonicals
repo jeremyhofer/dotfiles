@@ -558,6 +558,12 @@ def snapshot_seat(name: str):
     return first, rest.strip(TAB)
 
 
+def printable(v) -> str:
+    """A value of the snapshot, which any seat can write, as a line may print it: one run of printable
+    characters, cut to 40, so that it can neither drive the terminal nor pass for a line of its own."""
+    return "".join(c for c in " ".join(jq_str(v).split()) if c.isprintable())[:40]
+
+
 def pct_flag(v, bound):
     return is_number(v) and v >= bound
 
@@ -578,7 +584,7 @@ def snapshot_context(name: str) -> str:
                    else "set context-window")
             return "  context %sk, more than the %sk window: %s" % (
                 jq_str(math.floor(c["tokens"] / 1000)), jq_str(math.floor(c["window"] / 1000)), fix)
-        text = "  context %s%% (%sk of %sk)" % (jq_str(c.get("percent")), jq_str(math.floor(c["tokens"] / 1000)),
+        text = "  context %s%% (%sk of %sk)" % (printable(c.get("percent")), jq_str(math.floor(c["tokens"] / 1000)),
                                                 jq_str(math.floor(c["window"] / 1000)))
     except (KeyError, TypeError):
         return ""
@@ -606,9 +612,9 @@ def snapshot_version(name: str) -> str:
         return ""
     if not vs:
         return ""
-    text = "  claude " + ",".join("" if v is None else jq_str(v) for v in vs)
+    text = "  claude " + ",".join("" if v is None else printable(v) for v in vs)
     if inst != "" and any(v != installed for v in vs):
-        text += " VERSION-DIFFERS (installed %s: refresh it)" % inst
+        text += " VERSION-DIFFERS (installed %s: refresh it)" % printable(inst)
     return text
 
 
@@ -1057,11 +1063,13 @@ def stopped_next(name: str, rows) -> str:
 
 def snapshot_shows_listed(name: str) -> bool:
     """Whether the snapshot, which snapshot_gate has found fresh and which reads NAME live, also shows that
-    the sessions list outside every sandbox names it: `listed` true, one process, and a `takenAt` that is not
-    ahead of this clock. Anything else is doubt."""
+    the sessions list outside every sandbox names it once, with the one live process being that row's own:
+    `listed` true, `rows` 1, `rowProcess` true, one pid, and a `takenAt` that is not ahead of this clock.
+    Anything else is doubt."""
     seat = seat_entry(name)
     pids = seat.get("pids") if isinstance(seat, dict) else None
     return (isinstance(pids, list) and len(pids) == 1 and seat.get("listed") is True
+            and type(seat.get("rows")) is int and seat["rows"] == 1 and seat.get("rowProcess") is True
             and int(snapshot_taken() or 0) <= int(time.time()))
 
 

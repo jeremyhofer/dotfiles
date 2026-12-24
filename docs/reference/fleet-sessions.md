@@ -730,34 +730,43 @@ that could have could not be read). Every field of those Claude Code files is re
 they are undocumented, and a field missing on an older version reads as no evidence, not as dead.
 The verb refuses inside a sandbox, where it would report hidden sessions as dead.
 
-**A run has a limit.** One run took 31 to 169 seconds on a loaded machine with 29 seats, and a hung
-one would hold the timer. So a run past `snapshot-run-limit` (240 seconds) is ended with every process
-in its process group. It leaves the old snapshot, prints one line and exits 1. A program that leaves
-the group to run as a daemon is not ended. The Linux unit ends a run at 300 seconds.
+**A run has a limit.** A hung run would hold the timer. So a run past `snapshot-run-limit` (240
+seconds) is ended with every process in its process group. It leaves the old snapshot, prints one line
+and exits 1. The limit is above the slowest run on record, 169 seconds under macOS's `Background`
+throttle on a machine with 29 seats. The same run took 5.31 seconds from a terminal. The run ends
+itself 5 seconds after the limit where its parent was killed outright. A program that leaves the group
+to run as a daemon is not ended by the run. Under the Linux unit, systemd ends what is left when the
+unit's run ends, and ends a run at 300 seconds. A run that a signal ends prints one line naming it.
 
-**A snapshot that stops is reported** by the request runner, a job of its own, at each pass. A
-snapshot that is missing, unreadable, or more than 10 minutes old or ahead of the clock counts.
-Two passes at least 60 seconds apart must both see it. So the pass that follows a wake sends nothing.
-A first snapshot after a wake that takes more than a minute can still be reported. Two sights more
-than 5 minutes apart start over. One message per outage
-goes to the alert hook (`~/.config/dotfiles/alert`); without a hook the runner's log has the line.
-The hook runs beside the queue and is ended after 30 seconds. One that exits non-zero is tried three
-times in all. The next fresh snapshot ends the outage. The mark is
+**A snapshot that stops is reported** by the request runner, a job of its own, at each pass. A usable
+snapshot is one that `status` and `up` accept: at most `snapshot-max-age` old. One dated more than 10
+minutes ahead of the clock is not usable either. Once no pass saw a usable one for 10 minutes, one
+message goes out for the outage. So the pass that follows a wake sends nothing. It goes to the alert
+hook (`~/.config/dotfiles/alert`); without a hook the runner's log has the line.
+
+The hook runs beside the queue and is ended after 30 seconds. A run that exits non-zero, or does not
+finish, is a failed try. After three failed tries the hook is tried once an hour until it works. A run
+that did not finish may have sent its message, so an outage may alert twice. The next usable snapshot
+ends the outage.
+
+Two passes more than 5 minutes apart do not add up, since the machine may have slept in between. With
+`--loop` the figure is the interval and 5 minutes. So a machine that runs one-shot passes further apart
+than that reports nothing, and neither does a machine that runs no request runner. The mark is
 `$FLEET_STATE/snapshot-watch.json`, which every seat may write, so it is no more proof than the
-snapshot. A machine that runs no request runner reports nothing.
+snapshot.
 
 `status`, `up` and `clean` use a snapshot no older than `snapshot-max-age` (45 seconds): a live seat
 the listing omits reads `LIVE-UNLISTED`, an unknown one `UNKNOWN (<why>)` and never `MISSING`, and
 `up` refuses to start either. A sandbox's list omits seats that run. So there a live seat reads
-`OK (from the session snapshot; ...)` instead, where the snapshot shows it `listed: true` with one
-process. A snapshot dated ahead of the clock does not count. In any other case, and outside a
+`OK (from the session snapshot; ...)` instead, where the snapshot shows it in one listed row
+(`listed: true`, `rows: 1`). One process must run it, of that row's own session (`rowProcess: true`). A
+snapshot dated ahead of the clock never reads `OK` this way. In any other case, and outside a
 sandbox, the seat stays `LIVE-UNLISTED`. `up`, `down` and `refresh` go by the snapshot's state. So
 both words name a running seat to them. A seat it reads dead while a pid record started after the snapshot reads
 `STARTING`, and from inside a sandbox a declared seat the fresh snapshot lacks reads `UNKNOWN`, since the
-direct reads there cannot see other sessions' processes. A stale snapshot makes them refuse, naming the timer. A missing one
-(the timer not enabled yet) gives a one-line note and the direct reads these verbs made before. The
-request runner refuses every request while the snapshot is stale and refuses starting a seat it
-reads as `unknown`.
+direct reads there cannot see other sessions' processes. A missing, unreadable or stale snapshot makes
+them refuse with exit 2, naming the timer. The request runner refuses every request then too, and
+refuses starting a seat it reads as `unknown`.
 
 `up` also refuses a seat the request queue is about to start: an `up`, `refresh`, `resume` or `init`
 request for it that is queued or that the runner has claimed. Its line names the request and the

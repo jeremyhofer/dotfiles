@@ -37,11 +37,15 @@ Entries are newest first.
 seconds. On macOS there is nothing to do.
 
 - In a sandbox, a live seat that the sessions list omits now reads `OK (from the session snapshot;
-  ...)` when the snapshot shows it listed. It read `LIVE-UNLISTED` and `status` exited 1.
+  ...)` when the snapshot shows one listed row of the name. That row's own process must run it. It
+  read `LIVE-UNLISTED` and `status` exited 1.
+- `status` prints the version and context fields of the snapshot without control characters.
 - A blocked seat with no recorded reason now reads `blocked 12m, no reason recorded`.
 - A `snapshot` run past `snapshot-run-limit` (240 seconds) ends itself and keeps the old snapshot.
-- The request runner now reports a snapshot that is missing or over 10 minutes old, once per outage.
-  The report goes through `~/.config/dotfiles/alert` where a machine has that hook.
+  A run that a signal ends says so.
+- The request runner now reports when it saw no usable snapshot (at most `snapshot-max-age` old) for
+  10 minutes, once per outage. The report goes through `~/.config/dotfiles/alert` where a machine has
+  that hook. A hook that fails or hangs is tried three times, then hourly.
 
 ## 2026-12-23 (`fleet-canonicals`: the help is a data file; nothing to do)
 

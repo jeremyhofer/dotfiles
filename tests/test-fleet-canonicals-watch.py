@@ -109,6 +109,68 @@ def test_a_snapshot_past_its_limit_ends_what_it_started_and_keeps_the_old_one(fl
         reap(pids)
 
 
+def started_snapshot(fleet, env):
+    """A `snapshot` as a process of this case's own, once the hanging list and its child run."""
+    env_, pids = env
+    proc = subprocess.Popen([str(fcq.TOOL), "snapshot"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, env=dict(os.environ, **env_))
+    end = time.monotonic() + 60
+    while len(planted(pids)) < 2 and time.monotonic() < end:
+        time.sleep(0.1)
+    return proc
+
+
+def parent_of(pid):
+    p = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True)
+    return int(p.stdout.strip() or 0)
+
+
+def forked_run(proc, pids):
+    """The forked run of PROC: the parent of the first hanging program."""
+    found = [f for f in (parent_of(p) for p in planted(pids)) if parent_of(f) == proc.pid]
+    assert found, "no forked run under %d" % proc.pid
+    return found[0]
+
+
+def test_a_run_whose_parent_is_killed_still_ends_at_its_limit(fleet):
+    env, pids = hanging_list(fleet)
+    env["FLEET_SNAPSHOT_RUN_LIMIT"] = "4"
+    proc = started_snapshot(fleet, (env, pids))
+    run = 0
+    try:
+        assert len(planted(pids)) == 2
+        run = forked_run(proc, pids)
+        proc.kill()
+        proc.wait(timeout=20)
+        end = time.monotonic() + 30
+        while time.monotonic() < end and (running(run) or any(running(p) for p in planted(pids))):
+            time.sleep(0.2)
+        left = [p for p in [run, *planted(pids)] if running(p)]
+        assert not left, "still running after the limit: %s" % left
+    finally:
+        proc.kill()
+        if run and running(run):
+            os.kill(run, signal.SIGKILL)
+        reap(pids)
+        proc.communicate()
+
+
+def test_a_run_that_a_signal_ends_says_so(fleet):
+    env, pids = hanging_list(fleet)
+    proc = started_snapshot(fleet, (env, pids))
+    try:
+        assert len(planted(pids)) == 2
+        os.kill(forked_run(proc, pids), signal.SIGKILL)
+        # The hanging programs hold the output pipe, so they are ended before it is read.
+        proc.wait(timeout=20)
+        reap(pids)
+        out = proc.communicate(timeout=30)[0]
+        assert proc.returncode == 1 and len(out.splitlines()) == 1 and "SIGKILL" in out, (proc.returncode, out)
+    finally:
+        proc.kill()
+        reap(pids)
+
+
 def test_a_snapshot_that_is_told_to_end_takes_what_it_started_with_it(fleet):
     env, pids = hanging_list(fleet)
     proc = subprocess.Popen([str(fcq.TOOL), "snapshot"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -121,6 +183,8 @@ def test_a_snapshot_that_is_told_to_end_takes_what_it_started_with_it(fleet):
         proc.terminate()
         proc.wait(timeout=20)
         assert proc.returncode != 0 and gone(pids), "still running: %s" % [p for p in planted(pids) if running(p)]
+        out = proc.communicate(timeout=30)[0].decode()
+        assert len(out.splitlines()) == 1 and "SIGTERM" in out, out
     finally:
         proc.kill()
         proc.communicate()
@@ -163,28 +227,38 @@ def serve_at(fleet, t):
     return fleet.serve()
 
 
-def test_a_stopped_snapshot_is_reported_once_after_two_passes(fleet):
+def passes(fleet, first, last, step=60, age=None):
+    """The runner's passes from FIRST to LAST, STEP seconds apart, and what each printed. AGE: each finds a
+    snapshot that old."""
+    outs = []
+    for t in range(first, last + 1, step):
+        if age is not None:
+            taken(fleet, t - age)
+        outs.append(serve_at(fleet, t))
+    return outs
+
+
+def test_a_stopped_snapshot_is_reported_once_after_ten_minutes(fleet):
     sent = hook(fleet)
     taken(fleet, T0 - 700)
-    serve_at(fleet, T0)
-    assert messages(sent) == [], "one pass alone reports nothing"
-    serve_at(fleet, T0 + 59)
-    assert messages(sent) == [], "two passes less than 60 s apart report nothing"
-    out = serve_at(fleet, T0 + 61)
+    passes(fleet, T0, T0 + 540)
+    serve_at(fleet, T0 + 599)
+    assert messages(sent) == [], "a usable one was seen less than 10 minutes ago, or may have been"
+    out = serve_at(fleet, T0 + 600)
     assert len(messages(sent)) == 1 and "session snapshot" in messages(sent)[0] and "snapshot" in out, out
-    serve_at(fleet, T0 + 121)
-    serve_at(fleet, T0 + 3600)
-    serve_at(fleet, T0 + 3660)
-    assert len(messages(sent)) == 1, "one alert for one outage, a sleep in it included"
+    passes(fleet, T0 + 660, T0 + 4200)
+    assert len(messages(sent)) == 1, "one alert for one outage"
 
 
-@pytest.mark.parametrize("age, reported", [(600, False), (601, True)])
-def test_a_snapshot_is_stopped_past_ten_minutes(fleet, age, reported):
+@pytest.mark.parametrize("age, limit, reported", [(45, None, False), (46, None, True), (590, None, True),
+                                                  (90, 100, False), (101, 100, True)])
+def test_an_hour_of_snapshots_too_old_to_use_is_one_report(fleet, age, limit, reported):
+    """Each pass finds a snapshot `status` and `up` refuse, however new it is."""
     sent = hook(fleet)
-    for t in (T0, T0 + 61):
-        taken(fleet, t - age)
-        serve_at(fleet, t)
-    assert bool(messages(sent)) is reported
+    if limit:
+        fleet.config.write_text("snapshot-max-age = %d\n" % limit)
+    passes(fleet, T0, T0 + 3600, age=age)
+    assert len(messages(sent)) == (1 if reported else 0), messages(sent)
 
 
 @pytest.mark.parametrize("how", ["missing", "unreadable", "no-takenAt", "dated-ahead"])
@@ -198,32 +272,64 @@ def test_a_snapshot_that_cannot_be_used_is_reported(fleet, how):
         fleet.snap.write_text('{"seats": {}}')
     else:
         taken(fleet, T0 + 86400)
-    serve_at(fleet, T0)
-    serve_at(fleet, T0 + 61)
+    passes(fleet, T0, T0 + 600)
     assert len(messages(sent)) == 1
 
 
-def test_a_fresh_snapshot_ends_the_mark(fleet):
+def test_a_usable_snapshot_ends_the_mark(fleet):
     sent = hook(fleet)
     taken(fleet, T0 - 700)
-    serve_at(fleet, T0)
-    serve_at(fleet, T0 + 61)
-    taken(fleet, T0 + 100)
-    serve_at(fleet, T0 + 121)
-    serve_at(fleet, T0 + 800)
-    assert len(messages(sent)) == 1, "a new outage needs its own two passes"
-    serve_at(fleet, T0 + 861)
+    passes(fleet, T0, T0 + 600)
+    taken(fleet, T0 + 650)
+    serve_at(fleet, T0 + 660)
+    passes(fleet, T0 + 720, T0 + 1260)
+    assert len(messages(sent)) == 1, "a new outage needs its own 10 minutes"
+    serve_at(fleet, T0 + 1320)
     assert len(messages(sent)) == 2
 
 
-def test_two_sights_far_apart_are_not_two_passes_of_one_outage(fleet):
+def test_two_sights_far_apart_are_not_one_outage(fleet):
     """A pass that ran just before the machine slept, or in a brief wake, and the first pass after it."""
     sent = hook(fleet)
     taken(fleet, T0 - 700)
     serve_at(fleet, T0)
-    serve_at(fleet, T0 + 8 * 3600)
+    woke = T0 + 8 * 3600
+    passes(fleet, woke, woke + 540)
     assert messages(sent) == []
-    serve_at(fleet, T0 + 8 * 3600 + 61)
+    serve_at(fleet, woke + 600)
+    assert len(messages(sent)) == 1
+
+
+class Stop(BaseException):
+    """Ends `serve-requests --loop` from inside a pass."""
+
+
+@pytest.mark.parametrize("interval, pass_takes", [(400, 1), (400, 200), (60, 0)])
+def test_a_loop_reports_at_its_own_interval(fleet, monkeypatch, interval, pass_takes):
+    """The loop on a clock that only its sleeps and its passes move."""
+    sent = hook(fleet)
+    fleet.no_snapshot()
+    fleet.q.ALERT_SECONDS = 10_000      # the hook takes real time, which the case's clock does not show
+    clock = [0.0]
+
+    class Clock:
+        monotonic = staticmethod(lambda: clock[0])
+        sleep = staticmethod(lambda s: clock.__setitem__(0, clock[0] + max(s, 0.05)))
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    def queue():
+        clock[0] += pass_takes
+        if clock[0] > 1500:
+            raise Stop
+
+    monkeypatch.setattr(fleet.q, "time", Clock())
+    monkeypatch.setattr(fleet.q, "now", lambda: T0 + int(clock[0]))
+    monkeypatch.setattr(fleet.q, "serve_queue", queue)
+    monkeypatch.setattr(fleet.q.signal, "signal", lambda *a: None)
+    with pytest.raises(Stop):
+        fleet.q.cmd_serve(["--loop", "--interval", str(interval)])
     assert len(messages(sent)) == 1
 
 
@@ -233,51 +339,69 @@ def test_the_report_needs_no_request_and_no_queue_folder(fleet, queue):
     if queue == "absent":
         fleet.Q.rmdir()
     fleet.no_snapshot()
-    serve_at(fleet, T0)
-    serve_at(fleet, T0 + 61)
+    passes(fleet, T0, T0 + 600)
     assert len(messages(sent)) == 1
 
 
 def test_without_a_hook_the_log_has_the_line_once(fleet):
     fleet.no_snapshot()
-    outs = [serve_at(fleet, T0 + n * 61) for n in range(4)]
-    assert ["session snapshot" in o for o in outs] == [False, True, False, False], outs
+    outs = passes(fleet, T0, T0 + 4800)
+    assert [n for n, o in enumerate(outs) if "session snapshot" in o] == [10], outs
 
 
-def test_a_hook_that_fails_is_tried_three_times_and_holds_nothing_up(fleet):
+def test_a_hook_that_fails_is_tried_three_times_then_hourly_until_it_works(fleet):
     sent = hook(fleet, 'echo try >> "$SENT"\nexit 3\n')
     fleet.no_snapshot()
-    outs = [serve_at(fleet, T0 + n * 61) for n in range(6)]
-    assert len(messages(sent)) == 3 and "alert hook failed" in outs[1], outs
+    outs = passes(fleet, T0, T0 + 720)
+    assert len(messages(sent)) == 3 and "alert hook failed" in outs[10], outs
+    passes(fleet, T0 + 780, T0 + 4260)
+    assert len(messages(sent)) == 3, "no fourth try within the hour"
+    serve_at(fleet, T0 + 4320)
+    assert len(messages(sent)) == 4
+    hook(fleet)
+    passes(fleet, T0 + 4380, T0 + 7860)
+    assert len(messages(sent)) == 4
+    serve_at(fleet, T0 + 7920)
+    assert len(messages(sent)) == 5 and "session snapshot" in messages(sent)[-1]
+    passes(fleet, T0 + 7980, T0 + 16000)
+    assert len(messages(sent)) == 5, "sent: no more for this outage"
 
 
-def test_a_hook_that_hangs_is_ended_and_not_run_again(fleet):
+def test_a_hook_that_hangs_is_ended_and_counts_as_a_failed_try(fleet):
     sent = hook(fleet, 'trap "" TERM\necho "$$" >> "$SENT"\nsleep 60 &\necho "$!" >> "$SENT"\nwait\n')
-    fleet.q.ALERT_SECONDS = 2
+    fleet.q.ALERT_SECONDS = 1
     fleet.no_snapshot()
     try:
-        serve_at(fleet, T0)
+        passes(fleet, T0, T0 + 540)
         start = time.monotonic()
-        out = serve_at(fleet, T0 + 61)
+        out = serve_at(fleet, T0 + 600)
         assert time.monotonic() - start < 30 and "did not finish" in out, out
         assert len(planted(sent)) == 2 and gone(sent), "the hook and its child are ended"
-        serve_at(fleet, T0 + 122)
-        assert len(planted(sent)) == 2
+        passes(fleet, T0 + 660, T0 + 1200)
+        assert len(planted(sent)) == 6 and gone(sent), "three tries, two processes each"
     finally:
         reap(sent)
+
+
+def test_a_last_try_ahead_of_the_clock_does_not_put_the_retry_off(fleet):
+    """A clock set back, or a planted mark: the wait between tries is never more than an hour."""
+    sent = hook(fleet)
+    fleet.no_snapshot()
+    (fleet.state / "snapshot-watch.json").write_text(json.dumps({"tries": 3, "sent": False, "lastTry": T0 + 86400}))
+    passes(fleet, T0, T0 + 600)
+    assert len(messages(sent)) == 1
 
 
 def test_a_damaged_mark_never_stops_a_pass(fleet):
     sent = hook(fleet)
     fleet.no_snapshot()
     mark = fleet.state / "snapshot-watch.json"
-    mark.write_text('{"since": "x", "seen": null, "tries": []}')
-    serve_at(fleet, T0)
-    serve_at(fleet, T0 + 61)
+    mark.write_text('{"since": "x", "seen": null, "tries": [], "lastTry": "y"}')
+    passes(fleet, T0, T0 + 600)
     assert len(messages(sent)) == 1
     mark.unlink()
     mark.mkdir()
-    out = serve_at(fleet, T0 + 122)
+    out = serve_at(fleet, T0 + 660)
     assert "snapshot-watch" in out and len(messages(sent)) == 1, out
 
 

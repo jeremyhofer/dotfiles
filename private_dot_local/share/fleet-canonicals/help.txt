@@ -47,8 +47,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     autostart is false: the intended state, not a gap); exit 0 only if every
                     one is OK or off. In a sandbox, a seat that the list omits reads
                     `OK (from the session snapshot; ...)` where the fresh snapshot shows it live,
-                    listed (`listed: true`) and run by one process; in any doubt it stays
-                    LIVE-UNLISTED. `up`, `down` and `refresh` treat it as running either way. A stopped seat that the list still shows reads LISTED-STOPPED and
+                    in one listed row (`listed: true`, `rows: 1`) and run by one process, that row's
+                    own session (`rowProcess: true`). A snapshot dated ahead of the clock never reads
+                    OK this way. In any doubt the seat stays LIVE-UNLISTED. `up`, `down` and `refresh`
+                    treat it as running either way. A stopped seat that the list still shows reads
+                    LISTED-STOPPED and
                     names what to run, as `up` does, by the handoff gate below, run as `refresh` runs it
                     and writing nothing. It passes: `refresh`. It refuses: `resume`, where there is
                     a transcript to resume. The pointer is wrong (a gone file, a newer handoff): the
@@ -432,10 +435,13 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     every sandbox by fleet-canonicals-snapshot.timer (macOS: the
                     local.dotfiles.fleet-canonicals-snapshot LaunchAgent), which the machine's owner
                     enables once; refuses inside a sandbox. status, up and clean use a fresh one,
-                    refuse a stale one, and note a missing one. A run that passes
-                    snapshot-run-limit (240 s) is ended with what it started in its process group (a
-                    program that makes itself a daemon is left), leaves the old snapshot, prints one
-                    line and exits 1.
+                    and refuse (exit 2) a missing, unreadable or stale one. A run that passes
+                    snapshot-run-limit (240 s) is ended with what it started in its process group,
+                    leaves the old snapshot, prints one line and exits 1. It ends itself 5 s later
+                    where its parent was killed outright. A program that makes itself a daemon leaves
+                    the group and is not ended by the run (under the Linux unit, systemd ends what is
+                    left when the unit's run ends). A run that a signal ends prints one line naming
+                    it.
 
   request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER]
           [--message TEXT | --message-file PATH] [--handoff KICKOFF]
@@ -632,10 +638,14 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     with status 0 between passes; a pass that fails is reported on stderr
                     and the loop goes on. For a machine that cannot load the LaunchAgent:
                     run it in a tmux pane. Each pass, with or without a request, also looks at the
-                    session snapshot: one that is missing, unreadable, or over 10 minutes old or
-                    ahead, at two passes at least 60 s (and at most 5 min) apart, goes once per
-                    outage to the alert hook (~/.config/dotfiles/alert; it gets 30 s, and three
-                    tries if it fails), else to the runner's log. A fresh snapshot ends the outage.
+                    session snapshot. Once no pass saw a usable one (at most snapshot-max-age old, and
+                    at most 10 minutes ahead) for 10 minutes, one message per outage goes to the alert
+                    hook (~/.config/dotfiles/alert), else to the runner's log. The hook gets 30 s. A
+                    run that fails or does not finish is tried again at the next pass, three tries in
+                    all, then once an hour until one works; one that did not finish may have sent, so
+                    an outage may alert twice. A usable snapshot ends the outage. Two passes more than
+                    5 minutes apart (with --loop, more than the interval and 5 minutes) do not add up,
+                    so a machine whose passes are that far apart reports nothing.
                     It refuses a request that is stale (10 min),
                     for a canonical with another request queued or running, from a canonical
                     acting on another (unless the requester is on request-any), one asking
