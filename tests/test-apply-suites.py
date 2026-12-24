@@ -159,6 +159,7 @@ class Rig:
         tool = self.src / "private_dot_local" / "bin"
         tool.mkdir(parents=True)
         shutil.copy(SRC / "private_dot_local" / "bin" / "executable_apply-status", tool)
+        shutil.copy(SRC / "private_dot_local" / "bin" / "executable_repo-read", tool)   # it asks git for it
         for name in ("test-good.sh", "test-broken.sh"):
             (self.src / "tests" / name).write_text("#!/bin/sh\nexit 0\n")
         (self.src / ".nvmrc").write_text(PIN + "\n")

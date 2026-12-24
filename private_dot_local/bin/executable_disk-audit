@@ -774,71 +774,42 @@ def manifest_projects(path):
     return out
 
 
-def git(repo, *args):
-    if guard(repo, follow=True)[0]:      # git changes into the directory, so a link is followed
-        return 125, "", "not run: macOS privacy-protected folder"
-    return run(["git", "-C", repo] + list(args), timeout=120)
-
-
-def default_branch(repo, main_branch):
-    rc, out, _ = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-    if rc == 0 and out.strip().startswith("origin/"):
-        name = out.strip()[len("origin/"):]
-        # origin/HEAD can name a branch this clone never fetched (a stale remote default): use it only
-        # when a ref for it exists here.
-        for ref in (f"refs/heads/{name}", f"refs/remotes/origin/{name}"):
-            if git(repo, "show-ref", "--verify", "--quiet", ref)[0] == 0:
-                return name
-    for name in ("main", "master"):
-        if git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{name}")[0] == 0:
-            return name
-    return main_branch
-
-
-def parse_worktrees(text):
-    blocks, cur = [], None
-    for line in text.splitlines():
-        if line.startswith("worktree "):
-            cur = {"path": line[len("worktree "):], "branch": None, "bare": False}
-            blocks.append(cur)
-        elif cur is not None and line.startswith("branch "):
-            cur["branch"] = line[len("branch "):].replace("refs/heads/", "", 1)
-        elif cur is not None and line.strip() == "bare":
-            cur["bare"] = True
-    return blocks
-
-
-def is_merged(repo, branch, default):
-    if not branch or branch == default:
-        return None
-    for target in (f"refs/heads/{default}", f"refs/remotes/origin/{default}"):
-        if git(repo, "show-ref", "--verify", "--quiet", target)[0] == 0:
-            rc = git(repo, "merge-base", "--is-ancestor", f"refs/heads/{branch}", target)[0]
-            return True if rc == 0 else False if rc == 1 else None
-    return None
+def repo_read(args, timeout=120):
+    """(exit status, stdout bytes, stderr text) of `repo-read ARGS`, the one program that asks git here: this
+    tool runs outside a sandbox, in checkouts whose config a sandboxed session may have written."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    tool = next((p for p in (os.path.join(here, "repo-read"), os.path.join(here, "executable_repo-read"))
+                 if os.path.isfile(p)), None)
+    if tool is None:
+        return 127, b"", "repo-read is not beside this program"
+    # repo-read ends each git command at the time given, and removes its private folder; the longer
+    # limit here is only for one that hangs.
+    p = subprocess.run([sys.executable, "-I", tool, args[0], "--timeout", str(timeout)] + args[1:],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       timeout=10 * timeout)
+    return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace").strip()
 
 
 def repository(name, path, notes):
-    rc, out, err = git(path, "worktree", "list", "--porcelain")
+    if guard(path, follow=True)[0]:      # reading a checkout enters it, so a link is followed
+        rc, out, err = 125, b"", "not run: macOS privacy-protected folder"
+    else:
+        try:
+            rc, out, err = repo_read(["worktrees", path])
+        except (OSError, subprocess.SubprocessError) as e:
+            rc, out, err = 124, b"", type(e).__name__
     if rc != 0:
         notes.append(f"{name}: git worktree list failed ({err.strip()[:80] or rc})")
         return None
-    blocks = parse_worktrees(out)
-    if not blocks:
-        return None
-    main_branch = blocks[0]["branch"]
-    default = default_branch(path, main_branch)
-    linked = [b for b in blocks[1:]
+    got = json.loads(out)
+    linked = [b for b in got["worktrees"][1:]
               if not b["bare"] and (guard(b["path"], follow=True)[0] or os.path.isdir(b["path"]))]
     sizes = du_many([b["path"] for b in linked])
-    rows = []
-    for b, size in zip(linked, sizes):
-        rc, out, _ = git(b["path"], "log", "-1", "--format=%cI")
-        rows.append({"path": b["path"], "branch": b["branch"], "bytes": size or 0, "measured": size is not None,
-                     "last_commit": out.strip()[:10] if rc == 0 and out.strip() else None,
-                     "merged": is_merged(path, b["branch"], default)})
+    rows = [{"path": b["path"], "branch": b["branch"], "bytes": size or 0, "measured": size is not None,
+             "last_commit": b["date"][:10] if b["date"] and not guard(b["path"], follow=True)[0] else None,
+             "merged": b["merged"]} for b, size in zip(linked, sizes)]
     rows.sort(key=lambda r: (-r["bytes"], r["path"]))
-    return {"name": name, "path": path, "default_branch": default, "total": sum(r["bytes"] for r in rows),
+    return {"name": name, "path": path, "default_branch": got["default"], "total": sum(r["bytes"] for r in rows),
             "worktrees": rows}
 
 

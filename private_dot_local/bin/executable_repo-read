@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""repo-read: answer a fixed question about a git repository, and run no program that it names.
+
+Why it exists. A repository's own config can name a program (core.fsmonitor, a filter, gpg.program, a
+hook, a remote's upload-pack), and an ordinary `git log`, `status` or `diff` then runs it. No git option
+makes git skip that config. So a tool that runs outside a sandbox must not call git in a folder that a
+sandboxed process can write. It asks this program instead.
+
+How. For each call it makes an empty git folder of its own, and git runs from there. That folder only
+borrows the repository's objects, so git reads this program's config and never the repository's. Only
+rev-parse, symbolic-ref, for-each-ref and `worktree list` run on the real git folder: they start no
+program that a config names. From then on commits are named by id, never by a ref.
+
+Usage:
+  repo-read head DIR
+      JSON: branch (null when detached or not a branch), detached, commit, short, date, time, subject,
+      and upstream, ahead and behind by the local refs. Nothing is fetched.
+  repo-read changed [--count] [--only tracked|untracked] [--each-file] DIR
+      The changed and untracked paths, each ended by NUL, or their number. A rename is one entry, the
+      new path. An untracked folder is one entry, unless --each-file. Submodules are not looked at.
+  repo-read worktrees DIR
+      JSON: default (the default branch) and worktrees, the main checkout first. Each has path, branch,
+      bare, commit, date, and merged: whether its branch is in the default branch, null where it can't
+      be said (a detached worktree, the default branch itself).
+  repo-read commits --since EPOCH --until EPOCH DIR
+      JSON: commits, a list of [id, author time, subject] with since <= author time < until, from every
+      ref but refs/stash and refs/git-snapshot, without merges.
+  repo-read file [--only last|added|state|contents]... DIR -- PATH...
+      JSON: files, by the path as given. Each has last (commit, short, time, subject, message), added
+      (commit, time: the commit that added it, moves followed), tracked, unchanged (the same as in the
+      last commit), and contents (the ids of all contents it had under this name). --only gives
+      just that group (state: tracked and unchanged), and may be repeated. A path that can't be answered has error instead: it is outside the checkout, or a
+      .git lies between the checkout and the file.
+
+DIR is the top of a checkout: a folder with a .git of its own, or a linked worktree. Nothing searches
+upward. These are the only questions, and a git option can never be passed on. --timeout SECONDS
+(default 120) is the limit for each git command.
+
+What the answers leave out, because the repository's config is not read: a filter such as Git LFS, and
+settings such as core.autocrlf. Where the index can't settle by itself that such a file is unchanged,
+the file reads as changed. The user's own ignore file is used, and so is info/exclude.
+
+Exit status: 0 answered, 1 no answer (the reason on stderr), 2 wrong usage.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+
+ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+SMALL = 64 * 1024                       # a .git, gitdir or commondir file holds one path
+SKIPPED_REFS = ("refs/git-snapshot/", "refs/stash")
+BATCH = 400                             # paths on one command line
+
+
+class Problem(Exception):
+    """The question has no answer; the text says why."""
+
+
+def read_plain(path, limit=None):
+    """(bytes, stat) of a regular file, following no link and waiting on no pipe; None when there is none."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Problem("cannot read %s: %s" % (path, e.strerror))
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise Problem("%s is not a regular file" % path)
+        data = fh.read() if limit is None else fh.read(limit + 1)
+    if limit is not None and len(data) > limit:
+        raise Problem("%s is too long" % path)
+    return data, st
+
+
+def read_line(path):
+    got = read_plain(path, SMALL)
+    return None if got is None else os.fsdecode(got[0]).rstrip("\r\n")
+
+
+def plain_folder(path):
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def find(folder):
+    """(top, git folder, common git folder) of the checkout at FOLDER. The .git is never followed as a link,
+    and no folder above is looked at. This guards against a false answer, not against a program that runs:
+    git reads no config of this folder in any case."""
+    top = os.path.realpath(folder)
+    if not os.path.isdir(top):
+        raise Problem("%s is not a folder" % folder)
+    dot = os.path.join(top, ".git")
+    try:
+        mode = os.lstat(dot).st_mode
+    except FileNotFoundError:
+        raise Problem("%s has no .git, and no folder above it is searched" % top)
+    except OSError as e:
+        raise Problem("cannot look at %s: %s" % (dot, e.strerror))
+    if stat.S_ISLNK(mode):
+        raise Problem("%s is a symbolic link, which is not followed" % dot)
+    if stat.S_ISDIR(mode):
+        if os.path.lexists(os.path.join(dot, "commondir")):
+            raise Problem("%s has a commondir file, so it is not a main checkout's own git folder" % dot)
+        return top, dot, dot
+    if not stat.S_ISREG(mode):
+        raise Problem("%s is neither a folder nor a file" % dot)
+    line = read_line(dot) or ""
+    if not line.startswith("gitdir: "):
+        raise Problem("%s does not start with 'gitdir: '" % dot)
+    named = os.path.normpath(os.path.join(top, line[len("gitdir: "):]))
+    parts = named.rsplit(os.sep, 3)
+    if len(parts) != 4 or parts[1:3] != [".git", "worktrees"]:
+        raise Problem("%s names no worktree of a main checkout (<checkout>/.git/worktrees/<name>): %s" % (dot, named))
+    common = os.path.join(os.path.realpath(parts[0]), ".git")
+    own = os.path.join(common, "worktrees", parts[3])
+    for path in (common, os.path.dirname(own), own):
+        if not plain_folder(path):
+            raise Problem("%s names %s, which is not a folder" % (dot, path))
+    back = read_line(os.path.join(own, "gitdir"))
+    back = os.path.normpath(os.path.join(own, back)) if back else ""
+    if not back or os.path.join(os.path.realpath(os.path.dirname(back)), os.path.basename(back)) != dot:
+        raise Problem("%s names %s, which belongs to another worktree: %s" % (dot, own, back or "none"))
+    shared = read_line(os.path.join(own, "commondir"))
+    if shared is None or os.path.realpath(os.path.join(own, shared)) != common:
+        raise Problem("%s names %s, whose commondir is not %s" % (dot, own, common))
+    if os.path.lexists(os.path.join(common, "commondir")):
+        raise Problem("%s has a commondir file, so it is not a main checkout's own git folder" % common)
+    return top, own, common
+
+
+def private_parent():
+    """Where the program's own git folder goes. $TMPDIR is the last choice: a caller that a sandboxed session
+    started has that session's $TMPDIR, and the session could write a config into a folder made there. The
+    user's runtime folder (Linux) and the user's own temporary folder (macOS) come first."""
+    if sys.platform == "darwin":
+        try:
+            choice = os.confstr(65537)          # _CS_DARWIN_USER_TEMP_DIR, which Python has no name for
+        except (ValueError, OSError):
+            choice = None
+    else:
+        choice = "/run/user/%d" % os.getuid()
+    try:
+        if choice and os.lstat(choice.rstrip("/")).st_uid == os.getuid() and os.access(choice, os.W_OK | os.X_OK):
+            return choice
+    except OSError:
+        pass
+    return None
+
+
+class Reader:
+    def __init__(self, folder, timeout):
+        self.timeout = timeout
+        self.top, self.dir, self.common = find(folder)
+        self.hold = None
+        self.indexed = False
+
+    def __enter__(self):
+        try:
+            self.hold = tempfile.mkdtemp(prefix="repo-read.", dir=private_parent())     # mode 700
+        except OSError as e:
+            raise Problem("no private folder: %s" % e)
+        try:
+            self.own = os.path.join(self.hold, "git")
+            base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            base.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0",
+                        GIT_ALLOW_PROTOCOL="", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+                        GIT_LITERAL_PATHSPECS="1", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+            self.base = base
+            self.real_env = dict(base, GIT_DIR=self.dir)
+            form = self.real("rev-parse", "--show-object-format").strip()
+            if form not in ("sha1", "sha256"):
+                raise Problem("unknown object format: %r" % form)
+            self.run(["init", "-q", "--bare", "--template=", "--object-format=" + form, "--initial-branch=none",
+                      self.own], base, self.hold)
+            self.copy(os.path.join(self.common, "shallow"), "shallow")
+            self.own_env = dict(base, GIT_DIR=self.own, GIT_OBJECT_DIRECTORY=os.path.join(self.common, "objects"))
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_exc):
+        shutil.rmtree(self.hold, ignore_errors=True)
+
+    def copy(self, path, name):
+        """Copy the file at PATH into the program's own git folder, its time kept: git compares the index's
+        time with each file's to know which entries it must read again."""
+        got = read_plain(path)
+        if got is None:
+            return None
+        new = os.path.join(self.own, name)
+        os.makedirs(os.path.dirname(new), exist_ok=True)
+        with open(new, "wb") as fh:
+            fh.write(got[0])
+        os.utime(new, ns=(got[1].st_atime_ns, got[1].st_mtime_ns))
+        return got[0]
+
+    def run(self, args, env, cwd, codes=(0,), data=None):
+        """(exit status, stdout bytes) of git."""
+        feed = {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
+        try:
+            p = subprocess.run(["git"] + args, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               timeout=self.timeout, **feed)
+        except subprocess.TimeoutExpired:
+            raise Problem("git %s took over %g seconds" % (args[0], self.timeout))
+        except OSError as e:
+            raise Problem("git cannot start: %s" % e)
+        if p.returncode not in codes:
+            said = p.stderr.decode("utf-8", "replace").strip().split("\n")[-1]
+            raise Problem("git %s failed: %s" % (next((a for a in args if a in VERBS), args[0]),
+                                                 said or "exit %d" % p.returncode))
+        return p.returncode, p.stdout
+
+    def real(self, verb, *args, codes=(0,)):
+        """One of the four commands that may run on the real git folder."""
+        if verb not in ("rev-parse", "symbolic-ref", "for-each-ref", "worktree"):
+            raise AssertionError(verb)
+        return os.fsdecode(self.run([verb] + list(args), self.real_env, self.hold, codes)[1])
+
+    def git(self, *args, codes=(0,), data=None):
+        """git in the program's own folder, with no work tree."""
+        return self.run(list(args), self.own_env, self.hold, codes, data)
+
+    def tree(self, *args, codes=(0,)):
+        """git in the program's own folder, on a copy of the index and the checkout's files."""
+        if not self.indexed:
+            data = self.copy(os.path.join(self.dir, "index"), "index")
+            if data is not None and b"link" in data:        # a split index has its other half beside it
+                for name in os.listdir(self.dir):
+                    if name.startswith("sharedindex."):
+                        self.copy(os.path.join(self.dir, name), name)
+            self.copy(os.path.join(self.common, "info", "exclude"), "info/exclude")
+            commit = self.commit()
+            with open(os.path.join(self.own, "HEAD"), "w") as fh:
+                fh.write((commit or "ref: refs/heads/none") + "\n")
+            self.indexed = True
+        own = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"]
+        ignore = self.ignore_file()
+        if ignore:
+            own += ["-c", "core.excludesFile=" + ignore]
+        return self.run(own + list(args), dict(self.own_env, GIT_WORK_TREE=self.top), self.top, codes)
+
+    def ignore_file(self):
+        """The path of the user's own ignore file, read from the user's global config; None for git's default."""
+        env = {k: v for k, v in self.base.items() if k != "GIT_CONFIG_GLOBAL"}
+        rc, out = self.run(["config", "--global", "--includes", "--type=path", "--get", "core.excludesFile"],
+                           env, self.hold, codes=(0, 1, 128))
+        return os.fsdecode(out).rstrip("\n") if rc == 0 else None
+
+    def resolve(self, ref):
+        """The id that REF names, None when there is none."""
+        got = self.real("rev-parse", "--verify", "-q", ref, codes=(0, 1, 128)).strip()
+        return got if ID.match(got) else None
+
+    def commit(self):
+        return self.resolve("HEAD")
+
+
+VERBS = ("rev-parse", "symbolic-ref", "for-each-ref", "worktree", "init", "config", "log", "status", "diff",
+         "ls-files", "rev-list", "cat-file")
+
+
+def text(raw):
+    return raw.decode("utf-8", "replace")
+
+
+def ask_head(r, _args):
+    branch = r.real("symbolic-ref", "-q", "HEAD", codes=(0, 1)).strip()
+    commit = r.commit()
+    got = {"branch": branch[len("refs/heads/"):] if branch.startswith("refs/heads/") else None,
+           "detached": not branch, "commit": commit, "short": None, "date": None, "time": None, "subject": None,
+           "upstream": None, "ahead": None, "behind": None}
+    if commit:
+        out = text(r.git("log", "-1", "--format=%h%x00%cI%x00%ct%x00%s", commit)[1]).rstrip("\n").split("\0")
+        got.update(short=out[0], date=out[1], time=int(out[2]), subject=out[3])
+    if got["branch"]:
+        for line in r.real("for-each-ref", "--format=%(refname)%00%(upstream)", branch).splitlines():
+            name, _, upstream = line.partition("\0")
+            other = r.resolve(upstream) if name == branch and upstream else None
+            if other and commit:
+                out = r.git("rev-list", "--left-right", "--count", "%s...%s" % (commit, other))[1].split()
+                got.update(upstream=upstream, ahead=int(out[0]), behind=int(out[1]))
+    return got
+
+
+def ask_changed(r, args):
+    mode = "no" if args.only == "tracked" else "all" if args.each_file else "normal"
+    toks = r.tree("status", "--porcelain=v1", "-z", "--ignore-submodules=all", "--untracked-files=" + mode)[1].split(b"\0")
+    paths, i = [], 0
+    while i < len(toks):
+        entry = toks[i]
+        i += 1
+        if not entry:
+            continue
+        if b"R" in entry[:2] or b"C" in entry[:2]:
+            i += 1                                          # the old path follows
+        if args.only != "untracked" or entry[:2] == b"??":
+            paths.append(entry[3:])
+    sys.stdout.buffer.write(b"%d\n" % len(paths) if args.count else b"".join(p + b"\0" for p in paths))
+
+
+def listed_worktrees(r):
+    blocks = []
+    for block in r.real("worktree", "list", "--porcelain", "-z").split("\0\0"):
+        fields = dict(f.partition(" ")[::2] for f in block.split("\0") if f)
+        if "worktree" in fields:
+            head = fields.get("HEAD", "")
+            branch = fields.get("branch")
+            blocks.append({"path": fields["worktree"], "bare": "bare" in fields,
+                           "branch": branch.replace("refs/heads/", "", 1) if branch else None,
+                           "commit": head if ID.match(head) and head.strip("0") else None})
+    return blocks
+
+
+def refs(r, *under):
+    found = {}
+    for line in r.real("for-each-ref", "--format=%(objectname) %(refname)", *under).splitlines():
+        ident, _, name = line.partition(" ")
+        if ID.match(ident):
+            found[name] = ident
+    return found
+
+
+def default_branch(r, known, fallback):
+    remote = r.real("symbolic-ref", "-q", "refs/remotes/origin/HEAD", codes=(0, 1, 128)).strip()
+    if remote.startswith("refs/remotes/origin/"):
+        # origin/HEAD can name a branch that this clone never fetched: it counts only when a ref is here.
+        name = remote[len("refs/remotes/origin/"):]
+        if "refs/heads/" + name in known or remote in known:
+            return name
+    return next((n for n in ("main", "master") if "refs/heads/" + n in known), fallback)
+
+
+def ask_worktrees(r, _args):
+    rows = listed_worktrees(r)
+    if not rows:
+        raise Problem("git lists no worktree")
+    known = refs(r, "refs/heads", "refs/remotes/origin")
+    default = default_branch(r, known, rows[0]["branch"])
+    target = known.get("refs/heads/%s" % default) or known.get("refs/remotes/origin/%s" % default)
+    commits = sorted({w["commit"] for w in rows if w["commit"]})
+    dates, outside = {}, None
+    for lo in range(0, len(commits), BATCH):
+        some = commits[lo:lo + BATCH]
+        try:
+            raw = r.git("log", "--no-walk=unsorted", "--format=%H %cI", *some)[1]
+        except Problem:                                     # one lost commit: the others still have dates
+            raw = b"".join(rc_out[1] for rc_out in (
+                r.git("log", "--no-walk=unsorted", "--format=%H %cI", c, codes=(0, 128)) for c in some))
+        dates.update(line.split(" ", 1) for line in text(raw).splitlines())
+    if target and dates:
+        try:
+            outside = set(text(r.git("rev-list", "--stdin", data="\n".join(list(dates) + ["^" + target, ""])
+                                     .encode())[1]).split())
+        except Problem:
+            pass
+    for w in rows:
+        w["date"] = dates.get(w["commit"])
+        asked = w["branch"] and w["branch"] != default and outside is not None and w["commit"] in dates
+        w["merged"] = w["commit"] not in outside if asked else None
+    return {"default": default, "worktrees": rows}
+
+
+def ask_commits(r, args):
+    names = refs(r)
+    ids = [names[n] for n in sorted(names) if not n.startswith(SKIPPED_REFS[0]) and n != SKIPPED_REFS[1]]
+    ids += [i for i in [r.commit()] + [w["commit"] for w in listed_worktrees(r)] if i]
+    ids = list(dict.fromkeys(ids))
+    # A tag can name a file or a tree. `<id>^{commit}` names the commit behind each, where there is one.
+    raw = text(r.git("cat-file", "--batch-check=%(objectname)", data="".join(i + "^{commit}\n" for i in ids).encode())[1])
+    ids = [i for i in dict.fromkeys(raw.splitlines()) if ID.match(i)]
+    if not ids:
+        return {"commits": []}
+    # git cuts by the committer's time, so a day more on each side; the author's time is cut below. git takes
+    # a number for seconds only from nine digits up, so an earlier bound is left out.
+    bounds = [form % at for form, at in (("--since=%d", args.since - 86400), ("--until=%d", args.until + 86400))
+              if at >= 100000000]
+    raw = text(r.git("log", "--stdin", "--no-merges", *bounds, "--format=%H%x1f%at%x1f%s",
+                     data="".join(i + "\n" for i in ids).encode())[1])
+    found = []
+    for line in raw.split("\n"):
+        ident, _, rest = line.partition("\x1f")
+        at, _, subject = rest.partition("\x1f")
+        if re.match(r"-?[0-9]+\Z", at) and args.since <= int(at) < args.until:
+            found.append([ident, int(at), subject])
+    return {"commits": found}
+
+
+def inside(r, path):
+    """PATH from the checkout's top, its folder resolved. Problem when it is not the checkout's own file."""
+    full = os.path.join(r.top, path)
+    full = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
+    if not full.startswith(r.top + os.sep) or os.path.basename(full) in ("", ".", ".."):
+        raise Problem("%s is outside the checkout %s" % (full, r.top))
+    rel = full[len(r.top) + 1:]
+    parts = rel.split(os.sep)
+    if ".git" in parts:
+        raise Problem("%s is in a git folder" % full)
+    for n in range(1, len(parts)):
+        other = os.path.join(r.top, *(parts[:n] + [".git"]))
+        if os.path.lexists(other):
+            raise Problem("%s lies between the checkout and the file" % other)
+    return rel
+
+
+def contents(r, commit, rels):
+    """{path: the ids of the contents it had in some commit}, from one log over all of RELS."""
+    got = {rel: [] for rel in rels}
+    for lo in range(0, len(rels), BATCH):
+        toks = r.git("log", "--no-abbrev", "--raw", "-z", "--format=", commit, "--", *rels[lo:lo + BATCH])[1].split(b"\0")
+        i = 0
+        while i < len(toks):
+            m = re.match(rb"\n*:[0-7]+ [0-7]+ [0-9a-f]+ ([0-9a-f]+) ([A-Z])[0-9]*\Z", toks[i])
+            if not m:
+                i += 1
+                continue
+            step = 2 if m.group(2) in (b"R", b"C") else 1
+            ident = m.group(1).decode()
+            if i + step < len(toks) and ident.strip("0"):
+                seen = got.get(os.fsdecode(toks[i + step]))
+                if seen is not None and ident not in seen:
+                    seen.append(ident)
+            i += 1 + step
+    return got
+
+
+def ask_file(r, args):
+    files, rels = {}, {}
+    for path in args.paths:
+        try:
+            rels[path] = inside(r, path)
+            files[path] = {}
+        except Problem as e:
+            files[path] = {"error": str(e)}
+    commit = r.commit()
+
+    def wanted(group):
+        return not args.only or group in args.only
+    if wanted("contents"):
+        ids = contents(r, commit, sorted(set(rels.values()))) if commit and rels else {}
+    for path, rel in rels.items():
+        got = files[path]
+        if wanted("last"):
+            raw = r.git("log", "-1", "--format=%H%x00%h%x00%ct%x00%s%x00%B", commit, "--", rel)[1] if commit else b""
+            f = text(raw).split("\0", 4)
+            got["last"] = dict(commit=f[0], short=f[1], time=int(f[2]), subject=f[3], message=f[4]) if raw else None
+        if wanted("added"):
+            raw = r.git("log", "--follow", "--diff-filter=A", "--format=%H %ct", "-1", commit, "--",
+                        rel)[1] if commit else b""
+            f = text(raw).split()
+            got["added"] = dict(commit=f[0], time=int(f[1])) if f else None
+        if wanted("state"):
+            got["tracked"] = bool(r.tree("ls-files", "-z", "--", rel)[1])
+            got["unchanged"] = bool(commit) and got["tracked"] and r.tree(
+                "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", commit, "--", rel,
+                codes=(0, 1))[0] == 0
+        if wanted("contents"):
+            got["contents"] = ids.get(rel, [])
+    return {"files": files}
+
+
+def main(argv):
+    top = argparse.ArgumentParser(prog="repo-read", description=__doc__, allow_abbrev=False,
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    subs = top.add_subparsers(dest="question", metavar="QUESTION", required=True)
+    asks = {"head": ask_head, "changed": ask_changed, "worktrees": ask_worktrees, "commits": ask_commits,
+            "file": ask_file}
+    for name in asks:
+        p = subs.add_parser(name, allow_abbrev=False)
+        p.add_argument("--timeout", type=float, default=120.0, metavar="SECONDS")
+        if name == "changed":
+            p.add_argument("--count", action="store_true")
+            p.add_argument("--only", choices=("tracked", "untracked"))
+            p.add_argument("--each-file", action="store_true")
+        elif name == "commits":
+            p.add_argument("--since", type=int, required=True, metavar="EPOCH")
+            p.add_argument("--until", type=int, required=True, metavar="EPOCH")
+        elif name == "file":
+            p.add_argument("--only", action="append", choices=("last", "added", "state", "contents"))
+        p.add_argument("dir", metavar="DIR")
+    paths = []
+    if argv[:1] == ["file"] and "--" in argv:               # argparse takes a PATH such as -x for an option
+        at = argv.index("--")
+        argv, paths = argv[:at], argv[at + 1:]
+    args = top.parse_args(argv)
+    args.paths = paths
+    if args.question == "file" and not paths:
+        top.error("file needs -- and a PATH")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # so the private folder is removed
+    try:
+        with Reader(args.dir, args.timeout) as reader:
+            answer = asks[args.question](reader, args)
+    except Problem as e:
+        sys.stderr.buffer.write(os.fsencode("repo-read: %s\n" % e))
+        return 1
+    if answer is not None:
+        print(json.dumps(answer))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -209,41 +209,61 @@ def parse_duration(text):
     return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
 
 
+def repo_read(args, timeout=30):
+    """(exit status, stdout bytes, stderr text) of `repo-read ARGS`, the one program that asks git here: this
+    tool runs outside a sandbox, in checkouts whose config a sandboxed session may have written."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    tool = next((p for p in (os.path.join(here, "repo-read"), os.path.join(here, "executable_repo-read"))
+                 if os.path.isfile(p)), None)
+    if tool is None:
+        return 127, b"", "repo-read is not beside this program"
+    # repo-read ends each git command at the time given, and removes its private folder; the longer
+    # limit here is only for one that hangs.
+    p = subprocess.run([sys.executable, "-I", tool, args[0], "--timeout", str(timeout)] + args[1:],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       timeout=10 * timeout)
+    return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace").strip()
+
+
+def checkout_of(source):
+    """The nearest folder with a .git, from SOURCE upward: a source tree can start in a subfolder of its
+    checkout. SOURCE itself when there is none."""
+    top = at = os.path.realpath(source)
+    while not os.path.lexists(os.path.join(at, ".git")):
+        if os.path.dirname(at) == at:
+            return top
+        at = os.path.dirname(at)
+    return at
+
+
 def git_head(source):
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
-
-    def git(*args):
-        out = subprocess.run(["git", "-C", source] + list(args), env=env, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
-                             timeout=30)
-        return out.stdout.strip() if out.returncode == 0 else None
-
     try:
-        head = git("rev-parse", "--short", "HEAD")
-        dirty = changes(source, env)
-    except (OSError, subprocess.SubprocessError):
+        source = checkout_of(source)
+        rc, out, _said = repo_read(["head", source])
+        head = json.loads(out)["short"] if rc == 0 else None
+        dirty = changes(source)
+    except (OSError, ValueError, subprocess.SubprocessError):
         return "unknown"
     if not head or dirty is None:
         return "unknown"
     return head + "-dirty" if dirty else head
 
 
-def changes(source, env):
+def changes(source):
     """Does the working tree at SOURCE differ from HEAD's tree, as an apply would deploy it? Every
     staged, unstaged or untracked entry counts, except an untracked sandbox placeholder. An apply
     deploys untracked files too, so only a placeholder, which holds no work, is left out. The rule
     is land's (private_dot_local/bin/executable_land), and so is the list; a test holds them
     equal. None when git cannot say."""
-    out = subprocess.run(["git", "-C", source, "status", "--porcelain=v1", "-z",
-                          "--untracked-files=all"], env=env, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
-                         timeout=30)
-    if out.returncode != 0:
+    rc, out, _said = repo_read(["changed", "--count", "--only", "tracked", source])
+    if rc != 0:
         return None
-    for entry in out.stdout.split("\0"):
-        if entry and (entry[:2] != "??" or not placeholder(source, entry[3:])):
-            return True
-    return False
+    if int(out):
+        return True
+    rc, out, _said = repo_read(["changed", "--only", "untracked", "--each-file", source])
+    if rc != 0:
+        return None
+    return any(path and not placeholder(source, os.fsdecode(path)) for path in out.split(b"\0"))
 
 
 # The names a Claude Code sandbox masks with a placeholder, as a path ending: a file of this name

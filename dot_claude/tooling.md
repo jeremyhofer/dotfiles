@@ -59,6 +59,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   mechanical values and leaves the judged ones as `[judge: ...]` slots; `lint` checks a finished
   readout, and `trend` charts usage by day, week or month. `unlanded` lists the pushed branches that wait to
   land, by seat, without those already integrated, and with a branch another one contains under that one.
+- `repo-read`: asks git a fixed question about a checkout and runs no program that its config names
 - `disk-audit`: read-only, where the disk is going, down to the size of each home directory
   (`report`, `record`, `history`). `scratch-expiring`: scratch-area files about to age out, by
   folder.

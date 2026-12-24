@@ -30,6 +30,22 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (`repo-read` asks git for the tools that run outside the sandbox; ACTION)
+
+A repository's own config can name a program, and git runs it. `fleet-canonicals`, its request runner,
+`disk-audit`, `claude-usage-report` and `apply-status` run outside the sandbox and called git in folders
+that a session can write. They now ask the new `repo-read`, which reads no config of the repository.
+
+- A handoff is looked up in one checkout only. With another `.git` between that checkout and the file, the
+  file is refused, and `place` copies nothing.
+- A file in the staging or the stub folder is accepted by its place and dated by its name. No git runs there.
+- The request runner dates a file by git only in a handoffs folder.
+
+**ACTION:** set `handoffs-repo` in `~/.config/fleet-canonicals/config` to the checkout that holds your
+handoffs. Without it the nearest `.git` from `handoffs-search` upward counts, also one planted there.
+Where the handoffs folder and `handoffs-search` lie in different repositories, set the key before the next
+start of a seat. Without it the launch gate, the request runner and `place` refuse the handoffs.
+
 ## 2026-12-24 (`swaylock` takes over when `hyprlock` ends without an unlock; ACTION)
 
 **ACTION, after the apply, on a Linux desktop that runs hypridle:** log out and in again. A running

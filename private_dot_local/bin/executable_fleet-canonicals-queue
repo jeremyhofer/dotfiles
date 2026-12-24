@@ -4286,16 +4286,57 @@ def standard_handoff_stamp(path: str, name: str) -> int | None:
         return None
 
 
+def under(path: str, folder: str) -> bool:
+    """Whether PATH, resolved, lies below FOLDER, resolved."""
+    root = os.path.realpath(folder)
+    return os.path.realpath(path).startswith(root.rstrip("/") + "/")
+
+
+def handoffs_setting(env: str, key: str) -> str:
+    return os.path.expanduser(os.environ.get(env) or config().get(key) or "")
+
+
+def handoffs_repo() -> str | None:
+    """The checkout that holds the handoffs directory; fleet-canonicals (handoffs_repo) reads the same:
+    `handoffs-repo`, else the nearest folder with a .git from `handoffs-search` upward."""
+    named = handoffs_setting("FLEET_HANDOFFS_REPO", "handoffs-repo")
+    if named:
+        return os.path.realpath(named)
+    search = (handoffs_setting("FLEET_HANDOFFS_SEARCH", "handoffs-search")
+              or handoffs_setting("FLEET_HANDOFFS_DIR", "handoffs"))
+    if not search:
+        return None
+    at = Path(os.path.realpath(search))
+    return next((str(d) for d in (at, *at.parents) if os.path.lexists(d / ".git")), None)
+
+
+def handoff_facts(path: str, *groups: str) -> tuple[dict, str]:
+    """(what `repo-read file` says of a handoff, "") or ({}, why not). Only the handoffs' own checkout is
+    asked, and never by git itself: this runner is outside the sandbox, a session can write a repository
+    beside the file, and git runs programs that a repository's config names."""
+    top = handoffs_repo()
+    if top is None:
+        return {}, "no repository holds the handoffs"
+    tool = next((t for t in (HERE / "repo-read", HERE / "executable_repo-read") if t.is_file()), None)
+    if tool is None:
+        return {}, "repo-read is not installed"
+    full = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    rc, out = run([sys.executable, "-I", str(tool), "file", *(w for g in groups for w in ("--only", g)), top, "--", full])
+    if rc != 0:
+        return {}, out.strip()
+    facts = json.loads(out)["files"][full]
+    if "error" not in facts:
+        return facts, ""
+    hint = "" if full.startswith(top + "/") else " (`handoffs-repo` names the checkout that holds the handoffs)"
+    return {}, facts["error"] + hint
+
+
 def added_epoch(path: str) -> int | None:
-    """The commit time of the commit that ADDED `path` in its git repository, or None when it cannot
-    be read that way (not in a repository, not committed, git fails). The date of a document whose
-    name carries none; the gate in fleet-canonicals (added_epoch) reads the same. --follow, so a
-    document moved with `git mv` is dated by the commit that first added it, not by the move."""
-    p = Path(path)
-    rc, out = run(["git", "-C", str(p.resolve().parent), "log", "--follow", "--diff-filter=A", "--format=%ct",
-                   "-1", "--", p.name])
-    out = out.strip()
-    return int(out) if rc == 0 and out.isdigit() else None
+    """The commit time of the commit that ADDED `path` in the handoffs' checkout, or None when it cannot
+    be read that way. The date of a document whose name carries none; the gate in fleet-canonicals
+    (added_epoch) reads the same. A document moved with `git mv` is dated by the commit that first added
+    it, not by the move."""
+    return (handoff_facts(path, "added")[0].get("added") or {}).get("time")
 
 
 HANDOFF_READ_MAX = 16 * 1024 * 1024
@@ -4329,14 +4370,10 @@ def one_file_epoch(path: str, name: str) -> int | None:
     """The date of a seat's one file <handoffs>/<name>.md, which each placement replaces; the gate in
     fleet-canonicals (one_file_epoch) reads the same: the staged name on the `placed:` line of its latest
     commit, else the stamp of a staged copy with the same content, else that commit's time."""
-    p = Path(path)
-    folder = str(p.resolve().parent)
-    clean = run(["git", "-C", folder, "diff", "--quiet", "HEAD", "--", p.name])[0] == 0
-    rc, out = run(["git", "-C", folder, "log", "-1", "--format=%ct%n%B", "--", p.name])
-    lines = out.split("\n")
-    committed = clean and rc == 0 and lines[0].isdigit()
-    if committed:
-        for line in lines[1:]:
+    facts = handoff_facts(path, "last", "state")[0]
+    last = facts.get("last") if facts.get("unchanged") else None
+    if last:
+        for line in last["message"].split("\n"):
             if line.startswith("placed: "):
                 stamp = standard_handoff_stamp(line[len("placed: "):], name)
                 if stamp is not None:
@@ -4350,7 +4387,7 @@ def one_file_epoch(path: str, name: str) -> int | None:
                 stamps.append(stamp)
         if stamps:
             return max(stamps)
-    return int(lines[0]) if committed else None
+    return last["time"] if last else None
 
 
 def handoff_dirs(placed_under: str = "") -> list[Path]:
@@ -4411,11 +4448,24 @@ def handoff_since_start(name: str, session_id: str, placed_under: str = "") -> s
                    - {os.path.realpath(STATE / "handoff-staging")})
     one = os.path.basename(target) == name + ".md" and os.path.realpath(os.path.dirname(target)) in placed_dirs
     if target_stamp is None:
+        # git dates a file only in a handoffs folder. The staging and stub folders are every session's, so
+        # a file there has only the date in its name; any other folder is one that only the pointer names.
+        known = [d for d in (handoffs_setting("FLEET_HANDOFFS_DIR", "handoffs"),
+                             handoffs_setting("FLEET_HANDOFFS_SEARCH", "handoffs-search"), placed_under) if d]
+        if any(under(target, str(STATE / d)) for d in ("handoff-staging", "stub-handoffs")):
+            return (f"the handoff pointer names a document that cannot be dated ({target}): its name carries no "
+                    f"standard stamp, and a file in that folder is dated by its name only")
+        if not any(under(target, os.path.expanduser(d)) for d in known):
+            return (f"the handoff pointer names a document in {os.path.dirname(target)}, which is no handoffs "
+                    f"folder, so it is not dated ({target})")
         dated, how = (one_file_epoch(target, name) if one else added_epoch(target)), "committed"
         if dated is None:
-            return (f"the handoff pointer names a document that cannot be dated ({target}): its name "
-                    f"carries no standard stamp and no commit that added it was found (not in a git "
-                    f"repository, not committed, or git failed); `fleet-canonicals refresh {name} --force "
+            # A session chose the path, and repo-read's reason quotes it: both go out as plain text.
+            refused = one_line(handoff_facts(target, "state")[1], 1000)
+            return (f"the handoff pointer names a document that cannot be dated ({one_line(target, 1000)}): its name "
+                    f"carries no standard stamp and no commit that added it was found "
+                    f"({refused or 'not in a git repository, not committed, or git failed'}); "
+                    f"`fleet-canonicals refresh {name} --force "
                     f"'<why>'` keeps the pointer and skips the comparison")
     if dated < start_min:
         return (f"the handoff pointer names a document {how} "

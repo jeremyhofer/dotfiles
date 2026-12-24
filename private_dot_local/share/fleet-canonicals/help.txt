@@ -689,6 +689,12 @@ configuration (file, then the variable that overrides each key):
                                                     `place` refuses and `status` skips its check
   handoffs-search = <dir>    FLEET_HANDOFFS_SEARCH  tree searched for a staged handoff's placed
                                                     copy (default: the handoffs directory)
+  handoffs-repo = <dir>      FLEET_HANDOFFS_REPO    the checkout that holds the handoffs, the only
+                                                    one git is asked about (default: the nearest
+                                                    folder with a .git, from handoffs-search
+                                                    upward). Only this key protects against a
+                                                    .git planted in handoffs-search. With another
+                                                    .git on the way to a handoff, it is refused
   hub = <name>               FLEET_HUB              the session that runs `place`, named by `stage`
   autostart-default = true|false FLEET_AUTOSTART_DEFAULT  whether a bare `up` starts a canonical
                                                     that sets no `canonicalAutostart` (default

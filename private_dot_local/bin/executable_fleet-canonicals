@@ -1574,67 +1574,125 @@ def git_capture(args: list):
     return p.returncode, p.stdout
 
 
-def history_blobs(dirpath: str, bases: list):
-    """{base: set of blob ids that file had in some commit} from ONE `git log` over every name in
-    DIRPATH, or None when git could not answer."""
-    rc, raw = git_capture(["-C", dirpath, "log", "--no-abbrev", "--raw", "-z", "--format=", "--"] + bases)
-    if rc != 0:
-        return None
-    toks = raw.decode("utf-8", "surrogateescape").split("\0")
-    got: dict = {}
-    i = 0
-    while i < len(toks):
-        m = re.match(r"^:[0-7]+ [0-7]+ ([0-9a-f]+) ([0-9a-f]+) ([A-Z])[0-9]*$", toks[i])
-        if not m:
-            i += 1
+# A question about a handoff goes to `repo-read` and never to git itself. These verbs also run outside the
+# sandbox, where a session can write the folders they look in, and git runs programs that a repository's own
+# config names. The checkout they ask about is one, and it is not looked for beside the file.
+
+def repo_read(args: list):
+    """(exit status, stdout bytes, stderr text) of `repo-read ARGS`; 127 when it is not installed."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    tool = next((p for p in (here + "/repo-read", here + "/executable_repo-read") if os.path.isfile(p)), None)
+    if tool is None:
+        return 127, b"", "repo-read is not beside fleet-canonicals"
+    sys.stdout.flush()
+    try:
+        p = subprocess.run([sys.executable, "-I", tool] + args, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as e:
+        return 127, b"", str(e.strerror)
+    return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace").strip()
+
+
+def handoffs_repo():
+    """The checkout that holds the handoffs directory: `handoffs-repo`, else the nearest folder with a .git
+    from `handoffs-search` upward, None when there is none. Only the key protects against a .git planted in
+    `handoffs-search` itself."""
+    named = config_value("FLEET_HANDOFFS_REPO", "handoffs-repo")
+    if named:
+        return cd_pwd_p(named) or named
+    search = handoff_config()[1]
+    at = cd_pwd_p(search) if search else None
+    while at and at != "/":
+        if os.path.lexists(at + "/.git"):
+            return at
+        at = dirname(at)
+    return None
+
+
+def git_between(top: str, folder: str):
+    """The first .git of any type in a folder below TOP on the way to FOLDER, FOLDER included, else None."""
+    at = top.rstrip("/")
+    for part in folder[len(at):].strip("/").split("/"):
+        at += "/" + part
+        if part and os.path.lexists(at + "/.git"):
+            return at + "/.git"
+    return None
+
+
+def handoff_checkout(path: str):
+    """(checkout, None) for a file that the handoffs' checkout holds, (None, None) where no repository is
+    around it, and (None, why) for a file that must not be asked about."""
+    d = cd_pwd_p(dirname(path))
+    if d is None:
+        return None, "is in a directory that cannot be read: %s" % path
+    phys = "%s/%s" % (d, basename(path))
+    top = handoffs_repo()
+    if top is not None and not phys.startswith(top + "/"):
+        return None, "is outside the checkout that holds the handoffs (%s, which `handoffs-repo` names): %s" % (top, phys)
+    other = git_between(top or "", d)
+    if other is not None:
+        return None, ("is refused: %s lies between it and %s: %s"
+                      % (other, top or "the handoffs folders, which are in no repository", phys))
+    return top, None
+
+
+def repo_facts(top: str, paths: list, *groups):
+    """({path: what `repo-read file` says of it}, why not). A path it refuses is left out."""
+    got, why = {}, ""
+    for lo in range(0, len(paths), 400):
+        rc, raw, said = repo_read(["file"] + [w for g in groups for w in ("--only", g)] + [top, "--"]
+                                  + paths[lo:lo + 400])
+        if rc != 0:
+            why = said or "repo-read exit %d" % rc
             continue
-        npaths = 2 if m.group(3) in ("R", "C") else 1
-        paths = toks[i + 1:i + 1 + npaths]
-        if paths:
-            got.setdefault(basename(paths[-1]), set()).add(m.group(2))
-        i += 1 + npaths
-    return got
+        for path, facts in json.loads(raw)["files"].items():
+            if "error" in facts:
+                why = facts["error"]
+            else:
+                got[path] = facts
+    return got, why
+
+
+def file_facts(path: str, *groups):
+    """What `repo-read file` says of one handoff, None when nothing may or can be said."""
+    top, _why = handoff_checkout(path)
+    if top is None:
+        return None
+    phys = "%s/%s" % (cd_pwd_p(dirname(path)), basename(path))
+    return repo_facts(top, [phys], *groups)[0].get(phys)
+
+
+def in_state_folder(phys: str) -> bool:
+    """Whether a physical path is in the staging or the stub folder. Every session writes there, so no git
+    runs for a file there: it is accepted by its place, and dated by its name."""
+    return any(r is not None and phys.startswith(r + "/") for r in (cd_pwd_p(staging_dir()), cd_pwd_p(stub_dir())))
+
+
+def holds_blob(contents: list, data) -> bool:
+    """Whether DATA is one of the contents whose git ids are given, by the hash those ids are made with."""
+    if data is None or not contents:
+        return False
+    h = hashlib.sha256() if len(contents[0]) == 64 else hashlib.sha1()
+    h.update(b"blob %d\0" % len(data) + data)
+    return h.hexdigest() in contents
 
 
 def in_placed_history_one(staged: str, placed: str) -> bool:
-    """Is STAGED's exact content in some commit of PLACED's file: the hash by git, then every blob the
-    file had. A file git does not track has no history."""
-    d, b = dirname(placed), basename(placed)
-    rc, raw = git_capture(["-C", d, "hash-object", "--", staged])
-    blob = raw.decode("utf-8", "surrogateescape").rstrip("\n")
-    if rc != 0:
-        return False
-    got = history_blobs(d, [b])
-    return bool(got) and blob in got.get(b, set())
+    """Is STAGED's exact content in some commit of PLACED's file. A file git does not track has no history."""
+    return in_placed_history_many([(staged, placed)])[0]
 
 
 def in_placed_history_many(pairs: list) -> list:
-    """in_placed_history for each (staged, placed): one `git log` and one `git hash-object` per
-    directory the placed copies sit in, a pair with a glob character in its name asked alone."""
-    result = [False] * len(pairs)
-    groups: dict = {}
-    for idx, (staged, placed) in enumerate(pairs):
-        b = basename(placed)
-        if any(c in b for c in "*?[\\") or b.startswith(":") or b.startswith("-"):
-            result[idx] = in_placed_history_one(staged, placed)
-        else:
-            groups.setdefault(dirname(placed), []).append(idx)
-    for d, idxs in groups.items():
-        for lo in range(0, len(idxs), 400):
-            chunk = idxs[lo:lo + 400]
-            bases = sorted({basename(pairs[i][1]) for i in chunk})
-            got = history_blobs(d, bases)
-            if not got:
-                continue
-            rc, raw = git_capture(["-C", d, "hash-object", "--"] + [pairs[i][0] for i in chunk])
-            hashes = raw.decode("utf-8", "surrogateescape").split("\n")[:-1] if rc == 0 else []
-            if rc != 0 or len(hashes) != len(chunk):
-                for i in chunk:
-                    result[i] = in_placed_history_one(*pairs[i])
-                continue
-            for i, h in zip(chunk, hashes):
-                result[i] = h in got.get(basename(pairs[i][1]), set())
-    return result
+    """in_placed_history_one for each (staged, placed), with one question for all the placed files."""
+    where = {}
+    for _staged, placed in pairs:
+        if placed not in where:
+            top, _why = handoff_checkout(placed)
+            where[placed] = (top, "%s/%s" % (cd_pwd_p(dirname(placed)), basename(placed))) if top else None
+    asked = sorted({w for w in where.values() if w})
+    got = repo_facts(asked[0][0], [phys for _top, phys in asked], "contents")[0] if asked else {}
+    return [bool(where[placed]) and holds_blob(got.get(where[placed][1], {}).get("contents", []), read_own(staged))
+            for staged, placed in pairs]
 
 
 # ---- unplaced handoffs -----------------------------------------------------------------------------------
@@ -1967,10 +2025,9 @@ def edited_after_placement(names: list) -> list:
     for (base, f, placed), seen in zip(cands, hist):
         if seen:
             continue
-        rc, raw = git_capture(["-C", dirname(placed), "log", "-1", "--format=%ct", "--", basename(placed)])
-        ct = raw.decode("utf-8", "surrogateescape").rstrip("\n")
+        last = (file_facts(placed, "last") or {}).get("last")
         mt = file_mtime(f)
-        if mt is None or not re.fullmatch(r"[0-9]+", ct) or not mt > int(ct):
+        if mt is None or not last or not mt > last["time"]:
             continue
         found.append((base, placed))
     return found
@@ -2324,14 +2381,18 @@ def cmd_place(args: list) -> int:
         commit = 0
     else:
         die("place: place-commit must be true or false, not '%s'" % pc)
-    repo = ""
-    # The repository is the one that holds the handoffs directory: a placed file can only be committed
-    # where it lives, so there is nothing separate to configure.
+    # The repository is the checkout that holds the handoffs directory. The commit runs its hooks, so a
+    # repository between that checkout and the directory is refused before anything is copied.
+    repo, why = handoff_checkout(dest + "/x.md")
+    if why is not None:
+        die("place: a handoff in %s %s. Nothing was placed." % (dest, why))
+    repo = repo or ""
     if commit == 1:
-        rc, raw = git_capture(["-C", dest, "rev-parse", "--show-toplevel"])
-        if rc != 0:
+        if not repo:
             die("place: place-commit is on, but %s is not inside a git repository" % dest)
-        repo = raw.decode("utf-8", "surrogateescape").rstrip("\n")
+        rc, _raw, said = repo_read(["head", repo])
+        if rc != 0:
+            die("place: place-commit is on, but the repository cannot be read: %s" % said)
     rc, text = all_canonical_names()
     if rc != 0:
         die("place: the canonical names could not be read (fleet-decl exit %d)" % rc)
@@ -2398,14 +2459,16 @@ def cmd_place(args: list) -> int:
                 out("NEEDS-JUDGMENT  %s  (edited in staging after placement, but placed outside %s: %s)\n"
                     % (base, dest, placed))
                 left = 1
-            elif git_capture(["-C", repo, "diff", "--quiet", "HEAD", "--", placed])[0] != 0:
+                continue
+            facts = file_facts(placed, "state", "last") or {}
+            last = facts.get("last") or {"short": "", "subject": ""}
+            if not facts or (facts["tracked"] and not facts["unchanged"]):
                 out("NEEDS-JUDGMENT  %s  (edited in staging after placement, and the placed copy has "
                     "uncommitted changes)\n" % base)
                 left = 1
             else:
-                raw = git_capture(["-C", repo, "log", "-1", "--format=%h %s", "--", placed])[1]
-                subj = raw.decode("utf-8", "surrogateescape").rstrip("\n")
-                rest = subj.split(" ", 1)[1] if " " in subj else subj
+                subj = "%s %s" % (last["short"], last["subject"])
+                rest = last["subject"]
                 if rest.startswith(PLACE_SUBJECTS):
                     replacing.append(base)
                 else:
@@ -2479,8 +2542,8 @@ def cmd_place(args: list) -> int:
             left = 1
             continue
         saved = {target: before}
-        if commit == 1 and before is not None \
-                and git_capture(["-C", repo, "diff", "--quiet", "HEAD", "--", target])[0] != 0:
+        state = file_facts(target, "state") if commit == 1 and before is not None else None
+        if commit == 1 and before is not None and (state is None or (state["tracked"] and not state["unchanged"])):
             out("NOT-PLACED      %s  (%s has uncommitted changes that placing would lose; commit or "
                 "discard them; it stays in staging)\n" % (base, target))
             refused.append(base)
@@ -2490,12 +2553,12 @@ def cmd_place(args: list) -> int:
         try:
             data, mode = read_nofollow(sfd, base)
             reading = target
-            # `git diff` says nothing of a file Git does not track. One that holds a handoff of this seat still
+            # A file that Git does not track has no changes to report. One that holds a handoff of this seat still
             # in staging is what an interrupted run left, or one with place-commit off. Replacing it loses nothing,
             # and refusing it would have a person commit it by hand, so an older handoff could replace it later.
             if commit == 1 and before is not None \
                     and all(before != read_bytes("%s/%s" % (staging, b)) for b in placing if seat_of(b, names) == owner) \
-                    and git_capture(["-C", repo, "ls-files", "--error-unmatch", "--", target])[0] != 0:
+                    and not state["tracked"]:
                 out("NOT-PLACED      %s  (%s is in no commit, so placing would lose it; commit it or move it "
                     "away; it stays in staging)\n" % (base, target))
                 refused.append(base)
@@ -2535,8 +2598,8 @@ def cmd_place(args: list) -> int:
         else:
             out("placed          %s\n" % base)
         if commit == 1:
-            short = git_capture(["-C", repo, "rev-parse", "--short", "HEAD"])[1].decode(
-                "utf-8", "surrogateescape").rstrip("\n")
+            rc, raw, _said = repo_read(["head", repo])
+            short = json.loads(raw)["short"] if rc == 0 else ""
             out("committed       %s in %s (not pushed)\n" % (short, repo))
         done.append(base)
     if commit != 1:
@@ -4494,15 +4557,12 @@ def std_handoff_epoch(path: str, name: str):
 
 def added_epoch(path: str):
     """The commit time of the commit that ADDED FILE in its repository (--follow, so a moved document
-    is dated by its first commit); None when git cannot say."""
+    is dated by its first commit); None when git cannot say, and for a file in the staging or the stub
+    folder, which only its name dates."""
     d = cd_pwd_p(dirname(path))
-    if d is None:
+    if d is None or in_state_folder("%s/%s" % (d, basename(path))):
         return None
-    rc, raw = git_capture(["-C", d, "log", "--follow", "--diff-filter=A", "--format=%ct", "-1", "--", basename(path)])
-    if rc != 0:
-        return None
-    ct = raw.decode("utf-8", "surrogateescape").rstrip("\n")
-    return int(ct) if re.fullmatch(r"[0-9]+", ct) else None
+    return ((file_facts(path, "added") or {}).get("added") or {}).get("time")
 
 
 def is_one_file(path: str, name: str) -> bool:
@@ -4519,12 +4579,10 @@ def one_file_epoch(path: str, name: str):
     folder = cd_pwd_p(dirname(path))
     if folder is None:
         return None
-    clean = git_capture(["-C", folder, "diff", "--quiet", "HEAD", "--", basename(path)])[0] == 0
-    rc, raw = git_capture(["-C", folder, "log", "-1", "--format=%ct%n%B", "--", basename(path)])
-    lines = raw.decode("utf-8", "surrogateescape").split("\n")
-    committed = clean and rc == 0 and bool(re.fullmatch(r"[0-9]+", lines[0]))
-    if committed:
-        for line in lines[1:]:
+    facts = file_facts(path, "last", "state") or {}
+    last = facts.get("last") if facts.get("unchanged") else None
+    if last:
+        for line in last["message"].split("\n"):
             if line.startswith("placed: "):
                 e = std_handoff_epoch(line[len("placed: "):], name)
                 if e is not None:
@@ -4535,7 +4593,7 @@ def one_file_epoch(path: str, name: str):
                   if std_handoff_epoch(f, name) is not None and read_own(staging_dir() + "/" + f) == data]
         if stamps:
             return max(stamps)
-    return int(lines[0]) if committed else None
+    return last["time"] if last else None
 
 
 def newest_standard_handoff(name: str):
@@ -4686,8 +4744,8 @@ def handoff_target(name: str):
 def handoff_problem(f: str):
     """Why a launch must not name FILE, None when it may. LOCATION: inside the staging directory, the
     stub directory or a configured handoffs tree, compared after resolving the directory physically,
-    and not itself a link. PROVENANCE, where the file sits in a git repository: committed, and unchanged
-    since its last commit."""
+    and not itself a link. PROVENANCE, for a file in the handoffs' checkout: committed, unchanged since its
+    last commit, and with no other .git on the way to it. The staging and stub folders need none."""
     if os.path.islink(f):
         return "is a symbolic link: %s" % f
     d = cd_pwd_p(dirname(f))
@@ -4709,12 +4767,17 @@ def handoff_problem(f: str):
     if not inside:
         return ("is outside the handoff directories: %s (allowed:%s). Record a handoff with `stage`, or name its "
                 "tree with `handoffs` in %s" % (phys, roots or " none exist", FLEET_CONFIG))
-    if git_capture(["-C", d, "rev-parse", "--is-inside-work-tree"])[0] != 0:
+    if in_state_folder(phys):
         return None
-    rc, raw = git_capture(["-C", d, "log", "-1", "--format=%H", "--", base])
-    if not raw.decode("utf-8", "surrogateescape").rstrip("\n"):
+    top, why = handoff_checkout(phys)
+    if why is not None or top is None:
+        return why
+    got, why = repo_facts(top, [phys], "last", "state")
+    if phys not in got:
+        return "cannot be looked up in its repository (%s): %s" % (why, phys)
+    if got[phys]["last"] is None:
         return "is in a git repository but not committed: %s" % phys
-    if git_capture(["-C", d, "diff", "--quiet", "HEAD", "--", base])[0] != 0:
+    if not got[phys]["unchanged"]:
         return "has changed since its last commit: %s" % phys
     return None
 

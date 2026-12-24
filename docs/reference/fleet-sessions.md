@@ -221,6 +221,7 @@ The settings in the config file, each overridable by an environment variable for
 | --- | --- | --- | --- |
 | `handoffs` | `FLEET_HANDOFFS_DIR` | where `place` copies staged handoffs | `place` refuses; `status` skips its unplaced check |
 | `handoffs-search` | `FLEET_HANDOFFS_SEARCH` | the tree searched for a placed copy | the `handoffs` directory |
+| `handoffs-repo` | `FLEET_HANDOFFS_REPO` | the checkout that holds `handoffs`, the only one that git is asked about; only this key protects against a `.git` planted in `handoffs-search` | the nearest folder with a `.git`, from `handoffs-search` upward |
 | `hub` | `FLEET_HUB` | the session that places; `stage` names it in its output | not named |
 | `remote-control` | `FLEET_REMOTE_CONTROL` | `true`: `up`, `refresh` and `resume --fork` launch each canonical with `--remote-control <name>`, so it is reachable from the Claude app under its name; a canonical's manifest `canonicalRemoteControl` overrides it. A queued `resume` runs `claude respawn <id>`, which takes no other argument (Claude Code 2.1.319); whether a respawned session keeps Remote Control is unmeasured | `false`: no Remote Control |
 | `autostart-default` | `FLEET_AUTOSTART_DEFAULT` | `true` or `false`: whether a bare `up` (and `resume-at`) starts a canonical whose fleet-record entry sets no `canonicalAutostart`. A value other than true or false is reported and treated as true, so a typo never keeps a critical seat down | `true`: every canonical autostarts, as before the key existed |
