@@ -30,6 +30,44 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (`local-context-sync` asks `repo-read` and runs no git itself)
+
+No private-layer change. An apply starts `local-context-sync` outside a sandbox, and it ran git in clones
+whose config a sandboxed session can write. It now asks `repo-read name`, a new question for one file at
+the top of a checkout. In an ordinary checkout and a linked worktree it decides and prints as before.
+
+It now refuses a submodule, a clone made with `--separate-git-dir` and a `.git` that is a link. There
+it writes and removes nothing, names the folder in one line, and fails the run. Remove the text for such
+a clone from the private layer, or make it an ordinary clone. The line says when the record needs an edit.
+
+A linked `info/exclude` and a worktree moved by hand fail the run too, and the line gives the step that
+mends each, such as `git worktree repair`. A clone where git does not answer in time gets one question and
+one line, and the run goes on to the next clone.
+
+## 2026-12-24 (`repo-read` asks git for the tools that run outside the sandbox; ACTION)
+
+A repository's own config can name a program, and git runs it. `fleet-canonicals`, its request runner,
+`disk-audit`, `claude-usage-report`, `apply-status` and `claude-project-settings` run outside the sandbox
+and called git in folders that a session can write. They now ask the new `repo-read`, which reads no config
+of the repository. Some other tools still call git there; `tests/test-git-outside-sandbox.py` names them.
+
+One is `fleet-repo`, which the request runner starts for `up`, `refresh` and `resume`. Its `status` now
+runs with `core.fsmonitor=false`. Its other calls still read the checkout's config.
+
+- A handoff is looked up in one checkout only. With another `.git` between that checkout and the file, the
+  file is refused, and `place` copies nothing. Look at that `.git`, and remove it if nobody needs it.
+- `claude-project-settings` writes no directory's `settings.json` where `repo-read` cannot say whether git
+  tracks it, as in a submodule.
+- `repo-read` makes its private git folder in `/run/user/<uid>`, else in `~/.local/state/repo-read`, a new
+  folder that no session may be granted. A link, another user's folder or one open to others is refused.
+- A file in the staging or the stub folder is accepted by its place and dated by its name. No git runs there.
+- The request runner dates a file by git only in a handoffs folder.
+
+**ACTION:** set `handoffs-repo` in `~/.config/fleet-canonicals/config` to the checkout that holds your
+handoffs. Without it the nearest `.git` from `handoffs-search` upward counts, also one planted there.
+Where the handoffs folder and `handoffs-search` lie in different repositories, set the key before the next
+start of a seat. Without it the launch gate, the request runner and `place` refuse the handoffs.
+
 ## 2026-12-24 (Ghostty on Linux no longer takes copies from programs; tmux uses `wl-copy`; ACTION)
 
 **ACTION, on a Linux machine with Wayland:** install `wl-clipboard`, if `command -v wl-copy` finds

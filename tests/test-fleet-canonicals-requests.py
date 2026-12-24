@@ -768,6 +768,7 @@ def _placements(fleet, monkeypatch, *stamps):
         subprocess.run(["git", "-C", str(d), "commit", "-q", "-m", "docs(handoffs): place from staging", "-m",
                         "placed: %s-alpha-canonical-park.md" % _stamp(stamp)], check=True, env=at)
     monkeypatch.setenv("FLEET_HANDOFFS_DIR", str(d))
+    monkeypatch.setenv("FLEET_HANDOFFS_REPO", str(d))   # git is asked about this checkout only
     return f
 
 
@@ -3820,7 +3821,7 @@ def _nonstandard(fleet, label, epoch=None, repo=True):
     """A plain-named handoff the pointer names; committed at `epoch` when `epoch` is given."""
     _parked_blocked(fleet, label)
     d = fleet.T / "nsrepo"; d.mkdir(exist_ok=True)
-    fleet.set_config("handoffs = %s" % d)
+    fleet.set_config("handoffs = %s\nhandoffs-repo = %s" % (d, d))     # git is asked about this checkout only
     (d / NS_NAME).write_text("handoff\n")
     if repo and epoch is not None:
         _commit(d, NS_NAME, epoch)

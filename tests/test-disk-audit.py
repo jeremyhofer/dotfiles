@@ -112,7 +112,12 @@ def forbidden(call):
         return None if args[:2] == ["filesystem", "df"] else f"btrfs {args}"
     if cmd == "git":
         sub = [a for a in args if not a.startswith("-")][:1]
-        read = {"worktree", "symbolic-ref", "rev-parse", "merge-base", "log", "show-ref"}
+        # repo-read asks git for the tool. Its one `init` makes the empty git folder it works from, and may
+        # name no other place.
+        read = {"worktree", "symbolic-ref", "rev-parse", "log", "for-each-ref", "rev-list"}
+        if sub == ["init"]:
+            made = re.fullmatch(r"/.+/repo-read\.[^/]+/git", args[-1])
+            return None if made and "--bare" in args and "--template=" in args else f"git {args}"
         if args[:1] == ["-C"]:
             sub = [args[2]]
         return None if sub and sub[0] in read and "remove" not in args and "prune" not in args else f"git {args}"
@@ -882,7 +887,10 @@ def test_forbidden_predicate_can_fail():
            ("uv", ["cache", "prune"]), ("paccache", ["-r"]), ("paccache", ["-d", "-r"]),
            ("paccache", ["-m"]), ("snapper", ["-c", "home", "delete", "3"]),
            ("snapper", ["-c", "home", "modify", "-c", "number", "3"]), ("btrfs", ["subvolume", "delete", "x"]),
-           ("du", ["-sk", "-L", "x"]), ("du", ["-a", "x"]), ("git", ["worktree", "remove", "x"]), ("git", ["-C", "x", "branch", "-D", "y"]), ("compsize", ["-x", "/"])]
+           ("du", ["-sk", "-L", "x"]), ("du", ["-a", "x"]), ("git", ["worktree", "remove", "x"]), ("git", ["-C", "x", "branch", "-D", "y"]),
+           ("git", ["init", "-q", "--bare", "--template=", "/home/x/repo"]),
+           ("git", ["init", "-q", "/run/user/1/repo-read.a/git"]), ("git", ["fetch"]), ("git", ["update-ref", "x"]),
+           ("compsize", ["-x", "/"])]
     for cmd, args in bad:
         assert forbidden({"cmd": cmd, "args": args}), (cmd, args)
     for cmd, args in [("uv", ["cache", "size"]), ("paccache", ["-d"]), ("paccache", ["-d", "-u", "-k0"]),

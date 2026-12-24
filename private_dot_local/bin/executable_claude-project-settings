@@ -143,6 +143,7 @@ A directory key that is absolute, is the root (`.`, which is claudeLocalSettings
 refused, as is a .claude that is a symlink. A directory not on this machine is skipped. Because
 the file is settings.json, a name git commits by default, the hosting repository must ignore it;
 a settings.json that git TRACKS is refused, never written, so a machine's paths are not committed.
+So is one in a checkout that `repo-read` cannot answer for, such as a submodule.
 
 THE SHARED ROOT FILE, in a project that declares claudeDirSettings. A directory's grants go only in
 its own declared file; the root's claudeLocalSettings holds only what every session in the
@@ -1376,29 +1377,29 @@ def physical(path):
 
 
 def git_tracks(directory, rel):
-    """`git -C DIR ls-files --error-unmatch -- REL`: is the file tracked? Asked of git only where a
-    `.git` exists at or above the directory (or GIT_DIR names one): anywhere else git fails and the
-    answer is no."""
-    if "GIT_DIR" not in os.environ:
-        d = os.path.realpath(directory)
-        found = False
-        while True:
-            if os.path.lexists(d + "/.git"):
-                found = True
-                break
-            parent = os.path.dirname(d)
-            if parent == d:
-                break
-            d = parent
-        if not found:
+    """Is DIR's REL tracked by git? `repo-read` answers, from the nearest folder with a `.git` at or above
+    DIR: this runs from an apply, outside the sandbox, in checkouts whose config a session can write, and
+    git runs programs that a config names. False where no folder has a `.git`; None where `repo-read`
+    gives no answer."""
+    top = os.path.realpath(directory)
+    path = os.path.join(top, rel)
+    while not os.path.lexists(top + "/.git"):
+        parent = os.path.dirname(top)
+        if parent == top:
             return False
+        top = parent
+    here = os.path.dirname(os.path.realpath(__file__))
+    tool = next((p for p in (here + "/repo-read", here + "/executable_repo-read") if os.path.isfile(p)), None)
+    if tool is None:
+        return None
+    import json
     import subprocess
     try:
-        p = subprocess.run(["git", "-C", directory, "ls-files", "--error-unmatch", "--", rel],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        return False
-    return p.returncode == 0
+        p = subprocess.run([sys.executable, "-I", tool, "file", "--only", "state", top, "--", path],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return bool(json.loads(p.stdout)["files"][path]["tracked"]) if p.returncode == 0 else None
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def write_dir(proj, repo, declared, ptr, cmd):
@@ -1431,7 +1432,12 @@ def write_dir(proj, repo, declared, ptr, cmd):
     if os.path.islink("%s/.claude" % sd):
         warn("%s: %s/.claude is a symlink; not written" % (label, sd))
         return
-    if git_tracks(sd, ".claude/settings.json"):
+    tracked = git_tracks(sd, ".claude/settings.json")
+    if tracked is None:
+        warn("%s: repo-read cannot say whether %s/.claude/settings.json is tracked by git; not written "
+             "(`repo-read file --only state` gives the reason)" % (label, sd))
+        return
+    if tracked:
         warn("%s: %s/.claude/settings.json is tracked by git; not written" % (label, sd))
         return
     merge_into(label, src, sd, "settings.json", cmd)

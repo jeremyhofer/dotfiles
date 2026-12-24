@@ -330,6 +330,14 @@ reason = "Only reads here: it counts the links in mise's tracked-configs folder 
 inSession = false
 
 [[sandboxGrants]]
+tool = "repo-read"
+kind = "write"
+value = "~/.local/state/repo-read"
+reason = "Where /run/user/<uid> cannot be used, macOS included, its private git folder is made here for each call. git runs outside the sandbox with that folder's config, so a session that could write it could name a program there. No session is granted it."
+inSession = false
+keptOut = true
+
+[[sandboxGrants]]
 tool = "sandbox-lock"
 kind = "write"
 value = "~/.local/state/sandbox-lock"

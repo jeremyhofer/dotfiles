@@ -1272,6 +1272,7 @@ def test_the_shipped_data_marks_exactly_these_rows_kept_out_and_exposes_none_of_
                                                        ("apply-suites", "~/.local/state/dotfiles/nightly-audit"),
                                                        ("pre-commit-rebuild", "~/.local/state/pre-commit-rebuild"),
                                                        ("machine-log", "~/.local/state/machine-log"),
+                                                       ("repo-read", "~/.local/state/repo-read"),
                                                        ("sandbox-lock", "~/.local/state/sandbox-lock")]
     assert all(r["inSession"] is False and r["kind"] == "write" for r in kept)
     m = Machine(tmp_path, grants=shipped, settings=settings_for(shipped)).as_user_settings()

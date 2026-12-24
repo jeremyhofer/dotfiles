@@ -1792,7 +1792,8 @@ def hold_reason(d):
     if os.path.exists(g + "/index.lock"):
         return "index.lock present (a git process is running, or one died holding it)"
     # --no-optional-locks: reading the status must not rewrite the index of a tree someone is using.
-    rc, o = git(["--no-optional-locks", "-C", d, "status", "--porcelain", "--untracked-files=no"], check=False,
+    # core.fsmonitor=false: an update runs outside a sandbox, and the checkout's config may name a program.
+    rc, o = git(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", d, "status", "--porcelain", "--untracked-files=no"], check=False,
                 capture=True, err_null=True)
     if rc != 0:
         return "git status failed"

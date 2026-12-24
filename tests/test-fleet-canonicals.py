@@ -352,6 +352,8 @@ class Fx:
             subprocess.run(["git", "-C", str(d), "init", "-q"], check=True, env=env, capture_output=True)
         subprocess.run(["git", "-C", str(d), "add", "--", str(file)], check=True, env=env, capture_output=True)
         subprocess.run(["git", "-C", str(d), "commit", "-q", "-m", "add %s" % file], check=True, env=env, capture_output=True)
+        # The handoffs' checkout for the runs that follow: the gate asks git about this one only.
+        self.env["FLEET_HANDOFFS_REPO"] = str(d)
 
     def hmessage(self, d, message, epoch):
         """Reword the latest commit in <d>, keeping <epoch>."""
@@ -1556,6 +1558,7 @@ def test_the_gate_dates_a_non_standard_target_by_its_first_commit(fx, gate):
     chk(r.rc != 0 and "not committed" in r.out, "an uncommitted non-standard target in a repository is refused before the gate",
         "uncommitted non-standard target in a repository passed (rc=%s): %s" % (r.rc, r.out))
     # d. not in a repository at all
+    del fx.env["FLEET_HANDOFFS_REPO"]     # so no checkout is named
     g.gfresh("-", now - 60)
     g.gdoc(fx.T / "nogit" / NS_NAME)
     fx.pointer(g.gs2, "zeta-canonical", fx.T / "nogit" / NS_NAME, now - 60)
@@ -1586,6 +1589,7 @@ def test_the_gate_controls_that_must_pass(fx, gate):
     r = g.gzfc("refresh", "zeta-canonical", "--dry-run")
     chk(r.rc == 0 and "would refresh" in r.out, "a placed and a staged copy sharing the target's basename do not trigger the newer check",
         "same-basename copies refused (rc=%s): %s" % (r.rc, r.out))
+    fx.env["FLEET_HANDOFFS_REPO"] = str(fx.hrepo)     # the plain committed file's checkout again
     g.gfresh("-", now - 60)
     g.gdoc(g.staged(now, "eta-canonical-park.md"))
     g.gdoc(g.gh2 / ("%s-x-zeta-canonical-park.md" % gstamp(now)))
@@ -4214,6 +4218,7 @@ def test_up_dates_a_replaced_file_that_no_placement_commit_describes(fx, ua, how
     if how == "committed by hand":
         fx.hcommit(ua.g.gh2, f.name, ua.start + 700)
     else:
+        del fx.env["FLEET_HANDOFFS_REPO"]     # the file is in no repository
         ua.g.staged(ua.start + 600).write_text("the park of this sitting\n")
     ua.g.set_ptr(fx.now - 60, state=ua.g.gs2, target=f)
     ua.transcript(ua.start + 600, 3)
