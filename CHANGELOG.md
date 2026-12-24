@@ -30,6 +30,15 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (`fleet-canonicals`: a row is kept unless its session is shown to have ended; nothing to do)
+
+Nothing to do.
+
+A row with no process found was deleted, though a half-written or unreadable pid record, or the daemon
+roster, could show the session running. It is now kept, and the line names what was not read. Every
+process of a session is stopped before its row goes. `resume --fork` exits nonzero when an old session
+or row is left.
+
 ## 2026-12-23 (`fleet-canonicals`: what a stopped seat is told to run; `up` refuses in any sandbox; nothing to do)
 
 Nothing to do.

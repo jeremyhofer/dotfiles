@@ -599,7 +599,15 @@ A refusal or a dry run changes nothing; none of the verbs was run for real.
 A closing verb deletes a row only once its process is gone, a zombie, or another's by its start
 time. A process that refuses the signal, or lives on after TERM and KILL, keeps its row. The line
 says to close it from a terminal, and for `down` and `refresh` also names the request queue.
-`refresh` then starts nothing.
+`refresh` then starts nothing. `resume --fork` then exits nonzero.
+
+Every process of the session is stopped before its row goes. A row for which no process is found is
+not proof that it ended. It is deleted only when both hold:
+
+- Each pid record was read. A record of a process that is gone may be passed over.
+- The daemon roster, where there is one, was read and lists no worker for the session.
+
+A session with no pid record, on a machine with no daemon roster, cannot be seen.
 
 `dedupe` exit codes, so that a zero is safe to read as done:
 

@@ -4465,6 +4465,30 @@ def stopped_signals(name: str, session_id: str, placed_under: str) -> str | None
     return process_gone(name, session_id, need_session=False) or handoff_since_start(name, session_id, placed_under)
 
 
+def unread_evidence(session_id: str) -> str | None:
+    """For a listed row that no live process was found for: None when the sources that would show one were read
+    and show none; else what was not read, or the worker that was found. The sources are the pid records
+    (scan_pid_records, which passes over a record of a process that is gone) and the daemon's roster, where
+    there is one."""
+    unread = scan_pid_records()[1]
+    if unread:
+        return f"the pid record {unread[0]} cannot be read, so it may be this session's"
+    try:
+        os.stat(ROSTER)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        pass
+    ids = roster_session_ids()
+    if ids is None:
+        return f"the daemon roster {ROSTER} cannot be read, so a running worker cannot be ruled out"
+    if not session_id:
+        return f"the row carries no session id, so the daemon roster {ROSTER} cannot be checked for it"
+    if session_id in ids:
+        return f"the daemon roster {ROSTER} lists a worker for session {session_id}"
+    return None
+
+
 def process_present(name: str, session_id: str) -> bool:
     """A positive sign that a process runs the canonical: a live pid record holding the name, or a
     daemon roster worker for the session. An unreadable roster is not a sign."""

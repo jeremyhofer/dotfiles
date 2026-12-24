@@ -5744,7 +5744,8 @@ def test_a_fork_knows_an_old_row_in_doubt_as_this_session(fx, rs):
     new = rs.row("c3c3c3c3", None, 9000, running=True)
     rs.listing([old, mine], [old, mine], ("fork", [new], [new, old, mine]))
     r = rs.run("--fork")
-    chk(r.rc == 0 and "skip     %-24s" % "one-canonical" in r.out and "is this session" in r.out
+    # Nonzero: the old session is left running.
+    chk(r.rc == 1 and "skip     %-24s" % "one-canonical" in r.out and "is this session" in r.out
         and "may be another program" not in r.out, "the fork leaves its own session alone", "rc=%s: %s" % (r.rc, r.out))
 
 
@@ -6066,3 +6067,127 @@ def test_up_dry_run_still_works_in_a_sandbox(fx):
         {"version": 1, "takenAt": fx.now, "seats": {"theta-canonical": {"state": "dead", "why": "x"}}}))
     r = fx.run("up", "--dry-run", "theta-canonical", env={"FLEET_AGENTS_JSON_CMD": fx.cat(fx.agents("none.json", []))})
     chk("refused in a sandbox" not in r.out and fx.launches() == "", "up --dry-run is not refused for the sandbox", r.out)
+
+
+# ---- a row whose process cannot be found is not proof that it ended --------------------------------------------
+
+def no_pid_case(fx, verb):
+    """close_case with a row that lists no pid, as Claude Code's rows are; returns (arguments, environment)."""
+    args, env = close_case(fx, verb, P1)
+    rows = json.loads((fx.T / "close.json").read_text())
+    del rows[0]["pid"]
+    fx.agents("close.json", rows)
+    return args, env
+
+
+def roster(fx, text):
+    p = fx.T / "roster.json"
+    p.write_text(text)
+    return {"FLEET_DAEMON_ROSTER": p}
+
+
+def unfindable(fx, how, pid):
+    """A live process PID of session s1 that no pid record shows; returns (environment, what the line names)."""
+    fx.live_holder(pid, "other-name", "s1")
+    record = fx.pids / ("%s.json" % pid)
+    if how == "half-written":
+        record.write_text('{"pid": %d, "sess' % pid)
+        return {}, str(record)
+    if how == "unreadable":
+        record.chmod(0)
+        return {}, str(record)
+    record.unlink()
+    if how == "roster-worker":
+        return roster(fx, json.dumps({"workers": {"a": {"sessionId": "s1"}}})), "roster"
+    return roster(fx, "{"), "roster.json"
+
+
+HOWS = ["half-written", "unreadable", "roster-worker", "roster-unreadable"]
+
+
+@pytest.mark.parametrize("how", HOWS)
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_row_whose_process_cannot_be_found_is_kept(fx, verb, how):
+    args, env = no_pid_case(fx, verb)
+    with fx.sleeper() as (proc,):
+        more, named = unfindable(fx, how, proc.pid)
+        r = fx.run(*args, env=dict(env, **more))
+        chk(proc.poll() is None, "the process runs on (control)", r.out)
+    chk("rm aaa1" not in fx.launches() and r.rc != 0 and named in r.out,
+        "%s keeps the row and names what it could not rule out" % verb, "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("how", HOWS)
+def test_the_fork_s_close_keeps_a_row_whose_process_cannot_be_found(fx, rs, how):
+    _verb, live, all_ = rs.after_fork()
+    rs.arm(("fork", live, all_ + [rs.row("b2b2b2b2", None, 1000, sid="s1")]))
+    with fx.sleeper() as (proc,):
+        more, named = unfindable(fx, how, proc.pid)
+        r = rs.run("--fork", env=more)
+    calls = rs.calls()
+    chk("rm: rm b2b2b2b2" not in calls and r.rc != 0 and named in r.out, "the row is kept and the fork says so",
+        "rc=%s: %s / %s" % (r.rc, calls, r.out))
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down"])
+def test_a_row_of_a_seat_that_is_gone_is_still_deleted_with_every_source_read(fx, verb):
+    args, env = no_pid_case(fx, verb)
+    (fx.pids / ("%s.json" % P2)).write_text("{")        # the unreadable record of a process that is gone
+    env.update(roster(fx, json.dumps({"workers": {"a": {"sessionId": "another"}}})))
+    r = fx.run(*args, env=env)
+    chk("rm aaa1" in fx.launches() and r.rc == 0, "%s deletes the row" % verb, "rc=%s: %s" % (r.rc, r.out))
+
+
+def two_processes(fx, procs):
+    for p in procs:
+        fx.live_holder(p.pid, "alpha-canonical", "s1")
+
+
+@pytest.mark.parametrize("listed", ["row", "row-with-pid", "unlisted"])
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_every_process_of_a_session_is_stopped_before_its_row_goes(fx, verb, listed):
+    if verb == "dedupe" and listed == "unlisted":
+        pytest.skip("dedupe closes listed rows only")
+    args, env = no_pid_case(fx, verb)
+    with fx.sleeper(2) as procs:
+        two_processes(fx, procs)
+        rows = json.loads((fx.T / "close.json").read_text())
+        if listed == "row-with-pid":
+            rows[0]["pid"] = procs[0].pid
+            fx.agents("close.json", rows)
+        elif listed == "unlisted":      # the live listing omits it; the full one has its row
+            env["FLEET_AGENTS_JSON_ALL_CMD"] = fx.cat(fx.agents("close-all.json", rows))
+            fx.agents("close.json", [])
+        r = fx.run(*args, env=env)
+        time.sleep(0.2)
+        chk([p.poll() is not None for p in procs] == [True, True], "both processes are stopped", r.out)
+
+
+def test_the_row_stays_while_one_of_a_session_s_processes_lives(fx):
+    tool, wenv = wrapped(fx)
+    args, env = no_pid_case(fx, "down")
+    with fx.sleeper(2) as procs:
+        two_processes(fx, procs)
+        r = fx.run(*args, tool=tool, env=dict(env, TEST_DEAF_PIDS=str(procs[1].pid), **wenv))
+    chk("rm aaa1" not in fx.launches() and r.rc != 0, "the row is kept", "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("start", ["reused", "same"])
+@pytest.mark.parametrize("row_pid", [False, True], ids=["row", "row-with-pid"])
+def test_without_the_queue_a_record_s_start_time_says_whose_the_process_is(fx, row_pid, start):
+    args, env = no_pid_case(fx, "down")
+    env["FLEET_CANONICALS_QUEUE"] = fx.T / "no-such-queue"
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "alpha-canonical", "s1")
+        if start == "reused":
+            record = fx.pids / ("%s.json" % proc.pid)
+            record.write_text(record.read_text().replace('"777"', '"111"'))
+        if row_pid:
+            rows = json.loads((fx.T / "close.json").read_text())
+            rows[0]["pid"] = proc.pid
+            fx.agents("close.json", rows)
+        r = fx.run(*args, env=env)
+        time.sleep(0.2)
+        signalled = proc.poll() is not None
+    chk(signalled == (start == "same"), "only the session's own process is signalled", r.out)
+    chk("rm aaa1" in fx.launches() and r.rc == 0, "the row is deleted", "rc=%s: %s" % (r.rc, r.out))

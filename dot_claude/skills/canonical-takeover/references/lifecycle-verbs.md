@@ -19,9 +19,9 @@ machine whose sandbox could not reach the session service, every other session r
   id coming back instead of the old one is reported as a copy and nothing is closed (exit non-zero).
   The wake is done only when the same id is listed with a process again. **`--fork`** is the
   deliberate copy: a new id, the transcript copied, carrying every option `up` passes (name, Remote
-  Control, the declared model, context, a new scratch root); it closes the older rows once the copy is
-  seen. A woken seat that was working in a git worktree enters it again with the `EnterWorktree`
-  tool's `path` argument; the wake restores the recording directory, not the tool's worktree state.
+  Control, the declared model, context, a new scratch root). It closes the older rows once the copy
+  is seen. It exits nonzero when it leaves an old session running or keeps an old row. A woken seat that was working in a git worktree enters it again with the
+  `EnterWorktree` tool's `path` argument; the wake restores the recording directory, not the tool's worktree state.
 - The scratch directories each launch creates are removed by `down`, `refresh` and `dedupe`; where
   no cleanup hook runs, `fleet-canonicals clean` sweeps the ones whose session is gone (run
   `--dry-run` first; it keeps anything it cannot prove orphaned).

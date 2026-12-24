@@ -206,7 +206,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
       id, the transcript copied, carrying every option `up` passes (name, Remote Control, the
       model, context flags, a new scratch root); closing the old rows is part of --fork, under
       the rules of `down` for a row whose process may still run, and so --fork is refused in a
-      sandbox (--dry-run runs). A process that refuses signals counts as running. A
+      sandbox (--dry-run runs). A fork that leaves an old session running, or keeps an old row,
+      exits nonzero. A process that refuses signals counts as running. A
       seat with a listed row whose id is not a string (a missing or null id counts) is
       refused, wake, fork and dry run alike: such an id cannot be told from another row's, a
       glob for its transcript can match another seat's, and it cannot be closed by id. This
@@ -293,7 +294,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     request queue's audit records launching, which has no successor to read one.
                     A row is deleted only once its process is gone, a zombie, or another's by its
                     start time. A process that refuses the signal, or lives on after TERM and KILL,
-                    keeps its row, and the line says where to close it from.
+                    keeps its row, and the line says where to close it from. Every process of the
+                    session is stopped. A row for which no process is found is deleted only when each
+                    pid record was read (one of a process that is gone may be passed over) and the
+                    daemon roster, where there is one, was read and lists no worker for it. What this
+                    cannot see: a session with no pid record, on a machine with no daemon roster.
                     Exit 1: a session was found and may still run (its process is not shown to have
                     ended, or started after the session did, and then nothing is signaled); its row
                     and temp root are kept. A stopped session whose row `claude rm` cannot delete is
@@ -3668,9 +3673,23 @@ def remember_start(pid: str) -> None:
             SEEN_STARTS[pid] = start
 
 
+# By row id, the session id of each row whose process was looked up: close_one stops every process of it.
+SESSION_OF: dict = {}
+
 # By row id, the pid row_pid judged another's by the startedAt estimate only (the queue's DOUBT):
 # the listing and the process disagree, so the session may still run, and close_one leaves it alone.
 DOUBTED: dict = {}
+
+
+def same_process(pid: str, record: dict) -> bool:
+    """Without the queue's pid_owner: does PID run, and, where there is a /proc to compare with, with the start
+    time its pid record holds (procStart)? A pid another process now holds is not the record's session."""
+    if not signal_pid(pid, 0):
+        return False
+    start, now = str(record.get("procStart") or ""), ""
+    if start and os.path.isdir(os.environ.get("FLEET_PROC_ROOT") or "/proc"):
+        now = proc_start(pid)
+    return not now or now == start
 
 
 def pids_for_session(session_id, live: bool = True, doubted: list = None) -> list:
@@ -3693,7 +3712,7 @@ def pids_for_session(session_id, live: bool = True, doubted: list = None) -> lis
             continue
         if live:
             if q is None:
-                if not signal_pid(str(pid), 0):
+                if not same_process(str(pid), d):
                     continue
             else:
                 owner = q.pid_owner(pid, d)
@@ -3713,6 +3732,7 @@ def row_pid(r, live: bool = True) -> str:
     if not isinstance(r, dict):
         return ""
     ident = jq_str(r.get("id"))
+    SESSION_OF[ident] = r.get("sessionId")
     if live:
         DOUBTED.pop(ident, None)
     if jq_present(r.get("pid")):
@@ -3729,6 +3749,11 @@ def row_pid(r, live: bool = True) -> str:
             if not owners & {q.OWN, q.GONE}:
                 if q.DOUBT in owners:
                     DOUBTED[ident] = pid
+                return ""
+        elif live and re.fullmatch(r"[0-9]+", pid):
+            records = [x.qdoc for x in pid_records() if x.is_file and isinstance(x.qdoc, dict)
+                       and jq_str(x.qdoc.get("pid")) == pid]
+            if records and signal_pid(pid, 0) and not any(same_process(pid, d) for d in records):
                 return ""
         remember_start(pid)
         return pid
@@ -3837,6 +3862,22 @@ def where_to_close(name: str, verb: str) -> str:
             "'<why>'" % (requested, name))
 
 
+def unproven_end(ident: str) -> str:
+    """For a row with no process found: "" when that shows it ended, else why it does not. The queue's readers
+    judge; without the queue only a record of the session that was read, and whose process is gone or another's,
+    shows an end, and only where there is no daemon roster."""
+    sid = str(SESSION_OF.get(ident) or "")
+    q = queue_module()
+    if q is not None:
+        return q.unread_evidence(sid) or ""
+    roster = os.environ.get("FLEET_DAEMON_ROSTER") or os.path.expanduser("~/.claude/daemon/roster.json")
+    ended = sid and any(r.is_file and isinstance(r.qdoc, dict) and r.qdoc.get("sessionId") == sid
+                        for r in pid_records())
+    if ended and not os.path.lexists(roster):
+        return ""
+    return ("the request queue's script, which reads the pid records and the daemon roster, cannot be loaded")
+
+
 def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing"):
     """Stop a session's process (TERM, five one-second polls, then KILL), then delete its row.
     BOTH halves are required: a TERMed session leaves the default listing but stays in `--all` as a
@@ -3858,47 +3899,68 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
             "`claude rm %s`\n" % (ving, name, doubt, doubt, ident))
         NOT_ENDED.setdefault(name, []).append((doubt, proc_start(doubt)))
         return False
+    # Every live process of the session, not only the one the row was matched to.
+    others: list = []
+    doubted: list = []
+    if pid:
+        others = [p for p in pids_for_session(SESSION_OF.get(ident), True, doubted) if p != pid]
+    pids = [pid] + others if pid else []
+    listed = ", ".join(pids)
     if dry == 1:
-        out("would %s %-21s pid %s (id %s)\n" % (verb, name, pid, ident))
+        out("would %s %-21s pid %s (id %s)\n" % (verb, name, listed, ident))
         return True
-    out("%-8s %-24s pid %s (id %s)\n" % (ving, name, pid or "none", ident))
+    out("%-8s %-24s pid %s (id %s)\n" % (ving, name, listed or "none", ident))
     if re.fullmatch(r"[0-9]+", pid or "") and int(pid) < 2:
         out("  not signaling pid %s: the listing names a pid below 2 (0 is this process's own group, 1 is init), "
             "which is not a session's process; no signal was sent\n" % pid)
-    # An exited session has a row but no live process: signaling is a no-op there, and an absent pid
-    # must not skip the row's deletion below.
-    seen, now = SEEN_STARTS.get(pid, ""), proc_start(pid)
-    start = seen or now
+    # An exited session has a row but no live process: signaling is a no-op there.
+    starts: dict = {}
+    refused: set = set()
+    for p in pids:
+        seen, now = SEEN_STARTS.get(p, ""), proc_start(p)
+        starts[p] = seen or now
+        if seen and now and seen != now:
+            out("  not signaling pid %s: it now belongs to another process; the session's own has ended\n" % p)
+        elif send_signal(p, signal.SIGTERM) == "refused":
+            refused.add(p)
 
-    def ended() -> bool:
-        return has_ended(pid, start)
+    def ended(p: str) -> bool:
+        return has_ended(p, starts[p])
 
-    refused = False
-    if seen and now and seen != now:
-        out("  not signaling pid %s: it now belongs to another process; the session's own has ended\n" % pid)
-    elif pid:
-        refused = send_signal(pid, signal.SIGTERM) == "refused"
-    for _ in range(0 if refused else 5):    # nothing was sent, so there is nothing to wait for
-        if ended():
+    def waiting() -> list:      # a process that refused the signal is not waited for
+        return [p for p in pids if p not in refused and not ended(p)]
+
+    for _ in range(5):
+        if not waiting():
             break
         time.sleep(1)
-    if not refused and not ended():
-        if start and proc_start(pid) == start:
+    killed = False
+    for p in waiting():
+        if starts[p] and proc_start(p) == starts[p]:
             out("  did not exit on TERM after 5s; sending KILL\n")
-            refused = send_signal(pid, signal.SIGKILL) == "refused"
-            for _ in range(0 if refused else 50):     # a large process takes a moment to die
-                if ended():
-                    break
-                time.sleep(0.1)
+            killed = True
+            if send_signal(p, signal.SIGKILL) == "refused":
+                refused.add(p)
         else:
             out("  did not exit on TERM after 5s; not sending KILL: its start time cannot be read, so it is "
                 "not shown to be the process that got TERM\n")
+    for _ in range(50 if killed else 0):     # a large process takes a moment to die
+        if not waiting():
+            break
+        time.sleep(0.1)
     # The last look comes BEFORE `claude rm`: a row deleted under a running process cannot be put back.
-    if not ended():
-        NOT_ENDED.setdefault(name, []).append((pid, start))
+    alive = [p for p in pids if not ended(p)] + [p for p in doubted if signal_pid(p, 0)]
+    if alive:
+        for p in alive:
+            NOT_ENDED.setdefault(name, []).append((p, starts.get(p) or proc_start(p)))
         out("  still running: pid %s %s. Its row %s is kept. %s\n"
-            % (pid, "refused the signal (this process may not stop it)" if refused else "is not shown to have ended",
-               ident or "(none)", where_to_close(name, verb)))
+            % (", ".join(alive), "refused the signal (this process may not stop it)" if refused
+               else "is not shown to have ended", ident or "(none)", where_to_close(name, verb)))
+        return False
+    why = unproven_end(ident) if ident and not pid else ""
+    if why:
+        NOT_ENDED.setdefault(name, []).append(("", ""))
+        out("  not shown to have ended: %s. Its row %s is kept\n" % (why, ident))
         return False
     removed = True
     if ident:
@@ -3936,7 +3998,8 @@ def rm_tmproot(name: str) -> None:
     else is left alone, the record included, so a mismatch stays visible. Callers decide WHEN it is
     safe to call this; this decides only WHETHER the delete itself is safe once called."""
     # Asked again here: a process can end after close_one last looked, as in refresh's wait.
-    if any(not has_ended(pid, start) for pid, start in NOT_ENDED.get(name, ())):
+    # An entry with no pid is a session whose process could not be found.
+    if any(not pid or not has_ended(pid, start) for pid, start in NOT_ENDED.get(name, ())):
         out("  keeping %s's temp root: its process is not shown to have ended\n" % name)
         return
     rp = tmproot_path(name)
@@ -5357,6 +5420,7 @@ def live_holder_ids(name: str) -> str:
     if not found or not found[0][1]:
         return ""
     remember_start(str(found[0][0]))
+    SESSION_OF[found[0][1][:8]] = found[0][1]
     return "%s %s" % (found[0][0], found[0][1][:8])
 
 
@@ -9272,10 +9336,12 @@ def cmd_resume(args: list) -> int:
     # Close every row for this name except the newest -- the same newest-wins rule dedupe applies.
     rows = agents_list(agents_all_cmd())
     fork_self_ids = self_row_ids(rows or [])
+    left = 1 if rows is None else 0     # an old session left running, or an old row kept
     if rows is not None:
         bad = jq_index_error(rows, "name")
         if bad:
             err(bad)
+            left = 1
         else:
             for r in newest_first(rows, name):
                 if not isinstance(r.get("id"), str):
@@ -9283,7 +9349,7 @@ def cmd_resume(args: list) -> int:
                     # type is checked first, so the number 9 is never taken for the new session's "9".
                     out("leave    %-24s id %s is not a string; left listed, and it may be a running session\n"
                         % (name, id_text(r.get("id"))))
-                    continue
+                    continue        # listed only since the start's read, so it is no old row
                 if r.get("id") == new_id:     # the new session, a row not listed before the launch, is never closed
                     continue
                 pid, ident = pid_id("%s %s" % (row_pid(r) or "-", jq_str(r.get("id"))))
@@ -9291,9 +9357,11 @@ def cmd_resume(args: list) -> int:
                     continue
                 if (self_pid and (pid or DOUBTED.get(ident)) == self_pid) or ident in fork_self_ids:
                     out("skip     %-24s pid %s is this session\n" % (name, pid or "unknown"))
+                    left += 1
                     continue
-                close_one(name, pid, ident, 0, "close", "closing")
-    return 0
+                if close_one(name, pid, ident, 0, "close", "closing") is not True:
+                    left += 1
+    return 1 if left else 0
 
 
 def id_text(ident) -> str:
