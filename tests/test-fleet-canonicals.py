@@ -411,13 +411,20 @@ class Fx:
         shutil.rmtree(self.proc / str(pid), ignore_errors=True)
 
 
+REPO_READ_STATE = [".local", ".local/state", ".local/state/repo-read"]
+
+
 @pytest.fixture
 def fx(tmp_path, world):
     f = Fx(tmp_path, world)
     yield f
     # The case's HOME and XDG directories stand where the real ones would, so a tool that wrote under
-    # HOME (a cache, a state file) would leave something here: nothing may.
+    # HOME (a cache, a state file) would leave something here: nothing may. One thing is expected:
+    # where the system has no /run/user (macOS), repo-read makes its own state folder and leaves it
+    # empty. A file or folder left in it is refused like any other.
     left = sorted(str(p.relative_to(f.T / "home")) for p in (f.T / "home").rglob("*"))
+    if left == REPO_READ_STATE:
+        left = []
     assert not left, "a case wrote under its HOME: %s" % left
 
 
