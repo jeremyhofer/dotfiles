@@ -1072,6 +1072,13 @@ def test_the_help_says_that_off_leaves_a_layers_own_entries(tool, home, monkeypa
     assert "stays hidden until that layer's line goes and an apply runs" in said, said
 
 
+def test_the_help_says_that_a_folder_or_one_name_of_a_link_re_opens_no_socket(tool, home, monkeypatch, capsys):
+    said = flat(run(tool, monkeypatch, capsys, "--help")[1])
+    assert ("For a socket `status` reports more than the sandbox does. By the public source of sandbox-runtime "
+            "0.0.74, not tried: an `allowRead` on a folder above a socket does not re-open it, nor does one on only "
+            "one of the two names of a link and its target, although `status` answers `cancelled` for each.") in said, said
+
+
 # --- the tmux check's good answers, and who is affected ------------------------------------------------------
 
 # What the changelog's entry says `tmux ls` answers when no server is there; suite-changelog-entries reads it.

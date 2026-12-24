@@ -8,21 +8,35 @@
 Run: python3 tests/apply-suites.py run suite-sandbox-lock-sockets
  or: python3 tests/test-sandbox-lock-sockets.py --verdict     (one verdict line each; no pytest, no uv)
 
-The lock's list names sockets under /run. A sandbox hides a denied file with `--ro-bind /dev/null
-<path>`, after following a link, and skips a path that is missing. This suite builds the same relative
-layout in a folder of its own, listens on every socket there, and runs bwrap with those masks. The
-socket paths come from the lock's list. Nothing outside that folder is ever connected to: every path is
-checked to resolve inside it first.
+The lock's list names sockets under /run. On the installed sandbox (Claude Code 2.1.357, Linux) a
+denied file was seen masked by /dev/null, and a denied path that is missing when a command starts was
+seen skipped, the command running. That a link is followed first, the mask landing on its target, is
+read in the public source of sandbox-runtime 0.0.74, not tried. This suite builds the same relative
+layout in a folder of its own, listens on every socket there, and runs bwrap with masks made that way.
+The socket paths come from the lock's list. Nothing outside that folder is ever connected to: every
+path is checked to resolve inside it first. A full pass shows that bwrap, with masks that copy 0.0.74's
+logic by hand, hides sockets made for this test. It does not read the applied settings or run the
+installed sandbox, which may differ.
 
-`--verdict` exits 0 when every line passes, 1 when one fails, and 2 when bwrap cannot start (as inside
-a session's sandbox), where no mask was tried. Under pytest the measured cases skip there, and the
-others run the same harness with a stand-in for bwrap.
+`--verdict` first fails when the list lacks an entry this file expects. `--help` prints this text.
+Exit codes of `--verdict`:
+
+    0 every line passes
+    1 a line fails
+    2 bwrap cannot start (as inside a session's sandbox) or cannot be used here, so no mask was tried
+    3 no verdict: a probe crashed or timed out, or the harness itself failed
+    129, 130, 143 (as a shell shows them) stopped by SIGHUP, SIGINT or SIGTERM; the folder is removed
+
+Python itself exits 2 when it can't find the file, so read the output as well as the code. Under pytest
+the measured cases skip where bwrap cannot start, and the others run the same harness with a stand-in
+for bwrap.
 """
 import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -39,9 +53,22 @@ LINKS = {"/run/systemd/io.systemd.Shutdown": "/run/systemd/io.systemd.Login",
 # Sockets beside them that stay open.
 OPEN = ("/run/systemd/report/io.systemd.Manager", "/run/systemd/report/io.systemd.Network",
         "/run/systemd/resolve.hook/io.systemd.Network")
+# Every entry of the lock's list, as its template writes it: the verdict fails when one is gone.
+EXPECTED = ("/run/user/{{ .chezmoi.uid }}", "/tmp/.X11-unix", *FOLDERS) + tuple("/run/systemd/" + n for n in (
+    "io.systemd.AskPassword", "io.systemd.Credentials", "io.systemd.FactoryReset", "io.systemd.Import",
+    "io.systemd.SysInstall", "io.systemd.SysUpdate", "io.systemd.sysext", "io.systemd.Login",
+    "io.systemd.Shutdown", "io.systemd.Manager", "io.systemd.ManagedOOM", "io.systemd.Hostname",
+    "resolve/io.systemd.Resolve", "resolve/io.systemd.Resolve.Monitor", "netif/io.systemd.Network",
+    "userdb/io.systemd.DynamicUser", "machine/io.systemd.Machine", "machine/io.systemd.MachineImage",
+    "io.systemd.StorageProvider/block", "io.systemd.StorageProvider/fs")) + (
+    "/run/polkit/agent-helper.socket", "/run/cups/cups.sock", "/run/avahi-daemon/socket", "/run/seatd.sock")
 REGISTRY = "/run/varlink/registry"
 MANAGER = "/run/systemd/io.systemd.Manager"
 MISSING = "/run/absent.sock"
+PROBE_SECONDS = 60
+SCOPE = ("SCOPE: a full pass shows that bwrap, with masks that copy the logic of sandbox-runtime 0.0.74 by "
+         "hand, hides sockets made for this test; it does not read the applied settings or run the installed "
+         "sandbox, which may differ.")
 # The bwrap options around the masks, as the sandbox orders them: a private network, the host read-only.
 BEFORE_MASKS = ["--die-with-parent", "--unshare-net", "--ro-bind", "/", "/"]
 AFTER_MASKS = ["--dev", "/dev", "--"]
@@ -70,11 +97,19 @@ print(json.dumps({"connect": connect, "folders": {d: sorted(n for n in os.listdi
 """
 
 
-def listed_sockets(text=None):
+class ProbeFailed(Exception):
+    """A command under bwrap did not run to its end, so there is nothing to judge."""
+
+
+def entries():
+    """The lock's list as its template writes it: every line that is not blank or a comment."""
+    text = re.sub(r"\{\{-?\s*/\*.*?\*/\s*-?\}\}", "", FRAGMENT.read_text(), flags=re.S)
+    return [ln for ln in text.splitlines() if ln.startswith("/")]
+
+
+def listed_sockets():
     """The sockets of the lock's list: its lines under /run, the folders left out."""
-    text = FRAGMENT.read_text() if text is None else text
-    text = re.sub(r"\{\{-?\s*/\*.*?\*/\s*-?\}\}", "", text, flags=re.S)
-    return [ln for ln in text.splitlines() if ln.startswith("/run/") and "{{" not in ln and ln not in FOLDERS]
+    return [ln for ln in entries() if ln.startswith("/run/") and "{{" not in ln and ln not in FOLDERS]
 
 
 def registry_links(sockets):
@@ -124,8 +159,9 @@ def tree(sockets):
 
 
 def masks(deny):
-    """The arguments the sandbox makes for DENY, its list of files: shallow first, a missing path
-    skipped, a link followed, the mask on what it reaches. A path reached twice is masked twice."""
+    """The arguments for DENY, a list of files, after the logic of sandbox-runtime 0.0.74: shallow first,
+    a missing path skipped, a link followed, the mask on what it reaches. A path reached twice is masked
+    twice."""
     args = []
     for p in sorted(deny, key=lambda p: len(p.split("/"))):
         if not os.path.exists(p):
@@ -139,50 +175,55 @@ def masks(deny):
 def probe(bwrap, mask_args, root, paths, folders):
     cmd = [bwrap, *BEFORE_MASKS, *mask_args, *AFTER_MASKS, sys.executable, "-I", "-c", PROBE,
            json.dumps([root, paths, folders])]
-    p = subprocess.run(cmd, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)
+    p = subprocess.run(cmd, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True,
+                       timeout=PROBE_SECONDS)
     if p.returncode != 0:
-        return {"error": "the command did not run (exit %d): %s" % (p.returncode, p.stderr.strip()[-300:])}
+        last = (p.stderr.strip().splitlines() or ["nothing on stderr"])[-1]
+        raise ProbeFailed("the command did not run (exit %d): %s" % (p.returncode, last[-300:]))
     return json.loads(p.stdout)
 
 
 def measure(bwrap, sockets, leave_out=None):
-    """What connects and what each folder lists, without masks and with them. LEAVE_OUT names one
-    socket whose mask is dropped, by any name that reaches it."""
+    """What connects and what each folder lists: without masks, with them all, and with only the links'
+    own entries masked. LEAVE_OUT names one socket whose masks are dropped, by any name that reaches it."""
     with tree(sockets) as (root, folders):
-        args = masks([root + p for p in [*sockets, MISSING]])
-        if leave_out is not None:
-            dropped = os.path.realpath(root + leave_out)
-            args = [a for i in range(0, len(args), 3) if args[i + 2] != dropped for a in args[i:i + 3]]
+        def args(deny):
+            made = masks([root + p for p in deny])
+            if leave_out is not None:
+                dropped = os.path.realpath(root + leave_out)
+                made = [a for i in range(0, len(made), 3) if made[i + 2] != dropped for a in made[i:i + 3]]
+            return made
+
+        every, links_only = args([*sockets, MISSING]), args([p for p in sockets if p in LINKS])
         paths = [*sockets, *registry_links(sockets), *OPEN]
-        return probe(bwrap, [], root, paths, folders), probe(bwrap, args, root, paths, folders)
+        return tuple(probe(bwrap, a, root, paths, folders) for a in ([], every, links_only))
 
 
-def judge(sockets, before, after):
-    """[(label, passed, detail)] for the five verdicts."""
-    labels = ("a socket is hidden", "its folder is left", "a link is hidden", "a registry link is hidden",
-              "a missing path is harmless")
-    for run, name in ((before, "without masks"), (after, "under the masks")):
-        if "error" in run:
-            return [(label, False, "%s, %s" % (name, run["error"])) for label in labels]
-
-    def hidden(paths):
-        good = [p for p in paths if before["connect"][p] == "ok" and after["connect"][p] == "ECONNREFUSED"]
-        bad = ["%s (before %s, after %s)" % (p, before["connect"][p], after["connect"][p])
+def judge(sockets, before, after, alone):
+    """[(label, passed, detail)] for the four verdicts. ALONE is the run with only the links' entries."""
+    def hidden(paths, run=after):
+        good = [p for p in paths if before["connect"][p] == "ok" and run["connect"][p] == "ECONNREFUSED"]
+        bad = ["%s (before %s, after %s)" % (p, before["connect"][p], run["connect"][p])
                for p in paths if p not in good]
         return bool(paths) and not bad, "%d of %d refused%s" % (len(good), len(paths),
                                                               "; not so: " + ", ".join(bad) if bad else "")
 
     ok, detail = hidden([p for p in sockets if p not in LINKS])
     still = [p for p in OPEN if before["connect"][p] == "ok" and after["connect"][p] == "ok"]
-    out = [(labels[0], ok and len(still) == len(OPEN),
+    out = [("a socket is hidden", ok and len(still) == len(OPEN),
             "%s; %d of %d open sockets still connect" % (detail, len(still), len(OPEN)))]
     same = [d for d in before["folders"] if before["folders"][d] == after["folders"].get(d)]
-    out.append((labels[1], len(same) == len(before["folders"]) and all("neighbour" in before["folders"][d] for d in same),
+    out.append(("its folder is left",
+                len(same) == len(before["folders"]) and all("neighbour" in before["folders"][d] for d in same),
                 "%d of %d folders list the same files" % (len(same), len(before["folders"]))))
-    out.append((labels[2], *hidden([p for p in sockets if p in LINKS])))
-    out.append((labels[3], *hidden(list(registry_links(sockets)))))
-    # Reached only when the command ran under the masks, with the missing path in their list.
-    out.append((labels[4], True, "the command ran with %s listed and missing" % MISSING))
+    links = [p for p in sockets if p in LINKS]
+    under_all, first = hidden(links)
+    # A link's mask lands on its target (0.0.74's logic), so only a run without the target's own entry can show it.
+    by_link, second = hidden(links + [LINKS[p] for p in links], alone)
+    out.append(("a link is hidden", under_all and by_link,
+                "by the link's name under all masks, %s; with only the links' entries masked, by the names "
+                "of link and target, %s" % (first, second)))
+    out.append(("a registry link is hidden", *hidden(list(registry_links(sockets)))))
     return out
 
 
@@ -192,13 +233,19 @@ def skip_reason(platform, bwrap):
         return "SKIP: the masks are mounts only on Linux, so none was tried on %s" % platform
     if bwrap is None:
         return "SKIP: bwrap is not installed, so no mask was tried"
-    p = subprocess.run([bwrap, *BEFORE_MASKS, *AFTER_MASKS, "true"], capture_output=True, text=True, timeout=60)
+    p = subprocess.run([bwrap, *BEFORE_MASKS, *AFTER_MASKS, "true"], capture_output=True, text=True,
+                       timeout=PROBE_SECONDS)
     if p.returncode != 0:
-        return "SKIP: bwrap can't start, so no mask was tried: %s" % p.stderr.strip()
+        return "SKIP: bwrap can't start, so no mask was tried: %s" % " ".join(p.stderr.split())
     return None
 
 
-def verdict_main():
+def verdict():
+    listed = entries()
+    missing = [e for e in EXPECTED if e not in listed]
+    if missing:
+        print("FAIL the list is whole: missing %s" % ", ".join(missing))
+        return 1
     bwrap = shutil.which("bwrap")
     reason = skip_reason(sys.platform, bwrap)
     if reason:
@@ -206,12 +253,39 @@ def verdict_main():
         return 2
     sockets = listed_sockets()
     results = judge(sockets, *measure(bwrap, sockets))
+    print("PASS the list is whole: %d of %d expected entries" % (len(EXPECTED), len(EXPECTED)))
     for label, passed, detail in results:
         print("%s %s: %s" % ("PASS" if passed else "FAIL", label, detail))
+    print("NOTE a missing path: the harness skips it, as the installed sandbox was seen to (Claude Code "
+          "2.1.357, Linux); no verdict on it")
+    print(SCOPE)
     return 0 if all(passed for _, passed, _ in results) else 1
 
 
+def verdict_main():
+    """verdict(), with a crash or a time-out as one line and exit code 3."""
+    try:
+        return verdict()
+    except subprocess.TimeoutExpired as e:
+        print("ERROR no verdict: a probe timed out after %g s" % e.timeout)
+    except ProbeFailed as e:
+        print("ERROR no verdict: %s" % e)
+    except Exception as e:
+        print("ERROR no verdict: %s: %s" % (type(e).__name__, " ".join(str(e).split())[:200]))
+    return 3
+
+
+def stop(signum, frame):
+    """Leave by an exception, so that the temporary folder is removed on the way out."""
+    sys.exit(128 + signum)
+
+
+if __name__ == "__main__" and sys.argv[1:] in (["--help"], ["-h"]):
+    print(__doc__)
+    sys.exit(0)
 if __name__ == "__main__" and sys.argv[1:] == ["--verdict"]:
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
     sys.exit(verdict_main())
 
 import pytest  # noqa: E402  (below the verdict run, which needs the standard library alone)
@@ -261,6 +335,7 @@ def failed(results):
 def test_the_list_holds_24_sockets_and_each_link_and_its_target():
     sockets = listed_sockets()
     assert len(sockets) == 24 == len(set(sockets)), sockets
+    assert sorted(entries()) == sorted(EXPECTED) and len(EXPECTED) == 28
     assert set(LINKS) | set(LINKS.values()) <= set(sockets)
     assert not set(OPEN) & set(sockets)
 
@@ -281,7 +356,7 @@ def test_the_sockets_are_those_of_the_deployed_list(tmp_path):
             and not e.startswith("/run/user/")] == listed_sockets()
 
 
-def test_the_masks_are_the_sandboxs_a_link_followed_and_a_missing_path_skipped():
+def test_the_masks_follow_a_link_and_skip_a_missing_path():
     sockets = listed_sockets()
     with tree(sockets) as (root, _):
         args = masks([root + p for p in [*sockets, MISSING]])
@@ -300,14 +375,9 @@ def test_the_masks_are_the_sandboxs_a_link_followed_and_a_missing_path_skipped()
 def test_the_harness_passes_with_every_mask_and_fails_without_any_one(stand_in):
     sockets = listed_sockets()
     results = judge(sockets, *measure(stand_in, sockets))
-    assert len(results) == 5 and not failed(results), results
+    assert len(results) == 4 and not failed(results), results
     for p in (p for p in sockets if p not in LINKS):
         assert failed(judge(sockets, *measure(stand_in, sockets, leave_out=p))), "no failure without %s" % p
-
-
-def test_a_command_that_does_not_run_fails_every_verdict():
-    results = judge(listed_sockets(), {"connect": {}, "folders": {}}, {"error": "bwrap stopped"})
-    assert len(failed(results)) == 5 and all("bwrap stopped" in detail for _, _, detail in results), results
 
 
 def test_it_skips_where_bwrap_cannot_start(tmp_path):
@@ -335,6 +405,108 @@ def test_bwrap_without_any_one_mask_leaves_that_socket_open():
     sockets = listed_sockets()
     for p in (p for p in sockets if p not in LINKS):
         assert failed(judge(sockets, *measure(BWRAP, sockets, leave_out=p))), "no failure without %s" % p
+
+
+import time
+
+M = sys.modules[__name__]
+
+# The stand-in, but the run under the masks does WHAT instead: it says it started, then fails or stays
+# until its caller is gone.
+BROKEN = STAND_IN.replace("moved = {}\n", "moved = {}\nif \"--ro-bind\" in args[:end] and \"/dev/null\" in args[:end]:\n    %s\n")
+STAY = ("import time; open(__file__ + '.started', 'w').close(); parent = os.getppid()\n"
+        "    for _ in range(300):\n        if os.getppid() != parent: break\n        time.sleep(0.1)\n    sys.exit(9)")
+
+
+def fake_bwrap(tmp_path, what=None):
+    fake = tmp_path / "bwrap"
+    fake.write_text(STAND_IN % sys.executable if what is None else BROKEN % (sys.executable, what))
+    fake.chmod(0o755)
+    return fake
+
+
+def run_verdict(monkeypatch, capsys, tmp_path, what=None):
+    fake_bwrap(tmp_path, what)
+    monkeypatch.setenv("PATH", "%s:/usr/bin:/bin" % tmp_path)
+    code = verdict_main()
+    return code, capsys.readouterr().out.splitlines()
+
+
+@needs_linux
+def test_a_full_pass_says_what_it_shows_and_prints_no_verdict_it_did_not_measure(tmp_path, monkeypatch, capsys):
+    code, out = run_verdict(monkeypatch, capsys, tmp_path)
+    assert code == 0, out
+    assert [ln.split(":")[0] for ln in out] == [
+        "PASS the list is whole", "PASS a socket is hidden", "PASS its folder is left", "PASS a link is hidden",
+        "PASS a registry link is hidden", "NOTE a missing path", "SCOPE"], out
+    assert "sandbox-runtime 0.0.74 by hand" in out[-1] and "which may differ" in out[-1], out
+    assert "does not read the applied settings" in out[-1], out
+
+
+@needs_linux
+@pytest.mark.parametrize("gone", EXPECTED)
+def test_the_verdict_fails_and_names_any_entry_that_is_gone(gone, tmp_path, monkeypatch, capsys):
+    text = FRAGMENT.read_text()
+    assert text.count("\n%s\n" % gone) == 1, gone
+    short = tmp_path / "list"
+    short.write_text(text.replace("\n%s\n" % gone, "\n"))
+    monkeypatch.setattr(M, "FRAGMENT", short)
+    code, out = run_verdict(monkeypatch, capsys, tmp_path)
+    assert code == 1 and out == ["FAIL the list is whole: missing " + gone], out
+
+
+@needs_linux
+def test_a_link_that_gets_no_mask_of_its_own_fails(tmp_path, monkeypatch, capsys):
+    real = masks
+    monkeypatch.setattr(M, "masks", lambda deny: real([p for p in deny if not os.path.islink(p)]))
+    code, out = run_verdict(monkeypatch, capsys, tmp_path)
+    assert code == 1 and [ln.split(":")[0] for ln in out if ln.startswith("FAIL")] == ["FAIL a link is hidden"], out
+
+
+@needs_linux
+def test_a_probe_that_crashes_is_one_line_and_its_own_code(tmp_path, monkeypatch, capsys):
+    code, out = run_verdict(monkeypatch, capsys, tmp_path, "sys.stderr.write('one\\ntwo\\n'); sys.exit(7)")
+    assert code == 3 and out == ["ERROR no verdict: the command did not run (exit 7): two"], out
+
+
+@needs_linux
+def test_a_probe_that_times_out_is_one_line_and_its_own_code(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(M, "PROBE_SECONDS", 2)
+    code, out = run_verdict(monkeypatch, capsys, tmp_path, STAY)
+    assert code == 3 and out == ["ERROR no verdict: a probe timed out after 2 s"], out
+
+
+@needs_linux
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_a_signal_removes_the_temporary_folder(sig, tmp_path):
+    fake = fake_bwrap(tmp_path, STAY)
+    scratch = tmp_path / "t"
+    scratch.mkdir()
+    p = subprocess.Popen([sys.executable, __file__, "--verdict"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL,
+                         env={"PATH": "%s:/usr/bin:/bin" % tmp_path, "TMPDIR": str(scratch)})
+    try:
+        for _ in range(300):
+            if Path(str(fake) + ".started").exists():
+                break
+            time.sleep(0.1)
+        assert Path(str(fake) + ".started").exists() and list(scratch.iterdir())
+        p.send_signal(sig)
+        code = p.wait(timeout=30)
+    finally:
+        p.kill()
+        p.wait()
+    assert not list(scratch.iterdir()) and code in (-sig, 128 + sig), code
+
+
+def test_the_help_lists_the_exit_codes():
+    p = subprocess.run([sys.executable, __file__, "--help"], env={"PATH": "/usr/bin:/bin"},
+                       capture_output=True, text=True, timeout=60)
+    said = " ".join(p.stdout.split())
+    assert p.returncode == 0, p.returncode
+    for part in ("0 every line passes", "1 a line fails", "2 bwrap cannot start", "3 no verdict",
+                 "129, 130, 143", "Python itself exits 2 when it can't find the file"):
+        assert part in said, part
 
 
 if __name__ == "__main__":

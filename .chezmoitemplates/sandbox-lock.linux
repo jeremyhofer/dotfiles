@@ -7,10 +7,13 @@ line added here is the whole change: no code names a place. The user's runtime f
 from the machine. The few paths the managed settings lay back into it are theirs, not listed here.
 Blank lines are dropped. macOS has an empty twin, sandbox-lock.darwin.
 
-A place is a folder or a socket. The sandbox mounts an empty folder over a folder. It mounts
-/dev/null over a file, so over a socket, and the socket's folder stays. It follows a link first, so
-the mask lands on the target. It skips a path that does not exist when a command starts: a socket that
-appears during a command, or that its service makes again, is not hidden from that command.
+A place is a folder or a socket. The sandbox mounts an empty folder over a folder and /dev/null
+over a file. It skips a path that does not exist when a command starts, and the command runs. The mask
+over a file and the skip were seen on the installed sandbox (Claude Code 2.1.357, Linux).
+By the public source of sandbox-runtime 0.0.74, not tried: a socket is masked as a file is, and its
+folder stays. A link is followed first, so the mask lands on the target, and a linked socket is masked
+twice. A socket that appears during a command is not hidden from it. One that its service deletes and
+makes again may not be hidden from a command that is already running; not measured.
 */ -}}
 {{/* Folders: the user's services and agents, the X11 display, the ssh agent, the system bus. */}}
 /run/user/{{ .chezmoi.uid }}
