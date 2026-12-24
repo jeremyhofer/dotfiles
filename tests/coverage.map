@@ -427,4 +427,4 @@ test-wt-bootstrap-husky.py          private_dot_local/bin/executable_wt-bootstra
 test-wt-bootstrap-registry-env.py   private_dot_local/bin/executable_wt-bootstrap
 test-asks.py                        private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py dot_claude/tooling-reference.md private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_land
 test-fleet-stop.py                  private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl
-test-terminal-clipboard.py          dot_config/ghostty/config.tmpl .chezmoitemplates/ghostty.linux dot_tmux.conf
+test-terminal-clipboard.py          dot_config/ghostty/config.tmpl .chezmoitemplates/ghostty.linux dot_tmux.conf tests/source_copy.py

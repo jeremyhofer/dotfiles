@@ -20,6 +20,7 @@ import pty
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -27,6 +28,9 @@ import time
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from source_copy import chezmoi_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 GHOSTTY = ROOT / "dot_config/ghostty/config.tmpl"
@@ -160,12 +164,15 @@ def test_without_wl_copy_tmux_is_as_before():
 
 
 def ghostty_settings(os_name, tmp_path):
+    # From a copy of this suite's own files: chezmoi reads the whole source folder before it renders, and a
+    # checkout holds worktrees, whose files come and go.
     (tmp_path / "chezmoi.toml").touch()
     env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
-    p = subprocess.run(["chezmoi", "--config", str(tmp_path / "chezmoi.toml"), "--source", str(ROOT),
+    p = subprocess.run(["chezmoi", "--config", str(tmp_path / "chezmoi.toml"), "--source", chezmoi_source(ROOT, __file__),
                         "--override-data", '{"chezmoi":{"os":"%s"}}' % os_name, "execute-template"],
                        input=GHOSTTY.read_text(), env=env, capture_output=True, text=True, timeout=60)
-    assert p.returncode == 0, p.stderr
+    assert p.returncode == 0 and p.stdout, "chezmoi ended with %d and printed %r: %s" % (
+        p.returncode, p.stdout, p.stderr)
     return p.stdout
 
 
@@ -178,5 +185,4 @@ def test_ghostty_refuses_osc_52_on_linux_only(tmp_path):
 
 
 if __name__ == "__main__":
-    import sys
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))
