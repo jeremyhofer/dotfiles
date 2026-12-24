@@ -6325,6 +6325,14 @@ def test_the_fork_s_close_keeps_a_row_whose_process_cannot_be_found(fx, rs, how)
     rs.arm(("fork", live, all_ + [rs.row("b2b2b2b2", None, 1000, sid="s1")]))
     with fx.sleeper() as (proc,):
         more, named = unfindable(fx, how, proc.pid)
+        # A record that does not parse and reads as written after the snapshot refuses the fork before it starts,
+        # which is not the close under test. So the record is dated before the snapshot here, whatever second the
+        # snapshot and the record were written in.
+        taken = int(time.time())
+        (fx.T / "sessions.json").write_text(json.dumps({"version": 1, "takenAt": taken, "seats": {}}))
+        record = fx.pids / ("%s.json" % proc.pid)
+        if record.exists():     # the roster cases leave none
+            os.utime(record, (taken - 1, taken - 1))
         r = rs.run("--fork", env=more)
     calls = rs.calls()
     chk("rm: rm b2b2b2b2" not in calls and r.rc != 0 and named in r.out, "the row is kept and the fork says so",
