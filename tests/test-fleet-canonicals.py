@@ -1974,7 +1974,8 @@ def test_down_of_an_unlisted_seat_the_snapshot_reads_dead_refuses_when_a_newer_r
         "dead seat (rc=%s): %s" % (r.rc, r.out))
     (fx.pids / "9.json").write_text(json.dumps({"pid": P1, "name": "zeta-canonical", "startedAt": (taken + 10) * 1000}))
     r = fx.run("down", "zeta-canonical", "--dry-run", env=env)
-    chk(r.rc != 0 and "reads dead in the session snapshot" in r.out and "request down zeta-canonical" in r.out and "nothing to stop" not in r.out,
+    chk(r.rc != 0 and "reads dead in the session snapshot" in r.out and "after the next snapshot" in r.out
+        and "request down" not in r.out and "nothing to stop" not in r.out,
         "down refuses a seat the snapshot reads dead when a newer pid record names it", "newer record ignored (rc=%s): %s" % (r.rc, r.out))
 
 
@@ -6056,17 +6057,19 @@ def advice_of(line):
 
 
 def expected_advice(listed, gate, transcript, sandbox):
-    refresh = "request refresh" if sandbox or not listed else "refresh"
+    refresh = "request refresh" if sandbox else "refresh"
     resume = "request resume" if sandbox else "resume"
-    record = ["handoff", refresh]
+    # Outside a sandbox every refresh of an unlisted seat refuses until the next snapshot, so none is named.
+    wait = not listed and not sandbox
+    record = ["handoff"] if wait else ["handoff", refresh]
     if gate == "pass":
-        return [refresh]
+        return [] if wait else [refresh]
     if gate == "refuse":
         return [resume] if transcript else sorted(record)
     if gate in ("gone", "newer"):
         return sorted(record)
     ways = [resume] if transcript else []
-    if listed:      # unlisted, only the runner is known to be able to refresh, and it takes no --force
+    if listed:      # unlisted, `--force` refreshes nothing: the refresh refuses, or only the runner may make it
         ways.append("refresh --force")
     return sorted(ways)
 
@@ -6114,7 +6117,7 @@ def test_each_command_a_stopped_seat_s_line_names_runs(fx, listed, gate, transcr
                                         fx.state / "alpha-canonical.handoff"] if p.exists()}
     commands = NAMED.findall(line)
     record = [c for c in commands if " handoff " in c]
-    for command in [c for c in commands if c not in record]:
+    for command in [c for c in commands if c not in record] or [None]:
         for p, data in kept.items():
             p.write_bytes(data)
         (fx.pids / "4999955.json").unlink(missing_ok=True)
@@ -6131,6 +6134,8 @@ def test_each_command_a_stopped_seat_s_line_names_runs(fx, listed, gate, transcr
                 path = str(fx.hdoc("alpha-recorded.md"))
             r = fx.run("handoff", "alpha-canonical", "--set", path, env=env)
             chk(r.rc == 0, "%s runs" % first, r.out)
+        if command is None:     # only the recording: the line says to wait before the refresh
+            continue
         words = shlex.split(command.replace("'<why>'", "why"))[1:]
         asking = env
         if words[0] == "request":       # asked from inside the seat's own session, whose name the queue reads
@@ -6451,3 +6456,132 @@ def test_refresh_deletes_no_row_when_another_would_be_kept(fx, blocked, extra):
     if "--dry-run" in extra:
         chk("would keep" in r.out and "would start" not in r.out and "would write" not in r.out,
             "the rehearsal says that the row would be kept", r.out)
+
+
+# ---- the request a line names is one that the runner takes from that reader -------------------------------------
+
+ASKED = re.compile(r"fleet-canonicals (request (?:up|down|refresh|resume) \S+ --reason '<why>'(?: --as \S+)?)")
+ASK_WHOM = re.compile(r"ask (\S+) to run it")
+
+
+def reading_as(fx, who):
+    """The environment of a command run inside the session named WHO; "" for a plain terminal."""
+    if not who:
+        return {}
+    usage = fx.T / ("run-%s" % who)
+    (usage / "claude-usage").mkdir(parents=True, exist_ok=True)
+    (usage / "claude-usage" / "sx.json").write_text(json.dumps({"session_name": who}))
+    return {"XDG_RUNTIME_DIR": usage, "CLAUDE_CODE_SESSION_ID": "sx"}
+
+
+def refusals(fx, verb, name, requester, env):
+    """What the runner's own checks of who may ask say of this request: None where they pass it."""
+    code = ("from types import SimpleNamespace\n"
+            "q = mod.queue_module()\n"
+            "ctx = SimpleNamespace(cfg=q.config())\n"
+            "req = %r\n"
+            "emit(q.check_requester(req, ctx, None) or q.check_self_refresh(req, ctx, None))\n"
+            % {"verb": verb, "name": name, "requester": requester})
+    return probe(fx, code, env)
+
+
+def queue_config(fx, text):
+    p = fx.T / "queue-config"
+    p.write_text(text)
+    return {"FLEET_CANONICALS_CONFIG": p}
+
+
+def sandbox_on(fx):
+    (fx.proc / "1").mkdir(exist_ok=True)
+    (fx.proc / "1" / "comm").write_text("bwrap\n")
+
+
+def advice_case(fx, where):
+    """Makes one line that advises a request about alpha (or zeta, or delta); returns (verb, seat, arguments,
+    environment, the word the line holds)."""
+    if where == "status":
+        env = stopped_case(fx, True, "pass")
+        return "refresh", "alpha-canonical", ("status",), env, "LISTED-STOPPED"
+    if where == "held":
+        (fx.state / "resume-held").write_text("delta-canonical\n")
+        return "up", "delta-canonical", ("status",), {}, "resume-at HELD"
+    if where in ("down", "refresh"):
+        return where, "alpha-canonical", (where, "alpha-canonical"), dict(rost(fx)), "request queue"
+    if where == "up":
+        return "up", "alpha-canonical", ("up", "alpha-canonical"), {}, "Ask the runner"
+    state = {"live": "live", "unknown": "unknown"}[where]
+    (fx.T / "sessions.json").write_text(json.dumps(
+        {"version": 1, "takenAt": fx.now, "seats": {"zeta-canonical": {"state": state, "why": "x"}}}))
+    return "refresh", "zeta-canonical", ("refresh", "--dry-run", "zeta-canonical"), {}, "fleet-canonicals request"
+
+
+@pytest.mark.parametrize("reader", ["beta-canonical", "director-canonical", "alpha-canonical", ""],
+                         ids=["another-seat", "hub", "itself", "unnamed"])
+@pytest.mark.parametrize("where", ["status", "held", "down", "refresh", "up", "live", "unknown"])
+def test_the_request_a_line_names_is_one_the_runner_takes_from_its_reader(fx, where, reader):
+    verb, seat, args, env, word = advice_case(fx, where)
+    sandbox_on(fx)
+    r = fx.run(*args, env=dict(env, **reading_as(fx, reader)))
+    lines = r.out.split("\n")
+    at = [i for i, l in enumerate(lines) if word in l]
+    chk(at, "the line is there", r.out)
+    said = "\n".join(lines[at[0]:])
+    named = ASKED.search(said)
+    chk(named, "it names a request", r.out)
+    whom = ASK_WHOM.search(said)
+    mine = reader and refusals(fx, verb, seat, reader, env) is None
+    chk(bool(whom) == (not mine), "it says whom to ask exactly where the runner would not take it from the reader",
+        "%r: %s" % (reader, r.out))
+    asker = whom.group(1) if whom else reader
+    chk(refusals(fx, verb, seat, asker, env) is None, "the runner takes it from %s" % asker, r.out)
+    words = shlex.split(named.group(1).replace("'<why>'", "why"))
+    r = fx.run(*words, env=dict(env, **reading_as(fx, asker)))
+    chk(r.rc == 0, "and `request` queues it", "rc=%s: %s" % (r.rc, r.out))
+
+
+def newer_record_case(fx):
+    """zeta, dead in the snapshot, with a pid record that names it and started since."""
+    (fx.T / "sessions.json").write_text(json.dumps(
+        {"version": 1, "takenAt": fx.now - 30, "seats": {"zeta-canonical": {"state": "dead", "why": "x"}}}))
+    (fx.pids / "9.json").write_text(json.dumps({"pid": P1, "name": "zeta-canonical", "startedAt": (fx.now - 10) * 1000}))
+
+
+def test_a_plain_terminal_gets_the_whole_request(fx):
+    newer_record_case(fx)
+    r = fx.run("up", "--dry-run", "zeta-canonical")
+    named = ASKED.search(r.out)
+    chk(named and named.group(1).endswith(" --as director-canonical"), "the command says who asks", r.out)
+    words = shlex.split(named.group(1).replace("'<why>'", "why"))
+    r = fx.run(*words)
+    chk(r.rc == 0, "it runs as printed", "rc=%s: %s" % (r.rc, r.out))
+    chk(refusals(fx, "up", "zeta-canonical", "director-canonical", {}) is None, "and the runner takes it", "")
+
+
+@pytest.mark.parametrize("config,verb", [("never-touch = alpha-canonical\n", "down"),
+                                         ("request-any =\n", "refresh")], ids=["never-touch", "no-hub"])
+def test_where_no_request_serves_the_line_says_so(fx, config, verb):
+    sandbox_on(fx)
+    r = fx.run(verb, "alpha-canonical", env=dict(queue_config(fx, config), **reading_as(fx, "alpha-canonical")))
+    chk(r.rc != 0 and "no request serves" in r.out and not ASKED.search(r.out), "no command is named", r.out)
+
+
+# ---- a refresh is named only where the runner would accept it ---------------------------------------------------
+
+@pytest.mark.parametrize("gate", ["pass", "refuse", "cannot", "gone", "newer"])
+def test_an_unlisted_stopped_seat_is_told_to_wait_for_the_next_snapshot(fx, gate):
+    env = stopped_case(fx, False, gate, transcript=gate not in ("refuse", "cannot"))     # no `resume` to name
+    for args, word in ((("status",), "LISTED-STOPPED"), (("up", "--dry-run", "alpha-canonical"), "REFUSED")):
+        line = stopped_line(fx.run(*args, env=env), word)
+        chk("request refresh" not in line and "canonicals refresh" not in line and "after the next snapshot" in line,
+            "%s names no refresh, and says to wait" % args[0], line)
+
+
+@pytest.mark.parametrize("state", ["stopped", "live", "unknown"])
+@pytest.mark.parametrize("who", ["terminal", "runner"])
+def test_outside_a_sandbox_a_refused_refresh_names_no_request(fx, who, state):
+    (fx.T / "sessions.json").write_text(json.dumps(
+        {"version": 1, "takenAt": fx.now, "seats": {"zeta-canonical": {"state": state, "why": "x"}}}))
+    env = {"FLEET_VERB_FROM_RUNNER": "1"} if who == "runner" else {}
+    r = fx.run("refresh", "--dry-run", "zeta-canonical", env=env)
+    chk(r.rc != 0 and "would start" not in r.out, "the refresh is refused, the runner's too", r.out)
+    chk("request " not in r.out and "after the next snapshot" in r.out, "so the line names the wait", r.out)

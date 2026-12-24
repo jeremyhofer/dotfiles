@@ -4668,7 +4668,7 @@ def test_status_a_snapshot_stopped_seat_missing_from_the_listing_reads_listed_st
     fleet.write_snapshot(5, "gamma-canonical", "stopped", "listed (blocked), but no live pid record (fixture)")
     r, line = _status_line(fleet, "gamma-canonical")
     assert r.status != 0 and "LISTED-STOPPED" in line and "MISSING" not in line \
-        and "fleet-canonicals request refresh gamma-canonical --reason '<why>'" in line, \
+        and "retry after the next snapshot" in line and "request refresh" not in line, \
         "status: an unlisted seat the snapshot reads stopped is LISTED-STOPPED, not MISSING (rc=%s): %s" % (r.status, r.out)
 
 
@@ -4973,6 +4973,7 @@ def test_status_a_seat_absent_from_the_snapshot_still_reads_missing_outside_a_sa
 
 
 def test_refresh_refuses_an_unlisted_dead_seat_whose_pid_record_started_after_the_snapshot(fleet):
+    _sandboxed(fleet)       # where the runner's list may show what this one hides
     fleet.write_snapshot(30, "gamma-canonical", "dead")
     _started_record(fleet, "gamma-canonical", (int(time.time()) - 10) * 1000)
     r = fleet.fc("refresh", "--dry-run", "--force", "fixture", "gamma-canonical")
@@ -4987,8 +4988,9 @@ def test_refresh_refuses_an_unlisted_dead_seat_whose_pid_record_started_after_th
 # --force keeps the handoff gate out of the comparison.
 
 def test_refresh_refuses_an_unlisted_seat_the_snapshot_reads_live(fleet):
+    _sandboxed(fleet)
     fleet.write_snapshot(5, "gamma-canonical", "live", "pid 9999 (fixture)")
-    for extra in ([], ["--dry-run"]):
+    for extra in (["--dry-run"],):     # the real run refuses earlier, for the sandbox
         r = fleet.fc("refresh", *extra, "--force", "fixture", "gamma-canonical")
         assert r.status != 0 and re.search(r"refresh: .*gamma-canonical.*snapshot shows it running", r.out, re.S) \
             and "not running" not in r.out and "would start" not in r.out and "starting" not in r.out \
@@ -5006,6 +5008,7 @@ def test_refresh_refuses_an_unlisted_seat_the_snapshot_reads_unknown(fleet):
 
 def test_refresh_refuses_an_unlisted_seat_the_snapshot_reads_stopped(fleet):
     # Listed elsewhere with no process: only a refresh that can see the row can close it.
+    _sandboxed(fleet)
     fleet.write_snapshot(5, "gamma-canonical", "stopped", "listed (blocked), but no live pid record (fixture)")
     r = fleet.fc("refresh", "--dry-run", "--force", "fixture", "gamma-canonical")
     assert r.status != 0 and re.search(r"refresh: .*gamma-canonical.*not running", r.out, re.S) \
@@ -5029,8 +5032,9 @@ def test_refresh_launches_an_unlisted_seat_the_snapshot_reads_dead(fleet):
     ("stopped", "listed (blocked), but no live pid record (fixture)", r"not running"),
 ])
 def test_down_refuses_an_unlisted_seat_the_snapshot_does_not_read_dead(fleet, state, why, wording):
+    _sandboxed(fleet)
     fleet.write_snapshot(5, "gamma-canonical", state, why)
-    for extra in ([], ["--dry-run"]):
+    for extra in (["--dry-run"],):
         r = fleet.fc("down", *extra, "gamma-canonical")
         assert r.status != 0 and re.search(r"down: .*gamma-canonical.*" + wording, r.out, re.S) \
             and "nothing to stop" not in r.out and "0 target(s)" not in r.out \

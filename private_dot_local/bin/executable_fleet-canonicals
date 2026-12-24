@@ -81,6 +81,7 @@ import stat as stat_mod
 import subprocess
 import sys
 import time
+import types
 from decimal import Decimal, InvalidOperation
 
 # The modules loaded below are files without a .py suffix beside this one (a source tree, or a
@@ -1675,8 +1676,49 @@ def advice_rows():
     return _ADVICE_ROWS[0]
 
 
-def request_form(verb: str, name: str) -> str:
-    return "fleet-canonicals request %s %s --reason '<why>'" % (verb, name)
+# The name of the session this runs inside as `request` would read it, read at most once a process.
+_ASKING: list = []
+
+
+def asking_name(q) -> str:
+    if not _ASKING:
+        try:
+            _ASKING.append(q.calling_session_name() or "")
+        except (Exception, SystemExit):
+            _ASKING.append("")
+    return _ASKING[0]
+
+
+def request_form(verb: str, name: str, extra: str = "") -> str:
+    """How this reader asks the request queue's runner to run VERB of NAME. Every line that advises a request takes
+    its words from here. Who may ask is the queue's own answer (check_requester and check_self_refresh): the
+    command alone where `request` run here is taken; with --as at a plain terminal, where `request` cannot tell
+    who asks; with whom to ask where the runner would not take it from this session; and where it takes the
+    request from no one, that no request serves."""
+    command = "fleet-canonicals request %s %s%s --reason '<why>'" % (verb, name, extra)
+    q = queue_module()
+    if q is None:
+        return command
+    cfg = q.config()
+    terminal_form = "fleet-canonicals %s %s%s" % ("init --up" if verb == "init" else verb, name, extra)
+    if name in q.as_list(cfg["never-touch"]):
+        return ("no request serves, as %s is on the never-touch list: from a terminal, %s" % (name, terminal_form))
+
+    def takes(who: str) -> bool:
+        req, ctx = {"verb": verb, "name": name, "requester": who}, types.SimpleNamespace(cfg=cfg)
+        return not (q.check_requester(req, ctx, None) or q.check_self_refresh(req, ctx, None))
+
+    me = asking_name(q)
+    if me and takes(me):
+        return command
+    hubs = [h for h in q.as_list(cfg["request-any"]) if takes(h)]
+    if not me and not in_sandbox():
+        for who in hubs + ([name] if takes(name) else []):
+            return "%s --as %s" % (command, who)
+    elif hubs:
+        return "%s (ask %s to run it: the runner may not take it from %s)" % (
+            command, " or ".join(hubs), me or "a session it cannot name")
+    return "no request serves, as the runner takes this one from no one here: from a terminal, %s" % terminal_form
 
 
 def stopped_next(name: str, rows) -> str:
@@ -1690,10 +1732,11 @@ def stopped_next(name: str, rows) -> str:
     # The rows `refresh` gates on: the listing where it shows the seat, else the full one.
     gate_rows = rows if listed else everything
     sandbox = in_sandbox()
-    # Outside a sandbox, `refresh` refuses a stopped seat that the list omits and no live process holds
-    # (refuse_unlisted_by_snapshot): only the runner acts on it, and the runner takes no --force.
-    runner_only = not sandbox and rows is not None and not listed and not live_holder_ids(name)
-    refresh = request_form("refresh", name) if sandbox or runner_only else "fleet-canonicals refresh %s" % name
+    # Outside a sandbox, every `refresh`, the runner's included, refuses a stopped seat that the list omits and no
+    # live process holds (refuse_unlisted_by_snapshot): the list and the snapshot disagree until the next one.
+    wait = not sandbox and rows is not None and not listed and not live_holder_ids(name)
+    later = "retry after the next snapshot: the sessions list lacks this seat, so a refresh refuses until they agree"
+    refresh = request_form("refresh", name) if sandbox else "fleet-canonicals refresh %s" % name
     resume = request_form("resume", name) if sandbox else "fleet-canonicals resume %s" % name
     newest = newest_id(everything, name, ())
     resumable = bool(newest) and transcript_uuid_for(newest) is not None
@@ -1708,13 +1751,14 @@ def stopped_next(name: str, rows) -> str:
             pass
 
     def record(path: str) -> str:
-        return "record the right one with fleet-canonicals handoff %s --set %s, then %s" % (name, path, refresh)
+        return "record the right one with fleet-canonicals handoff %s --set %s, then %s" % (
+            name, path, later if wait else refresh)
 
     if GATE_POINTER:
         why, path = GATE_POINTER[0]
         return "refresh is refused, as %s: %s" % (why, record(shlex.quote(path) if path else "<path-to-handoff>"))
     if verdict is True:
-        return "refresh it: %s" % refresh
+        return later if wait else "refresh it: %s" % refresh
     if verdict is False:
         if resumable:
             return "resume it: %s" % resume
@@ -1723,9 +1767,11 @@ def stopped_next(name: str, rows) -> str:
     if resumable:
         ways.append("%s if its last sitting wrote no handoff" % resume)
     # --force needs a terminal, where `refresh` acts only on a seat the list shows or a process holds.
-    if listed or not (sandbox or runner_only):
+    if listed or not (sandbox or wait):
         ways.append("%sfleet-canonicals refresh %s --force '<why>' if the recorded handoff covers that sitting"
                     % ("from a terminal, " if sandbox else "", name))
+    if not ways and wait:
+        return "the handoff gate cannot tell, and there is no transcript to resume: %s" % later
     if not ways:
         return ("the handoff gate cannot tell, and no verb serves from here: there is no transcript to resume, and "
                 "the queue takes no --force")
@@ -3871,8 +3917,8 @@ def refuse_closing_in_sandbox(verb: str, name: str) -> None:
     requested = {"down": "down", "refresh": "refresh"}.get(verb.split()[0])
     die("%s: refused in a sandbox, which cannot see another session's process: a running session would read as "
         "ended, and its row would be deleted. Nothing was done.\n  Run it from a terminal%s"
-        % (verb, ", or ask the request queue's runner: fleet-canonicals request %s %s --reason '<why>'"
-           % (requested, name or "<name>") if requested else ""))
+        % (verb, ", or ask the request queue's runner: %s" % request_form(requested, name or "<name>")
+           if requested else ""))
 
 
 # By name, the (pid, start time) of each process close_one could not show to have ended: rm_tmproot
@@ -3915,8 +3961,7 @@ def where_to_close(name: str, verb: str) -> str:
     requested = {"stop": "down", "refresh": "refresh"}.get(verb)
     if requested is None:
         return "Close it from a terminal"
-    return ("Run it from a terminal, or ask the request queue's runner: fleet-canonicals request %s %s --reason "
-            "'<why>'" % (requested, name))
+    return "Run it from a terminal, or ask the request queue's runner: %s" % request_form(requested, name)
 
 
 def unproven_end(ident: str) -> str:
@@ -5340,7 +5385,7 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
                     "      recorded handoff   %s\n"
                     "  A seat that never ran passes only on the first-launch handoff 'fleet-canonicals init' writes, and\n"
                     "  the recorded one is not that. If the seat HAS NEVER RUN and the recorded handoff is its kickoff,\n"
-                    "  wrap it in a first-launch handoff (from a terminal, or `request init %s --handoff <path>`):\n"
+                    "  wrap it in a first-launch handoff (from a terminal, or by the runner: %s):\n"
                     "      fleet-canonicals init --handoff %s %s\n"
                     "  If the seat HAS run, its transcripts are missing or elsewhere.\n"
                     "  Park properly, then retry once the session can be found:\n"
@@ -5350,7 +5395,8 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
                     "      fleet-canonicals %s %s --force 'why the recorded handoff still describes this sitting'\n"
                     "  Only if there is genuinely nothing to hand over, REPLACING the recorded handoff with a stub:\n"
                     "      fleet-canonicals %s %s --stub 'why there is nothing to hand over'"
-                    % (verb, name, name, tdir, ptr_target or "none", name, ptr_target or "<path>", name, name,
+                    % (verb, name, name, tdir, ptr_target or "none",
+                       request_form("init", name, " --handoff <path>"), ptr_target or "<path>", name, name,
                        verb, name, verb, name))
 
     # A row exists but gave no start, and no transcript was found either.
@@ -5557,33 +5603,46 @@ def newer_clause(rc: int) -> str:
 def refuse_unlisted_by_snapshot(verb: str, name: str) -> None:
     """For a seat this session's sessions list omits: die when the snapshot, taken outside every
     sandbox, reads it live, unknown or stopped, or dead with a pid record started after the snapshot;
-    return for dead or absent. Needs snapshot_gate to have run."""
+    return for dead or absent. Needs snapshot_gate to have run. The runner is named only from inside a sandbox,
+    whose list may hide what the runner's shows. Outside one the runner reads the same list as this command, so
+    it would refuse or find nothing too."""
     sst, swhy = snapshot_seat(name)
-    runner = "fleet-canonicals request %s %s --reason '<why>'" % (verb, name)
+    sandbox = in_sandbox()
+    wait = ("The runner reads the same sessions list as this command, so it can do no more. Retry after the next "
+            "snapshot.")
+
+    def runner() -> str:
+        return request_form(verb, name)
+
     if sst == "live":
-        die("%s: '%s' is not in the sessions list here, but the session snapshot shows it running: %s\n"
-            "  A sandbox hides it from this session, which therefore cannot stop it. Ask the runner, which works\n"
-            "  outside every sandbox (if it stopped since the snapshot was taken, retry after the next one):\n"
-            "      %s" % (verb, name, swhy, runner))
+        die("%s: '%s' is not in the sessions list here, but the session snapshot shows it running: %s\n  %s"
+            % (verb, name, swhy,
+               "A sandbox hides it from this session, which therefore cannot stop it. Ask the runner, which works\n"
+               "  outside every sandbox (if it stopped since the snapshot was taken, retry after the next one):\n"
+               "      %s" % runner() if sandbox else wait))
     if sst == "unknown":
         die("%s: '%s' is UNKNOWN in the session snapshot (%s); not stopping or starting a seat whose state cannot be read.\n"
-            "  Retry after the next snapshot, or ask the runner: %s" % (verb, name, swhy, runner))
+            "  %s" % (verb, name, swhy, "Retry after the next snapshot, or ask the runner: %s" % runner()
+                      if sandbox else wait))
     if sst == "stopped":
-        die("%s: '%s' is not running, but the sessions list outside this sandbox still shows it (%s).\n"
-            "  Only a %s that can see that row can close it. Ask the runner:\n"
-            "      %s" % (verb, name, swhy, verb, runner))
+        die("%s: '%s' is not running, and the session snapshot read it in the sessions list (%s), which lacks it "
+            "here.\n  %s" % (verb, name, swhy,
+                              "Only a %s that can see that row can close it. Ask the runner:\n      %s" % (verb, runner())
+                              if sandbox else wait))
     if sst == "dead":
         nrc, newer = snapshot_newer_record(name)
         if nrc != 1:
-            die("%s: '%s' reads dead in the session snapshot, but %s (%s).\n"
-                "  It may be running; a sandbox cannot see its process, so this session would not know. Ask the runner,\n"
-                "  or retry after the next snapshot:\n"
-                "      %s" % (verb, name, newer_clause(nrc), newer, runner))
+            die("%s: '%s' reads dead in the session snapshot, but %s (%s).\n  %s"
+                % (verb, name, newer_clause(nrc), newer,
+                   "It may be running; a sandbox cannot see its process, so this session would not know. Ask the "
+                   "runner,\n  or retry after the next snapshot:\n      %s" % runner() if sandbox
+                   else "It may be running. " + wait))
     elif sst == "":
         nrc, newer = snapshot_newer_record(name)
         if nrc == 2:
-            die("%s: '%s' is not in the session snapshot, and %s (%s).\n"
-                "  Retry after the next snapshot, or ask the runner: %s" % (verb, name, newer_clause(2), newer, runner))
+            die("%s: '%s' is not in the session snapshot, and %s (%s).\n  %s"
+                % (verb, name, newer_clause(2), newer, "Retry after the next snapshot, or ask the runner: %s" % runner()
+                   if sandbox else wait))
 
 
 def cmd_down(args: list) -> int:
@@ -8360,8 +8419,8 @@ def refuse_up_in_sandbox(verb: str, name: str, requested: str = "up", extra: str
     see whether a session of the seat already runs."""
     if in_sandbox():
         die("%s: refused in a sandbox, where a start fails or runs a seat twice. Nothing was done.\n"
-            "  Ask the runner, which works outside every sandbox: fleet-canonicals request %s %s%s --reason '<why>'"
-            % (verb, requested, name, extra))
+            "  Ask the runner, which works outside every sandbox: %s"
+            % (verb, request_form(requested, name, extra)))
 
 
 def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
@@ -8473,8 +8532,8 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             nrc, newer = snapshot_newer_record(name)
             if nrc != 1:
                 err("REFUSED %-24s reads dead in the session snapshot, but %s (%s); it may be running. Retry after "
-                    "the next snapshot, or ask the runner: fleet-canonicals request up %s --reason '<why>'\n"
-                    % (name, newer_clause(nrc), newer, name))
+                    "the next snapshot, or ask the runner: %s\n"
+                    % (name, newer_clause(nrc), newer, request_form("up", name)))
                 refused = 1
                 continue
         elif sst == "":
@@ -8484,15 +8543,15 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             nrc, newer = snapshot_newer_record(name)
             if nrc == 2:
                 err("REFUSED %-24s not in the session snapshot, and %s (%s); not starting a seat whose state "
-                    "cannot be read. Retry after the next snapshot, or ask the runner: fleet-canonicals request "
-                    "up %s --reason '<why>'\n" % (name, newer_clause(2), newer, name))
+                    "cannot be read. Retry after the next snapshot, or ask the runner: %s\n"
+                    % (name, newer_clause(2), newer, request_form("up", name)))
                 refused = 1
                 continue
             if in_sandbox():
                 err("REFUSED %-24s the session snapshot lacks this seat, and this session is sandboxed, so a direct "
                     "read cannot see its process; not starting a seat whose state cannot be read. Ask the runner, "
-                    "which works outside every sandbox: fleet-canonicals request up %s --reason '<why>'\n"
-                    % (name, name))
+                    "which works outside every sandbox: %s\n"
+                    % (name, request_form("up", name)))
                 refused = 1
                 continue
         holder = live_holder(name)
@@ -9246,7 +9305,7 @@ def cmd_resume(args: list) -> int:
         if nrc != 1:
             err("REFUSED %-24s reads dead in the session snapshot, but %s (%s); it may be running, and waking or "
                 "forking it would start a second session. Retry after the next snapshot, or ask the runner: "
-                "fleet-canonicals request resume %s --reason '<why>'\n" % (name, newer_clause(nrc), newer, name))
+                "%s\n" % (name, newer_clause(nrc), newer, request_form("resume", name)))
             return 1
     elif rst == "":
         # Absent from a fresh snapshot: out of a sandbox the direct reads below are trusted; from inside one
@@ -9257,13 +9316,13 @@ def cmd_resume(args: list) -> int:
         if nrc == 2:
             err("REFUSED %-24s not in the session snapshot, and %s (%s); not waking or forking a seat whose "
                 "state cannot be read. Retry after the next snapshot, or ask the runner: fleet-canonicals "
-                "request resume %s --reason '<why>'\n" % (name, newer_clause(2), newer, name))
+                "%s\n" % (name, newer_clause(2), newer, request_form("resume", name)))
             return 1
         if in_sandbox():
             err("REFUSED %-24s the session snapshot lacks this seat, and this session is sandboxed, so a direct "
                 "read cannot see its process; not waking or forking a seat whose state cannot be read. Ask the "
-                "runner, which works outside every sandbox: fleet-canonicals request resume %s --reason "
-                "'<why>'\n" % (name, name))
+                "runner, which works outside every sandbox: %s\n"
+                % (name, request_form("resume", name)))
             return 1
 
     # The full listing, so a STOPPED session is visible: those are exactly the ones worth waking, and the
