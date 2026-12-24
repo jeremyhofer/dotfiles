@@ -3980,12 +3980,27 @@ def unproven_end(ident: str) -> str:
     return ("the request queue's script, which reads the pid records and the daemon roster, cannot be loaded")
 
 
-def kept_by(name: str, ident: str, pid: str, rows: list, stopping: tuple = ()) -> str:
+def unread_way_out(q, record: str) -> str:
+    """What to do about the pid record RECORD, which cannot be read and keeps each row it may belong to."""
+    if record == str(q.PID_RECORDS):
+        return "Make that folder readable, then run this again"
+    number = basename(record)[:-len(".json")]
+    if re.fullmatch(r"[0-9]+", number):
+        return "Look with `ps -p %s`; once that process has ended, run this again" % number
+    return ("Its name is no process number, so no run can tell when its process ends: once you have seen that no "
+            "session writes it, move that file out of %s and run this again" % dirname(record))
+
+
+def kept_by(name: str, ident: str, pid: str, rows: list, stopping: tuple = (), was_dead: bool = None) -> str:
     """Why row IDENT, whose own process (PID, "" for none found) has ended or is among STOPPING (the pids about
     to be stopped), must still be kept: "" when nothing says so. A live process that holds NAME keeps it, under
     any session id or none. One under the session id of another listed row of NAME (ROWS) is that row's: so
-    `dedupe` closes an older row while the newer session holds the name. A record that cannot be read may be
-    such a process. A row with no process needs unproven_end's sources too."""
+    `dedupe` closes an older row while the newer session holds the name. So does a live process of the row's own
+    session under any name: after the stop, this is the look for one that started meanwhile. A record that cannot
+    be read may be such a process. A row with no process, or whose PID was already gone before the stop
+    (WAS_DEAD; None: ask now), needs unproven_end's sources too."""
+    if was_dead is None:
+        was_dead = bool(pid) and has_ended(pid, SEEN_STARTS.get(pid, ""))
     own = str(SESSION_OF.get(ident) or "")
     elsewhere = {r.get("sessionId") for r in rows if isinstance(r, dict) and r.get("name") == name
                  and jq_str(r.get("id")) != ident and isinstance(r.get("sessionId"), str)} - {own, ""}
@@ -3996,7 +4011,7 @@ def kept_by(name: str, ident: str, pid: str, rows: list, stopping: tuple = ()) -
         records, unread = q.scan_pid_records()
         if unread:
             return ("the pid record %s cannot be read, so it may be a live process of this seat. "
-                    "Its row is kept" % unread[0])
+                    "Its row is kept. %s" % (unread[0], unread_way_out(q, unread[0])))
         holders = [(str(p), sid) for p, sid, _d in q.live_pid_entries(name, records, listed=None)]
     else:
         for r in pid_records():
@@ -4008,8 +4023,17 @@ def kept_by(name: str, ident: str, pid: str, rows: list, stopping: tuple = ()) -
     if live:
         return ("a live process holds the name: pid %s. Look with `ps -p %s`. Its row is kept"
                 % (", ".join(live), ",".join(live)))
-    why = unproven_end(ident) if not pid else ""
-    return "not shown to have ended: %s. Its row is kept" % why if why else ""
+    doubted: list = []
+    runs = pids_for_session(own, True, doubted)
+    runs = [p for p in runs + doubted if p not in stopping and not has_ended(p, "")]
+    if runs:
+        return ("a live process runs its session: pid %s. Look with `ps -p %s`. Its row is kept"
+                % (", ".join(runs), ",".join(runs)))
+    why = unproven_end(ident) if not pid or was_dead else ""
+    if not why:
+        return ""
+    return ("not shown to have ended: %s. Its row is kept. Once you have seen that no process runs session %s, "
+            "`claude rm %s` from a terminal deletes the row" % (why, own or "(no id)", ident))
 
 
 def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing",
@@ -4028,6 +4052,8 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
     cannot be read before TERM, TERM is sent all the same, and KILL only to a process whose start time
     is the one seen when the pid was looked up: never to one not shown to be the one that got TERM."""
     doubt = "" if pid else doubted_now(ident)
+    # Asked before any signal: a pid the row lists that is gone already shows no end that this run saw.
+    was_dead = bool(pid) and has_ended(pid, SEEN_STARTS.get(pid, ""))
     if doubt:
         out("  not %s %s: pid %s started after the session did, so it may be another program or the session may "
             "still run; no signal, row and temp root kept. Look with `ps -p %s`; if it is not the session, "
@@ -4042,7 +4068,7 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
     pids = [pid] + others if pid else []
     listed = ", ".join(pids)
     if dry == 1:
-        why = kept_by(name, ident, pid, rows, tuple(pids)) if ident else ""
+        why = kept_by(name, ident, pid, rows, tuple(pids), was_dead) if ident else ""
         if why:
             out("would keep %-21s row %s: %s\n" % (name, ident, why))
             return False
@@ -4099,7 +4125,7 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
                where_to_close(name, verb) if in_sandbox()
                else "Look with `ps -p %s`: the row is kept because of that process" % ",".join(alive)))
         return False
-    why = kept_by(name, ident, pid, rows) if ident else ""
+    why = kept_by(name, ident, pid, rows, was_dead=was_dead) if ident else ""
     if why:
         NOT_ENDED.setdefault(name, []).append(("", ""))
         out("  row %s: %s\n" % (ident, why))

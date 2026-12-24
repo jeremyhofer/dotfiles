@@ -6585,3 +6585,82 @@ def test_outside_a_sandbox_a_refused_refresh_names_no_request(fx, who, state):
     r = fx.run("refresh", "--dry-run", "zeta-canonical", env=env)
     chk(r.rc != 0 and "would start" not in r.out, "the refresh is refused, the runner's too", r.out)
     chk("request " not in r.out and "after the next snapshot" in r.out, "so the line names the wait", r.out)
+
+
+# ---- a row that lists a dead pid is checked as any other --------------------------------------------------------
+
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]], ids=["real", "dry"])
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_row_with_a_dead_pid_is_kept_while_the_roster_lists_its_session(fx, verb, extra):
+    args, env = close_case(fx, verb, P1)
+    env.update(roster(fx, json.dumps({"workers": {"w": {"sessionId": "s1"}}})))
+    r = fx.run(*args, *extra, env=env)
+    chk("rm aaa1" not in fx.launches() and "roster" in r.out, "%s keeps the row" % verb, r.out)
+    if not (verb == "dedupe" and extra):     # dedupe's rehearsal exits 0
+        chk(r.rc != 0 or extra and verb == "down", "and says it failed", "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down"])
+def test_a_row_with_a_dead_pid_is_deleted_when_the_roster_does_not_list_it(fx, verb):
+    args, env = close_case(fx, verb, P1)
+    env.update(roster(fx, json.dumps({"workers": {"w": {"sessionId": "another"}}})))
+    r = fx.run(*args, env=env)
+    chk("rm aaa1" in fx.launches() and r.rc == 0, "%s deletes the row" % verb, "rc=%s: %s" % (r.rc, r.out))
+
+
+# A session's process that, told to stop, leaves a record of another process of its session and goes.
+SUCCESSOR = """import signal, sys, time
+def stop(*_):
+    with open(sys.argv[1], "w") as f:
+        f.write(sys.argv[2])
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+print("ready", flush=True)
+time.sleep(300)
+"""
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_process_that_started_for_the_session_during_the_stop_keeps_the_row(fx, verb):
+    with fx.sleeper() as (later,):
+        fx.live_holder(later.pid, "other-name", "s1")
+        record = fx.pids / ("%s.json" % later.pid)
+        text = record.read_text()
+        record.unlink()                  # not there until the first process is told to stop
+        first = subprocess.Popen([sys.executable, "-c", SUCCESSOR, str(record), text], stdout=subprocess.PIPE, text=True)
+        reaper = threading.Thread(target=first.wait, daemon=True)
+        try:
+            assert first.stdout.readline() == "ready\n"
+            reaper.start()
+            args, env = close_case(fx, verb, first.pid)
+            r = fx.run(*args, env=env)
+            chk(record.exists() and alive(later.pid), "the later process is there (control)", r.out)
+        finally:
+            first.kill()
+            first.stdout.close()
+    chk("rm aaa1" not in fx.launches() and r.rc != 0 and str(later.pid) in r.out,
+        "%s keeps the row and names the process" % verb, "rc=%s: %s" % (r.rc, r.out))
+
+
+# ---- a kept row names a way out ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("how", ["roster-worker", "roster-unreadable"])
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_row_kept_for_the_roster_names_the_command_that_deletes_it(fx, verb, how):
+    args, env = no_pid_case(fx, verb)
+    env.update(roster(fx, json.dumps({"workers": {"a": {"sessionId": "s1"}}}) if how == "roster-worker" else "{"))
+    r = fx.run(*args, env=env)
+    chk(r.rc != 0 and "`claude rm aaa1`" in r.out, "%s names the way out" % verb, "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_record_whose_name_is_no_number_is_named_with_what_to_do(fx, verb):
+    args, env = no_pid_case(fx, verb)
+    bad = fx.pids / "notes.json"
+    bad.write_text("{")
+    r = fx.run(*args, env=env)
+    chk("rm aaa1" not in fx.launches() and r.rc != 0 and str(bad) in r.out and "move that file out of" in r.out,
+        "%s says what to do with the file" % verb, "rc=%s: %s" % (r.rc, r.out))
+    bad.rename(fx.T / "notes.json")
+    r = fx.run(*args, env=env)
+    chk("rm aaa1" in fx.launches(), "and that works", "rc=%s: %s" % (r.rc, r.out))
