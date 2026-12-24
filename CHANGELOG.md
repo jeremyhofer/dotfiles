@@ -30,6 +30,18 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (`fleet-canonicals`: advice that runs for its reader; two more reasons to keep a row; nothing to do)
+
+Nothing to do.
+
+- A line that advises a request now fits its reader. A plain terminal gets `--as`. A session that the
+  runner would not take it from is told whom to ask. Where no one may ask, the line says so.
+- Outside a sandbox, a refused `refresh` or `down` of an unlisted seat no longer names a request.
+  The runner would refuse it or find nothing. The line says to retry after the next snapshot.
+- A row that lists a dead pid is now kept while the daemon roster lists its session.
+- A row is also kept when its session has a live process as `claude rm` would run.
+- A kept row's line names a way out: `claude rm`, or what to do with an unreadable pid record.
+
 ## 2026-12-23 (`fleet-canonicals`: a live process that holds a seat's name keeps its row; nothing to do)
 
 Nothing to do.

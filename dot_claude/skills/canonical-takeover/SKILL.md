@@ -143,10 +143,18 @@ Each acts on the list of live sessions, and inside a session's sandbox that list
   filter".
 - For a stopped seat, `status` and `up` name what to run, by the handoff gate. It may be `refresh`,
   `resume`, or the `handoff --set` that corrects the pointer. Run the command as the line gives it.
+  Outside a sandbox, a seat that the list lacks gets "retry after the next snapshot" for a refresh.
 - A `refresh` with no recorded handoff names `resume`, or `init --up` for a seat that never ran.
 - `down [--dry-run] <name>... | --all`: stop and delete the rows (transcripts kept, so resumable).
-  A process that refuses the signal, or outlives TERM and KILL, keeps its row, under every closing
-  verb. `down`, `refresh`, `dedupe` and `resume --fork` refuse in a sandbox unless `--dry-run`.
+  `down`, `refresh`, `dedupe` and `resume --fork` refuse in a sandbox unless `--dry-run`.
+- **A closing verb keeps a row whose session may still run.** It keeps it for any of these:
+  - a process that refuses the signal, or outlives TERM and KILL;
+  - a live process that holds the name or runs the session;
+  - an unreadable pid record;
+  - a daemon roster that lists the session.
+- The line for a kept row says what was seen and what to do. Run the `claude rm` it names only once
+  you have seen that the session does not run.
+- With `--stub`, the recorded handoff changes only once the seat is stopped.
 - `dedupe [--dry-run] [<name>]`: one session per name, keeping the newest. Exit 1 means a duplicate
   was found and not closed. Its process may still run, its row would not delete, or it is the session
   running dedupe. Only exit 0 means none remain.
@@ -174,7 +182,9 @@ rather than assuming success. If no result appears, read `references/requesting.
 
 - **A canonical requests only its own actions.** A request naming another canonical is refused
   unless the requester is on the config's `request-any` list (by default the director seat). The
-  config's `request-own-verbs` can limit its own too.
+  config's `request-own-verbs` can limit its own too. Its own `refresh` is refused unless
+  `allow-self-refresh` is set: ask a `request-any` seat. A line that advises a request says whom to
+  ask where the runner would not take it from you.
 - **Some names are never touched.** A canonical on `never-touch` (by default the director seat) is
   refused at `request` for every verb: its lifecycle is the human's.
 - **It will not stop work in flight.** A `down` or `refresh` of a session whose listed state is

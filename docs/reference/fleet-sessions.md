@@ -86,7 +86,13 @@ that should start only when someone asks sets `canonicalAutostart: false` in its
     --set` that records the right one.
   - It cannot make its comparison (no session start, document date or transcript): `resume`,
     `refresh --force`, or both, and when each is right.
-  - In a sandbox, or where only the runner acts on the seat, the command is the `request` form.
+  - In a sandbox, the command is the `request` form.
+  - Outside a sandbox, a seat that the list lacks cannot be refreshed until the next snapshot. The
+    line says to retry then. A `refresh` or `down` refused for such a seat says the same.
+- A line that advises a request fits its reader. It asks the queue's own checks who may ask.
+  - A plain terminal gets the command with `--as`.
+  - A session that the runner would not take it from is told whom to ask.
+  - Where no one may ask, as for a `never-touch` seat, it says that no request serves.
 - `status` prints a down on-demand seat as `off (on demand)` and counts it healthy: the exit status
   and the health check read only `MISSING`, `DUPLICATE`, `LIVE-UNLISTED`, `UNKNOWN`, `LISTED-STOPPED` and
   `STARTING` as unhealthy. A live
@@ -611,13 +617,24 @@ names the pid to look at. In a sandbox it says to close it from a terminal, and 
 Every process of the session is stopped before its row goes. A row is also kept while a live process
 holds the seat's name, under any session id or none, or while a pid record cannot be read. `dedupe`
 passes over a process under the session id of another listed row of the name. With `--stub`, `down`
-and `refresh` replace the recorded handoff only once the seat is stopped. A row for which no process is found is
-not proof that it ended. It is deleted only when both hold:
+and `refresh` replace the recorded handoff only once the seat is stopped. A live process of the row's own
+session keeps the row too, under any name, and is looked for again after the stop.
+
+A row for which no process is found is not proof that it ended. Nor is a listed pid that was gone
+before the stop. Such a row is deleted only when both hold:
 
 - Each pid record was read. A record of a process that is gone may be passed over.
 - The daemon roster, where there is one, was read and lists no worker for the session.
 
-A session with no pid record, on a machine with no daemon roster, cannot be seen.
+A row kept for the roster names `claude rm <id>`, to run once you have seen that the session does not
+run. A row kept for an unreadable pid record says what to do with the file.
+
+A closing verb cannot see these:
+
+- A session with no pid record, on a machine with no daemon roster.
+- A process whose record names another seat or none, under another session id.
+- A second process of a session with no pid record, where the verb stopped the first.
+- A process that starts after the last look and before `claude rm`.
 
 `dedupe` exit codes, so that a zero is safe to read as done:
 
