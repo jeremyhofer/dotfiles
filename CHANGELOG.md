@@ -30,6 +30,15 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (the fleet record: `canonicalDefaults:` holds what seats share; nothing to do)
+
+Nothing to do.
+
+The fleet record may hold a top-level `canonicalDefaults:` map. A project that declares `canonical`
+takes each value that its own entry doesn't hold. `fleet-decl` resolves it, so every tool that reads
+the record through it sees the same value. The fleet manifest page lists the keys it takes. A record
+without the map reads as before.
+
 ## 2026-12-23 (the fleet record: a seat may set `canonicalBgIsolation`; nothing to do)
 
 Nothing to do.

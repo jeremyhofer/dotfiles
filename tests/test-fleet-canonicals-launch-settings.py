@@ -233,5 +233,14 @@ def test_a_record_the_isolation_cannot_be_read_from_refuses_the_launch():
         assert (got, why is not None) == (value, refused), (answer, got, why)
 
 
+def test_a_launch_takes_what_the_records_defaults_supply(w):
+    w.record("seats/good.json")
+    text = w.rec.read_text().replace("    canonicalLaunchModel: fable\n", "")
+    w.rec.write_text("canonicalDefaults:\n  canonicalLaunchModel: opus\n  canonicalBgIsolation: none\n" + text)
+    r = w.up("up", "one-canonical")
+    assert r.rc == 0 and "--model opus" in w.leak.args_log(), r
+    assert w.settings()["worktree"] == {"bgIsolation": "none"}
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))

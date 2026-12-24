@@ -326,6 +326,11 @@ and `Write` tools ignore it and need a `permissions.deny` rule. So a launch does
 - It appends all of this to the seat's launch file and the request-queue grants, and replaces nothing. A record in
   which no seat declares either key gives the settings it gave before.
 
+A record's top-level `canonicalDefaults:` map supplies values that a seat's entry leaves out, the launch
+model and the machines among them. The keys it takes are in
+[`fleet-manifest.md`](fleet-manifest.md#values-every-seat-shares-canonicaldefaults). `access` and every
+launch read the entry with them.
+
 A seat's `canonicalBgIsolation` (`none` or `worktree`) goes into the same settings as
 `worktree.bgIsolation`, over the launch file's value; the file's other `worktree` keys stay. It is no grant, so
 `access` does not print it, but `access` refuses a value that a launch would refuse.

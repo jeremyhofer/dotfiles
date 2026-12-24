@@ -15,6 +15,13 @@ Each canonical's project in the record declares:
 | `canonicalBgIsolation` | optional, `none` or `worktree`: the `worktree.bgIsolation` of the seat's launch settings, over its launch file's value; any other value refuses the launch |
 | `canonicalAutostart` | optional, `true` or `false`: whether a bare `up` (and `resume-at`) starts it, overriding the machine's `autostart-default` key (default `true`); `up <name>` and `up --all` start it either way, and `status` shows it down as `off (on demand)` |
 
+A top-level `canonicalDefaults:` map in the record supplies what a canonical's entry leaves out. It takes
+`canonicalLaunchModel`, `canonicalMachines`, `canonicalRemoteControl`, `canonicalAutostart`,
+`canonicalBgIsolation`, `canonicalManager`, `canonicalRegister`, `canonicalDecisions` and
+`canonicalActiveLimit`. A key that the entry holds wins. `canonicalManager` goes to no director, program
+manager or independent seat, nor to the manager itself. The register and decision records go only to a
+builder seat.
+
 `fleet-decl --check` reports a canonical declared incompletely. **"This machine" is the output of
 `hostname`, matched whole and case-sensitively**, not an SSH alias or a label. Run `hostname` on the
 machine before declaring it: a name that does not match makes the canonical silently unexpected

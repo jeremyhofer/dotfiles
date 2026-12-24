@@ -253,6 +253,37 @@ settings is exempt from `leakPolicy`: no path resolves to it, so a policy would 
 | `remoteConvention.remotes.<name>` | `{from: url | env.<VAR>, required: bool}` | a domain's own remote-setup tool, if it has one (`fleet-decl --fleet-keys remoteConvention.remotes`) |
 | `remoteConvention.fanout` | `{name, fetch, push: [remotes]}` | the same: one remote that fetches from one and pushes to several |
 | `remoteConvention.retire` | list of remote names | the same: removed from every managed repository wherever found |
+| `canonicalDefaults` | a map of seat keys | `fleet-decl`, so every tool that reads the record through it |
+
+### Values every seat shares: `canonicalDefaults`
+
+A top-level `canonicalDefaults:` map holds values that each seat would otherwise repeat:
+
+```yaml
+canonicalDefaults:
+  canonicalLaunchModel: claude-opus-5-6
+  canonicalMachines: [workstation]
+  canonicalManager: platform-manager
+```
+
+- A project that declares `canonical` takes each value that its own entry doesn't hold. A project without
+  `canonical` takes nothing.
+- A key that the entry holds wins, whatever its value. A list is replaced, never joined.
+- The block takes `canonicalLaunchModel`, `canonicalMachines`, `canonicalRemoteControl`,
+  `canonicalAutostart`, `canonicalBgIsolation`, `canonicalManager`, `canonicalRegister`,
+  `canonicalDecisions` and `canonicalActiveLimit`.
+- Every other key is left out, and `fleet-decl --check` reports `[canonicalDefaults-key]`. `canonical`,
+  `canonicalIdentity` and `canonicalLaunchDir` name one seat. `canonicalRole`, `canonicalWrites`,
+  `canonicalData`, `canonicalLaunchSettings`, `canonicalDuties` and `canonicalOwnFiles` say what a seat is
+  or may reach, so each seat states them itself.
+- `canonicalManager` goes to no `director`, `program-manager` or `independent` seat, and never to the
+  manager itself.
+- `canonicalRegister` and `canonicalDecisions` go only to a `builder` seat, the one role that has them.
+- `--check` checks each value as it checks a seat's own. A value that no seat takes is reported under
+  `canonicalDefaults`. A required key that the block supplies is no finding.
+- A block that is not a map supplies nothing, and `--check` reports `[canonicalDefaults-value]`.
+
+`mani` ignores the block. A tool that reads the YAML itself, without `fleet-decl`, does not see the values.
 
 ## A starting point
 

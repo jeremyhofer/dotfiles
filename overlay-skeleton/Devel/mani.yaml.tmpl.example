@@ -65,6 +65,13 @@ projects:
     tags: [external, upstream]
     # sync: false                                  # leave it out of `mani sync`
 
+# Optional, fleet-level: values that each project declaring `canonical` takes where its own entry has
+# none (the keys it takes: docs/reference/fleet-manifest.md).
+# canonicalDefaults:
+#   canonicalLaunchModel: claude-opus-5-6
+#   canonicalMachines: [workstation]
+#   canonicalManager: platform-manager
+
 # Optional, fleet-level: how a domain's own remote-setup tool wires remotes.
 # remoteConvention:
 #   remotes:
