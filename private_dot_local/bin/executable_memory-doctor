@@ -67,6 +67,10 @@ BUDGET_LINES = 160
 # A canonical's store is an inbox: more than this many memories means knowledge is piling up
 # instead of moving to its home. `seats --max N` overrides it.
 SEAT_MAX_MEMORIES = 20
+# A domain's settings can deny the file tools Claude's projects folder, so no instruction to change
+# a store stands without this.
+CLOSED = ("Where the folder is closed to a session's file tools, change nothing there by another route: "
+          "report the finding.")
 
 SPACE = " \t\n\v\f\r"   # [[:space:]] in the C locale
 AWK_FS = re.compile(r"[ \t\n]+")
@@ -708,6 +712,7 @@ def cmd_budget():
     report_archive_skips()
     if anyflag:
         out("\n  Condense by shortening index lines and moving detail into the topic file each points at.\n")
+        out("  %s\n" % CLOSED)
 
 
 # ================================================================================================
@@ -796,6 +801,7 @@ def cmd_usage():
     out("    1. Is the MEMORY.md index line for it any good? An unfindable memory reads as an unused one.\n")
     out("    2. Is it procedural rather than factual? Then it is a SKILL, not a memory.\n")
     out("    3. Is it a fact with a committed home already? Then it is a pointer, not a copy.\n")
+    out("  %s\n" % CLOSED)
 
 
 # ================================================================================================
@@ -916,7 +922,8 @@ def cmd_stale():
 
     out("CLOSED-OUT JOURNALS %s project memories whose every cited work item is done or dropped.\n" % EM)
     out("The action is CONVERT THE JOURNAL TO ITS OUTCOME, not delete: the outcome is usually the\n")
-    out("only part worth keeping, and it is not recoverable once the file is gone.\n\n")
+    out("only part worth keeping, and it is not recoverable once the file is gone.\n")
+    out("%s\n\n" % CLOSED)
 
     found = False
     for name, d in stores():
@@ -1135,6 +1142,7 @@ def cmd_integrity():
     report_archive_skips()
     if not found:
         out("  (no orphans; any findings above are link or path issues)\n")
+    out("  %s\n" % CLOSED)
 
 
 # ================================================================================================
@@ -1197,6 +1205,7 @@ def cmd_seats(args):
         out("  (no canonical store over the limit)\n")
     else:
         out("    Each memory is an inbox item: move its knowledge to its home (repository docs, the notes repository) and delete it.\n")
+        out("    %s\n" % CLOSED)
 
 
 USAGE = """usage: memory-doctor <command>
@@ -1209,6 +1218,8 @@ USAGE = """usage: memory-doctor <command>
   report      all of the above
 
 Nothing here emits a delete recommendation. Every finding is a REVIEW trigger.
+Where the folder is closed to a session's file tools, change nothing there by another route: report
+the finding.
 
 env: MEMORY_DOCTOR_STORES, MEMORY_DOCTOR_LOG, MEMORY_DOCTOR_MIN_WINDOW_DAYS,
      MEMORY_DOCTOR_STALE_PATHS (patterns file of retired paths; default

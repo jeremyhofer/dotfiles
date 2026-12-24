@@ -35,3 +35,6 @@ a fix, and some resolve to "record that this is done" rather than to an edit tha
 exists, read the config — then either retarget it, or write the resolution in place and drop the
 pointer. When dropping one, say what happened to its subject and when: a bare deletion loses the
 fact that the work was completed, which is usually the only part still worth knowing.
+
+A reference in a memory store sits in Claude's projects folder. Where the folder is closed to you,
+don't change it by another route. Put the finding and the repair in your report.

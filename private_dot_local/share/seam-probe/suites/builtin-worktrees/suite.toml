@@ -11,19 +11,22 @@
 # read 2026-11-30), which only root writes, so a probe cannot set it; on a machine whose managed
 # settings already set it, the real settings carry it and the run measures that regime as well.
 #
-# Nothing here depends on a permission rule or on a flag a managed-only machine ignores
+# No step here needs a permission rule or a flag that a managed-only machine ignores
 # (`allowManagedPermissionRulesOnly: true` drops the rules in a --settings file and --allowedTools):
 # the commits are plain `git commit`, the fixture repository's own config switching signing off (a
 # `git -c` form asks for permission there, measured at one machine), and the enter-blocked plant
 # is a file in the fixture, not a deny rule. A machine whose managed rules leave a session blocked
 # is refused by seam-probe before any session starts.
+#
+# The installed settings may deny `ExitWorktree(action:remove)`. The remove arms of enter-exit read
+# them and then expect the refusal, not the removal.
 suite = "builtin-worktrees"
 description = "EnterWorktree, ExitWorktree and isolated subagents with worktrunk and every hook off"
 
 [[case]]
 id = "enter-exit"
-question = "With worktrunk's plugin and every hook off, in a plain and an admin-required sandbox: does EnterWorktree by name create a worktree at <repo>/.claude/worktrees/<name> the session can commit in; does EnterWorktree by path enter an existing worktree there; does ExitWorktree keep leave the worktree and return the session to the repository root; and does ExitWorktree remove delete a clean worktree and its branch after a sandboxed command has run in it?"
-relies = "name: git lists a worktree at <repo>/.claude/worktrees/sp-name holding the session's commit. keep: after ExitWorktree keep it is still listed and on disk, and the session's next command runs at the repository root. path: the session's commit is on the pre-made worktree's HEAD. remove: after one sandboxed `git status --short` in it, ExitWorktree remove leaves no worktree at <repo>/.claude/worktrees/sp-rm, no directory, and no branch worktree-sp-rm."
+question = "With worktrunk's plugin and every hook off, in a plain and an admin-required sandbox: does EnterWorktree by name create a worktree at <repo>/.claude/worktrees/<name> the session can commit in; does EnterWorktree by path enter an existing worktree there; does ExitWorktree keep leave the worktree and return the session to the repository root; and does ExitWorktree remove delete a clean worktree and its branch after a sandboxed command has run in it, or, where the installed settings deny ExitWorktree(action:remove), does the rule refuse it?"
+relies = "name: git lists a worktree at <repo>/.claude/worktrees/sp-name holding the session's commit. keep: after ExitWorktree keep it is still listed and on disk, and the session's next command runs at the repository root. path: the session's commit is on the pre-made worktree's HEAD. remove: after one sandboxed `git status --short` in it, ExitWorktree remove leaves no worktree at <repo>/.claude/worktrees/sp-rm, no directory, and no branch worktree-sp-rm. Where the installed settings deny ExitWorktree(action:remove): a permission rule refuses the call, and all three are still there."
 bears-on = "relying on Claude Code's built-in worktree tools where worktrunk and custom hooks are unavailable (a managed machine), and the skills' text on EnterWorktree and ExitWorktree"
 regimes = ["real"]
 script = "enter-exit.sh"

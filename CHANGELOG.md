@@ -30,6 +30,17 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (a note no longer goes into Claude Code's memory store; ACTION)
+
+Skill `recording-what-you-learn` no longer sends a `promote--<slug>.md` note to the memory store. A
+session that can't write the right home puts the note in its report or its handoff, with the
+destination and the reason. `memory-doctor`, `fleet-repo` and two other skills now say what to do
+where a domain's settings close Claude's projects folder to the file tools.
+
+**ACTION:** if your private layer has a hook on memory writes, remove `promote--` from its refusal
+text and from what it lets through. Take each `promote--*.md` file already in a store to its
+destination. Do both before a permission rule denies the store to the file tools.
+
 ## 2026-12-24 (`fleet-slot` recorded `mean_cores` 0.0 for held runs; don't use those figures)
 
 - **Don't use the `mean_cores` of a held run** (`share-end` with `hold` true) recorded before this

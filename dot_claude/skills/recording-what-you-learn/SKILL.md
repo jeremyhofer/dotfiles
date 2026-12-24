@@ -1,6 +1,6 @@
 ---
 name: recording-what-you-learn
-description: Use when about to save something learned for later — a correction from the user, a gotcha, a decision, a preference, a fact about a tool or machine, "remember this", "note that for next time" — and BEFORE writing any file into Claude Code's auto-memory store (the per-project `memory/` directory under `~/.claude`). Also fires when a `memory-placement` hook refuses a memory write. Covers why the memory store is the wrong home, where each kind of learning belongs instead, the one in-flight form the store still accepts, and why correcting an existing memory is still right.
+description: Use when about to save something learned for a future session — a correction from the user, a gotcha, a decision, a preference, a fact about a tool or machine, "remember this", "note that for next time" — and BEFORE writing any file into Claude Code's auto-memory store (the per-project `memory/` directory under `~/.claude`). Also fires when a `memory-placement` hook refuses a memory write. Covers why the memory store is the wrong home, where each kind of learning belongs instead, where a note goes when this session cannot write its home, and what to do about a memory that is now wrong.
 ---
 
 # Recording what you learn: put it where the next session will read it
@@ -38,18 +38,23 @@ Two tests before writing:
 **Write it into the home now**, in the same sitting, as a normal change to that repository. If the
 repository has a commit or review process, the learning goes through it like any other change.
 
-## The one form the store still accepts: in flight
+## When you can't write the home
 
-Sometimes the right home needs someone else's approval or write access, and you cannot reach them
-now. Then write `promote--<slug>.md` in the memory store, and name the destination and the reason
-inside it. Whoever owns that home collects it from there. This is a handover, not a place to keep
-things: it is done when the destination has it.
+The right home may need someone else's approval, or this session may be unable to write it. Then put
+the note in your report or your handoff. Name its destination, and the reason you didn't write it
+there. The reader of the report takes it to the destination. Don't save it in the memory store, even
+for a short time. The note is done when the destination has it.
 
-## Correcting an existing memory is still right
+## A memory that is now wrong
 
-When a change you make falsifies something an existing memory says, correct that memory in the
-same sitting. A stale memory misleads every session that loads it. Creating new memories is the
-only thing to avoid; fixing old ones is not.
+A change you make can falsify something a memory says. That memory then misleads every session that
+loads it. Fix it in the same sitting:
+
+- Where the folder is open to your file tools, correct that memory.
+- Where the folder is closed, don't write it by another route, such as a shell command. Put the file
+  name, the false statement and the correction in your report or your handoff.
+
+Don't create a memory to hold a correction.
 
 ## A private layer, if this machine has one
 

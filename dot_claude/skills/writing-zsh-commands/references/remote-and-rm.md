@@ -36,3 +36,4 @@ assumption the check exists to refuse, so do not argue with it. In order of pref
 `set -u` does not cover it: it catches an unset variable, not an empty one.
 
 If an edit removed lines you need, look in `~/.claude/projects`. Each session's record there keeps them.
+Where the folder is closed to you, don't read it by another route: say which lines are lost.

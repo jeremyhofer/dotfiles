@@ -35,7 +35,7 @@ running on a new or managed machine:
 | Suite and case | What it answers | Run it when |
 | --- | --- | --- |
 | `shared-repo-seats nested-grants` | which settings layers grant which seat sandbox writes, for seats at a repository's root and in its subdirectories, in a plain and an admin-required sandbox | before relying on a repository settings file or a launch file to grant a seat |
-| `builtin-worktrees enter-exit` | whether `EnterWorktree` (by name and by path) and `ExitWorktree` (keep and remove) work with worktrunk and every hook off | a machine whose policy allows no custom hooks |
+| `builtin-worktrees enter-exit` | whether `EnterWorktree` (by name and by path) and `ExitWorktree` (keep and remove) work with worktrunk and every hook off. Where a rule denies `remove`: whether it refuses (below) | a machine whose policy allows no custom hooks |
 | `builtin-worktrees subagent` | whether a subagent with `isolation: "worktree"` gets its own worktree and can commit there | the same |
 | `shared-repo-seats overlap-lists` | what the sandbox lets a session do with a folder that is in more than one of `allowWrite`, `denyRead` and `denyWrite`; see the section below | before a seat's write folder may also be a path its sessions must not read |
 | `shared-repo-seats deny-missing` | what the sandbox does with a `denyWrite` entry for a missing `<repo>/.git/commondir`: can a session create it, and does git still work. Its arm `present` asks the same of a file that is already there; see below | before a seat's settings deny a path under a repository's `.git` |
@@ -68,6 +68,24 @@ the agents listing (`seam-probe evidence listed`), else the arm is INCONCLUSIVE.
 Every case but `no-symlink` starts Claude Code sessions, so it is refused inside one: run it from a
 plain terminal. Each takes the minutes its `minutes` key declares; `bootstrap-timeout` is `heavy` and
 waits for the timing slot.
+
+## Reading the `remove` arms of `enter-exit`
+
+A domain may deny the removal with the permission rule `ExitWorktree(action:remove)`. The arms
+`plain-remove` and `admin-remove` therefore read the installed settings first, with
+`seam-probe evidence deny-rule 'ExitWorktree(action:remove)'`. It reads the managed settings files, the
+server-managed settings cache, on macOS a configuration profile, and the user's `settings.json`. The
+list of paths is under "Before the first run" below. It does not read the user file where
+`allowManagedPermissionRulesOnly: true` makes Claude Code ignore it.
+
+| The installed settings | What the arm reads |
+| --- | --- |
+| hold no such rule | PASS: `ExitWorktree remove` left no worktree, directory or branch |
+| hold the rule | PASS: the transcript shows a permission rule refusing the `remove` call, and the worktree, directory and branch are still there. FAIL: any of the three is gone, or no `remove` call was made. INCONCLUSIVE: the call failed for another reason |
+| cannot be read | INCONCLUSIVE |
+
+The plant `remove-kept` turns its arm red with the rule and without it. So does `keep-removed`: with the
+rule, its `remove` is refused, so the session never returns to the repository root.
 
 ## Reading `deny-missing`
 

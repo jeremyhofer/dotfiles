@@ -739,6 +739,17 @@ if "--bg" in argv:
         hooks_on = not settings.get("disableAllHooks")
         sandbox_on = settings.get("sandbox", {}).get("enabled", True)
         denied = [] if managed else settings.get("permissions", {}).get("deny", [])
+        def remove_denied():
+            # ExitWorktree(action:remove) in the installed settings a test wrote: the managed files, and
+            # the user's own unless managed-only. A file that is no JSON object holds no rule here.
+            d = Path(os.environ["SEAM_PROBE_MANAGED_SETTINGS_DIR"])
+            files = [d / "managed-settings.json", *d.glob("managed-settings.d/*.json")]
+            if not managed: files.append(Path(os.environ["CLAUDE_CONFIG_DIR"]) / "settings.json")
+            for f in files:
+                try: rules = json.loads(f.read_text())["permissions"]["deny"]
+                except (OSError, ValueError, KeyError, TypeError): continue
+                if "ExitWorktree(action:remove)" in rules: return True
+            return False
         def g(*a, where=None):
             return subprocess.run([shutil.which("git"), "-C", str(where or here), *a], capture_output=True, text=True)
         # With worktrunk's plugin on (the default), a worktree is made by its hook, which runs the
@@ -847,6 +858,14 @@ if "--bg" in argv:
                 if not entered[0]:
                     call(tname, inp, "No worktree session is active"); continue
                 wtp, made = entered[0]
+                if inp["action"] == "remove":
+                    # FAKE_BW_REMOVE_ERROR: the call fails with this result and removes nothing.
+                    # FAKE_BW_DENY_IGNORED: an installed deny rule does not stop the call.
+                    error = os.environ.get("FAKE_BW_REMOVE_ERROR")
+                    if not error and remove_denied() and not os.environ.get("FAKE_BW_DENY_IGNORED"):
+                        error = f"Permission to use {tname} has been denied."
+                    if error:
+                        call(tname, inp, error, True); continue
                 if inp["action"] == "remove" and made:
                     dirty = g("status", "--porcelain", where=wtp).stdout.strip()
                     ahead = g("log", "--format=%s", "origin/HEAD..HEAD", where=wtp).stdout.strip()

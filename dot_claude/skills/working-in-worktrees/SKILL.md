@@ -213,6 +213,8 @@ free a worktree whose branch holds work that isn't on the target. Stand where th
    Resolve every line in a worktree you made; in another session's, revert nothing you did not write.
 4. **Leave it (ExitWorktree `keep`, never its `remove`), then hand the removal over.** A session
    can't remove a worktree: `claude-worktree-hook` refuses it (why: `references/removing.md`).
+   A domain may also deny ExitWorktree's `remove` with the permission rule
+   `ExitWorktree(action:remove)`.
    The removal is the person's, run in their own terminal.
 
    **A removal list is due at a park, when a worktree that the seat made, in this session or an
