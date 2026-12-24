@@ -30,6 +30,22 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (`fleet-canonicals`: the roster is asked after a stop; `--stub` refuses earlier; nothing to do)
+
+Nothing to do.
+
+- After a stop, a closing verb asks the daemon roster for the session, and waits up to 15 seconds for
+  its entry to go. It keeps the row if the entry stays or the roster cannot be read.
+- `refresh --stub` no longer writes the stub and then refuses over a holder with no session id.
+- A stub that cannot be written is refused before any process is stopped.
+- A half-written pid record is read again, and seen before the stop. The output says when a process
+  ended but its row was kept.
+- The line for a live holder says what ends that state. A holder that is only in doubt is not called
+  live.
+- A refused `resume` printed a command with `fleet-canonicals` twice. It now runs.
+- One limit stands: where the request queue's script is missing, an unreadable pid record keeps no
+  row.
+
 ## 2026-12-23 (`fleet-canonicals`: advice that runs for its reader; two more reasons to keep a row; nothing to do)
 
 Nothing to do.

@@ -632,6 +632,19 @@ passes over a process under the session id of another listed row of the name. Wi
 and `refresh` replace the recorded handoff only once the seat is stopped. A live process of the row's own
 session keeps the row too, under any name, and is looked for again after the stop.
 
+After a stop, the daemon roster is asked for the row's session:
+
+- It does not list the session, or there is no roster: nothing is waited for.
+- It lists the session: the verb waits up to 15 seconds for the entry to go, then reads the pid
+  records again.
+- The entry stays, or the roster cannot be read: the row is kept. The line says that the process
+  ended, and names `claude rm <id>`.
+
+A pid record that cannot be read is read again for a moment. It is looked for before anything is
+stopped. A process that only the estimate from `startedAt` calls another program's keeps the row, and
+the line says that this is a doubt. With `--stub`, a stub that cannot be written is refused before
+any stop. `refresh --stub` also refuses a live holder that has no session id.
+
 A row for which no process is found is not proof that it ended. Nor is a listed pid that was gone
 before the stop. Such a row is deleted only when both hold:
 
@@ -639,13 +652,14 @@ before the stop. Such a row is deleted only when both hold:
 - The daemon roster, where there is one, was read and lists no worker for the session.
 
 A row kept for the roster names `claude rm <id>`, to run once you have seen that the session does not
-run. A row kept for an unreadable pid record says what to do with the file.
+run. A row kept for an unreadable pid record says what to do with the file. A row kept for a live
+holder says to run the verb again once that process has ended by itself.
 
 A closing verb cannot see these:
 
 - A session with no pid record, on a machine with no daemon roster.
 - A process whose record names another seat or none, under another session id.
-- A second process of a session with no pid record, where the verb stopped the first.
+- An unreadable pid record, where the request queue's script is missing.
 - A process that starts after the last look and before `claude rm`.
 
 `dedupe` exit codes, so that a zero is safe to read as done:
