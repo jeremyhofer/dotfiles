@@ -144,6 +144,22 @@ def test_the_other_verbs_still_treat_an_omitted_seat_as_running(fleet):
         assert r.status != 0 and "request %s %s" % (verb, SEAT) in r.out, r.out
 
 
+@pytest.mark.parametrize("extra, want", [
+    ({"waitingFor": "permission prompt"}, "  blocked 0m: permission prompt"),
+    ({}, "  blocked 0m, no reason recorded"),
+], ids=["with-a-reason", "without"])
+def test_a_waiting_record_reaches_a_sandboxed_status(fleet, extra, want):
+    """The whole way: the pid record, the snapshot taken outside every sandbox, then `status` inside one,
+    whose list omits the seat."""
+    at = int(time.time())
+    fleet.live_row("11111111", SEAT, "blocked", "s-a")
+    record(fleet, "waiting", at=at, **extra)
+    assert snap(fleet, at=at)["activity"] == "blocked"
+    fleet.agents.write_text("[]")
+    r, line = sandboxed_status(fleet)
+    assert line.split()[1] == "OK" and line.endswith(want), r.out
+
+
 # ================================================================= the rules, first match wins
 
 def test_no_live_record_is_unknown(fleet):
@@ -589,7 +605,9 @@ def shown(fleet, age=5, state="live", **seat):
     ("tasks", 5, {}, "  tasks 5m"),
     ("working", 0, {}, "  working 0m"),
     ("blocked", 12, {"waitingFor": "permission prompt"}, "  blocked 12m: permission prompt"),
-    ("blocked", 12, {}, "  blocked 12m"),
+    ("blocked", 12, {}, "  blocked 12m, no reason recorded"),
+    ("blocked", 12, {"waitingFor": " \n"}, "  blocked 12m, no reason recorded"),
+    ("blocked", 12, {"waitingFor": 7}, "  blocked 12m, no reason recorded"),
     ("unknown", 3, {}, "  activity ?"),
 ])
 def test_status_shows_a_live_seats_activity(fleet, activity, minutes, extra, want):

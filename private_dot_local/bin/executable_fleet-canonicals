@@ -2505,8 +2505,11 @@ def activity_suffix(name: str) -> str:
     q = queue_module()
     if activity == "idle" and q is not None:
         return text + q.idle_suffix(name, seat)
-    waiting = q.one_line(seat.get("waitingFor")) if activity == "blocked" and q is not None else ""
-    return text + ": " + waiting if waiting else text
+    if activity != "blocked" or q is None:
+        return text
+    # Without a `waitingFor` nothing says a prompt or a question is open, so the line claims neither.
+    waiting = q.one_line(seat.get("waitingFor"))
+    return text + ": " + waiting if waiting else text + ", no reason recorded"
 
 
 def tasks_notice(names: list, rows, verb: str) -> None:
