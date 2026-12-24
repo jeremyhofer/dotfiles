@@ -141,9 +141,11 @@ Each acts on the list of live sessions, and inside a session's sandbox that list
   autostart off (`canonicalAutostart`; shown `off (on demand)`). An unknown name is refused, not
   treated as "no filter".
 - `down [--dry-run] <name>... | --all`: stop and delete the rows (transcripts kept, so resumable).
+  A process that refuses the signal, or outlives TERM and KILL, keeps its row, under every closing
+  verb. `down`, `refresh`, `dedupe` and `resume --fork` refuse in a sandbox unless `--dry-run`.
 - `dedupe [--dry-run] [<name>]`: one session per name, keeping the newest. Exit 1 means a duplicate
-  was found and not closed (its row would not delete, or it is the session running dedupe); only exit 0
-  means none remain.
+  was found and not closed. Its process may still run, its row would not delete, or it is the session
+  running dedupe. Only exit 0 means none remain.
 - `resume <name> [--dry-run] [--fork] [--prompt TEXT]`: bring a canonical back **from its own
   transcript** when it was never parked (its handoff predates the work). When it did park, use
   `refresh`, which reads the handoff. **Any flag passed with a `claude --bg --resume` wake starts a

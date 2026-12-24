@@ -30,6 +30,17 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (`fleet-canonicals`: a session that may still run keeps its row; closing verbs refuse in a sandbox; nothing to do)
+
+Nothing to do.
+
+A process that refused the signal read as ended, and its row was deleted while it ran. So did a
+process that outlived TERM and KILL. Both now keep the row, and the line says where to close it from.
+
+`down`, `refresh`, `dedupe` and `resume --fork` now refuse inside a sandbox, unless `--dry-run`. A
+sandbox cannot see another session's process, so a running one read as ended. Run them from a
+terminal, or for `down` and `refresh` use `fleet-canonicals request`.
+
 ## 2026-12-23 (`fleet-canonicals`: `up` updates the checkout before the handoff check, not after it; nothing to do)
 
 Nothing to do.

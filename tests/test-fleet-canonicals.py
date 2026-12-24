@@ -5157,8 +5157,8 @@ def test_down_keeps_the_temp_root_and_fails_when_the_process_is_not_shown_to_hav
         fx.ftd_from(fx.agents("deaf-row.json", [{"sessionId": "stop-sess", "startedAt": 1}]))
         r = fx.run("down", "stop-canonical", env={"FLEET_STATE": state, "FLEET_TMPROOT_PREFIX": prefix,
                                                   "FLEET_CLAUDE_CMD": rm, "FLEET_AGENTS_JSON_CMD": agents})
-        chk(proc.poll() is None and removed.exists(), "TERM only, and the row deleted as before", r.out)
-        chk(root.is_dir() and "keeping stop-canonical's temp root" in r.out, "the live process keeps its temp root", r.out)
+        chk(proc.poll() is None and not removed.exists(), "TERM only, and the row of a process still there is kept", r.out)
+        chk(root.is_dir() and "still running" in r.out, "the live process keeps its temp root", r.out)
         chk(r.rc == 1 and "1 session(s) found and not stopped" in r.out, "down does not exit 0", "rc=%s: %s" % (r.rc, r.out))
     finally:
         proc.kill()
@@ -5841,3 +5841,138 @@ def test_the_queue_counts_a_doubted_process_only_beside_its_listed_session(fx):
         chk(res["unlisted"] == [] and res["snapshot"] == [[proc.pid], [], [proc.pid]], "a leftover record, unless a row shows it or the listing is unread", str(res))
         chk("still holds" in (res["gone"] or "") and res["statuses"] == ["idle"], "beside its row it may still run", str(res))
         chk(res["clean"] == ["beta-canonical"], "and clean keeps its temp root either way", str(res))
+
+
+# ---- a process that may still live never loses its row ----------------------------------------------------------
+# The tool runs under a wrapper that stands between it and os.kill. For a pid in TEST_REFUSE_PIDS every signal,
+# 0 included, is refused as a sandbox or another user's process refuses it (EPERM). For a pid in TEST_DEAF_PIDS
+# TERM and KILL are swallowed, so the process lives on after both. No other pid is touched.
+
+SIGNAL_WRAPPER = """#!%s
+import os, runpy, sys
+real = os.kill
+refused = {int(p) for p in os.environ.get("TEST_REFUSE_PIDS", "").split()}
+deaf = {int(p) for p in os.environ.get("TEST_DEAF_PIDS", "").split()}
+
+
+def kill(pid, sig):
+    if pid in refused:
+        raise PermissionError(1, "Operation not permitted")
+    if pid in deaf and sig:
+        return
+    real(pid, sig)
+
+
+os.kill = kill
+tool = os.environ["TEST_WRAPPED_TOOL"]
+sys.argv[0] = tool
+runpy.run_path(tool, run_name="__main__")
+"""
+
+
+def wrapped(fx):
+    """(tool, environment) that run the tool under SIGNAL_WRAPPER."""
+    w = fx.T / "signal-wrapper"
+    w.write_text(SIGNAL_WRAPPER % sys.executable)
+    w.chmod(0o755)
+    return w, {"TEST_WRAPPED_TOOL": str(TOOL), "FLEET_CANONICALS_QUEUE": str(TOOL.parent / "executable_fleet-canonicals-queue")}
+
+
+def close_case(fx, verb, pid):
+    """A listing in which VERB closes the row `aaa1`, whose process is PID; returns (arguments, environment)."""
+    (fx.ftd / "proj" / "aaa1-transcript.jsonl").write_text('{"type":"user","timestamp":"2026-01-01T00:00:00.000Z"}\n')
+    rows = [{"pid": pid, "id": "aaa1", "cwd": str(fx.T), "name": "alpha-canonical", "sessionId": "s1", "startedAt": 1000}]
+    env = dict(rost(fx))
+    if verb == "dedupe":
+        rows.append({"pid": P6, "id": "new1", "cwd": "/x", "name": "alpha-canonical", "sessionId": "s9", "startedAt": 9000})
+    listing = fx.agents("close.json", rows)
+    fx.ftd_from(listing)
+    fx.pointer(fx.state, "alpha-canonical", fx.hdoc("alpha-handoff.md"), fx.now)
+    env["FLEET_AGENTS_JSON_CMD"] = fx.cat(listing)
+    return (verb, "alpha-canonical"), env
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_refused_signal_keeps_the_row(fx, verb):
+    tool, wenv = wrapped(fx)
+    args, env = close_case(fx, verb, P1)
+    r = fx.run(*args, tool=tool, env=dict(env, TEST_REFUSE_PIDS=str(P1), **wenv))
+    chk("rm aaa1" not in fx.launches(), "%s deletes no row of a process that refused the signal" % verb, r.out)
+    chk(r.rc != 0 and "still running" in r.out and "from a terminal" in r.out, "%s says so and where to run it" % verb,
+        "rc=%s: %s" % (r.rc, r.out))
+    if verb != "dedupe":
+        chk("fleet-canonicals request %s alpha-canonical" % verb in r.out, "it names the request queue's runner", r.out)
+    if verb == "refresh":
+        chk("NOT launching" in r.out and "--bg" not in fx.launches(), "refresh starts nothing beside it", r.out)
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_process_that_lives_on_after_term_and_kill_keeps_its_row(fx, verb):
+    tool, wenv = wrapped(fx)
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "other-name", "s1")
+        args, env = close_case(fx, verb, proc.pid)
+        r = fx.run(*args, tool=tool, env=dict(env, TEST_DEAF_PIDS=str(proc.pid), **wenv))
+        chk(proc.poll() is None, "the process is still there (control)", r.out)
+    chk("sending KILL" in r.out, "KILL was tried", r.out)
+    chk("rm aaa1" not in fx.launches() and r.rc != 0 and "still running" in r.out,
+        "%s keeps the row of a process that outlived TERM and KILL" % verb, "rc=%s: %s" % (r.rc, r.out))
+
+
+SLOW_TO_END = "import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *a: (time.sleep(1.5), sys.exit(0)))\n" \
+              "print('ready', flush=True)\ntime.sleep(60)\n"
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down"])
+def test_a_process_that_ends_between_two_polls_loses_its_row(fx, verb):
+    proc = subprocess.Popen([sys.executable, "-c", SLOW_TO_END], stdout=subprocess.PIPE, text=True)
+    try:
+        assert proc.stdout.readline() == "ready\n"
+        threading.Thread(target=proc.wait, daemon=True).start()
+        args, env = close_case(fx, verb, proc.pid)
+        r = fx.run(*args, env=env)
+    finally:
+        proc.kill()
+    chk(r.rc == 0 and "rm aaa1" in fx.launches(), "%s deletes the row once the process has ended" % verb,
+        "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_resume_reads_a_process_that_refuses_signals_as_running(fx):
+    tool, wenv = wrapped(fx)
+    args, env = close_case(fx, "down", P1)
+    r = fx.run("resume", "alpha-canonical", "--dry-run", tool=tool, env=dict(env, TEST_REFUSE_PIDS=str(P1), **wenv))
+    chk("already running" in r.out and "would wake" not in r.out, "resume wakes nothing beside it", r.out)
+
+
+def test_the_fork_s_close_keeps_the_row_of_a_process_that_refuses_the_signal(fx, rs):
+    tool, wenv = wrapped(fx)
+    _verb, live, all_ = rs.after_fork()
+    rs.arm(("fork", live, all_ + [rs.row("b2b2b2b2", P2, 1000)]))
+    env = {"FLEET_ROOT": rs.leak.dir, "FLEET_RECORD": rs.leak.rec, "FLEET_STATE": rs.leak.st, "PIDDIR": fx.pids,
+           "FLEET_CLAUDE_CMD": rs.d / "resume-stub", "LEAKDIR": rs.d, "FLEET_RESUME_WAIT": "0", "FLEET_REMOTE_CONTROL": "",
+           "FLEET_AGENTS_JSON_CMD": "cat %s" % (rs.d / "live.json"), "FLEET_AGENTS_JSON_ALL_CMD": "cat %s" % (rs.d / "all.json")}
+    (rs.d / "calls.log").write_text("")
+    r = fx.run("resume", "one-canonical", "--fork", tool=tool, env=dict(env, TEST_REFUSE_PIDS=str(P2), **wenv))
+    calls = rs.calls()
+    chk("rm: rm b2b2b2b2" not in calls, "the row is kept", "%s / %s" % (calls, r.out))
+    chk("still running" in r.out and "from a terminal" in r.out, "and the line says where to close it", r.out)
+    chk("rm: rm a1a1a1a1" in calls, "control: the other old row is closed", "%s / %s" % (calls, r.out))
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh", "resume"])
+def test_from_a_sandbox_a_closing_verb_refuses_before_it_acts(fx, verb):
+    # A sandbox with its own process list answers ESRCH for a live process outside it, so `claude rm` would be next.
+    args, env = close_case(fx, "dedupe" if verb == "dedupe" else "down", P1)
+    args = {"dedupe": args, "down": args, "refresh": ("refresh", "alpha-canonical"),
+            "resume": ("resume", "alpha-canonical", "--fork")}[verb]
+    (fx.proc / "1").mkdir()
+    (fx.proc / "1" / "comm").write_text("bwrap\n")
+    if verb == "resume":        # a seat the snapshot reads dead passes resume's own check of the snapshot
+        (fx.T / "sessions.json").write_text(json.dumps(
+            {"version": 1, "takenAt": fx.now, "seats": {"alpha-canonical": {"state": "dead", "why": "x"}}}))
+    r = fx.run(*args, env=env)
+    chk(r.rc != 0 and "sandbox" in r.out and "terminal" in r.out and fx.launches() == "",
+        "%s refuses in a sandbox, having called nothing" % verb, "rc=%s: %s" % (r.rc, r.out))
+    if verb != "dedupe":
+        r = fx.run(*args, "--dry-run", env=env)
+        chk("refused in a sandbox" not in r.out and fx.launches() == "", "%s --dry-run still works there" % verb, r.out)

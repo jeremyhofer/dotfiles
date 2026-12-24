@@ -204,7 +204,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
       reported as a copy, with nothing closed and no step named that would close the original
       (`down <name>` stops every row of the name). --fork is the deliberate copy: a new session
       id, the transcript copied, carrying every option `up` passes (name, Remote Control, the
-      model, context flags, a new scratch root); closing the old rows is part of --fork. A
+      model, context flags, a new scratch root); closing the old rows is part of --fork, under
+      the rules of `down` for a row whose process may still run, and so --fork is refused in a
+      sandbox (--dry-run runs). A process that refuses signals counts as running. A
       seat with a listed row whose id is not a string (a missing or null id counts) is
       refused, wake, fork and dry run alike: such an id cannot be told from another row's, a
       glob for its transcript can match another seat's, and it cannot be closed by id. This
@@ -283,10 +285,15 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     Ending the session that HOLDS a name requires a handoff recorded after
                     that session started (see the gate below), except an ad hoc session the
                     request queue's audit records launching, which has no successor to read one.
+                    A row is deleted only once its process is gone, a zombie, or another's by its
+                    start time. A process that refuses the signal, or lives on after TERM and KILL,
+                    keeps its row, and the line says where to close it from.
                     Exit 1: a session was found and may still run (its process is not shown to have
-                    ended, or started after the session did, and then nothing is signaled); its temp
-                    root is kept. A stopped session whose row `claude rm` cannot delete is reported
-                    and exits 0.
+                    ended, or started after the session did, and then nothing is signaled); its row
+                    and temp root are kept. A stopped session whose row `claude rm` cannot delete is
+                    reported and exits 0.
+                    In a sandbox, `down`, `refresh`, `dedupe` and `resume --fork` refuse before they
+                    act, since a sandbox that cannot see a process reads it as ended; --dry-run runs.
                     Run from a terminal, `down` and `refresh` first name each seat that runs work of its
                     own, which they end (`tasks <name> ...`): its process record says `shell` (a
                     background command), or its turn has ended and its subagent or command still runs.
@@ -295,7 +302,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     verifying BETWEEN the halves that its row really went away. Pre-flights
                     the declared launch before stopping anything, so a name it cannot start
                     is a name it will not stop. Refuses when the target is the session you
-                    are running it from. A name that is NOT running is launched rather than
+                    are running it from, and, like `down`, inside a sandbox. A session that it could
+                    not stop keeps its row, and nothing is started. A name that is NOT running is
+                    launched rather than
                     refused -- the handoff gate still applies (run once, here; `up` skips its
                     own for this call), never a way around it.
                     It checks the handoff, stops the session, and only then updates the checkout,
@@ -425,8 +434,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     enforce one session per canonical name, keeping the newest: stop the
                     older process(es), then delete their rows (transcripts are kept).
                     Exit 0: no duplicate, or every one closed (also a dry run). Exit 1: a
-                    duplicate was found and not closed (its row would not delete, or it is
-                    the session dedupe runs inside); the output names it. Exit 2: usage.
+                    duplicate was found and not closed (its process may still run, as under
+                    `down`, its row would not delete, or it is the session dedupe runs inside);
+                    the output names it. Exit 2: usage, or a run in a sandbox without --dry-run.
                     With <name>, act on that canonical ONLY -- the rest of the fleet is
                     left alone. An unknown name is refused rather than reported as
                     "0 target(s)", which would read as clean.
@@ -3565,19 +3575,28 @@ def self_pid_from_rows(rows) -> str:
     return ""
 
 
-def signal_pid(pid: str, sig: int) -> bool:
-    """`kill -SIG PID`, quietly: True when the signal was sent. A pid below 2 is never signaled: 0 would
-    reach the caller's own process group (`kill 0`) and 1 is init, and no session is either, so a row or
-    record naming one is wrong, not a process to stop."""
+def send_signal(pid: str, sig: int) -> str:
+    """`kill -SIG PID`, quietly: "sent"; "gone" when there is no such process (ESRCH); "refused" when one may be
+    there and this process may not signal it (EPERM, and any other failure, which shows no absence). A pid below 2
+    is never signaled: 0 would reach the caller's own process group (`kill 0`) and 1 is init, and no session is
+    either, so a row or record naming one is wrong, not a process to stop: "gone"."""
     if not re.fullmatch(r"[0-9]+", pid or ""):
-        return False
+        return "gone"
     if int(pid) < 2:
-        return False
+        return "gone"
     try:
         os.kill(int(pid), sig)
-    except (OSError, OverflowError, ValueError):
-        return False
-    return True
+    except (ProcessLookupError, OverflowError, ValueError):
+        return "gone"
+    except OSError:
+        return "refused"
+    return "sent"
+
+
+def signal_pid(pid: str, sig: int) -> bool:
+    """send_signal, asked whether a process is there: False only when it is gone. With SIG 0 this is "does it
+    run?", and a process that refuses the signal does."""
+    return send_signal(pid, sig) != "gone"
 
 
 def proc_start(pid: str) -> str:
@@ -3732,6 +3751,19 @@ def self_row_ids(rows) -> set:
             if isinstance(r, dict) and r.get("sessionId") == sid and isinstance(r.get("id"), str) and r.get("id")}
 
 
+def refuse_closing_in_sandbox(verb: str, name: str) -> None:
+    """Die before VERB acts, inside a sandbox. A sandbox with its own process list answers "no such process"
+    for every process outside it, so a running session would read as ended and `claude rm` would delete its
+    row."""
+    if not in_sandbox():
+        return
+    requested = {"down": "down", "refresh": "refresh"}.get(verb.split()[0])
+    die("%s: refused in a sandbox, which cannot see another session's process: a running session would read as "
+        "ended, and its row would be deleted. Nothing was done.\n  Run it from a terminal%s"
+        % (verb, ", or ask the request queue's runner: fleet-canonicals request %s %s --reason '<why>'"
+           % (requested, name or "<name>") if requested else ""))
+
+
 # By name, the (pid, start time) of each process close_one could not show to have ended: rm_tmproot
 # keeps that name's temp root while one of them still runs.
 NOT_ENDED: dict = {}
@@ -3766,6 +3798,16 @@ def has_ended(pid: str, start: str) -> bool:
     return bool(current) and current != start
 
 
+def where_to_close(name: str, verb: str) -> str:
+    """Where a session this process cannot stop is to be closed from: a terminal, and for `down` and `refresh`
+    the request queue's runner too (it takes no `dedupe`)."""
+    requested = {"stop": "down", "refresh": "refresh"}.get(verb)
+    if requested is None:
+        return "Close it from a terminal"
+    return ("Run it from a terminal, or ask the request queue's runner: fleet-canonicals request %s %s --reason "
+            "'<why>'" % (requested, name))
+
+
 def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing"):
     """Stop a session's process (TERM, five one-second polls, then KILL), then delete its row.
     BOTH halves are required: a TERMed session leaves the default listing but stays in `--all` as a
@@ -3773,7 +3815,8 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
     the transcript, so the session stays resumable. True when the process has ended and the row was
     deleted (a dry run closes nothing and answers True: it is not a failure to close). None when the
     process has ended and `claude rm` failed. False when the session may still run: a process not
-    shown to have ended, or one DOUBTED, which gets no signal and keeps its row.
+    shown to have ended, or one DOUBTED, which gets no signal. Either keeps its row: `claude rm` runs
+    only once the process is gone, a zombie, or another's by its start time.
 
     A pid is reused once its process has ended, so the start time is read right before each signal. A
     pid whose start time changed is another process's: the session's has ended. Where the start time
@@ -3801,25 +3844,33 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
     def ended() -> bool:
         return has_ended(pid, start)
 
+    refused = False
     if seen and now and seen != now:
         out("  not signaling pid %s: it now belongs to another process; the session's own has ended\n" % pid)
     elif pid:
-        signal_pid(pid, signal.SIGTERM)
-    for _ in range(5):
+        refused = send_signal(pid, signal.SIGTERM) == "refused"
+    for _ in range(0 if refused else 5):    # nothing was sent, so there is nothing to wait for
         if ended():
             break
         time.sleep(1)
-    if not ended():
+    if not refused and not ended():
         if start and proc_start(pid) == start:
             out("  did not exit on TERM after 5s; sending KILL\n")
-            signal_pid(pid, signal.SIGKILL)
-            for _ in range(50):     # a large process takes a moment to die
+            refused = send_signal(pid, signal.SIGKILL) == "refused"
+            for _ in range(0 if refused else 50):     # a large process takes a moment to die
                 if ended():
                     break
                 time.sleep(0.1)
         else:
             out("  did not exit on TERM after 5s; not sending KILL: its start time cannot be read, so it is "
                 "not shown to be the process that got TERM\n")
+    # The last look comes BEFORE `claude rm`: a row deleted under a running process cannot be put back.
+    if not ended():
+        NOT_ENDED.setdefault(name, []).append((pid, start))
+        out("  still running: pid %s %s. Its row %s is kept. %s\n"
+            % (pid, "refused the signal (this process may not stop it)" if refused else "is not shown to have ended",
+               ident or "(none)", where_to_close(name, verb)))
+        return False
     removed = True
     if ident:
         try:
@@ -3831,9 +3882,6 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
         if rc != 0:
             out("  could not delete row %s; it will still be listed under --all\n" % ident)
             removed = False
-    if not ended():
-        NOT_ENDED.setdefault(name, []).append((pid, start))
-        return False
     return True if removed else None
 
 
@@ -3924,6 +3972,8 @@ def cmd_dedupe(args: list) -> int:
     names = expected_names()
     if only and only not in names:
         die("dedupe: '%s' is not a canonical name; expected one of: %s" % (only, " ".join(names)))
+    if not dry:
+        refuse_closing_in_sandbox("dedupe", only)
     rows = agents_list(agents_all_cmd())
     if rows is None:
         rows = []           # the body's `die` ended only its command substitution (see the header)
@@ -5363,6 +5413,8 @@ def cmd_down(args: list) -> int:
         die("down: need a canonical name, or --all to stop every one (usage: down [--dry-run] <name>... | down [--dry-run] --all)")
     if wanted and all_ != 0:
         die("down: give names or --all, not both")
+    if not dry:
+        refuse_closing_in_sandbox("down", " ".join(wanted.split()) if len(wanted.split()) == 1 else "")
 
     rows = agents_json()
     if rows is None:
@@ -8589,6 +8641,8 @@ def cmd_refresh(args: list) -> int:
             "  --stub REPLACES the recorded handoff with a generated 'nothing to inherit' note.\n"
             "  --force KEEPS the recorded handoff and skips the freshness comparison.\n"
             "  Pick the one that matches which of the two is actually wrong.")
+    if not dry:
+        refuse_closing_in_sandbox("refresh", name)
 
     # (1) Pre-flight, and it is what makes the verb safe to reach for: if the name cannot be launched,
     # nothing is stopped and the fleet is exactly as it was.
@@ -8686,11 +8740,15 @@ def cmd_refresh(args: list) -> int:
     handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
     warn_if_worktree(name, gate_rows)
 
+    stayed = 0
     for line in rows_text.split("\n"):
         pid, ident = pid_id(line)
         if not pid and not ident:
             continue
-        close_one(name, pid, ident, dry, "refresh", "stopping")
+        if close_one(name, pid, ident, dry, "refresh", "stopping") is False:
+            stayed += 1
+    if stayed and dry != 1:
+        die("refresh: '%s' was not stopped (the line above says why); NOT launching a second one." % name)
 
     if dry == 1:
         out("would start %-20s %s\n" % (name, script))
@@ -8908,6 +8966,8 @@ def cmd_resume(args: list) -> int:
         i += 1
     if not name:
         die("resume: a canonical name is required (usage: resume <name> [--dry-run])")
+    if force_fork == 1 and not dry:     # a fork closes the rows it copied from; a wake closes none
+        refuse_closing_in_sandbox("resume --fork", name)
 
     # A sandboxed session's `kill -0` cannot see another session's process, so the snapshot (taken outside
     # every sandbox) is the second liveness signal: either one saying live refuses, before anything is woken

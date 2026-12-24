@@ -548,7 +548,9 @@ granted; a sandboxed `up` once failed with `EROFS` there. Stopping a session sig
 session's process, which a sandboxed shell may not be able to see. So `up`, `refresh`, `down`,
 `dedupe`, `resume`, `resume-at` and `clean` run from a plain terminal or from a session that runs the
 command outside its sandbox; do not grant `~/.claude` to make them fit. `clean` refuses inside the
-Linux sandbox by itself (below). A session inside its sandbox requests `up`, `down`, `refresh` or
+Linux sandbox by itself (below). Under any sandbox, `down`, `refresh`, `dedupe` and `resume --fork`
+refuse before they act. A sandbox with its own process list answers "no such process" for a
+process outside it, so a running session would read as ended and lose its row. `--dry-run` runs. A session inside its sandbox requests `up`, `down`, `refresh` or
 `resume` through the queue instead (below). `status`, `list`, `handoff`, `stage` and `place` run
 inside it.
 
@@ -579,9 +581,17 @@ workstation whose sandbox allows every socket, 2026-11-09 00:04, inside a sessio
 
 A refusal or a dry run changes nothing; none of the verbs was run for real.
 
-`dedupe` exits 0 when no duplicate remains (or on a dry run), 1 when it found one and did not close it
-(its row would not delete, or it is the session `dedupe` runs inside, which is never closed) and 2 on a usage
-error, so a zero is safe to read as done.
+A closing verb deletes a row only once its process is gone, a zombie, or another's by its start
+time. A process that refuses the signal, or lives on after TERM and KILL, keeps its row. The line
+says to close it from a terminal, and for `down` and `refresh` also names the request queue.
+`refresh` then starts nothing.
+
+`dedupe` exit codes, so that a zero is safe to read as done:
+
+- 0: no duplicate remains, or the run was a dry run.
+- 1: it found a duplicate and did not close it. Its process may still run, its row would not delete,
+  or it is the session `dedupe` runs inside, which is never closed.
+- 2: a usage error, or a run in a sandbox.
 
 So the verbs in the paragraph above stay the human's, run from a terminal, and a session's own
 `status` is a hint, never a finding: where it disagrees with the terminal, the terminal is right.
