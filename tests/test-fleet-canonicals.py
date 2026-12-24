@@ -279,6 +279,7 @@ class Fx:
             "FLEET_REQUESTS": str(T / "requests"),
             "FLEET_CLAUDE_CMD": str(w / "claude-stub"), "TMPROOT_LAUNCHLOG": str(self.launchlog),
             "FLEET_REPO_CMD": str(w / "fleet-repo-stub"),
+            "FLEET_HELP_TEXT": str(BIN.parent / "share" / "fleet-canonicals" / "help.txt"),
             "FLEET_AGENTS_JSON_CMD": "cat %s" % (T / "agents.json"),
             # No sandbox-lock tool: the machine's own is never asked (a case that wants one sets it).
             "SANDBOX_LOCK_CMD": str(T / "no-sandbox-lock"),
@@ -416,6 +417,14 @@ def fx(tmp_path, world):
     # HOME (a cache, a state file) would leave something here: nothing may.
     left = sorted(str(p.relative_to(f.T / "home")) for p in (f.T / "home").rglob("*"))
     assert not left, "a case wrote under its HOME: %s" % left
+
+
+@pytest.mark.parametrize("args", [("list",), ("status",), ("refresh", "--dry-run", "alpha-canonical")])
+def test_the_verbs_work_without_the_help_text(fx, args):
+    there = fx.run(*args)
+    r = fx.run(*args, env={"FLEET_HELP_TEXT": fx.T / "no-help.txt"})
+    chk((r.rc, r.out) == (there.rc, there.out), "%s is the same without the file" % args[0],
+        "with: rc=%s %s / without: rc=%s %s" % (there.rc, there.out, r.rc, r.out))
 
 
 # ============================================================================== the roster and dedupe
@@ -6316,6 +6325,14 @@ def test_the_fork_s_close_keeps_a_row_whose_process_cannot_be_found(fx, rs, how)
     rs.arm(("fork", live, all_ + [rs.row("b2b2b2b2", None, 1000, sid="s1")]))
     with fx.sleeper() as (proc,):
         more, named = unfindable(fx, how, proc.pid)
+        # A record that does not parse and reads as written after the snapshot refuses the fork before it starts,
+        # which is not the close under test. So the record is dated before the snapshot here, whatever second the
+        # snapshot and the record were written in.
+        taken = int(time.time())
+        (fx.T / "sessions.json").write_text(json.dumps({"version": 1, "takenAt": taken, "seats": {}}))
+        record = fx.pids / ("%s.json" % proc.pid)
+        if record.exists():     # the roster cases leave none
+            os.utime(record, (taken - 1, taken - 1))
         r = rs.run("--fork", env=more)
     calls = rs.calls()
     chk("rm: rm b2b2b2b2" not in calls and r.rc != 0 and named in r.out, "the row is kept and the fork says so",
@@ -6562,7 +6579,7 @@ def test_a_plain_terminal_gets_the_whole_request(fx):
 def test_where_no_request_serves_the_line_says_so(fx, config, verb):
     sandbox_on(fx)
     r = fx.run(verb, "alpha-canonical", env=dict(queue_config(fx, config), **reading_as(fx, "alpha-canonical")))
-    chk(r.rc != 0 and "no request serves" in r.out and not ASKED.search(r.out), "no command is named", r.out)
+    chk(r.rc != 0 and "No request serves" in r.out and not ASKED.search(r.out), "no command is named", r.out)
 
 
 # ---- a refresh is named only where the runner would accept it ---------------------------------------------------
@@ -6669,3 +6686,875 @@ def test_a_record_whose_name_is_no_number_is_named_with_what_to_do(fx, verb):
     bad.rename(fx.T / "notes.json")
     r = fx.run(*args, env=env)
     chk("rm aaa1" in fx.launches(), "and that works", "rc=%s: %s" % (r.rc, r.out))
+
+
+# ---- after a stop, the daemon's roster is asked for the row's session before the row goes -----------------------
+
+def rm_sees_roster(fx, env):
+    """A `claude` that keeps what the roster held each time `rm` was called, then does what the case's does."""
+    stub = fx.T / "roster-at-rm"
+    stub.write_text('#!/bin/sh\n[ "$1" = rm ] && cat "%s" > "%s" 2>/dev/null\nexec "%s" "$@"\n'
+                    % (fx.T / "roster.json", fx.T / "at-rm.json", fx.env["FLEET_CLAUDE_CMD"]))
+    stub.chmod(0o755)
+    return dict(env, FLEET_CLAUDE_CMD=stub)
+
+
+def worker(sid):
+    return json.dumps({"workers": {"w": {"sessionId": sid}}})
+
+
+@contextlib.contextmanager
+def later(seconds, what):
+    t = threading.Timer(seconds, what)
+    t.start()
+    try:
+        yield
+    finally:
+        t.cancel()
+        t.join()
+
+
+@contextlib.contextmanager
+def after_end(proc, seconds, what):
+    """WHAT, SECONDS after PROC has ended: by then the tool, which polls each second, has had its first look."""
+    def run():
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=120)
+            time.sleep(seconds)
+            what()
+    t = threading.Thread(target=run)
+    t.start()
+    try:
+        yield
+    finally:
+        t.join()
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_roster_that_lags_after_a_stop_is_waited_for(fx, verb):
+    with fx.sleeper() as (proc,):
+        args, env = close_case(fx, verb, proc.pid)
+        env = rm_sees_roster(fx, dict(env, FLEET_ROSTER_WAIT="30", **roster(fx, worker("s1"))))
+        with after_end(proc, 3, lambda: (fx.T / "roster.json").write_text(worker("another"))):
+            r = fx.run(*args, env=env)
+    chk("rm aaa1" in fx.launches() and (fx.T / "at-rm.json").read_text() == worker("another"),
+        "%s deletes the row once the roster has cleared, not before" % verb, "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("verb,listing", [(v, l) for v in ("dedupe", "down", "refresh") for l in ("stays", "unreadable")
+                                          if (v, l) != ("refresh", "unreadable")])    # refused before the stop, below
+def test_a_roster_that_does_not_clear_keeps_the_row_of_a_stopped_process(fx, verb, listing):
+    with fx.sleeper() as (proc,):
+        args, env = close_case(fx, verb, proc.pid)
+        env.update(FLEET_ROSTER_WAIT="1", **roster(fx, worker("s1") if listing == "stays" else "{"))
+        r = fx.run(*args, env=env)
+        chk(proc.wait(timeout=10) is not None, "the process was stopped (control)", r.out)
+    chk("rm aaa1" not in fx.launches() and r.rc != 0 and "`claude rm aaa1`" in r.out,
+        "%s keeps the row and says how to delete it" % verb, "rc=%s: %s" % (r.rc, r.out))
+    chk("has ended" in r.out and "not stopped" not in r.out, "and says that the process ended", r.out)
+
+
+def test_the_roster_is_not_waited_for_when_it_does_not_list_the_session(fx):
+    with fx.sleeper() as (proc,):
+        args, env = close_case(fx, "down", proc.pid)
+        env.update(FLEET_ROSTER_WAIT="120", **roster(fx, worker("another")))
+        r = fx.run(*args, env=env, timeout=60)
+    chk("rm aaa1" in fx.launches() and r.rc == 0, "the row is deleted at once", "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_the_pid_records_are_read_again_after_the_roster_wait(fx):
+    with fx.sleeper(2) as (own, successor):
+        args, env = close_case(fx, "down", own.pid)
+        env.update(FLEET_ROSTER_WAIT="30", **roster(fx, worker("s1")))
+
+        def appear():
+            fx.live_holder(successor.pid, "other-name", "s1")
+            (fx.T / "roster.json").write_text(worker("another"))
+        with after_end(own, 3, appear):
+            r = fx.run(*args, env=env)
+    chk("rm aaa1" not in fx.launches() and str(successor.pid) in r.out, "the row is kept for the new process",
+        "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_the_fork_s_close_asks_the_roster_after_its_stop(fx, rs):
+    _verb, live, all_ = rs.after_fork()
+    rs.arm(("fork", live, all_ + [rs.row("b2b2b2b2", None, 1000, sid="s1")]))
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "one-canonical", "s1")
+        r = rs.run("--fork", env=dict(FLEET_ROSTER_WAIT="1", **roster(fx, worker("s1"))))
+    chk("rm: rm b2b2b2b2" not in rs.calls() and r.rc != 0 and "`claude rm b2b2b2b2`" in r.out, "the row is kept",
+        "rc=%s: %s" % (r.rc, r.out))
+
+
+# ---- a roster entry that names a pid counts only while that process runs ---------------------------------------
+
+def entry(pid=None, sid="s1", **more):
+    """A roster whose one worker is SID's, naming PID when given."""
+    w = dict(sessionId=sid, **more)
+    if pid is not None:
+        w["pid"] = pid
+    return json.dumps({"workers": {"w": w}})
+
+
+def proc_entry(fx, pid, start="777"):
+    """PID's /proc entry alone: a live process that no pid record names."""
+    (fx.proc / str(pid)).mkdir(parents=True, exist_ok=True)
+    (fx.proc / str(pid) / "stat").write_text("%s (claude) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 1 1\n" % (pid, start))
+
+
+def stoppable(fx, verb, pid):
+    """close_case, where `refresh` can go on to start the seat: `rm` empties the listing."""
+    args, env = close_case(fx, verb, pid)
+    if verb == "refresh":
+        env = dict(env, FLEET_CLAUDE_CMD=command_stub(fx), FLEET_AGENTS_JSON_CMD=fx.cat(fx.T / "close.json"))
+    return args, env
+
+
+def removed(fx):
+    return "rm aaa1" in fx.launches() + called(fx)
+
+
+def started(fx):
+    return "--bg" in fx.launches() + called(fx)
+
+
+@pytest.mark.parametrize("which", ["the-stopped-one", "another-ended"])
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_roster_entry_whose_process_has_ended_is_stale(fx, verb, which):
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, verb, proc.pid)
+        env.update(FLEET_ROSTER_WAIT="120", **roster(fx, entry(proc.pid if which == "the-stopped-one" else P2)))
+        r = fx.run(*args, env=env, timeout=60)
+    chk(removed(fx) and r.rc == 0, "%s deletes the row at once" % verb, "rc=%s: %s" % (r.rc, r.out))
+    chk(re.search(r"daemon roster: .*named a pid.*judged stale after 0\.\ds", r.out), "and says what it saw", r.out)
+    if verb == "refresh":
+        chk(started(fx), "and starts the seat", r.out)
+
+
+@pytest.mark.parametrize("how", ["own-start", "no-proc-entry"])
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_live_pid_that_only_the_roster_lists_keeps_the_row(fx, verb, how):
+    with fx.sleeper(2) as (own, successor):
+        args, env = stoppable(fx, verb, own.pid)
+        more = {}
+        if how == "own-start":
+            proc_entry(fx, successor.pid)
+            more = {"procStart": "777"}
+        env.update(FLEET_ROSTER_WAIT="1", **roster(fx, entry(successor.pid, **more)))
+        r = fx.run(*args, env=env)
+        chk(successor.poll() is None, "the other process gets no signal (control)", r.out)
+    chk(not removed(fx) and not started(fx) and r.rc != 0, "%s keeps the row" % verb, "rc=%s: %s" % (r.rc, r.out))
+    chk(("a second `refresh` works once the roster has cleared" in r.out) == (verb == "refresh"),
+        "refresh says that a second one works", r.out)
+    chk("judged stale" not in r.out and "cleared after" not in r.out, "no line says that the roster let go", r.out)
+
+
+@pytest.mark.parametrize("pid", [None, "123", True, 0, 1, 10 ** 30],
+                         ids=["none", "string", "bool", "zero", "one", "huge"])
+def test_a_roster_entry_with_no_usable_pid_is_waited_for_and_keeps_the_row(fx, pid):
+    with fx.sleeper() as (proc,):
+        args, env = close_case(fx, "down", proc.pid)
+        env.update(FLEET_ROSTER_WAIT="1", **roster(fx, entry(pid)))
+        r = fx.run(*args, env=env)
+    chk(not removed(fx) and r.rc != 0 and "`claude rm aaa1`" in r.out, "the row is kept", "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("start", ["reused", "same"])
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_roster_pid_that_another_program_now_holds_is_stale_where_the_start_time_tells(fx, verb, start):
+    with fx.sleeper(2) as (own, other):
+        args, env = stoppable(fx, verb, own.pid)
+        proc_entry(fx, other.pid)
+        env.update(FLEET_ROSTER_WAIT="1", **roster(fx, entry(other.pid, procStart="111" if start == "reused" else "777")))
+        r = fx.run(*args, env=env)
+        chk(other.poll() is None, "the other program gets no signal (control)", r.out)
+    chk(removed(fx) == (start == "reused"), "%s deletes the row only for a reused pid" % verb,
+        "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["pid", "no-pid"])
+def test_a_roster_entry_that_clears_is_reported_with_the_wait(fx, named):
+    with fx.sleeper(2) as (own, other):
+        args, env = close_case(fx, "down", own.pid)
+        proc_entry(fx, other.pid)
+        env.update(FLEET_ROSTER_WAIT="30", **roster(fx, entry(other.pid if named else None)))
+        with after_end(own, 3, lambda: (fx.T / "roster.json").write_text(worker("another"))):
+            r = fx.run(*args, env=env)
+    said = re.search(r"daemon roster: .*named (a|no) pid.*cleared after (\d+\.\d)s", r.out)
+    chk(removed(fx) and said and said.group(1) == ("a" if named else "no") and float(said.group(2)) >= 0.5,
+        "one line gives the wait and whether a pid was named", r.out)
+    chk(len([l for l in r.out.split("\n") if "daemon roster:" in l]) == 1, "one line", r.out)
+
+
+def no_session_id(fx):
+    rows = json.loads((fx.T / "close.json").read_text())
+    del rows[0]["sessionId"]
+    fx.agents("close.json", rows)
+
+
+BLOCKERS = ["roster-unreadable", "no-session-id"]
+
+
+def blocked_case(fx, verb, pid, what):
+    args, env = stoppable(fx, verb, pid)
+    if what == "no-session-id":
+        no_session_id(fx)
+    env.update(FLEET_RECORD_WAIT="0.3", FLEET_ROSTER_WAIT="1",
+               **roster(fx, "{" if what == "roster-unreadable" else worker("another")))
+    return args, env
+
+
+@pytest.mark.parametrize("extra", [[], ["--dry-run"], ["--stub", "why"]], ids=["real", "dry", "stub"])
+@pytest.mark.parametrize("what", BLOCKERS)
+def test_refresh_stops_nothing_where_the_roster_would_keep_the_row_for_certain(fx, what, extra):
+    with fx.sleeper() as (proc,):
+        args, env = blocked_case(fx, "refresh", proc.pid, what)
+        if what == "no-session-id" and "--stub" not in extra:
+            extra = [*extra, "--force"]     # the gate cannot count the work of a session with no id
+        before = pointer_of(fx)
+        r = fx.run(*args, *extra, env=env)
+        time.sleep(0.2)
+        chk(proc.poll() is None, "no signal is sent", r.out)
+    chk(r.rc != 0 and not removed(fx) and not started(fx) and pointer_of(fx) == before, "nothing changes",
+        "rc=%s: %s" % (r.rc, r.out))
+    chk("Nothing was stopped, changed or started" in r.out and "run this again" in r.out
+        and ("roster.json" if what == "roster-unreadable" else "claude rm aaa1") in r.out, "and it says what to do", r.out)
+    chk("To start" not in r.out, "no start command where nothing was stopped", r.out)
+
+
+@pytest.mark.parametrize("what", BLOCKERS)
+@pytest.mark.parametrize("verb", ["dedupe", "down"])
+def test_down_and_dedupe_still_stop_where_refresh_refuses(fx, verb, what):
+    with fx.sleeper() as (proc,):
+        args, env = blocked_case(fx, verb, proc.pid, what)
+        if what == "no-session-id" and verb == "down":
+            args += ("--force",)
+        r = fx.run(*args, env=env)
+        chk(proc.wait(timeout=10) is not None, "the process is stopped", r.out)
+    chk(not removed(fx) and r.rc != 0, "and the row is kept", "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_refresh_with_no_roster_stops_a_row_with_no_session_id(fx):
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, "refresh", proc.pid)
+        no_session_id(fx)
+        r = fx.run(*args, "--force", env=env)
+    chk(removed(fx) and started(fx) and r.rc == 0, "refreshed", "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_refresh_waits_for_a_roster_that_is_being_written(fx):
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, "refresh", proc.pid)
+        env.update(FLEET_RECORD_WAIT="30", **roster(fx, "{"))
+        with later(1.0, lambda: (fx.T / "roster.json").write_text(worker("another"))):
+            r = fx.run(*args, env=env)
+    chk(removed(fx) and started(fx) and r.rc == 0, "it goes on once the roster reads", "rc=%s: %s" % (r.rc, r.out))
+
+
+# ---- the entry as the daemon writes it: the session's own process, and the parent that holds its terminal ------
+
+def real_entry(repl=None, parent=None, sid="s1", **more):
+    """A roster whose one worker is SID's: `replPid` is the session's own process, `pid` its parent."""
+    w = dict(sessionId=sid, **more)
+    w.update({k: v for k, v in (("replPid", repl), ("pid", parent)) if v is not None})
+    return json.dumps({"workers": {"w": w}})
+
+
+# What the daemon also keeps in an entry, with stand-in values.
+ENTRY_SECRETS = {"rvAuth": "stand-in-rv-auth", "ptyAuth": "stand-in-pty-auth",
+                 "dispatch": {"env": {"STAND_IN_NAME": "stand-in-env-value"}}}
+
+
+@pytest.mark.parametrize("parent", ["ended", "live"])
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_an_entry_whose_session_process_has_ended_is_stale_whatever_its_parent_does(fx, verb, parent):
+    """The parent is the one the entry named while the session ran, so it is the old parent, which may outlive
+    the session for a while. A parent that was not there before is the case below, and keeps the row."""
+    with fx.sleeper(2) as (own, holder):
+        args, env = stoppable(fx, verb, own.pid)
+        env.update(FLEET_ROSTER_WAIT="120", **roster(fx, real_entry(
+            own.pid, holder.pid if parent == "live" else P2, **ENTRY_SECRETS)))
+        r = fx.run(*args, env=env, timeout=60)
+        chk(holder.poll() is None, "the parent gets no signal (control)", r.out)
+    chk(removed(fx) and r.rc == 0 and "judged stale after 0." in r.out, "%s deletes the row at once" % verb,
+        "rc=%s: %s" % (r.rc, r.out))
+    chk("stand-in" not in r.out, "nothing else of the entry is printed", r.out)
+
+
+@pytest.mark.parametrize("parent", ["ended", "live"])
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_session_that_came_back_with_a_new_process_keeps_the_row(fx, verb, parent):
+    with fx.sleeper(3) as (own, back, holder):
+        args, env = stoppable(fx, verb, own.pid)
+        env.update(FLEET_ROSTER_WAIT="1", **roster(fx, real_entry(
+            back.pid, holder.pid if parent == "live" else P2, **ENTRY_SECRETS)))
+        r = fx.run(*args, env=env)
+        chk(back.poll() is None, "it gets no signal (control)", r.out)
+    chk(not removed(fx) and not started(fx) and r.rc != 0, "%s keeps the row" % verb, "rc=%s: %s" % (r.rc, r.out))
+    chk("stand-in" not in r.out, "and prints nothing else of the entry", r.out)
+
+
+@pytest.mark.parametrize("repl", [None, "not-a-number"], ids=["none-yet", "unusable"])
+def test_an_entry_with_no_session_process_is_judged_by_its_parent_only_where_none_is_named(fx, repl):
+    with fx.sleeper(2) as (own, holder):
+        args, env = close_case(fx, "down", own.pid)
+        env.update(FLEET_ROSTER_WAIT="1", **roster(fx, real_entry(repl, holder.pid if repl is None else P2)))
+        r = fx.run(*args, env=env)
+    chk(not removed(fx) and r.rc != 0, "the row is kept", "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("start", ["reused", "same"])
+def test_the_session_process_is_told_apart_by_its_own_start_time(fx, start):
+    with fx.sleeper(2) as (own, other):
+        args, env = close_case(fx, "down", own.pid)
+        proc_entry(fx, other.pid)
+        env.update(FLEET_ROSTER_WAIT="1", **roster(fx, real_entry(
+            other.pid, P2, replProcStart="111" if start == "reused" else "777", procStart="999")))
+        r = fx.run(*args, env=env)
+    chk(removed(fx) == (start == "reused"), "the row goes only for a reused pid", "rc=%s: %s" % (r.rc, r.out))
+
+
+# ---- the daemon starts a signaled session again after 10 s unless `claude rm` ran first -------------------------
+
+# Writes when it got TERM to the file it is given, and ends the number of seconds after that.
+SLOW_TO_END = """
+import signal, sys, time
+def told(*_):
+    with open(sys.argv[1], "w") as f:
+        f.write(repr(time.time()))
+    time.sleep(float(sys.argv[2]))
+    sys.exit(0)
+signal.signal(signal.SIGTERM, told)
+print("ready", flush=True)
+time.sleep(300)
+"""
+
+
+@contextlib.contextmanager
+def slow_to_end(fx, seconds):
+    """A process that takes SECONDS to end on TERM, and the file that gets the time of the signal."""
+    at = fx.T / "term-at"
+    p = subprocess.Popen([sys.executable, "-c", SLOW_TO_END, str(at), str(seconds)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert p.stdout.readline() == "ready\n"
+        threading.Thread(target=p.wait, daemon=True).start()
+        yield p, at
+    finally:
+        p.kill()
+        p.stdout.close()
+
+
+@pytest.mark.parametrize("seconds", [0, 4.3], ids=["quick", "full-polls"])
+def test_the_wait_for_the_roster_is_counted_from_the_signal_and_ends_before_the_session_is_back(fx, seconds):
+    with slow_to_end(fx, seconds) as (own, at):
+        args, env = close_case(fx, "down", own.pid)
+        env.update(roster(fx, real_entry()))     # names no process, and never clears
+        r = fx.run(*args, env=env)
+        ran = time.time() - float(at.read_text())
+    chk(not removed(fx) and r.rc != 0, "the row is kept (control)", "rc=%s: %s" % (r.rc, r.out))
+    chk(ran < 8, "the run is over within 8 s of the signal", "%.1fs: %s" % (ran, r.out))
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_the_row_is_deleted_within_8_seconds_of_the_signal(fx, verb):
+    with slow_to_end(fx, 4.3) as (own, at):
+        args, env = stoppable(fx, verb, own.pid)
+        rm_at = fx.T / "rm-at"
+        stub = fx.T / "timed-rm"
+        stub.write_text('#!/bin/sh\n[ "$1" = rm ] && "%s" -c "import time; print(time.time())" > "%s"\nexec "%s" "$@"\n'
+                        % (sys.executable, rm_at, env.get("FLEET_CLAUDE_CMD") or fx.env["FLEET_CLAUDE_CMD"]))
+        stub.chmod(0o755)
+        env.update(FLEET_CLAUDE_CMD=stub, **roster(fx, real_entry(own.pid, P2)))
+        r = fx.run(*args, env=env)
+        ran = float(rm_at.read_text()) - float(at.read_text())
+    chk(ran < 8, "`claude rm` ran in time", "%.1fs: %s" % (ran, r.out))
+
+
+# A session that comes back between the look at the records and `claude rm`, after a stop that took past the wait.
+LATE_PY = """
+import importlib.machinery, importlib.util, sys, time
+loader = importlib.machinery.SourceFileLoader("fleet_canonicals_entry", sys.argv[1])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(mod)
+looked = mod.kept_by
+def kept_by(*a, **k):
+    with open(sys.argv[2], "w") as f:
+        f.write(sys.argv[3])
+    return looked(*a, **k)
+mod.kept_by = kept_by
+mod.SESSION_OF["aaa1"] = "s1"
+print("why: %s" % mod.roster_after_stop("alpha-canonical", "aaa1", "4999911", [], "down", time.monotonic() - 20, []))
+"""
+
+
+def test_a_late_stop_looks_at_the_roster_again_right_before_the_row_goes(fx):
+    with fx.sleeper() as (back,):
+        e = dict(fx.env, FLEET_CANONICALS_QUEUE=str(BIN / "executable_fleet-canonicals-queue"),
+                 **{k: str(v) for k, v in roster(fx, worker("another")).items()})
+        p = subprocess.run([sys.executable, "-c", LATE_PY, str(TOOL), str(fx.T / "roster.json"),
+                            real_entry(back.pid, P2)], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=e,
+                           timeout=60)
+    chk("why: " in p.stdout and "lists a worker for session s1" in p.stdout, "the row is kept", p.stdout + p.stderr[-600:])
+
+
+# ---- a refresh that stopped the seat and did not start it ends with the command that does ------------------------
+
+def last_line(r):
+    return r.out.split("\n")[-1].strip()
+
+
+def run_printed(fx, r, env):
+    words = shlex.split(last_line(r))
+    chk(words[0] == "fleet-canonicals", "the last line is a command", r.out)
+    return fx.run(*words[1:], env=env)
+
+
+@pytest.mark.parametrize("flags", [[], ["--force", "it's parked"], ["--stub", "nothing to hand over"]],
+                         ids=["plain", "force", "stub"])
+def test_the_command_a_stopped_refresh_prints_starts_the_seat(fx, flags):
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, "refresh", proc.pid)
+        env.update(FLEET_ROSTER_WAIT="1", **roster(fx, worker("s1")))
+        r = fx.run(*args, *flags, env=env)
+        chk(proc.wait(timeout=10) is not None and r.rc != 0 and not started(fx), "stopped, not started", r.out)
+    chk(shlex.split(last_line(r)) == ["fleet-canonicals", "refresh", "alpha-canonical", *flags],
+        "the last line repeats the command", r.out)
+    (fx.T / "roster.json").write_text(worker("another"))
+    again = run_printed(fx, r, env)
+    chk(again.rc == 0 and started(fx), "and it brings the seat up", "rc=%s: %s" % (again.rc, again.out))
+
+
+def test_a_refresh_the_runner_runs_prints_a_request(fx):
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, "refresh", proc.pid)
+        env.update(FLEET_ROSTER_WAIT="1", **roster(fx, worker("s1")))
+        r = fx.run(*args, env=dict(env, FLEET_VERB_FROM_RUNNER="1", FLEET_VERB_MESSAGE_FROM="director-canonical"))
+    chk(r.rc != 0 and last_line(r).startswith("fleet-canonicals request refresh alpha-canonical --reason ")
+        and last_line(r).endswith(" --as director-canonical") and "<why>" not in last_line(r),
+        "the last line is a whole request", r.out)
+    queued = run_printed(fx, r, env)
+    chk(queued.rc == 0 and "queued" in queued.out, "and `request` takes it", "rc=%s: %s" % (queued.rc, queued.out))
+
+
+def test_a_refresh_whose_launch_fails_after_the_stop_prints_the_command(fx):
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, "refresh", proc.pid)
+        r = fx.run(*args, env=dict(env, FLEET_REFRESH_SNAPSHOT_WAIT="0",
+                                   FLEET_AGENTS_JSON_CMD=fx.cat(fx.T / "close.json"),
+                                   FLEET_CLAUDE_CMD=failing_launch(fx)))
+        chk(proc.wait(timeout=10) is not None, "stopped (control)", r.out)
+    chk(r.rc != 0 and last_line(r).startswith("fleet-canonicals refresh alpha-canonical --force "),
+        "the last line is the command", r.out)
+    again = run_printed(fx, r, env)
+    chk(again.rc == 0 and started(fx), "and it brings the seat up", "rc=%s: %s" % (again.rc, again.out))
+
+
+def failing_launch(fx):
+    """A `claude` whose `rm` works and whose launch fails."""
+    stub = fx.T / "failing-launch"
+    stub.write_text("""#!/bin/sh
+[ "$1" = --help ] && { echo "  --append-system-prompt-file <file>"; exit 0; }
+[ "$1" = rm ] && exec '%s' "$@"
+exit 7
+""" % command_stub(fx))
+    stub.chmod(0o755)
+    return stub
+
+
+# ---- --stub and a live process that no list shows --------------------------------------------------------------
+
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]], ids=["real", "dry"])
+@pytest.mark.parametrize("snapshot", ["lacks", "dead"])
+def test_refresh_with_a_stub_refuses_a_holder_with_no_session_id_before_it_writes(fx, snapshot, extra):
+    seats = {"alpha-canonical": {"state": "dead", "why": "x"}} if snapshot == "dead" else {}
+    (fx.T / "sessions.json").write_text(json.dumps({"version": 1, "takenAt": fx.now, "seats": seats}))
+    fx.agents("agents.json", [])
+    before = pointer_of(fx)
+    with fx.sleeper() as (holder,):
+        fx.live_holder(holder.pid, "alpha-canonical", "")
+        r = fx.run("refresh", "alpha-canonical", "--stub", "why", *extra)
+    chk(pointer_of(fx) == before and r.rc != 0 and str(holder.pid) in r.out and "handoff is unchanged" in r.out
+        and "would start" not in r.out and fx.launches() == "", "refused before the stub",
+        "rc=%s: %s" % (r.rc, r.out))
+
+
+# ---- the lines for a holder that no list shows ------------------------------------------------------------------
+
+def test_the_line_for_a_live_holder_names_what_ends_the_state(fx):
+    args, env = no_pid_case(fx, "down")
+    with fx.sleeper() as (holder,):
+        fx.live_holder(holder.pid, "alpha-canonical", "s-other")
+        r = fx.run(*args, env=env)
+    chk("once it has ended by itself" in r.out and "do not stop it" in r.out
+        and str(fx.pids / ("%s.json" % holder.pid)) in r.out, "the line names the end and the record", r.out)
+    chk("kill" not in r.out, "and tells nobody to kill it", r.out)
+
+
+def old_record(fx, pid, **keys):
+    """A record naming alpha under another session id for process PID, written long before that process started."""
+    fx.live_holder(pid, "alpha-canonical", "s-other")
+    p = fx.pids / ("%s.json" % pid)
+    p.write_text(json.dumps(dict(json.loads(p.read_text()), **keys)))
+
+
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]], ids=["real", "dry"])
+def test_a_holder_only_suspected_to_be_another_program_keeps_the_row_and_is_not_called_live(fx, extra):
+    args, env = no_pid_case(fx, "down")
+    env["FLEET_PROC_ROOT"] = fx.T / "no-proc"       # as on a system with no /proc
+    with fx.sleeper() as (holder,):
+        old_record(fx, holder.pid, startedAt=1000000)
+        r = fx.run(*args, *extra, env=env)
+    chk("rm aaa1" not in fx.launches() and str(holder.pid) in r.out and "may be another program" in r.out,
+        "the row is kept, in doubt", "rc=%s: %s" % (r.rc, r.out))
+    chk("a live process holds the name" not in r.out, "and no live holder is claimed", r.out)
+
+
+def test_a_holder_whose_start_time_shows_another_program_keeps_nothing(fx):
+    args, env = no_pid_case(fx, "down")
+    with fx.sleeper() as (holder,):
+        old_record(fx, holder.pid, procStart="111")
+        r = fx.run(*args, env=env)
+    chk("rm aaa1" in fx.launches() and r.rc == 0, "the row is deleted (control)", "rc=%s: %s" % (r.rc, r.out))
+
+
+# ---- a half-written record is seen before the stop --------------------------------------------------------------
+
+def half_written(fx, pid):
+    """The path of a record for the running process PID, not there yet, with its entry in the fixture's /proc."""
+    fx.live_holder(pid, "other-name", "s9")
+    (fx.pids / ("%s.json" % pid)).unlink()
+    return fx.pids / ("%s.json" % pid)
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_record_that_stays_half_written_is_seen_before_anything_is_stopped(fx, verb):
+    with fx.sleeper(2) as (own, other):
+        args, env = close_case(fx, verb, own.pid)
+        half_written(fx, other.pid).write_text("{")
+        r = fx.run(*args, env=env)
+        time.sleep(0.2)
+        chk(own.poll() is None, "%s stops nothing" % verb, r.out)
+    chk("rm aaa1" not in fx.launches() and r.rc != 0 and str(fx.pids / ("%s.json" % other.pid)) in r.out,
+        "and names the record", "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_a_record_half_written_for_a_moment_is_read_again(fx, verb):
+    with fx.sleeper() as (other,):
+        record = half_written(fx, other.pid)
+
+        def mend():     # half-written from the moment of the stop, whole three seconds later
+            end = time.monotonic() + 60
+            while not record.exists() and time.monotonic() < end:
+                time.sleep(0.05)
+            time.sleep(3)       # past the verb's own one-second poll for the stopped process
+            record.write_text(json.dumps({"pid": other.pid, "name": "other-name"}))
+        first = subprocess.Popen([sys.executable, "-c", SUCCESSOR, str(record), "{"], stdout=subprocess.PIPE, text=True)
+        mender = threading.Thread(target=mend, daemon=True)
+        try:
+            assert first.stdout.readline() == "ready\n"
+            threading.Thread(target=first.wait, daemon=True).start()
+            mender.start()
+            args, env = close_case(fx, verb, first.pid)
+            r = fx.run(*args, env=dict(env, FLEET_RECORD_WAIT="30"))
+        finally:
+            first.kill()
+            first.stdout.close()
+        mender.join()
+    chk("rm aaa1" in fx.launches(), "%s closes the row" % verb, "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+def test_a_record_half_written_during_the_stop_is_not_reported_as_a_failed_stop(fx, verb):
+    with fx.sleeper() as (other,):
+        record = half_written(fx, other.pid)
+        first = subprocess.Popen([sys.executable, "-c", SUCCESSOR, str(record), "{"], stdout=subprocess.PIPE, text=True)
+        try:
+            assert first.stdout.readline() == "ready\n"
+            threading.Thread(target=first.wait, daemon=True).start()
+            args, env = close_case(fx, verb, first.pid)
+            r = fx.run(*args, env=dict(env, FLEET_RECORD_WAIT="0.5"))
+        finally:
+            first.kill()
+            first.stdout.close()
+    chk("rm aaa1" not in fx.launches() and r.rc != 0 and "has ended" in r.out, "the row is kept after the stop", r.out)
+    chk("not stopped" not in r.out, "%s does not say that the session was not stopped" % verb, r.out)
+
+
+# ---- the printed commands ---------------------------------------------------------------------------------------
+
+def test_the_refused_resume_prints_a_command_that_runs(fx):
+    (fx.T / "sessions.json").write_text(json.dumps({"version": 1, "takenAt": fx.now - 30, "seats": {}}))
+    (fx.pids / "notes.json").write_text("{")
+    r = fx.run("resume", "alpha-canonical", "--dry-run")
+    named = re.search(r"ask the runner: (.*)", r.out)
+    chk(named, "the refusal names the runner", r.out)
+    words = shlex.split(named.group(1).replace("'<why>'", "why"))
+    chk(words[:4] == ["fleet-canonicals", "request", "resume", "alpha-canonical"], "the command is right", r.out)
+    r = fx.run(*words[1:])
+    chk(r.rc == 0, "and it runs", "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+def test_where_no_request_serves_nobody_is_told_to_ask_the_runner_for_one(fx, verb):
+    sandbox_on(fx)
+    r = fx.run(verb, "alpha-canonical", env=queue_config(fx, "never-touch = alpha-canonical\n"))
+    chk("No request serves" in r.out and "runner: No" not in r.out and "runner: no " not in r.out,
+        "the line does not contradict itself", r.out)
+
+
+# ---- a stub that cannot be written is refused before the stop ---------------------------------------------------
+
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+def test_a_stub_that_cannot_be_written_stops_nothing(fx, verb):
+    folder = fx.state / "stub-handoffs"
+    with fx.sleeper() as (proc,):
+        args, env = close_case(fx, verb, proc.pid)
+        before = pointer_of(fx)
+        folder.chmod(0o500)
+        try:
+            r = fx.run(*args, "--stub", "why", env=env)
+        finally:
+            folder.chmod(0o755)
+        time.sleep(0.2)
+        chk(proc.poll() is None, "%s stops nothing" % verb, r.out)
+    chk(r.rc != 0 and "rm aaa1" not in fx.launches() and pointer_of(fx) == before and "stub" in r.out,
+        "and says why", "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_refresh_with_a_stub_whose_row_stays_listed_says_that_the_handoff_is_unchanged(fx):
+    args, env = no_pid_case(fx, "refresh")      # the fixture's `rm` leaves the listing as it is
+    before = pointer_of(fx)
+    r = fx.run(*args, "--stub", "why", env=env)
+    chk(r.rc != 0 and "still has a live row" in r.out and pointer_of(fx) == before, "refused (control)", r.out)
+    chk("handoff is unchanged" in r.out, "and says that the handoff is unchanged", r.out)
+
+
+# ---- a session the daemon has just started again keeps its row --------------------------------------------------
+
+# A session's process that, told to stop, puts in place the roster the daemon writes on starting it again, and goes.
+RESTARTER = """import os, signal, sys, time
+def stop(*_):
+    with open(sys.argv[2]) as new, open(sys.argv[1], "w") as f:
+        f.write(new.read())
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+print("ready", flush=True)
+time.sleep(300)
+"""
+
+# In its first entry after the restart the daemon names the new parent, and the session process that ended.
+RESTARTS = ["new-parent", "new-parent-no-attempt", "higher-attempt-only"]
+
+
+@pytest.mark.parametrize("how", RESTARTS)
+@pytest.mark.parametrize("verb", ["dedupe", "down", "refresh"])
+def test_the_first_entry_after_a_restart_keeps_the_row(fx, verb, how):
+    with fx.sleeper(2) as (parent, back):
+        more = {} if how == "new-parent-no-attempt" else {"attempt": 1}
+        new = parent if how == "higher-attempt-only" else back
+        rost_file, rewrite = fx.T / "roster.json", fx.T / "after-restart.json"
+        first = subprocess.Popen([sys.executable, "-c", RESTARTER, str(rost_file), str(rewrite)],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+        try:
+            assert first.stdout.readline() == "ready\n"
+            threading.Thread(target=first.wait, daemon=True).start()
+            args, env = stoppable(fx, verb, first.pid)
+            rewrite.write_text(real_entry(first.pid, new.pid, **(dict(attempt=2) if more else {})))
+            env.update(FLEET_ROSTER_WAIT="1", **roster(fx, real_entry(first.pid, parent.pid, **more)))
+            r = fx.run(*args, env=env)
+            chk(rost_file.read_text() == rewrite.read_text(), "the daemon's new entry is there (control)", r.out)
+        finally:
+            first.kill()
+            first.stdout.close()
+    chk(not removed(fx) and not started(fx) and r.rc != 0, "%s keeps the row" % verb, "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("start", ["abc", True, 777.0, ["777"]], ids=["text", "bool", "float", "list"])
+@pytest.mark.parametrize("key", ["replProcStart", "procStart"])
+def test_a_start_time_that_cannot_be_read_as_one_keeps_the_row(fx, key, start):
+    with fx.sleeper(2) as (own, other):
+        args, env = close_case(fx, "down", own.pid)
+        proc_entry(fx, other.pid)
+        text = (real_entry(other.pid, P2, replProcStart=start) if key == "replProcStart"
+                else real_entry(None, other.pid, procStart=start))
+        env.update(FLEET_ROSTER_WAIT="1", **roster(fx, text))
+        r = fx.run(*args, env=env)
+    chk(not removed(fx) and r.rc != 0, "the row is kept", "rc=%s: %s" % (r.rc, r.out))
+
+
+# ---- a stale entry does not keep a dead seat from being refreshed -----------------------------------------------
+
+@pytest.mark.parametrize("text", [real_entry(P2, P3), entry(P2)], ids=["both-ended", "no-session-process"])
+def test_a_dead_seat_with_a_stale_entry_is_refreshed(fx, text):
+    args, env = stoppable(fx, "refresh", P1)
+    env.update(roster(fx, text))
+    r = fx.run(*args, env=env)
+    chk(removed(fx) and started(fx) and r.rc == 0, "refreshed", "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("how", ["a-live-parent", "a-live-session", "an-unusable-parent"])
+def test_a_dead_seat_whose_entry_is_in_doubt_is_refused(fx, how):
+    with fx.sleeper() as (live,):
+        args, env = stoppable(fx, "refresh", P1)
+        text = {"a-live-parent": real_entry(P2, live.pid), "a-live-session": real_entry(live.pid, P2),
+                "an-unusable-parent": real_entry(P2, "x")}[how]
+        env.update(roster(fx, text))
+        r = fx.run(*args, env=env)
+        chk(live.poll() is None, "it gets no signal (control)", r.out)
+    chk(not removed(fx) and not started(fx) and r.rc != 0, "the row is kept", "rc=%s: %s" % (r.rc, r.out))
+
+
+def test_the_command_printed_after_a_failed_rm_works(fx):
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, "refresh", proc.pid)
+        env.update(roster(fx, real_entry(proc.pid, P2)))
+        bad = fx.T / "failing-rm"
+        bad.write_text('#!/bin/sh\n[ "$1" = rm ] && exit 1\nexec "%s" "$@"\n' % env["FLEET_CLAUDE_CMD"])
+        bad.chmod(0o755)
+        r = fx.run(*args, env=dict(env, FLEET_CLAUDE_CMD=bad, FLEET_REFRESH_SNAPSHOT_WAIT="0"))
+        chk(proc.wait(timeout=10) is not None and r.rc != 0 and not started(fx), "stopped, not started", r.out)
+    again = run_printed(fx, r, env)
+    chk(again.rc == 0 and started(fx), "it brings the seat up", "rc=%s: %s" % (again.rc, again.out))
+
+
+# ---- the command printed after a failed launch passes the gate --------------------------------------------------
+
+def failed_launch(fx, proc, **extra):
+    """A `refresh` that stops alpha and fails to launch it; returns (result, environment with a working launch)."""
+    args, env = stoppable(fx, "refresh", proc.pid)
+    r = fx.run(*args, env=dict(env, FLEET_REFRESH_SNAPSHOT_WAIT="0", FLEET_CLAUDE_CMD=failing_launch(fx), **extra))
+    chk(proc.wait(timeout=10) is not None and r.rc != 0, "stopped, not started (control)", r.out)
+    return r, env
+
+
+@pytest.mark.parametrize("runner", [False, True], ids=["terminal", "runner"])
+def test_the_command_printed_after_a_failed_launch_works_with_no_transcript_under_the_launch_folder(fx, runner):
+    extra = {"FLEET_VERB_FROM_RUNNER": "1", "FLEET_VERB_MESSAGE_FROM": "director-canonical"} if runner else {}
+    with fx.sleeper() as (proc,):
+        r, env = failed_launch(fx, proc, **extra)
+    chk(shlex.split(last_line(r))[:4] == ["fleet-canonicals", "refresh", "alpha-canonical", "--force"],
+        "the last line keeps the handoff that had passed the gate", r.out)
+    before = pointer_of(fx)
+    again = run_printed(fx, r, env)
+    chk(again.rc == 0 and started(fx) and pointer_of(fx) == before, "it brings the seat up",
+        "rc=%s: %s" % (again.rc, again.out))
+
+
+def test_the_command_printed_after_a_failed_launch_is_plain_where_the_gate_can_compare(fx):
+    d = fx.ftd / re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(fx.T / "alpha"))
+    d.mkdir()
+    (d / "s1.jsonl").write_text('{"type":"user","timestamp":"2026-01-01T00:00:00.000Z","agentName":"alpha-canonical"}\n')
+    with fx.sleeper() as (proc,):
+        r, env = failed_launch(fx, proc)
+    chk(last_line(r) == "fleet-canonicals refresh alpha-canonical", "no hatch is named", r.out)
+    again = run_printed(fx, r, env)
+    chk(again.rc == 0 and started(fx), "and it brings the seat up", "rc=%s: %s" % (again.rc, again.out))
+
+
+def test_the_command_printed_after_a_failed_launch_is_plain_where_the_listing_failed(fx):
+    """A listing that could not be read says nothing of the stopped session, so no `--force` is named."""
+    failed = fx.T / "launch-failed"
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, "refresh", proc.pid)
+        launch = fx.T / "marking-launch"
+        launch.write_text('#!/bin/sh\n[ "$1" = --help ] && { echo "  --append-system-prompt-file <file>"; exit 0; }\n'
+                          '[ "$1" = rm ] && exec "%s" "$@"\n: > "%s"\nexit 7\n' % (env["FLEET_CLAUDE_CMD"], failed))
+        launch.chmod(0o755)
+        broken = fx.T / "broken-after"
+        broken.write_text('#!/bin/sh\n[ -e "%s" ] && exit 1\ncat "%s"\n' % (failed, fx.T / "close.json"))
+        broken.chmod(0o755)
+        r = fx.run(*args, env=dict(env, FLEET_CLAUDE_CMD=launch, FLEET_AGENTS_JSON_ALL_CMD=broken,
+                                   FLEET_REFRESH_SNAPSHOT_WAIT="0"))
+        chk(proc.wait(timeout=10) is not None and failed.exists() and r.rc != 0, "stopped, not started (control)", r.out)
+    chk(last_line(r) == "fleet-canonicals refresh alpha-canonical" and "can no longer find" not in r.out,
+        "the last line is the plain command", r.out)
+
+
+# ---- TERM, HUP and INT during a refresh -------------------------------------------------------------------------
+
+def interrupted(fx, args, env, ready, signum):
+    """Run the tool, and send it SIGNUM once READY() is true."""
+    e = dict(fx.env, **{k: str(v) for k, v in env.items()})
+    p = subprocess.Popen([str(TOOL), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, env=e)
+    try:
+        end = time.monotonic() + 120
+        while not ready() and p.poll() is None and time.monotonic() < end:
+            time.sleep(0.05)
+        chk(ready() and p.poll() is None, "the run is where the signal is meant for (control)")
+        time.sleep(0.5)
+        p.send_signal(signum)
+        text = p.communicate(timeout=120)[0]
+    finally:
+        p.kill()
+    return R(p.returncode, text.rstrip("\n"))
+
+
+SIGNALS = [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]
+
+
+@pytest.mark.parametrize("signum", SIGNALS, ids=["term", "hup", "int"])
+def test_a_refresh_ended_during_the_wait_prints_the_command(fx, signum):
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, "refresh", proc.pid)
+        env.update(FLEET_ROSTER_WAIT="90", **roster(fx, worker("s1")))
+        r = interrupted(fx, args, env, lambda: proc.poll() is not None, signum)
+    chk(r.rc != 0 and "Traceback" not in r.out and not removed(fx)
+        and last_line(r) == "fleet-canonicals refresh alpha-canonical", "the last line is the command",
+        "rc=%s: %s" % (r.rc, r.out))
+    (fx.T / "roster.json").write_text(worker("another"))
+    again = run_printed(fx, r, env)
+    chk(again.rc == 0 and started(fx), "and it brings the seat up", "rc=%s: %s" % (again.rc, again.out))
+
+
+@pytest.mark.parametrize("signum", SIGNALS, ids=["term", "hup", "int"])
+def test_a_refresh_ended_during_the_launch_prints_the_command(fx, signum):
+    at = fx.T / "launching"
+    slow = fx.T / "slow-launch"
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, "refresh", proc.pid)
+        slow.write_text('#!/bin/sh\n[ "$1" = --help ] && { echo "  --append-system-prompt-file <file>"; exit 0; }\n'
+                        '[ "$1" = rm ] && exec "%s" "$@"\n: > "%s"\nexec "%s" 60\n'
+                        % (env["FLEET_CLAUDE_CMD"], at, REAL_SLEEP))
+        slow.chmod(0o755)
+        r = interrupted(fx, args, dict(env, FLEET_CLAUDE_CMD=slow, FLEET_REFRESH_SNAPSHOT_WAIT="0"), at.exists, signum)
+    chk(r.rc != 0 and "Traceback" not in r.out and last_line(r).startswith("fleet-canonicals refresh alpha-canonical"),
+        "the last line is the command", "rc=%s: %s" % (r.rc, r.out))
+    again = run_printed(fx, r, env)
+    chk(again.rc == 0 and started(fx), "and it brings the seat up", "rc=%s: %s" % (again.rc, again.out))
+
+
+@pytest.mark.parametrize("signum", SIGNALS, ids=["term", "hup", "int"])
+def test_a_refresh_ended_before_its_first_signal_claims_no_stop(fx, signum):
+    at = fx.T / "listing"
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, "refresh", proc.pid)
+        slow = fx.T / "slow-listing"
+        slow.write_text('#!/bin/sh\n: > "%s"\n"%s" 3\ncat "%s"\n' % (at, REAL_SLEEP, fx.T / "close.json"))
+        slow.chmod(0o755)
+        r = interrupted(fx, args, dict(env, FLEET_AGENTS_JSON_CMD=slow), at.exists, signum)
+        chk(proc.poll() is None, "nothing is stopped", r.out)
+    chk(r.rc != 0 and "To start" not in r.out and not removed(fx) and not started(fx), "and no stop is claimed",
+        "rc=%s: %s" % (r.rc, r.out))
+
+
+@pytest.mark.parametrize("signum", SIGNALS, ids=["term", "hup", "int"])
+def test_a_signal_while_the_closing_lines_are_built_still_prints_the_command(fx, signum):
+    failed, at = fx.T / "launch-failed", fx.T / "listing"
+    with fx.sleeper() as (proc,):
+        args, env = stoppable(fx, "refresh", proc.pid)
+        launch = fx.T / "marking-launch"
+        launch.write_text('#!/bin/sh\n[ "$1" = --help ] && { echo "  --append-system-prompt-file <file>"; exit 0; }\n'
+                          '[ "$1" = rm ] && exec "%s" "$@"\n: > "%s"\nexit 7\n' % (env["FLEET_CLAUDE_CMD"], failed))
+        launch.chmod(0o755)
+        slow = fx.T / "slow-after"
+        slow.write_text('#!/bin/sh\n[ -e "%s" ] && { : > "%s"; "%s" 3; }\ncat "%s"\n'
+                        % (failed, at, REAL_SLEEP, fx.T / "close.json"))
+        slow.chmod(0o755)
+        r = interrupted(fx, args, dict(env, FLEET_CLAUDE_CMD=launch, FLEET_AGENTS_JSON_ALL_CMD=slow,
+                                       FLEET_REFRESH_SNAPSHOT_WAIT="0"), at.exists, signum)
+    chk(r.rc != 0 and "Traceback" not in r.out and last_line(r).startswith("fleet-canonicals refresh alpha-canonical"),
+        "the last line is the command", "rc=%s: %s" % (r.rc, r.out))
+    again = run_printed(fx, r, env)
+    chk(again.rc == 0 and started(fx), "and it brings the seat up", "rc=%s: %s" % (again.rc, again.out))

@@ -80,6 +80,7 @@ import signal
 import stat as stat_mod
 import subprocess
 import sys
+import tempfile
 import time
 import types
 from decimal import Decimal, InvalidOperation
@@ -179,761 +180,6 @@ def config_value(env: str, key: str) -> str:
 
 
 # ---- the usage text ----------------------------------------------------------------------------
-
-USAGE = """\
-usage: fleet-canonicals <command>
-
-WHERE TO RUN IT. up, down, refresh, dedupe, resume, resume-at and clean are the human's: run them
-from a plain terminal. They create sessions under ~/.claude and signal other sessions' processes,
-and they act on the list of live sessions `claude agents --json` returns. Inside a session's
-sandbox that list can be wrong: on a machine whose sandbox could not reach Claude Code's session
-service, every other session read as stopped, so up would launch a duplicate of each and clean
-would remove live sessions' scratch roots. status, list and handoff are safe to run anywhere, but
-a status taken inside a session is only as good as that list; where it disagrees with a terminal,
-the terminal is right. From inside a sandbox, `request` asks for up, down, refresh or resume
-instead, and `serve-requests`, run outside every sandbox, checks and runs it.
-
-  resume <name> [--dry-run] [--fork] [--prompt TEXT]
-      bring a canonical back FROM ITS OWN TRANSCRIPT. Use when the session was never parked
-      (its handoff predates the work). When it DID park, use `refresh` instead -- that
-      relaunches from the fleet record and reads the handoff. A stopped session is woken IN
-      PLACE: `claude --bg --resume <uuid> "<prompt>"` with no other flag, from the directory
-      the session recorded, which continues the same session id with its saved launch options
-      (model, settings, added directories). Any flag passed with a resume makes a COPY under a
-      new id that carries only those flags, and so does a resume of a live session; so the wake
-      passes none, a live seat is refused, and a new id coming back instead of the old one is
-      reported as a copy, with nothing closed and no step named that would close the original
-      (`down <name>` stops every row of the name). --fork is the deliberate copy: a new session
-      id, the transcript copied, carrying every option `up` passes (name, Remote Control, the
-      model, context flags, a new scratch root); closing the old rows is part of --fork, under
-      the rules of `down` for a row whose process may still run, and so --fork is refused in a
-      sandbox (--dry-run runs). A fork that leaves an old session running, or keeps an old row,
-      exits nonzero. A process that refuses signals counts as running. A
-      seat with a listed row whose id is not a string (a missing or null id counts) is
-      refused, wake, fork and dry run alike: such an id cannot be told from another row's, a
-      glob for its transcript can match another seat's, and it cannot be closed by id. This
-      tool has no step that removes such a row. A seat whose newest row with a string id is
-      running is named as running before that refusal. Such a row that appears after the
-      start's read counts as a copy to a wake only once the wait runs out with the woken
-      session unseen; a fork leaves it listed and says it may be running. A fork shows the
-      seat's unseen answers (asks) and its open disputed questions in its start text but
-      never marks an answer shown; the next start does.
-      FLEET_RESUME_WAIT (seconds) overrides how long either path waits for the result.
-
-  list              every canonical the fleet record declares, with what it owns and where it
-                    runs; fleet-wide, so it answers "which peer handles X" from any machine
-  status            one line per expected session: OK, MISSING, DUPLICATE, STARTING (the snapshot
-                    reads it dead but a pid record started after it), UNKNOWN (including, from
-                    a sandbox, a seat the fresh snapshot lacks), LIVE-UNLISTED (a
-                    live process holds the name though `claude agents --json` omits it, so down
-                    and refresh cannot see it either), or `off (on demand)` (down, and its
-                    autostart is false: the intended state, not a gap); exit 0 only if every
-                    one is OK or off. In a sandbox, a seat that the list omits reads
-                    `OK (from the session snapshot; ...)` where the fresh snapshot shows it live,
-                    listed (`listed: true`) and run by one process; in any doubt it stays
-                    LIVE-UNLISTED. `up`, `down` and `refresh` treat it as running either way. A stopped seat that the list still shows reads LISTED-STOPPED and
-                    names what to run, as `up` does, by the handoff gate below, run as `refresh` runs it
-                    and writing nothing. It passes: `refresh`. It refuses: `resume`, where there is
-                    a transcript to resume. The pointer is wrong (a gone file, a newer handoff): the
-                    step that records the right one. It cannot make its comparison (no session start,
-                    document date or transcript): `resume`, `refresh --force`, or both, and when each
-                    is right. In a sandbox the command is the `request` form. Outside one, a seat that the
-                    list lacks cannot be refreshed until the next snapshot, and the line says to retry
-                    then. A line that advises a request fits its reader: --as at a plain terminal, whom to
-                    ask where the runner would not take it from this session, or that no request serves.
-                    While the sandbox lock is out (`sandbox-lock off`), a line
-                    `sandbox lock: OUT since <date>` and the command `sandbox-lock on` follows the
-                    seat lines and the exit status is 1; so does a line when the settings lack a
-                    place of the lock (`NOT WHOLE`) or cannot be checked (`NOT CHECKED`). It stops no
-                    launch, refresh or queue run
-                    (SANDBOX_LOCK_CMD names another program than `sandbox-lock`, for a test).
-                    A live seat's line ends with its activity and for how long, from the snapshot:
-                    `working 3m`, `tasks 5m` (its turn ended and its own subagent or background
-                    command still runs), `blocked 12m: permission prompt` (`blocked 12m, no reason
-                    recorded` where its record names nothing it waits for), `idle 34m: waits for ...,
-                    look again 06:00` or `idle 34m, NO REASON` (`idle`, below), or `activity ?
-                    (<cause>)` where a source cannot be read, the newest line of a transcript cannot
-                    be parsed or is longer than 512 KB, or no process record names the seat. A seat
-                    that has run no turn shows a bare `activity ?`. It changes no exit status.
-                    A live seat's line also shows its context use and its
-                    Claude Code build (`claude 2.1.319`), flagged VERSION-DIFFERS when that is
-                    not the build `claude --version` reports (advisory: refresh the seat), and
-                    `user-active Nm ago`: the age of the last prompt a human typed to it (`none`
-                    when its transcript holds none, `?` when there is no transcript to read;
-                    a launch text, the line an interrupted turn writes and a compaction's resume
-                    turn are not counted). The seat
-                    that holds the presence mark (`presence`, below) ends its line with `present Nm`,
-                    N the mark's age in whole minutes. A live ad hoc session (`request adhoc`
-                    below) gets an ADHOC line, which does not change the exit status. A
-                    staged handoff not yet placed gets a `handoff UNPLACED` line; one that a later
-                    staged handoff of the same seat will replace gets `handoff SUPERSEDED`,
-                    naming the later, since `place` places both, oldest first. Either keeps
-                    the exit status nonzero, and the count line counts the UNPLACED ones.
-                    A stopped seat whose last park recorded what follows adds `[follows: back
-                    at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]`.
-                    A `resume-at HELD` line names the seats that `resume-at` did not start under a
-                    stop and that still do not run; it makes the exit status 1. While the fleet
-                    record cannot be read, or this machine's name cannot be told,
-                    it names every seat it kept and says so
-  up | start [--dry-run] [--stub [reason] | --force [reason]] [--all | name...]
-                    launch MISSING sessions as the fleet record declares them. Each seat it is about
-                    to start has its checkout updated (FLEET_REPO_CMD, below) and is checked after
-                    it. A seat that it skips gets no update, nor does one that it can already see to
-                    be refused or held: no handoff pointer, a pointer to a missing file, or a stop
-                    that resume-at obeys. --dry-run updates nothing, and checks the text as it is
-                    before an update. The limit: another seat's update can move the checkout that
-                    holds this seat's handoff, between the check and the moment the session reads
-                    it, so a seat does not always start from the checked text. Each start is behind the
-                    handoff freshness gate below (compared against the seat's most recent
-                    session, listed stopped or not); a seat the gate refuses is reported and
-                    not launched, the others proceed, and the exit status is nonzero. With no names,
-                    every missing canonical that autostarts; with names, only those, whatever
-                    their autostart; --all, every missing canonical. A seat's
-                    `canonicalBgIsolation` in the fleet record (`none` or `worktree`) is passed as
-                    worktree.bgIsolation by every start, `refresh` and `resume --fork`, over
-                    the launch file's own value; another value, or a record that can't be read,
-                    refuses the start, and `access` with it. A YAML null reads as not set. `access` does not
-                    print it. A canonical autostarts
-                    unless its `canonicalAutostart` in the fleet record, or else the config's
-                    `autostart-default`, is false. Nothing that acts on seats without naming
-                    them (a bare `up`, `resume-at`) starts one that does not. An unknown name
-                    is refused rather than treated as "no filter", and so is a name a live
-                    process holds though the sessions list omits it (a second session would
-                    start). Names and --all together are refused. In a sandbox, `up` refuses before
-                    it acts and names `request up`; --dry-run runs. So do `init --up` (naming
-                    `request init`, with its --handoff) and `resume-at`, before it waits.
-  down | stop [--dry-run] [--stub [reason] | --force [reason]] <name>... | --all
-                    stop the named canonical(s) and delete their rows (transcripts kept,
-                    so they stay resumable). Names are required; --all must be explicit.
-                    Ending the session that HOLDS a name requires a handoff recorded after
-                    that session started (see the gate below), except an ad hoc session the
-                    request queue's audit records launching, which has no successor to read one.
-                    A row is deleted only once its process is gone, a zombie, or another's by its
-                    start time. A process that refuses the signal, or lives on after TERM and KILL,
-                    keeps its row, and the line says where to close it from. Every process of the
-                    session is stopped. A row is kept while a live process holds the seat's name, under
-                    any session id or none, or while a pid record cannot be read; `dedupe` passes over
-                    a process under the session id of another listed row of the name. A live process of the
-                    row's own session keeps it too, and is looked for again after the stop. `refresh`
-                    looks at every row before it stops one. With --stub the pointer is replaced only once
-                    the seat is stopped. A row for which no process is found, or whose listed pid was gone
-                    before the stop, is deleted only when each pid record was read (one of a process that
-                    is gone may be passed over) and the daemon roster, where there is one, was read and
-                    lists no worker for it. A row kept for the roster names `claude rm`; one kept for a
-                    record says what to do with the file. What this cannot see: a session with no pid
-                    record, on a machine with no daemon roster; a process whose record names another seat
-                    or none, under another session id; where the row's process ran until this verb stopped
-                    it, another of that session with no pid record; and a process that starts after the
-                    last look, before `claude rm`.
-                    Exit 1: a session was found and may still run (its process is not shown to have
-                    ended, or started after the session did, and then nothing is signaled); its row
-                    and temp root are kept. A stopped session whose row `claude rm` cannot delete is
-                    reported and exits 0.
-                    In a sandbox, `down`, `refresh`, `dedupe` and `resume --fork` refuse before they
-                    act, since a sandbox that cannot see a process reads it as ended; --dry-run runs.
-                    Run from a terminal, `down` and `refresh` first name each seat that runs work of its
-                    own, which they end (`tasks <name> ...`): its process record says `shell` (a
-                    background command), or its turn has ended and its subagent or command still runs.
-  refresh [--dry-run] [--stub [reason] | --force [reason]] <name>
-                    stop that canonical and start it again as the fleet record declares it,
-                    verifying BETWEEN the halves that its row really went away. Pre-flights
-                    the declared launch before stopping anything, so a name it cannot start
-                    is a name it will not stop. Refuses when the target is the session you
-                    are running it from, and, like `down`, inside a sandbox. A session that it could
-                    not stop keeps its row, and nothing is started. A name that is NOT running is
-                    launched rather than
-                    refused -- the handoff gate still applies (run once, here; `up` skips its
-                    own for this call), never a way around it. A seat that the sessions list lacks and
-                    the session snapshot reads running, unknown or stopped is refused, the runner's
-                    refresh too; outside a sandbox the line says to retry after the next snapshot.
-                    With no handoff recorded it is refused, and starts nothing: the refusal names
-                    `resume` for a seat that has run (listed, or in its transcripts), else `init --up`.
-                    It checks the handoff, stops the session, and only then updates the checkout,
-                    just before the launch, with no second check. So the update can bring in handoff
-                    text that nobody checked, where that checkout holds the handoffs. For a seat that
-                    is running, `down` and then `up` checks after the update. For a seat that is not,
-                    `up` does.
-
-  THE TWO ESCAPE HATCHES ARE OPPOSITES. Give at most one, and pick by asking which is wrong:
-    --stub [reason]   the HANDOFF is wrong -- nothing was written for this sitting. REPLACES
-                      the recorded pointer with a generated note telling the successor there
-                      is no orientation to inherit. Destructive if a good handoff exists.
-                      Under --dry-run it writes and records nothing.
-    --force [reason]  the COMPARISON is wrong -- the recorded handoff does describe this
-                      sitting. KEEPS the pointer untouched and skips the freshness check,
-                      printing both timestamps and your reason. The usual cause is a session
-                      that was RESUMED after it was parked (opening it from the agents view
-                      does this), which rewrites its start time. That specific case is now
-                      detected automatically from the transcript, so --force should be rare.
-                      Also the hatch when the gate refuses a session that kept working after
-                      its park (more than 40 main-thread tool calls since the handoff
-                      document's date): a new park is the real answer, --force the override.
-                      Also when that session's transcript cannot be read, so the calls
-                      cannot be counted (the gate refuses; it does not skip the count).
-                      NOT a hatch when no handoff is recorded at all: --force keeps the
-                      pointer, and there is none, so only --stub (or recording one) applies.
-  handoff <name> [--set <path>]
-                    resolve (or record) the handoff a canonical should read next.
-                    Prints the path; FAILS LOUDLY when the pointer or the file it names
-                    is absent, rather than guessing a handoff. A launch reads it through
-                    this pointer rather than a baked-in path, so it never goes stale.
-                    --set also stamps WHEN it was recorded, which is what `refresh` and
-                    `down <name>` compare against the target session's start time: a
-                    handoff older than the session it replaces describes a different
-                    sitting, and a successor would read it as current.
-  handoff --check <name>
-                    run the handoff freshness gate refresh, down and up run, and nothing
-                    else: READY and exit 0 when it passes, NOT READY, the gate's refusal and
-                    nonzero when one of them would refuse. Read-only (no --stub or --force;
-                    nothing written, stopped or started) and runnable from a sandbox: a seat
-                    the listing omits is found through its transcripts. A seat runs it on
-                    itself before calling its handoff ready, and on a peer before handing a
-                    refresh over. An addendum or a re-recorded pointer does not move the
-                    document's stamp, so work after the stamp still counts: a new park does.
-                    WHAT THE CHECK CAN MISS. It goes by times, not by the text. A `git revert`, a
-                    branch switch or a merge can bring an older handoff back into the file that the
-                    pointer names, and the check can pass it. `stage` of an old text dates it as new.
-                    `handoff --set` gives the pointer a new time, so an old text in a <name>.md
-                    committed by hand during the session can then pass. Before a start after
-                    such a Git step, read the file that `handoff <name>` names, and `--set` only the
-                    file you mean.
-                    The check reads the checkout as it is and updates nothing. `up` updates first,
-                    so it can refuse a text that this check passed; another seat's update can still
-                    move that checkout after its check. `refresh` updates after its check and does
-                    not check again (see `refresh`).
-  stage <name> <content-file> [--kind park|checkpoint]
-                    write a canonical's handoff into staging under the standard dated
-                    name and point the canonical at it. The parking session supplies
-                    WHAT and FOR WHOM; the tool picks WHERE. Refuses content that lacks
-                    the handoff form (every part of forms.handoff.parts as a heading of
-                    level 2 to 4, in order, none empty; at most max_lines lines; skill
-                    handing-over-work), that is a park (not --kind checkpoint) with no
-                    "What follows this park: (1|2|3)" line `follow` can read, or that the
-                    configured stage-check refuses, and never overwrites. A park also
-                    records that line for the seat ($FLEET_STATE/<name>.follows), which
-                    `status` shows beside a stopped seat: "back at 06:00", "on Jeremy"
-                    or "on <event>". A draft that is not in the form is refused with
-                    every problem listed, and a list of the parts that is missing refuses
-                    too.
-                    Where the stage-check runs codespell, a real word it refuses (a file
-                    name, a term) passes when its line ends with the comment
-                    <!-- codespell:ignore <word> -->; the word list is not the seat's to edit.
-                    A park warns, and still stages, when one of its first lines says the seat
-                    is held (`held:`, or "working live" not negated) but the "What follows"
-                    line does not: `follow` reads the hold only on that line.
-                    It holds the seat's stage lock, a file in the state folder, while it writes. A
-                    `follow` placing and queueing the seat holds it too: `stage` waits 60 s at most,
-                    then refuses, nothing staged. A lock file that is a link, has a second link or is
-                    not a regular file refuses both.
-  place [--dry-run] [--seat NAME]
-                    copy each staged handoff into the configured handoffs directory as
-                    <name>.md, replacing the one before (Git keeps it), and commit each
-                    on its own there, oldest first, when place-commit is on (never
-                    push), then repoint any canonical whose pointer names a copy placed
-                    at that file, keeping its set-at stamp. Run by the hub, or whichever
-                    session can write that directory. A handoff the repository refuses
-                    to commit (a commit gate), or whose <name>.md has uncommitted
-                    changes or is untracked, is taken back and stays in staging, with any later handoff
-                    of the same seat staged beside it (NOT-PLACED); the others are
-                    placed. Handoffs placed earlier under dated names stay where they
-                    are, and a pointer naming one still resolves. Also leaves
-                    non-handoff drafts for a judgment call (NEEDS-JUDGMENT);
-                    either of the two makes the exit status 1. A staged handoff edited
-                    after a placement under its dated name is placed again (re-placed) there
-                    when the placed copy is clean
-                    and its latest commit is a placement; otherwise NEEDS-JUDGMENT. Then removes each staging copy that
-                    is no longer needed: its content is in a commit of its placed copy
-                    and no pointer names it. Every other staging copy stays, counted.
-                    --seat NAME places, reports and prunes only that declared canonical's
-                    dated handoffs (not one of a canonical whose name extends NAME);
-                    `request refresh` runs it before it writes the request.
-                    LINKS. `stage`, `handoff --set` and `place` follow no symbolic link below the
-                    state folder, at a handoff's name in the handoffs tree, or at the draft
-                    (`stage <name> /dev/stdin` reads its own input). They also refuse a hard link
-                    at a pointer or a staged or stub handoff, and `place` at <name>.md. `stage` and
-                    `handoff --set` name the path, write nothing and exit non-zero; a link at the
-                    seat's .follows record stops no `stage`, which says it did not record what
-                    follows. `place` stops only the seat whose pointer, staged handoff, <name>.md
-                    or dated placed name is the link (NOT-PLACED), passes over a link that is no
-                    seat's handoff, and exits 1. Under --seat, another seat's link does not stop it.
-                    A link in the stub folder can have the name of a staged handoff that waits to
-                    be placed or re-placed. Then none of that seat's handoffs is placed
-                    (NOT-PLACED); the line gives the command that moves the link away. Under --seat,
-                    only a link named as that seat's stub handoff counts. A linked staging or stub
-                    folder stops the run. Links at or above the state folder and the handoffs
-                    directory are followed: they are your setup.
-  leave <name> (--message TEXT | --message-file PATH) [--as REQUESTER]
-                    leave a message for a canonical that is not running. It reads it in its start
-                    text at its next `up`, `refresh` or `resume`, under "Messages left for you",
-                    after any order and before the handoff, and only once (a `resume --fork` shows
-                    it and marks nothing). At most 40 lines and 6000 characters, never cut. It is
-                    appended to the sender's own request folder (left.jsonl); who is sending is
-                    decided as for `request`. A seat the fleet record does not declare for this
-                    machine is refused. A running seat is warned about, not refused: it is not
-                    shown the message until it next starts.
-  dedupe [--dry-run] [<name>]
-                    enforce one session per canonical name, keeping the newest: stop the
-                    older process(es), then delete their rows (transcripts are kept).
-                    Exit 0: no duplicate, or every one closed (also a dry run). Exit 1: a
-                    duplicate was found and not closed (its process may still run, as under
-                    `down`, its row would not delete, or it is the session dedupe runs inside);
-                    the output names it. Exit 2: usage, or a run in a sandbox without --dry-run.
-                    With <name>, act on that canonical ONLY -- the rest of the fleet is
-                    left alone. An unknown name is refused rather than reported as
-                    "0 target(s)", which would read as clean.
-  clean [--dry-run]
-                    remove the scratch roots this tool made for launches whose session is
-                    gone ($FLEET_TMPROOT_PREFIX/c-<short name>-XXXXXX), for machines with no
-                    session-end hook to remove them. Keeps every root a running session may
-                    own, every root younger than 10 minutes, and every path of another shape.
-                    It also removes the status line's recorded context windows
-                    ($XDG_STATE_HOME/claude-context-window/<session id>) of sessions that
-                    are gone, with the same 10 minute floor.
-                    Exit 2, removing nothing, when the sessions list cannot be read.
-  wait-for-reset [--at <time>] [--dry-run]
-                    block until <time>, or without --at until the 5-hour usage window
-                    resets, read from the usage cache (below) when this machine records
-                    one; with no cache it says so and asks for --at. On a plan whose only
-                    window is 7-day it refuses, naming the weekly reset. Launches nothing.
-                    THIS IS THE ONE AN AGENT USES: run it via the Bash tool with
-                    run_in_background, and the harness re-invokes the session when it
-                    exits, so the session resumes itself. Prints its own PID so "verify
-                    it is armed" is one check.
-  resume-at [--at <time>] [--dry-run]
-                    same wait, then run `up`. For when no session will be alive to wake.
-                    Run it from a terminal, backgrounded (`fleet-canonicals resume-at &`): in a
-                    sandbox it refuses before it waits, and `request up <seat>` only starts one seat
-                    now. While a stop on
-                    everything is on, or the record of stops cannot be read, it starts no seat,
-                    says so with the stop and the seats, by the alert hook too where the machine
-                    has one (~/.config/dotfiles/alert), and exits 1. It does not start them when
-                    the stop ends: `status` names them until they run. Where the fleet record cannot
-                    be read, or this machine's name cannot be told, it says that it cannot tell
-                    which seats wait, and names none.
-
-  access <name> [--json]
-  access --all [--save <file>] [--json]
-  access --compare <before> <after> [--verbose]
-                    what a seat can reach: what a start would pass to claude --settings, from the
-                    SAME function a launch uses, so the two cannot differ. Works for every declared
-                    seat, whether or not it has run, and changes nothing. It prints the folders the
-                    seat can write (sandbox allowWrite) and the directories added to its session,
-                    what is refused it in the sandbox (denyWrite) and to the file tools (Edit denies,
-                    and every other deny rule), the commands outside the sandbox, the network hosts
-                    and the allow rules, each with where it comes from: the record (canonicalWrites,
-                    canonicalData), the seat's launch file, the request queue, or the launcher. The
-                    repository holding the seat's launch directory is never refused, and the output
-                    says so. Then, apart, what a launch does NOT pass: the grants in the shared user
-                    settings ($FLEET_USER_SETTINGS, default ~/.claude/settings.json) and in the launch
-                    directory's and its repository root's .claude/settings.local.json and
-                    .claude/settings.json, so the whole reach is seen. A seat a launch would refuse (a
-                    refusal that would close its own folder, a write folder, the launch directory or a glob entry that is, lies inside or can match a
-                    live-data path, also through a symlink, an unreadable record) exits 2 with why. A write
-                    folder that contains a live-data path is a `note:` line under "Left out on purpose", one for each pair.
-                    --all --save writes every declared seat's access as JSON (version 2, with the
-                    home folder `~` means), shared grants included.
-                    --compare <before> <after> [--verbose] compares each seat's WHOLE reach: what
-                    its launch passes, the settings files of its launch directory and repository,
-                    and the shared user settings, taken together. Each gain says where it comes
-                    from. A grant that only moved between those sources is no gain. Moves are
-                    counted in one line. A gain from the shared settings alone that reaches every
-                    seat is printed once, first. Paths are compared as places, so `~`, an absolute
-                    path, `//x` and a trailing slash are the same place. A folder inside one the
-                    seat could already write adds nothing. A folder that widens to its parent is a
-                    gain. A folder the seat may write in the sandbox (allowWrite) counts only where
-                    no refusal in force covers it, in any source. A covered one is shown as
-                    "granted, and refused by <source>" and is no gain. When that refusal goes away,
-                    the write it uncovers is a gain. Commands through the sandbox (allowWrite) and
-                    the file tools without asking (an added directory, or an Edit or Write allow
-                    rule) are different powers and are gained apart. The file-tools line says when
-                    the commands could already write the place. A refusal that goes away is a gain
-                    only when something in the new reach, or the file tools, could reach its place.
-                    A refusal that moved between sources, or that a wider refusal now covers, is
-                    neither. Added refusals and dropped grants are counted for each seat in one
-                    line, and --verbose lists them. A new command, host or allow rule is a gain, and
-                    so is a deny rule that went away. A seat only in the second file is new, and a
-                    new seat is a gain. An uncertain case, such as a glob or a rule it cannot
-                    place, is reported as a gain. Exit 1 when anything gained, 0 when nothing did,
-                    2 when a file cannot be read or is a version this compare does not read (1, 2).
-                    WHAT IT CANNOT SEE: the managed settings an administrator sets
-                    (/etc/claude-code and its macOS and Windows equivalents), the sandbox's own
-                    built-in write allowances, hooks, plugins and environment variables, a rule
-                    Claude Code or its user adds in a running session, and the settings files of
-                    directories other than the launch directory and its repository root.
-
-  init [--up] [--dry-run] [--handoff <kickoff>] <name>
-                    for a seat that has NEVER launched: `up` refuses a seat with no handoff,
-                    and a first launch has none to inherit. Requires the seat fully declared
-                    for this machine, with no `fleet-decl --check` finding on its project; refuses a
-                    name that has a handoff pointer or a transcript under its launch directory.
-                    Writes a first-launch handoff from the record, records the pointer, and with
-                    --up launches, after it updates the seat's checkout once and checks the kickoff
-                    and what the launch needs again. --up refuses, with a nonzero exit, a seat that
-                    it would not start. --dry-run checks and writes nothing, and first prints the access
-                    a start would give the seat (`access`), even for a seat it then refuses.
-                    --handoff: the seat was set up from a written kickoff (a file a launch could
-                    name: inside a handoff tree, committed where it is in git). The first-launch
-                    handoff points at it, and a pointer already naming that same file is accepted
-                    rather than refused; a pointer naming any other file is still refused.
-
-  snapshot          write each seat's state (live, dead or unknown), and a live seat's context
-                    use and activity (working, tasks, blocked, idle or unknown, and since when; a turn
-                    with no end mark, as an interrupted one, reads as ended once its last line is 2
-                    minutes old),
-                    to $FLEET_STATE/sessions.json, from the sessions list, Claude Code's
-                    pid records, the daemon roster and the transcripts. Run every 15 s OUTSIDE
-                    every sandbox by fleet-canonicals-snapshot.timer (macOS: the
-                    local.dotfiles.fleet-canonicals-snapshot LaunchAgent), which the machine's owner
-                    enables once; refuses inside a sandbox. status, up and clean use a fresh one,
-                    refuse a stale one, and note a missing one. A run that passes
-                    snapshot-run-limit (240 s) is ended with what it started in its process group (a
-                    program that makes itself a daemon is left), leaves the old snapshot, prints one
-                    line and exits 1.
-
-  request <up|down|refresh|resume|init> <name> --reason TEXT [--as REQUESTER]
-          [--message TEXT | --message-file PATH] [--handoff KICKOFF]
-          [--model TIER] [--effort LEVEL] [--compact-window TOKENS] [--human-ok]
-                    ask for a lifecycle action from INSIDE a sandbox, where the verbs above
-                    cannot run. Writes one request into the requester's own folder,
-                    $FLEET_REQUESTS/<requester>/ (default ~/.local/state/fleet-requests), the only
-                    one a seat's sandbox may write; runs no verb. Refuses --force and --stub, a name not declared for this machine,
-                    a never-touch name, and a second request for a canonical already queued.
-                    A refresh places first: after every check passes and before the request is
-                    written, it runs `place --seat <name>` in the requester's session, as `follow`
-                    does, so the new session starts from the placed copy and the hub runs no
-                    `place` after it. A placement that fails still lets the request be written:
-                    the output says the handoff was NOT PLACED, and the session starts from the
-                    staged copy. A refused request places nothing, and no other verb places.
-                    --message (up, refresh or resume, for one seat; at most 40 lines and 6000 characters,
-                    either limit refuses it with exit 2, never cut: commit a longer text and name its
-                    path) is an order. At up and refresh it stands above the sentence that names the
-                    handoff ("Order from <requester>:", then the text, then "do this order first"); at
-                    resume it follows the wake's prompt ("Message from <requester>:"). --message-file
-                    reads the text from a file when the request is made (not with --message). An order
-                    the start cannot deliver is reported as NOT delivered. It is recorded in the request
-                    and its result; its audit line keeps its first 128 characters, as it keeps each
-                    free-text field it copies from a request (a requester too; an id or a name only in
-                    an intake refusal's line or a withdrawn file's, when over 128). --handoff (init
-                    only) is stored as an absolute path and run as `init --up --handoff <path>`, which
-                    makes its own checks on the file;
-                    it too is recorded in the request, its result and (its first 128 characters) its
-                    audit line.
-                    --model, --effort and --compact-window (up or refresh) change ONE launch and are never
-                    saved: the manifest and the seat file are not written, and the next start uses what
-                    they declare. --model replaces the declared model (haiku, sonnet, opus or fable, each
-                    with an optional [1m], or a model the fleet record declares); --effort sets the
-                    settings' effortLevel (low, medium, high, xhigh) over the seat file's;
-                    --compact-window (100000 to 1000000 tokens) sets CLAUDE_CODE_AUTO_COMPACT_WINDOW over
-                    the base's pin; --compact-pct is retired and refused. Only a requester in
-                    request-override may pass them, else exit 1 naming the key; a bad value is exit 1
-                    and the runner checks again. Resume takes none: a wake keeps the session's saved
-                    options. The audit line names each override.
-                    A down or refresh of a seat that holds a live presence mark (`presence`, below) is
-                    refused, exit 1, queued nothing: the message names the seat and the mark's age and
-                    says to ask again when it has ended. --human-ok, from a requester in request-any
-                    and on the human's OK, passes it: the command prints one line first, naming the
-                    seat and the age, and the request carries the pass for the runner. A seat's own
-                    request passes its own mark at once; the runner refuses it only when the human
-                    typed to that seat after the request was queued.
-                    A refresh weighs whether the park looks wrong, as `follow` does (below): two
-                    signals print one PARK LOOKS WRONG line once the request is queued, kept in
-                    <id>.park.json beside the request, never in it. It is marked seen for the
-                    requester only when the command runs in the requester's own session; a terminal's
-                    --as marks nothing, so that seat's fleet-wait still wakes on it. The runner copies
-                    it into a served or failed result and its audit line. It never refuses.
-
-  request cancel <id|name> [--as REQUESTER]
-                    withdraw a request the runner has not picked up: by request id, or by canonical
-                    name when exactly one is queued for it (several: their ids are listed and
-                    nothing is cancelled). Its own requester may, and so may a requester in
-                    request-any; the requester is the calling session's name when it can be read,
-                    else --as. Writes a "cancelled" result (who, when) and an audit line. A request
-                    the runner already claimed (running) or served is refused, naming its state:
-                    the runner claims by renaming the file and cancel does the same, so exactly one
-                    wins. The folder's withdraw lock is waited for 2 s at most, by cancel and by the
-                    runner; past that each goes on without it and says so on stderr. Exit 0
-                    cancelled, 1 refused, 2 usage.
-
-  request adhoc --dir DIR --model TIER --prompt-file FILE --reason TEXT [--as REQUESTER]
-                    ask for an AD HOC session: a background session the fleet record does not
-                    declare, launched by the runner in DIR on TIER with FILE's text as its task.
-                    Only a requester in request-any may ask. DIR must resolve, links and `..`
-                    followed, to a folder strictly under the fleet root (FLEET_ROOT), and is stored
-                    resolved; TIER is required, with no default: haiku, sonnet, opus (the tiers the
-                    dispatch hook names) or a model the fleet record declares, never Fable. FILE is
-                    read now, at most 20000 characters (longer is refused, never cut). The session
-                    is named adhoc-<requester>-<UTC time>-<4 hex>, a prefix no canonical may use;
-                    at most request-adhoc-max run at once. Its audit line names the requester, DIR,
-                    TIER, the name and the prompt's SHA-256 and length, not its text. Stop it with
-                    `request down <name>` (request-any only; no handoff gate) or `down <name>`;
-                    no other verb acts on it, and it gets no request folder of its own.
-  adhoc <name> --dir DIR --model TIER
-                    the runner's launch for a served `request adhoc` (the task in its
-                    environment); refused when not started by the runner.
-
-  follow <name> [--dry-run] [--human-ok] [--wait SECONDS] [--as REQUESTER]
-         [--model TIER] [--effort LEVEL] [--compact-window TOKENS] | [--drop-override]
-         [--message TEXT | --message-file PATH]
-                    the hub's chain after a seat parks, as one command: read the seat's handoff
-                    (first 15 lines) for its "What follows this park: (1|2|3)" line, run `place`,
-                    queue refresh for (1) or down for (2) and (3), and wait (default 900 s; 0 =
-                    queue and return) for the runner's result. First it runs the check `handoff
-                    --check` runs: a seat whose recorded handoff is older than its live session's
-                    start has not parked yet (the pointer still names the handoff it started
-                    from), so follow REFUSES, exit 1, nothing placed or queued, and does not wait
-                    for a park; the seat stages one (`stage`), then follow again. It also REFUSES, exit 1,
-                    nothing queued, while a `stage` of the seat is being written (after a 2 s wait),
-                    or when the handoff changed after it read it; follow again. From placing until
-                    the request is queued it holds the seat's stage lock. A seat following its OWN park
-                    never waits, whatever --wait says: waiting keeps it working, which the runner
-                    does not act on, so the request would go stale; it queues, exits 0, and the
-                    session ends its turn on a statement (a question reads as blocked). Stops at
-                    the first failure: exit 1
-                    for a refusal, a cancelled or a failed result, 2 for a timeout. On SIGINT or
-                    SIGTERM while it waits, it withdraws the request it queued (as `request cancel`
-                    does; "withdrawn: follow was interrupted"), says so in one line and exits
-                    128 + the signal; a request the runner already claimed is left to run, and
-                    that is said. Only a requester in
-                    request-any may follow. --dry-run places nothing and queues nothing. A line
-                    holding the seat ("held:", or "working live" not negated) is refused,
-                    nothing placed or queued, until --human-ok: pass it only on the human's OK.
-                    The requester is the calling session's name when it can be read, else --as.
-                    --model, --effort and --compact-window ride on the refresh as on `request refresh`
-                    (one launch, a requester in request-override); a (2) or (3) line refuses them.
-                    Where the last launch the runner served for the seat (its audit line) carried
-                    an override and none is given, or only some of its flags are, follow REFUSES,
-                    nothing placed or queued, and names each flag left out: it never carries or
-                    drops an override on its own. --drop-override, alone, refreshes on what the
-                    manifest and the seat file declare; a (2) or (3) line refuses it. A launch
-                    typed in a terminal is not in the audit, so follow may refuse where no override
-                    is in force. An `up` served for a seat already running launched nothing, and
-                    its audit line hides an earlier one. --message or --message-file rides on the
-                    refresh as on `request refresh`: the new session's prompt carries it, at most
-                    40 lines and 6000 characters, never cut. A (2) or (3) line refuses it, and so
-                    does a message over either limit; nothing is placed or queued.
-                    Before a refresh it weighs four signals: (a) the seat's context, from the snapshot
-                    `status` reads, is under park-early-pct of its window (default: the high level,
-                    where a park starts); (b) the session lasted under
-                    park-short-minutes (its transcript's first entry to its last reply); (c) (b) holds,
-                    and so did it on the seat's last refresh the runner served, from its audit line (a
-                    refresh typed in a terminal is not in the audit); (d) the handoff says it parked at
-                    the context gate, under context-high-pct. Two signals print `PARK LOOKS WRONG:
-                    <seat>: <each signal>`: (a) with (b), (a) or (b) with gate text, or (b) on two
-                    refreshes running. It is printed at enqueue, once the refresh is queued, so a
-                    refresh the runner then refuses has printed it too; a refused result and its audit
-                    line carry none. It is kept beside the request and marked seen as for `request
-                    refresh`; fleet-wait wakes on a served or failed refresh's audit line. The refresh
-                    goes ahead. A source that cannot be read leaves its signal absent, and a handoff
-                    `--stub` wrote is not weighed. The snapshot is in the state folder, which every
-                    seat may write, so a seat can forge or suppress a signal: the signals warn, and
-                    they are not proof. The snapshot is read only as a regular file, and the session
-                    id it names must be a safe id. The mark's lock is waited for 2 s at most; another
-                    seat can delay a mark that long, and cannot write one.
-  idle set --task TEXT --waits-for TEXT --tried TEXT --look-again TIME [--event EVENT] [--as SEAT]
-  idle clear [--as SEAT]
-  idle list
-                    a seat's reason for being idle, which it records when it stops with nothing of its
-                    own running: its task, what it waits for, what it tried instead, and when it looks
-                    again. `set` writes it to the caller's own $FLEET_REQUESTS/<seat>/idle.jsonl (the
-                    folder says whose it is). Refused: a missing or empty part, one over 500 characters,
-                    a --tried that says only `none`, `nothing` or `n/a` (with `yet` or `so far` too), a
-                    --waits-for that names the person (the configuration key `person-name`; "the human"
-                    and "the user" too) with fewer than two other words, a hyphenated one counting once,
-                    and a --look-again that has passed or is more than 24 hours away. TIME is HH:MM, the
-                    next time the clock here reads it, or YYYY-MM-DD HH:MM; `set` prints the day and
-                    time it understood. EVENT ends the reason early, and is one a tool can check:
-                    `answered:<question id>` (`asks`), `landed:<branch>` or
-                    `landed:<repository folder>:<branch>` (`land`), or `stop-ended:<id>` (`fleet-stop`).
-                    One that cannot be checked, or has already happened, is refused; one whose record
-                    cannot be read later never counts as happened. A reason counts from the moment it
-                    is written until its time passes, its event happens, the snapshot shows that the
-                    seat began a spell of work after it or that another session holds the name, or
-                    `clear`. `list` prints each seat's, whether it counts and why it does not.
-                    `status` shows the one that counts on the line of an idle seat. It is advisory: it
-                    grants nothing and starts, stops and orders nothing. What a waiting branch waits
-                    for is recorded with `land waits`.
-  presence set <name> [--as REQUESTER]
-  presence clear <name> [--as REQUESTER]
-  presence show
-                    the presence mark: which seat the human is in now. It is read, not stored: from the
-                    human's last typed prompt to each seat (its transcript), and from `set` and `clear`
-                    records each writer appends to $FLEET_REQUESTS/<writer>/presence.jsonl (the writer
-                    is the folder). Three entries are not prompts. A launch text is one: the first
-                    prompt of `up`, `start`, `init`, `refresh`, `adhoc` or `resume --fork`, known
-                    by the SHA-256 recorded at the launch, so one added word makes it count. The
-                    others are the line an interrupted turn writes (`[Request interrupted by ...`)
-                    and a compaction's resume turn. A seat's clock starts
-                    at a typed prompt or an accepted `set`; the mark is the seat whose clock started
-                    last, and ends 15 minutes after that start (or at a `clear` after it). A prompt to the
-                    director moves it there: the director is a seat for the mark. A seat sets or clears
-                    its own mark (one `set` for each prompt of his, refused after that); a requester in
-                    request-any sets or clears any seat's. A record dated ahead of the clock is
-                    ignored, and a link at presence.jsonl reads as no records. `show` prints the live
-                    mark and each clock start it read, and names every record it ignored and each file
-                    it could not read. While a seat holds a live mark, `follow`, `request down` and
-                    `request refresh` for it are refused (and the runner refuses the same at take-up;
-                    none is held to run when the mark ends); `--human-ok` passes it. The runner also
-                    refuses a `down` or `refresh` of a seat whose transcript fails to read; `--human-ok`
-                    does not pass that, and `show` names the seat. A `refresh` or
-                    `down` typed in a plain terminal is never refused by it, and prints a line naming
-                    the seat and the age. A seat clears its own mark when the human orders its park or
-                    says he is leaving.
-  serve-requests [--loop [--interval SECONDS]]
-                    serve the queue once, outside every sandbox (a systemd user timer or a
-                    LaunchAgent runs it every minute). With --loop it serves, then serves
-                    again every SECONDS (default 60) until SIGINT or SIGTERM, which end it
-                    with status 0 between passes; a pass that fails is reported on stderr
-                    and the loop goes on. For a machine that cannot load the LaunchAgent:
-                    run it in a tmux pane. Each pass, with or without a request, also looks at the
-                    session snapshot: one that is missing, unreadable, or over 10 minutes old or
-                    ahead, at two passes at least 60 s (and at most 5 min) apart, goes once per
-                    outage to the alert hook (~/.config/dotfiles/alert; it gets 30 s, and three
-                    tries if it fails), else to the runner's log. A fresh snapshot ends the outage.
-                    It refuses a request that is stale (10 min),
-                    for a canonical with another request queued or running, from a canonical
-                    acting on another (unless the requester is on request-any), one asking
-                    for itself a verb request-own-verbs leaves out, a self-refresh
-                    (unless allow-self-refresh), over the rate limits (3 per canonical, 10 for
-                    the fleet, per hour), while $FLEET_REQUESTS/PAUSED exists, a verb other than
-                    `down` while a stop on everything that `fleet-stop` holds is on or its
-                    record cannot be read (a `down` is served then, and its result says which;
-                    PAUSED refuses a `down` too), a request whose
-                    requester field is not its folder (forged), up/refresh/resume at 85%
-                    of the 7-day window (unless exempt, or while `claude-usage-override status`
-                    reports an override active), up/resume in an untrusted workspace,
-                    and any verb for a name a live process holds that the sessions list omits.
-                    A stop of a session that is working waits, queued, until it is idle or
-                    stale. So does a down or refresh of a session a human prompted within the last
-                    5 minutes, unless the session recorded its handoff after that prompt: its last
-                    typed prompt in the transcript is a stand-in for "a human is attached", a
-                    signal that does not exist; replace it if one appears. A resume of a session still listed, in any state, is served only
-                    when no live pid record holds the name and the daemon roster lists no
-                    worker for it, and is confirmed by a process coming back; else refused.
-                    Otherwise runs the verb above (resume: `fleet-canonicals resume`, the wake in
-                    place; `done` only when the same session id is live again). It places
-                    nothing. A result file per request and a line in
-                    $FLEET_REQUESTS/audit.jsonl; no notification.
-
-  The usage cache is ${XDG_RUNTIME_DIR:-/tmp}/claude-usage/<session>.json, one per session, with
-  five_hour_resets_at and seven_day_resets_at (epoch seconds), written from the status line by a
-  recorder the domain installs, if it has one. Nothing here writes it.
-
-seat text: a seat with role lines (any role but independent) or a canonicalDuties file, in a record
-where any seat has a role, gets ONE file in claude's --append-system-prompt-file: its role's lines
-filled in from the fleet record, then its duties file (see the seat-lines text, below). A seat's own
-text goes in that duties file, ten lines at most; longer standing context belongs in the repository's
-own context file or its register.
-
-configuration (file, then the variable that overrides each key):
-  $FLEET_CANONICALS_CONFIG, default ${XDG_CONFIG_HOME:-~/.config}/fleet-canonicals/config,
-  written by the domain's private layer. One `key = value` per line, # comment lines,
-  a leading ~/ is the home directory. With no file every key is unset.
-  handoffs = <dir>           FLEET_HANDOFFS_DIR     where `place` puts staged handoffs; unset:
-                                                    `place` refuses and `status` skips its check
-  handoffs-search = <dir>    FLEET_HANDOFFS_SEARCH  tree searched for a staged handoff's placed
-                                                    copy (default: the handoffs directory)
-  hub = <name>               FLEET_HUB              the session that runs `place`, named by `stage`
-  autostart-default = true|false FLEET_AUTOSTART_DEFAULT  whether a bare `up` starts a canonical
-                                                    that sets no `canonicalAutostart` (default
-                                                    true, so a machine that sets nothing starts
-                                                    every one; a value other than true or false
-                                                    is reported and treated as true)
-  remote-control = true|false FLEET_REMOTE_CONTROL  launch, refresh and resume (--fork) with
-                                                    `--remote-control <name>`, so the session is
-                                                    reachable from the Claude app under its name
-                                                    (default false); a canonical's manifest
-                                                    `canonicalRemoteControl` overrides it
-  place-commit = true|false  FLEET_PLACE_COMMIT     commit placed files in the repository holding
-                                                    the handoffs directory (default false)
-  the request queue's keys (no variable overrides them; defaults in brackets):
-  person-name = <name>         the human's name; `idle set` and `land waits` refuse a wait that names only it [none]
-  unlanded-limit = <n>  [2]    `fleet-readout unlanded` marks a seat with more unlanded branches than this;
-                                     a branch contained in another doesn't count
-  snapshot-max-age = <secs>  [45]    a session snapshot older than this is refused (FLEET_SNAPSHOT_MAX_AGE)
-  snapshot-run-limit = <secs> [240]  a `snapshot` run past this is ended (FLEET_SNAPSHOT_RUN_LIMIT). The
-                                     systemd unit ends a run at 300 s whatever this says
-  context-window = <tokens>  [200000]  a seat's context window when its status line recorded none (the
-                                     base's status line records the measured window per session, which
-                                     wins) and its launch model does not end in [1m] (then 1000000);
-                                     the snapshot's context percent is against it
-  context-watch-pct = <pct>  [20]    status flags a seat CONTEXT-WATCH from this context use: start no
-                                     new subagent and no long step, and go on with the work in hand.
-                                     It is no reason to park
-  context-high-pct = <pct>   [25]    ... CONTEXT-HIGH from this: finish the current step, then park
-  context-critical-pct = <pct> [35]  ... CONTEXT-CRITICAL from this, the hard limit: stop the step at
-                                     once in a clean state, wait for no new result, and park. Stop
-                                     every subagent; a builder commits its work first, or stages it
-                                     where the commit fails. The variables are FLEET_CONTEXT_WATCH_PCT,
-                                     _HIGH_PCT and _CRITICAL_PCT; advisory, the exit code ignores the
-                                     flags
-  park-early-pct = <pct> [the high level]  park signal (a) of follow and request refresh: a
-                                     park under this context use (FLEET_PARK_EARLY_PCT)
-  park-short-minutes = <min> [15]    park signal (b): a session that parked sooner than this
-                                     (FLEET_PARK_SHORT_MINUTES)
-  request-max-age = <secs>   [600]   a queued request older than this is refused as stale
-  request-limit-canonical = <n> [3]  lifecycle actions per canonical per rolling hour
-  request-limit-fleet = <n>  [auto]  lifecycle actions for the whole fleet per rolling hour; auto
-                                     is max(10, 2 x the seats declared for this machine)
-  request-usage-threshold = <pct> [85]  7-day usage at which up, refresh and resume are refused,
-                                        unless claude-usage-override reports an override active;
-                                        a request-any requester's requests are never refused for it
-  request-usage-exempt = <names>  [none]  canonicals that may still be started above it
-  request-any = <names>      [director-canonical]  requesters who may act on any canonical
-  request-override = <names> [director-canonical]  requesters who may pass --model, --effort or
-                             --compact-window to `request up` or `request refresh`
-  never-touch = <names>      [director-canonical]  canonicals the queue never acts on, any verb
-  allow-self-refresh = true|false [false]  let a canonical request its own refresh
-  request-own-verbs = <verbs> [up down refresh resume init]  what a canonical outside request-any
-                             may request for itself; a verb left out is refused at `request` and by
-                             the runner, so only request-any may ask it for that seat
-  request-idle-states = <states> [done,idle,waiting]  listing states that are not working
-                             (names: space- or comma-separated; an empty value is an empty list)
-  request-adhoc-max = <n>|none [3]  ad hoc sessions live at once; `request adhoc` is refused at it;
-                                     none (or empty) sets no cap, 0 refuses every one
-  stage-check = <executable> FLEET_STAGE_CHECK      run by `stage` as `<executable> <draft>` before
-                                                    staging, on a private copy of the draft under
-                                                    its name; non-zero refuses and prints its output.
-                                                    Set it to the handoffs repository's commit gates,
-                                                    so a draft fails where its author still owns it
-
-environment:
-  CANONICAL_ROSTER        file of expected names, one per line (# comments ok); replaces the
-                          record's list of names, not its declarations
-  FLEET_RECORD            the fleet record, read by fleet-decl (default ~/Devel/mani.yaml)
-  FLEET_DEVEL_ROOT        root the record's scopes are relative to, for fleet-decl (default ~/Devel)
-  FLEET_ROOT              root that each canonicalLaunchDir is relative to (default ~/Devel)
-  FLEET_MOUNT_TABLES      the mount tables read for network mounts, colon-separated (default
-                          /proc/self/mounts:/etc/fstab)
-  FLEET_USER_SETTINGS     the shared user settings `access` reads (default ~/.claude/settings.json)
-  FLEET_SEAT_LINES        the text of the role lines (default ~/.local/share/fleet-canonicals/seat-lines.md)
-  FLEET_SEAT_SETTINGS_ROOT  root that each canonicalLaunchSettings and canonicalDuties path is relative
-                          to (default ~/.dotlocal)
-  FLEET_STATE             handoff pointers, staging (handoff-staging/), stub handoffs and
-                          per-session temp-root records (<name>.tmproot)
-                          (default $XDG_STATE_HOME/fleet-canonicals, else ~/.local/state/...)
-  FLEET_TMPROOT_PREFIX    directory each launch's scratch root is made in (default /tmp)
-  FLEET_TRANSCRIPT_DIR    session transcripts, read-only (default ~/.claude/projects)
-  FLEET_STAGE_STAMP       the date-time part of a staged handoff's name (default: now)
-  HANDING_OVER_WORK_FORMS the list of the forms work is passed in, which `stage` reads the
-                          handoff's parts and line limit from (default
-                          $XDG_CONFIG_HOME/handing-over-work/forms.json, else ~/.config/...)
-  FLEET_AGENTS_JSON_CMD   command producing the sessions JSON (default: claude agents --json)
-  FLEET_AGENTS_JSON_ALL_CMD  the same including exited sessions (default: the above --all, or
-                          the above unchanged when it was overridden)
-  FLEET_CLAUDE_CMD        the claude binary, for launch, rm and resume (default: claude)
-  FLEET_REPO_CMD          the fleet-repo run before every launch, wake and fork to bring the seat's
-                          checkout up to date (`update --batch --skip-no-url`; default: fleet-repo).
-                          `up` and `init --up` run it before their handoff check
-  FLEET_LAUNCH_ENV        the launch fragment, KEY=VALUE lines exported into every launch, wake and
-                          fork when SSH_CONNECTION is unset; a line that is not KEY=VALUE refuses
-                          (default ~/.dotlocal/fleet-canonicals/launch.env; absent: nothing)
-  FLEET_OS                the operating system, as `uname -s` prints it (default: uname -s). On
-                          Darwin, up, refresh and resume refuse while SSH_CONNECTION is set
-  FLEET_MANAGERNAME_CMD   on Darwin, a command that must print Aqua for a launch to proceed
-                          (default: launchctl managername; set empty, the check is off)
-  FLEET_CANONICALS_QUEUE  the request queue's script (default: fleet-canonicals-queue beside this)
-  USAGE_WINDOW            5h: a 5-hour window is expected, so an empty cache is "not cached yet"
-"""
 
 
 # ---- finding the pieces ------------------------------------------------------------------------
@@ -1717,20 +963,22 @@ def asking_name(q) -> str:
     return _ASKING[0]
 
 
-def request_form(verb: str, name: str, extra: str = "") -> str:
+def request_form(verb: str, name: str, extra: str = "", ask: str = "", otherwise: str = "") -> str:
     """How this reader asks the request queue's runner to run VERB of NAME. Every line that advises a request takes
     its words from here. Who may ask is the queue's own answer (check_requester and check_self_refresh): the
     command alone where `request` run here is taken; with --as at a plain terminal, where `request` cannot tell
     who asks; with whom to ask where the runner would not take it from this session; and where it takes the
-    request from no one, that no request serves."""
-    command = "fleet-canonicals request %s %s%s --reason '<why>'" % (verb, name, extra)
+    request from no one, that no request serves. ASK leads into a command; OTHERWISE leads into "No request
+    serves"."""
+    command = "%sfleet-canonicals request %s %s%s --reason '<why>'" % (ask, verb, name, extra)
     q = queue_module()
     if q is None:
         return command
     cfg = q.config()
     terminal_form = "fleet-canonicals %s %s%s" % ("init --up" if verb == "init" else verb, name, extra)
     if name in q.as_list(cfg["never-touch"]):
-        return ("no request serves, as %s is on the never-touch list: from a terminal, %s" % (name, terminal_form))
+        return "%sNo request serves, as %s is on the never-touch list: from a terminal, %s" % (
+            otherwise, name, terminal_form)
 
     def takes(who: str) -> bool:
         req, ctx = {"verb": verb, "name": name, "requester": who}, types.SimpleNamespace(cfg=cfg)
@@ -1746,7 +994,8 @@ def request_form(verb: str, name: str, extra: str = "") -> str:
     elif hubs:
         return "%s (ask %s to run it: the runner may not take it from %s)" % (
             command, " or ".join(hubs), me or "a session it cannot name")
-    return "no request serves, as the runner takes this one from no one here: from a terminal, %s" % terminal_form
+    return "%sNo request serves, as the runner takes this one from no one here: from a terminal, %s" % (
+        otherwise, terminal_form)
 
 
 def stopped_next(name: str, rows) -> str:
@@ -3961,8 +3210,8 @@ def refuse_closing_in_sandbox(verb: str, name: str) -> None:
     requested = {"down": "down", "refresh": "refresh"}.get(verb.split()[0])
     die("%s: refused in a sandbox, which cannot see another session's process: a running session would read as "
         "ended, and its row would be deleted. Nothing was done.\n  Run it from a terminal%s"
-        % (verb, ", or ask the request queue's runner: %s" % request_form(requested, name or "<name>")
-           if requested else ""))
+        % (verb, request_form(requested, name or "<name>", ask=", or ask the request queue's runner: ",
+                              otherwise=". ") if requested else ""))
 
 
 # By name, the (pid, start time) of each process close_one could not show to have ended: rm_tmproot
@@ -4005,7 +3254,8 @@ def where_to_close(name: str, verb: str) -> str:
     requested = {"stop": "down", "refresh": "refresh"}.get(verb)
     if requested is None:
         return "Close it from a terminal"
-    return "Run it from a terminal, or ask the request queue's runner: %s" % request_form(requested, name)
+    return "Run it from a terminal" + request_form(requested, name, ask=", or ask the request queue's runner: ",
+                                                   otherwise=". ")
 
 
 def unproven_end(ident: str) -> str:
@@ -4015,7 +3265,7 @@ def unproven_end(ident: str) -> str:
     sid = str(SESSION_OF.get(ident) or "")
     q = queue_module()
     if q is not None:
-        return q.unread_evidence(sid) or ""
+        return q.unread_evidence(sid, ran=[]) or ""
     roster = os.environ.get("FLEET_DAEMON_ROSTER") or os.path.expanduser("~/.claude/daemon/roster.json")
     ended = sid and any(r.is_file and isinstance(r.qdoc, dict) and r.qdoc.get("sessionId") == sid
                         for r in pid_records())
@@ -4035,6 +3285,108 @@ def unread_way_out(q, record: str) -> str:
             "session writes it, move that file out of %s and run this again" % dirname(record))
 
 
+def wait_seconds(var: str, default: float) -> float:
+    try:
+        return max(0.0, float(os.environ.get(var) or default))
+    except ValueError:
+        return default
+
+
+RECORD_WAIT = 2.0
+# The daemon starts a signaled session again, under the same session id, about 10 s after its process ended
+# (measured, Claude Code 2.1.358: 10.0 to 10.1 s) unless `claude rm` has deleted its row. So the roster is waited
+# for only until ROSTER_WAIT after the first signal, never for a set time of its own. Nothing bounds how long a
+# stop takes, so the last look is right before `claude rm`, not on the clock: it keeps a session that has come back
+# by then. One that comes back while `claude rm` runs (0.45 to 0.69 s in five recorded runs) is not seen.
+ROSTER_WAIT = 5.5
+
+
+def scan_settled(q) -> tuple:
+    """The queue's scan_pid_records, again for a moment while a record is unreadable (half-written)."""
+    records, unread = q.scan_pid_records()
+    end = time.monotonic() + wait_seconds("FLEET_RECORD_WAIT", RECORD_WAIT)
+    while unread and time.monotonic() < end:
+        time.sleep(0.2)
+        records, unread = q.scan_pid_records()
+    del _PIDS[:]    # what was read before may lack what has settled since
+    return records, unread
+
+
+def unread_line(q, record: str) -> str:
+    return ("the pid record %s cannot be read, so it may be a live process of this seat. Its row is kept. %s"
+            % (record, unread_way_out(q, record)))
+
+
+def doubt_line(pids: list, record: str) -> str:
+    """The line for holders in the queue's DOUBT."""
+    listed = ",".join(pids)
+    return ("pid %s started after the session in its pid record did, so it may be another program or the session may "
+            "still run. Its row is kept. Look with `ps -p %s`; if it is not a Claude Code session, move %s away and "
+            "run this again" % (", ".join(pids), listed, record))
+
+
+def roster_after_stop(name: str, ident: str, pid: str, rows: list, verb: str, signaled: float, ran: list) -> str:
+    """Why row IDENT must still be kept after a stop, else "". The daemon roster may show a worker with no pid
+    record yet; its entry for the stopped one can lag, so it is waited for until ROSTER_WAIT after SIGNALED,
+    the time of the first signal. A stale entry is that lagging one, and is not waited for (the queue's
+    entry_stale, told by RAN what the roster held of the session before the signal). Where the roster did list the session and then
+    let it go, one line says so. After a wait, or a stop that took longer than ROSTER_WAIT, the pid records and
+    then the roster are read once more, last before the caller's `claude rm`: the session may be back."""
+    q = queue_module()
+    if q is None and not os.path.lexists(os.environ.get("FLEET_DAEMON_ROSTER")
+                                         or os.path.expanduser("~/.claude/daemon/roster.json")):
+        return ""
+    own = str(SESSION_OF.get(ident) or "")
+
+    def look() -> tuple:
+        if q is None:
+            return unproven_end(ident), []
+        entries: list = []
+        return q.unread_evidence(own, entries, ran) or "", entries
+
+    began = time.monotonic()
+    why, entries = look()
+    first = entries         # the entries as the roster first showed them
+    end = signaled + wait_seconds("FLEET_ROSTER_WAIT", ROSTER_WAIT)
+    waited = False
+    while own and why and time.monotonic() < end:     # with no session id there is nothing to wait for
+        waited = True
+        time.sleep(max(0.0, min(0.5, end - time.monotonic())))
+        why, entries = look()
+        first = first or entries
+    took = time.monotonic() - began if waited else 0.0
+    if waited or why or time.monotonic() >= end:
+        again = kept_by(name, ident, pid, rows, was_dead=False)
+        if again:
+            return again
+        why, entries = look()
+        first = first or entries
+    if first and not why:
+        named = [q.worker_pid(e) for e in first if q.worker_pid(e) is not None]
+        out("  daemon roster: it listed session %s after the stop, in an entry that named %s pid; %s after %.1fs%s\n"
+            % (own, "a" if named else "no",
+               "judged stale" if entries else "the entry cleared", took,
+               ", as no session runs under it" if entries else ""))
+    if not why:
+        return ""
+    line = not_shown(why, own, ident)
+    if verb == "refresh" and q is not None and own and "the daemon roster" in why:
+        line += ". Or run it again: a second `refresh` works once the roster has cleared"
+    return line
+
+
+def not_shown(why: str, own: str, ident: str) -> str:
+    return ("not shown to have ended: %s. Its row is kept. Once you have seen that no process runs session %s, "
+            "`claude rm %s` from a terminal deletes the row" % (why, own or "(no id)", ident))
+
+
+# The processes `refresh` has sent a signal to: from then on, the seat may be down.
+SIGNALED: list = []
+
+# Rows kept although their process was stopped.
+STOPPED_KEPT: set = set()
+
+
 def kept_by(name: str, ident: str, pid: str, rows: list, stopping: tuple = (), was_dead: bool = None) -> str:
     """Why row IDENT, whose own process (PID, "" for none found) has ended or is among STOPPING (the pids about
     to be stopped), must still be kept: "" when nothing says so. A live process that holds NAME keeps it, under
@@ -4050,34 +3402,44 @@ def kept_by(name: str, ident: str, pid: str, rows: list, stopping: tuple = (), w
                  and jq_str(r.get("id")) != ident and isinstance(r.get("sessionId"), str)} - {own, ""}
     del _PIDS[:]    # read again: a process may have started since
     q = queue_module()
-    holders: list = []
+    holders: list = []      # (pid, session id, its pid record, in doubt)
     if q is not None:
-        records, unread = q.scan_pid_records()
+        records, unread = scan_settled(q)
         if unread:
-            return ("the pid record %s cannot be read, so it may be a live process of this seat. "
-                    "Its row is kept. %s" % (unread[0], unread_way_out(q, unread[0])))
-        holders = [(str(p), sid) for p, sid, _d in q.live_pid_entries(name, records, listed=None)]
+            return unread_line(q, unread[0])
+        for f, d in records:
+            if d.get("name") == name and isinstance(d.get("pid"), int):
+                owner = q.pid_owner(d["pid"], d)
+                if owner in (q.OWN, q.DOUBT):
+                    holders.append((str(d["pid"]), str(d.get("sessionId") or ""), str(f), owner == q.DOUBT))
     else:
         for r in pid_records():
             d = r.qdoc
             if r.is_file and isinstance(d, dict) and d.get("name") == name and isinstance(d.get("pid"), int) \
                     and d["pid"] > 1 and same_process(str(d["pid"]), d):
-                holders.append((str(d["pid"]), str(d.get("sessionId") or "")))
-    live = [p for p, sid in holders if p not in stopping and sid not in elsewhere and not has_ended(p, "")]
+                holders.append((str(d["pid"]), str(d.get("sessionId") or ""), r.path, False))
+    live = [h for h in holders if h[0] not in stopping and h[1] not in elsewhere and not has_ended(h[0], "")]
+    sure = [h for h in live if not h[3]]
+    if sure:
+        pids = [h[0] for h in sure]
+        return ("a live process holds the name: pid %s. Look with `ps -p %s`. Its row is kept for as long as that "
+                "process runs. It may be a working session of this seat, so do not stop it to clear the row: run "
+                "this again once it has ended by itself. If `ps` shows a program that is not Claude Code, the pid "
+                "record is out of date: move %s away and run this again"
+                % (", ".join(pids), ",".join(pids), " and ".join(h[2] for h in sure)))
     if live:
-        return ("a live process holds the name: pid %s. Look with `ps -p %s`. Its row is kept"
-                % (", ".join(live), ",".join(live)))
+        return doubt_line([h[0] for h in live], " and ".join(h[2] for h in live))
     doubted: list = []
     runs = pids_for_session(own, True, doubted)
-    runs = [p for p in runs + doubted if p not in stopping and not has_ended(p, "")]
+    runs = [p for p in runs if p not in stopping and not has_ended(p, "")]
     if runs:
         return ("a live process runs its session: pid %s. Look with `ps -p %s`. Its row is kept"
                 % (", ".join(runs), ",".join(runs)))
+    doubted = [p for p in doubted if p not in stopping and not has_ended(p, "")]
+    if doubted:
+        return doubt_line(doubted, "its pid record")
     why = unproven_end(ident) if not pid or was_dead else ""
-    if not why:
-        return ""
-    return ("not shown to have ended: %s. Its row is kept. Once you have seen that no process runs session %s, "
-            "`claude rm %s` from a terminal deletes the row" % (why, own or "(no id)", ident))
+    return not_shown(why, own, ident) if why else ""
 
 
 def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", ving: str = "closing",
@@ -4111,6 +3473,7 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
         others = [p for p in pids_for_session(SESSION_OF.get(ident), True, doubted) if p != pid]
     pids = [pid] + others if pid else []
     listed = ", ".join(pids)
+    alive_before = [p for p in pids if not has_ended(p, SEEN_STARTS.get(p, ""))]
     if dry == 1:
         why = kept_by(name, ident, pid, rows, tuple(pids), was_dead) if ident else ""
         if why:
@@ -4122,16 +3485,34 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
     if re.fullmatch(r"[0-9]+", pid or "") and int(pid) < 2:
         out("  not signaling pid %s: the listing names a pid below 2 (0 is this process's own group, 1 is init), "
             "which is not a session's process; no signal was sent\n" % pid)
+    # An unreadable record keeps the row: look before the stop.
+    q = queue_module()
+    if alive_before and q is not None:
+        unread = scan_settled(q)[1]
+        if unread:
+            out("  not %s: %s. No signal was sent\n" % (ving, unread_line(q, unread[0])))
+            NOT_ENDED.setdefault(name, []).extend((p, proc_start(p)) for p in alive_before)
+            return False
+    # What the roster says of the session while it runs: the parent named now is the old one after the stop.
+    own = str(SESSION_OF.get(ident) or "")
+    ran = q.ran_under(q.roster_workers(own) or []) if q is not None and own else []
     # An exited session has a row but no live process: signaling is a no-op there.
     starts: dict = {}
     refused: set = set()
+    signaled = time.monotonic()     # ROSTER_WAIT is counted from here
     for p in pids:
         seen, now = SEEN_STARTS.get(p, ""), proc_start(p)
         starts[p] = seen or now
         if seen and now and seen != now:
             out("  not signaling pid %s: it now belongs to another process; the session's own has ended\n" % p)
-        elif send_signal(p, signal.SIGTERM) == "refused":
-            refused.add(p)
+        else:
+            if verb == "refresh":
+                SIGNALED.append(p)      # before the signal: an interrupt right after it must find it here
+            sent = send_signal(p, signal.SIGTERM)
+            if sent == "refused":
+                refused.add(p)
+            if sent != "sent" and verb == "refresh":
+                SIGNALED.remove(p)
 
     def ended(p: str) -> bool:
         return has_ended(p, starts[p])
@@ -4169,9 +3550,14 @@ def close_one(name: str, pid: str, ident: str, dry: int, verb: str = "close", vi
                where_to_close(name, verb) if in_sandbox()
                else "Look with `ps -p %s`: the row is kept because of that process" % ",".join(alive)))
         return False
-    why = kept_by(name, ident, pid, rows, was_dead=was_dead) if ident else ""
+    why = kept_by(name, ident, pid, rows, was_dead=was_dead and not alive_before) if ident else ""
+    if not why and ident and alive_before:
+        why = roster_after_stop(name, ident, pid, rows, verb, signaled, ran)
     if why:
         NOT_ENDED.setdefault(name, []).append(("", ""))
+        if alive_before:
+            STOPPED_KEPT.add(ident)
+            out("  pid %s has ended, but its row is not deleted\n" % ", ".join(alive_before))
         out("  row %s: %s\n" % (ident, why))
         return False
     removed = True
@@ -5051,6 +4437,23 @@ def write_stub_handoff(name: str, reason: str):
     return fp
 
 
+def refuse_unwritable_stub(verb: str, names: list) -> None:
+    """Die, before anything is stopped, where the stub handoff of one of NAMES could not be written or recorded."""
+    try:
+        os.makedirs(stub_dir(), exist_ok=True)
+        for folder in (stub_dir(), FLEET_STATE):
+            fd, probe = tempfile.mkstemp(dir=folder, prefix=".probe-")
+            os.close(fd)
+            os.unlink(probe)
+        for name in names:
+            pointer = "%s/%s.handoff" % (FLEET_STATE, name)
+            if os.path.isdir(pointer):
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), pointer)
+    except OSError as e:
+        die("%s: the stub handoff could not be written (%s: %s), so nothing was stopped, changed or started."
+            % (verb, e.filename, e.strerror))
+
+
 def std_handoff_epoch(path: str, name: str):
     """When FILE's basename is exactly the standard staged-handoff name for seat NAME
     (YYYY-MM-DD-HHMM-NAME-park.md or -checkpoint.md): its stamp as epoch seconds (local time, minute
@@ -5455,7 +4858,7 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
                     "      recorded handoff   %s\n"
                     "  A seat that never ran passes only on the first-launch handoff 'fleet-canonicals init' writes, and\n"
                     "  the recorded one is not that. If the seat HAS NEVER RUN and the recorded handoff is its kickoff,\n"
-                    "  wrap it in a first-launch handoff (from a terminal, or by the runner: %s):\n"
+                    "  wrap it in a first-launch handoff (from a terminal%s):\n"
                     "      fleet-canonicals init --handoff %s %s\n"
                     "  If the seat HAS run, its transcripts are missing or elsewhere.\n"
                     "  Park properly, then retry once the session can be found:\n"
@@ -5466,7 +4869,7 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
                     "  Only if there is genuinely nothing to hand over, REPLACING the recorded handoff with a stub:\n"
                     "      fleet-canonicals %s %s --stub 'why there is nothing to hand over'"
                     % (verb, name, name, tdir, ptr_target or "none",
-                       request_form("init", name, " --handoff <path>"), ptr_target or "<path>", name, name,
+                       request_form("init", name, " --handoff <path>", ask=", or by the runner: ", otherwise=". "), ptr_target or "<path>", name, name,
                        verb, name, verb, name))
 
     # A row exists but gave no start, and no transcript was found either.
@@ -5681,38 +5084,38 @@ def refuse_unlisted_by_snapshot(verb: str, name: str) -> None:
     wait = ("The runner reads the same sessions list as this command, so it can do no more. Retry after the next "
             "snapshot.")
 
-    def runner() -> str:
-        return request_form(verb, name)
+    def runner(ask: str, otherwise: str = "") -> str:
+        return request_form(verb, name, ask=ask, otherwise=otherwise)
 
     if sst == "live":
         die("%s: '%s' is not in the sessions list here, but the session snapshot shows it running: %s\n  %s"
             % (verb, name, swhy,
-               "A sandbox hides it from this session, which therefore cannot stop it. Ask the runner, which works\n"
-               "  outside every sandbox (if it stopped since the snapshot was taken, retry after the next one):\n"
-               "      %s" % runner() if sandbox else wait))
+               "A sandbox hides it from this session, which therefore cannot stop it. If it stopped since the\n"
+               "  snapshot was taken, retry after the next one. "
+               + runner("Or ask the runner, which works outside every sandbox:\n      ") if sandbox else wait))
     if sst == "unknown":
         die("%s: '%s' is UNKNOWN in the session snapshot (%s); not stopping or starting a seat whose state cannot be read.\n"
-            "  %s" % (verb, name, swhy, "Retry after the next snapshot, or ask the runner: %s" % runner()
+            "  %s" % (verb, name, swhy, "Retry after the next snapshot" + runner(", or ask the runner: ", ". ")
                       if sandbox else wait))
     if sst == "stopped":
         die("%s: '%s' is not running, and the session snapshot read it in the sessions list (%s), which lacks it "
             "here.\n  %s" % (verb, name, swhy,
-                              "Only a %s that can see that row can close it. Ask the runner:\n      %s" % (verb, runner())
+                              "Only a %s that can see that row can close it. %s" % (verb, runner("Ask the runner:\n      "))
                               if sandbox else wait))
     if sst == "dead":
         nrc, newer = snapshot_newer_record(name)
         if nrc != 1:
             die("%s: '%s' reads dead in the session snapshot, but %s (%s).\n  %s"
                 % (verb, name, newer_clause(nrc), newer,
-                   "It may be running; a sandbox cannot see its process, so this session would not know. Ask the "
-                   "runner,\n  or retry after the next snapshot:\n      %s" % runner() if sandbox
+                   "It may be running; a sandbox cannot see its process, so this session would not know.\n"
+                   "  Retry after the next snapshot" + runner(", or ask the runner:\n      ", ". ") if sandbox
                    else "It may be running. " + wait))
     elif sst == "":
         nrc, newer = snapshot_newer_record(name)
         if nrc == 2:
             die("%s: '%s' is not in the session snapshot, and %s (%s).\n  %s"
-                % (verb, name, newer_clause(2), newer, "Retry after the next snapshot, or ask the runner: %s" % runner()
-                   if sandbox else wait))
+                % (verb, name, newer_clause(2), newer,
+                   "Retry after the next snapshot" + runner(", or ask the runner: ", ". ") if sandbox else wait))
 
 
 def cmd_down(args: list) -> int:
@@ -5829,8 +5232,12 @@ def cmd_down(args: list) -> int:
                 handoff_gate(name, gate_rows, stub_set, stub_text, "down", force_set, force_text, dry)
             warn_if_worktree(name, gate_rows)
 
+    if stub_due and not dry:
+        refuse_unwritable_stub("down", list(stub_due))
+
     targets = 0
     stayed = 0      # found and not stopped: the session may still run
+    ended_kept = 0  # stopped, and the row kept: something else may run the session
     rows_left = 0   # stopped, and `claude rm` failed
     for name in names:
         bad = jq_index_error(rows, "name")
@@ -5869,12 +5276,16 @@ def cmd_down(args: list) -> int:
             targets += 1
             closed = close_one(name, pid, ident, dry, "stop", "stopping", rows)
             if closed is False:
-                stayed += 1
+                if ident in STOPPED_KEPT:
+                    ended_kept += 1
+                else:
+                    stayed += 1
                 kept += 1
             elif closed is None:
                 rows_left += 1
         if stub_set == 1 and kept:
-            out("handoff  %-24s the recorded handoff is unchanged: --stub writes only once the seat is stopped\n" % name)
+            out("handoff  %-24s the recorded handoff is unchanged: --stub writes only once the seat is shown to be "
+                "stopped\n" % name)
         elif name in stub_due:
             handoff_gate(name, stub_due[name], stub_set, stub_text, "down", force_set, force_text, dry)
         # `down` is the verb that can legitimately empty a name entirely, so this is where
@@ -5885,10 +5296,11 @@ def cmd_down(args: list) -> int:
     if rows_left:
         # Exit 0: the session is stopped, which is what a caller of `down` asked for.
         out("%d session(s) stopped, but their row was not deleted\n" % rows_left)
+    if ended_kept:
+        out("%d row(s) kept although their process ended (the lines above say why)\n" % ended_kept)
     if stayed:
         out("%d session(s) found and not stopped\n" % stayed)
-        return 1
-    return 0
+    return 1 if stayed or ended_kept else 0
 
 
 # ---- the launch path: up, init, refresh, resume ----------------------------------------------------
@@ -8522,8 +7934,8 @@ def refuse_up_in_sandbox(verb: str, name: str, requested: str = "up", extra: str
     see whether a session of the seat already runs."""
     if in_sandbox():
         die("%s: refused in a sandbox, where a start fails or runs a seat twice. Nothing was done.\n"
-            "  Ask the runner, which works outside every sandbox: %s"
-            % (verb, request_form(requested, name, extra)))
+            "  %s"
+            % (verb, request_form(requested, name, extra, ask="Ask the runner, which works outside every sandbox: ")))
 
 
 def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
@@ -8635,8 +8047,8 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             nrc, newer = snapshot_newer_record(name)
             if nrc != 1:
                 err("REFUSED %-24s reads dead in the session snapshot, but %s (%s); it may be running. Retry after "
-                    "the next snapshot, or ask the runner: %s\n"
-                    % (name, newer_clause(nrc), newer, request_form("up", name)))
+                    "the next snapshot%s\n"
+                    % (name, newer_clause(nrc), newer, request_form("up", name, ask=", or ask the runner: ", otherwise=". ")))
                 refused = 1
                 continue
         elif sst == "":
@@ -8646,15 +8058,14 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             nrc, newer = snapshot_newer_record(name)
             if nrc == 2:
                 err("REFUSED %-24s not in the session snapshot, and %s (%s); not starting a seat whose state "
-                    "cannot be read. Retry after the next snapshot, or ask the runner: %s\n"
-                    % (name, newer_clause(2), newer, request_form("up", name)))
+                    "cannot be read. Retry after the next snapshot%s\n"
+                    % (name, newer_clause(2), newer, request_form("up", name, ask=", or ask the runner: ", otherwise=". ")))
                 refused = 1
                 continue
             if in_sandbox():
                 err("REFUSED %-24s the session snapshot lacks this seat, and this session is sandboxed, so a direct "
-                    "read cannot see its process; not starting a seat whose state cannot be read. Ask the runner, "
-                    "which works outside every sandbox: %s\n"
-                    % (name, request_form("up", name)))
+                    "read cannot see its process; not starting a seat whose state cannot be read. %s\n"
+                    % (name, request_form("up", name, ask="Ask the runner, which works outside every sandbox: ")))
                 refused = 1
                 continue
         holder = live_holder(name)
@@ -9044,6 +8455,133 @@ def cmd_refresh(args: list) -> int:
     if not dry:
         refuse_closing_in_sandbox("refresh", name)
 
+    # With --stub, every way out that left the pointer as it was says so.
+    before = (read_pointer(name), handoff_set_at(name))
+    rc = 1
+
+    def on_signal(signum, _frame):
+        if not SIGNALED:        # nothing is stopped yet: the signal does what it did before
+            signal.signal(signum, saved[signum])
+            os.kill(os.getpid(), signum)
+            return
+        for s in saved:         # one is enough: the lines below must come out whole
+            signal.signal(s, signal.SIG_IGN)
+        raise Interrupted(signum)
+
+    saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+    for s, was in saved.items():
+        if was != signal.SIG_IGN:       # as under `nohup`: it stays ignored
+            signal.signal(s, on_signal)
+    try:
+        rc = refresh_checked(name, dry, stub_set, stub_text, force_set, force_text)
+        return rc
+    except Interrupted as e:
+        rc = 128 + e.signum
+        err("\n  `refresh` was ended by %s after it began to stop '%s'.\n" % (signal.Signals(e.signum).name, name))
+        return rc
+    finally:
+        if SIGNALED:        # a signal from here on would cut off the closing lines
+            for s in saved:
+                signal.signal(s, signal.SIG_IGN)
+        if stub_set == 1 and rc and (read_pointer(name), handoff_set_at(name)) == before:
+            err("  The recorded handoff is unchanged: --stub writes only once the seat is stopped.\n")
+        if SIGNALED and rc:        # LAST: the command that starts the seat this stopped
+            note, command = start_again(name, args)
+            err("%s  To start '%s' again, once what the lines above name has cleared, run:\n  %s\n"
+                % (note, name, command))
+
+
+class Interrupted(BaseException):
+    """TERM, HUP or INT, once `refresh` has begun to stop the seat."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+# `--force`'s reason in the command start_again names where a plain `refresh` would be refused.
+PASSED_BEFORE_THE_STOP = "the handoff passed the check before this refresh stopped the seat"
+
+
+def gate_cannot_compare(name: str) -> bool:
+    """Would a plain `refresh` of NAME be refused now only because the handoff gate cannot compare? The gate
+    passed before the stop. With the row gone and no transcript under the launch directory (a seat that worked
+    elsewhere), it no longer can. The gate itself answers, as a dry run; a fault here reads as no, and so does
+    a listing that could not be read, which says nothing of the row."""
+    def judge() -> None:
+        rows = agents_list(agents_all_cmd())
+        if rows is not None:
+            handoff_gate(name, rows, 0, "", "refresh", 0, "", 1)
+
+    del GATE_UNDECIDED[:]
+    try:
+        rc = capture_both(judge)[1]
+    except Exception:
+        return False
+    return rc != 0 and bool(GATE_UNDECIDED)
+
+
+def start_again(name: str, args: list) -> tuple:
+    """(a line to print first, the command that finishes a `refresh` of NAME, as its reader can run it). From a
+    terminal, the same `refresh` with the same arguments. Where the request queue's runner ran it, its result is
+    read by the requester (FLEET_VERB_MESSAGE_FROM), who cannot run `refresh`, so a request, with the launch
+    override the first one carried. A message is not repeated. Where the gate can no longer compare
+    (gate_cannot_compare), a plain one would be refused: `--force`, which no request carries."""
+    command = "fleet-canonicals refresh %s" % " ".join(map(shlex.quote, [name] + [a for a in args if a != name]))
+    from_runner = os.environ.get("FLEET_VERB_FROM_RUNNER")
+    if not {"--stub", "--force"} & set(args) and gate_cannot_compare(name):
+        note = ("  The handoff check can no longer find the stopped session, so a plain `refresh` would be refused.\n"
+                "  `--force` keeps the handoff that passed it. Use it only while the seat has not run since.\n")
+        if from_runner:
+            note += ("  No request serves this: a person runs it from a terminal. A launch override or message that "
+                     "the request\n  carried is not repeated.\n")
+        return note, "%s --force %s" % (command, shlex.quote(PASSED_BEFORE_THE_STOP))
+    if not from_runner:
+        return "", command
+    reason = shlex.quote("start the seat after a refresh that stopped it")
+    who = os.environ.get("FLEET_VERB_MESSAGE_FROM") or ""
+    if not who:
+        return "", request_form("refresh", name).replace("'<why>'", reason)
+    extra = "".join(" %s %s" % (flag, shlex.quote(os.environ[var])) for flag, var in (
+        ("--model", "FLEET_VERB_OVERRIDE_MODEL"), ("--effort", "FLEET_VERB_OVERRIDE_EFFORT"),
+        ("--compact-window", "FLEET_VERB_OVERRIDE_COMPACT_WINDOW")) if os.environ.get(var))
+    return "", "fleet-canonicals request refresh %s --reason %s --as %s%s" % (name, reason, shlex.quote(who), extra)
+
+
+def refuse_where_the_row_would_stay(name: str, found: list) -> None:
+    """Die before `refresh` signals anything, where what it can see now would keep a row after the stop for
+    certain: a daemon roster that exists and cannot be read, or, where there is a roster, a row with a live
+    process and no session id to look up in it. FOUND is (pid, id) for each row. A row with no live process
+    gets no signal and is judged by kept_by, which follows."""
+    q = queue_module()
+    rows = [(pid, ident) for pid, ident in found if ident]
+    if q is None or not rows:
+        return
+    end = time.monotonic() + wait_seconds("FLEET_RECORD_WAIT", RECORD_WAIT)
+    workers = q.roster_workers("")
+    while workers is None and time.monotonic() < end:      # it may be half-written
+        time.sleep(0.2)
+        workers = q.roster_workers("")
+    live = [(pid, ident) for pid, ident in rows if pid and not has_ended(pid, SEEN_STARTS.get(pid, ""))]
+    why = ""
+    if live and workers is None:
+        why = ("the daemon roster %s cannot be read, so no row could be shown to have ended after a stop. Make it "
+               "a readable JSON file with a `workers` table, or wait for the daemon to rewrite it, then run this "
+               "again" % q.ROSTER)
+    elif os.path.lexists(q.ROSTER):
+        for pid, ident in live:
+            if not str(SESSION_OF.get(ident) or ""):
+                why = ("row %s lists the live process %s and no session id, so the daemon roster %s cannot be "
+                       "checked for it after a stop. Look with `ps -p %s`; once that process has ended, delete "
+                       "the row with `claude rm %s` from a terminal, then run this again"
+                       % (ident, pid, q.ROSTER, pid, ident))
+                break
+    if why:
+        die("refresh: '%s' was not stopped. Nothing was stopped, changed or started.\n  %s" % (name, why))
+
+
+def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_set: int, force_text: str) -> int:
+    """`refresh`, once its arguments are read."""
     # (1) Pre-flight, and it is what makes the verb safe to reach for: if the name cannot be launched,
     # nothing is stopped and the fleet is exactly as it was.
     script = launch_desc(name)
@@ -9102,6 +8640,12 @@ def cmd_refresh(args: list) -> int:
         # sees from outside it, so it is read BEFORE the note and the gate, and a rehearsal refuses what
         # the real run's `up` would.
         refuse_unlisted_by_snapshot("refresh", name)
+        # A holder with no session id is no row to stop, and `up` would refuse it: after the stub was written.
+        holder = live_holder(name) if stub_set == 1 else ""
+        if holder:
+            die("refresh: a live process holds the name of '%s' though no list shows it: %s.\n"
+                "  Nothing was stopped, changed or started. It may be a working session of this seat: run this again\n"
+                "  once it has ended by itself." % (name, holder))
         out("note     %-24s not running -- nothing to stop; launching it as declared\n" % name)
         everything = agents_list(agents_all_cmd())
         handoff_gate(name, everything if everything is not None else [], stub_set, stub_text, "refresh",
@@ -9137,20 +8681,23 @@ def cmd_refresh(args: list) -> int:
             "program or the session itself. Nothing was stopped, changed or started.\n  %s"
             % (name, "\n  ".join(doubts)))
 
-    unchanged = ("\n  The recorded handoff is unchanged: --stub writes only once the seat is stopped."
-                 if stub_set == 1 else "")
+    refuse_where_the_row_would_stay(name, [pid_id(line) for line in rows_text.split("\n")])
+
     # Every row is looked at BEFORE any is closed: deleting one and then refusing over the next leaves half a seat.
     for pid, ident in map(pid_id, rows_text.split("\n")):
         if ident and dry != 1:
             why = kept_by(name, ident, pid, cur, tuple([pid] + pids_for_session(SESSION_OF.get(ident))))
             if why:
-                die("refresh: '%s' was not stopped, and nothing was stopped, changed or started.\n  row %s: %s%s"
-                    % (name, ident, why, unchanged))
+                die("refresh: '%s' was not stopped, and nothing was stopped, changed or started.\n  row %s: %s"
+                    % (name, ident, why))
 
     # --stub REPLACES the recorded handoff, so it is written only once the seat is stopped.
     if stub_set != 1:
         handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
     warn_if_worktree(name, gate_rows)
+
+    if stub_set == 1 and dry != 1:
+        refuse_unwritable_stub("refresh", [name])
 
     stayed = 0
     for line in rows_text.split("\n"):
@@ -9160,8 +8707,9 @@ def cmd_refresh(args: list) -> int:
         if close_one(name, pid, ident, dry, "refresh", "stopping", cur) is False:
             stayed += 1
     if stayed and dry != 1:
-        die("refresh: '%s' was not stopped (the line above says why); NOT launching a second one.%s"
-            % (name, unchanged))
+        die("refresh: %s (the line above says why); NOT launching a second one."
+            % ("a process of '%s' was stopped, but its row is kept" % name if STOPPED_KEPT
+               else "'%s' was not stopped" % name))
 
     if dry == 1:
         if stayed:
@@ -9196,8 +8744,8 @@ def cmd_refresh(args: list) -> int:
             "  Check 'fleet-canonicals status' and clear it before retrying." % (name, waited))
     if holder:
         die("refresh: '%s' was stopped but a live process still holds the name after %ds\n"
-            "  (%s); NOT launching a second one. Check 'fleet-canonicals status' before retrying.%s"
-            % (name, waited, holder, unchanged))
+            "  (%s); NOT launching a second one. Check 'fleet-canonicals status' before retrying."
+            % (name, waited, holder))
     if stub_set == 1:       # the seat is stopped now
         handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
 
@@ -9407,8 +8955,9 @@ def cmd_resume(args: list) -> int:
         nrc, newer = snapshot_newer_record(name)
         if nrc != 1:
             err("REFUSED %-24s reads dead in the session snapshot, but %s (%s); it may be running, and waking or "
-                "forking it would start a second session. Retry after the next snapshot, or ask the runner: "
-                "%s\n" % (name, newer_clause(nrc), newer, request_form("resume", name)))
+                "forking it would start a second session. Retry after the next snapshot%s\n"
+                % (name, newer_clause(nrc), newer, request_form("resume", name, ask=", or ask the runner: ",
+                                                                otherwise=". ")))
             return 1
     elif rst == "":
         # Absent from a fresh snapshot: out of a sandbox the direct reads below are trusted; from inside one
@@ -9418,14 +8967,14 @@ def cmd_resume(args: list) -> int:
         nrc, newer = snapshot_newer_record(name)
         if nrc == 2:
             err("REFUSED %-24s not in the session snapshot, and %s (%s); not waking or forking a seat whose "
-                "state cannot be read. Retry after the next snapshot, or ask the runner: fleet-canonicals "
-                "%s\n" % (name, newer_clause(2), newer, request_form("resume", name)))
+                "state cannot be read. Retry after the next snapshot%s\n"
+                % (name, newer_clause(2), newer, request_form("resume", name, ask=", or ask the runner: ",
+                                                              otherwise=". ")))
             return 1
         if in_sandbox():
             err("REFUSED %-24s the session snapshot lacks this seat, and this session is sandboxed, so a direct "
-                "read cannot see its process; not waking or forking a seat whose state cannot be read. Ask the "
-                "runner, which works outside every sandbox: %s\n"
-                % (name, request_form("resume", name)))
+                "read cannot see its process; not waking or forking a seat whose state cannot be read. %s\n"
+                % (name, request_form("resume", name, ask="Ask the runner, which works outside every sandbox: ")))
             return 1
 
     # The full listing, so a STOPPED session is visible: those are exactly the ones worth waking, and the
@@ -9963,10 +9512,24 @@ def cmd_resume_at(args: list) -> int:
     return status
 
 
-def print_usage(stream) -> None:
-    """The usage text, whole, on the given stream."""
-    stream.write(USAGE)
+def help_text_file() -> str:
+    return os.environ.get("FLEET_HELP_TEXT") or os.path.join(HOME, ".local", "share", "fleet-canonicals",
+                                                             "help.txt")
+
+
+def print_usage(stream, verb: str = "") -> bool:
+    """The usage text, whole, on the given stream: it is a data file, help.txt, deployed beside this tool's other
+    shared data (FLEET_HELP_TEXT names another), and read only here. Where it is missing or unreadable, one line
+    on stderr names it, after the unknown VERB that asked for it where there is one, and this returns False."""
+    path = help_text_file()
+    text = read_text(path)
+    if text is None:
+        err("fleet-canonicals: %sthe help text %s is missing or unreadable (FLEET_HELP_TEXT names another)\n"
+            % ("unknown command '%s'; " % verb if verb else "", path))
+        return False
+    stream.write(text)
     stream.flush()
+    return True
 
 
 def main(argv: list) -> int:
@@ -9991,9 +9554,8 @@ def main(argv: list) -> int:
                 "access": cmd_access}[verb](argv[1:])
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     if verb in ("-h", "--help", "help", ""):
-        print_usage(sys.stdout)
-        return 0
-    print_usage(sys.stderr)
+        return 0 if print_usage(sys.stdout) else 1
+    print_usage(sys.stderr, verb)
     return 2
 
 

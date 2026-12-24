@@ -6,8 +6,54 @@ They are data. dot_claude/modify_settings.json.tmpl renders them into sandbox.fi
 line added here is the whole change: no code names a place. The user's runtime folder takes the id
 from the machine. The few paths the managed settings lay back into it are theirs, not listed here.
 Blank lines are dropped. macOS has an empty twin, sandbox-lock.darwin.
+
+A place is a folder or a socket. The sandbox mounts an empty folder over a folder and /dev/null
+over a file. It skips a path that does not exist when a command starts, and the command runs. The mask
+over a file and the skip were seen on the installed sandbox (Claude Code 2.1.357, Linux).
+By the public source of sandbox-runtime 0.0.74, not tried: a socket is masked as a file is, and its
+folder stays. A link is followed first, so the mask lands on the target, and a linked socket is masked
+twice. A socket that appears during a command is not hidden from it. One that its service deletes and
+makes again may not be hidden from a command that is already running; not measured.
 */ -}}
+{{/* Folders: the user's services and agents, the X11 display, the ssh agent, the system bus. */}}
 /run/user/{{ .chezmoi.uid }}
 /tmp/.X11-unix
 /run/ssh-unix-local
 /run/dbus
+{{/* Sockets from here on. Passwords and secrets: the system's password prompts, and encryption and
+decryption with the system's credentials. */}}
+/run/systemd/io.systemd.AskPassword
+/run/systemd/io.systemd.Credentials
+{{/* Changes to the installed system: factory reset, image import, installation, updates, extensions. */}}
+/run/systemd/io.systemd.FactoryReset
+/run/systemd/io.systemd.Import
+/run/systemd/io.systemd.SysInstall
+/run/systemd/io.systemd.SysUpdate
+/run/systemd/io.systemd.sysext
+{{/* Running the machine: login sessions, power off and reboot, the service manager and its
+out-of-memory handling, the host's name and identity. Shutdown is a link to Login. */}}
+/run/systemd/io.systemd.Login
+/run/systemd/io.systemd.Shutdown
+/run/systemd/io.systemd.Manager
+/run/systemd/io.systemd.ManagedOOM
+/run/systemd/io.systemd.Hostname
+{{/* The network: name lookups through the host, a view of the lookups it makes, and the network's
+configuration. */}}
+/run/systemd/resolve/io.systemd.Resolve
+/run/systemd/resolve/io.systemd.Resolve.Monitor
+/run/systemd/netif/io.systemd.Network
+{{/* Records of service users, virtual machines and containers and their images, and storage devices and
+file systems. MachineImage is a link to Machine. */}}
+/run/systemd/userdb/io.systemd.DynamicUser
+/run/systemd/machine/io.systemd.Machine
+/run/systemd/machine/io.systemd.MachineImage
+/run/systemd/io.systemd.StorageProvider/block
+/run/systemd/io.systemd.StorageProvider/fs
+{{/* The helper that checks a password to authorize a privileged action. */}}
+/run/polkit/agent-helper.socket
+{{/* Printing and printer administration. */}}
+/run/cups/cups.sock
+{{/* Discovery and announcement of services on the local network. */}}
+/run/avahi-daemon/socket
+{{/* Access to the display and input devices. */}}
+/run/seatd.sock

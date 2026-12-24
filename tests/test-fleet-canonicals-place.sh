@@ -15,6 +15,7 @@ set -uo pipefail
 . "$(dirname "$0")/git-isolate.sh"
 
 TOOL="$(cd "$(dirname "$0")/.." && pwd)/private_dot_local/bin/executable_fleet-canonicals"
+export FLEET_HELP_TEXT="${TOOL%/bin/*}/share/fleet-canonicals/help.txt"
 # The fleet's Conventional Commit check: a repository whose commit path runs it refused the
 # placement commit's old subject, `handoffs: place ...` (2026-12-06), so every placement commit is
 # held to it here.

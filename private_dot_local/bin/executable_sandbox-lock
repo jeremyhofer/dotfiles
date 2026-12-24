@@ -19,11 +19,26 @@ with `allowManagedReadPathsOnly` only the managed `allowRead` counts. An `allowR
 place re-opens that path alone, and cancels nothing. A project's or a launch's own settings are not
 read, and one of those may turn the sandbox on where `status` names an unset `sandbox.enabled`.
 
-WHAT THE LOCK IS. The base's settings hide a few places from every sandboxed command (the user's
-runtime folder, the X11 socket folder, the ssh-agent socket folder, the system bus folder): one entry per
-place, four today, in sandbox.filesystem.denyRead of ~/.claude/settings.json, listed as data in
-.chezmoitemplates/sandbox-lock.linux of the source. Through those places a sandboxed command reaches
-programs outside the sandbox. The apply renders the entries; this tool is the one way back.
+For a socket `status` reports more than the sandbox does. By the public source of sandbox-runtime
+0.0.74, not tried: an `allowRead` on a folder above a socket does not re-open it, nor does one on only
+one of the two names of a link and its target, although `status` answers `cancelled` for each.
+
+WHAT THE LOCK IS. The base's settings hide some places from every sandboxed command (the user's
+runtime folder, the X11 socket folder, the ssh-agent socket folder, the system bus folder, and sockets
+of system services under /run): one entry per place in sandbox.filesystem.denyRead of
+~/.claude/settings.json, listed as data in .chezmoitemplates/sandbox-lock.linux of the source. Through
+those places a sandboxed command reaches programs outside the sandbox. The apply renders the entries;
+this tool is the one way back.
+
+SOCKETS. A socket that does not exist when a command starts is skipped, and so not hidden from that
+command (seen on Claude Code 2.1.357, Linux). By the public source of sandbox-runtime 0.0.74, not
+tried: a socket is hidden alone, and its folder stays. One that appears or is made again during a
+command may not be hidden from it. A listed link is masked on its target, so re-opening that socket
+takes an `allowRead` entry for the link and one for the target, and `status` then answers `cancelled`.
+
+A LAYER'S OWN ENTRIES. `off` takes out the base's list only. A place that a private layer hides by its
+own `denyRead` entry stays hidden until that layer's line goes and an apply runs. A layer that then
+declares no `denyRead` list keeps the live entries, so leave the list declared, empty if need be.
 
 RUN IT IN YOUR OWN TERMINAL. It refuses when CLAUDECODE is set (a Claude Code session, including a
 shell line typed into one after `!`), when process 1 is bwrap (a sandboxed command), and on Linux when
