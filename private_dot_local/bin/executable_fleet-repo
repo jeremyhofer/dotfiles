@@ -2108,7 +2108,8 @@ def check_bare(p):
         drift("old-layout", p, "the git data is in %s/.bare behind a pointer file; the current layout names it .git. "
               "Convert with nothing running in %s (between the second and third command every worktree is broken, and "
               "any git process or session there would fail or hold it open), then move the container's Claude Code "
-              "memory store to the project key without the --bare suffix:\n"
+              "memory store to the project key without the --bare suffix (where the folder is closed to a "
+              "session, that step is a person's):\n"
               "    rm %s/.git\n    mv %s/.bare %s/.git\n    git -C %s/.git worktree repair"
               % (S.P_TARGET, S.P_TARGET, S.P_TARGET, S.P_TARGET, S.P_TARGET, S.P_TARGET))
 

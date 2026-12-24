@@ -483,6 +483,7 @@ has "$out" 'shared' && bad "--max 25 still reported the 25-memory store" "$out" 
 out=$(seats --max 24)
 has "$out" 'shared' && ok "--max 24 reports the 25-memory store" || bad "--max 24 did not report it" "$out"
 has "$out" 'five-canonical' && bad "a seat with no store was reported" "$out" || ok "a seat with no store is not reported"
+has "$(seats)" 'folder is closed' && ok "seats says what to do where the folder is closed" || bad "seats sends a session to delete with no word on a closed folder" "$(seats)"
 printf '#!/bin/sh\nexit 2\n' > "$SSTUB/fleet-decl"
 out=$(seats); rc=$?
 [ "$rc" -eq 2 ] && has "$out" 'unreadable' && ok "an unreadable fleet record is an error, not a clean fleet" || bad "unreadable record exit $rc" "$out"
@@ -573,6 +574,17 @@ out=$(MEMORY_DOCTOR_REGISTERS="$REG_MOD:$REG_DUP" "$DOC" stale 2>&1); rc=$?
   && ok "an id claimed by two registers is refused, exit 2" \
   || bad "two registers claiming ABC-1 were not refused" "rc=$rc: $(head -1 <<< "$out")"
 rm -f "$STORE/dropped-journal.md" "$STORE/blocked-journal.md"
+
+# ---- a domain may deny the file tools Claude's projects folder -----------------------------------
+# Each text that tells its reader to change a store also says what to do where the folder is closed.
+printf '\n== every instruction to change a store names the closed folder ==\n'
+printf '[[no-such-memory]]\n' >> "$STORE/closed-journal.md"
+printf '{"ts":"2026-01-01T00:00:00Z","file":"x.md"}\n' > "$TMP/closed.jsonl"
+for cmd in budget stale integrity usage --help; do
+  case $cmd in budget) root=$BS ;; *) root=$STORES ;; esac
+  out=$(MEMORY_DOCTOR_STORES="$root" MEMORY_DOCTOR_LOG="$TMP/closed.jsonl" "$DOC" "$cmd" 2>&1)
+  has "$out" 'folder is closed' && ok "$cmd names the closed folder" || bad "$cmd says nothing of a closed folder" "$(tail -3 <<< "$out")"
+done
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

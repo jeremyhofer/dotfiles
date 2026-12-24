@@ -96,8 +96,8 @@
 # DENY RULES. The base declares these in permissions.deny. No session's file tools (Edit, Write,
 # NotebookEdit) write a .jsonl file under ~/.claude/projects. Those files are the session
 # transcripts, and a resume loads one: a line forged there would reach the resumed session as a
-# prompt the person typed. The rule names .jsonl files only, so a project's memory folder there stays
-# writable.
+# prompt the person typed. The base's rule names .jsonl files only, and leaves a project's memory
+# folder there as it was. A domain's fragment may deny more, up to the whole folder.
 # Every session is denied writes into ~/.cache/yay, ~/.cache/mise/python/pyenv and
 # ~/.cache/pre-commit, by a command or a file tool: yay, mise and pre-commit later run what those
 # folders hold, outside every sandbox, and the base grants every session ~/.cache. They are three of

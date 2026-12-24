@@ -720,7 +720,7 @@ FR check chk > "$TMP/out" 2>&1; rc=$?
 check "old shape: check reports old-layout (exit 1) and nothing else" \
   '[ "$rc" = 1 ] && grep -q "^\[old-layout\] chk" "$TMP/out" && [ "$(grep -c "^\[" "$TMP/out")" = 1 ]'
 check "old shape: check prints the three conversion commands for THIS container, and says to run them with nothing using it" \
-  'grep -Eq "^    rm .*/chk/\.git$" "$TMP/out" && grep -Eq "^    mv .*/chk/\.bare .*/chk/\.git$" "$TMP/out" && grep -Eq "^    git -C .*/chk/\.git worktree repair$" "$TMP/out" && grep -q "nothing running" "$TMP/out" && grep -q "memory store" "$TMP/out"'
+  'grep -Eq "^    rm .*/chk/\.git$" "$TMP/out" && grep -Eq "^    mv .*/chk/\.bare .*/chk/\.git$" "$TMP/out" && grep -Eq "^    git -C .*/chk/\.git worktree repair$" "$TMP/out" && grep -q "nothing running" "$TMP/out" && grep -q "memory store" "$TMP/out" && grep -q "folder is closed" "$TMP/out"'
 git -C chk/develop branch --unset-upstream
 FR clone chk > "$TMP/out" 2>&1; rc=$?
 check "old shape: clone reconciles it in place (exit 0, upstream repaired) and does not convert it" \
