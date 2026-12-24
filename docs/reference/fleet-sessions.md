@@ -327,9 +327,12 @@ and `Write` tools ignore it and need a `permissions.deny` rule. So a launch does
   which no seat declares either key gives the settings it gave before.
 
 A record's top-level `canonicalDefaults:` map supplies values that a seat's entry leaves out, the launch
-model and the machines among them. The keys it takes are in
-[`fleet-manifest.md`](fleet-manifest.md#values-every-seat-shares-canonicaldefaults). `access` and every
-launch read the entry with them.
+model and the machines among them. A default manager goes to no director, program-manager or independent
+seat, nor to the manager itself. Default register and decision records go to builder seats only. A project
+seat that takes a default manager is told that the manager gives it orders. A YAML null in the seat's entry
+opts it out. A default `canonicalBgIsolation: none` applies to every seat that takes it. The keys the map
+takes are in [`fleet-manifest.md`](fleet-manifest.md#values-every-seat-shares-canonicaldefaults). `access`
+and every launch read the entry with them.
 
 A seat's `canonicalBgIsolation` (`none` or `worktree`) goes into the same settings as
 `worktree.bgIsolation`, over the launch file's value; the file's other `worktree` keys stay. It is no grant, so

@@ -36,7 +36,7 @@ def _load():
 
 
 T = _load()
-world, fx, leak, rs = T.world, T.fx, T.leak, T.rs
+world, fx, leak, rs, gate = T.world, T.fx, T.leak, T.rs, T.gate
 
 GOOD = '{"sandbox":{"enabled":true},"permissions":{"deny":["Read(~/.ssh)"]},"env":{"KEEP_ME":"1"}}'
 FILES = {
@@ -196,7 +196,7 @@ def test_a_seat_without_the_key_keeps_its_launch_files_own_isolation(w):
 
 @pytest.mark.parametrize("setting,value", [("seats/good.json", "off"), ("seats/good.json", "true"),
                                            ("seats/good.json", '"None"'), ("seats/good.json", "[none]"),
-                                           ("seats/good.json", ""), ("seats/flatworktree.json", "none")])
+                                           ("seats/flatworktree.json", "none")])
 def test_an_isolation_the_launch_cannot_use_refuses_it(w, setting, value):
     w.record(setting, ISO % value)
     r = w.up("up", "one-canonical")
@@ -241,6 +241,37 @@ def test_a_launch_takes_what_the_records_defaults_supply(w):
     assert r.rc == 0 and "--model opus" in w.leak.args_log(), r
     assert w.settings()["worktree"] == {"bgIsolation": "none"}
 
+
+@pytest.mark.parametrize("null", ["null", "~", ""])
+def test_a_null_isolation_launches_as_if_the_key_were_absent(w, null):
+    launch(w)
+    without = raw_settings(w)
+    launch(w, extra=ISO % null)
+    assert raw_settings(w) == without
+    a = w.up("access", "one-canonical")
+    assert a.rc == 0, a
+
+
+@pytest.mark.parametrize("value", ['"null"', '""'])
+def test_an_isolation_string_that_says_nothing_is_refused(w, value):
+    w.record("seats/good.json", ISO % value)
+    r = w.up("up", "one-canonical")
+    assert r.rc != 0 and w.leak.args_log() == "" and "canonicalBgIsolation" in r.out, r
+
+
+def test_refresh_refuses_a_bad_isolation_before_it_stops_the_seat(fx, gate):
+    rec = fx.T / "rec.yaml"
+    good = rec.read_text()
+    line = "    canonical: zeta-canonical\n"
+    assert line in good
+    gate.set_ptr(gate.now)
+    rec.write_text(good.replace(line, line + ISO % "off"))
+    r = gate.zfc("refresh", "zeta-canonical", "--force", "why", "--dry-run")
+    assert r.rc != 0 and "canonicalBgIsolation" in r.out and "Refusing to stop" in r.out, r
+    assert "would refresh" not in r.out and "would close" not in r.out and "would stop" not in r.out, r
+    rec.write_text(good.replace(line, line + ISO % "none"))           # the control: the one fault removed
+    r = gate.zfc("refresh", "zeta-canonical", "--force", "why", "--dry-run")
+    assert r.rc == 0 and "would" in r.out, r
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))

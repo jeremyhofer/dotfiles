@@ -32,7 +32,8 @@ A top-level `canonicalDefaults:` map supplies a key to each project that declare
 not hold that key itself, and every form reads the entry with it. Keys: canonicalLaunchModel,
 canonicalMachines, canonicalRemoteControl, canonicalAutostart, canonicalBgIsolation, canonicalManager,
 canonicalRegister, canonicalDecisions, canonicalActiveLimit; any other is not applied, and --check says
-so. canonicalManager goes to no director, program-manager or independent seat, nor to the manager
+so, as it does for a key that no seat takes. A YAML null in a seat's entry opts it out: not set, and no
+default either. canonicalManager goes to no director, program-manager or independent seat, nor to the manager
 itself; canonicalRegister and canonicalDecisions go only to a builder seat.
 
   exit 0  value printed on stdout (empty output means the key is declared empty)
@@ -351,8 +352,26 @@ BUILDER_KEYS = ("canonicalRegister", "canonicalDecisions")
 
 
 class Resolved(dict):
-    """A project's entry with the defaults it takes; `inherited` names them, for the queries only yq prints."""
+    """A project's entry as the forms read it: with the defaults it takes (`inherited`) and without the nulls
+    that say "not set" (`dropped`), so that the queries only yq prints can be given the same entry."""
     inherited = ()
+    dropped = ()
+
+
+class Spare(dict):
+    """The defaults that no seat takes, which `--check` reads as one more entry. A type of its own, because
+    a project may carry the block's name."""
+
+
+# A key this fleet reads only since a YAML null could mean "not set": a null drops it from any entry.
+NEW_KEY = "canonicalBgIsolation"
+
+
+def yq_project(name):
+    """The yq path of the entry of the project NAME, and of no other: yq reads `*` in a key, also in
+    `.projects["..."]` and `==`, as a wildcard, so the name is matched as a pattern of its own characters."""
+    exact = "".join(c if c.isascii() and c.isalnum() else "\\x{%x}" % ord(c) for c in name)
+    return '(.projects[] | select(key | tostring | test("^%s$")))' % exact
 
 
 def default_applies(entry, key, value):
@@ -404,36 +423,48 @@ class Record(object):
 
     def apply_defaults(self):
         """Resolve canonicalDefaults into the parsed entries, once, so every form and every importer
-        reads the same entry. A block that is not a map supplies nothing."""
+        reads the same entry. A block that is not a map supplies nothing. A YAML null in a seat's entry,
+        for a key the block supplies, opts the seat out: the key is dropped and no default is taken."""
         block = self.root.get(DEFAULTS)
         if not isinstance(block, dict):
-            return
+            block = {}
         for name, entry in list(self.projects.items()):
-            if not isinstance(entry, dict) or eq_null(entry.get("canonical")):
+            if not isinstance(entry, dict):
                 continue
-            taken = [k for k, v in block.items() if default_applies(entry, k, v)]
-            if taken:
+            seat = not eq_null(entry.get("canonical"))
+            dropped = [k for k, v in entry.items()
+                       if is_null(v) and (k == NEW_KEY or (seat and k in DEFAULT_KEYS and k in block))]
+            taken = [k for k, v in block.items()
+                     if seat and default_applies(entry, k, v) and not (k == NEW_KEY and is_null(v))]
+            if dropped or taken:
                 resolved = Resolved(entry)
+                for k in dropped:
+                    del resolved[k]
                 resolved.update((k, block[k]) for k in taken)
-                resolved.inherited = tuple(taken)
+                resolved.inherited, resolved.dropped = tuple(taken), tuple(dropped)
                 self.projects[name] = resolved          # root's .projects is this same map
 
     def defaults_nobody_takes(self):
-        """The allowed keys of canonicalDefaults that no seat takes, so that `--check` can still check them."""
+        """The allowed keys of canonicalDefaults that no seat takes."""
         block = self.root.get(DEFAULTS)
         if not isinstance(block, dict):
             return {}
         taken = {k for v in self.projects.values() for k in getattr(v, "inherited", ())}
-        return dict((k, v) for k, v in block.items() if k in DEFAULT_KEYS and k not in taken)
+        return dict((k, v) for k, v in block.items()
+                    if k in DEFAULT_KEYS and k not in taken and not (k == NEW_KEY and is_null(v)))
 
     # -- the original query, for what only yq can print --
     def yq_raw(self, expr, e):
-        # The record on disk holds no inherited value, so the query first copies each one into its entry,
-        # which keeps the source's own style.
-        copies = ["(.projects[%s].%s = .%s.%s)" % (json.dumps(name, ensure_ascii=False), key, DEFAULTS, key)
-                  for name, v in self.projects.items() for key in getattr(v, "inherited", ())]
-        if copies:
-            expr = " | ".join(copies + [expr])
+        # The record on disk is not the entries the forms read, so the query first makes it them: each
+        # dropped null is deleted and each default copied in, which keeps the source's own style. Anchors are
+        # expanded first, or a change to an anchored entry would reach every entry that merges it.
+        edits = []
+        for name, v in self.projects.items():
+            edits += ["del(%s.%s)" % (yq_project(name), key) for key in getattr(v, "dropped", ())]
+            edits += ["(%s.%s = .%s.%s)" % (yq_project(name), key, DEFAULTS, key)
+                      for key in getattr(v, "inherited", ())]
+        if edits:
+            expr = " | ".join(["explode(.)"] + edits + [expr])
         argv = [self.yq] + (["-e"] if e else []) + ["-r", expr, RECORD]
         rc, data = spawn(argv)
         return rc, data.decode("utf-8", "surrogateescape")
@@ -672,6 +703,12 @@ def form_canonical_list(rec, name, key):
 def form_canonical(rec, name, key):
     valid_key(key)
     proj = rec.canonical_project(name)
+    if key == NEW_KEY:
+        # The string "null" reads as an absent key below; here it is a value, which the launch refuses.
+        value = walk(rec.projects.get(proj), [key])
+        if isinstance(value, str):
+            emit(value + "\n")
+            raise Exit(0)
     # No -e: it exits 1 on a `false` value as well as on a missing one, so a declared false (a
     # canonical's canonicalRemoteControl or canonicalAutostart) would read as not declared.
     # Absence is the null below.
@@ -1090,8 +1127,27 @@ SEAT_ROLES = ("director", "program-manager", "project", "builder", "independent"
 
 def checked_entries(rec):
     """(name, entry) for each project, then for the defaults that no seat takes, under the block's own name."""
-    spare = rec.defaults_nobody_takes()
+    spare = Spare(rec.defaults_nobody_takes())
     return list(rec.project_items()) + ([(DEFAULTS, spare)] if spare else [])
+
+
+def unused_default_findings(rec):
+    """A default that no seat takes does nothing, which a reader of the block cannot see."""
+    seats = [v for _, v in rec.project_items() if isinstance(v, dict) and not eq_null(v.get("canonical"))]
+    builders = [v for v in seats if v.get("canonicalRole") == "builder"]
+    out = []
+    for key in rec.defaults_nobody_takes():
+        if not seats:
+            why = "the record has no seat"
+        elif key in BUILDER_KEYS:
+            why = ("every builder seat holds its own" if builders
+                   else "only a builder seat takes it, and the record has none")
+        elif key == "canonicalManager":
+            why = "every seat holds its own, takes no manager by its role, or is that manager"
+        else:
+            why = "every seat holds its own"
+        out.append("[canonicalDefaults-unused] %s.%s: no seat takes it: %s\n" % (DEFAULTS, key, why))
+    return out
 
 
 def seat_findings(rec):
@@ -1115,11 +1171,9 @@ def seat_findings(rec):
         if c is not None and not eq_null(c):
             seats[p] = rec.node_text(c, '.projects."%s".canonical' % p)
     names = set(seats.values())
-    checked = checked_entries(rec)
-    entries = dict(checked)
 
-    def one_string(p, key):
-        n = entries[p][key]
+    def one_string(p, key, entry=None):
+        n = (rec.projects[p] if entry is None else entry)[key]
         t = rec.node_text(n, '.projects."%s".%s | tostring' % (p, key))
         return t if tag_of(n) == "!!str" and t != "" else None
 
@@ -1151,7 +1205,7 @@ def seat_findings(rec):
         return bad
 
     claims = {"canonicalWrites": {}, "canonicalData": {}}
-    for p, v in checked:
+    for p, v in checked_entries(rec):
         if not isinstance(v, dict):
             continue
         seat = seats.get(p, p)
@@ -1162,7 +1216,7 @@ def seat_findings(rec):
                 out.append("[canonicalRole-value] %s: canonicalRole must be one of %s\n" % (p, ", ".join(SEAT_ROLES)))
                 role = None
         if has(v, "canonicalManager"):
-            m = one_string(p, "canonicalManager")
+            m = one_string(p, "canonicalManager", v)
             if m is None or m not in names:
                 out.append("[canonicalManager-seat] %s: canonicalManager must name a declared seat\n" % p)
             elif role == "independent":
@@ -1196,11 +1250,11 @@ def seat_findings(rec):
                     claims["canonicalData"].setdefault(x.rstrip("/"), []).append(seat)
         for key in ("canonicalRegister", "canonicalDecisions"):
             if has(v, key):
-                x = one_string(p, key)
+                x = one_string(p, key, v)
                 bad = "is not a non-empty string" if x is None else dir_bad(x)
                 if bad:
                     out.append("[%s-value] %s: %s %s\n" % (key, p, key, bad))
-                elif role != "builder" and p != DEFAULTS:
+                elif role != "builder" and not isinstance(v, Spare):
                     out.append("[%s-role] %s: only a builder seat has %s\n" % (key, p, key))
         if role == "builder":
             for key in ("canonicalManager", "canonicalRegister", "canonicalDecisions"):
@@ -1569,6 +1623,10 @@ def form_check(rec):
                     finding("[canonicalDefaults-key] canonicalDefaults.%s is not applied: the block takes only %s\n"
                             % (k, ", ".join(DEFAULT_KEYS)))
                     rc = 1
+    unused = unused_default_findings(rec)
+    if unused:
+        finding("".join(unused))
+        rc = 1
 
     # The fleet-wide default for those blocks; absent means every branch.
     for k in rec.root:

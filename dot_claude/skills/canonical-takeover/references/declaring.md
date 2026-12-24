@@ -22,6 +22,10 @@ A top-level `canonicalDefaults:` map in the record supplies what a canonical's e
 manager or independent seat, nor to the manager itself. The register and decision records go only to a
 builder seat.
 
+A project seat that takes a default manager is told that the manager gives it orders. A YAML
+null in the seat's entry opts it out: not set, and no default. A default `canonicalBgIsolation: none`
+applies to every seat that takes it.
+
 `fleet-decl --check` reports a canonical declared incompletely. **"This machine" is the output of
 `hostname`, matched whole and case-sensitively**, not an SSH alias or a label. Run `hostname` on the
 machine before declaring it: a name that does not match makes the canonical silently unexpected

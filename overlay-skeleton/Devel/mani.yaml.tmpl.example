@@ -66,7 +66,11 @@ projects:
     # sync: false                                  # leave it out of `mani sync`
 
 # Optional, fleet-level: values that each project declaring `canonical` takes where its own entry has
-# none (the keys it takes: docs/reference/fleet-manifest.md).
+# none (the keys it takes: docs/reference/fleet-manifest.md). A null in the entry opts a seat out.
+# Three keys have role limits: a default manager goes to no director, program-manager or independent
+# seat, nor to the manager itself; canonicalRegister and canonicalDecisions go to builder seats only.
+# A project seat that takes a default manager is told that the manager gives it orders. A default
+# canonicalBgIsolation: none applies to every seat that takes it.
 # canonicalDefaults:
 #   canonicalLaunchModel: claude-opus-5-6
 #   canonicalMachines: [workstation]

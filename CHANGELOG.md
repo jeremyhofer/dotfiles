@@ -35,9 +35,17 @@ Entries are newest first.
 Nothing to do.
 
 The fleet record may hold a top-level `canonicalDefaults:` map. A project that declares `canonical`
-takes each value that its own entry doesn't hold. `fleet-decl` resolves it, so every tool that reads
-the record through it sees the same value. The fleet manifest page lists the keys it takes. A record
-without the map reads as before.
+takes each value that its own entry doesn't hold, with limits for three keys. A default manager goes
+to no director, program-manager or independent seat, nor to the manager itself. Default register and
+decision records go to builder seats only.
+
+A project seat that takes a default manager is told that
+the manager gives it orders. A YAML null in a seat's entry opts it out. A default
+`canonicalBgIsolation: none` applies to every seat that takes it.
+
+`fleet-decl` resolves the map, so every tool that reads the record through it sees the same value.
+`--check` reports a default that no seat takes. The fleet manifest page lists the keys the map takes.
+A record without the map reads as before.
 
 ## 2026-12-23 (the fleet record: a seat may set `canonicalBgIsolation`; nothing to do)
 
@@ -45,8 +53,8 @@ Nothing to do.
 
 A seat's entry may set `canonicalBgIsolation`, to `none` or `worktree`. `fleet-canonicals` puts it in
 the launch settings as `worktree.bgIsolation`, over the value of the seat's launch file. So two
-seats of one repository can differ. Another value refuses the launch, and `fleet-decl --check`
-reports it. A seat without the key launches as before.
+seats of one repository can differ. A YAML null means not set. Another value refuses the launch, and
+`fleet-decl --check` reports it. A seat without the key launches as before.
 
 ## 2026-12-23 (`fleet-canonicals`: `up` updates the checkout before the handoff check, not after it; nothing to do)
 
