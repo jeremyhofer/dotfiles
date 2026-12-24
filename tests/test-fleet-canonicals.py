@@ -6578,12 +6578,17 @@ def test_an_unlisted_stopped_seat_is_told_to_wait_for_the_next_snapshot(fx, gate
 
 @pytest.mark.parametrize("state", ["stopped", "live", "unknown"])
 @pytest.mark.parametrize("who", ["terminal", "runner"])
-def test_outside_a_sandbox_a_refused_refresh_names_no_request(fx, who, state):
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]], ids=["real", "dry"])
+@pytest.mark.parametrize("verb", ["down", "refresh"])
+def test_outside_a_sandbox_a_refused_refresh_or_down_names_no_request(fx, verb, extra, who, state):
+    if verb == "down" and who == "runner":
+        pytest.skip("the runner's down does not read the snapshot")
     (fx.T / "sessions.json").write_text(json.dumps(
         {"version": 1, "takenAt": fx.now, "seats": {"zeta-canonical": {"state": state, "why": "x"}}}))
     env = {"FLEET_VERB_FROM_RUNNER": "1"} if who == "runner" else {}
-    r = fx.run("refresh", "--dry-run", "zeta-canonical", env=env)
-    chk(r.rc != 0 and "would start" not in r.out, "the refresh is refused, the runner's too", r.out)
+    r = fx.run(verb, *extra, "zeta-canonical", env=env)
+    chk(r.rc != 0 and "would start" not in r.out and "nothing to stop" not in r.out and fx.launches() == "",
+        "%s is refused and calls nothing" % verb, r.out)
     chk("request " not in r.out and "after the next snapshot" in r.out, "so the line names the wait", r.out)
 
 
