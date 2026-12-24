@@ -44,7 +44,7 @@ the manager gives it orders. A YAML null in a seat's entry opts it out. A defaul
 `canonicalBgIsolation: none` applies to every seat that takes it.
 
 `fleet-decl` resolves the map, so every tool that reads the record through it sees the same value.
-`--check` reports a default that no seat takes. The fleet manifest page lists the keys the map takes.
+`--check` reports a default that no seat's role may take. The fleet manifest page lists the keys the map takes.
 A record without the map reads as before.
 
 ## 2026-12-23 (the fleet record: a seat may set `canonicalBgIsolation`; nothing to do)

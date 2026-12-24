@@ -284,8 +284,8 @@ canonicalDefaults:
   as one who gives it orders, and as the one it reports to. A seat with no role takes the key too.
 - A default `canonicalBgIsolation: none` applies to every seat that takes it. Each of those sessions may then
   edit its working copy without a worktree, and `access` does not print the value.
-- `--check` checks each value as it checks a seat's own. A default that no seat takes is reported as
-  `[canonicalDefaults-unused]`, with the reason. A required key that the block supplies is no finding.
+- `--check` checks each value as it checks a seat's own. A default that no seat's role may take is reported as
+  `[canonicalDefaults-unused]`, with the reason. One that every seat overrides or opts out of is no finding. A required key that the block supplies is no finding.
 - A block that is not a map supplies nothing, and `--check` reports `[canonicalDefaults-value]`.
 
 `mani` ignores the block. A tool that reads the YAML itself, without `fleet-decl`, does not see the values.

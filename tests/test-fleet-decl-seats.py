@@ -419,17 +419,62 @@ OWN = ["canonicalLaunchModel: opus", "canonicalMachines: [one]"]
 
 @pytest.mark.parametrize("key,value,seats,reason", [
     ("canonicalRegister", "~/r/", [("a", OWN)], "only a builder seat takes it, and the record has none"),
-    ("canonicalDecisions", "~/d/", [("a", OWN + ["canonicalRole: builder", "canonicalManager: a-seat",
-                                                 "canonicalRegister: ~/r/", "canonicalDecisions: ~/own/"])],
-     "every builder seat holds its own"),
-    ("canonicalManager", "a-seat", [("a", OWN)],
-     "every seat holds its own, takes no manager by its role, or is that manager"),
-    ("canonicalAutostart", "false", [("a", OWN + ["canonicalAutostart: ~"])], "every seat holds its own"),
+    ("canonicalManager", "a-seat", [("a", OWN), ("d", OWN + ["canonicalRole: director", "canonicalOwnFiles: x"])],
+     "no seat may take it: each takes no manager by its role, or is that manager"),
     ("canonicalAutostart", "false", [], "the record has no seat")])
-def test_check_reports_a_default_no_seat_takes(tmp_path, key, value, seats, reason):
+def test_check_reports_a_default_no_seats_role_may_take(tmp_path, key, value, seats, reason):
     p = defaulted(tmp_path, seats, block="canonicalDefaults:\n  %s: %s\n" % (key, value))
     assert ask(p, tmp_path, "--check") == (
         1, "[canonicalDefaults-unused] canonicalDefaults.%s: no seat takes it: %s\n" % (key, reason))
+
+
+BUILDER = OWN + ["canonicalRole: builder", "canonicalManager: a-seat", "canonicalRegister: ~/r/",
+                 "canonicalDecisions: ~/own/"]
+
+
+@pytest.mark.parametrize("key,value,seats", [
+    ("canonicalDecisions", "~/d/", [("a", BUILDER)]),
+    ("canonicalManager", "a-seat", [("a", OWN), ("b", OWN + ["canonicalManager: a-seat"])]),
+    ("canonicalAutostart", "false", [("a", OWN + ["canonicalAutostart: true"])]),
+    ("canonicalAutostart", "false", [("a", OWN + ["canonicalAutostart: ~"])])])
+def test_a_default_that_every_seat_overrides_or_opts_out_of_is_clean(tmp_path, key, value, seats):
+    p = defaulted(tmp_path, seats, block="canonicalDefaults:\n  %s: %s\n" % (key, value))
+    assert ask(p, tmp_path, "--check") == (0, "fleet-decl: record is clean.\n")
+
+
+def test_a_null_isolation_in_the_block_supplies_nothing(tmp_path):
+    p = defaulted(tmp_path, [("a", OWN)], block="canonicalDefaults:\n  canonicalBgIsolation:\n")
+    assert ask(p, tmp_path, "--canonical", "a-seat", "canonicalBgIsolation") == (1, "")
+    assert ask(p, tmp_path, "--check") == (0, "fleet-decl: record is clean.\n")
+
+
+# ---- a query that only yq prints reads the source where no default touches what it reads ----------
+
+SOURCE = """projects:
+  plain: &plain
+    scope: internal/plain
+    tags: &tags [x, y]   # kept
+  merged:
+    <<: *plain
+  copy:
+    tags: *tags
+  a:
+    canonical: a-seat
+    scope: internal/a
+    tags: *tags
+"""
+
+
+@pytest.mark.parametrize("args", [("--entry", "plain", "tags"), ("--entry", "merged", "tags"),
+                                  ("--entry", "copy", "tags"), ("--entry", "a", "tags"), ("--values", "tags"),
+                                  ("--fleet", "projects.merged"), ("--fleet", "other")])
+def test_a_list_no_default_touches_prints_as_without_the_block(tmp_path, args):
+    bare, blocked = tmp_path / "bare.yaml", tmp_path / "blocked.yaml"
+    bare.write_text("other: &o [p]\nmore: *o\n" + SOURCE)
+    blocked.write_text("canonicalDefaults:\n  canonicalMachines: [one]\nother: &o [p]\nmore: *o\n" + SOURCE)
+    want = ask(bare, tmp_path, *args)
+    assert want[0] == 0 and ask(blocked, tmp_path, *args) == want, want
+    assert ask(blocked, tmp_path, "--canonical-list", "a-seat", "canonicalMachines") == (0, "one\n")
 
 
 # ---- a project named as the block; the guards of the resolution ------------------------------------

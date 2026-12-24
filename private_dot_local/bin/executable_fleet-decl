@@ -32,7 +32,7 @@ A top-level `canonicalDefaults:` map supplies a key to each project that declare
 not hold that key itself, and every form reads the entry with it. Keys: canonicalLaunchModel,
 canonicalMachines, canonicalRemoteControl, canonicalAutostart, canonicalBgIsolation, canonicalManager,
 canonicalRegister, canonicalDecisions, canonicalActiveLimit; any other is not applied, and --check says
-so, as it does for a key that no seat takes. A YAML null in a seat's entry opts it out: not set, and no
+so, as it does for a key that no seat's role may take. A YAML null in a seat's entry opts it out: not set, and no
 default either. canonicalManager goes to no director, program-manager or independent seat, nor to the manager
 itself; canonicalRegister and canonicalDecisions go only to a builder seat.
 
@@ -369,9 +369,27 @@ NEW_KEY = "canonicalBgIsolation"
 
 def yq_project(name):
     """The yq path of the entry of the project NAME, and of no other: yq reads `*` in a key, also in
-    `.projects["..."]` and `==`, as a wildcard, so the name is matched as a pattern of its own characters."""
+    `.projects["..."]` and `==`, as a wildcard, so a name is looked up directly only where it holds no
+    character yq reads; any other is matched as a pattern of its own characters, which scans every entry."""
+    if name and set(name) <= NAME_CHARS:
+        return '.projects["%s"]' % name
     exact = "".join(c if c.isascii() and c.isalnum() else "\\x{%x}" % ord(c) for c in name)
     return '(.projects[] | select(key | tostring | test("^%s$")))' % exact
+
+
+def query_reads(expr):
+    """(the projects, the keys of an entry) that the query EXPR reads, each None for all, so that only
+    what it reads is edited. An edit costs time, and one needs the anchors expanded, which changes what
+    a list read through a merge or an alias prints."""
+    import re
+    one = re.match(r'\.projects(?:\."([^"]*)"|\.([A-Za-z0-9_]+))((?:\.[A-Za-z0-9_]+)*)', expr)
+    if one:
+        name = one.group(1) if one.group(1) is not None else one.group(2)
+        projects = None if "*" in name else {name}          # yq reads it as a wildcard
+        return projects, set(one.group(3)[1:].split(".")[:1]) if one.group(3) else None
+    if not re.match(r"\.projects(?![A-Za-z0-9_])", expr):
+        return set(), None
+    return None, set(re.findall(r"\.value\.([A-Za-z0-9_]+)", expr)) or None
 
 
 def default_applies(entry, key, value):
@@ -458,11 +476,15 @@ class Record(object):
         # The record on disk is not the entries the forms read, so the query first makes it them: each
         # dropped null is deleted and each default copied in, which keeps the source's own style. Anchors are
         # expanded first, or a change to an anchored entry would reach every entry that merges it.
+        projects, keys = query_reads(expr)
         edits = []
         for name, v in self.projects.items():
-            edits += ["del(%s.%s)" % (yq_project(name), key) for key in getattr(v, "dropped", ())]
+            if projects is not None and name not in projects:
+                continue
+            edits += ["del(%s.%s)" % (yq_project(name), key) for key in getattr(v, "dropped", ())
+                      if keys is None or key in keys]
             edits += ["(%s.%s = .%s.%s)" % (yq_project(name), key, DEFAULTS, key)
-                      for key in getattr(v, "inherited", ())]
+                      for key in getattr(v, "inherited", ()) if keys is None or key in keys]
         if edits:
             expr = " | ".join(["explode(.)"] + edits + [expr])
         argv = [self.yq] + (["-e"] if e else []) + ["-r", expr, RECORD]
@@ -1132,20 +1154,25 @@ def checked_entries(rec):
 
 
 def unused_default_findings(rec):
-    """A default that no seat takes does nothing, which a reader of the block cannot see."""
+    """A default that no seat's role may take does nothing, which a reader of the block cannot see. One
+    that every seat overrides or opts out of is no finding."""
+    block = rec.root.get(DEFAULTS)
+    if not isinstance(block, dict):
+        return []
     seats = [v for _, v in rec.project_items() if isinstance(v, dict) and not eq_null(v.get("canonical"))]
-    builders = [v for v in seats if v.get("canonicalRole") == "builder"]
     out = []
-    for key in rec.defaults_nobody_takes():
+    for key, value in block.items():
+        if key not in DEFAULT_KEYS or (key == NEW_KEY and is_null(value)):
+            continue
+        # Each seat asked as if it did not hold the key.
+        if any(default_applies(dict((k, x) for k, x in v.items() if k != key), key, value) for v in seats):
+            continue
         if not seats:
             why = "the record has no seat"
         elif key in BUILDER_KEYS:
-            why = ("every builder seat holds its own" if builders
-                   else "only a builder seat takes it, and the record has none")
-        elif key == "canonicalManager":
-            why = "every seat holds its own, takes no manager by its role, or is that manager"
-        else:
-            why = "every seat holds its own"
+            why = "only a builder seat takes it, and the record has none"
+        else:                                   # canonicalManager: any seat may take each other key
+            why = "no seat may take it: each takes no manager by its role, or is that manager"
         out.append("[canonicalDefaults-unused] %s.%s: no seat takes it: %s\n" % (DEFAULTS, key, why))
     return out
 
