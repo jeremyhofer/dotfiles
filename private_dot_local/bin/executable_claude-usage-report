@@ -1817,10 +1817,12 @@ def repo_read(args, timeout=120):
 def git_commits(root, t0, t1):
     """(commits, problem): commits are (hash, author ts, subject) in [t0, t1), by author time."""
     try:
-        rc, out, _said = repo_read(["commits", "--since", str(math.ceil(t0)), "--until", str(math.ceil(t1)), root],
-                                   GIT_TIMEOUT)
+        rc, out, said = repo_read(["commits", "--since", str(math.ceil(t0)), "--until", str(math.ceil(t1)), root],
+                                  GIT_TIMEOUT)
         if rc != 0:
-            return [], "exit %d" % rc
+            # repo-read's reason quotes paths from the checkout: it goes out as one plain line.
+            why = "".join(c for c in " ".join(said.split()) if c.isprintable())
+            return [], why[:1000] or "exit %d" % rc
         return [(h, ts, subject) for h, ts, subject in json.loads(out)["commits"]], None
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         return [], type(e).__name__

@@ -63,10 +63,17 @@ nothing; it records that the tool was looked at. `tests/test-sandbox-grants.py` 
 that names a directory under `~/.local/state` or `~/.cache` with no row, so a new stateful tool is
 classified in the commit that adds it.
 
-A write row with `inSession = false` may also carry `keptOut = true`: a path that no session may hold a
-write entry over, such as the record a tool keeps for itself. Three rows carry it: the record of
-`local-context-sync`, the call log of `machine-log`, and the clone of the nightly run
-(`~/.local/state/dotfiles/nightly-audit`, whose code runs outside every sandbox). `sandbox-grants check` reports only rows with `keptOut` (`EXPOSED`, below); a row without the field
+A write row with `inSession = false` may also carry `keptOut = true`.
+It marks a path that no session may hold a write entry over, such as a tool's record of itself.
+Six rows carry it:
+
+- the record of `local-context-sync`;
+- the call log of `machine-log`;
+- the clone of the nightly run (`~/.local/state/dotfiles/nightly-audit`), whose code runs outside every sandbox;
+- the state folders of `pre-commit-rebuild` and of `sandbox-lock`;
+- the folder where `repo-read` makes its private git folder.
+
+`sandbox-grants check` reports only rows with `keptOut` (`EXPOSED`, below); a row without the field
 is never reported, whatever its `inSession`. The field is optional and is carried into the JSON copy.
 
 The apply turns the rows into three things:

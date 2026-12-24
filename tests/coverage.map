@@ -191,8 +191,8 @@ test-claude-context-probe-fleet.sh  private_dot_local/bin/executable_claude-cont
 test-claude-context-probe-subagent.py  private_dot_local/bin/executable_claude-context-probe private_dot_local/bin/executable_claude-dispatch-hook dot_config/handing-over-work/forms.json
 test-claude-dispatch-hook.sh        private_dot_local/bin/executable_claude-dispatch-hook
 test-claude-mask-sweep.sh           private_dot_local/bin/executable_claude-mask-sweep
-test-claude-project-settings.sh     private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl
-test-claude-project-settings-inert.py private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_sandbox-grants
+test-claude-project-settings.sh     private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read
+test-claude-project-settings-inert.py private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_sandbox-grants private_dot_local/bin/executable_repo-read
 test-claude-scratch-hook.sh         private_dot_local/bin/executable_claude-scratch-hook
 test-claude-trust-check.sh          private_dot_local/bin/executable_claude-trust-check private_dot_local/bin/executable_fleet-decl
 test-claude-usage-report.sh         private_dot_local/bin/executable_claude-usage-report private_dot_local/bin/executable_repo-read
@@ -290,7 +290,7 @@ test-seam-probe-deny-missing.py     private_dot_local/bin/executable_seam-probe 
 test-fleet-slot.py                  private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_fleet-decl tests/own_process.py
 # disk-audit reads the repository's own fleet-manifest rule only through its documentation, and its daily timer unit is a deployed file the suite does not render.
 test-disk-audit.py                  private_dot_local/bin/executable_disk-audit private_dot_local/bin/executable_repo-read
-test-repo-read.py                   private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_disk-audit private_dot_local/bin/executable_claude-usage-report private_dot_local/bin/executable_apply-status
+test-repo-read.py                   private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_disk-audit private_dot_local/bin/executable_claude-usage-report private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_claude-project-settings .chezmoidata/sandbox-grants.toml dot_claude/modify_settings.json.tmpl
 test-handoff-repositories.py        private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_repo-read
 test-git-outside-sandbox.py         private_dot_local/bin/* tests/apply-suites.py
 test-fleet-wait.py                  private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_ntfy-inbox private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read

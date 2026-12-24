@@ -9,15 +9,20 @@ Each planted case first runs the git command that a tool used before, and assert
 program RAN: a case whose control stays silent proves nothing. Then it asks repo-read, and asserts that
 the marker did not run. The marker only writes a file inside the fixture. OLD_BIN names a folder with
 other copies of the callers, under their source names, to see their cases fail."""
+import errno
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
+import tomllib
 import unittest
 from unittest import mock
 
@@ -348,6 +353,37 @@ class FindsTheFolder(Fixture):
         self.git(self.top, "init", "-q", "--bare", bare)
         self.refused(bare, "has no .git")
 
+    def worktree(self):
+        repo, other = self.repo(), self.repo("other")
+        path = os.path.join(self.top, "wt")
+        self.git(repo, "worktree", "add", "-q", "--detach", path)
+        self.ask("head", path)
+        return repo, other, path, os.path.join(repo, ".git", "worktrees", "wt")
+
+    def test_a_worktrees_git_folder_that_is_a_link(self):
+        repo, _other, path, own = self.worktree()
+        self.write(own, "commondir", text=os.path.join(repo, ".git") + "\n")
+        moved = os.path.join(self.top, "moved")
+        os.rename(own, moved)
+        os.symlink(moved, own)
+        self.refused(path, "which is not a folder")
+
+    def test_a_worktree_whose_commondir_is_another_repository(self):
+        _repo, other, path, own = self.worktree()
+        self.write(own, "commondir", text=os.path.join(other, ".git") + "\n")
+        self.refused(path, "whose commondir is not")
+
+    def test_a_worktree_of_a_git_folder_with_a_commondir(self):
+        repo, other, path, _own = self.worktree()
+        self.write(repo, ".git", "commondir", text=os.path.join(other, ".git") + "\n")
+        self.refused(path, "is not a main checkout's own git folder")
+
+    def test_a_file_of_the_git_folder_that_is_a_link(self):
+        _repo, _other, path, own = self.worktree()
+        os.rename(os.path.join(own, "gitdir"), os.path.join(self.top, "gitdir"))
+        os.symlink(os.path.join(self.top, "gitdir"), os.path.join(own, "gitdir"))
+        self.refused(path, "cannot read %s/gitdir" % own)
+
     def test_a_pipe_does_not_hang(self):
         folder = os.path.join(self.top, "piped")
         os.mkdir(folder)
@@ -495,34 +531,30 @@ class Planted(Fixture):
         self.assertEqual(len(held), 1, lines)
         self.assertFalse(os.path.exists(held[0]))
 
-    def test_the_private_folder_is_not_in_a_sessions_tmpdir(self):
-        """A session can write its own $TMPDIR, so a config could be planted in a folder made there."""
-        loader = importlib.machinery.SourceFileLoader("repo_read", TOOL)
-        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("repo_read", loader))
-        loader.exec_module(mod)
-        runtime = "/run/user/%d" % os.getuid()
-        if sys.platform == "darwin":
-            self.assertTrue(mod.private_parent().startswith("/var/folders/"))
-        elif os.access(runtime, os.W_OK):
-            self.assertEqual(mod.private_parent(), runtime)
-        else:
-            self.assertIsNone(mod.private_parent())
+    def test_a_global_config_that_names_a_program(self):
+        repo = self.planted()
+        self.sign(repo)
+        self.git(repo, "config", "--unset", "log.showSignature")
+        with open(os.path.join(self.home, ".gitconfig"), "a") as fh:
+            fh.write("[log]\n\tshowSignature = true\n[gpg]\n\tprogram = %s\n" % self.program)
+        self.control(repo, "log", "-1", "--format=%H", "--", "a.md")
+        self.questions(repo)
 
-    def test_the_private_folder_on_macos(self):
-        """CPython has no name for the user's temporary folder, so it is asked for by its number. The
-        stand-in refuses a name that CPython does not know, as os.confstr does."""
-        loader = importlib.machinery.SourceFileLoader("repo_read", TOOL)
-        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("repo_read", loader))
-        loader.exec_module(mod)
-        mine = os.path.join(self.top, "user-temp") + "/"
-        os.mkdir(mine)
-
-        def confstr(name):
-            if isinstance(name, str) and name not in os.confstr_names:
-                raise ValueError("unrecognized configuration name")
-            return mine if name == 65537 else None          # _CS_DARWIN_USER_TEMP_DIR
-        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(os, "confstr", confstr):
-            self.assertEqual(mod.private_parent(), mine)
+    def test_a_system_config_that_names_a_program(self):
+        """A stand-in git names a system config of the fixture's, as /etc/gitconfig would be one."""
+        repo = self.planted()
+        self.sign(repo)
+        self.git(repo, "config", "--unset", "log.showSignature")
+        system = self.write(self.top, "system.cfg",
+                            text="[log]\n\tshowSignature = true\n[gpg]\n\tprogram = %s\n" % self.program)
+        self.git(repo, "log", "-1", env={"GIT_CONFIG_SYSTEM": system, "GIT_CONFIG_NOSYSTEM": "0"})
+        self.assertTrue(self.ran(), "the control did not run the marker")
+        bin_dir = os.path.join(self.top, "bin")
+        self.write(bin_dir, "git", text="#!/bin/sh\nGIT_CONFIG_SYSTEM='%s' exec '%s' \"$@\"\n"
+                   % (system, shutil.which("git")))
+        os.chmod(os.path.join(bin_dir, "git"), 0o755)
+        self.env["PATH"] = bin_dir + ":" + self.env["PATH"]
+        self.questions(repo)
 
     def caller(self, tool):
         """The program TOOL as a module, its environment the fixture's."""
@@ -557,7 +589,158 @@ class Planted(Fixture):
         found, why = self.caller("claude-usage-report").git_commits(wt, 1600000000, 1800000000)
         self.assertFalse(self.ran(), "claude-usage-report ran the planted program")
         self.assertEqual(found, [])
-        self.assertIsNotNone(why)
+        self.assertIn("names no worktree", why)
+
+
+    def test_project_settings_asks_whether_a_file_is_tracked_in_a_planted_checkout(self):
+        """An apply runs claude-project-settings outside the sandbox, in project checkouts."""
+        repo = self.repo()
+        self.write(repo, "seat", ".claude", "settings.json", text="{}\n")
+        self.commit(repo, "settings", 1700200000)
+        self.git(repo, "config", "core.fsmonitor", self.program)
+        self.ran()
+        self.control(repo, "ls-files", "--error-unmatch", "--", "a.md")
+        tool = self.caller("claude-project-settings")
+        self.assertIs(tool.git_tracks(os.path.join(repo, "seat"), ".claude/settings.json"), True)
+        self.assertIs(tool.git_tracks(os.path.join(repo, "sub"), ".claude/settings.json"), False)
+        self.assertIs(tool.git_tracks(self.tmp, ".claude/settings.json"), False)
+        self.assertFalse(self.ran(), "claude-project-settings ran the planted program")
+        os.mkdir(os.path.join(repo, "sub", ".git"))
+        self.assertIsNone(tool.git_tracks(os.path.join(repo, "sub"), ".claude/settings.json"))
+
+
+class PrivateFolder(Fixture):
+    """Where the program's own git folder is made. A session can write its own $TMPDIR, so a config could be
+    planted in a folder made there: $TMPDIR is for a caller that can write no other place."""
+
+    def setUp(self):
+        super().setUp()
+        for patch in (mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(tempfile, "tempdir", None)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        loader = importlib.machinery.SourceFileLoader("repo_read", TOOL)
+        self.mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("repo_read", loader))
+        loader.exec_module(self.mod)
+        self.mod.RUNTIME = os.path.join(self.top, "run")             # no runtime folder, until a case makes one
+        self.state = os.path.join(self.home, ".local", "state", "repo-read")
+
+    def made_in(self):
+        folder = self.mod.private_folder()
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+        return os.path.dirname(folder)
+
+    def writable_again(self, folder):
+        os.chmod(folder, 0o500)
+        self.addCleanup(os.chmod, folder, 0o700)
+
+    def test_the_runtime_folder_comes_first_on_linux(self):
+        runtime = os.path.join(self.mod.RUNTIME, str(os.getuid()))
+        os.makedirs(runtime)
+        with mock.patch.object(sys, "platform", "linux"):
+            self.assertEqual(self.made_in(), runtime)
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(self.made_in(), self.state)
+
+    def test_the_state_folder_without_a_runtime_folder(self):
+        self.assertEqual(self.made_in(), self.state)
+        self.assertEqual(os.stat(self.state).st_mode & 0o777, 0o700)
+
+    def test_another_users_folders(self):
+        """Seen from another user: the runtime folder is not taken, and the state folder is refused."""
+        other = os.getuid() + 1
+        os.makedirs(os.path.join(self.mod.RUNTIME, str(other)))
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(os, "getuid", lambda: other):
+            with self.assertRaisesRegex(self.mod.Problem, "another user"):
+                self.mod.private_folder()
+
+    def test_a_refused_state_folder_is_an_error_and_not_tmpdir(self):
+        repo = self.repo()
+        elsewhere = os.path.join(self.top, "elsewhere")
+        os.mkdir(elsewhere, 0o700)
+        os.makedirs(os.path.dirname(self.state))
+        for words, make in (("symbolic link", lambda: os.symlink(elsewhere, self.state)),
+                            ("symbolic link", lambda: os.symlink(elsewhere + "/gone", self.state)),
+                            ("not a folder", lambda: self.write(self.state)),
+                            ("open to others", lambda: (os.mkdir(self.state), os.chmod(self.state, 0o750)))):
+            with self.subTest(words):
+                make()
+                try:
+                    said = io.TextIOWrapper(io.BytesIO())
+                    with mock.patch.object(sys, "stderr", said):
+                        self.assertEqual(self.mod.main(["head", repo]), 1)
+                    self.assertIn(words, said.buffer.getvalue().decode())
+                    self.assertEqual((os.listdir(self.tmp), os.listdir(elsewhere)), ([], []))
+                finally:
+                    if os.path.isdir(self.state) and not os.path.islink(self.state):
+                        os.rmdir(self.state)
+                    else:
+                        os.unlink(self.state)
+
+    @unittest.skipIf(os.getuid() == 0, "root writes a folder of any mode")
+    def test_tmpdir_where_the_state_folder_cannot_be_written(self):
+        parent = os.path.dirname(self.state)
+        os.makedirs(parent)
+        self.writable_again(parent)                                    # it cannot be made
+        self.assertEqual(self.made_in(), self.tmp)
+        os.chmod(parent, 0o700)
+        os.mkdir(self.state)
+        self.writable_again(self.state)                                # it is there and read-only
+        self.assertEqual(self.made_in(), self.tmp)
+
+    def test_tmpdir_where_a_sandbox_refuses_only_the_write(self):
+        """A macOS sandbox refuses the write and not the question whether it may be written."""
+        real = tempfile.mkdtemp
+
+        def mkdtemp(*args, **kw):
+            if kw.get("dir") == self.state:
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            return real(*args, **kw)
+        with mock.patch.object(tempfile, "mkdtemp", mkdtemp):
+            self.assertEqual(self.made_in(), self.tmp)
+
+    def test_no_sandbox_grant_of_the_base_covers_the_state_folder(self):
+        folder, root = "~/.local/state/repo-read", os.path.join(HERE, "..")
+        with open(os.path.join(root, ".chezmoidata", "sandbox-grants.toml"), "rb") as fh:
+            rows = tomllib.load(fh)["sandboxGrants"]
+        over = [r for r in rows if r["kind"] == "write" and r["inSession"] and (
+            (folder + "/").startswith(r["value"].rstrip("/") + "/") or r["value"].startswith(folder + "/"))]
+        self.assertEqual(over, [])
+        self.assertEqual([(r["inSession"], r.get("keptOut")) for r in rows if r["tool"] == "repo-read"],
+                         [(False, True)])
+        with open(os.path.join(root, "dot_claude", "modify_settings.json.tmpl")) as fh:
+            base = fh.read().split("base=$(cat <<EOF", 1)[1].split("\nEOF\n", 1)[0]
+        self.assertNotIn("allowWrite", base)
+
+
+class Signals(Fixture):
+    def test_a_stop_or_a_closed_terminal_removes_the_private_folder(self):
+        repo, ready = self.repo(), os.path.join(self.top, "ready")
+        bin_dir = os.path.join(self.top, "bin")
+        self.write(bin_dir, "git", text="#!/bin/sh\ncase \" $* \" in *\" log \"*) pwd > '%s'; exec sleep 60;; esac\n"
+                   "exec '%s' \"$@\"\n" % (ready, shutil.which("git")))
+        os.chmod(os.path.join(bin_dir, "git"), 0o755)
+        env = dict(self.env, PATH=bin_dir + ":" + self.env["PATH"])
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signum.name):
+                p = subprocess.Popen([sys.executable, TOOL, "head", repo], env=env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL))
+                try:
+                    until = time.monotonic() + 30
+                    while not (os.path.exists(ready) and os.path.getsize(ready)):
+                        self.assertLess(time.monotonic(), until, "git log never started")
+                        time.sleep(0.02)
+                    with open(ready) as fh:
+                        held = fh.read().strip()             # git's folder of work: the private folder
+                    self.assertIn("repo-read.", held)
+                    p.send_signal(signum)
+                    self.assertEqual(p.wait(timeout=30), 128 + signum)
+                    self.assertFalse(os.path.exists(held))
+                finally:
+                    p.kill()
+                    p.wait()
+                    os.unlink(ready)
 
 
 class Callers(Fixture):

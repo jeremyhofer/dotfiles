@@ -4,7 +4,10 @@
 # dependencies = []
 # ///
 """A handoff question asks git about the handoffs' own checkout only, and never runs what a planted
-repository names. FC_TOOL and QUEUE_TOOL name other copies of the two programs, to see the cases fail."""
+repository names. Each planted case first runs `git status` in the folder, the way an ordinary caller
+would, and asserts that the marker RAN. FC_TOOL and QUEUE_TOOL name other copies of the two programs, to
+see the cases fail: `git show f71231e7:private_dot_local/bin/executable_fleet-canonicals` (and the queue's)
+into a scratch folder gives the two that called git themselves."""
 import importlib.machinery
 import importlib.util
 import os
@@ -85,6 +88,10 @@ class Planted(unittest.TestCase):
         self.write(folder + "/h.md", "i\n")
         if os.path.exists(self.marker):
             os.unlink(self.marker)
+        subprocess.run(["git", "-C", folder, "status", "--porcelain"], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        self.assertTrue(os.path.exists(self.marker), "the control did not run the marker")
+        os.unlink(self.marker)
 
     def test_planted(self):
         for place in ("state/handoff-staging", "state/handoff-staging/in", "state/stub-handoffs",
@@ -114,6 +121,18 @@ class Planted(unittest.TestCase):
                         shutil.rmtree(folder)
                         if os.path.isdir(kept):
                             os.rename(kept, folder)
+
+    def test_a_repository_below_folders_that_are_in_none(self):
+        """With no handoffs checkout to ask, only the gate itself can refuse the file."""
+        plain = self.top + "/plain"
+        os.environ.update(FLEET_HANDOFFS_DIR=plain, FLEET_HANDOFFS_SEARCH=plain)
+        del os.environ["FLEET_HANDOFFS_REPO"]
+        self.plant(plain + "/in", "folder")
+        why = self.fc.handoff_problem(plain + "/in/h.md")
+        self.assertIsNotNone(why)
+        self.assertIn(plain + "/in/.git lies between", why)
+        self.assertIn("remove it if nobody needs it", why)
+        self.assertFalse(os.path.exists(self.marker), "the planted program ran")
 
     def test_the_checkout_answers(self):
         path = self.handoffs + "/old.md"
@@ -217,6 +236,7 @@ class Planted(unittest.TestCase):
         self.plant(folder, "folder")
         why = self.refusal(folder + "/h.md")
         self.assertIn(self.handoffs + "/in[31m/.git lies between", why)
+        self.assertIn("remove it if nobody needs it", why)
         self.assertTrue(why.isprintable(), "control characters reach the message: %r" % why)
         self.assertFalse(os.path.exists(self.marker), "the planted program ran")
 

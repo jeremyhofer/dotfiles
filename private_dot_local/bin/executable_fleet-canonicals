@@ -1631,8 +1631,8 @@ def handoff_checkout(path: str):
         return None, "is outside the checkout that holds the handoffs (%s, which `handoffs-repo` names): %s" % (top, phys)
     other = git_between(top or "", d)
     if other is not None:
-        return None, ("is refused: %s lies between it and %s: %s"
-                      % (other, top or "the handoffs folders, which are in no repository", phys))
+        return None, ("is refused: %s lies between it and %s: %s. Look at that .git, and remove it if "
+                      "nobody needs it" % (other, top or "the handoffs folders, which are in no repository", phys))
     return top, None
 
 

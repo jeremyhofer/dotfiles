@@ -33,11 +33,16 @@ Entries are newest first.
 ## 2026-12-24 (`repo-read` asks git for the tools that run outside the sandbox; ACTION)
 
 A repository's own config can name a program, and git runs it. `fleet-canonicals`, its request runner,
-`disk-audit`, `claude-usage-report` and `apply-status` run outside the sandbox and called git in folders
-that a session can write. They now ask the new `repo-read`, which reads no config of the repository.
+`disk-audit`, `claude-usage-report`, `apply-status` and `claude-project-settings` run outside the sandbox
+and called git in folders that a session can write. They now ask the new `repo-read`, which reads no config
+of the repository. Some other tools still call git there; `tests/test-git-outside-sandbox.py` names them.
 
 - A handoff is looked up in one checkout only. With another `.git` between that checkout and the file, the
-  file is refused, and `place` copies nothing.
+  file is refused, and `place` copies nothing. Look at that `.git`, and remove it if nobody needs it.
+- `claude-project-settings` writes no directory's `settings.json` where `repo-read` cannot say whether git
+  tracks it, as in a submodule.
+- `repo-read` makes its private git folder in `/run/user/<uid>`, else in `~/.local/state/repo-read`, a new
+  folder that no session may be granted. A link, another user's folder or one open to others is refused.
 - A file in the staging or the stub folder is accepted by its place and dated by its name. No git runs there.
 - The request runner dates a file by git only in a handoffs folder.
 

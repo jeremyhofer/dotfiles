@@ -40,11 +40,16 @@ What the answers leave out, because the repository's config is not read: a filte
 settings such as core.autocrlf. Where the index can't settle by itself that such a file is unchanged,
 the file reads as changed. The user's own ignore file is used, and so is info/exclude.
 
+Git runs from a private folder, mode 700, made for the call and removed after it: in /run/user/<uid> on
+Linux, else in ~/.local/state/repo-read, which no session is granted. A link, another user's folder or one
+open to others is refused there. Only a caller that cannot write it, as inside a sandbox, gets $TMPDIR.
+
 Exit status: 0 answered, 1 no answer (the reason on stderr), 2 wrong usage.
 """
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -59,6 +64,8 @@ ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 SMALL = 64 * 1024                       # a .git, gitdir or commondir file holds one path
 SKIPPED_REFS = ("refs/git-snapshot/", "refs/stash")
 BATCH = 400                             # paths on one command line
+RUNTIME = "/run/user"                   # holds each user's runtime folder on Linux
+DENIED = (errno.EROFS, errno.EACCES, errno.EPERM)
 
 
 class Problem(Exception):
@@ -141,23 +148,54 @@ def find(folder):
     return top, own, common
 
 
-def private_parent():
-    """Where the program's own git folder goes. $TMPDIR is the last choice: a caller that a sandboxed session
-    started has that session's $TMPDIR, and the session could write a config into a folder made there. The
-    user's runtime folder (Linux) and the user's own temporary folder (macOS) come first."""
-    if sys.platform == "darwin":
-        try:
-            choice = os.confstr(65537)          # _CS_DARWIN_USER_TEMP_DIR, which Python has no name for
-        except (ValueError, OSError):
-            choice = None
-    else:
-        choice = "/run/user/%d" % os.getuid()
+def state_folder():
+    """~/.local/state/repo-read, made when it is not there; None when this caller cannot write it. A folder
+    that another user or a session could have set up is refused."""
+    path = os.path.join(os.path.expanduser("~"), ".local", "state", "repo-read")
     try:
-        if choice and os.lstat(choice.rstrip("/")).st_uid == os.getuid() and os.access(choice, os.W_OK | os.X_OK):
-            return choice
-    except OSError:
-        pass
-    return None
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    except FileExistsError:
+        pass                                    # not a folder: said below
+    except OSError as e:
+        if e.errno in DENIED:
+            return None
+        raise Problem("cannot make %s: %s" % (path, e.strerror))
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        raise Problem("cannot look at %s: %s" % (path, e.strerror))
+    if stat.S_ISLNK(st.st_mode):
+        raise Problem("%s is a symbolic link, which is not followed" % path)
+    if not stat.S_ISDIR(st.st_mode):
+        raise Problem("%s is not a folder" % path)
+    if st.st_uid != os.getuid():
+        raise Problem("%s belongs to another user" % path)
+    if st.st_mode & 0o077:
+        raise Problem("%s is open to others: make its mode 700" % path)
+    return path if os.access(path, os.W_OK | os.X_OK) else None
+
+
+def private_folder():
+    """A new folder of mode 700 for the program's own git folder. $TMPDIR is the last choice: a caller that a
+    sandboxed session started has that session's $TMPDIR, and the session could write a config into a folder
+    made there. A caller that can write neither the runtime folder (Linux) nor the state folder is inside a
+    sandbox, where a planted program gains nothing."""
+    parent = None
+    if sys.platform != "darwin":
+        runtime = "%s/%d" % (RUNTIME, os.getuid())
+        try:
+            if os.lstat(runtime).st_uid == os.getuid() and os.access(runtime, os.W_OK | os.X_OK):
+                parent = runtime
+        except OSError:
+            pass
+    parent = parent or state_folder()
+    if parent is not None:
+        try:
+            return tempfile.mkdtemp(prefix="repo-read.", dir=parent)
+        except OSError as e:                    # a macOS sandbox refuses the write only now
+            if e.errno not in DENIED:
+                raise
+    return tempfile.mkdtemp(prefix="repo-read.")
 
 
 class Reader:
@@ -169,12 +207,14 @@ class Reader:
 
     def __enter__(self):
         try:
-            self.hold = tempfile.mkdtemp(prefix="repo-read.", dir=private_parent())     # mode 700
+            self.hold = private_folder()
         except OSError as e:
             raise Problem("no private folder: %s" % e)
         try:
             self.own = os.path.join(self.hold, "git")
             base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            # NOSYSTEM and GLOBAL keep a config outside the repository from naming a program, and
+            # GIT_LITERAL_PATHSPECS takes a path as a name. The other variables are a second guard.
             base.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0",
                         GIT_ALLOW_PROTOCOL="", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
                         GIT_LITERAL_PATHSPECS="1", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
@@ -412,7 +452,8 @@ def inside(r, path):
     for n in range(1, len(parts)):
         other = os.path.join(r.top, *(parts[:n] + [".git"]))
         if os.path.lexists(other):
-            raise Problem("%s lies between the checkout and the file" % other)
+            raise Problem("%s lies between the checkout and the file (look at that .git, and remove it if "
+                          "nobody needs it)" % other)
     return rel
 
 
@@ -499,7 +540,9 @@ def main(argv):
     args.paths = paths
     if args.question == "file" and not paths:
         top.error("file needs -- and a PATH")
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # so the private folder is removed
+    for signum in (signal.SIGTERM, signal.SIGHUP):              # so the private folder is removed
+        if signum != signal.SIGHUP or signal.getsignal(signum) != signal.SIG_IGN:      # nohup stays
+            signal.signal(signum, lambda got, _: sys.exit(128 + got))
     try:
         with Reader(args.dir, args.timeout) as reader:
             answer = asks[args.question](reader, args)
