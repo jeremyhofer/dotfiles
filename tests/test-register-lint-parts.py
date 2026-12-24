@@ -442,6 +442,24 @@ def test_an_unusable_record_fails_closed(tmp_path):
     assert "unusable" in r.stderr and "[active-limit]" not in r.stdout
 
 
+# "²" passes str.isdigit() and int() refuses it.
+@pytest.mark.parametrize("seat, limits", [
+    ("proj-seat", {"limit": "0"}),
+    ("proj-seat", {"limit": "-1"}),
+    ("proj-seat", {"limit": "1.5"}),
+    ("proj-seat", {"limit": "many"}),
+    ("proj-seat", {"limit": "²"}),
+    ("bld-seat", {"builder_limit": "0"}),
+], ids=["zero", "negative", "fraction", "word", "superscript-digit", "builder-zero"])
+def test_a_limit_that_is_no_positive_integer_fails_closed(tmp_path, seat, limits):
+    reg = three_active(tmp_path, ("", ""))
+    r = run(tmp_path, reg, fleet_record(tmp_path, reg, **limits))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "unusable" in r.stderr and "[active-limit]" not in r.stdout
+    assert seat in r.stderr and "canonicalActiveLimit" in r.stderr, r.stderr
+    assert "Traceback" not in r.stderr
+
+
 def worktree_copy(tmp_path, reg, name="w1"):
     """A git worktree of the register's repository, under <repo>/.claude/worktrees/<name>, with
     the register copied in and a `.git` file naming the main checkout's worktree directory."""

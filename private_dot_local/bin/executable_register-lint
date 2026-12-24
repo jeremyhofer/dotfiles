@@ -1655,7 +1655,7 @@ def fleet_seats(root):
         text = raw.strip() if raw else ""
         if not text:
             limits[seat] = DEFAULT_ACTIVE_LIMIT
-        elif text.isdigit() and int(text) >= 1:
+        elif text.isdecimal() and int(text) >= 1:
             limits[seat] = int(text)
         else:
             raise FleetUnusable("%s declares canonicalActiveLimit %r, not a positive integer"
