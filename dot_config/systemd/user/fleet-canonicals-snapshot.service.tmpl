@@ -21,5 +21,7 @@ Environment=PATH=%h/{{ .mise_shims_dir }}:%h/.local/bin:/usr/local/bin:/usr/bin:
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 {{ end -}}
 ExecStart=%h/.local/bin/fleet-canonicals snapshot
-# One snapshot takes about half a second; a pass that hangs must not hold the next one off long.
-TimeoutStartSec=30s
+# The run limits itself (`snapshot-run-limit`, 240 s by default) and ends what it started. This is the
+# backstop, above that limit: a loaded machine's run can take minutes and still succeed. A limit set
+# above this value is cut off here.
+TimeoutStartSec=300s

@@ -227,6 +227,7 @@ DEFAULTS = {
     "request-idle-states": "done,idle,waiting",  # agents-listing states that are not working
     "request-adhoc-max": "3",             # ad hoc sessions live at once; `none` (or empty): no cap
     "snapshot-max-age": "45",             # seconds before the session snapshot is too old to use
+    "snapshot-run-limit": "240",          # seconds a `snapshot` run may take before it ends itself
     "person-name": "",                    # the human's name: a wait that says no more than it is refused
     # `fleet-readout unlanded` marks a seat with more branches than this; one contained in another doesn't count
     "unlanded-limit": "2",
@@ -5299,7 +5300,120 @@ def prune(t: int) -> None:
             pass
 
 
+# ---- the runner's watch on the snapshot -----------------------------------------------------
+# The snapshot's timer is a job of its own, so the runner, another one, is what sees it stop. One alert
+# goes out per outage, and only when two passes at least SNAPSHOT_CONFIRM apart both saw it: the first
+# pass after a sleep finds an old snapshot that the timer is about to replace. Two sights more than
+# SNAPSHOT_SIGHT_GAP apart are not two passes of one outage (the machine slept in between).
+
+SNAPSHOT_STOPPED_AGE = 600      # seconds: a snapshot older than this is one that has stopped
+SNAPSHOT_CONFIRM = 60
+SNAPSHOT_SIGHT_GAP = 300
+ALERT_SECONDS = 30              # the most the hook may take, so it never holds up the next pass for long
+ALERT_TRIES = 3                 # runs of a hook that fails, per outage
+WATCH_MARK = STATE / "snapshot-watch.json"
+
+
+def snapshot_stopped(t: int) -> str:
+    """What is wrong with the snapshot at T, or "" for one that is being taken. A time that far ahead of
+    this clock is not a fresh one."""
+    try:
+        age = t - int(read_snapshot()["takenAt"])
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return "missing or unreadable"
+    if age > SNAPSHOT_STOPPED_AGE:
+        return f"{age // 60} minutes old"
+    return "dated ahead of the clock" if age < -SNAPSHOT_STOPPED_AGE else ""
+
+
+def write_mark(mark: dict) -> bool:
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        write_atomic(WATCH_MARK, mark)
+    except OSError as exc:
+        print(f"snapshot-watch: cannot write {WATCH_MARK} ({exc.strerror or exc}), so no alert is sent",
+              flush=True)
+        return False
+    return True
+
+
+def watch_snapshot(t: int):
+    """Look at the snapshot and, where an outage is due its alert, start the hook: (the process, the mark,
+    when its time is up) for finish_alert, else None. It never waits for the hook."""
+    what = snapshot_stopped(t)
+    if not what:
+        with contextlib.suppress(OSError):
+            WATCH_MARK.unlink()
+        return None
+    mark = read_json_bounded(WATCH_MARK, SIDECAR_READ_MAX)     # any seat can write it: each value is checked
+    mark = mark if isinstance(mark, dict) else {}
+    if mark.get("sent") is True:
+        return None
+    since, seen, tries = mark.get("since"), mark.get("seen"), mark.get("tries")
+    if not (finite(since) and finite(seen) and since <= seen <= t and t - seen <= SNAPSHOT_SIGHT_GAP):
+        since = t
+    tries = tries if isinstance(tries, int) and 0 <= tries else 0
+    mark = {"since": since, "seen": t, "tries": tries, "sent": False}
+    if t - since < SNAPSHOT_CONFIRM or tries >= ALERT_TRIES:
+        write_mark(mark)
+        return None
+    message = (f"fleet-canonicals: the session snapshot is {what}, so `status`, `up` and the request runner "
+               "cannot trust it. Check that fleet-canonicals-snapshot runs (the user timer on Linux, the "
+               "LaunchAgent on macOS)")
+    hook = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "dotfiles" / "alert"
+    has_hook = hook.is_file() and os.access(hook, os.X_OK)
+    # Marked sent before the hook runs, so that a pass which dies here does not send it again.
+    if not write_mark(dict(mark, sent=True, tries=tries + has_hook)):
+        return None
+    if not tries:
+        print(f"snapshot-watch: {message}", flush=True)
+    if not has_hook:
+        return None
+    mark["tries"] = tries + 1
+    try:
+        proc = subprocess.Popen([str(hook), message], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, env=child_env(), start_new_session=True)
+    except OSError as exc:
+        print(f"snapshot-watch: the alert hook failed to start ({exc.strerror or exc})", flush=True)
+        write_mark(mark)
+        return None
+    return proc, mark, time.monotonic() + ALERT_SECONDS
+
+
+def finish_alert(started) -> None:
+    """Wait for the hook watch_snapshot started, to its limit. One that fails is left to a later pass;
+    one that does not finish is ended with what it started, and counts as sent, as it may have been."""
+    if started is None:
+        return
+    proc, mark, deadline = started
+    try:
+        status = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        print(f"snapshot-watch: the alert hook did not finish in {ALERT_SECONDS}s and was ended", flush=True)
+        return
+    if status:
+        print(f"snapshot-watch: the alert hook failed (exit {status})", flush=True)
+        write_mark(mark)
+
+
 def serve_pass() -> None:
+    """One pass: the watch on the snapshot, then the queue. The alert hook runs beside the queue and is
+    waited for after it."""
+    started = None
+    try:
+        started = watch_snapshot(now())
+    except Exception as exc:    # noqa: BLE001 -- the watch never stops the queue being served
+        print(f"snapshot-watch: failed: {type(exc).__name__}: {exc}", flush=True)
+    try:
+        serve_queue()
+    finally:
+        finish_alert(started)
+
+
+def serve_queue() -> None:
     """One pass over the queue. Holds the runner lock for the pass only."""
     if not QUEUE.is_dir():
         return
@@ -5685,6 +5799,65 @@ def cmd_snapshot(argv: list[str]) -> int:
     return 0
 
 
+def run_limited(argv: list[str]) -> int:
+    """cmd_snapshot in a forked process that leads its own process group, ended whole past
+    snapshot-run-limit: a run that hangs would otherwise hold the timer for good. A program that leaves
+    the group (one that makes itself a daemon) is left alone. Only the run's process writes the
+    snapshot, by a rename, so ending it leaves the old one."""
+    text = os.environ.get("FLEET_SNAPSHOT_RUN_LIMIT") or config()["snapshot-run-limit"]
+    if not re.fullmatch(r"[0-9]+", text) or not int(text):
+        die(f"snapshot: snapshot-run-limit is not a whole number of seconds above 0: {text!r}")
+    deadline = time.monotonic() + int(text)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    told = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    # Held back until the handlers are set, so that none arrives while the run could be left behind.
+    signal.pthread_sigmask(signal.SIG_BLOCK, told)
+    child = os.fork()
+    if not child:
+        code = 1
+        try:
+            os.setpgid(0, 0)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, told)
+            code = cmd_snapshot(argv)
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+        except BaseException as exc:    # noqa: BLE001 -- the fork never returns into the caller's code
+            print(f"fleet-canonicals: snapshot: {type(exc).__name__}: {exc}", file=sys.stderr)
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(code)
+    with contextlib.suppress(OSError):      # the child does it too: whichever runs first
+        os.setpgid(child, child)
+
+    def end_run() -> None:
+        with contextlib.suppress(OSError):
+            os.killpg(child, signal.SIGKILL)
+        os.waitpid(child, 0)
+
+    def on_signal(signum, _frame) -> None:
+        end_run()
+        os._exit(128 + signum)
+
+    for sig in told:
+        signal.signal(sig, on_signal)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, told)
+    pause = 0.01
+    while True:
+        done, status = os.waitpid(child, os.WNOHANG)
+        if done:
+            return os.waitstatus_to_exitcode(status) if os.WIFEXITED(status) else 1
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(pause)
+        pause = min(0.1, pause * 2)
+    end_run()
+    print(f"fleet-canonicals: snapshot: the run passed its limit of {text}s (snapshot-run-limit), so what it "
+          "started was ended; the old snapshot is left in place", file=sys.stderr)
+    return 1
+
+
 def main() -> int:
     verbs = ("request", "follow", "serve-requests", "live-holders", "snapshot", "presence", "leave", "idle")
     if len(sys.argv) < 2 or sys.argv[1] not in verbs:
@@ -5699,7 +5872,7 @@ def main() -> int:
     if verb == "live-holders":
         return cmd_live_holders(rest)
     if verb == "snapshot":
-        return cmd_snapshot(rest)
+        return run_limited(rest)
     if verb == "follow":
         return cmd_follow(rest)
     return cmd_request(rest) if verb == "request" else cmd_serve(rest)
