@@ -14,6 +14,7 @@ Each refusal has a CONTROL: the same record with the one fault removed passes `-
 refusal cannot come from some other fault in the fixture. A record that declares none of the keys
 stays valid, because the work machine's record has none.
 """
+import json
 import os
 import subprocess
 import sys
@@ -144,6 +145,371 @@ def test_two_seats_claiming_one_repository_are_refused_and_naming_both(tmp_path)
     rc, out = check(tmp_path, GOOD)
     assert rc == 0, out
 
+
+@pytest.mark.parametrize("value", ["none", "worktree"])
+def test_a_seats_isolation_is_clean_and_reads(tmp_path, value):
+    p = record(tmp_path, [("a", ["canonicalBgIsolation: %s" % value])])
+    assert fleet_decl(p, tmp_path, "--check") == (0, "fleet-decl: record is clean.\n")
+    assert fleet_decl(p, tmp_path, "--canonical", "a-seat", "canonicalBgIsolation") == (0, value + "\n")
+
+
+@pytest.mark.parametrize("value", ["off", "true", '"None"', "[none]"])
+def test_check_refuses_another_isolation(tmp_path, value):
+    rc, out = check(tmp_path, [("a", ["canonicalBgIsolation: %s" % value])])
+    assert rc == 1 and out.startswith("[canonicalBgIsolation-value] a: ") and out.count("\n") == 1, out
+
+
+# ---- canonicalDefaults: a top-level map that each seat takes a missing key from -------------------
+
+BLOCK = """canonicalDefaults:
+  canonicalLaunchModel: sonnet
+  canonicalMachines:
+    - one
+    - two
+  canonicalRemoteControl: true
+  canonicalAutostart: false
+  canonicalBgIsolation: none
+  canonicalManager: m-seat
+  canonicalRegister: ~/m/register/
+  canonicalDecisions: ~/m/decisions/
+  canonicalActiveLimit: 3
+"""
+BARE = """  {name}:
+    scope: internal/{name}
+    leakPolicy: private
+    canonical: {name}-seat
+    canonicalIdentity: x
+    canonicalLaunchDir: internal/{name}
+{extra}"""
+PLAIN = "projects:\n  shared:\n    scope: internal/shared\n    leakPolicy: private\n"
+
+
+def defaulted(tmp_path, seats, block=BLOCK):
+    """A record with BLOCK whose seats state no model and no machines of their own."""
+    body = block + PLAIN
+    for name, extra in seats:
+        body += BARE.format(name=name, extra="".join("    %s\n" % l for l in extra))
+    path = tmp_path / "defaults.yaml"
+    path.write_text(body)
+    (tmp_path / "internal" / "a").mkdir(parents=True, exist_ok=True)
+    return path
+
+
+STAFF = [("d", ["canonicalRole: director", "canonicalOwnFiles: its lists"]),
+         ("m", ["canonicalRole: program-manager"]),
+         ("a", ["canonicalRole: builder"]),
+         ("p", ["canonicalRole: project"]),
+         ("i", ["canonicalRole: independent"])]
+
+
+def ask(path, tmp_path, *args):
+    return fleet_decl(path, tmp_path, *args)
+
+
+def test_every_form_prints_the_default_a_seat_takes(tmp_path):
+    p = defaulted(tmp_path, [("a", ["canonicalRole: builder"])])
+    repo = str(tmp_path / "internal" / "a")
+    block_list = "- one\n- two\n"
+    for args, want in [
+            (("--canonical", "a-seat", "canonicalLaunchModel"), "sonnet\n"),
+            (("--canonical", "a-seat", "canonicalRemoteControl"), "true\n"),
+            (("--canonical", "a-seat", "canonicalAutostart"), "false\n"),
+            (("--canonical", "a-seat", "canonicalMachines"), block_list),
+            (("--canonical-list", "a-seat", "canonicalMachines"), "one\ntwo\n"),
+            (("--entry", "a", "canonicalBgIsolation"), "none\n"),
+            (("--entry", "a", "canonicalMachines"), block_list),
+            (("--entry-list", "a", "canonicalMachines"), "one\ntwo\n"),
+            ((repo, "canonicalActiveLimit"), "3\n"),
+            ((repo, "canonicalMachines"), block_list),
+            (("--decls", repo, "canonicalManager", "canonicalMachines"),
+             "canonicalManager\tm-seat\ncanonicalMachines\t- one\ncanonicalMachines\t- two\n"),
+            (("--values", "canonicalRegister"), "a\t~/m/register/\n"),
+            (("--values", "canonicalMachines"), "a\t- one\n- two\n"),
+            (("--values-keyed", "canonicalDecisions", "canonicalMachines"),
+             "canonicalDecisions\ta\t~/m/decisions/\ncanonicalMachines\ta\t- one\ncanonicalMachines\t- two\n"),
+            (("--values-list", "canonicalMachines"), "a\tone\na\ttwo\n"),
+            (("--projects-with", "canonicalLaunchModel"), "a\n"),
+            (("--fleet", "projects.a.canonicalMachines"), block_list),
+            (("--fleet-list", "projects.a.canonicalMachines"), "one\ntwo\n")]:
+        assert ask(p, tmp_path, *args) == (0, want), args
+    rc, entry = ask(p, tmp_path, "--fleet", "projects.a")            # a map only yq can print
+    assert rc == 0 and "canonicalLaunchModel: sonnet\n" in entry and "  - two\n" in entry, entry
+    assert ask(p, tmp_path, "--entry-map", "a", "canonicalMachines")[0] == 1   # a list is no map
+
+
+def test_a_project_without_a_seat_takes_nothing(tmp_path):
+    p = defaulted(tmp_path, [("a", [])])
+    for key in ("canonicalLaunchModel", "canonicalMachines", "canonicalBgIsolation"):
+        assert ask(p, tmp_path, "--entry", "shared", key) == (1, ""), key
+    assert "canonical" not in ask(p, tmp_path, "--fleet", "projects.shared")[1]
+
+
+def test_a_key_the_entry_holds_wins_whatever_its_value(tmp_path):
+    p = defaulted(tmp_path, [("a", ["canonicalRemoteControl: false", "canonicalAutostart: true",
+                                    "canonicalMachines: [three]", "canonicalLaunchModel:"])])
+    assert ask(p, tmp_path, "--canonical", "a-seat", "canonicalRemoteControl") == (0, "false\n")
+    assert ask(p, tmp_path, "--canonical", "a-seat", "canonicalAutostart") == (0, "true\n")
+    assert ask(p, tmp_path, "--canonical-list", "a-seat", "canonicalMachines") == (0, "three\n")   # not joined
+    assert ask(p, tmp_path, "--canonical", "a-seat", "canonicalLaunchModel") == (1, "")              # opted out
+
+
+def test_the_block_supplies_a_required_key_without_a_finding(tmp_path):
+    p = defaulted(tmp_path, STAFF, block=BLOCK)
+    assert ask(p, tmp_path, "--check") == (0, "fleet-decl: record is clean.\n")
+
+
+def test_a_default_manager_goes_only_to_a_seat_that_takes_one(tmp_path):
+    p = defaulted(tmp_path, STAFF)
+    assert ask(p, tmp_path, "--values", "canonicalManager") == (0, "a\tm-seat\np\tm-seat\n")
+    for key in ("canonicalRegister", "canonicalDecisions"):            # only a builder seat has these
+        assert ask(p, tmp_path, "--projects-with", key) == (0, "a\n"), key
+
+
+def test_a_default_manager_never_makes_a_seat_its_own(tmp_path):
+    p = defaulted(tmp_path, [("m", []), ("a", [])])                    # no roles: the manager takes none of itself
+    assert ask(p, tmp_path, "--values", "canonicalManager") == (0, "a\tm-seat\n")
+
+
+@pytest.mark.parametrize("key", ["canonical", "canonicalIdentity", "canonicalLaunchDir", "canonicalRole",
+                                 "canonicalWrites", "canonicalData", "canonicalLaunchSettings", "canonicalDuties",
+                                 "canonicalOwnFiles", "canonicalLaunchModle", "scope"])
+def test_a_refused_or_unknown_key_is_reported_and_not_applied(tmp_path, key):
+    bare = defaulted(tmp_path, STAFF)
+    before = ask(bare, tmp_path, "--fleet", "projects")
+    p = defaulted(tmp_path, STAFF, block=BLOCK + "  %s: x\n" % key)
+    assert ask(p, tmp_path, "--fleet", "projects") == before
+    rc, out = ask(p, tmp_path, "--check")
+    assert rc == 1 and out.startswith("[canonicalDefaults-key] canonicalDefaults.%s " % key) and out.count("\n") == 1, out
+
+
+@pytest.mark.parametrize("block", ["canonicalDefaults: [canonicalLaunchModel]\n", "canonicalDefaults: sonnet\n"])
+def test_a_block_that_is_no_map_is_reported_and_not_applied(tmp_path, block):
+    p = defaulted(tmp_path, [("a", [])], block=block)
+    assert ask(p, tmp_path, "--canonical", "a-seat", "canonicalLaunchModel") == (1, "")
+    rc, out = ask(p, tmp_path, "--check")
+    assert rc == 1 and "[canonicalDefaults-value] canonicalDefaults must be a map" in out, out
+
+
+def test_a_misspelled_block_name_is_reported(tmp_path):
+    p = defaulted(tmp_path, [("a", ["canonicalLaunchModel: opus", "canonicalMachines: [one]"])],
+                  block="canonicalDefault:\n  canonicalAutostart: false\n")
+    rc, out = ask(p, tmp_path, "--check")
+    assert rc == 1 and out.startswith("[unknown-key] fleet: canonicalDefault "), out
+
+
+BAD_VALUES = [("canonicalRemoteControl", '"true"', "canonicalRemoteControl-value"),
+              ("canonicalAutostart", "no", "canonicalAutostart-value"),
+              ("canonicalBgIsolation", "off", "canonicalBgIsolation-value"),
+              ("canonicalActiveLimit", "0", "canonicalActiveLimit-value"),
+              ("canonicalManager", "nobody-seat", "canonicalManager-seat"),
+              ("canonicalRegister", "register", "canonicalRegister-value"),
+              ("canonicalDecisions", "[a]", "canonicalDecisions-value")]
+
+
+@pytest.mark.parametrize("key,value,code", BAD_VALUES)
+def test_a_value_in_the_block_is_checked(tmp_path, key, value, code):
+    block = "canonicalDefaults:\n  %s: %s\n" % (key, value)
+    own = ["canonicalLaunchModel: opus", "canonicalMachines: [one]", "canonicalRole: builder", "canonicalManager: m-seat",
+           "canonicalRegister: ~/r/", "canonicalDecisions: ~/d/"]
+    takes = [l for l in own if not l.startswith(key + ":")]
+    mgr = ("m", ["canonicalLaunchModel: opus", "canonicalMachines: [one]", "canonicalRole: program-manager"])
+    rc, out = ask(defaulted(tmp_path, [mgr, ("a", takes)], block=block), tmp_path, "--check")
+    assert rc == 1 and "[%s] " % code in out, out
+    # No seat takes it: still reported, once, on the block.
+    nobody = [(n, l + ["%s: %s" % (key, {"canonicalRemoteControl": "true", "canonicalAutostart": "true",
+                                           "canonicalBgIsolation": "none", "canonicalActiveLimit": "2",
+                                           "canonicalManager": "m-seat", "canonicalRegister": "~/r/",
+                                           "canonicalDecisions": "~/d/"}[key])])
+              for n, l in [("a", takes)]]
+    mine = [l for l in nobody[0][1] if l.startswith(key + ":")]      # the manager seat holds it too
+    rc, out = ask(defaulted(tmp_path, [("m", mgr[1] + mine)] + nobody, block=block), tmp_path, "--check")
+    assert rc == 1 and out.count("[%s] canonicalDefaults: " % code) == 1, out
+
+
+# ---- a YAML null in a seat's entry: not set, and no default either --------------------------------
+
+NULLS = ["null", "~", ""]
+
+
+@pytest.mark.parametrize("null", NULLS)
+def test_a_null_opts_a_seat_out_of_a_default(tmp_path, null):
+    p = defaulted(tmp_path, [("a", ["canonicalAutostart: %s" % null, "canonicalActiveLimit: %s" % null]), ("b", [])],
+                  block="canonicalDefaults:\n  canonicalAutostart: false\n  canonicalActiveLimit: 3\n"
+                        "  canonicalLaunchModel: opus\n  canonicalMachines: [one]\n")
+    repo = str(tmp_path / "internal" / "a")
+    for args in (("--canonical", "a-seat", "canonicalAutostart"), ("--entry", "a", "canonicalAutostart"),
+                 (repo, "canonicalAutostart"), ("--fleet", "projects.a.canonicalAutostart")):
+        assert ask(p, tmp_path, *args) == (1, ""), args
+    assert ask(p, tmp_path, "--values", "canonicalAutostart") == (0, "b\tfalse\n")
+    assert "canonicalAutostart" not in ask(p, tmp_path, "--fleet-keys", "projects.a")[1]
+    entry = ask(p, tmp_path, "--fleet", "projects.a")[1]                       # the yq path agrees
+    assert "canonicalAutostart" not in entry and "canonicalLaunchModel: opus\n" in entry, entry
+    assert ask(p, tmp_path, "--check") == (0, "fleet-decl: record is clean.\n")
+
+
+@pytest.mark.parametrize("key", ["canonicalLaunchModel", "canonicalMachines"])
+def test_a_required_key_that_is_null_is_still_missing(tmp_path, key):
+    p = defaulted(tmp_path, [("a", ["%s: ~" % key]), ("b", [])],
+                  block="canonicalDefaults:\n  canonicalLaunchModel: opus\n  canonicalMachines: [one]\n")
+    assert ask(p, tmp_path, "--check") == (1, "[canonical-incomplete] a: declares a canonical but no %s\n" % key)
+
+
+@pytest.mark.parametrize("null", NULLS)
+def test_a_null_isolation_is_not_set_without_a_block_too(tmp_path, null):
+    p = record(tmp_path, [("a", ["canonicalBgIsolation: %s" % null])])
+    assert ask(p, tmp_path, "--canonical", "a-seat", "canonicalBgIsolation") == (1, "")
+    assert ask(p, tmp_path, "--check") == (0, "fleet-decl: record is clean.\n")
+
+
+@pytest.mark.parametrize("value,read", [('"null"', "null\n"), ('""', "\n")])
+def test_an_isolation_string_that_says_nothing_is_read_and_reported(tmp_path, value, read):
+    p = record(tmp_path, [("a", ["canonicalBgIsolation: %s" % value])])
+    assert ask(p, tmp_path, "--canonical", "a-seat", "canonicalBgIsolation") == (0, read)
+    rc, out = ask(p, tmp_path, "--check")
+    assert rc == 1 and out.startswith("[canonicalBgIsolation-value] a: "), out
+
+
+def test_another_key_that_is_null_behaves_as_before_without_a_block(tmp_path):
+    p = record(tmp_path, [("a", ["canonicalAutostart: ~"])])
+    assert ask(p, tmp_path, "--canonical", "a-seat", "canonicalAutostart") == (0, "~\n")
+    rc, out = ask(p, tmp_path, "--check")
+    assert rc == 1 and out.startswith("[canonicalAutostart-value] a: "), out
+
+
+# ---- the yq path agrees with the tree -------------------------------------------------------------
+
+MERGED = """canonicalDefaults:
+  canonicalMachines: [one]
+projects:
+  a: &a
+    canonical: a-seat
+    path: a
+  b:
+    <<: *a
+    canonical: b-seat
+  c: {<<: *a, canonical: null}
+"""
+
+
+def test_a_default_reaches_no_entry_that_only_merges_a_seat(tmp_path):
+    p = tmp_path / "merged.yaml"
+    p.write_text(MERGED)
+    lines = "a\t[one]\nb\t[one]\n"
+    assert ask(p, tmp_path, "--values", "canonicalMachines") == (0, lines)
+    assert ask(p, tmp_path, "--values-keyed", "canonicalMachines") == (
+        0, "".join("canonicalMachines\t%s\n" % l for l in lines.splitlines()))
+    assert ask(p, tmp_path, "--projects-with", "canonicalMachines") == (0, "a\nb\n")
+    assert "canonicalMachines: [one]\n" in ask(p, tmp_path, "--fleet", "projects.b")[1]
+    assert "canonicalMachines" in ask(p, tmp_path, "--fleet-keys", "projects.b")[1]
+    assert "canonicalMachines" not in ask(p, tmp_path, "--fleet", "projects.c")[1]
+
+
+@pytest.mark.parametrize("name", ["x*", 'q"r', "w\\z", "v w", "*"])
+def test_a_default_reaches_only_the_project_it_was_copied_for(tmp_path, name):
+    p = tmp_path / "odd.yaml"
+    p.write_text("canonicalDefaults:\n  canonicalMachines: [one]\nprojects:\n  %s: {canonical: s}\n"
+                 "  xy: {canonicalRole: project}\n  q: {path: q}\n" % json.dumps(name))
+    assert ask(p, tmp_path, "--values", "canonicalMachines") == (0, "%s\t[one]\n" % name)
+
+
+# ---- a default that no seat takes ------------------------------------------------------------------
+
+OWN = ["canonicalLaunchModel: opus", "canonicalMachines: [one]"]
+
+
+@pytest.mark.parametrize("key,value,seats,reason", [
+    ("canonicalRegister", "~/r/", [("a", OWN)], "only a builder seat takes it, and the record has none"),
+    ("canonicalManager", "a-seat", [("a", OWN), ("d", OWN + ["canonicalRole: director", "canonicalOwnFiles: x"])],
+     "no seat may take it: each takes no manager by its role, or is that manager"),
+    ("canonicalAutostart", "false", [], "the record has no seat")])
+def test_check_reports_a_default_no_seats_role_may_take(tmp_path, key, value, seats, reason):
+    p = defaulted(tmp_path, seats, block="canonicalDefaults:\n  %s: %s\n" % (key, value))
+    assert ask(p, tmp_path, "--check") == (
+        1, "[canonicalDefaults-unused] canonicalDefaults.%s: no seat takes it: %s\n" % (key, reason))
+
+
+BUILDER = OWN + ["canonicalRole: builder", "canonicalManager: a-seat", "canonicalRegister: ~/r/",
+                 "canonicalDecisions: ~/own/"]
+
+
+@pytest.mark.parametrize("key,value,seats", [
+    ("canonicalDecisions", "~/d/", [("a", BUILDER)]),
+    ("canonicalManager", "a-seat", [("a", OWN), ("b", OWN + ["canonicalManager: a-seat"])]),
+    ("canonicalAutostart", "false", [("a", OWN + ["canonicalAutostart: true"])]),
+    ("canonicalAutostart", "false", [("a", OWN + ["canonicalAutostart: ~"])])])
+def test_a_default_that_every_seat_overrides_or_opts_out_of_is_clean(tmp_path, key, value, seats):
+    p = defaulted(tmp_path, seats, block="canonicalDefaults:\n  %s: %s\n" % (key, value))
+    assert ask(p, tmp_path, "--check") == (0, "fleet-decl: record is clean.\n")
+
+
+def test_a_null_isolation_in_the_block_supplies_nothing(tmp_path):
+    p = defaulted(tmp_path, [("a", OWN)], block="canonicalDefaults:\n  canonicalBgIsolation:\n")
+    assert ask(p, tmp_path, "--canonical", "a-seat", "canonicalBgIsolation") == (1, "")
+    assert ask(p, tmp_path, "--check") == (0, "fleet-decl: record is clean.\n")
+
+
+# ---- a query that only yq prints reads the source where no default touches what it reads ----------
+
+SOURCE = """projects:
+  plain: &plain
+    scope: internal/plain
+    tags: &tags [x, y]   # kept
+  merged:
+    <<: *plain
+  copy:
+    tags: *tags
+  a:
+    canonical: a-seat
+    scope: internal/a
+    tags: *tags
+"""
+
+
+@pytest.mark.parametrize("args", [("--entry", "plain", "tags"), ("--entry", "merged", "tags"),
+                                  ("--entry", "copy", "tags"), ("--entry", "a", "tags"), ("--values", "tags"),
+                                  ("--fleet", "projects.merged"), ("--fleet", "other")])
+def test_a_list_no_default_touches_prints_as_without_the_block(tmp_path, args):
+    bare, blocked = tmp_path / "bare.yaml", tmp_path / "blocked.yaml"
+    bare.write_text("other: &o [p]\nmore: *o\n" + SOURCE)
+    blocked.write_text("canonicalDefaults:\n  canonicalMachines: [one]\nother: &o [p]\nmore: *o\n" + SOURCE)
+    want = ask(bare, tmp_path, *args)
+    assert want[0] == 0 and ask(blocked, tmp_path, *args) == want, want
+    assert ask(blocked, tmp_path, "--canonical-list", "a-seat", "canonicalMachines") == (0, "one\n")
+
+
+# ---- a project named as the block; the guards of the resolution ------------------------------------
+
+def test_a_project_named_canonical_defaults_stays_a_project(tmp_path):
+    p = defaulted(tmp_path, [("canonicalDefaults", OWN + ["canonicalRole: project", "canonicalManager: canonicalDefaults-seat"]),
+                             ("a", OWN + ["canonicalAutostart: true"])],
+                  block="canonicalDefaults:\n  canonicalAutostart: maybe\n")
+    rc, out = ask(p, tmp_path, "--check")
+    assert rc == 0 or rc == 1, out
+    assert "internal error" not in out, out
+    assert ask(p, tmp_path, "--canonical", "canonicalDefaults-seat", "canonicalRole") == (0, "project\n")
+    p = defaulted(tmp_path, [("canonicalDefaults", OWN + ["canonicalRole: project", "canonicalRegister: ~/r/",
+                                                          "canonicalAutostart: true"])],
+                  block="canonicalDefaults:\n  canonicalAutostart: false\n")
+    rc, out = ask(p, tmp_path, "--check")
+    assert rc == 1 and "[canonicalRegister-role] canonicalDefaults: " in out and "internal error" not in out, out
+
+
+@pytest.mark.parametrize("null", NULLS)
+def test_a_project_whose_canonical_is_null_takes_nothing(tmp_path, null):
+    p = tmp_path / "nullseat.yaml"
+    p.write_text("canonicalDefaults:\n  canonicalMachines: [one]\nprojects:\n  a:\n    canonical: %s\n  none:\n" % null)
+    assert ask(p, tmp_path, "--values", "canonicalMachines") == (1, "")
+
+
+def test_a_project_with_no_entry_beside_a_block_is_no_defect(tmp_path):
+    p = tmp_path / "noentry.yaml"
+    p.write_text("canonicalDefaults:\n  canonicalMachines: [one]\nprojects:\n  none:\n  a: {canonical: s}\n")
+    assert ask(p, tmp_path, "--values", "canonicalMachines") == (0, "a\t[one]\n")
+
+
+def test_an_empty_block_is_no_finding(tmp_path):
+    p = defaulted(tmp_path, [("a", OWN)], block="canonicalDefaults:\n")
+    assert ask(p, tmp_path, "--check") == (0, "fleet-decl: record is clean.\n")
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, *sys.argv[1:]]))

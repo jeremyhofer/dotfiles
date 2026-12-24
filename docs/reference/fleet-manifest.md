@@ -86,10 +86,11 @@ Every other tag is the domain's own vocabulary and only selects.
 | `canonical` | a session name | `fleet-canonicals` (the session launcher); `memory-doctor` | no. Declares the project's long-running agent session |
 | `canonicalIdentity` | text | the session launcher | yes when `canonical` is set |
 | `canonicalLaunchDir` | a path | the session launcher; `memory-doctor` | yes when `canonical` is set |
-| `canonicalLaunchModel` | a model id | the session launcher | yes when `canonical` is set |
+| `canonicalLaunchModel` | a model id | the session launcher | yes when `canonical` is set; `canonicalDefaults` may supply it |
 | `canonicalRemoteControl` | `true` or `false` | the session launcher | no. Overrides the machine's `remote-control` key in `fleet-canonicals`' config for this canonical: when true, `up`, `refresh` and `resume --fork` launch it with `--remote-control <name>`, reachable from the Claude app under its name |
+| `canonicalBgIsolation` | `none` or `worktree` | the session launcher | no. The `worktree.bgIsolation` of the seat's launch settings, so two seats of one repository can differ. `none` lets the session edit the working copy. `worktree`, Claude Code's default, makes it enter a worktree first. `up`, `refresh` and `resume --fork` pass it, over the value in the seat's launch file. A differing file value gets a line on stderr, and the file's other `worktree` keys stay. A plain `resume` wakes a session with its saved options. Another value, or a record that can't be read, refuses the launch. `fleet-decl --check` reports `[canonicalBgIsolation-value]`. An empty string is refused too. A YAML null (`null`, `~` or nothing) means not set |
 | `canonicalAutostart` | `true` or `false`, unquoted (`fleet-decl --check` refuses anything else) | the session launcher | no. Whether a bare `up` starts this canonical (and so `resume-at`, which runs a bare `up` after a usage reset). `false` makes it an on-demand seat: it starts only when named (`up <name>`, `refresh`, `resume`, a queued request) or under `up --all`, and `status` shows it down as `off (on demand)`, not `MISSING`. Unset, the machine's `autostart-default` in `fleet-canonicals`' config applies, and with that unset too the canonical autostarts |
-| `canonicalMachines` | list of hostnames, each exactly as `hostname` prints it on that machine (a whole, case-sensitive match; not an alias or a free label) | the session launcher | yes when `canonical` is set. A machine expects, and launches, only the canonicals that list its `hostname`, so a name that does not match leaves the canonical unexpected there, silently |
+| `canonicalMachines` | list of hostnames, each exactly as `hostname` prints it on that machine (a whole, case-sensitive match; not an alias or a free label) | the session launcher | yes when `canonical` is set; `canonicalDefaults` may supply it. A machine expects, and launches, only the canonicals that list its `hostname`, so a name that does not match leaves the canonical unexpected there, silently |
 | `canonicalRole` | `director`, `program-manager`, `project`, `builder` or `independent` | the session launcher, which picks the seat's opening lines by it | no. The seat's role. `independent` is a seat that loads none of the role lines and is not managed: it has no `canonicalManager` (`[canonicalManager-role]`) and starts with only its `canonicalDuties` file, if it declares one. In a record where no seat has a role, every seat starts as it always did; once any seat has one, a launch of a seat without one is refused. `fleet-decl --check` reports `[canonicalRole-value]` for any other value |
 | `canonicalManager` | a seat name | the session launcher | no. The seat's program manager, which must be another declared seat (`[canonicalManager-seat]`). Required for a builder seat |
 | `canonicalWrites` | list of project names of this record | the session launcher, which lets the seat write each one's directory and refuses the rest of the record's repositories and data (`fleet-canonicals access` prints the result; [`fleet-sessions.md`](fleet-sessions.md)) | no. The repositories the seat may write. A repository is written by at most one seat: `--check` reports `[canonicalWrites-claimed]` for one that two seats list, and `[canonicalWrites-value]` for a name that is no project of the record |
@@ -252,6 +253,42 @@ settings is exempt from `leakPolicy`: no path resolves to it, so a policy would 
 | `remoteConvention.remotes.<name>` | `{from: url | env.<VAR>, required: bool}` | a domain's own remote-setup tool, if it has one (`fleet-decl --fleet-keys remoteConvention.remotes`) |
 | `remoteConvention.fanout` | `{name, fetch, push: [remotes]}` | the same: one remote that fetches from one and pushes to several |
 | `remoteConvention.retire` | list of remote names | the same: removed from every managed repository wherever found |
+| `canonicalDefaults` | a map of seat keys | `fleet-decl`, so every tool that reads the record through it |
+
+### Values every seat shares: `canonicalDefaults`
+
+A top-level `canonicalDefaults:` map holds values that each seat would otherwise repeat. A project that
+declares `canonical` takes each value that its own entry doesn't hold, with limits for three keys. `canonicalManager` goes to no director,
+program-manager or independent seat, nor to the manager itself. `canonicalRegister` and `canonicalDecisions`
+go to builder seats only.
+
+```yaml
+canonicalDefaults:
+  canonicalLaunchModel: claude-opus-5-6
+  canonicalMachines: [workstation]
+  canonicalManager: platform-manager
+```
+
+- A project without `canonical` takes nothing.
+- A key that the entry holds wins, whatever its value. A list is replaced, never joined.
+- A seat opts out with a YAML null (`null`, `~` or nothing after the colon). The key is then not set, and no
+  default is taken. A required key (model, machines) that is null is reported as missing.
+- The block takes `canonicalLaunchModel`, `canonicalMachines`, `canonicalRemoteControl`,
+  `canonicalAutostart`, `canonicalBgIsolation`, `canonicalManager`, `canonicalRegister`,
+  `canonicalDecisions` and `canonicalActiveLimit`.
+- Every other key is left out, and `fleet-decl --check` reports `[canonicalDefaults-key]`. `canonical`,
+  `canonicalIdentity` and `canonicalLaunchDir` name one seat. `canonicalRole`, `canonicalWrites`,
+  `canonicalData`, `canonicalLaunchSettings`, `canonicalDuties` and `canonicalOwnFiles` say what a seat is
+  or may reach, so each seat states them itself.
+- A default `canonicalManager` changes what a project seat is told. Its start lines then name that manager
+  as one who gives it orders, and as the one it reports to. A seat with no role takes the key too.
+- A default `canonicalBgIsolation: none` applies to every seat that takes it. Each of those sessions may then
+  edit its working copy without a worktree, and `access` does not print the value.
+- `--check` checks each value as it checks a seat's own. A default that no seat's role may take is reported as
+  `[canonicalDefaults-unused]`, with the reason. One that every seat overrides or opts out of is no finding. A required key that the block supplies is no finding.
+- A block that is not a map supplies nothing, and `--check` reports `[canonicalDefaults-value]`.
+
+`mani` ignores the block. A tool that reads the YAML itself, without `fleet-decl`, does not see the values.
 
 ## A starting point
 
