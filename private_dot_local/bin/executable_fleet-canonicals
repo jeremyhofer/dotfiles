@@ -270,7 +270,11 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     session, listed stopped or not); a seat the gate refuses is reported and
                     not launched, the others proceed, and the exit status is nonzero. With no names,
                     every missing canonical that autostarts; with names, only those, whatever
-                    their autostart; --all, every missing canonical. A canonical autostarts
+                    their autostart; --all, every missing canonical. A seat's
+                    `canonicalBgIsolation` in the fleet record (`none` or `worktree`) is passed as
+                    worktree.bgIsolation by every start, `refresh` and `resume --fork`, over
+                    the launch file's own value; another value, or a record that can't be read,
+                    refuses the start, and `access` with it. `access` does not print it. A canonical autostarts
                     unless its `canonicalAutostart` in the fleet record, or else the config's
                     `autostart-default`, is false. Nothing that acts on seats without naming
                     them (a bare `up`, `resume-at`) starts one that does not. An unknown name
@@ -6060,9 +6064,27 @@ def make_request_folder(name: str) -> None:
             % (folder, e.strerror or e, name))
 
 
+BG_ISOLATION = ("none", "worktree")   # the values Claude Code reads for worktree.bgIsolation
+_ISOLATION_SAID: set = set()          # one launch composes its settings more than once; say a difference once
+
+
+def record_bg_isolation(name: str):
+    """(value, None) for the seat's `canonicalBgIsolation`, (None, None) when the record sets none, or
+    (None, why) when the launch must be refused: another value, or a record that can't be read."""
+    rc, text = DECL("--canonical", name, "canonicalBgIsolation")
+    if rc == 1:
+        return None, None
+    if rc != 0:
+        return None, "the fleet record could not be read for canonicalBgIsolation (fleet-decl exit %s)" % rc
+    value = text.rstrip("\n")
+    if value not in BG_ISOLATION:
+        return None, "canonicalBgIsolation %s of %s must be %s" % (value, name, " or ".join(BG_ISOLATION))
+    return value, None
+
+
 def with_request_grants(name: str, seat: dict, root: str):
-    """SEAT (the seat file's settings, or {}) with the launcher's env, the request grants and the
-    record's reach (reach_plan) joined in: lists are appended to, never replaced, so the seat file's own
+    """SEAT (the seat file's settings, or {}) with the launcher's env, the record's worktree.bgIsolation
+    (record_bg_isolation, over the file's), the request grants and the record's reach (reach_plan) joined in: lists are appended to, never replaced, so the seat file's own
     grants and denies stand. A record with no canonicalWrites or canonicalData adds nothing, so the
     settings are what they were before the reach existed."""
     own, denies, why = request_grants(name)
@@ -6072,6 +6094,21 @@ def with_request_grants(name: str, seat: dict, root: str):
     if why is not None:
         return None, why
     merged = deep_merge(seat, {"env": {"CLAUDE_CODE_TMPDIR": root}})
+    isolation, why = record_bg_isolation(name)
+    if why is not None:
+        return None, why
+    if isolation is not None:
+        tree = merged.get("worktree", {})
+        if not isinstance(tree, dict):
+            return None, ("the seat settings' worktree is not an object, so canonicalBgIsolation of %s cannot be "
+                          "set in it" % name)
+        theirs = tree.get("bgIsolation", isolation)
+        said = (name, jq_compact(theirs), isolation)
+        if theirs != isolation and said not in _ISOLATION_SAID:
+            _ISOLATION_SAID.add(said)
+            err("fleet-canonicals: the launch file of %s sets worktree.bgIsolation to %s; the fleet record's "
+                "canonicalBgIsolation, %s, wins\n" % (name, said[1], isolation))
+        merged["worktree"] = dict(tree, bgIsolation=isolation)
     sb = merged.get("sandbox", {})
     fs = sb.get("filesystem", {}) if isinstance(sb, dict) else None
     perms = merged.get("permissions", {})

@@ -30,6 +30,15 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-23 (the fleet record: a seat may set `canonicalBgIsolation`; nothing to do)
+
+Nothing to do.
+
+A seat's entry may set `canonicalBgIsolation`, to `none` or `worktree`. `fleet-canonicals` puts it in
+the launch settings as `worktree.bgIsolation`, over the value of the seat's launch file. So two
+seats of one repository can differ. Another value refuses the launch, and `fleet-decl --check`
+reports it. A seat without the key launches as before.
+
 ## 2026-12-23 (`fleet-canonicals`: `up` updates the checkout before the handoff check, not after it; nothing to do)
 
 Nothing to do.

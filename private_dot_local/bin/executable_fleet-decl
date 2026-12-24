@@ -1244,6 +1244,7 @@ KNOWN_KEYS = frozenset((
     "claudeLocalSettings", "claudeDirSettings",   # read by claude-project-settings
     "liveDataPaths",            # read through --live-data-paths by the settings layer
     "canonicalLaunchSettings",  # read by fleet-canonicals (shape checked below)
+    "canonicalBgIsolation",     # read by fleet-canonicals: none or worktree (checked below)
     "canonicalRole", "canonicalManager", "canonicalWrites", "canonicalData",   # a seat's role and reach
     "canonicalDuties", "canonicalRegister", "canonicalDecisions",              # (checked in seat_findings)
     "canonicalOwnFiles", "canonicalActiveLimit",   # (canonicalActiveLimit: read by register-lint)
@@ -1394,6 +1395,16 @@ def form_check(rec):
         for p, v in rec.project_items():
             if has(v, key) and tag_of(v[key]) != "!!bool":
                 finding("[%s-value] %s: %s must be true or false, unquoted\n" % (key, p, key))
+                rc = 1
+
+    # canonicalBgIsolation becomes worktree.bgIsolation in a seat's launch settings, and fleet-canonicals
+    # refuses to launch with any other value than these two.
+    for p, v in rec.project_items():
+        if has(v, "canonicalBgIsolation"):
+            n = v["canonicalBgIsolation"]
+            iv = rec.node_text(n, '.projects."%s".canonicalBgIsolation | tostring' % p)
+            if tag_of(n) != "!!str" or iv not in ("none", "worktree"):
+                finding("[canonicalBgIsolation-value] %s: canonicalBgIsolation must be none or worktree\n" % p)
                 rc = 1
 
     # commitConvention is read by commit-msg-lint, which skips a repository declaring `own` (its

@@ -145,6 +145,19 @@ def test_two_seats_claiming_one_repository_are_refused_and_naming_both(tmp_path)
     assert rc == 0, out
 
 
+@pytest.mark.parametrize("value", ["none", "worktree"])
+def test_a_seats_isolation_is_clean_and_reads(tmp_path, value):
+    p = record(tmp_path, [("a", ["canonicalBgIsolation: %s" % value])])
+    assert fleet_decl(p, tmp_path, "--check") == (0, "fleet-decl: record is clean.\n")
+    assert fleet_decl(p, tmp_path, "--canonical", "a-seat", "canonicalBgIsolation") == (0, value + "\n")
+
+
+@pytest.mark.parametrize("value", ["off", "true", '"None"', "[none]", ""])
+def test_check_refuses_another_isolation(tmp_path, value):
+    rc, out = check(tmp_path, [("a", ["canonicalBgIsolation: %s" % value])])
+    assert rc == 1 and out.startswith("[canonicalBgIsolation-value] a: ") and out.count("\n") == 1, out
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, *sys.argv[1:]]))
 

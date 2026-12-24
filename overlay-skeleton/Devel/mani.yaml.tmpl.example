@@ -48,6 +48,7 @@ projects:
     # canonicalLaunchModel: claude-opus-5-6
     # canonicalMachines: [workstation]          #   each exactly as `hostname` prints it on that machine
     # A seat's role and reach (all optional; docs/reference/setting-up-a-seat.md):
+    # canonicalBgIsolation: none                   # optional: none or worktree, the seat's worktree.bgIsolation
     # canonicalRole: project                       # director, program-manager, project or builder
     # canonicalManager: platform-manager           # its program manager: another declared seat
     # canonicalWrites: [journal]                   # the repositories it may write: project keys, one seat each
