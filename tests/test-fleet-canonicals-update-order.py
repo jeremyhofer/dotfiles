@@ -44,11 +44,15 @@ FORMS = HERE.parent / "dot_config" / "handing-over-work" / "forms.json"
 DRAFT = ("## What follows\n\n**What follows this park: (1) refresh now.**\n\n## Read first\n\n%s\n\n"
          "## Next step\n\nGo on.\n\n## Not written elsewhere\n\nNothing.\n")
 # Every call of either stand-in adds one line, in order: "update <directory>", "claude <arguments>".
+# The update runs Git only inside the fixture. A seat whose launch folder does not exist is updated from the
+# folder the tool was started in, which is the checkout under test: Git there would fetch and merge for real.
 UPDATE = """#!%s
 import os, subprocess, sys
 with open(%%r, "a") as fh:
     fh.write("update %%%%s\\n" %%%% os.path.basename(os.getcwd()))
-if os.path.isdir(".git") and subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True).returncode == 0:
+here, fixture = os.path.realpath("."), os.path.realpath(%%r)
+inside = os.path.commonpath([here, fixture]) == fixture
+if inside and os.path.isdir(".git") and subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True).returncode == 0:
     subprocess.run(["git", "fetch", "-q", "origin"], check=True)
     subprocess.run(["git", "merge", "-q", "--ff-only", "origin/main"], check=True)
 """ % sys.executable
@@ -78,7 +82,7 @@ class World:
         self.agents.write_text("[]")
         self.handoffs.mkdir(parents=True, exist_ok=True)
         (fx.state / (SEAT + ".handoff")).unlink()
-        self.update = self.script("update-stub", UPDATE % str(self.events))
+        self.update = self.script("update-stub", UPDATE % (str(self.events), str(fx.T)))
         self.claude = self.script("claude-order-stub", CLAUDE % (str(self.events), str(self.agents), str(fx.pids / "*.json")))
 
     def script(self, name, text):
@@ -470,6 +474,35 @@ def test_refresh_does_what_it_did_before(w, case, seat_runs):
     r = w.run("refresh", SEAT)
     got = (w.kinds(), r.rc, results(r))
     assert got == EXPECTED[case, seat_runs], "%r\n%s\n%s" % (got, r.out, w.lines())
+
+
+@pytest.mark.parametrize("seat_runs", [True, False], ids=["running", "not-running"])
+def test_no_git_runs_in_the_folder_the_suite_starts_in(w, seat_runs, tmp_path_factory, monkeypatch):
+    """The suite starts in a checkout whose `.git` is a folder and whose origin is one commit ahead. A linked
+    worktree has a `.git` file, which the stand-in passes over, so a run in one cannot show this."""
+    outside = tmp_path_factory.mktemp("outside")
+    origin, checkout = outside / "origin", outside / "checkout"
+    w.git(outside, "init", "-q", "-b", "main", str(origin))
+    w.git(origin, "commit", "-q", "--allow-empty", "-m", "one")
+    w.git(outside, "clone", "-q", str(origin), str(checkout))
+    w.git(origin, "commit", "-q", "--allow-empty", "-m", "two")
+    before = w.git(checkout, "rev-parse", "HEAD").stdout
+    w.history()
+    if seat_runs:
+        w.running()
+    folder_arrives(w)
+    trace = outside / "trace"
+    trace.mkdir()
+    monkeypatch.chdir(checkout)
+    r = w.run("refresh", SEAT, env={"GIT_TRACE2_EVENT": trace})
+    got = (w.kinds(), r.rc, results(r))
+    assert got == EXPECTED["folder-arrives", seat_runs], "%r\n%s\n%s" % (got, r.out, w.lines())
+    assert "update checkout" in w.lines(), "the update did not start in the outside folder: %s" % w.lines()
+    events = [json.loads(line) for f in trace.iterdir() for line in f.read_text().splitlines()]
+    ran_in = {os.path.realpath(e["worktree"]) for e in events if e["event"] == "def_repo"}
+    assert os.path.realpath(w.proj) in ran_in, "the trace saw no Git at all: %s" % ran_in
+    assert os.path.realpath(checkout) not in ran_in, "Git ran outside the fixture"
+    assert w.git(checkout, "rev-parse", "HEAD").stdout == before and not (checkout / ".git" / "FETCH_HEAD").exists()
 
 
 if __name__ == "__main__":
