@@ -4668,7 +4668,7 @@ def test_status_a_snapshot_stopped_seat_missing_from_the_listing_reads_listed_st
     fleet.write_snapshot(5, "gamma-canonical", "stopped", "listed (blocked), but no live pid record (fixture)")
     r, line = _status_line(fleet, "gamma-canonical")
     assert r.status != 0 and "LISTED-STOPPED" in line and "MISSING" not in line \
-        and "fleet-canonicals refresh gamma-canonical" in line, \
+        and "fleet-canonicals request refresh gamma-canonical --reason '<why>'" in line, \
         "status: an unlisted seat the snapshot reads stopped is LISTED-STOPPED, not MISSING (rc=%s): %s" % (r.status, r.out)
 
 
