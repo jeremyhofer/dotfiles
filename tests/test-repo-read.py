@@ -329,6 +329,27 @@ class Answers(Fixture):
         self.assertFalse(self.ran())
 
 
+class Name(Fixture):
+    def name(self, repo, name="CLAUDE.local.md"):
+        return self.json("name", repo, "--", name)
+
+    def test_the_top_level_is_what_core_worktree_says(self):
+        repo, other = self.repo(), os.path.join(self.top, "other")
+        os.mkdir(other)
+        self.git(repo, "config", "core.worktree", other)
+        self.assertEqual(self.git(repo, "rev-parse", "--show-toplevel").strip(), other)
+        self.assertEqual(self.name(repo)["toplevel"], other)
+
+    def test_the_negating_line_of_a_tracked_file_and_of_a_name_that_reads_as_magic(self):
+        repo, name = self.repo(), ":(x)a.md"
+        for each in ("kept.md", name):
+            self.write(repo, each)
+        self.write(repo, ".gitignore", text="*.md\n!kept.md\n!*(x)a.md\n")
+        self.git(repo, "add", "-f", "kept.md", "./" + name)
+        self.assertEqual(self.name(repo, "kept.md")["negated"], ".gitignore:2")      # tracked: --no-index
+        self.assertEqual(self.name(repo, name)["negated"], ".gitignore:3")           # "./" before the name
+
+
 class FindsTheFolder(Fixture):
     def refused(self, folder, words):
         self.ask("head", folder, code=1)
@@ -359,6 +380,28 @@ class FindsTheFolder(Fixture):
         self.git(repo, "worktree", "add", "-q", "--detach", path)
         self.ask("head", path)
         return repo, other, path, os.path.join(repo, ".git", "worktrees", "wt")
+
+    def test_a_folder_of_its_own_and_a_repository_give_two_answers(self):
+        """A caller tells them apart by the exit status: 3 where the reason names the step that mends it."""
+        repo, other, path, _own = self.worktree()
+        linked = os.path.join(self.top, "linked")
+        os.mkdir(linked)
+        os.symlink(os.path.join(repo, ".git"), os.path.join(linked, ".git"))
+        self.ask("head", linked, code=1)
+        copy = os.path.join(self.top, "copy")
+        shutil.copytree(path, copy)
+        self.ask("head", copy, code=1)                          # a copy: a repair would take the original's place
+        self.assertNotIn("worktree repair", self.said)
+        moved = os.path.join(self.top, "moved")
+        os.rename(path, moved)
+        self.ask("head", moved, code=3)
+        self.assertIn("git -C %s worktree repair %s" % (repo, moved), self.said)
+        exclude = os.path.join(other, ".git", "info", "exclude")
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        if os.path.exists(exclude):
+            os.unlink(exclude)
+        os.symlink(os.path.join(self.top, "gone"), exclude)
+        self.ask("changed", other, code=3)
 
     def test_a_worktrees_git_folder_that_is_a_link(self):
         repo, _other, path, own = self.worktree()
@@ -668,7 +711,7 @@ class PrivateFolder(Fixture):
                 try:
                     said = io.TextIOWrapper(io.BytesIO())
                     with mock.patch.object(sys, "stderr", said):
-                        self.assertEqual(self.mod.main(["head", repo]), 1)
+                        self.assertEqual(self.mod.main(["head", repo]), 3)
                     self.assertIn(words, said.buffer.getvalue().decode())
                     self.assertEqual((os.listdir(self.tmp), os.listdir(elsewhere)), ([], []))
                 finally:

@@ -1214,6 +1214,10 @@ with `--separate-git-dir` and a `.git` that is a link. There nothing is written 
 fails with one line that names the folder. The line gives the way out: remove the text for that folder, or
 make it an ordinary clone. Where the record names the file, removing the text also takes removing that entry.
 
+Three refusals have a step of their own, and the line gives it. They are a linked `info/exclude`, a
+worktree moved by hand, and a `~/.local/state/repo-read` that `repo-read` does not trust. Once a question about a
+clone runs out of time, the run asks no more about that clone, and goes on to the next one.
+
 `local-context-sync` writes a file only where the folder is the root of a Git clone, no folder from home
 down to it is a link, the root holds no entry whose name starts `.chezmoi`, `git check-ignore` says the
 clone's own ignore files ignore the path, and nothing stands there but a text the tool wrote,

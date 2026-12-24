@@ -39,7 +39,8 @@ Usage:
       read), ignored (by the checkout's own .gitignore files and info/exclude; no ignore file of the
       user's counts; null where git can't say), negated ("FILE:LINE" of an ignore line that un-ignores
       NAME, or null), and others (null without --others, or where git can't say): the other paths that the
-      index adds or changes against the last commit, each as [path, SHA-256].
+      index adds or changes against the last commit, each as [path, SHA-256]. Where a git command runs out
+      of time, `name` gives no answer at all (exit 4).
 
 DIR is the top of a checkout: a folder with a .git of its own, or a linked worktree. Nothing searches
 upward. These are the only questions, and a git option can never be passed on. --timeout SECONDS
@@ -53,7 +54,9 @@ Git runs from a private folder, mode 700, made for the call and removed after it
 Linux, else in ~/.local/state/repo-read, which no session is granted. A link, another user's folder or one
 open to others is refused there. Only a caller that cannot write it, as inside a sandbox, gets $TMPDIR.
 
-Exit status: 0 answered, 1 no answer (the reason on stderr), 2 wrong usage.
+Exit status: 0 answered, 1 no answer (the reason on stderr), 2 wrong usage, 3 no answer and the reason
+names the step that mends it (the program's own state folder, a linked info/exclude, a worktree moved by
+hand), 4 a git command took longer than the limit. A caller tells these apart by the status.
 """
 from __future__ import annotations
 
@@ -63,6 +66,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -80,6 +84,17 @@ DENIED = (errno.EROFS, errno.EACCES, errno.EPERM)
 
 class Problem(Exception):
     """The question has no answer; the text says why."""
+    status = 1
+
+
+class Mend(Problem):
+    """The text names what was found and the step that mends it."""
+    status = 3
+
+
+class Slow(Problem):
+    """A git command took longer than the limit."""
+    status = 4
 
 
 def read_plain(path, limit=None):
@@ -148,6 +163,11 @@ def find(folder):
             raise Problem("%s names %s, which is not a folder" % (dot, path))
     back = read_line(os.path.join(own, "gitdir"))
     back = os.path.normpath(os.path.join(own, back)) if back else ""
+    if back and os.path.basename(back) == ".git" and not os.path.lexists(back):
+        # git's own repair writes the two files again. It is run from the main checkout.
+        raise Mend("%s names %s, whose checkout is not at %s any more: this worktree was moved by hand; run `%s`"
+                   % (dot, own, os.path.dirname(back),
+                      shlex.join(["git", "-C", os.path.dirname(common), "worktree", "repair", top])))
     if not back or os.path.join(os.path.realpath(os.path.dirname(back)), os.path.basename(back)) != dot:
         raise Problem("%s names %s, which belongs to another worktree: %s" % (dot, own, back or "none"))
     shared = read_line(os.path.join(own, "commondir"))
@@ -169,19 +189,19 @@ def state_folder():
     except OSError as e:
         if e.errno in DENIED:
             return None
-        raise Problem("cannot make %s: %s" % (path, e.strerror))
+        raise Mend("cannot make %s: %s: mend that folder" % (path, e.strerror))
     try:
         st = os.lstat(path)
     except OSError as e:
-        raise Problem("cannot look at %s: %s" % (path, e.strerror))
+        raise Mend("cannot look at %s: %s: mend that folder" % (path, e.strerror))
     if stat.S_ISLNK(st.st_mode):
-        raise Problem("%s is a symbolic link, which is not followed" % path)
+        raise Mend("%s is a symbolic link, which is not followed: remove the link" % path)
     if not stat.S_ISDIR(st.st_mode):
-        raise Problem("%s is not a folder" % path)
+        raise Mend("%s is not a folder: move it away" % path)
     if st.st_uid != os.getuid():
-        raise Problem("%s belongs to another user" % path)
+        raise Mend("%s belongs to another user: have it removed" % path)
     if st.st_mode & 0o077:
-        raise Problem("%s is open to others: make its mode 700" % path)
+        raise Mend("%s is open to others: make its mode 700" % path)
     return path if os.access(path, os.W_OK | os.X_OK) else None
 
 
@@ -219,7 +239,7 @@ class Reader:
         try:
             self.hold = private_folder()
         except OSError as e:
-            raise Problem("no private folder: %s" % e)
+            raise Mend("no private folder: %s: mend the folder that it names" % e)
         try:
             self.own = os.path.join(self.hold, "git")
             base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -265,7 +285,7 @@ class Reader:
             p = subprocess.run(["git"] + args, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                timeout=self.timeout, **feed)
         except subprocess.TimeoutExpired:
-            raise Problem("git %s took over %g seconds" % (args[0], self.timeout))
+            raise Slow("git %s took over %g seconds" % (next((a for a in args if a in VERBS), args[0]), self.timeout))
         except OSError as e:
             raise Problem("git cannot start: %s" % e)
         if p.returncode not in codes:
@@ -292,7 +312,11 @@ class Reader:
                 for name in os.listdir(self.dir):
                     if name.startswith("sharedindex."):
                         self.copy(os.path.join(self.dir, name), name)
-            self.copy(os.path.join(self.common, "info", "exclude"), "info/exclude")
+            exclude = os.path.join(self.common, "info", "exclude")
+            if os.path.islink(exclude):
+                raise Mend("%s is a symbolic link, which is not followed: replace it with a regular file that holds "
+                           "the same lines" % exclude)
+            self.copy(exclude, "info/exclude")
             commit = self.commit()
             with open(os.path.join(self.own, "HEAD"), "w") as fh:
                 fh.write((commit or "ref: refs/heads/none") + "\n")
@@ -320,7 +344,7 @@ class Reader:
 
 
 VERBS = ("rev-parse", "symbolic-ref", "for-each-ref", "worktree", "init", "config", "log", "status", "diff",
-         "ls-files", "rev-list", "cat-file")
+         "ls-files", "rev-list", "cat-file", "check-ignore", "ls-tree")
 
 
 def text(raw):
@@ -539,6 +563,8 @@ def ask_name(r, args):
         """What ASK gives, None where git can't say: one lost object must not take the other answers."""
         try:
             return ask()
+        except Slow:                                    # the next question would wait as long
+            raise
         except Problem:
             return None
 
@@ -638,7 +664,7 @@ def main(argv):
             answer = asks[args.question](reader, args)
     except Problem as e:
         sys.stderr.buffer.write(os.fsencode("repo-read: %s\n" % e))
-        return 1
+        return e.status
     if answer is not None:
         print(json.dumps(answer))
     return 0

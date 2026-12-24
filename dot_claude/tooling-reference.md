@@ -36,6 +36,9 @@ from an empty git folder of the program's own, which only borrows the objects, s
 repository. That folder is made for one call, in `/run/user/<uid>` on Linux, else in
 `~/.local/state/repo-read`. That one is mode 700 and no session is granted it. A link, another user's folder
 or an open one is refused. `$TMPDIR` is used only where the caller can write neither, as inside a sandbox.
+It also refuses a linked `info/exclude` and a worktree moved by hand, each with the step that mends it.
+Exit status 3 says that the reason names that step, 4 that a git command ran out of time, 1 any other
+refusal.
 The answers are JSON, or paths ended by NUL. `repo-read --help` has the questions, and
 `tests/test-git-outside-sandbox.py` lists the git calls that stay, and the tools whose calls are not yet
 shown safe. ·

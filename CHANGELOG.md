@@ -40,12 +40,19 @@ It now refuses a submodule, a clone made with `--separate-git-dir` and a `.git` 
 it writes and removes nothing, names the folder in one line, and fails the run. Remove the text for such
 a clone from the private layer, or make it an ordinary clone. The line says when the record needs an edit.
 
+A linked `info/exclude` and a worktree moved by hand fail the run too, and the line gives the step that
+mends each, such as `git worktree repair`. A clone where git does not answer in time gets one question and
+one line, and the run goes on to the next clone.
+
 ## 2026-12-24 (`repo-read` asks git for the tools that run outside the sandbox; ACTION)
 
 A repository's own config can name a program, and git runs it. `fleet-canonicals`, its request runner,
 `disk-audit`, `claude-usage-report`, `apply-status` and `claude-project-settings` run outside the sandbox
 and called git in folders that a session can write. They now ask the new `repo-read`, which reads no config
 of the repository. Some other tools still call git there; `tests/test-git-outside-sandbox.py` names them.
+
+One is `fleet-repo`, which the request runner starts for `up`, `refresh` and `resume`. Its `status` now
+runs with `core.fsmonitor=false`. Its other calls still read the checkout's config.
 
 - A handoff is looked up in one checkout only. With another `.git` between that checkout and the file, the
   file is refused, and `place` copies nothing. Look at that `.git`, and remove it if nobody needs it.

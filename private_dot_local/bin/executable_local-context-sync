@@ -21,7 +21,10 @@ GIT. The tool runs no git itself. An apply starts it outside a sandbox, and a cl
 a program that git would run, so it asks `repo-read name`, which reads no config of the clone. The
 git commands named below are what `repo-read` answers for. It knows an ordinary checkout and a linked
 worktree only. In a submodule, in a clone made with `--separate-git-dir` and where `.git` is a link,
-nothing is written or removed, one line names the folder and the way out, and the run fails.
+nothing is written or removed, one line names the folder and the way out, and the run fails. Where
+`repo-read` names the step itself (a linked info/exclude, a worktree moved by hand, its own state folder),
+the line gives that step. Once a question about a clone runs out of time, the run asks no more about that
+clone, and goes on to the next one.
 
 A FILE IS WRITTEN ONLY WHERE ALL OF THESE HOLD.
   1. The file's folder is the root of a Git clone (a `.git` entry exists and `git rev-parse
@@ -525,6 +528,18 @@ class OtherLayout(GitFailed):
     """A checkout of a layout that `repo-read` does not read; OTHER_LAYOUTS holds its words for each."""
 
 
+class Named(GitFailed):
+    """`repo-read`'s reason names the step that mends what it found (its exit status 3)."""
+
+
+class Slow(GitFailed):
+    """A git command ran out of time (`repo-read`'s exit status 4)."""
+
+
+# The clones where a question ran out of time, with what was said: they are asked no more in this run.
+SLOW = {}
+
+
 # A submodule and a --separate-git-dir clone, then a `.git` that is a link.
 OTHER_LAYOUTS = ("names no worktree of a main checkout", "is a symbolic link, which is not followed")
 
@@ -532,6 +547,8 @@ OTHER_LAYOUTS = ("names no worktree of a main checkout", "is a symbolic link, wh
 def way_out(e, rec, rel, has_text):
     """The step that ends the line of a failed look at a clone. For a layout that is not read, `git status`
     would show nothing wrong. With a record entry, removing the text alone would not let a run pass."""
+    if isinstance(e, Named):
+        return "do that"
     if not isinstance(e, OtherLayout):
         return "check the clone with git status"
     ordinary = "make it an ordinary clone"
@@ -546,6 +563,8 @@ def ask(clone, others=False):
     """What `repo-read name` says about NAME in `clone`. The tool runs no git itself: an apply starts it
     outside a sandbox, and a clone's config, which a sandboxed session may have written, can name a
     program. Raises GitFailed where there is no answer."""
+    if clone in SLOW:
+        raise Slow(SLOW[clone])
     here = os.path.dirname(os.path.realpath(__file__))
     tool = next((p for p in (os.path.join(here, "repo-read"), os.path.join(here, "executable_repo-read"))
                  if os.path.isfile(p)), None)
@@ -558,10 +577,18 @@ def ask(clone, others=False):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
         if p.returncode == 0:
             return json.loads(p.stdout.decode("ascii"))
-    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+    except subprocess.TimeoutExpired as e:
+        SLOW[clone] = str(e)
+        raise Slow(SLOW[clone])
+    except (OSError, ValueError) as e:
         raise GitFailed(str(e))
     said = p.stderr.decode("utf-8", "replace").strip().replace("\n", " ")
     said = said[len("repo-read: "):] if said.startswith("repo-read: ") else said or "repo-read exit %d" % p.returncode
+    if p.returncode == 3:
+        raise Named(said)
+    if p.returncode == 4:
+        SLOW[clone] = said
+        raise Slow(said)
     raise (OtherLayout if any(words in said for words in OTHER_LAYOUTS) else GitFailed)(said)
 
 
@@ -1041,7 +1068,7 @@ def sync_text(home, rel, data, rec):
     if entry:
         return refuse_clone(clone, path, rel, own, state, rec,
                             "the clone holds %s, so it is a chezmoi source checkout and a file here "
-                            "would be deployed to the home folder",
+                            "would be deployed to the home folder" % entry,
                             text_step(rel))
     try:
         ignored = is_ignored(clone)

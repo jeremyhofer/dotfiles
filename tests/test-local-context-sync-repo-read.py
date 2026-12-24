@@ -16,6 +16,7 @@ fetch program of a partial clone, on reading an object that is not there."""
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -381,6 +382,156 @@ class OtherLayouts(Fixture):
             self.write(repo, ".gitignore", text=NAME + "\n")
             return repo, gitdir
         self.case(make)
+
+
+class Refusals(Fixture):
+    """A refusal names what was found and the step that mends it, and the step does mend it."""
+
+    def refused(self, repo):
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout, len(r.stderr.splitlines())), (1, "", 1), r.stderr)
+        self.assertIn(repo + ":", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(repo, NAME)))
+        self.assertNotIn("git status", r.stderr)
+        self.assertNotIn("ordinary clone", r.stderr)
+        return r.stderr
+
+    def passes(self, repo):
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(repo, NAME)), r.stdout)
+
+    def test_a_linked_info_exclude(self):
+        repo = self.clone(ignore=None)
+        real = self.write(self.top, "shared-exclude", text=NAME + "\n")
+        exclude = os.path.join(repo, ".git", "info", "exclude")
+        if os.path.exists(exclude):
+            os.unlink(exclude)
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        os.symlink(real, exclude)
+        self.text()
+        said = self.refused(repo)
+        self.assertIn("%s is a symbolic link" % exclude, said)
+        self.assertIn("replace it with a regular file that holds the same lines", said)
+        with open(exclude) as fh:                                    # the step
+            lines = fh.read()
+        os.unlink(exclude)
+        self.write(exclude, text=lines)
+        self.passes(repo)
+
+    def test_a_worktree_moved_by_hand(self):
+        main = self.clone("w/main one")
+        self.commit(main)
+        old = self.worktree(main, "w/wt")
+        repo = os.path.join(self.home, "w", "moved to")
+        os.rename(old, repo)
+        self.write(repo, ".gitignore", text=NAME + "\n")
+        self.text("w/moved to")
+        said = self.refused(repo)
+        self.assertIn("moved by hand", said)
+        step = said.split("run `", 1)[1].split("`", 1)[0]
+        self.assertEqual(shlex.split(step), ["git", "-C", main, "worktree", "repair", repo])
+        self.git(self.top, *shlex.split(step)[1:])                   # the step
+        self.passes(repo)
+
+    def test_a_chezmoi_checkout_is_named_by_its_entry(self):
+        repo = self.clone()
+        self.write(repo, ".chezmoiroot", text="home\n")
+        self.text()
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("the clone holds .chezmoiroot, so", r.stderr)
+
+
+class Copied(Fixture):
+    """The two tools copied into the fixture, so a case can change a constant of theirs."""
+
+    def copies(self, *changes):
+        folder = os.path.join(self.top, "bin")
+        os.mkdir(folder)
+        for source, name in ((TOOL, "local-context-sync"), (READER, "repo-read")):
+            with open(source) as fh:
+                code = fh.read()
+            for tool, old, new in changes:
+                if tool == name:
+                    self.assertIn(old, code)
+                    code = code.replace(old, new)
+            with open(os.path.join(folder, name), "w") as fh:
+                fh.write(code)
+        return os.path.join(folder, "local-context-sync")
+
+    def run_copy(self, tool):
+        return subprocess.run([sys.executable, tool], env=self.env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_a_clone_that_runs_out_of_time_is_asked_no_more(self):
+        """A pipe for a .gitignore keeps git waiting. One command waits out the limit, and the next clone is
+        still written."""
+        tool = self.copies(("local-context-sync", '"--timeout", "60"', '"--timeout", "2"'))
+        slow, next_one = self.clone("w/a-slow", ignore=None), self.clone("w/b-next")
+        self.commit(slow)
+        os.mkfifo(os.path.join(slow, ".gitignore"))
+        self.text("w/a-slow")
+        self.text("w/b-next")
+        log, bin_dir = os.path.join(self.top, "log"), os.path.join(self.top, "gitbin")
+        self.write(bin_dir, "git", text="#!/bin/sh\ncase \" $* \" in *\" check-ignore \"*) echo \"$GIT_WORK_TREE\" "
+                   ">> '%s';; esac\nexec '%s' \"$@\"\n" % (log, shutil.which("git")))
+        os.chmod(os.path.join(bin_dir, "git"), 0o755)
+        self.env["PATH"] = bin_dir + ":" + self.env["PATH"]
+        r = self.run_copy(tool)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("%s: git check-ignore took over 2 seconds" % slow, r.stderr)
+        self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(next_one, NAME)), r.stderr)
+        with open(log) as fh:
+            self.assertEqual(fh.read().splitlines().count(slow), 1, "the slow clone was asked again")
+
+    def test_a_later_question_that_runs_out_of_time_is_the_last(self):
+        """The time can run out on a question after the first, where the tool goes on without that answer. A
+        stand-in repo-read logs each call: the fourth call for the slow clone runs out of time."""
+        tool = self.copies()
+        log = os.path.join(self.top, "log")
+        self.write(os.path.dirname(tool), "repo-read", text='''import json, sys
+clone = sys.argv[sys.argv.index("--") - 1]
+with open(%r, "a") as fh:
+    fh.write(clone + "\\n")
+with open(%r) as fh:
+    calls = fh.read().splitlines().count(clone)
+if calls > 3 and clone.endswith("a-slow"):
+    sys.stderr.write("repo-read: git log took over 2 seconds\\n")
+    sys.exit(4)
+print(json.dumps({"toplevel": clone, "git_dir": clone + "/.git", "exclude": ".git/info/exclude", "tracked": False,
+                  "committed": False, "head": None, "index": None, "ignored": not clone.endswith("a-slow"), "negated": None, "others": []}))
+''' % (log, log))
+        slow, next_one = self.clone("w/a-slow"), self.clone("w/b-next")
+        self.text("w/a-slow")
+        self.text("w/b-next")
+        r = self.run_copy(tool)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(next_one, NAME)), r.stderr)
+        with open(log) as fh:
+            self.assertEqual(fh.read().splitlines().count(slow), 4, "the slow clone was asked again")
+
+    def test_a_linked_state_folder_is_not_the_clones_fault(self):
+        """No runtime folder, so repo-read uses its state folder, which is a link."""
+        tool = self.copies(("repo-read", 'RUNTIME = "/run/user"', "RUNTIME = %r" % os.path.join(self.top, "no-run")))
+        repo = self.clone()
+        self.text()
+        state = os.path.join(self.top, "user", ".local", "state", "repo-read")
+        elsewhere = os.path.join(self.top, "elsewhere")
+        os.makedirs(elsewhere, 0o700)
+        os.makedirs(os.path.dirname(state))
+        os.symlink(elsewhere, state)
+        r = self.run_copy(tool)
+        self.assertEqual((r.returncode, len(r.stderr.splitlines())), (1, 1), r.stderr)
+        self.assertIn("%s is a symbolic link" % state, r.stderr)
+        self.assertNotIn("ordinary clone", r.stderr)
+        self.assertNotIn("git status", r.stderr)
+        self.assertIn("remove the link", r.stderr)
+        os.unlink(state)                                             # the step
+        r = self.run_copy(tool)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(repo, NAME)))
 
 
 if __name__ == "__main__":
