@@ -30,6 +30,16 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (`run-repo-gates` lets a commit through where there is no fleet manifest; nothing to do)
+
+- With nothing at the manifest's path (`$FLEET_RECORD`, else `~/Devel/mani.yaml`), a repository's
+  tracked gate is no longer a refusal. The gate does not run, one line says so, and the commit or push
+  goes on. This holds with or without `fleet-decl`.
+- A manifest that is there and cannot be read still refuses. That covers a file that does not parse
+  or may not be read, a folder, and a link with no target. A missing or wrong `yq` refuses too.
+- A machine that relied on the refusal to notice a lost manifest now gets only that line. So does one
+  with a mistyped `FLEET_RECORD`: a path with nothing at it lets the commit through.
+
 ## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
 
 - A commit or a landing in the base now fails when a `SKILL.md` is over 14,000 bytes. The long pages
