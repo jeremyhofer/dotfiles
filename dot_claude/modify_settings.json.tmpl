@@ -145,6 +145,11 @@
 # bubblewrap sandbox, whose / reads as owned by uid 65534. The cost is a project graph built per
 # command, with no daemon to cache it. A terminal's Nx is untouched: this env reaches sessions only.
 #
+# env.NX_SKIP_NATIVE_FILE_CACHE=true IS DECLARED too, so Nx loads its compiled file from the checkout.
+# Without it, Nx copies that file (about 27 MiB) to /tmp/.nx, one copy for each checkout, and many
+# worktrees fill /tmp. Inside a sandbox, where /tmp/.nx is read-only, each Nx command in a new
+# worktree warns instead that it could not copy. wt-bootstrap gives its installs the same.
+#
 # RETIRED ENV KEYS. The merge can only add, so a key dropped from this block stays in every live
 # file an earlier apply wrote. `retired_env` below names each such key once, and the merge removes
 # it from the live env: NX_SOCKET_DIR, replaced by the two keys above. The fragment may name its own
@@ -260,7 +265,8 @@ base=$(cat <<EOF
   "env": {
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000",
     "NX_DAEMON": "false",
-    "NX_ISOLATE_PLUGINS": "false"
+    "NX_ISOLATE_PLUGINS": "false",
+    "NX_SKIP_NATIVE_FILE_CACHE": "true"
   },
   "enableArtifact": false,
   "permissions": {

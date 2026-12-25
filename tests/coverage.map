@@ -394,6 +394,8 @@ test-nx-suites.sh                   tools/nx/suites.js nx.json tests/coverage.ma
 # A tracked .npmrc has no line on purpose: a glob matching no tracked file is refused as dead. A new
 # tracked .npmrc is refused as unclaimed (test-coverage-map.py), and the suite hashes the tracked
 # file list (tools/nx/suites.js, READS_TRACKED_LIST), so it re-runs when one is added.
+# It loads the installed Nx, so what it reads is the pin of Nx.
+test-nx-native-file-cache.py       package.json package-lock.json
 test-npm-registry.py               package.json package-lock.json
 test-no-new-shell.py                tests/shell-allowlist.txt
 test-mutant-text-check.py           private_dot_local/bin/executable_mutant-text-check tests/mutants.map private_dot_local/bin/executable_image-bump private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_mise-fleet-trust setup/publish-check private_dot_local/bin/executable_repo-read

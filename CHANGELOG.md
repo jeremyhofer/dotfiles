@@ -30,6 +30,15 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (Nx keeps no copy of its compiled file in /tmp for each worktree)
+
+- A package install in a new worktree left a copy of Nx's compiled file, about 27 MiB, in
+  `/tmp/.nx`. Each new worktree added one, so `/tmp` could reach its limit.
+- `wt-bootstrap` now gives each install `NX_SKIP_NATIVE_FILE_CACHE=true`, and the base's Claude
+  settings declare it in each session's `env`. Nx then loads the file from the checkout.
+- A running session keeps its old environment until it restarts.
+- The copies that stand need no deletion: the system's cleanup of `/tmp` removes them.
+
 ## 2026-12-25 (a first install merges the layer's Claude settings, and each apply checks them; ACTION for your own command that runs both applies)
 
 - `chezmoi init` on a Linux machine with no config stopped at `map has no entry for key "dpi"`. It no
