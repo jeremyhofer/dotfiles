@@ -69,9 +69,14 @@ Entries are newest first.
 - A file with a clean filter, such as one in Git LFS, is saved with its full content. So a snapshot of it takes
   the file's size in the repository's object folder. Where a filter changes what it gets, as an encrypting one
   does, `checkout <ref> -- <path>` and `stash apply` give back wrong content. `git show <ref>:<path>` gives the
-  right bytes.
-- Two things are not saved. An edit to a file marked `git update-index --assume-unchanged` is lost with exit 0.
-  In a merge conflict, a staged version that differs from the file is not in the snapshot.
+  bytes as git stores them, before a filter.
+- Where git itself converts a file (`eol`, `working-tree-encoding`, `ident`), those are not the bytes that were
+  on disk. There, without a filter, `checkout <ref> -- <path>` gives the right line ends and encoding. With a
+  filter and such a conversion together, neither command gives it back exactly.
+- Two things are not saved, with exit 0 and no word of them. One is a change to a file marked
+  `git update-index --assume-unchanged`. The other is an edit inside a submodule, which `git reset --hard`
+  discards where `submodule.recurse` is on.
+- In a merge conflict, a staged version that differs from the file is not in the snapshot either.
 - No copy of untracked files replaces another. No link below `git-snapshot/` in the state folder is
   followed: a link there ends in an error.
 - A snapshot's author is `git-snapshot`. `--untracked` covers the whole checkout from a subfolder too.

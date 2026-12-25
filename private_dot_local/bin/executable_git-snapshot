@@ -21,11 +21,14 @@ TO RESTORE:
   git -C <repo> show <ref>                             what one holds
   git -C <repo> checkout <ref> -- <path>               one file
   git -C <repo> stash apply <ref>                      everything
-  git -C <repo> show <ref>:<path>                      a file's saved bytes, as they were on disk
+  git -C <repo> show <ref>:<path>                      a file's saved bytes, as git stores them, before a filter
+Where git itself converts a file (`eol`, `working-tree-encoding`, `ident`), those are not the bytes that were
+on disk. There, without a filter, `checkout <ref> -- <path>` gives the right line ends and encoding.
 Where a filter changes what it gets, as an encrypting one does, `checkout` and `stash apply` give back wrong
 content with no error: git runs the filter on bytes that were never cleaned. There, write the output of
-`show <ref>:<path>` to the file. With Git LFS both give the right file, but `checkout <ref> -- <path>` leaves
-the full file in the index in place of the pointer.
+`show <ref>:<path>` to the file. Where git converts that file too, neither command gives it back exactly.
+With Git LFS both give the right file, but `checkout <ref> -- <path>` leaves the full file in the index in
+place of the pointer.
 A snapshot taken during a merge conflict, or of anything unmerged, is a plain commit and not a stash:
 restore it with `checkout <ref> -- <path>`. It holds the files on disk. A staged version that differs from
 the file is not in it.
@@ -65,8 +68,9 @@ storage, git's write of the ref can follow such a link, or a tables.list changed
 Exit 0: a snapshot exists, or none was needed (a clean tree, or no repository). Exit 1: no snapshot could
 be taken, or not everything was saved. A caller must then not run the command that discards.
 GIT_SNAPSHOT_SKIP=1 makes it do nothing and exit 0: a variable, so that it holds for one call.
-One change is lost with exit 0 and no word: that of a file marked `git update-index --assume-unchanged`. git
-does not tell of it, and yet discards it.
+Two things are not saved, with exit 0 and no word of them. One is a change to a file marked
+`git update-index --assume-unchanged`: git does not tell of it, and yet discards it. The other is an edit
+inside a submodule, which `git reset --hard` discards where `submodule.recurse` is on.
 
 It runs in folders that a session can write, so it names /usr/bin/python3: a python3 found through PATH can be
 a version manager's, which reads the folder's files. Standard library only, and Python 3.9 syntax: macOS's
