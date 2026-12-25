@@ -17,7 +17,7 @@ for a private layer of your own, but it's only been run on my machines, with my 
 The repo moved from GNU stow to chezmoi in June 2026. Templates, scripts before and after an apply,
 merging into files an app also writes, and a second chezmoi instance for the private layer are the
 features this depends on. The private layer is a separate repo, so a private file is never in this
-tree to be committed by accident. Base files read private data through four kinds of seam, listed in
+tree to be committed by accident. Base files read private data through five kinds of seam, listed in
 [`architecture.md`](architecture.md), and every base file works when the private
 layer supplies nothing. Decisions 3 and 4 in [`decisions.md`](decisions.md) have the
 rest.

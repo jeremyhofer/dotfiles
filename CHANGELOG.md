@@ -30,6 +30,17 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (ACTION after the apply: see each configuration point at work)
+
+The reference page for a private layer has a new part,
+[Seeing each point at work](docs/reference/private-layer.md#seeing-each-point-at-work). It gives one
+check for each of 21 configuration points of the base. Each says what the check shows when the point
+works and when it is empty.
+
+**ACTION**, after the apply, on each adopted machine: run the four blocks and the small tries of that
+part. Ask a new session its two questions. Compare each result with its entry. Some outputs are
+private, and the part says which.
+
 ## 2026-12-25 (a first install merges the layer's Claude settings, and each apply checks them; ACTION for your own command that runs both applies)
 
 - `chezmoi init` on a Linux machine with no config stopped at `map has no entry for key "dpi"`. It no
