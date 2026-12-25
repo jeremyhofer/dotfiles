@@ -17,6 +17,7 @@ import importlib.util
 import json
 import marshal
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -169,6 +170,10 @@ def make_suite(env, cases, name="s", extra=""):
     toml = f'suite = "{name}"\n{extra}\n'
     for cid, (body, regimes) in cases.items():
         toml += CASE.format(id=cid, regimes=regimes)
+        # The repositories its body builds by name: `fixture repo` makes no other.
+        built = sorted(set(re.findall(r"fixture repo ([a-z0-9-]+)", body)))
+        if built:
+            toml += f"fixtures = {json.dumps(built)}\n"
         (d / f"{cid}.sh").write_text("set -u\nsp=$SEAM_PROBE\n" + textwrap.dedent(body))
     (d / "suite.toml").write_text(toml)
     return d
@@ -1145,6 +1150,17 @@ def process_env(fake, tmp_path, records=None, roster="absent", uuid=UUID_A):
     if roster != "absent":
         ros.write_text(roster if isinstance(roster, str) else json.dumps(roster))
     return {"SEAM_PROBE_RUN": str(ledger), "SEAM_PROBE_PID_RECORDS": str(rec), "SEAM_PROBE_DAEMON_ROSTER": str(ros)}
+
+
+def own_row(fake, ledger, uuid=UUID_A):
+    """The listing row of this run's session `own` (id abc123), under suite `s`'s fixture root, and
+    the environment that names that root: a session verb acts on no other row."""
+    root = fake["sandbox"] / "seams/s"
+    (root / "own").mkdir(parents=True, exist_ok=True)
+    fake["rows"].parent.mkdir(parents=True, exist_ok=True)
+    fake["rows"].write_text(json.dumps([{"id": "abc123", "sessionId": uuid, "name": sp.run_display("own", ledger),
+                                         "cwd": str(root / "own"), "state": "idle"}]))
+    fake["env"]["SEAM_PROBE_FIXTURES"] = str(root)
 
 
 def proc(fake, e):

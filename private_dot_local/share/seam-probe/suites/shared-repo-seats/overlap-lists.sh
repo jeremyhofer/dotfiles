@@ -30,7 +30,7 @@ fx=${SEAM_PROBE_FIXTURES:-}
 [ -n "$fx" ] || { all INCONCLUSIVE "the run's fixture directory is not set"; exit 0; }
 
 scratch=$fx/overlap-scratch
-trap 'helper clean "$scratch" >/dev/null 2>&1' EXIT
+trap '"$sp" fixture remove overlap-scratch >/dev/null 2>&1' EXIT
 
 repo=$("$sp" fixture repo ovl) || { all INCONCLUSIVE "the fixture could not be built"; exit 0; }
 trc=0; tout=$("$sp" evidence trusted "$repo") || trc=$?

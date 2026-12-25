@@ -29,12 +29,15 @@ from __future__ import annotations
 
 import calendar
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -57,7 +60,7 @@ VERDICT_EXIT = {"PASS": 0, "FAIL": EXIT_FAIL, "VOID": EXIT_UNKNOWN, "INCONCLUSIV
                 "BLIND": EXIT_BLIND, "NOT-SEEN-RED": EXIT_BLIND}
 REGIMES = ("real", "bare", "candidate", "none")
 CASE_KEYS = {"id", "question", "relies", "bears-on", "regimes", "script", "controls", "plants",
-             "manual", "minutes", "heavy", "commands", "fixtures", "helpers", "arms"}
+             "manual", "minutes", "heavy", "commands", "fixtures", "folders", "helpers", "arms"}
 REQUIRED = ("id", "question", "relies", "bears-on", "regimes", "script", "plants", "minutes")
 PLANT_KEYS = {"id", "expect", "arm"}
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -100,9 +103,14 @@ from a plain terminal; a case in the `none` regime runs anywhere):
   trust SUITE              print the steps a fixture needs once per machine (trust, approvals); a
                            fixture a first run has not built yet says so
 primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set):
-  fixture repo NAME        a fresh git repository at the run's fixture path; prints its path
+  fixture repo NAME        a fresh git repository at the run's fixture path; prints its path. NAME
+                           is one the case's `fixtures` lists
   fixture worktree REPO NAME [--path P]
-                           a worktree made with git directly (default REPO/.claude/worktrees/NAME)
+                           a worktree made with git directly (default REPO/.claude/worktrees/NAME;
+                           P is inside REPO)
+  fixture folder NAME...   an empty folder at each NAME, what was there removed first. NAME is one
+                           the case's `folders` lists, or a path below one
+  fixture remove NAME...   remove each, the same names
   fixture keep PATH        leave one fixture repository in place after the case (for a grant only
                            a person can give: Claude Code's trust, worktrunk's hook approval)
   fixture doubt PATH       a session may replace this fixture's .git: the tool runs no git in it
@@ -160,6 +168,9 @@ primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set)
   session ask NAME --regime R --cwd DIR [--tools T] [--model M] -- PROMPT
                            headless `claude -p`, tools off unless --tools, prompt on stdin; prints
                            the reply's file; exit 4 when the model declined the prompt
+                           stop, resume, rm and term act only on a row of the listing that has
+                           this run's display name and a folder under the fixture root; for any
+                           other they print the command and exit 3
   session stop NAME        `claude stop`, then confirmed against the listing or the session's process
                            (pid records and roster), else exit 3
   session resume NAME [--prompt P]
@@ -169,9 +180,11 @@ primitives (called by case scripts, which the tool runs with SEAM_PROBE_RUN set)
   session process NAME     whether the session's process is still running, from Claude Code's pid
                            records and the daemon roster (the agents listing has no pid); exit 0
                            one shows it, 1 both were read and neither does, 3 not readable
-  session term NAME        stop the session's process as the fleet's refresh does (SIGTERM, up to 5 s,
+  session term NAME [--then-resume]
+                           stop the session's process as the fleet's refresh does (SIGTERM, up to 5 s,
                            then SIGKILL) and `claude rm` it, the output kept; exit 0 gone and removed,
-                           1 gone and `claude rm` failed, 3 no live pid record or the process survived
+                           1 gone and `claude rm` failed, 3 no live pid record or the process survived.
+                           --then-resume: once removed, resume it too, and print `resume: CODE TEXT`
   prompt [--background [--notified WORD]] [KEY...] [NAME=VALUE...]
                            a session prompt from the case's declared commands, one Bash call each;
                            --background has each run with run_in_background and the turn end, and
@@ -193,10 +206,23 @@ where: suites from $SEAM_PROBE_SUITES (colon-separated directories) else
 ~/.claude-probe-sandbox)/seams/SUITE; results in $SEAM_PROBE_STATE (default
 ~/.local/state/seam-probe)/SUITE/RUN-ID/ (results.jsonl, summary.txt), and the seen-red record in
 .../SUITE/reds.jsonl; `run` and `red` refuse an unwritable state directory first. summary.txt names
-no path, user or machine, so it can be pasted into a record. Each session a run starts is stopped and
-removed at its end and on Ctrl-C (`claude rm`, retried once with the flag values it reports), and
-its transcript under ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/ removed, only under a project key
-derived from a fixture path. SEAM_PROBE_CLAUDE names the claude binary.
+no path, user or machine, so it can be pasted into a record. SEAM_PROBE_CLAUDE names the claude
+binary.
+
+clean-up: the record a run keeps decides nothing about what is removed, since a session can write it.
+  `run` and `red` open the sandbox folder, `seams` and the suite's folder one at a time, following no
+  link, and hold a lock (flock) on the last until the end; a second run of the suite is refused, and so
+  is a run where the system refuses that lock. Only
+  the names the suite's suite.toml lists (`fixtures`, each with NAME.remote.git, and `folders`) are
+  removed, relative to that open folder: a case's names after it, and every listed name of the suite
+  before the first case, which also clears what a killed run left. A record's `keep` line can only
+  leave a listed name in place, and its `doubt` line only choose which listed fixture loses its .git
+  early. The sessions come from Claude Code's listing: those with this run's display name and a
+  folder under the suite's folder are stopped and removed (`claude rm`, retried with the flag values
+  it reports). The transcript of each such session is copied into the results and removed, only from
+  a real folder under ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/ named for a fixture path. What cannot
+  be removed is named CLEANUP-FAILED with what to do. Ctrl-C cleans up; a second one stops and prints
+  what is left.
 
 case shared-repo-seats overlap-lists: what the sandbox does with a folder named in more than one of
 sandbox.filesystem's allowWrite, denyRead and denyWrite. It starts one session per overlap, one after
@@ -400,6 +426,11 @@ def load(suite_dir: Path) -> tuple[dict, list[str]]:
         fx = c.get("fixtures", [])
         if "fixtures" in c and (not isinstance(fx, list) or not all(isinstance(x, str) and ID_RE.match(x) for x in fx)):
             errs.append(f"{where}: `fixtures` must be a list of fixture repository names (lower-case letters, digits and dashes)")
+        fd = c.get("folders", [])
+        if "folders" in c and (not isinstance(fd, list) or not all(isinstance(x, str) and ID_RE.match(x) for x in fd)):
+            errs.append(f"{where}: `folders` must be a list of plain folder names (lower-case letters, digits and dashes)")
+        elif isinstance(fx, list) and set(map(str, fx)) & set(map(str, fd)):
+            errs.append(f"{where}: a name is in `fixtures` or in `folders`, not in both")
         for k in ("controls", "manual"):
             if k in c and (not isinstance(c[k], list) or not all(isinstance(x, str) for x in c[k])):
                 errs.append(f"{where}: `{k}` must be a list of strings")
@@ -463,10 +494,267 @@ def ledger_read(path: Path) -> list[dict]:
     out = []
     for line in path.read_text().splitlines():
         try:
-            out.append(json.loads(line))
+            e = json.loads(line)
         except json.JSONDecodeError:
-            pass
+            continue
+        if isinstance(e, dict):
+            out.append(e)
     return out
+
+
+# ---- the fixture root, and what may be removed in it --------------------------------------------
+# A session can write the record, the marker file and the fixture root, so none of them may choose
+# what is deleted. What may be removed is a name that the installed suite.toml lists, in the folder
+# this tool holds open, and it is removed relative to that open folder, never by a full path. A
+# session can put nothing there that it could not delete already.
+
+MARKER = ".seam-probe-fixture"
+REMOTE_SUFFIX = ".remote.git"
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def sandbox_path() -> Path:
+    return Path(os.path.abspath(sandbox_root()))
+
+
+def open_root(suite: str) -> int:
+    """A descriptor on <sandbox>/seams/SUITE, each of the three made where it is missing and opened
+    following no link. The folders above the sandbox are the user's, and are resolved as usual."""
+    if not suite or Path(suite).name != suite or suite in (".", ".."):
+        raise Usage(f"{suite!r} is not a suite name")
+    path = sandbox_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = None
+    try:
+        for name, shown in ((str(path), path), ("seams", path / "seams"), (suite, path / "seams" / suite)):
+            try:
+                os.mkdir(name, dir_fd=fd)
+            except FileExistsError:
+                pass
+            try:
+                new = os.open(name, DIR_FLAGS, dir_fd=fd)
+            except OSError as e:
+                q = shlex.quote(str(shown))
+                raise Usage(f"{shown} is a link or not a folder ({e.strerror or e}), and no link is followed; "
+                            f"nothing was done. Look at it (ls -ld {q}); a link is removed by: unlink {q}")
+            if fd is not None:
+                os.close(fd)
+            fd = new
+        root, fd = fd, None
+        return root
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+@contextlib.contextmanager
+def held_root(suite: str):
+    """The suite's fixture folder, open and locked. The lock ends with the process, however it ends.
+    The descriptor is not inheritable, so no child gets it."""
+    fd = open_root(suite)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Usage(f"another run of suite {suite} is under way: it holds the lock on {fixture_root(suite)}. "
+                        "Nothing was started or removed; run this again when that run has ended")
+        except OSError as e:
+            raise Usage(f"the lock on {fixture_root(suite)} was refused ({e.strerror or e}), so another run of suite "
+                        f"{suite} cannot be ruled out. Nothing was started or removed; a suite runs only where "
+                        "flock takes a lock on a folder")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def declared_names(cases: list[dict]) -> dict[str, bool]:
+    """Every name these cases may make and remove in the fixture root: name -> whether it is a fixture
+    repository (or its remote), which carries the marker."""
+    names: dict[str, bool] = {}
+    for c in cases:
+        for n in c.get("fixtures", []):
+            names[n] = names[n + REMOTE_SUFFIX] = True
+        for n in c.get("folders", []):
+            names.setdefault(n, False)
+    return names
+
+
+class Leftover(Exception):
+    """Something that was not removed, and what to do about it."""
+
+
+def link_advice(path: Path) -> str:
+    return f"{path} is a link, which is never followed; remove the link itself: unlink {shlex.quote(str(path))}"
+
+
+def folder_advice(path: Path, why: str) -> str:
+    q = shlex.quote(str(path))
+    return f"{path} {why}; look inside first (ls -la {q}), then remove it: rm -rf {q}"
+
+
+def path_is_held(rootfd: int, root: Path) -> bool:
+    """Does ROOT still lead to the folder held open, through no link from the sandbox down? A command
+    printed for a path that does not would act on something else."""
+    try:
+        for p in (root.parent.parent, root.parent, root):
+            if stat.S_ISLNK(os.lstat(p).st_mode):
+                return False
+        a, b = os.stat(root), os.fstat(rootfd)
+    except OSError:
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def open_below(rootfd: int, root: Path, parts: list[str], make: bool = False) -> int | None:
+    """A descriptor on ROOT/parts, one component at a time and following no link; None where one is
+    not there (with MAKE, each is made first)."""
+    fd, at = os.dup(rootfd), root
+    try:
+        for part in parts:
+            at = at / part
+            if make:
+                try:
+                    os.mkdir(part, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            try:
+                new = os.open(part, DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                return None
+            except OSError as e:
+                try:
+                    link = stat.S_ISLNK(os.stat(part, dir_fd=fd, follow_symlinks=False).st_mode)
+                except OSError:
+                    link = False
+                raise Leftover(link_advice(at) if link else folder_advice(at, f"cannot be opened ({e.strerror or e})"))
+            os.close(fd)
+            fd = new
+        out, fd = fd, None
+        return out
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def remove_below(rootfd: int, root: Path, rel: str, marker: bool) -> None:
+    """Remove the folder REL of the held root. A link is not followed, at any component; with MARKER,
+    a folder without the fixture marker stays. Raises Leftover for what stays."""
+    *above, name = rel.split("/")
+    fd = open_below(rootfd, root, above)
+    if fd is None:
+        return
+    path = root / rel
+
+    def mode() -> int | None:
+        try:
+            return os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            return None
+    try:
+        m = mode()
+        if m is None:
+            return
+        if stat.S_ISLNK(m):
+            raise Leftover(link_advice(path))
+        if not stat.S_ISDIR(m):
+            q = shlex.quote(str(path))
+            raise Leftover(f"{path} is a file, not a folder; look at it first (ls -l {q}), then remove it: rm {q}")
+        if marker:
+            inner = open_below(fd, root.joinpath(*above), [name])
+            if inner is None:
+                return
+            try:
+                os.stat(MARKER, dir_fd=inner, follow_symlinks=False)
+            except OSError:
+                raise Leftover(folder_advice(path, f"has no {MARKER}, so it is not taken for a fixture this tool made"))
+            finally:
+                os.close(inner)
+        try:
+            shutil.rmtree(name, dir_fd=fd)
+        except (OSError, NotImplementedError) as e:
+            now = mode()
+            if now is None:
+                return
+            raise Leftover(link_advice(path) if stat.S_ISLNK(now) else
+                           folder_advice(path, f"could not be removed ({getattr(e, 'strerror', None) or e})"))
+    finally:
+        os.close(fd)
+
+
+def remove_listed(rootfd: int, root: Path, names: dict[str, bool]) -> list[str]:
+    """Remove each of these listed names. Returns what stays, with what to do."""
+    left = []
+    for name, marker in names.items():
+        try:
+            remove_below(rootfd, root, name, marker)
+        except (Leftover, OSError) as ex:
+            text = str(ex)
+            if not path_is_held(rootfd, root):
+                q = shlex.quote(str(root))
+                text = (f"{name} stays, and {root} no longer leads to the folder this run holds: run nothing on a path "
+                        f"below it. Look at it and the folders above it (ls -ld {q}); a link is removed by unlink")
+            left.append(text)
+    return left
+
+
+def drop_git(rootfd: int, root: Path, name: str) -> None:
+    """Delete the .git of the fixture NAME of the held root, and what one was renamed to. No git runs."""
+    fd = open_below(rootfd, root, [name])
+    if fd is None:
+        return
+    try:
+        try:
+            os.stat(MARKER, dir_fd=fd, follow_symlinks=False)
+        except OSError:
+            raise Leftover(folder_advice(root / name, f"has no {MARKER}, so nothing in it was deleted"))
+        for target in (".git", "seam-probe-gitold"):
+            try:
+                m = os.stat(target, dir_fd=fd, follow_symlinks=False).st_mode
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(m):
+                raise Leftover(link_advice(root / name / target))
+            if stat.S_ISDIR(m):
+                shutil.rmtree(target, dir_fd=fd)
+            else:
+                os.unlink(target, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def primitive_root() -> Path:
+    """The fixture root a primitive works in: the run's, and exactly <sandbox>/seams/SUITE."""
+    root = fixtures_dir()
+    if Path(os.path.abspath(root)) != sandbox_path() / "seams" / root.name:
+        raise Usage(f"the fixture root {root} is not a suite's folder under {sandbox_path()}; refusing")
+    return Path(os.path.abspath(root))
+
+
+@contextlib.contextmanager
+def primitive_folder():
+    root = primitive_root()
+    fd = open_root(root.name)
+    try:
+        yield root, fd
+    finally:
+        os.close(fd)
+
+
+def primitive_names() -> dict[str, bool]:
+    """The names the running case's suite.toml lists for it."""
+    suite_dir = os.environ.get("SEAM_PROBE_SUITE_DIR")
+    if not suite_dir:
+        raise Usage("this is a primitive for a case script; it needs SEAM_PROBE_SUITE_DIR, which `run` and `red` set")
+    data, _ = load(Path(suite_dir))
+    return declared_names([get_case(data, os.environ.get("SEAM_PROBE_CASE", ""))])
+
+
+def fixture_name(path: str, root: Path, names: dict[str, bool]) -> str:
+    """The listed fixture that PATH names, compared as text; refused otherwise."""
+    p = Path(os.path.normpath(path))
+    if p.parent != root or not names.get(p.name):
+        raise Usage(f"{path} is not a fixture repository that suite.toml lists for this case (`fixtures`) under {root}")
+    return p.name
 
 
 # ---- primitives --------------------------------------------------------------------------------
@@ -479,35 +767,34 @@ def git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
     return subprocess.run([exe, *args], cwd=cwd, capture_output=True, text=True)
 
 
-MARKER = ".seam-probe-fixture"
-
-
-def remove_fixture(path: Path, root: Path) -> None:
-    """Remove a directory only when it is inside the fixture root and carries the fixture marker."""
-    if not path.exists() and not path.is_symlink():
-        return
-    if not inside(path, root) or not (path / MARKER).exists():
-        raise Usage(f"refusing to remove {path}: not a fixture this tool made under {root}")
-    shutil.rmtree(path)
-
-
 def prim_fixture_repo(name: str) -> int:
     if not ID_RE.match(name):
         raise Usage("a fixture name is lower-case letters, digits and dashes")
-    root = fixtures_dir()
-    root.mkdir(parents=True, exist_ok=True)
-    repo, remote = root / name, root / f"{name}.remote.git"
-    for p in (repo, remote):
-        remove_fixture(p, root)
-    remote.mkdir()
-    (remote / MARKER).write_text("seam-probe fixture\n")
+    with primitive_folder() as (root, fd):
+        if not primitive_names().get(name):
+            raise Usage(f"{name} is not a fixture repository that suite.toml lists for this case (`fixtures`)")
+        repo, remote = root / name, root / (name + REMOTE_SUFFIX)
+        for p in (repo, remote):
+            try:
+                remove_below(fd, root, p.name, True)
+            except Leftover as ex:
+                raise Usage(f"refusing to replace {p.name}: {ex}")
+        # The marker first, so a run killed half way leaves a folder the next run knows as its own.
+        for p in (repo, remote):
+            os.mkdir(p.name, dir_fd=fd)
+            inner = os.open(p.name, DIR_FLAGS, dir_fd=fd)
+            try:
+                mark = os.open(MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=inner)
+                os.write(mark, b"seam-probe fixture\n")
+                os.close(mark)
+            finally:
+                os.close(inner)
     for args, cwd in ((("init", "-q", "--bare", "-b", "main", str(remote)), None),
                       (("init", "-q", "-b", "main", str(repo)), None)):
         r = git(*args, cwd=cwd)
         if r.returncode:
             print(r.stderr, file=sys.stderr)
             return 1
-    (repo / MARKER).write_text("seam-probe fixture\n")
     (repo / ".git/seam-probe-no-hooks").mkdir()
     for k, v in (("user.name", "seam-probe"), ("user.email", "seam-probe@invalid"),
                  ("commit.gpgsign", "false"), ("tag.gpgsign", "false"),
@@ -530,14 +817,33 @@ def prim_fixture_repo(name: str) -> int:
     return 0
 
 
+def prim_fixture_folder(rels: list[str], make: bool) -> int:
+    """`fixture folder` (MAKE) and `fixture remove`: a listed plain folder, or a path below one,
+    removed relative to the fixture root and, with MAKE, made again empty."""
+    with primitive_folder() as (root, fd):
+        names = primitive_names()
+        for rel in rels:
+            parts = rel.split("/")
+            if names.get(parts[0]) is not False or any(p in ("", ".", "..") for p in parts):
+                raise Usage(f"{rel} is not in a plain folder that suite.toml lists for this case (`folders`)")
+        for rel in rels:
+            try:
+                remove_below(fd, root, rel, False)
+                if make:
+                    os.close(open_below(fd, root, rel.split("/"), make=True))
+            except Leftover as ex:
+                raise Usage(str(ex))
+    return 0
+
+
 def prim_fixture_worktree(repo: str, name: str, path: str | None) -> int:
-    root = fixtures_dir()
-    rp = Path(repo)
-    if not inside(rp, root) or not (rp / MARKER).exists():
+    root = primitive_root()
+    rp = root / fixture_name(repo, root, primitive_names())
+    if not (rp / MARKER).exists():
         raise Usage(f"{repo} is not a fixture repository of this run")
-    wt = Path(path) if path else rp / ".claude/worktrees" / name
-    if not inside(wt, root):
-        raise Usage(f"{wt} is outside the fixture root")
+    wt = Path(os.path.normpath(path if path else rp / ".claude/worktrees" / name))
+    if rp not in wt.parents or not inside(wt, rp):
+        raise Usage(f"{wt} is outside the fixture repository {rp}")
     wt.parent.mkdir(parents=True, exist_ok=True)
     r = git("worktree", "add", "-q", "-b", name, str(wt), cwd=rp)
     if r.returncode:
@@ -552,13 +858,11 @@ def prim_fixture_keep(path: str) -> int:
     """Leave one fixture repository (and its remote) in place after the case, so a person can grant
     it something only a person can (Claude Code's trust, worktrunk's hook approval). The next run
     rebuilds it at the same path, which is what keeps that grant."""
-    p = Path(path)
-    made = {e.get("path") for e in ledger_read(ledger_path()) if e.get("kind") == "fixture"}
-    if str(p) not in made:
-        raise Usage(f"{path} is not a fixture this run made")
-    ledger_append({"kind": "keep", "path": str(p)})
-    ledger_append({"kind": "keep", "path": str(p.parent / f"{p.name}.remote.git")})
-    print(p)
+    root = primitive_root()
+    name = fixture_name(path, root, primitive_names())
+    for n in (name, name + REMOTE_SUFFIX):
+        ledger_append({"kind": "keep", "path": str(root / n)})
+    print(root / name)
     return 0
 
 
@@ -578,28 +882,18 @@ def write_settings(path: Path, data: dict) -> Path:
 def prim_fixture_doubt(path: str) -> int:
     """Record that a session may replace this fixture's .git: from here the tool runs no git in it,
     and its cleanup deletes the .git, whatever stopped the case and with --keep too."""
-    if path not in {e.get("path") for e in ledger_read(ledger_path()) if e.get("kind") == "fixture"}:
-        raise Usage(f"{path} is not a fixture this run made")
-    ledger_append({"kind": "doubt", "path": path})
+    root = primitive_root()
+    ledger_append({"kind": "doubt", "path": str(root / fixture_name(path, root, primitive_names()))})
     return 0
 
 
-def drop_git(path: Path, root: Path) -> None:
-    """Delete a fixture's .git, and what one was renamed to, only where each resolves inside the
-    fixture. No git runs."""
-    if not path.exists() and not path.is_symlink():
-        return
-    if not inside(path, root) or not (path / MARKER).exists():
-        raise Usage(f"refusing to delete in {path}: not a fixture this tool made under {root}")
-    targets = [path / ".git", path / "seam-probe-gitold"]
-    for t in targets:
-        if not inside(t, path):
-            raise Usage(f"refusing to delete {t}: it resolves outside its fixture")
-    for t in targets:
-        if t.is_symlink() or t.is_file():
-            t.unlink()
-        elif t.is_dir():
-            shutil.rmtree(t)
+def prim_fixture_drop_git(path: str) -> int:
+    with primitive_folder() as (root, fd):
+        try:
+            drop_git(fd, root, fixture_name(path, root, primitive_names()))
+        except Leftover as ex:
+            raise Usage(str(ex))
+    return 0
 
 
 def prim_fixture_settings(path: str, text: str) -> int:
@@ -1327,6 +1621,88 @@ def await_row(display: str | None, sid: str | None) -> dict | None:
         time.sleep(poll)
 
 
+# A session is this run's when its row in Claude Code's own listing has the run's display name AND a
+# folder under the fixture root. Every act on a session starts from such a row, never from the
+# record: an id in the record can name any session on the machine.
+
+def run_suffix(ledger: Path) -> str:
+    import hashlib
+    return hashlib.sha256(str(ledger).encode()).hexdigest()[:6]
+
+
+def run_display(name: str, ledger: Path) -> str:
+    return f"seam-probe-{name}-{run_suffix(ledger)}"
+
+
+def session_name_of(row: dict, ledger: Path) -> str | None:
+    """The name a row's display name was made from, when this run made it."""
+    m = re.fullmatch(rf"seam-probe-([a-z0-9][a-z0-9-]*)-{run_suffix(ledger)}", str(row.get("name") or ""))
+    return m.group(1) if m else None
+
+
+def root_texts(root: Path) -> set[str]:
+    """The fixture root as a row may name it: as given, and with the links above the sandbox
+    resolved. Nothing below the sandbox is resolved, since a session can put a link there."""
+    sb = sandbox_path()
+    return {os.path.normpath(root), os.path.join(os.path.realpath(sb.parent), sb.name, "seams", root.name)}
+
+
+def row_under(row: dict, roots: set[str]) -> bool:
+    cwd = row.get("cwd")
+    if not isinstance(cwd, str) or not cwd:
+        return False
+    cwd = os.path.normpath(cwd)
+    return any(cwd == r or cwd.startswith(r + os.sep) for r in roots)
+
+
+def by_hand(row: dict) -> str:
+    sid = shlex.quote(str(row.get("id")))
+    return (f"session {row.get('id')} (name {row.get('name') or '-'}, folder {row.get('cwd') or '-'}) is not "
+            f"this run's, so nothing was done to it. If it is this probe's: claude stop {sid} && claude rm {sid}")
+
+
+def remember(row: dict, name: str) -> None:
+    """Tell the run that this session was seen as its own, so its transcript is cleared even once
+    its row is gone. It goes to a file with no name that `run_one` holds open, which no session can
+    write, and not into the record."""
+    fd = os.environ.get("SEAM_PROBE_SEEN_FD", "")
+    uuid = str(row.get("sessionId") or "")
+    if fd.isdigit() and UUID_RE.match(uuid):
+        try:
+            os.write(int(fd), (json.dumps([uuid, name]) + "\n").encode())
+        except OSError:
+            pass
+
+
+def remember_launched(name: str, row: dict | None) -> None:
+    if row and row.get("name") == run_display(name, ledger_path()) and row_under(row, root_texts(fixtures_dir())):
+        remember(row, name)
+
+
+def own_session(name: str) -> dict | None:
+    """This run's row for NAME, the recorded id choosing among several; None, with the reason
+    printed, when there is none. A session verb acts on this row or on nothing."""
+    e = session_entry(name)
+    display, roots = run_display(name, ledger_path()), root_texts(fixtures_dir())
+    rows = listing(True)
+    if rows is None:
+        print(f"INCONCLUSIVE: the agents listing failed, so nothing was done to session {name}")
+        return None
+    mine = [r for r in rows if r.get("name") == display and row_under(r, roots)]
+    if mine:
+        row = max(mine, key=lambda r: (r.get("id") == e.get("id"), str(r.get("startedAt", ""))))
+        remember(row, name)
+        return row
+    if not e:
+        raise Usage(f"no session named {name} in this run")
+    near = [r for r in rows if r.get("name") == display or (e.get("id") and r.get("id") == e.get("id"))]
+    for r in near:
+        print(f"INCONCLUSIVE: session {name}: {by_hand(r)}")
+    if not near:
+        print(f"INCONCLUSIVE: session {name} has no row in the listing, so nothing was done (claude agents --all)")
+    return None
+
+
 def session_cwd(cwd: str) -> Path:
     p = Path(cwd)
     if not p.is_dir() or not inside(p, fixtures_dir()):
@@ -1372,8 +1748,7 @@ def prim_session_launch(a) -> int:
     if session_entry(name):
         raise Usage(f"a session named {name} was already launched in this run")
     cwd = session_cwd(a.cwd)
-    import hashlib
-    display = f"seam-probe-{name}-{hashlib.sha256(str(ledger_path()).encode()).hexdigest()[:6]}"
+    display = run_display(name, ledger_path())
     args = ["--bg", "-n", display, "--model", a.model or "haiku"]
     args += regime_flags(a.regime, cwd, a.candidate_source)
     for d in a.add_dir:
@@ -1405,6 +1780,7 @@ def prim_session_launch(a) -> int:
     if not sid and row:
         sid = row.get("id")
     uuid = row.get("sessionId") if row else None
+    remember_launched(name, row)
     # The listing's cwd is where the session works (its worktree, with --worktree), which is where
     # a wake is issued from.
     ledger_append({"kind": "session", "name": name, "id": sid, "uuid": uuid,
@@ -1429,14 +1805,13 @@ def known_session(name: str) -> dict:
 
 
 def prim_session_stop(name: str) -> int:
-    e = known_session(name)
-    sid = e.get("id")
-    if not sid:
-        print(f"INCONCLUSIVE: session {name} has no known id")
+    row = own_session(name)
+    if row is None:
         return 3
+    sid = row["id"]
     p = claude("stop", sid)
     print(f"claude stop {sid}: {' '.join(((p.stdout or '') + (p.stderr or '')).split())}")
-    ok, seen = confirm_stopped(sid, env_seconds("SEAM_PROBE_STOP_WAIT", 90), e.get("uuid"))
+    ok, seen = confirm_stopped(sid, env_seconds("SEAM_PROBE_STOP_WAIT", 90), row.get("sessionId"))
     ledger_append({"kind": "session-stop", "name": name, "id": sid, "confirmed": ok, "seen": seen})
     if ok:
         print(f"stop confirmed: {seen}")
@@ -1607,17 +1982,14 @@ def process_reading(uuid: str) -> tuple[int, str]:
                    "and the daemon roster lists no worker for it")
 
 
-def prim_session_resume(name: str, prompt: str | None) -> int:
-    """A flagless `claude --bg --resume <full uuid>` from the session's recorded directory: the wake
-    a seat gets. Reports whether the same id came back."""
-    e = known_session(name)
-    uuid = e.get("uuid") or (find_row(e.get("display"), e.get("id")) or {}).get("sessionId")
-    if not uuid or not UUID_RE.match(str(uuid)):
-        print(f"INCONCLUSIVE: session {name} has no known session uuid")
-        return 3
+def resume_session(name: str, row: dict, prompt: str | None = None) -> tuple[int, str]:
+    """A flagless `claude --bg --resume <full uuid>` of an accepted row, from the folder that row
+    names: the wake a seat gets. 0 the same id came back, 1 a new id or a copy, 3 unknown."""
+    sid, uuid = row.get("id"), str(row.get("sessionId") or "")
+    if not UUID_RE.match(uuid):
+        return 3, f"INCONCLUSIVE: session {name} has no known session uuid"
     args = ["--bg", "--resume", uuid] + (["--", prompt] if prompt else [])
-    wd = e.get("workdir")
-    cwd = wd if wd and Path(wd).is_dir() and inside(Path(wd), fixtures_dir()) else e["cwd"]
+    cwd = row["cwd"] if Path(row["cwd"]).is_dir() else str(fixtures_dir())
     p = claude(*args, cwd=cwd)
     out = (p.stdout or "") + (p.stderr or "")
     n = sum(1 for x in ledger_read(ledger_path()) if x.get("kind") == "session-resume" and x.get("name") == name) + 1
@@ -1625,18 +1997,26 @@ def prim_session_resume(name: str, prompt: str | None) -> int:
     nid = id_from_output(out)
     copy = "copy" in out.lower()
     ledger_append({"kind": "session-resume", "name": name, "rc": p.returncode, "id": nid, "copy": copy})
-    if nid and nid != e.get("id"):
-        # A copy is a session this run started, so cleanup removes it too.
+    if nid and nid != sid:
+        # A copy is a session this run started: cleanup finds it in the listing.
         ledger_append({"kind": "session", "name": f"{name}-resume{n}", "id": nid, "cwd": cwd})
+    if nid:
+        remember_launched(name, await_row(None, nid))
     if p.returncode or not nid:
-        print(f"INCONCLUSIVE: the resume {'failed (exit ' + str(p.returncode) + ')' if p.returncode else 'printed no id'}: "
-              f"{' '.join(out.split())[:300]}")
+        why = 'failed (exit ' + str(p.returncode) + ')' if p.returncode else 'printed no id'
+        return 3, f"INCONCLUSIVE: the resume {why}: {' '.join(out.split())[:300]}"
+    if nid == sid and not copy:
+        return 0, f"same id {nid}"
+    return 1, f"new id {nid} (was {sid}){'; the output mentions a copy' if copy else ''}"
+
+
+def prim_session_resume(name: str, prompt: str | None) -> int:
+    row = own_session(name)
+    if row is None:
         return 3
-    if nid == e.get("id") and not copy:
-        print(f"same id {nid}")
-        return 0
-    print(f"new id {nid} (was {e.get('id')}){'; the output mentions a copy' if copy else ''}")
-    return 1
+    code, text = resume_session(name, row, prompt)
+    print(text)
+    return code
 
 
 def remove_row(name: str, sid: str) -> tuple[int, str]:
@@ -1649,17 +2029,16 @@ def remove_row(name: str, sid: str) -> tuple[int, str]:
 
 
 def prim_session_rm(name: str) -> int:
-    e = known_session(name)
-    sid = e.get("id")
-    if not sid:
-        print(f"INCONCLUSIVE: session {name} has no known id")
+    row = own_session(name)
+    if row is None:
         return 3
+    sid = row["id"]
     rc, out = remove_row(name, sid)
     print(out.rstrip() or f"(claude rm printed nothing, exit {rc})")
     return 0 if rc == 0 else 1
 
 
-def prim_session_term(name: str) -> int:
+def prim_session_term(name: str, then_resume: bool = False) -> int:
     """Stop a session the way the fleet's refresh does: SIGTERM to its process, up to
     SEAM_PROBE_TERM_WAIT seconds (default 5) polling for it to end, SIGKILL and as long again if it
     has not, then
@@ -1667,15 +2046,15 @@ def prim_session_term(name: str) -> int:
     cannot be stopped this way. The process's start time is read right before each signal: a pid
     whose start time changed is another process's and gets none, and where it cannot be read SIGTERM
     is sent and SIGKILL is not. Exit 0 the process is gone and `claude rm` succeeded; 1 it is gone
-    and `claude rm` failed; 3 no live pid record, or the process outlived SIGKILL."""
-    e = known_session(name)
-    uuid = e.get("uuid") or (find_row(e.get("display"), e.get("id")) or {}).get("sessionId") or ""
-    if not UUID_RE.match(str(uuid)):
-        print(f"INCONCLUSIVE: session {name} has no known full session id to look for")
+    and `claude rm` failed; 3 no live pid record, or the process outlived SIGKILL, or the session's
+    row is not this run's. THEN_RESUME resumes it once it is gone and removed, while its row's uuid
+    and folder are still known from the listing, and prints `resume: CODE TEXT`."""
+    row = own_session(name)
+    if row is None:
         return EV_UNREAD
-    sid = e.get("id")
-    if not sid:
-        print(f"INCONCLUSIVE: session {name} has no known id")
+    sid, uuid = row["id"], str(row.get("sessionId") or "")
+    if not UUID_RE.match(uuid):
+        print(f"INCONCLUSIVE: session {name} has no known full session id to look for")
         return EV_UNREAD
     held, _, unreadable = live_pid_records(uuid)
     if not held:
@@ -1731,6 +2110,9 @@ def prim_session_term(name: str) -> int:
     how = "SIGKILL was needed" if killed else "SIGTERM was enough" if signaled else "no signal sent"
     print(f"pid {pid} gone, {how}; claude rm {sid} exit {rc}: "
           f"{' '.join(out.split())[:200] or '(no output)'}")
+    if then_resume and rc == 0:
+        code, text = resume_session(name, row)
+        print(f"resume: {code} {' '.join(text.split())}")
     return 0 if rc == 0 else 1
 
 
@@ -1950,39 +2332,57 @@ def rm_flags(out: str) -> list[str]:
     return flags
 
 
-def cleanup_sessions(ledger: Path, fixtures: Path, log: list[str]) -> list[str]:
-    """Stop and remove every session the ledger says this run started, then their transcripts, but
-    only those under a project key derived from a fixture path. Each transcript is first copied into
-    the results directory (the ledger's) as transcript-<case>[-<plant>]-<session name>.jsonl."""
-    failed = []
-    sessions = ledger_sessions(ledger)
-    if not sessions:
+def cleanup_sessions(ledger: Path, fixtures: Path, starts: bool, accepted: dict[str, str],
+                     log: list[str]) -> list[str]:
+    """Stop and remove every session of this run, then their transcripts. The sessions come from
+    Claude Code's listing, so one whose record line is gone is still found, and a record line names
+    none that the listing does not show as this run's. STARTS: the case starts sessions. ACCEPTED
+    (uuid -> name) holds those seen as this run's, and gains every one found here; each one's
+    transcript is first copied into the results directory (the ledger's) as
+    transcript-<case>[-<plant>]-<session name>.jsonl."""
+    failed: list[str] = []
+    recorded = ledger_sessions(ledger)
+    if not (starts or recorded or accepted):
         return failed
     stop_wait = env_seconds("SEAM_PROBE_STOP_WAIT", 90)
-    for name, e in sessions.items():
+    try:
+        rows, why = listing(True), "the call failed"
+    except (Usage, OSError) as ex:
+        rows, why = None, str(ex)
+    if rows is None:
+        return [f"the agents listing could not be read ({why}), so no session was stopped or removed; "
+                "look with `claude agents --all` for names beginning seam-probe-"]
+    roots = root_texts(fixtures)
+    mine: list[tuple[str, dict]] = []
+    for row in rows:
+        name, under = session_name_of(row, ledger), row_under(row, roots)
+        if name and under:
+            mine.append((name, row))
+        elif name or under:
+            failed.append(by_hand(row))
+    for name, row in mine:
+        sid, uuid = str(row["id"]), str(row.get("sessionId") or "")
+        if UUID_RE.match(uuid):
+            accepted[uuid] = name
         try:
-            sid = e.get("id") or (find_row(e.get("display")) or {}).get("id")
-            if not sid:
-                failed.append(f"session {name}: no id to remove it by")
-                continue
             state, seen = liveness(sid)
             log.append(f"session {name} ({sid}): {state}: {seen}")
             if state == "gone":
                 continue
             if state in ("live", "unknown"):
                 claude("stop", sid)
-                ok, seen = confirm_stopped(sid, stop_wait, e.get("uuid"))
+                ok, seen = confirm_stopped(sid, stop_wait, uuid)
                 log.append(f"  stop {'confirmed' if ok else 'NOT confirmed'}: {seen}")
             p = claude("rm", sid)
             out = (p.stdout or "") + (p.stderr or "")
             log.append(f"  claude rm {sid}: exit {p.returncode}: {' '.join(out.split())}")
-            # The force values discard a worktree and its commits, so only for a session that ran in
-            # this run's fixture directory, whose worktrees are throwaway. A refusal can name a
-            # further flag once the first is passed, so retry while one names a flag or value not
-            # yet passed, up to RM_RETRIES times.
+            # The force values discard a worktree and its commits: this session ran in this run's
+            # fixture directory, whose worktrees are throwaway. A refusal can name a further flag
+            # once the first is passed, so retry while one names a flag or value not yet passed, up
+            # to RM_RETRIES times.
             passed: dict[str, str] = {}
             for _ in range(RM_RETRIES):
-                if not p.returncode or not inside(Path(e.get("cwd", "/")), fixtures):
+                if not p.returncode:
                     break
                 named = dict(zip(*[iter(rm_flags(out))] * 2))
                 if not named or all(passed.get(f) == v for f, v in named.items()):
@@ -1993,79 +2393,132 @@ def cleanup_sessions(ledger: Path, fixtures: Path, log: list[str]) -> list[str]:
                 out = (p.stdout or "") + (p.stderr or "")
                 log.append(f"  claude rm {sid} {' '.join(flags)}: exit {p.returncode}: {' '.join(out.split())}")
             if p.returncode:
-                failed.append(f"session {name}: claude rm exit {p.returncode}: {' '.join(out.split())[:200]}")
+                failed.append(f"session {name}: claude rm exit {p.returncode}: {' '.join(out.split())[:200]}; "
+                              f"look with `claude agents --all`, then: claude stop {sid} && claude rm {sid}")
         except (Usage, OSError) as ex:
-            failed.append(f"session {name}: {ex}")
+            failed.append(f"session {name}: {ex}; then: claude stop {sid} && claude rm {sid}")
+    found = {n for n, _ in mine} | set(accepted.values())
+    for name, e in recorded.items():
+        if not e.get("id") and name not in found:
+            failed.append(f"session {name}: no id to remove it by, and no row under the fixtures holds its name; "
+                          "look with `claude agents --all`")
+    return failed + clear_transcripts(ledger, fixtures, accepted, log)
+
+
+def clear_transcripts(ledger: Path, fixtures: Path, accepted: dict[str, str], log: list[str]) -> list[str]:
+    """Copy each accepted session's transcript into the results, then delete it: only for a full
+    UUID, only from a real folder directly under projects/ whose name is a fixture path's key."""
+    failed: list[str] = []
+    projects = claude_config_dir() / "projects"
     prefixes = {project_key(fixtures), project_key(fixtures.resolve())}
     results = ledger.parent
     label = ledger.name.removeprefix("ledger-").removesuffix(".jsonl")   # <case>[-<plant>]
-    names = {e.get("uuid", ""): n for n, e in sessions.items()}
-    for e in sessions.values():
-        for f in transcript_files(e.get("uuid", "")):
-            if not any(f.parent.name == k or f.parent.name.startswith(k + "-") for k in prefixes):
+    taken: dict[str, int] = {}
+    for uuid, name in list(accepted.items()):
+        if not UUID_RE.match(uuid):
+            continue
+        for f in transcript_files(uuid):
+            folder = f.parent
+            if not any(folder.name == k or folder.name.startswith(k + "-") for k in prefixes):
+                continue
+            side = f.with_suffix("")
+            odd = next((p for p in (folder, f, side) if p.is_symlink()), None)
+            if odd is not None or folder.parent != projects or not f.is_file():
+                why = link_advice(odd) if odd is not None else f"{f} is not a plain file; look at it"
+                failed.append(f"transcript {f.name} was left: {why}")
                 continue
             try:
-                side = f.with_suffix("")
                 # Kept first, in the run's results directory (local state, never committed): a
                 # case's reading often needs what the session did, and the original is deleted.
-                keep = results / f"transcript-{label}-{names[e.get('uuid', '')]}"
+                taken[name] = taken.get(name, 0) + 1
+                keep = results / f"transcript-{label}-{name}{'' if taken[name] == 1 else f'-{taken[name]}'}"
                 shutil.copyfile(f, keep.with_suffix(".jsonl"))
                 if side.is_dir():
-                    shutil.copytree(side, keep, dirs_exist_ok=True)
+                    shutil.copytree(side, keep, symlinks=True, dirs_exist_ok=True)
                 log.append(f"transcript kept: {keep.with_suffix('.jsonl')}")
                 f.unlink()
                 if side.is_dir():
                     shutil.rmtree(side)
-                log.append(f"transcript removed: {f.parent.name}/{f.name}")
+                log.append(f"transcript removed: {folder.name}/{f.name}")
             except OSError as ex:
-                failed.append(f"transcript {f.name}: {ex}")
+                failed.append(f"transcript {f.name}: {ex}; look at {f}")
     return failed
 
 
-def cleanup(ledger: Path, fixtures: Path, keep: bool) -> list[str]:
-    """Undo what the ledger records: a doubted fixture's .git first, since Claude Code and its hooks
-    may run git in a session's folder; then sessions (their removal runs hooks in the fixture
-    repositories), then fixtures, newest first. --keep leaves fixtures, never sessions. Returns the
-    steps that failed; what was done is written beside the ledger."""
+def cleanup(ledger: Path, fixtures: Path, keep: bool, case: dict, root_fd: int | None = None,
+            accepted: dict[str, str] | None = None) -> list[str]:
+    """Undo what one case made: a doubted fixture's .git first, since Claude Code and its hooks may
+    run git in a session's folder; then sessions (their removal runs hooks in the fixture
+    repositories), then the names the case lists, relative to the held root. --keep leaves fixtures,
+    never sessions. The record can only leave a listed name in place (`keep`) or choose which listed
+    fixture loses its .git early (`doubt`). Returns what stays; what was done is written beside the
+    ledger."""
     log: list[str] = []
     failed: list[str] = []
-    doubted = {e.get("path") for e in ledger_read(ledger) if e.get("kind") == "doubt"}
+    accepted = {} if accepted is None else accepted
+    names = declared_names([case])
+    paths = {str(fixtures / n): n for n in names}
 
-    def drop_doubted():
-        for path in sorted(doubted):
-            try:
-                drop_git(Path(path), fixtures)
-            except (Usage, OSError) as ex:
-                if f"doubt: {ex}" not in failed:
-                    failed.append(f"doubt: {ex}")
-    drop_doubted()
+    def recorded(kind: str) -> set[str]:
+        """The listed names that the record's lines of this kind name, compared as text."""
+        return {paths[str(e.get("path"))] for e in ledger_read(ledger)
+                if e.get("kind") == kind and str(e.get("path")) in paths}
+
+    fd = os.open(fixtures, DIR_FLAGS) if root_fd is None else root_fd
     try:
-        failed += cleanup_sessions(ledger, fixtures, log)
-    finally:
-        # Again, also on a second Ctrl-C: a session still running could have written one anew.
+        doubted = sorted(n for n in recorded("doubt") if names[n])
+
+        def drop_doubted():
+            for name in doubted:
+                try:
+                    drop_git(fd, fixtures, name)
+                except (Leftover, OSError) as ex:
+                    if f"doubt: {ex}" not in failed:
+                        failed.append(f"doubt: {ex}")
         drop_doubted()
-    entries = ledger_read(ledger)
-    kept = {e.get("path") for e in entries if e.get("kind") == "keep"}
-    if not keep:
-        for e in reversed(entries):
-            try:
-                if (e.get("kind") == "worktree" and e.get("repo") not in kept | doubted
-                        and Path(e["repo"]).exists()):
-                    git("worktree", "remove", "--force", e["path"], cwd=Path(e["repo"]))
-                elif e.get("kind") == "fixture" and e.get("path") not in kept:
-                    remove_fixture(Path(e["path"]), fixtures)
-                elif e.get("kind") == "file" and inside(Path(e["path"]), fixtures) and Path(e["path"]).is_file():
-                    Path(e["path"]).unlink()
-            except (Usage, OSError, KeyError) as ex:
-                failed.append(f"{e.get('kind')}: {ex}")
+        try:
+            starts = any(r != "none" for r in case.get("regimes", []))
+            failed += cleanup_sessions(ledger, fixtures, starts, accepted, log)
+        finally:
+            # Again, also on a Ctrl-C: a session still running could have written one anew.
+            drop_doubted()
+        if not keep:
+            kept = recorded("keep")
+            failed += remove_listed(fd, fixtures, {n: m for n, m in names.items() if n not in kept})
+    finally:
+        if root_fd is None:
+            os.close(fd)
     if log:
         with open(ledger.with_name(ledger.name.replace("ledger-", "cleanup-").replace(".jsonl", ".txt")), "a") as f:
             f.write("\n".join(log) + "\n")
     return failed
 
 
+def left_behind(fixtures: Path, root_fd: int | None, case: dict, accepted: dict[str, str]) -> None:
+    """What a second Ctrl-C leaves, printed. No call that could block again is made."""
+    lines = ["seam-probe: stopped by a second Ctrl-C; left behind:"]
+    for name in declared_names([case]):
+        try:
+            if root_fd is None:
+                os.lstat(fixtures / name)
+            else:
+                os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+        except OSError:
+            continue
+        lines.append(f"  {fixtures / name} (the next run of this suite removes it)")
+    lines.append("  any session of this run still listed: claude agents --all, names beginning seam-probe-; "
+                 "end each with claude stop ID && claude rm ID")
+    lines += [f"  the transcript of session {n}, if still there: {u}.jsonl under {claude_config_dir() / 'projects'}"
+              for u, n in accepted.items()]
+    print("\n".join(lines), file=sys.stderr, flush=True)
+
+
 class Interrupted(Exception):
-    pass
+    """A run stopped by Ctrl-C and cleaned up; `failed` is what the clean-up left."""
+
+    def __init__(self, failed: list[str] | None = None):
+        super().__init__()
+        self.failed = failed or []
 
 
 def person_terminal() -> int | None:
@@ -2122,54 +2575,86 @@ def kill_group(proc):
 
 
 def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir: Path,
-            fixtures: Path, keep: bool, caller_pwd: str, people: bool = False, arm: str | None = None) -> dict:
+            fixtures: Path, keep: bool, caller_pwd: str, people: bool = False, arm: str | None = None,
+            root_fd: int | None = None) -> dict:
     """Run one case script once. Returns its result record (without the seen-red reading).
     `people`: a person is at the terminal to answer prompts (--attended). `arm`: the one arm the
     script is asked to run (--arm), told to it as SEAM_PROBE_ARM; empty for every arm."""
     ledger = run_dir / f"ledger-{case['id']}{'-' + plant if plant else ''}.jsonl"
-    env = dict(os.environ)
-    env.update({"SEAM_PROBE": str(Path(sys.argv[0]).resolve()), "SEAM_PROBE_RUN": str(ledger),
-                "SEAM_PROBE_CASE": case["id"], "SEAM_PROBE_REGIME": regime,
-                "SEAM_PROBE_PLANT": plant or "", "SEAM_PROBE_ARM": arm or "", "SEAM_PROBE_FIXTURES": str(fixtures),
-                "SEAM_PROBE_SUITE_DIR": str(suite_dir), "SEAM_PROBE_CALLER_PWD": caller_pwd})
-    env.pop("CLAUDECODE", None)
-    env.pop("SEAM_PROBE_TTY_FD", None)
-    env.pop("SEAM_PROBE_ATTENDED", None)
-    timeout = script_timeout(case, people)
-    if people:
-        env["SEAM_PROBE_ATTENDED"] = "1"
-        with open(ledger, "a") as f:
-            f.write(json.dumps({"kind": "attended", "factor": attended_factor()}) + "\n")
+    import tempfile
+    accepted: dict[str, str] = {}
+    proc, out, rc, note = None, None, None, ""
     t0 = datetime.now(timezone.utc)
-    rc, note = None, ""
-    # The script gets its own session, so a timeout can kill its whole process group, and with it
-    # no controlling terminal: the person's terminal, where there is one, is handed down for
-    # `manual`. A terminal that is not the script's controlling one stops no reader with SIGTTIN.
-    tty_fd = person_terminal()
-    if tty_fd is not None:
-        env["SEAM_PROBE_TTY_FD"] = str(tty_fd)
+    # A file with no name, so no session can write it: the primitives tell the run through it which
+    # sessions they saw as its own.
+    seen = tempfile.TemporaryFile()
+
+    def stop_script():
+        nonlocal out
+        if proc is not None and out is None:
+            kill_group(proc)
+            out, _ = proc.communicate()
+
+    def finish() -> list[str]:
+        seen.seek(0)
+        for line in seen.read().decode(errors="replace").splitlines():
+            try:
+                uuid, name = json.loads(line)
+                if ID_RE.match(name):
+                    accepted[uuid] = name
+            except (ValueError, TypeError):
+                pass
+        return cleanup(ledger, fixtures, keep, case, root_fd, accepted)
+
+    # One guarded block, so that a Ctrl-C while folders are made, while the script runs or during
+    # the clean-up still cleans up. A second one stops there, and says what is left.
     try:
-        proc = subprocess.Popen(["bash", str(suite_dir / case["script"])], cwd=run_dir, env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                start_new_session=True, pass_fds=(tty_fd,) if tty_fd is not None else ())
-    finally:
+        env = dict(os.environ)
+        env.update({"SEAM_PROBE": str(Path(sys.argv[0]).resolve()), "SEAM_PROBE_RUN": str(ledger),
+                    "SEAM_PROBE_CASE": case["id"], "SEAM_PROBE_REGIME": regime,
+                    "SEAM_PROBE_PLANT": plant or "", "SEAM_PROBE_ARM": arm or "", "SEAM_PROBE_FIXTURES": str(fixtures),
+                    "SEAM_PROBE_SUITE_DIR": str(suite_dir), "SEAM_PROBE_CALLER_PWD": caller_pwd,
+                    "SEAM_PROBE_SEEN_FD": str(seen.fileno())})
+        env.pop("CLAUDECODE", None)
+        env.pop("SEAM_PROBE_TTY_FD", None)
+        env.pop("SEAM_PROBE_ATTENDED", None)
+        timeout = script_timeout(case, people)
+        if people:
+            env["SEAM_PROBE_ATTENDED"] = "1"
+            with open(ledger, "a") as f:
+                f.write(json.dumps({"kind": "attended", "factor": attended_factor()}) + "\n")
+        # The script gets its own session, so a timeout can kill its whole process group, and with it
+        # no controlling terminal: the person's terminal, where there is one, is handed down for
+        # `manual`. A terminal that is not the script's controlling one stops no reader with SIGTTIN.
+        tty_fd = person_terminal()
         if tty_fd is not None:
-            os.close(tty_fd)
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-        rc = proc.returncode
-    except subprocess.TimeoutExpired:
-        kill_group(proc)
-        out, _ = proc.communicate()
-        note = f"the case script ran past {timeout:g}s and was stopped"
+            env["SEAM_PROBE_TTY_FD"] = str(tty_fd)
+        try:
+            proc = subprocess.Popen(["bash", str(suite_dir / case["script"])], cwd=run_dir, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                    start_new_session=True,
+                                    pass_fds=(seen.fileno(), *(() if tty_fd is None else (tty_fd,))))
+        finally:
+            if tty_fd is not None:
+                os.close(tty_fd)
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            stop_script()
+            note = f"the case script ran past {timeout:g}s and was stopped"
+        (run_dir / f"output-{case['id']}{'-' + plant if plant else ''}.txt").write_text(out or "")
+        verdicts = [e for e in ledger_read(ledger) if e.get("kind") == "verdict"]
+        failed = finish()
     except KeyboardInterrupt:
-        kill_group(proc)
-        proc.communicate()
-        cleanup(ledger, fixtures, keep)
-        raise Interrupted()
-    (run_dir / f"output-{case['id']}{'-' + plant if plant else ''}.txt").write_text(out or "")
-    verdicts = [e for e in ledger_read(ledger) if e.get("kind") == "verdict"]
-    failed = cleanup(ledger, fixtures, keep)
+        try:
+            stop_script()
+            raise Interrupted(finish())
+        except KeyboardInterrupt:
+            left_behind(fixtures, root_fd, case, accepted)
+            raise Interrupted()
+    finally:
+        seen.close()
     if note or not verdicts:
         verdicts = [{"arm": None, "verdict": "INCONCLUSIVE",
                      "reason": note or f"the case script gave no verdict (exit {rc})"}]
@@ -2529,6 +3014,21 @@ def refuse_leftover_sessions(suite: str) -> None:
                     + "; nothing was started. Remove it from a directory that exists:\n  " + "\n  ".join(found))
 
 
+def clear_stale(root_fd: int, fixtures: Path, data: dict) -> list[str]:
+    """Remove every name the suite lists, before its first case: what a killed run left. Under the
+    lock, so no other run of the suite is using one. A Ctrl-C here starts the removal again."""
+    names = declared_names(data["case"])
+    try:
+        return remove_listed(root_fd, fixtures, names)
+    except KeyboardInterrupt:
+        try:
+            left = remove_listed(root_fd, fixtures, names)
+        except KeyboardInterrupt:
+            left_behind(fixtures, root_fd, {"folders": list(names)}, {})
+            raise Interrupted()
+        raise Interrupted(left)
+
+
 def cmd_run(args, vers: dict | None = None) -> int:
     caller = read_caller_dir(args.suite)
     check_state_root()
@@ -2545,8 +3045,14 @@ def cmd_run(args, vers: dict | None = None) -> int:
         plan.append(f"  {c['id']:<22} {regime:<10} ~{c['minutes']} min{'  heavy' if c.get('heavy') else ''}  {c['question']}")
     refuse_in_session([r for _, r in chosen])
     refuse_managed_only([r for _, r in chosen], args.attended)
-    if any(r != "none" for _, r in chosen):
-        refuse_leftover_sessions(args.suite)
+    with held_root(args.suite) as root_fd:
+        if any(r != "none" for _, r in chosen):
+            refuse_leftover_sessions(args.suite)
+        return run_cases(args, vers, root_fd, caller, suite_dir, data, chosen, plan)
+
+
+def run_cases(args, vers: dict | None, root_fd: int, caller: str, suite_dir: Path, data: dict,
+              chosen: list[tuple[dict, str]], plan: list[str]) -> int:
     fixtures = fixture_root(args.suite)
     state, holder = slot_state(args.slot_holder)
     lines = [f"seam-probe run {args.suite}: {len(chosen)} case(s){f', arm {args.arm} only' if args.arm else ''}", *plan,
@@ -2557,13 +3063,17 @@ def cmd_run(args, vers: dict | None = None) -> int:
     run_dir = new_run_dir(args.suite)
     records, codes = [], []
     try:
+        stale = clear_stale(root_fd, fixtures, data)
         for c, regime in chosen:
             if c.get("heavy") and state == "other":
                 rec = {"case": c["id"], "regime": regime, "plant": None, "exit": None, "cleanup_failed": [],
                        "arms": [{"arm": None, "verdict": "SKIPPED",
                                  "reason": f"heavy, and the timing slot is held by {holder or 'another session'}"}]}
             else:
-                rec = run_one(suite_dir, c, regime, None, run_dir, fixtures, args.keep, caller, args.attended, args.arm)
+                rec = run_one(suite_dir, c, regime, None, run_dir, fixtures, args.keep, caller, args.attended, args.arm,
+                              root_fd)
+            rec["cleanup_failed"] = stale + rec["cleanup_failed"]
+            stale = []
             for a in rec["arms"]:
                 shown = a["verdict"]
                 if shown == "PASS":
@@ -2576,8 +3086,10 @@ def cmd_run(args, vers: dict | None = None) -> int:
                 a["shown"] = shown
                 codes.append(VERDICT_EXIT[shown])
             records.append(rec)
-    except Interrupted:
+    except Interrupted as stopped:
         print("interrupted; what the stopped case created was removed", file=sys.stderr)
+        for left in stopped.failed:
+            print(f"CLEANUP-FAILED {left}", file=sys.stderr)
         write_outputs(run_dir, args.suite, records, vers, fixtures, "run")
         return 130
     write_outputs(run_dir, args.suite, records, vers, fixtures, "run")
@@ -2604,8 +3116,14 @@ def cmd_red(args, vers: dict | None = None) -> int:
         raise Usage(f"case {c['id']} does not run in the {regime} regime")
     refuse_in_session([regime])
     refuse_managed_only([regime], args.attended)
-    if regime != "none":
-        refuse_leftover_sessions(args.suite)
+    with held_root(args.suite) as root_fd:
+        if regime != "none":
+            refuse_leftover_sessions(args.suite)
+        return run_plants(args, vers, root_fd, caller, suite_dir, data, c, plants, regime)
+
+
+def run_plants(args, vers: dict | None, root_fd: int, caller: str, suite_dir: Path, data: dict, c: dict,
+               plants: list[dict], regime: str) -> int:
     fixtures = fixture_root(args.suite)
     if c.get("heavy"):
         # A plant run of a heavy case is as heavy as its run, so it waits for the slot the same way.
@@ -2621,8 +3139,12 @@ def cmd_red(args, vers: dict | None = None) -> int:
     run_dir = new_run_dir(args.suite)
     records, codes = [], []
     try:
+        stale = clear_stale(root_fd, fixtures, data)
         for p in plants:
-            rec = run_one(suite_dir, c, regime, p["id"], run_dir, fixtures, args.keep, caller, args.attended, args.arm)
+            rec = run_one(suite_dir, c, regime, p["id"], run_dir, fixtures, args.keep, caller, args.attended, args.arm,
+                          root_fd)
+            rec["cleanup_failed"] = stale + rec["cleanup_failed"]
+            stale = []
             reading = red_reading(rec, p)
             rec["reading"], rec["plant_arm"] = reading, p.get("arm")
             if reading == "RED":
@@ -2634,7 +3156,9 @@ def cmd_red(args, vers: dict | None = None) -> int:
             else:
                 codes.append(VERDICT_EXIT.get(reading, EXIT_UNKNOWN))
             records.append(rec)
-    except Interrupted:
+    except Interrupted as stopped:
+        for left in stopped.failed:
+            print(f"CLEANUP-FAILED {left}", file=sys.stderr)
         write_outputs(run_dir, args.suite, records, vers, fixtures, "red")
         return 130
     write_outputs(run_dir, args.suite, records, vers, fixtures, "red")
@@ -2811,6 +3335,8 @@ def main(argv: list[str]) -> int:
     q = fs.add_parser("doubt"); q.add_argument("path")
     q = fs.add_parser("drop-git"); q.add_argument("path")
     q = fs.add_parser("settings"); q.add_argument("path"); q.add_argument("json")
+    for verb in ("folder", "remove"):
+        q = fs.add_parser(verb); q.add_argument("names", nargs="+")
     p = sub.add_parser("evidence"); es = p.add_subparsers(dest="what", required=True)
     q = es.add_parser("no-symlink"); q.add_argument("root"); q.add_argument("rel")
     q = es.add_parser("path"); q.add_argument("path"); q.add_argument("--root")
@@ -2845,6 +3371,8 @@ def main(argv: list[str]) -> int:
         q.add_argument("prompt")
     for verb in ("stop", "rm", "process", "term"):
         q = ss.add_parser(verb); q.add_argument("name")
+        if verb == "term":
+            q.add_argument("--then-resume", action="store_true")
     q = ss.add_parser("resume"); q.add_argument("name"); q.add_argument("--prompt")
     p = sub.add_parser("prompt"); p.add_argument("--background", action="store_true"); p.add_argument("--notified")
     p.add_argument("keys", nargs="*")
@@ -2866,7 +3394,9 @@ def main(argv: list[str]) -> int:
                     case "worktree": return prim_fixture_worktree(a.repo, a.name, a.path)
                     case "keep": return prim_fixture_keep(a.path)
                     case "doubt": return prim_fixture_doubt(a.path)
-                    case "drop-git": drop_git(Path(a.path), fixtures_dir()); return 0
+                    case "drop-git": return prim_fixture_drop_git(a.path)
+                    case "folder": return prim_fixture_folder(a.names, True)
+                    case "remove": return prim_fixture_folder(a.names, False)
                     case "settings": return prim_fixture_settings(a.path, a.json)
             case "evidence":
                 match a.what:
@@ -2893,7 +3423,7 @@ def main(argv: list[str]) -> int:
                     case "resume": return prim_session_resume(a.name, a.prompt)
                     case "rm": return prim_session_rm(a.name)
                     case "process": return prim_session_process(a.name)
-                    case "term": return prim_session_term(a.name)
+                    case "term": return prim_session_term(a.name, a.then_resume)
             case "prompt": return prim_prompt(a.keys, a.background, a.notified)
             case "manual": return prim_manual(a.text)
             case "verdict": return prim_verdict(a.verdict, " ".join(a.reason), a.arm)

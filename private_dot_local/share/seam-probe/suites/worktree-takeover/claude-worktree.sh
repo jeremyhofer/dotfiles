@@ -80,7 +80,7 @@ base=$("$git" -C "$repo" rev-parse HEAD)
 
 plugins=""
 [ "$plant" = plugin-off ] && plugins=',"enabledPlugins":{"worktrunk@worktrunk":false}'
-settings=$("$sp" fixture settings "$SEAM_PROBE_FIXTURES/wtc-session-settings.json" \
+settings=$("$sp" fixture settings "$SEAM_PROBE_FIXTURES/wtc-launch/session-settings.json" \
   "{\"env\":{\"WORKTRUNK_WORKTREE_PATH\":\"$d1_template\"}$plugins}") \
   || { all INCONCLUSIVE "the session's settings file could not be written"; exit 0; }
 prompt=$("$sp" prompt own grant refuse done "grant=$grant" "refuse=$refuse") \

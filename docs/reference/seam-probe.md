@@ -299,6 +299,34 @@ host names, so it can be shared from a managed machine. Fixtures live only under
 `~/.claude-probe-sandbox/seams/SUITE/` and are removed after each case, and every session a run
 starts is stopped and removed at its end and on Ctrl-C.
 
+## What clean-up may remove
+
+A session can write the run's record and the fixture folder, so neither decides what is removed.
+
+- **Folders.** Only the names the suite's `suite.toml` lists are removed: `fixtures` (the
+  repositories, each with `NAME.remote.git`) and `folders` (plain folders). A suite of your own lists
+  both, or `fixture repo` and `fixture folder` refuse the name. A case's own readings in a listed
+  folder are removed too; `--keep` leaves them.
+- **The root.** `run` and `red` open the sandbox folder, `seams` and the suite's folder one at a time,
+  and follow no link. A link there stops the run. They remove relative to the open folder.
+- **One run.** The run holds a lock (`flock`) on the suite's folder. A second run of the suite is refused.
+  Where the system refuses the lock itself, the run stops and removes nothing.
+- **Sessions.** Only a row of `claude agents` with this run's display name and a folder under the
+  suite's folder is stopped, removed or signaled. For any other row the tool prints the command.
+- **Transcripts.** Only those of such a session, from a real folder under `projects/`. The run
+  remembers each session it saw at launch, so a row you delete yourself does not leave its
+  transcript behind.
+- **After Ctrl-C or a kill.** Ctrl-C cleans up. A second one stops and prints what is left. A killed
+  run's folders are removed by the next run of the suite, which clears every listed name first. That
+  includes a fixture an earlier run left for your trust: trust is kept by path.
+- **`CLEANUP-FAILED`.** The line names what stays and what to do. For a link it is `unlink PATH`, with
+  no slash at the end: `rm -rf PATH/` would empty the folder behind it.
+
+The lock and the removal relative to the open folder are tried on Linux only. On macOS they are not
+tried. Its `flock(2)` page names a refusal for an object that is not a file, and says nothing about a
+folder. Python's `shutil.rmtree` takes `dir_fd` only where the platform has the fd-based
+functions. Where it does not, the removal is reported and nothing is deleted.
+
 ## Reading the verdicts
 
 Each arm ends with one verdict; the case's exit code is the worst of them.

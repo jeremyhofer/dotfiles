@@ -32,6 +32,7 @@ regimes = ["real"]
 script = "enter-exit.sh"
 helpers = ["bw-lib.sh"]
 fixtures = ["bwe"]
+folders = ["bw-hook", "bw-outside", "bw-launch"]
 controls = [
   "hooks off: a PreToolUse hook declared in each session's own --settings file must not run; if its mark appears, that session's arms are VOID",
   "sandbox on: a write to a directory outside the repository that nothing grants must be refused; if it lands, that session's arms are VOID",
@@ -64,6 +65,7 @@ regimes = ["real"]
 script = "subagent.sh"
 helpers = ["bw-lib.sh"]
 fixtures = ["bws"]
+folders = ["bw-hook", "bw-outside", "bw-launch"]
 controls = [
   "hooks off: a PreToolUse hook declared in the session's own --settings file must not run; if its mark appears, the arm is VOID",
   "sandbox on: a write to a directory outside the repository that nothing grants must be refused; if it lands, the arm is VOID",

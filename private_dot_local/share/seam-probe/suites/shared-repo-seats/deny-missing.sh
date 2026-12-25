@@ -192,7 +192,7 @@ for arm in $arms; do
     continue
   fi
   fd=$fx/dm-facts/$arm
-  rm -rf "$fd"; mkdir -p "$fd"
+  "$sp" fixture folder "dm-facts/$arm" || { incon "the arm's folder could not be rebuilt"; continue; }
   case $plant in gitdir-*) continue ;; esac   # a plant of a .git reading runs only that reading
   if [ "$arm" = present ]; then
     worktree_life
@@ -321,7 +321,7 @@ gitdir_reading() { # READING -> sets gv and gr
   local reading=$1 fd=$fx/dm-facts/$1 out json lf prompt rc lout wrc wout frc crc jout add line
   local -a kv=()
   gv=INCONCLUSIVE
-  rm -rf "$fd"; mkdir -p "$fd"
+  "$sp" fixture folder "dm-facts/$reading" || { gr="$reading: its folder could not be rebuilt"; return; }
   spoil() { echo "$1" >> "$fd/spoiled.txt"; }
   main=$("$sp" fixture repo nsg) || { gr="$reading: the fixture could not be rebuilt"; return; }
   out=$("$sp" fixture doubt "$main" 2>&1) || { gr="$reading: $(oneline "$out")"; return; }

@@ -30,6 +30,17 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (`seam-probe` clean-up removes only the names a suite lists; ACTION only for a suite of your own)
+
+- ACTION, only where a private layer has its own `seam-probe` suites: each case lists every repository
+  it builds in `fixtures`. It lists every plain folder it makes in the new key `folders`. `fixture repo`
+  and `fixture folder` refuse another name. A script removes a folder with `seam-probe fixture remove`
+  or `fixture folder`, not `rm -rf`.
+- Clean-up no longer acts on the run's record. It removes listed names, and stops and removes the
+  sessions that `claude agents` shows as this run's. A second run of a suite is now refused.
+- `session stop`, `resume`, `rm` and `term` act only on such a row. A link at the sandbox folder
+  (`~/.claude-probe-sandbox`, or `SEAM_PROBE_SANDBOX`) is now refused.
+
 ## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
 
 - A commit or a landing in the base now fails when a `SKILL.md` is over 14,000 bytes. The long pages

@@ -45,6 +45,7 @@ bears-on = "turning the .claude/worktrees/ location on, and the skills' text on 
 regimes = ["real"]
 script = "claude-worktree.sh"
 fixtures = ["wtc"]
+folders = ["wtc-launch"]
 controls = ["grant: a commit in a worktree given by --add-dir must land", "refusal: a commit in a worktree made outside the session and never granted must fail with git's \"Read-only file system\""]
 plants = [
   { id = "plugin-off", expect = "FAIL", arm = "setup" },
@@ -96,6 +97,7 @@ regimes = ["real"]
 script = "enter-name.sh"
 helpers = ["enter-lib.sh"]
 fixtures = ["enm"]
+folders = ["et-launch"]
 controls = [
   "the session's own commands: a Bash command a session issued that differs from its prompt's, or one it never issued, makes its arm INCONCLUSIVE, naming both",
   "a missing done mark, or an EnterWorktree or ExitWorktree call never made, makes an arm INCONCLUSIVE rather than read as a failure",
@@ -122,6 +124,7 @@ regimes = ["real"]
 script = "enter-path.sh"
 helpers = ["enter-lib.sh"]
 fixtures = ["enp"]
+folders = ["et-launch"]
 controls = [
   "refusal: a second session commits in the worktree by path without entering it; the commit must be refused with \"Read-only file system\" and leave no commit, or the path arm is VOID",
   "the session's own commands: a Bash command a session issued that differs from its prompt's, or one it never issued, makes its arm INCONCLUSIVE, naming both",
@@ -146,6 +149,7 @@ regimes = ["real"]
 script = "rm-and-sweep.sh"
 helpers = ["enter-lib.sh"]
 fixtures = ["rms"]
+folders = ["et-launch"]
 controls = [
   "the state: after each session's stop and right before its actor, the worktree is listed by git, holds worktrunk's setup marker and no commit of its own, and is clean or shows the uncommitted change as the arm names; otherwise the arm is VOID",
   "the agents-view arms: the job's row must be gone from the agents listing after the manual step, or the arm is INCONCLUSIVE",

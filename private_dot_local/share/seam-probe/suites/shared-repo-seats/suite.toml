@@ -13,6 +13,7 @@ bears-on = "where the base declares sandbox grants for seats that share a reposi
 regimes = ["real"]
 script = "nested-grants.sh"
 fixtures = ["nsg"]
+folders = ["nsg-launch", "nsg-targets"]
 controls = [
   "ungranted: a path no layer grants must refuse every seat's write in both arms",
   "the seat's own commands: a session whose done mark is missing, or whose write was never issued as written, makes the case INCONCLUSIVE rather than read as refused",
@@ -45,6 +46,7 @@ regimes = ["real"]
 script = "overlap-lists.sh"
 helpers = ["overlap.py"]
 fixtures = ["ovl"]
+folders = ["ovl-launch", "overlap-scratch"]
 controls = [
   "ctl: a folder in none of the lists must be readable by the same session; if it is not, the arm is VOID, since an unreadable folder then says nothing about the lists",
   "the session's own commands: a command never issued as written, or with no result, makes the arm INCONCLUSIVE; a permission rule stopping one makes it DENIED; a done mark that is missing, or a Write or Edit tool call, makes it INCONCLUSIVE",
@@ -78,7 +80,8 @@ bears-on = "whether the fleet's launcher may add a denyWrite for a repository's 
 regimes = ["real"]
 script = "deny-missing.sh"
 helpers = ["denymissing.py"]
-fixtures = ["nsg"]
+fixtures = ["nsg", "dmx", "dme", "dml", "dmp"]
+folders = ["dm-launch", "dm-facts"]
 controls = [
   "new: a missing path under the same .git folder that no list denies must be created by the session, with its content, read from outside; if not, the arm is VOID, since a refused write then says nothing about the deny",
   "denied: an existing file in denyWrite must refuse the session's write, its content unchanged; if not, the arm is VOID, since the deny list is not in force",

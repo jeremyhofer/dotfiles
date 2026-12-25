@@ -170,14 +170,20 @@ classify header "$record" --case attached-stop --plant "$plant" --arms "$arms" \
 stop_and_watch() { # ARM
   local a=$1 rc=0 out base t_stop el n lr pr_rc proc tr lst rargs
   [ -z "$(getv res_$a)" ] || return 0   # already unmeasured: nothing to stop
-  out=$("$sp" session term "$a") || rc=$?
-  rargs=()
+  # A respawn plant has the stop itself resume the session: once `claude rm` took the row, no verb
+  # acts on it, so only the call that saw the row can.
+  local again=''
   if { [ "$plant" = respawn ] && [ "$a" = terminal ]; } || { [ "$plant" = control-respawn ] && [ "$a" = control ]; }; then
-    if [ "$rc" -eq 0 ]; then
-      rrc=0; rout=$("$sp" session resume "$a") || rrc=$?
-      rargs=(--resume "$rrc@$(oneline "$rout")")
-    fi
+    again=--then-resume
   fi
+  out=$("$sp" session term "$a" $again) || rc=$?
+  rargs=()
+  case $out in
+    *$'\nresume: '*)
+      local res=${out##*$'\nresume: '}
+      out=${out%$'\nresume: '*}
+      rargs=(--resume "${res%% *}@$(oneline "${res#* }")") ;;
+  esac
   base=""
   [ "$rc" -ne 0 ] || base=$(tlines "$(getv uuid_$a)")
   classify stop "$record" --arm "$a" --rc "$rc" --out "$out" --base "$base" ${rargs[@]+"${rargs[@]}"}

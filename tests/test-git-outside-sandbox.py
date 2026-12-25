@@ -100,8 +100,8 @@ OPEN = {
     "sets core.fsmonitor=false": "fleet-repo",
     "its `log`, `ls-files` and `status` read the checkouts of the fleet and its registers": "fleet-readout register",
     "its `status` and `ls-files` read worktrees": "worktree-removable",
-    "its clean-up DELETES the worktrees that a record names, and a session can write that record: look at the "
-    "folders before you start it": "seam-probe",
+    "it makes and reads git repositories in its fixture folder, which its sessions write, and `claude` and `wt` "
+    "run git there too": "seam-probe",
 }
 # The git calls of each tool in OTHERS and OPEN, as their verbs (held_calls). A change here is a new
 # judgement of the tool: read the call, and see that the reason above still holds for it.
@@ -153,8 +153,7 @@ HELD = {
         "worktree",
     "sandbox-route-scan": "config",
     "seam-probe":
-        "? ? ? ? ? ? ? ? agents check config git log rev-parse rev-parse rm rm rm stop stop worktree worktree "
-        "worktree",
+        "? ? ? ? ? ? ? ? agents check config git log rev-parse rev-parse rm rm rm stop stop worktree worktree",
     "skill-externals-sync": "clone git rev-parse",
     "suite-map": "rev-parse",
     "typo-lint": "diff rev-parse rev-parse",

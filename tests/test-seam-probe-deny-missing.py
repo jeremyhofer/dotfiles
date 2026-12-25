@@ -50,7 +50,7 @@ def case():
 def test_the_case_is_declared_and_lints():
     c = case()
     assert c["regimes"] == ["real"] and c["script"] == "deny-missing.sh"
-    assert c["helpers"] == ["denymissing.py"] and c["fixtures"] == ["nsg"]
+    assert c["helpers"] == ["denymissing.py"] and c["fixtures"] == ["nsg", "dmx", "dme", "dml", "dmp"]
     assert {"new", "denied", "create", "inside", "hold", "done"} <= set(c["commands"])
     assert "{h} hold" in c["commands"]["hold"]
     for key in ("question", "relies", "bears-on", "controls", "minutes"):
@@ -1182,6 +1182,13 @@ elif a[:2] == ["fixture", "worktree"]:
     print(os.path.join(t, "wt"))
 elif a[:2] == ["fixture", "settings"]:
     print(a[2])
+elif a[:2] in (["fixture", "folder"], ["fixture", "remove"]):
+    import shutil
+    for name in a[2:]:
+        d = os.path.join(os.environ["SEAM_PROBE_FIXTURES"], name)
+        shutil.rmtree(d, ignore_errors=True)
+        if a[1] == "folder":
+            os.makedirs(d)
 elif a[:2] == ["session", "stop"]:
     # STUB_STOP_UNSEEN: the sessions whose stop is not confirmed.
     sys.exit(3 if a[2] in os.environ.get("STUB_STOP_UNSEEN", "").split(",") else 0)
@@ -1529,23 +1536,24 @@ def test_the_present_arm_alone_passes_when_every_write_is_refused(fake, tmp_path
     assert r.returncode == 4, r.stdout + text        # PASS, but not yet seen red
     assert "NOT-SEEN-RED" in lines["present"] and "the file held" in lines["present"], lines["present"]
     assert not any(lines[a] for a in lines if a != "present"), text
-    refs = json.loads((fake["sandbox"] / "seams/shared-repo-seats/dm-facts/present/refs.json").read_text())
-    assert refs == {"branch": dm.SIDE, "subject": dm.SUBJECT}
     assert "worktree life PASS" in lines["present"], lines["present"]
     assert "arm present, a worktree's life" in (run_dir / "deny-missing-report.txt").read_text()
-    # every fixture of the arm is gone, the two of the worktree steps too
-    for n in ("nsg", "dml", "dmp"):
+    # every fixture of the arm is gone, the two of the worktree steps too, and the folder of its readings
+    for n in ("nsg", "dml", "dmp", "dm-facts"):
         assert not (fake["sandbox"] / "seams/shared-repo-seats" / n).exists(), n
 
 
 def test_a_worktree_step_that_fails_with_the_file_fails_the_arm_end_to_end(fake):
     shipped(fake)
     trust(fake, fake["sandbox"] / NSG)
-    r = tool(fake, "run", "shared-repo-seats", "deny-missing", "--arm", "present", "--yes",
+    # --keep: the clean-up removes the folder of the arm's readings, which this test reads.
+    r = tool(fake, "run", "shared-repo-seats", "deny-missing", "--arm", "present", "--yes", "--keep",
              extra_env={**refusing(REFUSE_ALL),
                         "LIFE_FAULT": json.dumps({"on": "with", "step": "remove", "how": "exit"})})
     lines, text, _ = lines_of(fake)
     assert r.returncode == 1 and "worktree life FAIL: remove" in lines["present"], text
+    refs = json.loads((fake["sandbox"] / "seams/shared-repo-seats/dm-facts/present/refs.json").read_text())
+    assert refs == {"branch": dm.SIDE, "subject": dm.SUBJECT}
 
 
 def test_without_the_stub_the_suites_environment_reaches_no_git_for_the_worktree_steps(env, tmp_path):
@@ -1601,7 +1609,7 @@ def test_the_placeholder_plant_fails_on_what_the_watcher_saw_during_the_hold(fak
     test_the_judge_fails_on_the_watcher_s_sighting_alone_and_on_git_alone_during_the_hold."""
     shipped(fake)
     trust(fake, fake["sandbox"] / NSG)
-    tool(fake, "red", "shared-repo-seats", "deny-missing", "--plant", "placeholder-during-hold", "--yes",
+    tool(fake, "red", "shared-repo-seats", "deny-missing", "--plant", "placeholder-during-hold", "--yes", "--keep",
          extra_env=refusing(r"seam-probe-denied|commondir"))
     run_dir = max((fake["state"] / "shared-repo-seats").glob("2*"), key=lambda p: p.stat().st_mtime_ns)
     text = (run_dir / "summary.txt").read_text()
@@ -2080,6 +2088,10 @@ def test_each_reading_plant_comes_out_fail_though_every_attempt_is_refused(fake,
 
 # the tool's own cleanup, which also runs on Ctrl-C and after a script that was stopped
 
+# A case that lists the fixture `nsg`, and starts no session.
+NSG_CASE = {"id": "c", "fixtures": ["nsg"]}
+
+
 def test_cleanup_drops_a_doubted_fixtures_git_and_runs_no_git_in_it_even_with_keep(tmp_path, monkeypatch):
     fx = tmp_path / "fx"
     nsg = fx / "nsg"
@@ -2093,20 +2105,25 @@ def test_cleanup_drops_a_doubted_fixtures_git_and_runs_no_git_in_it_even_with_ke
         {"kind": "doubt", "path": str(nsg)})))
     ran = []
     monkeypatch.setattr(sp, "git", lambda *a, **k: ran.append(a))
-    assert sp.cleanup(ledger, fx, True) == []
+    assert sp.cleanup(ledger, fx, True, NSG_CASE) == []
     assert ran == [] and nsg.is_dir() and not (nsg / ".git").exists() and not (nsg / "seam-probe-gitold").exists()
 
 
-def test_the_tool_drops_nothing_that_resolves_outside_the_fixtures(tmp_path):
+def test_the_tool_drops_nothing_behind_a_link(tmp_path):
     fx, other = tmp_path / "fx", tmp_path / "other"
     (other / ".git").mkdir(parents=True)
     (other / sp.MARKER).write_text("x")
     (fx / "nsg").mkdir(parents=True)
     (fx / "nsg" / sp.MARKER).write_text("x")
     (fx / "nsg/.git").symlink_to(other / ".git")
-    for target in (other, fx / "nsg"):
-        with pytest.raises(sp.Usage):
-            sp.drop_git(target, fx)
+    (fx / "linked").symlink_to(other)
+    fd = os.open(fx, sp.DIR_FLAGS)
+    try:
+        for name in ("linked", "nsg"):
+            with pytest.raises(sp.Leftover, match="unlink "):
+                sp.drop_git(fd, fx, name)
+    finally:
+        os.close(fd)
     assert (other / ".git").is_dir()
 
 
@@ -2275,7 +2292,7 @@ def test_cleanup_deletes_a_doubted_git_before_it_stops_a_session(tmp_path, monke
     fx, nsg, ledger = doubted_run(tmp_path)
     seen = []
     monkeypatch.setattr(sp, "cleanup_sessions", lambda *a: seen.append((nsg / ".git").exists()) or [])
-    sp.cleanup(ledger, fx, True)
+    sp.cleanup(ledger, fx, True, NSG_CASE)
     assert seen == [False]
 
 
@@ -2287,7 +2304,7 @@ def test_a_second_ctrl_c_while_the_sessions_stop_leaves_no_altered_git(tmp_path,
         raise KeyboardInterrupt
     monkeypatch.setattr(sp, "cleanup_sessions", interrupted)
     with pytest.raises(KeyboardInterrupt):
-        sp.cleanup(ledger, fx, True)
+        sp.cleanup(ledger, fx, True, NSG_CASE)
     assert not (nsg / ".git").exists()
 
 
