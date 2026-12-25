@@ -77,6 +77,13 @@ slow test-apply-suites.py
 slow test-fleet-canonicals.py test-fleet-canonicals-requests.py
 # 82 s, 76 s
 slow test-overlay-doctor.sh test-claude-context-probe-fleet.sh
+# Declared before its first timed run, so that the commit hook runs it, and with it a real apply, only
+# when its own file is staged. Not critical: a failure stops no commit, launch or apply. A run that the
+# guard refuses takes seconds, so `nightly` there may print that this declaration measured fast.
+slow test-scratch-apply.py
+# The run after an apply and the nightly run have no sandbox: tests/apply-suites.py says so with this,
+# and the suite then passes with its real apply left out. Anywhere else that leaves it out, it fails.
+env test-scratch-apply.py DOTFILES_SCRATCH_APPLY_LEFT_OUT
 # Slow on the Mac only: 447 s in the home Mac's pre-apply run of 2026-11-30, where each pressure sample
 # waits on two of `top`'s samples; 26 s on the workstation, so `nightly` there prints one line
 # saying this declaration measured fast. That line is expected.
@@ -402,6 +409,12 @@ test-mutant-text-check.py           private_dot_local/bin/executable_mutant-text
 test-skip-skills.sh                 dot_config/fleet/toolchain.toml .chezmoiignore .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-chezmoiremove.py               .chezmoiremove .chezmoiignore .chezmoiexternal.toml.tmpl .chezmoidata.yaml
 tree test-chezmoiremove.py          **
+
+# It applies a clone of the whole checkout, so every path can change its verdict; the lines name what it
+# reads by its own path.
+test-scratch-apply.py               .chezmoiexternal.toml.tmpl .chezmoidata.yaml run_onchange_after_verify-skill-externals.sh.tmpl
+test-scratch-apply.py               overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check private_dot_local/bin/executable_fleet-decl
+tree test-scratch-apply.py          **
 test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_claude/CLAUDE.md.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land tools/nx/suites.js
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl tests/source_copy.py
@@ -416,7 +429,7 @@ test-hermetic-uv.py                 tests/seed-uv-cache.py tests/apply-suites.py
 
 # --- names in fixture text, not reads ------------------------------------------------------------
 refs test-pre-commit-trigger.sh     dot_claude/modify_settings.json.tmpl setup/overlay-doctor
-refs test-apply-suites.py           private_dot_local/bin/executable_verify-task-io
+refs test-apply-suites.py           private_dot_local/bin/executable_verify-task-io docs/reference/private-layer.md dot_claude/tooling.md
 refs test-publish-check.sh          dot_claude/tooling.md docs/reference/private-layer.md
 refs test-mise-installed.py        docs/reference/private-layer.md
 refs test-mise-strict.py           docs/reference/private-layer.md

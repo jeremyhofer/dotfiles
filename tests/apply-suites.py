@@ -214,7 +214,9 @@ name each failing suite, the log, and the command that re-runs one (`npx nx run 
 `check` also prints an excerpt of each failing suite's output: its lines that say FAIL (at most 60,
 the rest counted), or its last 15 lines when none does. `land` prints Nx's output as it goes, since
 `land check` shows it to whoever runs it. On a pass, `check`'s line ends with
-`<n> slow suite(s) left to `land``, or says the count could not be read (the pass stands).
+`<n> slow suite(s) left to `land``, or says the count could not be read (the pass stands). Where
+test-scratch-apply.py passed with its real apply left out, `check` prints its SKIP lines after that
+line, and publish-check shows them.
 
 LAND TRUSTS THE CACHE. `land` runs `nx run-many -t test`: both tiers, each suite replayed
 from Nx's cache when its inputs did not change, without RUN_MUTANTS. A tree whose commit hook
@@ -385,6 +387,11 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
 REQUIRED = ("git", "python3", "uv", "jq", "yq", "gitleaks", "wt")
 TARGET = "test"
+# Set for the run after an apply and the nightly run, which have no sandbox: test-scratch-apply.py,
+# the one suite that is handed it (tests/coverage.map), then leaves its real apply out.
+NO_SANDBOX_VAR = "DOTFILES_SCRATCH_APPLY_LEFT_OUT"
+NO_SANDBOX_VALUE = "runner"    # the suite takes this value in a sandbox too, and a person's in none
+SCRATCH_SUITE = "test-scratch-apply.py"
 KEEP_LOGS = 5
 PROFILE_DIR = ".nx"   # gitignored; each mode's latest Nx profile is kept there
 KEEP_PROFILES = 30   # dated copies of each mode's profile, under the state directory
@@ -2041,6 +2048,13 @@ def own_suites(paths: list) -> list:
     return [m.expand(r"suite-\1") for m in map(OWN_SUITE_FILE.match, paths) if m]
 
 
+def skipped_apply(lines: list) -> list:
+    """What the scratch-apply suite says where it passed and applied nothing, which a passing run's
+    one summary line would hide. Other suites' SKIP lines stay in the log: many suites print them."""
+    block = task_blocks(lines).get("suite-" + SCRATCH_SUITE[len("test-"):-len(".py")], [])
+    return [f"{SCRATCH_SUITE}: {ln}" for ln in block if ln.startswith("SKIP: ")]
+
+
 def check(both_tiers: bool = False) -> int:
     """The commit gate: the fast-tier suites the staged files map to (the whole fast tier with
     nothing staged), each replayed from Nx's cache when its inputs did not change. `both_tiers`
@@ -2113,6 +2127,8 @@ def check(both_tiers: bool = False) -> int:
             text += ("; " + (f"{len(slow)} slow suite(s) left to `land`" if slow is not None
                              else "the slow suites left to `land` could not be counted"))
         say("suites", text)
+        for line in skipped_apply(lines):
+            say("suites", line)
         logpath.unlink()
         return 0
     failed = failures(lines)
@@ -2148,6 +2164,8 @@ def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
     is the same whatever the caller's environment held. `profile` names the mode whose Nx profile the
     run writes (deleted first, so a run that writes none reports none). Returns Nx's exit status."""
     run_env = nx_env(env)
+    if not cached:    # the nightly run's
+        run_env[NO_SANDBOX_VAR] = NO_SANDBOX_VALUE
     if profile:
         if not run_env.get("NX_PROFILE"):   # a profile path the caller set is kept, as run_nx keeps it
             run_env["NX_PROFILE"] = f"{PROFILE_DIR}/profile-{profile}.json"
@@ -2284,6 +2302,7 @@ def run_audit(prefix: list, env: dict, targets) -> int:
     Without RUN_MUTANTS: the mutant tests read the tool their suite already declares."""
     audit_env = nx_env(env)
     audit_env.pop("RUN_MUTANTS", None)
+    audit_env[NO_SANDBOX_VAR] = NO_SANDBOX_VALUE
     cmd = prefix + ["uv", "run", "--script", str(AUDIT), "--workspace", str(SRC)]
     if targets:
         cmd += ["--"] + targets
@@ -2890,6 +2909,7 @@ def post_detach() -> int:
 
 def post_run() -> int:
     env = hook_env()
+    env[NO_SANDBOX_VAR] = NO_SANDBOX_VALUE
     sd = state_dir()
     sd.mkdir(parents=True, exist_ok=True)
     lock = lock_path(env)

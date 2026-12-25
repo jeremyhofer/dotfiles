@@ -61,6 +61,8 @@ private, and the part says which.
   mend it, the message says what to repair first. It can be a fragment that fails, a key of the wrong
   type, a value that the merge refuses, or a missing `jq`.
   After a repair in the layer, run `chezmoi-overlay apply` and then the settings apply.
+  On a machine in use, that apply removes an entry added by hand to a list that a layer declares.
+  First take the steps at "On a machine in use" in `docs/reference/private-layer.md`.
 - **No fragment stops the settings merge any more.** One that the merge can't use is skipped as a
   failing one is. The live grants, denies and hooks stay, and the line names the key. That covers a
   string at `ensureAllow` or `hooks`, and a value that would have replaced live grants without an error.
@@ -226,7 +228,7 @@ The user runs each command, in a terminal and not in a session. The session give
 
    Mend each `CONFLICT` in the private layer before the apply.
 7. `chezmoi diff`, then `chezmoi apply`. In the diff, look for a file of the user's own that would be replaced. If there is one, here or in step 8's diff, copy it into `~/dotfiles-before` before the apply. Right: `apply-status` says `deployed` for `base`. The suites that run afterwards end with `post-pass` some minutes after that.
-8. `chezmoi-overlay diff`, then `chezmoi-overlay apply`. Right: `deployed` for `overlay`.
+8. `chezmoi-overlay diff`, then `chezmoi-overlay apply`. Right: `deployed` for `overlay`. Then run `chezmoi apply ~/.claude/settings.json`, and read what it says. Right: it ends with exit 0.
 9. `sh ~/.local/share/chezmoi/setup/overlay-doctor`. Right: exit 0, and no `CONFLICT`.
 10. Only where a project uses `pre-commit`: the rebuild of its hook folder, in the order of the entry of 2026-12-22. It downloads about 0.6 GB. **Skip it where part 1, step 4 showed `allowManagedPermissionRulesOnly` true.** The base's deny rules don't count there, so the tool would report a protection that isn't there.
 11. Restart the Claude daemon, at the machine and not over SSH: `claude daemon stop --any`. Then start a session in `~/.local/share/chezmoi`, and paste:

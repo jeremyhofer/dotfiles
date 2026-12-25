@@ -107,7 +107,8 @@ A first install prints one line that is expected, from the layer's trigger:
 
 Every `chezmoi apply`, even of one other file, exits non-zero while `~/.claude/settings.json` lacks
 what the fragment declares. The message says the settings are `NOT MERGED` and names what is missing.
-`chezmoi apply ~/.claude/settings.json` mends it.
+`chezmoi apply ~/.claude/settings.json` mends it. On a machine in use, that apply removes an entry
+added by hand to a list that a layer declares. First take the steps at "On a machine in use", above.
 
 Where that command alone can't, the message says what to repair first. It can be a fragment that
 fails or prints no object. It can be a key of the wrong type, which the message names, or a value that
