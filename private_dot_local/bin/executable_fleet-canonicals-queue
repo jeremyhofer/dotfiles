@@ -1025,6 +1025,14 @@ def place_for_refresh(name: str) -> None:
               "output above says why). The refresh starts from the staged copy; place it by hand.")
 
 
+def pointer_lines(out: str, name: str) -> list:
+    """(tag, line) for each of `place`'s lines about this seat's pointer: the line's second field is the
+    seat, whole."""
+    split = ((line.split(), line) for line in out.splitlines())
+    return [(f[0], line) for f, line in split
+            if len(f) > 1 and f[1] == name and f[0] in ("OLDER-IN-FORCE", "NOT-REPOINTED", "BY-HAND")]
+
+
 def vet_adhoc_target(name: str, verb: str, claimed: str, who: str) -> str:
     """vet_target for a name with the reserved prefix: only a `down`, only from request-any, and only of
     a session the audit records the queue launching. Returns the requester."""
@@ -1985,6 +1993,15 @@ def run_follow(argv: list[str], locked: list[int]) -> int:
     rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + ["place"] + (["--dry-run"] if dry else []),
                   timeout=300)
     print(out.rstrip("\n"))
+    own = pointer_lines(out, name)
+    older = [line for tag, line in own if tag == "OLDER-IN-FORCE"]
+    if older:
+        die(f"follow: an older handoff of '{name}' {'would be' if dry else 'is'} in force, as place says:\n"
+            f"{older[0]}\nNothing was queued.", 1)
+    tags = " and ".join(tag for tag, _line in own)
+    if tags and dry:
+        print(f"note     place's {tags} line above is this seat's own ('{name}'); a follow goes on only if the "
+              "seat's pointer leaves staging")
     if not dry:
         rc2, now_at = follow_handoff(name)
         staging = os.path.realpath(STATE / "handoff-staging")
@@ -1992,7 +2009,9 @@ def run_follow(argv: list[str], locked: list[int]) -> int:
             die(f"follow: this seat's handoff was not placed; see place's output above "
                 f"(pointer: {now_at.splitlines()[-1] if rc2 == 0 else 'unresolvable'}). Nothing was queued.", 1)
         handoff = follow_unchanged(name, seen, "queued", placed=True)
-        if rc != 0:
+        if tags:
+            print(f"note     place's {tags} line above is this seat's own ('{name}'); continuing")
+        elif rc != 0:
             print("note     place reported items needing judgment (not this seat's); continuing")
 
     # 5. The request.

@@ -956,5 +956,137 @@ out=$("$TOOL" stage alpha-canonical "$TMP/case/draft.md" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && [ "$(cat "$TMP/case/victim")" = keep ] && has "$out" 'could not record what follows' \
   && ok "stage leaves the link's target alone and says so" || bad "wrote through the follows link" "rc=$rc: $out; $(cat "$TMP/case/victim")"
 
+# ==================================================================================================
+# A pointer that `place` did not just place: a run that was cut off, a copy superseded or committed by
+# hand, two handoffs of one minute, and a seat's file that went back to an older handoff.
+O=2026-12-20-1000-alpha-canonical-park.md; N=2026-12-21-1000-alpha-canonical-park.md
+P=; SET='# set-at 1111111111'
+fresh() { setup; P="$STATE/alpha-canonical.handoff"; export FLEET_REQUESTS="$TMP/case/requests"; }
+put() { handoff "$STG/$1" ''; printf '%s\n' "$2" >> "$STG/$1"; }   # a handoff reaches staging without `stage`
+point() { printf '%s\n%s\n' "$1" "$SET" > "$P"; }
+moved() { [ "$(first_line "$P")" = "$AO" ] && grep -qx "$SET" "$P"; }
+# A `place` that is killed right after its commit, by a hook of the repository.
+killed_place() {
+  cat > "$TMP/case/nohooks/post-commit" <<'HOOK'
+#!/bin/sh
+t=$(ps -o ppid= -p "$PPID" | tr -d ' ')
+case $(ps -o command= -p "$t") in *executable_fleet-canonicals*) kill -KILL "$t" ;; esac
+HOOK
+  chmod +x "$TMP/case/nohooks/post-commit"
+  "$TOOL" place >/dev/null 2>&1; killed=$?
+  rm -f "$TMP/case/nohooks/post-commit"
+  [ "$killed" -eq 137 ] && [ -f "$AO" ] && [ "$(first_line "$P")" != "$AO" ] \
+    || bad "fixture: the first place was not cut off after its commit" "rc=$killed"
+}
+
+printf '\n== the pointer leaves a staged copy that an earlier run committed ==\n'
+fresh; put "$O" older; point "$STG/$O"; killed_place; put "$N" newer
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && moved && grep -qx newer "$AO" \
+  && ok "with a newer one to place, the pointer moves to <seat>.md and keeps its set-at" || bad "pointer stayed on the older handoff" "rc=$rc: $out; $(cat "$P")"
+fresh; put "$O" older; point "$STG/$O"; killed_place
+out=$("$TOOL" place --dry-run 2>&1); rc=$?
+[ "$rc" -eq 0 ] && has "$out" 'would repoint *alpha-canonical' && [ "$(first_line "$P")" = "$STG/$O" ] \
+  && ok "--dry-run names the move and makes none" || bad "dry run" "rc=$rc: $out"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && moved && has "$out" 'nothing to place' && grep -qx older "$AO" \
+  && ok "it moves when there is nothing to place" || bad "not moved with nothing to place" "rc=$rc: $out"
+fresh; put "$O" older; point "$STG/$O"; killed_place; printf 'a draft\n' > "$STG/notes-draft.md"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && moved && has "$out" 'placed nothing' \
+  && ok "and when the run places nothing" || bad "not moved when nothing was placed" "rc=$rc: $out"
+fresh; put "$O" older; point "$STG/$O"; killed_place
+printf '> amended in the repository\n' >> "$AO"; git -C "$R" commit -q -am 'amend the placed handoff'
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && moved && ok "and to a <seat>.md amended and committed since" || bad "amended file not taken" "rc=$rc: $out"
+fresh; put "$O" older; point "$STG/$O"; killed_place; printf 'not committed\n' >> "$AO"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && [ "$(first_line "$P")" = "$STG/$O" ] && has "$out" 'NOT-REPOINTED *alpha-canonical' \
+  && ok "but not to a <seat>.md with changes in no commit, which a launch refuses" || bad "moved to an uncommitted file" "rc=$rc: $out"
+
+printf '\n== the pointer leaves a staged copy marked SUPERSEDED ==\n'
+fresh; put "$O" older; point "$STG/$O"
+sed -i.bak '1i\
+> **SUPERSEDED** by a later park.
+' "$STG/$O"; rm -f "${STG:?}/${O:?}.bak"; put "$N" newer
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && moved && grep -qx newer "$AO" \
+  && ok "it moves to <seat>.md, which holds the newer one" || bad "pointer stayed on a superseded copy" "rc=$rc: $out; $(cat "$P")"
+
+printf '\n== a staged copy committed by hand keeps the pointer, and is named ==\n'
+fresh; put "$O" older; point "$STG/$O"
+cp "$STG/$O" "$HO/$O"; git -C "$R" add "$HO/$O"; git -C "$R" commit -q -m 'docs(handoffs): by hand'
+put "$N" newer
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && [ "$(first_line "$P")" = "$STG/$O" ] && has "$out" "BY-HAND *alpha-canonical .*$P" \
+  && has "$out" "handoff alpha-canonical --set $HO/$O" && has "$out" "handoff alpha-canonical --set $AO" \
+  && ok "place names the seat, the pointer and the ways out, and moves nothing" || bad "a by-hand copy was not reported" "rc=$rc: $out"
+mkdir -p "$TMP/case/home"
+printf '{"version": 1, "takenAt": %s, "seats": {}}\n' "$(date +%s)" > "$TMP/case/sessions.json"
+seat_status() {
+  HOME="$TMP/case/home" XDG_STATE_HOME="$TMP/case/xdg-state" XDG_CONFIG_HOME="$TMP/case/xdg-config" XDG_RUNTIME_DIR="$TMP/case/run" \
+    FLEET_SNAPSHOT_FILE="$TMP/case/sessions.json" FLEET_AGENTS_JSON_CMD='echo []' FLEET_CLAUDE_CMD=false \
+    FLEET_PID_RECORD_DIR="$TMP/case/pids" FLEET_TRANSCRIPT_DIR="$TMP/case/transcripts" FLEET_JOBS_DIR="$TMP/case/jobs" \
+    FLEET_DAEMON_ROSTER="$TMP/case/daemon.json" "$TOOL" status 2>&1
+}
+out=$(seat_status); rc=$?
+[ "$rc" -ne 0 ] && has "$out" "handoff BY-HAND *alpha-canonical .*$P" && has "$out" "handoff alpha-canonical --set $HO/$O" \
+  && ok "status says the same" || bad "status does not report it" "rc=$rc: $out"
+"$TOOL" handoff alpha-canonical --set "$AO" >/dev/null 2>&1
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && ! has "$out" 'BY-HAND' && ! has "$(seat_status)" 'BY-HAND' \
+  && ok "once the pointer is recorded again, neither says it" || bad "the report stayed" "rc=$rc: $out"
+
+printf '\n== of two handoffs staged in one minute, the one staged last stays in force ==\n'
+# By name the checkpoint comes first, so the park was placed over it.
+both() { # <first kind> <second kind>
+  handoff "$TMP/case/first.md" ''; printf 'staged first\n' >> "$TMP/case/first.md"
+  handoff "$TMP/case/second.md" ''; printf 'staged second\n' >> "$TMP/case/second.md"
+  FLEET_STAGE_STAMP=2026-12-21-1000 "$TOOL" stage alpha-canonical "$TMP/case/first.md" --kind "$1" >/dev/null 2>&1
+  sleep 1
+  FLEET_STAGE_STAMP=2026-12-21-1000 "$TOOL" stage alpha-canonical "$TMP/case/second.md" --kind "$2" >/dev/null 2>&1
+}
+for kinds in 'park checkpoint' 'checkpoint park'; do
+  fresh; both ${kinds% *} ${kinds#* }
+  out=$("$TOOL" place 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && cmp -s "$TMP/case/second.md" "$AO" && [ "$(first_line "$P")" = "$AO" ] \
+    && [ "$(git -C "$R" rev-list --count HEAD -- "$AO")" -eq 2 ] \
+    && ok "a $kinds: both are committed, and <seat>.md holds the second" || bad "$kinds: the first one stayed in force" "rc=$rc: $out; $(tail -n 1 "$AO")"
+done
+fresh; export FLEET_PLACE_COMMIT=false; both park checkpoint
+"$TOOL" place >/dev/null 2>&1
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && has "$out" 'nothing to place' && cmp -s "$TMP/case/second.md" "$AO" \
+  && ok "with place-commit off, the earlier park is not placed over it again" || bad "the park came back" "rc=$rc: $out; $(tail -n 1 "$AO")"
+export FLEET_PLACE_COMMIT=true
+
+printf '\n== place compares what <seat>.md holds, not only the name the pointer has ==\n'
+# The newer handoff was placed, and an older one is placed after it: the pointer names <seat>.md all along.
+fresh; put "$N" newer; point "$STG/$N"; "$TOOL" place >/dev/null 2>&1
+put "$N" newer; put "$O" older
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && has "$out" "OLDER-IN-FORCE *alpha-canonical .*$AO holds an older handoff than $STG/$N" && [ -f "$STG/$N" ] \
+  && ok "it names both files, exits 1 and keeps the newer staged copy" || bad "an older handoff is in force and unsaid" "rc=$rc: $out"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && has "$out" 'OLDER-IN-FORCE' && ok "and says it again at the next run" || bad "said once only" "rc=$rc: $out"
+# The command the line gives, run as a seat would: with no write access to the handoffs repository.
+way=$(grep 'OLDER-IN-FORCE' <<< "$out" | sed 's/.*own sandbox: `\([^`]*\)`.*/\1/')
+chmod -R a-w "$R"
+said=$( fleet-canonicals() { "$TOOL" "$@"; }; export TMPDIR="$TMP/case" FLEET_STAGE_STAMP=2026-12-22-1000; eval "$way" 2>&1 ); staged_rc=$?
+chmod -R u+w "$R"
+[ "$staged_rc" -eq 0 ] && ok "the way out runs with the handoffs repository read-only" || bad "the way out fails" "rc=$staged_rc: $way: $said"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -qx newer "$AO" && ! has "$out" 'OLDER-IN-FORCE' \
+  && ok "the way out it gives puts the newer one in force" || bad "the way out does not work" "rc=$rc: $out"
+fresh; put "$N" newer; point "$STG/$N"; "$TOOL" place >/dev/null 2>&1
+put "$N" newer; put "$O" older
+out=$("$TOOL" place --dry-run 2>&1); rc=$?
+[ "$rc" -eq 1 ] && has "$out" "OLDER-IN-FORCE *alpha-canonical .*would hold an older handoff than $STG/$N" && grep -qx newer "$AO" \
+  && ok "--dry-run says what the file would then hold, and changes nothing" || bad "dry run is silent on it" "rc=$rc: $out"
+fresh; put "$N" newer; point "$STG/$N"; killed_place; put "$O" older
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && [ "$(first_line "$P")" = "$STG/$N" ] && has "$out" "OLDER-IN-FORCE *alpha-canonical .*$AO holds an older handoff than $STG/$N" \
+  && ok "a pointer on the newer staged copy is not moved back to an older <seat>.md" || bad "moved back, or unsaid" "rc=$rc: $out; $(cat "$P")"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -1224,6 +1224,46 @@ def test_follow_continues_when_place_reports_judgment_for_another_seat(fleet, mo
         "place exiting 1 with this seat placed is a note, not a stop (rc=%s): %s" % (r.status, r.out)
 
 
+def _follow_with_place_line(fleet, monkeypatch, tag, seat, *argv):
+    """follow of alpha-canonical where `place` prints one TAG line about SEAT; (the line, the result)."""
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True, place_rc=1)
+    line = "%-15s %s  (to put it right, run the way out)" % (tag, seat)
+    monkeypatch.setenv("PLACE_ACTION", _placed_by_place(fleet, f) + " && printf '%%s\\n' '%s'" % line)
+    return line, _follow(fleet, "alpha-canonical", "--as", HUB, *argv)
+
+
+@pytest.mark.parametrize("argv", [(), ("--dry-run",)])
+def test_follow_stops_at_an_older_handoff_in_force_for_its_own_seat(fleet, monkeypatch, argv):
+    line, r = _follow_with_place_line(fleet, monkeypatch, "OLDER-IN-FORCE", "alpha-canonical", "--wait", "0.2", *argv)
+    assert r.status != 0 and "Nothing was queued" in r.out, "follow stops (rc=%s): %s" % (r.status, r.out)
+    assert r.out.count(line) == 2, "place's line, with its way out, is repeated in the refusal: %s" % r.out
+    assert not fleet.queued(), "nothing is queued"
+
+
+# A longer name that begins with the seat's is another seat's.
+@pytest.mark.parametrize("seat", ["beta-canonical", "alpha-canonical-extra"])
+@pytest.mark.parametrize("tag", ["OLDER-IN-FORCE", "NOT-REPOINTED", "BY-HAND"])
+def test_follow_goes_on_past_another_seats_pointer_line(fleet, monkeypatch, tag, seat):
+    _answer(fleet, [DONE])
+    _line, r = _follow_with_place_line(fleet, monkeypatch, tag, seat)
+    assert r.status == 0 and len(fleet.queued()) == 1, "the refresh is queued (rc=%s): %s" % (r.status, r.out)
+    assert "(not this seat's)" in r.out and "this seat's own" not in r.out, "the note: %s" % r.out
+
+
+def test_follow_dry_run_goes_on_past_another_seats_older_line(fleet, monkeypatch):
+    _line, r = _follow_with_place_line(fleet, monkeypatch, "OLDER-IN-FORCE", "alpha-canonical-extra", "--dry-run")
+    assert r.status == 0 and "would request" in r.out and not fleet.queued(), "rc=%s: %s" % (r.status, r.out)
+
+
+@pytest.mark.parametrize("tag", ["NOT-REPOINTED", "BY-HAND"])
+def test_follow_says_when_a_pointer_line_of_place_is_this_seats_own(fleet, monkeypatch, tag):
+    _answer(fleet, [DONE])
+    _line, r = _follow_with_place_line(fleet, monkeypatch, tag, "alpha-canonical")
+    assert r.status == 0 and len(fleet.queued()) == 1, "the refresh is queued (rc=%s): %s" % (r.status, r.out)
+    assert "%s line above is this seat's own ('alpha-canonical')" % tag in r.out \
+        and "(not this seat's)" not in r.out, "the note names the seat's own line: %s" % r.out
+
+
 @pytest.mark.parametrize("outcome", ["refused", "failed"])
 def test_follow_a_refused_or_failed_result_exits_1_and_shows_the_check(fleet, monkeypatch, outcome):
     _follow_setup(fleet, monkeypatch, LINE1)

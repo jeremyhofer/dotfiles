@@ -30,6 +30,15 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (`fleet-canonicals place` moves a pointer that was left on an older handoff; nothing to do)
+
+- `place` now looks at every seat's pointer, also when it places nothing. A pointer at a staged copy that
+  an earlier run committed, or that is marked `SUPERSEDED`, moves to `<name>.md`.
+- `place` can now exit 1 where it exited 0: `BY-HAND`, `OLDER-IN-FORCE` and `NOT-REPOINTED` lines name a
+  seat, and say what to do. `status` shows `handoff BY-HAND` and exits nonzero for it.
+- `follow` queues nothing when `place` prints `OLDER-IN-FORCE` for the seat it follows.
+- Of a park and a checkpoint staged in the same minute, the one staged last now stays in force.
+
 ## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
 
 - A commit or a landing in the base now fails when a `SKILL.md` is over 14,000 bytes. The long pages
