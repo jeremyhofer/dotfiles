@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""skill-page-check -- refuse a skill page (SKILL.md) that is over its limit.
+
+Run: python3 setup/skill-page-check [CHECKOUT]
+
+CHECKOUT is the root of a Git checkout, by default the one this file is in. Another checkout, such as
+a private layer's, is checked the same way, against its own list. Exit 0: every page is within its
+limit and the list is in order. Exit 1: findings, one line each on stdout. Exit 2: the checkout
+cannot be checked. Read-only. It runs on Python 3.9, because overlay-doctor loads it for the limit.
+
+A page loads whole each time its skill opens, so every session that opens it pays for its size.
+
+THE PAGES. Every file the checkout's index holds under the name SKILL.md, wherever it is, including
+chezmoi's spellings of it (`private_`, `readonly_`, `.tmpl`). The bytes counted are those of the
+file in the working tree, front matter included. A template is counted as written, not as rendered.
+
+THE LIMIT is LIMIT below. A page that is already longer has its own figure in the list, the file
+`.skill-page-limits` at the checkout's root: one line `<path> <bytes>` for each, the path relative to
+the root; blank lines and lines starting with `#` are ignored. A checkout without the file has no
+listed pages.
+
+THE LIST ONLY SHRINKS. A line is refused when its page is gone or within LIMIT, and when its page has
+become shorter than the line's figure: a figure left above its page is room the page can grow back
+into, so it is lowered to the page's size in the commit that shortens the page."""
+import os
+import re
+import subprocess
+import sys
+
+LIMIT = 14000               # bytes of a SKILL.md
+LIST = ".skill-page-limits"
+PAGE = re.compile(r"^(?:(?:private|readonly)_)*SKILL\.md(?:\.tmpl)?$")
+WAY_OUT = "move text to the skill's references/ folder"
+
+
+class CannotCheck(Exception):
+    pass
+
+
+def page_size(path):
+    return os.path.getsize(path)
+
+
+def pages(root):
+    """{path relative to `root`: bytes} of every skill page in the index that is on disk."""
+    if not os.path.exists(os.path.join(root, ".git")):
+        raise CannotCheck("%s is not the root of a Git checkout" % root)
+    # A hook's GIT_DIR and its companions name the repository being committed, which need not be
+    # the one asked about.
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    try:
+        done = subprocess.run(["git", "-C", root, "ls-files", "-z"], env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as e:
+        raise CannotCheck("git did not run: %s" % e)
+    if done.returncode != 0:
+        raise CannotCheck("git ls-files failed in %s: %s"
+                          % (root, done.stderr.decode("utf-8", "replace").strip()))
+    found = {}
+    for name in done.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        full = os.path.join(root, name)
+        if PAGE.match(name.rsplit("/", 1)[-1]) and os.path.isfile(full):
+            found[name] = page_size(full)
+    return found
+
+
+def read_list(root):
+    """({path: (figure, line number)}, [what is wrong with the list's lines])."""
+    try:
+        with open(os.path.join(root, LIST), encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+    except FileNotFoundError:
+        return {}, []
+    except (OSError, UnicodeDecodeError) as e:
+        raise CannotCheck("cannot read %s: %s" % (LIST, e))
+    listed, problems = {}, []
+    for number, line in enumerate(lines, 1):
+        fields = line.split()
+        if not fields or fields[0].startswith("#"):
+            continue
+        where = "%s:%d" % (LIST, number)
+        if len(fields) != 2 or not re.match(r"[0-9]+$", fields[1]):
+            problems.append("%s: not a line of the form `<path> <bytes>`: %s" % (where, line.strip()))
+        elif fields[0] in listed:
+            problems.append("%s: %s is listed twice (first on line %d): delete one line"
+                            % (where, fields[0], listed[fields[0]][1]))
+        else:
+            listed[fields[0]] = (int(fields[1]), number)
+    return listed, problems
+
+
+def findings(root):
+    """Every reason to refuse the checkout at `root`, one line each."""
+    found = pages(root)
+    listed, problems = read_list(root)
+    for path, (figure, number) in sorted(listed.items()):
+        where = "%s:%d" % (LIST, number)
+        if path not in found:
+            problems.append("%s: %s is gone, or is no skill page of this checkout: delete the line" % (where, path))
+        elif found[path] <= LIMIT:
+            problems.append("%s: %s is %d bytes, within the %d-byte limit: delete the line"
+                            % (where, path, found[path], LIMIT))
+        elif found[path] < figure:
+            problems.append("%s: %s has shrunk to %d bytes: lower its figure from %d to %d"
+                            % (where, path, found[path], figure, found[path]))
+    for path, size in sorted(found.items()):
+        limit = max(LIMIT, listed[path][0]) if path in listed else LIMIT
+        if size > limit:
+            problems.append("%s is %d bytes, over its limit of %d: %s" % (path, size, limit, WAY_OUT))
+    return problems
+
+
+def main(argv):
+    if len(argv) > 1 or (argv and argv[0].startswith("-")):
+        print("usage: skill-page-check [CHECKOUT]", file=sys.stderr)
+        return 2
+    root = argv[0] if argv else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        problems = findings(root)
+    except CannotCheck as e:
+        print("skill-page-check: %s" % e, file=sys.stderr)
+        return 2
+    for p in problems:
+        print(p)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -23,6 +23,7 @@ overwrites it).
 | `../bootstrap-mac.sh` | macOS entry point: foundation → `brew bundle` → default Node (fnm, or `mise install` on a machine whose chezmoi config sets `miseActive = true`) → **guarded apply** → overlay bootstrap stages. Re-runnable; `sh bootstrap-mac.sh node` (any of `foundation bundle node chezmoi bootstrapd`) runs only the stages named. |
 | `setup/scaffold-overlay <dir>` | Create a brand-new overlay source skeleton (self-documented) to fill in. |
 | `setup/overlay-doctor` | **Compliance audit**: checks an overlay has every required Tier-B (private-vocab) + Tier-C (domain) piece present and filled; fail-loud, read-only. Runnable from the base checkout alone. |
+| `setup/skill-page-check [checkout]` | **Skill page limit**: refuses a `SKILL.md` over 14,000 bytes, or over its own figure in the checkout's `.skill-page-limits`, a list that only shrinks. Read-only. |
 | `setup/adopt-audit` | **Pre-apply safety check**: for every path an apply would write, flags any *differing* file already deployed there that isn't yet captured in source (base or overlay). Non-zero exit = capture those first. |
 | `setup/chezmoi-safe-apply` | **Guarded apply**: runs `adopt-audit` as a gate, backs up every would-change file, shows the diff, asks to confirm, then applies base then overlay. |
 | `setup/brew-inventory` | Snapshot installed Homebrew formulae/casks (to seed a Brewfile). |

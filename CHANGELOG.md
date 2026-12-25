@@ -30,6 +30,13 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
+
+- A commit or a landing in the base now fails when a `SKILL.md` is over 14,000 bytes. The long pages
+  there have their own figure in `.skill-page-limits`, which only shrinks.
+- Nothing checks a private layer's pages yet. It can run the same rule on its own checkout
+  (`docs/reference/private-layer.md`, "Skill pages have a limit").
+
 ## 2026-12-24 (a settings fragment that prints two JSON values counts as failed; nothing to do)
 
 - A private settings fragment must print exactly one JSON object. Before, one that printed `[]` and then

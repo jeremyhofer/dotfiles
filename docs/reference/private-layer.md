@@ -465,6 +465,24 @@ fragment means the generic skill stands alone. Write it as plain
 markdown that completes the skill; do not restate it. Leave a skill out on one machine with
 `skipSkills`.
 
+### Skill pages have a limit: `.skill-page-limits`
+
+A `SKILL.md` loads whole each time its skill opens, so the base refuses one over 14,000 bytes, front
+matter included. A layer can hold its own pages to the same rule, from its commit hook or a test:
+
+```sh
+python3 "$(chezmoi source-path)/setup/skill-page-check" <the layer's checkout>
+```
+
+The tool reads every `SKILL.md` in the checkout's index. It exits 0 when each one is within its
+limit, 1 with a line for each finding, and 2 when it cannot check the folder. It measures the files
+in the working tree, and a template as written. Name the checkout by its root.
+
+A page that is already longer goes in `.skill-page-limits` at the checkout's root, one line
+`<path> <bytes>` each. That figure is then its limit. The list only shrinks. A line is refused when
+its page is gone or within 14,000 bytes. A figure above its page's size is refused until it is
+lowered. chezmoi deploys no file whose name starts with a dot, so the list needs no ignore line.
+
 ### Skills from other repositories
 
 A skill can be installed from a repository rather than written here, pinned to a tag so it cannot
@@ -1484,6 +1502,7 @@ applying.
 | --- | --- | --- |
 | `setup/overlay-doctor` | from the base checkout, after changing either layer | required private pieces present and filled, the trigger for every input the layer ships (Tier T), every private file has a recorded reason, no file owned by both layers, the manifest's schema |
 | `setup/overlay-doctor --triggers` | on every commit to the layer, where it opts in (above) | Tier T alone, from the source: each input the layer ships has a trigger that hashes it (exit 1 if not) |
+| `setup/skill-page-check <checkout>` | from the layer's commit hook or a test | each skill page is within its limit, and the list only shrinks |
 | `setup/overlay-doctor --machine` | on a machine | git, tools and Claude Code on that machine |
 | `fleet-decl --check` | after editing the manifest | the manifest's declarations |
 | `claude-project-settings validate`, then `check` | before committing a project settings file, then after an apply | `validate`: the files obey the closed rules above; `check`: the live `.claude/settings.local.json` of each declaring project, and `<directory>/.claude/settings.json` of each declared directory, matches its file, and, in a project with directories, the root file holds no permission rule and no directory holds a leftover `settings.local.json` (exit 1 on drift) |
