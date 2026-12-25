@@ -183,7 +183,7 @@ or bypasses review (`protected branch`, `GH006`, `pre-receive hook declined`).
 
 **Then land by the repository's own route** (fast-forward, merge commit, cherry-pick, integration
 branch). `wt merge` squashes, rebases and removes the worktree: only where that is the route. In a
-session, `wt merge` takes `--no-remove`: the worktree hook refuses it without that flag.
+session, `wt merge` takes `--no-remove`, since the removal is the person's.
 
 - **Land in a checkout of the branch you cut from**, after leaving your worktree.
 - **Never push your work branch to the remote's main**, or move main's ref. Push the landed target.

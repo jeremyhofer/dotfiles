@@ -62,8 +62,8 @@ Where one long-running session owns a repository, and subagents or a person work
   write in it (SKILL.md, A stream across sessions). (A shared clone pinned at one commit, only to gate or measure it and never to
   commit in, is a different tool: skill `scratch-copies`.)
 - **It pushes before it dispatches.** A subagent's worktree starts from the base as fetched from the
-  remote, so commits only in the checkout are not in it. A hook warns at dispatch when the checkout
-  has commits on no remote.
+  remote, so commits only in the checkout are not in it. Where hooks run, one warns at dispatch when
+  the checkout has commits on no remote; `git log --oneline HEAD --not --remotes` lists them.
 - **A person works in a worktree through `wt switch`**, never in a checkout a session owns.
 
 ## Measurement: relative against absolute path

@@ -25,6 +25,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -116,17 +117,28 @@ def test_off_wires_nothing_on_a_fresh_machine(tmp_path, kind):
     assert not [c for _, c in commands(out) if any(name in c for name in BASE_HOOKS)]
 
 
+def base_hooks(home, mise):
+    """The hooks a machine with the switch on has from the base alone, written out here."""
+    tool = f"{home}/.local/bin/"
+    expected = {
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [hook(tool + "claude-worktree-hook bash")]},
+            {"matcher": "SendMessage", "hooks": [hook(tool + "claude-message-stamp-hook")]}],
+        "SubagentStart": [{"hooks": [hook(tool + "claude-worktree-hook subagent-start")]}]}
+    if mise:
+        shims = f"{home}/.local/share/mise/shims"
+        expected["SessionStart"] = [{"hooks": [hook(f"{tool}claude-mise-path-hook --shims {shims}")]}]
+    return expected
+
+
 @renders
 @pytest.mark.parametrize("mise", ["true", "false"])
 @pytest.mark.parametrize("live", ["", LIVE], ids=["fresh", "applied"])
 def test_unset_and_true_print_the_same_bytes_and_wire_the_hooks(tmp_path, mise, live):
     unset = merge(tmp_path, {"miseActive": mise}, live)
     assert merge(tmp_path, {"miseActive": mise, "claudeHooks": "true"}, live) == unset
-    wired = " ".join(c for _, c in commands(unset))
-    for name in ("claude-worktree-hook bash", "claude-worktree-hook subagent-start",
-                 "claude-message-stamp-hook"):
-        assert name in wired
-    assert ("claude-mise-path-hook" in wired) is (mise == "true")
+    kept = {"Stop": [{"hooks": [hook("/x/claude-worktree-hook-report.sh")]}]} if live else {}
+    assert json.loads(unset)["hooks"] == base_hooks(tmp_path / "home", mise == "true") | kept
 
 
 @renders
@@ -140,6 +152,15 @@ def test_the_config_carries_the_switch(tmp_path, data, line):
     assert f"    {line}" in out.splitlines()
 
 
+@renders
+@pytest.mark.parametrize("value", ['""', '"no"', '"false"', "0"])
+def test_an_odd_switch_value_leaves_the_config_valid_and_keeps_its_meaning(tmp_path, value):
+    base = {"domain": '"personal"', "overlayRepo": '""', "dpi": '"120"'}
+    out = chezmoi(tmp_path, base | {"claudeHooks": value}, "execute-template", "--init", "--no-tty",
+                  stdin=(ROOT / ".chezmoi.toml.tmpl").read_text())
+    assert tomllib.loads(out)["data"]["claudeHooks"] == tomllib.loads(f"v = {value}")["v"]
+
+
 def start_file(tmp, data):
     return chezmoi(tmp, data, "execute-template", '{{ template "claude-start-file.md" . }}')
 
@@ -151,13 +172,13 @@ def test_the_start_file_names_the_routes_only_where_the_switch_is_off(tmp_path):
     assert "claudeHooks" not in unset
     off = start_file(tmp_path, {"claudeHooks": "false"})
     assert "claudeHooks = false" in off and "working-in-worktrees" in off
-    assert "removal is Jeremy's to run" in off
+    assert "removal is Jeremy's to run" in off and "`--no-remove`" in off
     assert "mise exec" not in off
     mise = start_file(tmp_path, {"claudeHooks": "false", "miseActive": "true"})
     assert "mise exec" in mise and "MISE_*_DIR" in mise
 
 
-def doctor(tmp, data, managed=None, wired=None):
+def doctor(tmp, data, managed=None, wired=None, dropins=()):
     """`overlay-doctor --machine` with a stand-in chezmoi reporting `data`, a scratch home holding
     `wired` as its settings hooks, and `managed` as the managed settings."""
     bin_dir, home = tmp / "bin", tmp / "home"
@@ -171,6 +192,9 @@ def doctor(tmp, data, managed=None, wired=None):
         (home / ".claude" / "settings.json").write_text(json.dumps({"hooks": wired}))
     policy = tmp / "managed-settings.json"
     policy.write_text(json.dumps(managed or {}))
+    for number, dropin in enumerate(dropins):
+        (tmp / "managed-settings.d").mkdir(exist_ok=True)
+        (tmp / "managed-settings.d" / f"{number}0-policy.json").write_text(json.dumps(dropin))
     env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                ASSESS_MANAGED_SETTINGS=str(policy), ASSESS_TOOLS="git")
     done = subprocess.run([sys.executable, str(ROOT / "setup" / "overlay-doctor"), "--machine"],
@@ -208,6 +232,56 @@ def test_the_doctor_names_the_switch_where_only_managed_hooks_run(tmp_path):
 @pytest.mark.parametrize("managed", [{}, {"allowManagedHooksOnly": False}])
 def test_the_doctor_says_nothing_of_the_switch_elsewhere(tmp_path, managed):
     assert "claudeHooks" not in doctor(tmp_path, {}, managed=managed, wired=WIRED)
+
+
+ONLY = "allow only managed hooks"
+
+
+@pytest.mark.parametrize("managed, dropins", [
+    ({"allowManagedHooksOnly": "true"}, ()),
+    ({}, [{"allowManagedHooksOnly": True}]),
+    ({"allowManagedHooksOnly": False}, [{"allowManagedHooksOnly": "true"}, {"other": 1}]),
+], ids=["quoted", "drop-in", "drop-in-overrides"])
+def test_the_doctor_reads_every_managed_file_and_a_quoted_true(tmp_path, managed, dropins):
+    assert ONLY in doctor(tmp_path, {}, managed=managed, dropins=dropins)
+
+
+def test_a_later_managed_file_can_turn_the_restriction_off(tmp_path):
+    out = doctor(tmp_path, {}, managed={"allowManagedHooksOnly": True},
+                 dropins=[{"allowManagedHooksOnly": "false"}])
+    assert ONLY not in out
+
+
+UNTOLD = "a command whose program cannot be told"
+
+
+@pytest.mark.parametrize("command, name", [
+    ('TOKEN="abc SECRETPART" /x/y.sh', "y.sh"),
+    ("TOKEN='abc SECRETPART' bash /x/y.sh", "y.sh"),
+    ('"/x/SECRETPART dir/my hook.sh" --flag', "my hook.sh"),
+    ("${HOME}/bin/y.sh || true", "y.sh"),
+    ("env TOKEN=SECRETPART python3 /x/y.py", "y.py"),
+    ("bash --token SECRETPART /x/y.sh", "bash"),
+    ("cd /x && ./foo.sh", UNTOLD),
+    ("TOKEN=$(cat SECRETPART) /x/y.sh", UNTOLD),
+    ("TOKEN=`cat SECRETPART` /x/y.sh", UNTOLD),
+    ("TOKEN=${UNSET:-abc SECRETPART} /x/y.sh", UNTOLD),
+    ('TOKEN="abc SECRETPART /x/y.sh', UNTOLD),
+    ("export TOKEN=SECRETPART; /x/y.sh", UNTOLD),
+    ("MY-TOKEN=SECRETPART /x/y.sh", UNTOLD),
+    ("cd /x\n./foo.sh", UNTOLD),
+])
+def test_the_doctor_never_prints_part_of_an_argument_or_an_assignment(tmp_path, command, name):
+    out = doctor(tmp_path, {"claudeHooks": False}, wired={"Stop": [{"hooks": [hook(command)]}]})
+    assert f"still wired: Stop runs {name}\n" in out
+    assert "SECRETPART" not in out
+
+
+@pytest.mark.parametrize("value, off", [("false", False), ("", True), (0, True), ("no", False)])
+def test_the_doctor_reads_an_odd_value_as_the_merge_does_and_reports_it(tmp_path, value, off):
+    out = doctor(tmp_path, {"claudeHooks": value})
+    assert "claudeHooks is neither true nor false" in out and "claudeHooks = false" in out
+    assert ("route       `" in out) is off
 
 
 if __name__ == "__main__":

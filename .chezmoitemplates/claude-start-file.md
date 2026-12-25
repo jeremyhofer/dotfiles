@@ -275,7 +275,8 @@ to Jeremy. Don't add either one to a repository that isn't his.
 
 This machine runs no personal Claude Code hook (`claudeHooks = false`), so nothing does these for you:
 - A worktree removal is Jeremy's to run: hand him the command. Create and move worktrees with `wt`,
-  never raw `git worktree` (skill `working-in-worktrees`).
+  never raw `git worktree` (skill `working-in-worktrees`). `wt merge` removes the worktree too, so
+  run it only with `--no-remove`.
 {{- if get . "miseActive" }}
 - mise's shims may not come first on `PATH`. Run a project's tool as `mise exec -- <command>`.
 - A test fixture that runs `mise` sets `HOME` and every `MISE_*_DIR` first.

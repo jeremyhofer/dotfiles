@@ -46,7 +46,8 @@ from where the layout says to stand.
    Never use ExitWorktree's `remove`: it refuses inside the sandbox and does not go through
    worktrunk. A session can't remove a worktree, because the base grants no sandbox exclusion for a
    removal. A removal run sandboxed stops halfway, since `.git/worktrees` is read-only there and git
-   counts an ignored placeholder as clean. `claude-worktree-hook` refuses it in every form.
+   counts an ignored placeholder as clean. Where hooks run, `claude-worktree-hook`
+   refuses it in every form.
 
    A domain may also deny the call with the permission rule `ExitWorktree(action:remove)`. Claude
    Code then refuses it before anything is removed. `keep` is not affected.
@@ -99,9 +100,9 @@ moves the investigation onto them. If a leftover genuinely has to be forced, sna
 
 ## Why a session cannot remove one, and a refused removal
 
-A session can't remove a worktree: the base grants no sandbox exclusion for a removal, so one runs
-sandboxed and stops halfway (`.git/worktrees` is read-only there), and `claude-worktree-hook`
-refuses it. The removal is the person's, run in their own terminal.
+A session can't remove a worktree: the base grants no sandbox exclusion for a removal. So one runs
+sandboxed and stops halfway (`.git/worktrees` is read-only there). Where hooks run,
+`claude-worktree-hook` refuses it. The removal is the person's, run in their own terminal.
 
 If the person's removal is refused and you cannot see why, repeat steps 1 to 3. Then hand over
 the refusal and the command they ran.

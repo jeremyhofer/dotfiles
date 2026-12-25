@@ -86,7 +86,7 @@
     devTls = {{ $devTls }}
     toolchainFloor = {{ $toolchainFloor }}
     alacrittyConfig = {{ $alacrittyConfig }}
-    claudeHooks = {{ $claudeHooks }}
+    claudeHooks = {{ toJson $claudeHooks }}
     imageBump = {{ $imageBump }}
     trustCheck = {{ $trustCheck }}
     installFoundation = {{ $installFoundation }}

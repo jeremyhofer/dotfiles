@@ -123,7 +123,8 @@ a private `zshenv` must not prepend a directory holding `node` or `python3` ahea
 `~/.zprofile` puts the shims first again after sourcing `~/.dotlocal/zprofile`, so a private
 `eval "$(brew shellenv)"` there cannot put Homebrew's `node` ahead of them; a private `zshenv` gets no
 such correction. A Claude Code session gets the same order from the base's SessionStart hook,
-`claude-mise-path-hook`, whatever `PATH` it inherited.
+`claude-mise-path-hook`, whatever `PATH` it inherited. Where `claudeHooks` is `false`, no hook does
+that or what the next paragraphs say, and a session keeps the `PATH` it inherited.
 
 In such a session, `mise` is a shell function that the same hook defines. It runs
 `mise-fixture-guard`, which refuses a mise run that would write a test fixture into the machine's own
@@ -138,7 +139,7 @@ mise state.
   belongs to the task, and the guard does not read it.
 - The guard sees only a `mise` that the Bash command itself calls. It misses one in a script, behind
   `env` or `timeout`, by absolute path or through a shim.
-- There is no seam and no switch.
+- It has no seam and no switch of its own; `claudeHooks = false` leaves the function undefined.
 
 **Shims first can shadow a binary a privilege tool approves by exact path.** A privilege-management
 tool may approve elevation only for one binary's path, such as `/usr/bin/keytool` under `sudo`. A

@@ -436,6 +436,8 @@ def shims_over_system():
 
 ROUTES_HEADING = "## Without Claude Code hooks"
 INTERPRETERS = ("bash", "sh", "zsh", "env", "node", "python", "python3")
+UNTOLD = "a command whose program cannot be told"
+ASSIGNMENT = r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?="
 _DATA = []
 
 
@@ -462,23 +464,48 @@ def read_json_object(path):
     return doc if isinstance(doc, dict) else None
 
 
+def command_words(command):
+    """`command` as the words of one simple shell command, quotes removed; None where it is not surely one:
+    an operator, a second line, an unclosed quote, or any expansion but a plain $NAME or ${NAME}."""
+    rest = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*", "", command)
+    if "$" in rest or "`" in rest or "\n" in command.strip():
+        return None
+    import shlex
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        words = list(lexer)
+    except ValueError:
+        return None
+    if words[-2:] == ["||", "true"]:      # the usual end of a hook that must not fail
+        words = words[:-2]
+    if any(w and not w.strip("();<>|&") for w in words):
+        return None
+    return words
+
+
 def hook_name(hook):
-    """What a settings hook runs, by file name only: never an argument, never a directory."""
+    """What a settings hook runs, by file name only: never an argument, an assignment or a directory."""
     command = hook.get("command") if isinstance(hook, dict) else None
     if not isinstance(command, str):
         return "a hook with no command"
-    words = [w.strip("\"'") for w in command.split()]
-    words = [w for w in words if w and not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w)]
-    if not words:
-        return "an empty command"
-    name = basename(words[0])
-    if name in INTERPRETERS:
-        for w in words[1:]:
-            if not w.startswith("-"):
-                return basename(w)
-            if "c" in w:       # inline code follows: name the interpreter, never the code
-                break
-    return name
+    words = command_words(command)
+    if words is None:
+        return UNTOLD
+    name = ""
+    while words:
+        word = words.pop(0)
+        if re.match(ASSIGNMENT, word) and name in ("", "env"):
+            continue
+        # An option may take the next word as its value, and after -c comes code: stop at the program.
+        if name and word.startswith("-"):
+            break
+        wrapper, name = name, basename(word)
+        if "=" in name or name.startswith("#"):
+            return UNTOLD
+        if name not in INTERPRETERS or (wrapper and wrapper != "env"):
+            break
+    return name or "an empty command"
 
 
 def wired_hooks(settings):
@@ -506,10 +533,33 @@ def hook_routes():
     return routes
 
 
-def claude_hooks_report(managed):
-    """`managed` is the managed settings file, or empty where there is none."""
-    if chezmoi_data().get("claudeHooks") is not False:
-        if managed and (read_json_object(managed) or {}).get("allowManagedHooksOnly") is True:
+def only_managed_hooks(managed_dir):
+    """Whether the managed settings allow only managed hooks, read as sandbox-grants reads a managed
+    boolean: managed-settings.json, then each managed-settings.d/*.json by name, the last that sets true
+    or false counting, quoted or not."""
+    import glob
+    only = False
+    for src in [managed_dir + "/managed-settings.json"] + sorted(
+            glob.glob(glob.escape(managed_dir) + "/managed-settings.d/*.json")):
+        value = (read_json_object(src) or {}).get("allowManagedHooksOnly")
+        if value in (True, "true"):
+            only = True
+        elif value in (False, "false"):
+            only = False
+    return only
+
+
+def claude_hooks_report(managed_dir):
+    data = chezmoi_data()
+    value = data.get("claudeHooks", True)
+    # The settings merge tests the value as a template does: false, "", 0 and an empty list are off.
+    on = bool(value)
+    if not isinstance(value, bool):
+        note("advisory              claudeHooks is neither true nor false, so the apply reads it as %s; write "
+             "claudeHooks = true or claudeHooks = false, unquoted, in this machine's chezmoi config, then apply"
+             % ("true" if on else "false"))
+    if on:
+        if only_managed_hooks(managed_dir):
             note("advisory              managed settings allow only managed hooks, so Claude Code ignores "
                  "every personal one; set claudeHooks = false in this machine's chezmoi config, then apply")
         return
@@ -633,7 +683,12 @@ def assess():
             note("managed settings      present (install jq to list its key names)")
     else:
         note("managed settings      none")
-    claude_hooks_report(ms if ms and isf(ms) else "")
+    override = os.environ.get("ASSESS_MANAGED_SETTINGS", "")
+    for folder in ([os.path.dirname(override)] if override else
+                   ["/Library/Application Support/ClaudeCode", "/etc/claude-code"]):
+        if os.path.exists(folder + "/managed-settings.json") or os.path.isdir(folder + "/managed-settings.d"):
+            break
+    claude_hooks_report(folder)
     note("next: claude-context-probe (what Claude Code loads here); "
          "claude-context-probe --fleet (background-session features)")
 
