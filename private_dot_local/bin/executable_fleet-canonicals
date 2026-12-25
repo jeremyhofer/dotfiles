@@ -7351,10 +7351,11 @@ UPDATE_SECS = 180
 
 def update_checkout(name: str, goes_on: str = "launching anyway") -> None:
     """Bring the seat's checkout up to date before a session starts in it: `fleet-repo update --batch
-    --project <its project> --skip-no-url`, from the seat's launch directory (FLEET_REPO_CMD names another program).
-    Never from the caller's folder: fleet-repo looks for the manifest from where it runs, so from there it
-    could update another checkout. FLEET_RECORD names the record read here, so that `fleet-repo` takes no
-    other one near that folder. A launch directory that does not exist (an update can bring it in) is
+    --project <its project> --skip-no-url --from <the seat's launch directory>` (FLEET_REPO_CMD names another
+    program). It runs from `/`, which no session can write: a tool started through a version manager's shim
+    reads the config of the folder it starts in. `--from` names the launch directory, never the caller's
+    folder: fleet-repo would look for the manifest from there. FLEET_RECORD names the record read here, so
+    that `fleet-repo` takes no other one near that folder. A launch directory that does not exist (an update can bring it in) is
     stood in for by the deepest folder on the way to it from FLEET_ROOT; a declared one may hold `..` and
     lie outside FLEET_ROOT. With none declared, a record that cannot be read, or a FLEET_ROOT that is no
     folder, nothing is updated.
@@ -7406,8 +7407,9 @@ def update_checkout(name: str, goes_on: str = "launching anyway") -> None:
         out("checkout %-24s the launch folder %s does not exist; updating from %s\n" % (name, folder, cwd))
     # fleet-decl's own default, made absolute: the update runs from another folder
     record = os.path.abspath(os.environ.get("FLEET_RECORD") or HOME + "/Devel/mani.yaml")
-    rc, data = run_bounded(UPDATE_SECS, [exe, "update", "--batch", "--project", project, "--skip-no-url"],
-                           env=dict(os.environ, FLEET_RECORD=record), cwd=cwd, with_stderr=True)
+    rc, data = run_bounded(UPDATE_SECS, [os.path.abspath(exe), "update", "--batch", "--project", project,
+                                         "--skip-no-url", "--from", os.path.abspath(cwd)],
+                           env=dict(os.environ, FLEET_RECORD=record), cwd="/", with_stderr=True)
     for line in data.decode("utf-8", "replace").splitlines():
         out("checkout %-24s %s\n" % (name, line))
     if rc == 124:

@@ -34,6 +34,7 @@ Entries are newest first.
 
 - `update`'s git runs from a private folder, never from the checkout's own config. A session launch
   runs it. `clone` and `check` are as before.
+- `fleet-canonicals` starts `fleet-repo update` from `/` and names the launch folder with `--from`.
 - The remote's address is now the manifest's `url`. A changed `origin` in a checkout, and
   `core.sshCommand`, `url` rewrites or a credential helper set in it, no longer count for `update`.
   Set them in your global config or the manifest.

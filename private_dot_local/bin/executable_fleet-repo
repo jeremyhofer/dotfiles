@@ -45,7 +45,7 @@ USAGE = r"""fleet-repo — make each repository on disk match its entry in the f
 
   fleet-repo clone <project> [--filter=<spec>] [--branches=<all|default|a,b,..>]
   fleet-repo clone --url <url> [target] [--filter=<spec>] [--branches=<all|default|a,b,..>]
-  fleet-repo update [--project <name> | --all] [--batch] [--skip-no-url]
+  fleet-repo update [--project <name> | --all] [--batch] [--skip-no-url] [--from <folder>]
   fleet-repo check [<project>]
   fleet-repo -h | --help
 
@@ -164,6 +164,9 @@ WHAT EACH VERB DOES, for a BARE entry
                     `--skip-no-url`: an entry that has no url has nothing to update from, so it
                     is one line and exit 0 instead of the exit 2 it is otherwise. A session
                     launch passes it; a name the manifest does not have is still exit 2.
+                    `--from <folder>`: look for the manifest and the project from there, not from
+                    the current folder. A session launch runs update from `/` and names its
+                    launch folder so.
                     It runs no program that the checkout's own config or hooks name: see below.
   check [<project>] Drift between declaration and disk, reported and never fixed: no container, a
                     plain clone where a container is declared, fetch refspecs that differ from the
@@ -590,7 +593,7 @@ def lexnorm(p):
     return outp or "/"
 
 
-def load_manifest():
+def load_manifest(start=""):
     """Sets RECORD and MDIR and exports what fleet-decl reads. Exit 2 with a message that names where
     it looked."""
     global FLEET_DECL
@@ -603,7 +606,7 @@ def load_manifest():
         if not os.path.isfile(r):
             die("FLEET_RECORD names %s, which does not exist" % r, 2)
     else:
-        d = logical_pwd()
+        d = start or logical_pwd()
         while True:
             for n in ("mani.yaml", "mani.yml", ".mani.yaml", ".mani.yml"):
                 if os.path.isfile(d + "/" + n):
@@ -2428,6 +2431,7 @@ def declared_repositories():
 
 
 def cmd_update(args):
+    start = ""
     project = ""
     every = False
     skip_no_url = False
@@ -2448,12 +2452,16 @@ def cmd_update(args):
             enter_batch()
         elif a == "--skip-no-url":
             skip_no_url = True
+        elif a == "--from":
+            start = os.path.abspath(args.pop(0)) if args else ""
+            if not start:
+                die("--from needs a folder", 2)
         else:
-            die("usage: fleet-repo update [--project <name> | --all] [--batch] [--skip-no-url]", 2)
+            die("usage: fleet-repo update [--project <name> | --all] [--batch] [--skip-no-url] [--from <folder>]", 2)
     S.UPDATE = True
     if every and project:
         die("--all and --project name different sets; give one", 2)
-    load_manifest()
+    load_manifest(start)
     if every:
         # One repository's failure (a fetch, a refusal) is counted and the pass goes on to the next.
         problems = 0
@@ -2464,10 +2472,11 @@ def cmd_update(args):
                 problems += 1
         return 0 if problems == 0 else 1
     if not project:
-        v = decl("--project", logical_pwd())
+        start = start or logical_pwd()
+        v = decl("--project", start)
         if v is None:
             die("%s is not inside a repository the manifest declares (no entry's scope contains it); name one "
-                "with --project" % logical_pwd(), 2)
+                "with --project" % start, 2)
         project = v
     return 0 if update_project(project, False, skip_no_url) == 0 else 1
 

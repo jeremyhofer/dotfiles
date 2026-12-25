@@ -790,7 +790,8 @@ environment:
                           the above unchanged when it was overridden)
   FLEET_CLAUDE_CMD        the claude binary, for launch, rm and resume (default: claude)
   FLEET_REPO_CMD          the fleet-repo run before every launch, wake and fork to bring the seat's
-                          checkout up to date (`update --batch --skip-no-url`; default: fleet-repo).
+                          checkout up to date (`update --batch --skip-no-url --from <launch folder>`,
+                          run from /; default: fleet-repo).
                           `up` and `init --up` run it before their handoff check
   FLEET_LAUNCH_ENV        the launch fragment, KEY=VALUE lines exported into every launch, wake and
                           fork when SSH_CONNECTION is unset; a line that is not KEY=VALUE refuses

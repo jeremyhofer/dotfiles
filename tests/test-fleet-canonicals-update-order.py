@@ -50,6 +50,8 @@ DRAFT = ("## What follows\n\n**What follows this park: (1) refresh now.**\n\n## 
 # Git there would fetch and merge for real, should the tool ever run the update in it again.
 UPDATE = """#!%s
 import os, subprocess, sys
+if "--from" in sys.argv:
+    os.chdir(sys.argv[sys.argv.index("--from") + 1])
 with open(%%r, "a") as fh:
     fh.write("update %%%%s\\n" %%%% os.path.basename(os.getcwd()))
 here, fixture = os.path.realpath("."), os.path.realpath(%%r)

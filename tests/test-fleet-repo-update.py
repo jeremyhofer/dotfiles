@@ -443,6 +443,33 @@ class Planted(Fixture):
         self.assertEqual(self.head(), before)
 
 
+class Repaired(Fixture):
+    def test_from_names_where_to_look(self):
+        self.repos()
+        tip = self.push()
+        self.moved(tip, self.update("--from", self.ws, cwd="/"))
+
+
+class CalledByCanonicals(Fixture):
+    def test_update_starts_where_no_session_writes(self):
+        os.makedirs(os.path.join(self.ws, "c"))
+        log = os.path.join(self.top, "stub.log")
+        stub = self.script("stub", "pwd >> '%s'\nprintf '%%s\\n' \"$*\" >> '%s'\n" % (log, log))
+        code = ("import importlib.machinery,importlib.util,sys\nsys.dont_write_bytecode=True\n"
+                "l=importlib.machinery.SourceFileLoader('c',sys.argv[1])\n"
+                "m=importlib.util.module_from_spec(importlib.util.spec_from_loader('c',l))\nl.exec_module(m)\n"
+                "m.FLEET_ROOT=sys.argv[2]\n"
+                "m.DECL=lambda *a: (0, 'p\\tseat\\n') if a[0]=='--values' else (0, 'c\\n')\n"
+                "m.update_checkout('seat')\n")
+        p = subprocess.run([sys.executable, "-B", "-c", code, os.path.join(BIN, "executable_fleet-canonicals"), self.ws],
+                           env=dict(self.env, FLEET_REPO_CMD=stub), cwd=os.path.join(self.ws, "c"),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        where, args = self.read(log).splitlines()
+        self.assertEqual(where, "/")
+        self.assertTrue(args.endswith("--from " + os.path.join(self.ws, "c")), args)
+
+
 class Refused(Fixture):
     def setUp(self):
         super().setUp()
