@@ -36,7 +36,7 @@ Entries are newest first.
   tells the base so. It is true unless a machine sets it false, and nothing changes where it is unset.
 - With it false, the settings merge wires no base hook and takes out those an earlier apply left. The
   start file gains a short block on what a session does in their place. `overlay-doctor` prints the
-  route for each hook and names each hook still wired.
+  route for each hook. It names each hook still wired, or counts those whose command shows no program.
 - ACTION there: add `claudeHooks = false` under `[data]` in `~/.config/chezmoi/chezmoi.toml`, then
   apply. The private layer's fragment declares no hook on that machine, and lists in `retiredHooks`
   each one it declared before.

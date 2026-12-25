@@ -435,9 +435,8 @@ def shims_over_system():
 # below, and printed from there.
 
 ROUTES_HEADING = "## Without Claude Code hooks"
-INTERPRETERS = ("bash", "sh", "zsh", "env", "node", "python", "python3")
-UNTOLD = "a command whose program cannot be told"
-ASSIGNMENT = r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?="
+# A hook's program is not named after these: the file it is given says what runs.
+INTERPRETERS = r"(ba|da|fi|k|tc|z)?sh|env|node|(python|perl|ruby)[0-9.]*"
 _DATA = []
 
 
@@ -464,12 +463,15 @@ def read_json_object(path):
     return doc if isinstance(doc, dict) else None
 
 
-def command_words(command):
-    """`command` as the words of one simple shell command, quotes removed; None where it is not surely one:
-    an operator, a second line, an unclosed quote, or any expansion but a plain $NAME or ${NAME}."""
-    rest = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*", "", command)
-    if "$" in rest or "`" in rest or "\n" in command.strip():
-        return None
+def hook_name(hook):
+    """What a settings hook runs, by file name only; None where the command does not show it.
+
+    One rule: a word of the command is named only where the word, with `~`, $HOME or ${HOME} expanded,
+    is the absolute path of a regular file that is there and is not an interpreter or a shell. The first
+    such word counts. So a value is printed only where it is itself the path of a real file."""
+    command = hook.get("command") if isinstance(hook, dict) else None
+    if not isinstance(command, str):
+        return "a hook with no command"
     import shlex
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split, lexer.commenters = True, ""
@@ -477,48 +479,32 @@ def command_words(command):
         words = list(lexer)
     except ValueError:
         return None
-    if words[-2:] == ["||", "true"]:      # the usual end of a hook that must not fail
-        words = words[:-2]
-    if any(w and not w.strip("();<>|&") for w in words):
-        return None
-    return words
-
-
-def hook_name(hook):
-    """What a settings hook runs, by file name only: never an argument, an assignment or a directory."""
-    command = hook.get("command") if isinstance(hook, dict) else None
-    if not isinstance(command, str):
-        return "a hook with no command"
-    words = command_words(command)
-    if words is None:
-        return UNTOLD
-    name = ""
-    while words:
-        word = words.pop(0)
-        if re.match(ASSIGNMENT, word) and name in ("", "env"):
-            continue
-        # An option may take the next word as its value, and after -c comes code: stop at the program.
-        if name and word.startswith("-"):
-            break
-        wrapper, name = name, basename(word)
-        if "=" in name or name.startswith("#"):
-            return UNTOLD
-        if name not in INTERPRETERS or (wrapper and wrapper != "env"):
-            break
-    return name or "an empty command"
+    for word in words:
+        path = re.sub(r"^~(?=/)|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])", lambda _: HOME, word)
+        if os.path.isabs(path) and os.path.isfile(path):
+            if not any(re.fullmatch(INTERPRETERS, basename(p)) for p in (path, os.path.realpath(path))):
+                return basename(path)
+    return None
 
 
 def wired_hooks(settings):
-    """(event, name) for each hook a settings object holds, each pair once."""
+    """(event, what it runs) for the hooks a settings object holds: each named program once, and the
+    hooks whose command does not show one counted."""
     found = []
     events = settings.get("hooks")
     for event, entries in sorted(events.items()) if isinstance(events, dict) else []:
+        hidden = 0
         for entry in entries if isinstance(entries, list) else []:
             hooks = entry.get("hooks") if isinstance(entry, dict) else None
             for hook in hooks if isinstance(hooks, list) else []:
-                pair = (event, hook_name(hook))
-                if pair not in found:
-                    found.append(pair)
+                name = hook_name(hook)
+                if name is None:
+                    hidden += 1
+                elif (event, name) not in found:
+                    found.append((event, name))
+        if hidden:
+            found.append((event, "a hook whose command isn't shown" if hidden == 1
+                          else "%d hooks whose command isn't shown" % hidden))
     return found
 
 
@@ -578,7 +564,7 @@ def claude_hooks_report(managed_dir):
         return
     wired = wired_hooks(settings)
     for event, name in wired:
-        note("advisory    claudeHooks = false, but a hook is still wired: %s runs %s" % (event, name))
+        note("advisory    claudeHooks = false, but still wired: %s runs %s" % (event, name))
     if wired:
         note("            fix: apply the base, which takes out its own; a private layer's hook leaves when "
              "its settings fragment stops declaring it and lists it in retiredHooks")
@@ -676,18 +662,26 @@ def assess():
             if isf(c2):
                 ms = c2
                 break
-    if ms and isf(ms):
-        if which("jq"):
-            note("managed settings keys %s" % managed_keys(ms))
-        else:
-            note("managed settings      present (install jq to list its key names)")
-    else:
-        note("managed settings      none")
     override = os.environ.get("ASSESS_MANAGED_SETTINGS", "")
     for folder in ([os.path.dirname(override)] if override else
                    ["/Library/Application Support/ClaudeCode", "/etc/claude-code"]):
         if os.path.exists(folder + "/managed-settings.json") or os.path.isdir(folder + "/managed-settings.d"):
             break
+    import glob
+    dropins = sorted(glob.glob(glob.escape(folder) + "/managed-settings.d/*.json"))
+    if ms and isf(ms):
+        if which("jq"):
+            note("managed settings keys %s" % managed_keys(ms))
+        else:
+            note("managed settings      present (install jq to list its key names)")
+    elif dropins:
+        note("managed settings      in managed-settings.d only")
+    else:
+        note("managed settings      none")
+    for dropin in dropins:
+        if read_json_object(dropin) is None:
+            note("advisory              managed-settings.d/%s is not a JSON object, so it was not read"
+                 % basename(dropin))
     claude_hooks_report(folder)
     note("next: claude-context-probe (what Claude Code loads here); "
          "claude-context-probe --fleet (background-session features)")

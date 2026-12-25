@@ -191,10 +191,12 @@ def doctor(tmp, data, managed=None, wired=None, dropins=()):
     if wired is not None:
         (home / ".claude" / "settings.json").write_text(json.dumps({"hooks": wired}))
     policy = tmp / "managed-settings.json"
-    policy.write_text(json.dumps(managed or {}))
-    for number, dropin in enumerate(dropins):
+    if managed is not False:        # False: no managed-settings.json at all
+        policy.write_text(json.dumps(managed or {}))
+    for number, dropin in enumerate(dropins):       # a str is the file's text as it stands
         (tmp / "managed-settings.d").mkdir(exist_ok=True)
-        (tmp / "managed-settings.d" / f"{number}0-policy.json").write_text(json.dumps(dropin))
+        (tmp / "managed-settings.d" / f"{number}0-policy.json").write_text(
+            dropin if isinstance(dropin, str) else json.dumps(dropin))
     env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                ASSESS_MANAGED_SETTINGS=str(policy), ASSESS_TOOLS="git")
     done = subprocess.run([sys.executable, str(ROOT / "setup" / "overlay-doctor"), "--machine"],
@@ -203,8 +205,19 @@ def doctor(tmp, data, managed=None, wired=None, dropins=()):
     return done.stdout
 
 
-WIRED = {"PreToolUse": [{"matcher": "Bash", "hooks": [hook("/h/.local/bin/claude-worktree-hook bash")]}],
-         "Notification": [{"hooks": [hook("bash /h/private/notify-attention.sh --token SECRETVALUE")]}]}
+def made(*paths):
+    """An empty regular file at each path."""
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+
+def wired_in(tmp):
+    """Settings hooks whose programs are there, one of them with a value in an argument."""
+    guard, notify = tmp / "h" / "bin" / "claude-worktree-hook", tmp / "h" / "private" / "notify-attention.sh"
+    made(guard, notify)
+    return {"PreToolUse": [{"matcher": "Bash", "hooks": [hook(f"{guard} bash")]}],
+            "Notification": [{"hooks": [hook(f"bash {notify} --token SECRETVALUE")]}]}
 
 
 def test_the_doctor_prints_the_route_for_each_hook_where_the_switch_is_off(tmp_path):
@@ -217,21 +230,21 @@ def test_the_doctor_prints_the_route_for_each_hook_where_the_switch_is_off(tmp_p
 
 
 def test_the_doctor_names_each_hook_still_wired_where_the_switch_is_off(tmp_path):
-    out = doctor(tmp_path, {"claudeHooks": False}, wired=WIRED)
+    out = doctor(tmp_path, {"claudeHooks": False}, wired=wired_in(tmp_path))
     assert "still wired: PreToolUse runs claude-worktree-hook" in out
     assert "still wired: Notification runs notify-attention.sh" in out
-    assert "SECRETVALUE" not in out and "/h/" not in out
+    assert "SECRETVALUE" not in out and "/h/private" not in out
 
 
 def test_the_doctor_names_the_switch_where_only_managed_hooks_run(tmp_path):
-    out = doctor(tmp_path, {}, managed={"allowManagedHooksOnly": True}, wired=WIRED)
+    out = doctor(tmp_path, {}, managed={"allowManagedHooksOnly": True}, wired=wired_in(tmp_path))
     assert "allow only managed hooks" in out and "claudeHooks = false" in out
     assert "route       `" not in out and "still wired" not in out
 
 
 @pytest.mark.parametrize("managed", [{}, {"allowManagedHooksOnly": False}])
 def test_the_doctor_says_nothing_of_the_switch_elsewhere(tmp_path, managed):
-    assert "claudeHooks" not in doctor(tmp_path, {}, managed=managed, wired=WIRED)
+    assert "claudeHooks" not in doctor(tmp_path, {}, managed=managed, wired=wired_in(tmp_path))
 
 
 ONLY = "allow only managed hooks"
@@ -252,28 +265,59 @@ def test_a_later_managed_file_can_turn_the_restriction_off(tmp_path):
     assert ONLY not in out
 
 
-UNTOLD = "a command whose program cannot be told"
+UNTOLD = "a hook whose command isn't shown"
 
 
 @pytest.mark.parametrize("command, name", [
-    ('TOKEN="abc SECRETPART" /x/y.sh', "y.sh"),
-    ("TOKEN='abc SECRETPART' bash /x/y.sh", "y.sh"),
-    ('"/x/SECRETPART dir/my hook.sh" --flag', "my hook.sh"),
-    ("${HOME}/bin/y.sh || true", "y.sh"),
-    ("env TOKEN=SECRETPART python3 /x/y.py", "y.py"),
-    ("bash --token SECRETPART /x/y.sh", "bash"),
-    ("cd /x && ./foo.sh", UNTOLD),
-    ("TOKEN=$(cat SECRETPART) /x/y.sh", UNTOLD),
-    ("TOKEN=`cat SECRETPART` /x/y.sh", UNTOLD),
-    ("TOKEN=${UNSET:-abc SECRETPART} /x/y.sh", UNTOLD),
-    ('TOKEN="abc SECRETPART /x/y.sh', UNTOLD),
-    ("export TOKEN=SECRETPART; /x/y.sh", UNTOLD),
-    ("MY-TOKEN=SECRETPART /x/y.sh", UNTOLD),
-    ("cd /x\n./foo.sh", UNTOLD),
+    # "@" is a folder of the fixture that holds the files; a value stands as SECRETPART.
+    ("env MY-TOKEN=ab/SECRETPART @/y.sh", "y.sh"),
+    ("${T}=ab/SECRETPART @/y.sh", "y.sh"),
+    ("TOKEN= SECRETPART @/y.sh", "y.sh"),
+    ('bash "@/y.sh SECRETPART"', UNTOLD),
+    ("@/y.sh 2>/dev/null", "y.sh"),
+    ("@/y.sh; exit 0", "y.sh"),
+    ("[ -x @/y.sh ] && @/y.sh", "y.sh"),
+    ("python3 -u @/y.py", "y.py"),
+    ("@/python3 @/y.py", "y.py"),
+    ('TOKEN="abc SECRETPART" @/y.sh', "y.sh"),
+    ('"@/my dir/my hook.sh" --flag', "my hook.sh"),
+    ("~/bin/y.sh", "y.sh"),
+    ('"$HOME/bin/y.sh" || true', "y.sh"),
+    ("${HOME}/bin/y.sh", "y.sh"),
+    ("cd @ && ./y.sh", UNTOLD),
+    ("@", UNTOLD),
+    ("@/missing/SECRETPART", UNTOLD),
+    ("MY-TOKEN=SECRETPART y.sh", UNTOLD),
+    ("@/python3 -c 'print(\"SECRETPART\")'", UNTOLD),
+    ('TOKEN="abc SECRETPART @/y.sh', UNTOLD),
 ])
-def test_the_doctor_never_prints_part_of_an_argument_or_an_assignment(tmp_path, command, name):
-    out = doctor(tmp_path, {"claudeHooks": False}, wired={"Stop": [{"hooks": [hook(command)]}]})
+def test_the_doctor_prints_only_the_name_of_a_file_that_is_there(tmp_path, command, name):
+    x = tmp_path / "x"
+    made(x / "y.sh", x / "y.py", x / "python3", x / "my dir" / "my hook.sh", tmp_path / "home" / "bin" / "y.sh")
+    out = doctor(tmp_path, {"claudeHooks": False},
+                 wired={"Stop": [{"hooks": [hook(command.replace("@", str(x)))]}]})
     assert f"still wired: Stop runs {name}\n" in out
+    assert "SECRETPART" not in out
+
+
+def test_the_doctor_counts_the_hooks_it_does_not_show(tmp_path):
+    wired = {"Stop": [{"hooks": [hook("one SECRETPART"), hook("two")]}, {"hooks": [hook("two")]}],
+             "Notification": [{"hooks": [hook("three")]}]}
+    out = doctor(tmp_path, {"claudeHooks": False}, wired=wired)
+    assert "still wired: Stop runs 3 hooks whose command isn't shown\n" in out
+    assert f"still wired: Notification runs {UNTOLD}\n" in out
+
+
+def test_the_doctor_does_not_call_drop_ins_alone_no_managed_settings(tmp_path):
+    out = doctor(tmp_path, {}, managed=False, dropins=[{"allowManagedHooksOnly": True}])
+    assert "managed settings      none" not in out
+    assert "managed settings      in managed-settings.d only" in out and ONLY in out
+
+
+@pytest.mark.parametrize("managed", [False, {}], ids=["alone", "beside-the-main-file"])
+def test_the_doctor_names_a_drop_in_it_cannot_read(tmp_path, managed):
+    out = doctor(tmp_path, {}, managed=managed, dropins=['{"token": "SECRETPART",'])
+    assert "managed-settings.d/00-policy.json is not a JSON object" in out
     assert "SECRETPART" not in out
 
 
