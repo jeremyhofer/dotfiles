@@ -111,7 +111,7 @@ Where there is no private layer, do step 1 and go to part 3.
    - If the folder exists already and "saved" was printed for it, go on. The first copy is the good one, so don't save again.
    - If the folder exists and "saved" never printed, give the folder another name and run the block again.
 2. Make a branch in the private layer's checkout, `~/.local/share/chezmoi-overlay`. Make only the changes that part 1's output calls for:
-   - **A folder is kept out:** the skip file for the grants check, one path on a line (2026-12-22, "Folders the grants check must not open").
+   - **A folder is kept out:** the skip file for the grants check, one path on a line (2026-12-22, "sandbox-grants check skips the folders a domain lists").
    - **`kbDomain`, `canonicalContext`, `KB_ROOT` or `fleet-repo link` under 3, 4 or 6:** the seats move off `kb`, and each gets a role and a duties file (2026-12-18). `canonicalDefaults:` may hold the values that all seats share.
    - **`claude/standards` under 4, or a private `~/.dotlocal/claude/CLAUDE.md`:** take out what the start file, the base's rules for every session, says already (2026-12-17). Note its `startFile*` values for part 3, step 3.
    - **Always:** the refusal of `chezmoi-overlay update` in the layer's config template (2026-12-22).
