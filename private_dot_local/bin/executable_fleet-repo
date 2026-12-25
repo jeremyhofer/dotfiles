@@ -156,7 +156,8 @@ WHAT EACH VERB DOES, for a BARE entry
                     commits of its own (diverged); untracked files hold nothing. A hold is a
                     report, not a failure, and so is a branch `clone` cut that is not pushed
                     yet. Exit 1 only when something failed: a fetch, a missing
-                    worktree or upstream, a fast-forward git refused. `--all`: every repository
+                    worktree or upstream, a fast-forward git refused, a containment tool that is
+                    missing or cannot start (below). `--all`: every repository
                     `check` examines that is cloned on this machine, in turn; one not cloned here
                     is said and skipped, and one that fails does not stop the rest. `--batch`:
                     nothing may prompt (ssh BatchMode, no terminal prompt or askpass), for a
@@ -195,9 +196,18 @@ ssh, Git LFS, a filter, a hook. So a link in .git that leads elsewhere makes the
 was made. Such a program also cannot write its own files elsewhere: ssh is run with ControlMaster=no and
 only warns when it cannot add to known_hosts. Its TMPDIR is in the private folder. On Linux it sees
 /etc/ssh/ssh_config.d as copies of the user's own.
-  Where the tool is missing or cannot start, the checkout is held. It cannot start inside a session's
-sandbox, so update there holds every checkout. A bwrap too old for --bind-fd cannot start either.
-  Not updated, exit 1, with a line that names what was found: .git, objects, refs, logs, packed-refs,
+  Its PATH is the caller's without mise's shim folder, without an entry that is empty or relative, and
+without one inside the checkout or a declared worktree. So a shim reads no mise config of the checkout's,
+and a program that exists only as a shim is not found: a fetch or merge that needs it fails, with git's
+error, and exit 1. A program named by its full path into the shim folder still runs.
+  A filter that does not run, and a `git status` that fails, are exit 1 too, with git's error. What a
+fast-forward that succeeds writes, such as a configured hook's warning, goes to stderr.
+  Where the tool is missing or cannot start, the checkout is held, and update exits 1. It cannot start
+inside a session's sandbox, so update there holds every checkout: with exit 0 where SANDBOX_RUNTIME is
+set, which Claude Code sets in a sandboxed command. A missing tool is exit 1 there too. A bwrap too old
+for --bind-fd cannot start either. On Linux the contained command ends when fleet-repo does.
+  Not updated, exit 1, with a line that names what was found: a git folder or checkout that was changed
+  while update set up; .git, objects, refs, logs, packed-refs,
   HEAD, index or another file git writes is a symbolic link; a `.git` file that names no worktree of
   the declared checkout; a `commondir` in the checkout's `.git`; a refspec that stores elsewhere.
   A tree whose HEAD changed during the fetch is held. A line for uncommitted changes, or for files in the
@@ -341,8 +351,8 @@ def _subprocess():
 _FOUND = {}
 
 
-def found(name):
-    """`name`'s path on PATH, looked up once per run. Handed a bare name, subprocess tries execve in
+def found(name, path=None):
+    """`name`'s path on PATH (or on PATH's value `path`), looked up once per run. Handed a bare name, subprocess tries execve in
     every PATH directory until one succeeds, and a mise machine puts several ahead of /usr/bin: seven
     failed execs per `git` on the workstation, 3,637 in test-fleet-repo.sh (measured 2026-12-05), each
     an event for a Mac's endpoint agent. The order is the one subprocess searches (os.get_exec_path);
@@ -350,11 +360,13 @@ def found(name):
     as before. Keyed on PATH too."""
     if "/" in name:
         return name
-    key = (name, os.environ.get("PATH"))
+    if path is None:
+        path = os.environ.get("PATH")
+    key = (name, path)
     hit = _FOUND.get(key)
     if hit is None:
         hit = name
-        for d in os.get_exec_path():
+        for d in os.get_exec_path(None if path is None else {"PATH": path}):
             if not os.path.isabs(d):
                 break   # a relative entry resolves against the child's cwd; leave it to subprocess
             p = os.path.join(d, name)
@@ -419,6 +431,7 @@ def git(args, check=True, capture=False, merge_err=False, quiet=False, stdin_tex
     own = S.GIT
     argv, env, fds = ["git"] + list(args), None, ()
     if own:
+        argv[0] = found(argv[0], own.path)
         argv, env = own.prefix + argv, dict(own.env, **(add_env or {}))
         fds = (own.fd,) + own.binds
     return run(argv, check=check, capture=capture, merge_err=merge_err, quiet=quiet, stdin_text=stdin_text,
@@ -1235,19 +1248,24 @@ def abs_dir(d):
     return d if d.startswith("/") else os.path.normpath(logical_pwd() + "/" + d)
 
 
-def ensure_worktrees_subvolume(root, prefix=(), pass_fds=()):
+def ensure_worktrees_subvolume(root, prefix=(), pass_fds=(), env=None):
     """A standard clone's .claude/worktrees made a btrfs subvolume of its own, so snapshots of the
     directory holding the clone skip its worktrees (worktrees-subvolume's header has why, and what is
     given up). Run before any worktree is created: a directory already holding one is left as it is.
     Not started off Linux, where the tool would do nothing. A report, never a failure: the worktrees
-    work in a plain directory too. PREFIX: update's containment, so a link at .claude leads nowhere."""
+    work in a plain directory too. PREFIX: update's containment, so a link at .claude leads nowhere.
+    The tool starts in `/` with this program's own interpreter: started in the checkout through `env`, a
+    version manager's shim would read the checkout's config, which a session can write."""
     if not sys.platform.startswith("linux"):
         return
     tool = sibling("worktrees-subvolume")
     path = abs_dir(root)
     if not tool or not path:
         return
-    rc, _ = run(list(prefix) + [tool, path], check=False, pass_fds=pass_fds)
+    prefix = list(prefix)
+    if "--chdir" in prefix:     # bwrap's, which names the checkout for git
+        prefix[prefix.index("--chdir") + 1] = "/"
+    rc, _ = run(prefix + [sys.executable, os.path.abspath(tool), path], check=False, pass_fds=pass_fds, cwd="/", env=env)
     if rc != 0:
         say("NOTE: %s/.claude/worktrees is not a subvolume (worktrees-subvolume exit %d, above); the worktrees "
             "work without it" % (path, rc))
@@ -1864,7 +1882,7 @@ def hold_reason(d):
     # core.fsmonitor=false: an update runs outside a sandbox, and the checkout's config may name a program.
     # --ignore-submodules=dirty: looking into a submodule starts git there, which reads that config.
     rc, o = git(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", d, "status", "--porcelain", "--untracked-files=no",
-                 "--ignore-submodules=dirty"], check=False, capture=True, err_null=True)
+                 "--ignore-submodules=dirty"], check=False, capture=True)
     if rc != 0:
         return "git status failed"
     if o.strip():
@@ -1909,6 +1927,8 @@ TURNS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OB
 LFS_GUARD = r'command -v git-lfs >/dev/null 2>&1 \|\| \{ (echo|printf) >&2 [^`$]*; exit 2; \}\Z'
 LOCKABLE = r"^[^#]*[[:space:]]lockable([[:space:]]|=|$)"
 LFS_FILTER = r"^[^#]*[[:space:]]filter=lfs([[:space:]]|$)"
+# git's lines for a filter that did not run. Unless the filter is `required`, git goes on and exits 0.
+FILTER_BROKE = r"error: (cannot run |cannot fork to run |external filter |initialization for subprocess )"
 
 _reader = []
 
@@ -2116,22 +2136,50 @@ def ssh_config_copies(hold):
     return ["--ro-bind", copies, SSH_CONFIG_D]
 
 
-def containment(tree, fds, hold):
+def shim_folders():
+    """The folders that mise's shims may be in, links resolved: an environment may lack a variable."""
+    home = os.path.expanduser("~")
+    share = os.environ.get("XDG_DATA_HOME") or home + "/.local/share"
+    # mise's data folder: as it is told, and where it is by default.
+    data = (os.environ.get("MISE_DATA_DIR"), os.path.join(share, "mise"), os.path.join(home, ".local", "share", "mise"))
+    named = [os.environ.get("DOTFILES_MISE_SHIMS")] + [os.path.join(folder, "shims") for folder in data if folder]
+    return set(os.path.realpath(folder) for folder in named if folder)
+
+
+def clean_path(inside):
+    """The PATH for update's git and all it starts: this process's, without mise's shim folders, an empty or
+    relative entry, or one in a folder of INSIDE (resolved). git runs in the checkout, so each of the last
+    would run what the checkout holds, and a shim reads the checkout's mise config."""
+    shims = shim_folders()
+    kept = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not os.path.isabs(entry):
+            continue
+        # As written too: a link inside the checkout can be turned after this.
+        places = (os.path.normpath(entry), os.path.realpath(entry))
+        if places[1] in shims or any(p == d or p.startswith(d + os.sep) for p in places for d in inside):
+            continue
+        kept.append(entry)
+    return os.pathsep.join(kept) or "/usr/bin:/bin"     # an empty PATH would mean the current folder
+
+
+def containment(tree, fds, hold, path):
     """(the words to put before a command so that it can write only FDS' folders, the descriptors it needs,
     why it cannot be done or ""). FDS: {resolved folder: its descriptor}. bwrap binds each descriptor, so a
-    folder swapped for a link after it was opened is not followed."""
+    folder swapped for a link after it was opened is not followed. PATH: where the tool is looked for."""
     if sys.platform == "darwin":
         name = SANDBOX_EXEC
     elif sys.platform.startswith("linux"):
         name = BWRAP
     else:
         return [], (), "there is no containment tool for %s" % sys.platform
-    tool = found(name)
-    if not (os.path.isfile(tool) and os.access(tool, os.X_OK)):
+    tool = found(name, path)
+    if not (os.path.isabs(tool) and os.path.isfile(tool) and os.access(tool, os.X_OK)):
         return [], (), "%s is not installed (not found on PATH)" % name
     if name == SANDBOX_EXEC:
         return sandbox_exec_argv(tool, list(fds)), (), ""
-    argv = [tool, "--ro-bind", "/", "/", "--dev", "/dev"] + ssh_config_copies(hold)
+    # --die-with-parent: a kill of this program alone ends the contained git too.
+    argv = [tool, "--ro-bind", "/", "/", "--dev", "/dev", "--die-with-parent"] + ssh_config_copies(hold)
     for path, fd in fds.items():
         argv += ["--bind-fd", str(fd), path]
     return argv + ["--chdir", tree, "--"], tuple(fds.values()), ""
@@ -2143,7 +2191,8 @@ def cannot_contain(private):
         return private.why_not
     if not private.prefix:
         return ""
-    rc, o = run(private.prefix + ["true"], check=False, capture=True, merge_err=True, pass_fds=private.binds)
+    rc, o = run(private.prefix + [found("true", private.path)], check=False, capture=True, merge_err=True,
+                env=private.env, pass_fds=private.binds)
     if rc == 0:
         return ""
     said = o.strip().split("\n")[0] or "exit %d" % rc
@@ -2212,6 +2261,8 @@ class Private(object):
         self.env.update(GIT_DIR=here, GIT_WORK_TREE=tree, GIT_INDEX_FILE=own + "/index", GIT_NO_LAZY_FETCH="1")
         os.mkdir(self.hold + "/tmp")
         self.env["TMPDIR"] = self.hold + "/tmp"
+        checkout = [tree, os.path.dirname(common)] + S.WT_DIRS
+        self.path = self.env["PATH"] = clean_path([os.path.realpath(folder) for folder in checkout])
         # The one branch this run works on: git here moves the branch that HEAD named now.
         self.head = head
         # What update writes by itself goes through these, so a later link in the path is not followed.
@@ -2223,6 +2274,14 @@ class Private(object):
             writable.append(shared)         # a linked worktree's: the main checkout's .git
         for path in writable:
             self.fds[path] = open_folder(path)
+        # The paths above were resolved after the git folder was checked and opened. A link put on the way
+        # in between would make another folder writable, so what is writable must be what was opened.
+        opened = [os.fstat(self.fds[shared])] if shared in self.fds else []
+        if own == common:
+            opened.append(os.stat(".git", dir_fd=self.fds[real], follow_symlinks=False))
+        held = os.fstat(self.common_fd)
+        if (own == common and real != tree) or not all(os.path.samestat(st, held) for st in opened):
+            raise Refuse("%s was changed while update set up, and is no longer the folder that it checked" % common)
         if own != common:
             # The folder is writable from here on, so it must still be the worktree that was checked: a
             # link put at its path in between would make what it leads to writable.
@@ -2230,7 +2289,7 @@ class Private(object):
                 check_opened_worktree(self.fds[real], real, own)
             except Refuse:
                 raise Refuse("%s is not a worktree of %s" % (tree, common))
-        self.prefix, self.binds, self.why_not = containment(real, self.fds, self.hold)
+        self.prefix, self.binds, self.why_not = containment(real, self.fds, self.hold, self.path)
 
     def use(self):
         S.GIT = self
@@ -2469,7 +2528,7 @@ def update_tree(private, declared, outside):
         why = "HEAD changed during the fetch"
     if why:
         out("%s: %s held: %s, %d behind\n" % (d, branch, why, behind))
-        return 0
+        return 1 if why == "git status failed" else 0      # its error is shown above
     before = head_sha(d)
     # A fixed name for the reflog's line, and a commit id: the upstream's name is the checkout's to choose.
     rc, o = git(["-C", d, "merge", "--ff-only", "--quiet", target], check=False, capture=True, merge_err=True,
@@ -2477,7 +2536,8 @@ def update_tree(private, declared, outside):
     if rc != 0:
         said = o.rstrip("\n").split("\n")
         files = [line.strip() for line in said if line.startswith("\t")]
-        why = "files in the way: %s" % stopped_note(files) if files else said[0]
+        errors = [line for line in said if line.startswith(("error:", "fatal:"))]
+        why = "files in the way: %s" % stopped_note(files) if files else "; ".join(errors) or said[0]
         out("%s: CANNOT fast-forward %s: %s\n" % (d, branch, why))
         return 1
     # git writes ORIG_HEAD into the folder it runs from, which is not the checkout's.
@@ -2485,6 +2545,12 @@ def update_tree(private, declared, outside):
     with os.fdopen(fd, "w") as fh:
         fh.write(before + "\n")
     out("%s: %s fast-forwarded %s..%s\n" % (d, branch, before[:7], head_sha(d)[:7]))
+    if o:
+        err(o)      # what a merge that succeeds still writes, such as a configured hook's warning
+    broken = [line for line in o.split("\n") if re.match(FILTER_BROKE, line)]
+    if broken:
+        out("%s: %s: a filter did not run, so files are unfiltered: %s\n" % (d, branch, "; ".join(broken)))
+        return 1
     return 0
 
 
@@ -2541,8 +2607,11 @@ def update_private(project, d0, opened):
     opened.append(main)
     why = cannot_contain(main)
     if why:
-        why = "update's git runs only where it can write the checkout alone, and " + why
-    why = why or cannot_work(main)
+        out("%s: held: update's git runs only where it can write the checkout alone, and %s\n" % (project, why))
+        # A problem, or a machine where the tool never starts goes stale with exit 0. Only inside a session's
+        # sandbox is it expected not to start.
+        return 0 if os.environ.get("SANDBOX_RUNTIME") and not main.why_not else 1
+    why = cannot_work(main)
     if why:
         out("%s: held: %s\n" % (project, why))
         return 0
@@ -2565,7 +2634,7 @@ def update_private(project, d0, opened):
             out("%s: held: %s%s; update does not touch it\n" % (project, why, where))
             return 0
     if S.P_LAYOUT == "standard":
-        ensure_worktrees_subvolume(d0, main.prefix, main.binds)
+        ensure_worktrees_subvolume(d0, main.prefix, main.binds, dict(os.environ, PATH=main.path))
     main.use()
     command = ssh_command()
     if command:

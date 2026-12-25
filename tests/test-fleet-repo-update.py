@@ -17,6 +17,7 @@ import hashlib
 import http.server
 import importlib.machinery
 import importlib.util
+import itertools
 import json
 import os
 import shutil
@@ -28,6 +29,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -52,6 +54,25 @@ if "swap" in how:
         os.symlink(os.environ["SWAP_TO"], d)
         return own
     mod.worktree_git_folder = swapped
+if "gitswap" in how:
+    # SWAP_PATH replaced by a link to SWAP_TO just after update opened SWAP_AFTER for the SWAP_AT-th time.
+    opener, seen = mod.open_folder, []
+    def swapping(path):
+        fd = opener(path)
+        if path == os.environ["SWAP_AFTER"]:
+            seen.append(path)
+            if len(seen) == int(os.environ["SWAP_AT"]):
+                os.rename(os.environ["SWAP_PATH"], os.environ["SWAP_PATH"] + ".away")
+                os.symlink(os.environ["SWAP_TO"], os.environ["SWAP_PATH"])
+        return fd
+    mod.open_folder = swapping
+if "switch" in how:
+    # HEAD turned to branch `other` after update has read it and counted: just before it judges the tree.
+    judged = mod.hold_reason
+    def switched(d):
+        subprocess.run(["git", "-C", d, "symbolic-ref", "HEAD", "refs/heads/other"], check=True)
+        return judged(d)
+    mod.hold_reason = switched
 if "vanish" in how:
     # The upstream's ref deleted after update has counted against it.
     counted = mod.ahead_behind
@@ -82,6 +103,9 @@ if "setupfails" in how:
         return contain(*a)
     rr.private_folder, mod.open_folder, mod.containment = private_folder, failing_open, failing_contain
     left = len(os.listdir("/dev/fd"))
+if "shimsback" in how:
+    # The caller's PATH as it is: the shim folder, and every entry, back on git's.
+    mod.clean_path = lambda *a: os.environ["PATH"]
 if "notool" in how:
     mod.BWRAP = mod.SANDBOX_EXEC = "no-such-containment"
 if "uncontained" in how:
@@ -192,11 +216,11 @@ class Fixture(unittest.TestCase):
         self.git(self.pusher, "push", "-q", "origin", branch)
         return self.git(self.pusher, "rev-parse", "HEAD")
 
-    def tool(self, *args, how="", cwd=None, env=None):
+    def tool(self, *args, how="", cwd=None, env=None, which=("--project", "p")):
         argv = [sys.executable, "-B"]
         argv += [self.wrapper, TOOL, how] if how else [TOOL]
-        return subprocess.run(argv + ["update", "--project", "p"] + list(args), env=dict(self.env, **(env or {})),
-                              cwd=cwd or self.ws, capture_output=True, text=True, timeout=180)
+        return subprocess.run(argv + ["update"] + list(which) + list(args), env=dict(self.env, **(env or {})),
+                              cwd=cwd or self.ws, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
 
     def update(self, *args, rc=0, **kw):
         p = self.tool(*args, **kw)
@@ -691,6 +715,16 @@ class Protections(Fixture):
         self.assertIn("not updated: the checkout's config fetches into", self.update(rc=1))
         self.assertEqual(self.head(), before)
 
+    def test_a_head_that_changes_after_the_count_moves_nothing(self):
+        self.repos()
+        self.push()
+        self.git(self.c, "branch", "other")
+        before = self.head()
+        out = self.update(how="switch")
+        self.assertIn("main held: HEAD changed during the fetch", out)
+        self.assertEqual((self.read_ref(self.c, "main"), self.read_ref(self.c, "other")), (before, before))
+        self.assertEqual(self.read(os.path.join(self.c, "a")), "one\n")
+
     def test_git_never_runs_outside_a_private_folder(self):
         mod = load_tool()
         mod.S.UPDATE, mod.S.GIT = True, None
@@ -716,6 +750,201 @@ class CalledByCanonicals(Fixture):
         where, args = self.read(log).splitlines()
         self.assertEqual(where, "/")
         self.assertTrue(args.endswith("--from " + os.path.join(self.ws, "c")), args)
+
+
+    def test_a_seat_start_goes_on_and_says_that_update_failed(self):
+        """The real tool, with no containment tool to find."""
+        self.repos()
+        self.push()
+        stub = self.script("stub", "exec '%s' -B '%s' '%s' notool \"$@\"\n" % (sys.executable, self.wrapper, TOOL))
+        code = ("import importlib.machinery,importlib.util,sys\nsys.dont_write_bytecode=True\n"
+                "l=importlib.machinery.SourceFileLoader('c',sys.argv[1])\n"
+                "m=importlib.util.module_from_spec(importlib.util.spec_from_loader('c',l))\nl.exec_module(m)\n"
+                "m.FLEET_ROOT=sys.argv[2]\n"
+                "m.DECL=lambda *a: (0, 'p\\tseat\\n') if a[0]=='--values' else (0, 'c\\n')\n"
+                "m.update_checkout('seat', 'the start goes on')\n")
+        p = subprocess.run([sys.executable, "-B", "-c", code, os.path.join(BIN, "executable_fleet-canonicals"), self.ws],
+                           env=dict(self.env, FLEET_REPO_CMD=stub, FLEET_RECORD=os.path.join(self.ws, "mani.yaml")),
+                           cwd=self.ws, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertRegex(p.stdout, "p: held: .*not installed")
+        self.assertIn("fleet-repo update exited 1; the start goes on", p.stdout)
+
+
+class ProgramPath(Fixture):
+    """Where update's git, and all it starts, look for a program."""
+    def filtered(self, program, required=True):
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[filter \"planted\"]\n\tsmudge = %s\n\tclean = cat\n\trequired = %s\n" % (program, str(required).lower()))
+
+    def shim(self, name="shim-only", then="exec cat"):
+        """NAME in mise's shim folder, first on the caller's PATH. It notes that it started, and a mise.toml
+        of the folder it starts in."""
+        shims = os.path.join(self.home, ".local", "share", "mise", "shims")
+        self.shim_read = os.path.join(self.top, "shim.read")
+        self.write(os.path.join(shims, name), "#!/bin/sh\necho %s >> '%s'\n[ ! -f mise.toml ] || cat mise.toml >> '%s'\n"
+                   "%s\n" % (name, self.shim_read, self.shim_read, then), 0o755)
+        if not self.env["PATH"].startswith(shims + os.pathsep):
+            self.env["PATH"] = shims + os.pathsep + self.env["PATH"]
+
+    def test_a_shim_reads_nothing_of_the_checkouts(self):
+        self.repos(files={".gitattributes": "b filter=planted\n"})
+        self.shim()
+        self.filtered("shim-only")
+        self.write(os.path.join(self.c, "mise.toml"), "planted\n")
+        self.push({"b": "x\n"})
+        keep = self.saved()
+        self.update(how="noruntime,shimsback")
+        self.assertIn("planted\n", self.read(self.shim_read), "the control's shim read nothing")
+        self.restore(keep)
+        os.unlink(self.shim_read)
+        before = self.head()
+        out = self.update(how="noruntime", rc=1)
+        self.assertFalse(os.path.exists(self.shim_read), "the shim ran in the checkout")
+        self.assertRegex(out, r"CANNOT fast-forward main: .*shim-only")
+        self.assertEqual(self.head(), before)
+
+    def test_a_missing_program_fails_its_checkout_and_the_others_update(self):
+        self.repos(files={".gitattributes": "b filter=planted\n"})
+        self.shim()
+        self.filtered("shim-only", required=False)      # git itself goes on, and exits 0
+        pusher, origin, q = (os.path.join(self.top, "pusher2"), os.path.join(self.top, "origin2.git"),
+                             os.path.join(self.ws, "q"))
+        self.git(self.top, "init", "-q", pusher)
+        self.git(pusher, "commit", "-q", "--allow-empty", "-m", "one")
+        self.git(self.top, "clone", "-q", "--bare", pusher, origin)
+        self.git(self.top, "clone", "-q", "file://" + origin, q)
+        self.manifest("file://" + self.origin, "  q:\n    path: q\n    url: file://%s\n    branch: main\n" % origin)
+        self.push({"b": "x\n"})
+        self.git(pusher, "commit", "-q", "--allow-empty", "-m", "two")
+        self.git(pusher, "push", "-q", origin, "main")
+        p = self.tool(how="noruntime", which=("--all",))
+        out = p.stdout + p.stderr
+        self.assertEqual(p.returncode, 1, out)
+        self.assertRegex(out, r"main: a filter did not run.*error: .*shim-only")
+        self.assertEqual(self.head(q), self.git(pusher, "rev-parse", "HEAD"), out)
+
+    def test_a_status_that_cannot_run_a_filter_fails_the_update(self):
+        self.repos(files={".gitattributes": "a filter=planted\n"})
+        self.push({"b": "x\n"})
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[filter \"planted\"]\n\tclean = shim-only\n\trequired = true\n")
+        os.utime(os.path.join(self.c, "a"), (1, 1))      # so that status reads the file through the filter
+        before = self.head()
+        out = self.update(how="noruntime", rc=1)
+        self.assertIn("main held: git status failed", out)
+        self.assertIn("shim-only", out)
+        self.assertEqual(self.head(), before)
+
+    def test_a_folder_like_homebrews_stays_in_its_place(self):
+        self.repos(files={".gitattributes": "b filter=planted\n"})
+        brew = os.path.join(self.top, "opt", "homebrew", "bin")
+        seen = os.path.join(self.top, "seen")
+        self.write(os.path.join(brew, "git-lfs"), "#!/bin/sh\nprintf '%%s\\n' \"$PATH\" >> '%s'\nexec cat\n" % seen, 0o755)
+        self.filtered("git-lfs smudge -- %f")
+        first = os.path.join(self.top, "path")
+        rest = self.env["PATH"].split(os.pathsep)[1:]
+        self.env["PATH"] = os.pathsep.join([first, "", brew] + rest)
+        self.shim("unused")
+        tip = self.push({"b": "x\n"})
+        self.moved(tip, self.update(how="noruntime"))
+        path = self.read(seen).splitlines()[-1].split(os.pathsep)
+        at = path.index(first)      # git puts its own folder before the PATH it was given
+        self.assertEqual(path[at:at + 2], [first, brew])
+
+    def test_configured_hooks_start_no_shim(self):
+        """Hooks set by name in the user's config, whose script calls git and git-lfs by bare name."""
+        self.repos()
+        tip = self.push()       # before the hooks and the shims, which the test's own git would start
+        events = os.path.join(self.top, "events")
+        kept = os.path.join(self.top, "kept-bin")
+        self.write(os.path.join(kept, "git-lfs"), "#!/bin/sh\necho \"git-lfs $1\" >> '%s'\n" % events, 0o755)
+        hook = self.write(os.path.join(self.top, "hook"), "git rev-parse --show-toplevel >/dev/null\ngit-lfs \"$1\"\n"
+                          "echo \"warning from the $1 hook\" >&2\n")
+        with open(self.globalconfig, "a") as fh:
+            for event in ("post-checkout", "post-merge"):
+                fh.write("[hook \"h-%s\"]\n\tcommand = sh %s %s\n\tevent = %s\n" % (event, hook, event, event))
+        self.env["PATH"] = kept + os.pathsep + self.env["PATH"]
+        self.shim("git", 'exec %s "$@"' % shutil.which("git"))
+        self.shim("git-lfs", "exit 0")
+        p = self.tool(how="noruntime")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.moved(tip, p.stdout)
+        self.assertIn("warning from the post-merge hook", p.stderr)     # the merge succeeded, and it is shown
+        self.assertFalse(os.path.exists(self.shim_read), "a shim started: " +
+                         (self.read(self.shim_read) if os.path.exists(self.shim_read) else ""))
+        # A fast-forward runs post-merge. No git of update's runs post-checkout.
+        self.assertEqual(self.read(events), "git-lfs post-merge\n")
+
+    def plant(self, folder, *names):
+        """Programs of these names in FOLDER, each noting that it ran."""
+        for name in names:
+            # Only a filter reads its input: a planted git that did would wait for ever.
+            then = "exec cat" if name == "planted-filter" else "exit 1"
+            self.write(os.path.join(folder, name), "#!/bin/sh\necho %s >> '%s'\n%s\n" % (name, self.marker, then),
+                       0o755)
+
+    def test_no_path_entry_that_the_checkout_fills_runs_anything(self):
+        self.repos(files={".gitattributes": "b filter=planted\n"})
+        self.filtered("planted-filter")
+        self.push({"b": "x\n"})
+        keep = self.saved()
+        link = os.path.join(self.top, "linked-bin")
+        os.symlink(os.path.join(self.c, "bin"), link)
+        first, rest = self.env["PATH"].split(os.pathsep, 1)
+        cases = (("", ""), (".", ""), ("bin", "bin"), (os.path.join(self.c, "bin"), "bin"), (link, "bin"))
+        # Before the containment tool's folder, where a planted `bwrap` would be the one found; and after it,
+        # where the tool is found and a planted `git`, `true` or filter is what would run.
+        for (entry, folder), ahead in itertools.product(cases, (True, False)):
+            with self.subTest(entry=entry, ahead=ahead):
+                self.restore(keep)
+                self.forget()
+                self.plant(os.path.join(self.c, folder), "planted-filter", "git", "true", STAND_IN.TOOL)
+                path = [entry, first, rest] if ahead else [first, entry, rest]
+                out = self.update(how="noruntime", rc=1, env={"PATH": os.pathsep.join(path)})
+                self.assertFalse(self.ran(), "ran from the checkout: " + (self.read(self.marker) if self.ran() else ""))
+                self.assertRegex(out, r"CANNOT fast-forward main: .*planted-filter")
+
+    def test_no_path_entry_in_another_folder_of_the_checkout_runs_anything(self):
+        """A worktree declared outside the checkout: its git runs nothing of the checkout's, nor the reverse."""
+        self.repos("    worktrees:\n      - name: develop\n        path: ../wdev\n",
+                   files={".gitattributes": "b filter=planted\n"})
+        self.filtered("planted-filter")
+        self.git(self.pusher, "branch", "develop")
+        self.git(self.pusher, "push", "-q", "origin", "develop")
+        w = os.path.join(self.ws, "wdev")
+        self.git(self.c, "fetch", "-q")
+        self.git(self.c, "worktree", "add", "-q", "--track", "-b", "develop", w, "origin/develop")
+        for branch, folder, moved in (("develop", self.c, w), ("main", w, self.c)):
+            with self.subTest(behind=branch):
+                self.push({"b": branch + "\n"}, branch=branch)
+                self.plant(os.path.join(folder, "bin"), "planted-filter")
+                out = self.update(how="noruntime", rc=1,
+                                  env={"PATH": os.path.join(folder, "bin") + os.pathsep + self.env["PATH"]})
+                self.assertFalse(self.ran(), "ran from the checkout")
+                self.assertRegex(out, r"CANNOT fast-forward %s: .*planted-filter" % branch)
+                shutil.rmtree(os.path.join(folder, "bin"))
+                self.git(moved, "reset", "-q", "--hard")
+
+    def test_the_shim_folder_is_found_three_ways_and_the_rest_keeps_its_order(self):
+        mod = load_tool()
+        top, home = self.top, self.home
+        usual = os.path.join(home, ".local", "share", "mise")
+        shims = [os.path.join(usual, "shims"), os.path.join(top, "data", "shims"), os.path.join(top, "named")]
+        inside = os.path.join(top, "checkout")
+        kept = [os.path.join(usual, "installs", "python", "3", "bin"), "/opt/homebrew/bin", "/usr/bin",
+                os.path.join(top, "checkout-beside")]
+        for folder in shims + [inside]:
+            os.makedirs(folder)
+        link = os.path.join(top, "link-to-shims")
+        os.symlink(shims[0], link)
+        dropped = shims + [link, "", ".", "bin", inside, os.path.join(inside, "bin")]
+        env = {"HOME": home, "PATH": os.pathsep.join(kept[:2] + dropped + kept[2:]),
+               "MISE_DATA_DIR": os.path.join(top, "data"), "DOTFILES_MISE_SHIMS": shims[2]}
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(mod.clean_path([inside]), os.pathsep.join(kept))
+            os.environ["PATH"] = shims[0]
+            self.assertEqual(mod.clean_path([inside]), "/usr/bin:/bin")
 
 
 class Refused(Fixture):

@@ -533,7 +533,7 @@ mid-operation, locked, detached, on another branch or diverged, and its lines (p
 `checkout <name>`) say why. `--batch` means nothing can prompt: the request queue's service has no
 one to answer one, so a key that is not loaded fails the fetch at once. The update never stops a
 start by itself. A failure, a timeout (180 s) or a missing `fleet-repo` is said, and the start goes
-on. A project whose entry has no `url` is skipped in one line, which is not a failure.
+on. A machine whose `bwrap` or `sandbox-exec` is missing or cannot start is such a failure. A project whose entry has no `url` is skipped in one line, which is not a failure.
 So is a branch that `fleet-repo clone` cut and nobody has pushed yet.
 `FLEET_REPO_CMD` names another program.
 

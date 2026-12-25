@@ -9,12 +9,16 @@ Two groups. `Logic` uses a stand-in for `bwrap` / `sandbox-exec` (tests/contain_
 contains nothing, and checks what the tool asks of it. It runs everywhere. `Real` uses the real tool and
 shows that a link in the checkout's .git, made before the fetch or during it, does not make git write
 outside, and that the same link does when the containment is taken away. Where the real tool cannot start,
-as inside a sandbox, `Real` is SKIPPED and nothing about the containment is proven.
+as inside a sandbox, `Real` is SKIPPED and nothing about the containment is proven. Where it cannot start
+and SANDBOX_RUNTIME is unset, so no sandbox explains it, `Real` FAILS. The runner never caches this suite
+(UNCACHED in the Nx plugin).
 
 Run by hand, from a plain terminal: uv run --script tests/test-fleet-repo-contain.py"""
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -33,6 +37,7 @@ U = _load("update_suite", os.path.join(HERE, "test-fleet-repo-update.py"))
 S = _load("contain_stand_in", os.path.join(HERE, "contain_stand_in.py"))
 WHY_NOT = S.real_fails()
 NOT_PROVEN = "NOTHING IS PROVEN about the containment: %s cannot start here (%s)" % (S.TOOL, WHY_NOT)
+SANDBOXED = bool(os.environ.get("SANDBOX_RUNTIME"))     # Claude Code sets it in a sandboxed command
 
 
 class Logic(U.Fixture):
@@ -95,17 +100,20 @@ class Logic(U.Fixture):
         self.repos()
         self.push()
         before = self.head()
-        out = self.update(how="notool")
-        self.assertRegex(out, r"p: held: .*no-such-containment.*not (installed|found)")
-        self.assertEqual(len(out.strip().splitlines()), 1, out)
-        self.assertEqual(self.head(), before)
+        # No sandbox takes a tool away, so it is exit 1 in one too.
+        for env in ({}, {"SANDBOX_RUNTIME": "1"}):
+            out = self.update(how="notool", env=env, rc=1)
+            self.assertRegex(out, r"p: held: .*no-such-containment.*not (installed|found)")
+            self.assertEqual(len(out.strip().splitlines()), 1, out)
+            self.assertEqual(self.head(), before)
 
     def test_held_where_the_tool_cannot_start(self):
         self.repos()
         self.push()
         before = self.head(), self.read_ref(self.c, "origin/main")
         self.script("path/" + S.TOOL, "echo '%s: no namespaces here' >&2\nexit 1\n" % S.TOOL)
-        out = self.update()
+        self.update(env={"SANDBOX_RUNTIME": "1"})     # expected there: exit 0
+        out = self.update(rc=1)
         self.assertRegex(out, r"p: held: .*could not start.*no namespaces here.*Likely: a session's sandbox")
         # Both likely causes, neither claimed: sandbox-exec has no --bind-fd to lack.
         self.assertEqual("or a bwrap too old for --bind-fd" in out, S.TOOL == "bwrap", out)
@@ -135,16 +143,124 @@ class Logic(U.Fixture):
     def test_macos_profile(self):
         mod = U.load_tool()
         argv = mod.sandbox_exec_argv("sandbox-exec", ["/w/one", "/w/two"])
-        profile = argv[argv.index("-p") + 1]
-        self.assertIn("(deny file-write*)", profile)
-        self.assertLess(profile.index("(deny file-write*)"), profile.index('(subpath (param "W0"))'))
-        self.assertIn('(subpath (param "W1"))', profile)
-        self.assertNotIn("/w/one", profile)
-        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "-D"], ["W0=/w/one", "W1=/w/two"])
+        # The whole text: one more `allow` would open what no other case here can see.
+        profile = ('(version 1)\n(allow default)\n(deny file-write*)\n'
+                   '(allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper")'
+                   ' (regex #"^/dev/(ttys[0-9]+|fd/[0-9]+)$")'
+                   ' (subpath (param "W0")) (subpath (param "W1")))')
+        self.assertEqual(argv, ["sandbox-exec", "-D", "W0=/w/one", "-D", "W1=/w/two", "-p", profile])
+
+    def helper_calls(self):
+        return [c for c in self.calls() if any(os.path.basename(w) == "worktrees-subvolume"
+                                               or w.endswith("executable_worktrees-subvolume") for w in c["command"])]
+
+    @unittest.skipIf(sys.platform != "linux", "the helper starts on Linux only")
+    def test_the_helper_is_contained(self):
+        self.repos()
+        self.push()
+        self.update(how="noruntime")
+        calls = self.helper_calls()
+        self.assertEqual(len(calls), 1, self.calls())
+        self.assertIn(self.c, [d for d, _ in calls[0]["binds"]])
+
+    @unittest.skipIf(sys.platform != "linux", "the helper starts on Linux only")
+    def test_the_helper_starts_outside_the_checkout_with_updates_own_python(self):
+        """A `python3` on PATH that a version manager put there reads the config of the folder it starts in."""
+        self.repos()
+        self.push()
+        seen = os.path.join(self.top, "shim.log")
+        self.script("path/python3", "pwd >> '%s'\nexec '%s' \"$@\"\n" % (seen, sys.executable))
+        self.update(how="noruntime", env={"PATH": self.env["PATH"] + os.pathsep + "."})
+        self.assertFalse(os.path.exists(seen), "python3 was looked up on PATH: " +
+                         (self.read(seen) if os.path.exists(seen) else ""))
+        [call] = self.helper_calls()
+        self.assertEqual((call["command"][0], call["cwd"]), (sys.executable, "/"))
+        self.assertNotIn(".", call["path"].split(os.pathsep))     # its PATH is git's
+
+    @unittest.skipIf(sys.platform == "darwin", "the Linux arguments")
+    def test_the_contained_command_dies_with_fleet_repo(self):
+        self.repos()
+        self.push()
+        self.update(how="noruntime")
+        for call in self.calls():
+            self.assertIn("--die-with-parent", call["argv"][:call["argv"].index("--")])
+
+    def other_clone(self, path=None):
+        """Another clone of the origin, behind it once this has pushed: what a write would move."""
+        other = path or os.path.join(self.top, "other")
+        self.git(self.top, "clone", "-q", "file://" + self.origin, other)
+        return other
+
+    def swapped_during_the_set_up(self, path, to, after, at=2, out=r"p: not updated: .*was changed while"):
+        """PATH becomes a link to TO just after update opened AFTER for the AT-th time."""
+        said = self.update(how="noruntime,gitswap", rc=1,
+                           env={"SWAP_PATH": path, "SWAP_TO": to, "SWAP_AFTER": after, "SWAP_AT": str(at)})
+        self.assertTrue(os.path.islink(path), "the swap never happened:\n" + said)
+        self.assertRegex(said, out)
+
+    def test_a_git_folder_swapped_for_a_link_during_the_set_up_is_not_written(self):
+        self.repos()
+        other = self.other_clone()
+        self.push()
+        before = self.read_ref(other, "origin/main")
+        dot = os.path.join(self.c, ".git")
+        self.swapped_during_the_set_up(dot, os.path.join(other, ".git"), dot)
+        self.assertEqual(self.read_ref(other, "origin/main"), before)
+        for call in self.calls() if os.path.exists(self.log) else []:
+            self.assertNotIn(os.path.join(other, ".git"), [d for d, _ in call["binds"]])
+
+    def test_a_git_folder_swapped_for_a_link_into_the_checkout_is_refused(self):
+        """The folder it leads to is writable already, so only the folder's own identity tells."""
+        self.repos()
+        decoy = os.path.join(self.c, "decoy")
+        other = self.other_clone()
+        shutil.copytree(os.path.join(other, ".git"), decoy, symlinks=True)
+        self.push()
+        dot = os.path.join(self.c, ".git")
+        self.swapped_during_the_set_up(dot, decoy, dot)
+
+    def test_a_checkout_swapped_for_a_link_during_the_set_up_is_not_written(self):
+        """After the first open of .git, so what is opened and resolved later is all the other clone's."""
+        self.repos()
+        other = self.other_clone()
+        self.push()
+        before = self.read_ref(other, "origin/main")
+        self.swapped_during_the_set_up(self.c, other, os.path.join(self.c, ".git"), at=1)
+        self.assertEqual(self.read_ref(other, "origin/main"), before)
+
+    def test_a_git_folder_swapped_while_a_linked_worktree_is_set_up_is_not_made_writable(self):
+        self.repos("    worktrees:\n      - name: develop\n        path: .worktrees/develop\n")
+        self.git(self.pusher, "branch", "develop")
+        self.git(self.pusher, "push", "-q", "origin", "develop")
+        w = os.path.join(self.c, ".worktrees", "develop")
+        self.git(self.c, "fetch", "-q")
+        self.git(self.c, "worktree", "add", "-q", "--track", "-b", "develop", w, "origin/develop")
+        other = self.other_clone()
+        self.push()
+        self.push(branch="develop")
+        dot = os.path.join(self.c, ".git")
+        # The third open of .git: two for the checkout's own set-up, then the worktree's.
+        self.swapped_during_the_set_up(dot, os.path.join(other, ".git"), dot, at=3,
+                                       out=r"develop: not updated: .*was changed while")
+        for call in self.calls():
+            self.assertNotIn(os.path.join(other, ".git"), [d for d, _ in call["binds"]])
+
+    def test_a_skip_outside_a_sandbox_fails(self):
+        self.script("path/" + S.TOOL, "echo 'no namespaces here' >&2\nexit 1\n")
+        for env, want in (({}, 1), ({"SANDBOX_RUNTIME": "1"}, 0)):
+            p = subprocess.run([sys.executable, "-B", os.path.realpath(__file__), "Real"], env=dict(self.env, **env),
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(p.returncode, want, "%r: %s" % (env, p.stderr))
+            self.assertIn("NOTHING IS PROVEN", p.stderr)
 
 
-@unittest.skipIf(WHY_NOT, NOT_PROVEN)
+@unittest.skipIf(WHY_NOT and SANDBOXED, NOT_PROVEN)
 class Real(U.Fixture):
+    @classmethod
+    def setUpClass(cls):
+        if WHY_NOT:
+            raise AssertionError(NOT_PROVEN + "; SANDBOX_RUNTIME is unset, so no sandbox explains it")
+
     def setUp(self):
         super().setUp()
         os.unlink(os.path.join(self.top, "path", S.TOOL))      # the real one
@@ -192,6 +308,48 @@ class Real(U.Fixture):
 
     def test_an_update_works_contained(self):
         self.moved(self.tip, self.update())
+
+    def test_a_linked_worktree_is_updated_contained(self):
+        self.manifest("file://" + self.origin,
+                      "    worktrees:\n      - name: develop\n        path: .worktrees/develop\n")
+        self.git(self.pusher, "branch", "develop")
+        self.git(self.pusher, "push", "-q", "origin", "develop")
+        w = os.path.join(self.c, ".worktrees", "develop")
+        self.git(self.c, "fetch", "-q")
+        self.git(self.c, "worktree", "add", "-q", "--track", "-b", "develop", w, "origin/develop")
+        main, dev = self.push(), self.push(branch="develop")
+        out = self.update()
+        self.assertEqual(out.count("fast-forwarded"), 2, out)
+        self.assertEqual((self.head(), self.head(w)), (main, dev))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS: a file system that ignores letter case")
+    def test_a_checkout_named_in_another_letter_case(self):
+        """The profile names folders as text, and the manifest may spell one as the disk does not."""
+        named = os.path.join(self.ws, "C")
+        if not (os.path.isdir(named) and os.path.samefile(named, self.c)):
+            self.skipTest("the fixture's file system tells the cases apart")
+        path = os.path.join(self.ws, "mani.yaml")
+        self.write(path, self.read(path).replace("path: c\n", "path: C\n"))
+
+        def outside():
+            """Every file but the checkout's, the home's and $TMPDIR's: the private folder is in one of those."""
+            got = {}
+            for base, dirs, files in os.walk(self.top):
+                dirs[:] = [d for d in dirs if os.path.join(base, d) not in
+                           (self.c, os.path.join(self.top, "home"), os.path.join(self.top, "tmp"))]
+                for name in files:
+                    st = os.lstat(os.path.join(base, name))
+                    got[os.path.join(base, name)] = (st.st_mtime_ns, st.st_size)
+            return got
+
+        before = outside()
+        p = self.tool(how="noruntime")
+        if p.returncode == 0:
+            self.assertEqual(self.head(), self.tip, "exit 0 and not updated:\n" + p.stdout + p.stderr)
+        else:
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            self.assertRegex(p.stdout + p.stderr, "(?i)p:|/c:")
+        self.assertEqual(outside(), before, "written outside the checkout:\n" + p.stdout + p.stderr)
 
     def test_reflog_link_made_before_the_fetch(self):
         self.both("reflog", "before")

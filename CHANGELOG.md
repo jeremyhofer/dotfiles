@@ -37,7 +37,16 @@ Entries are newest first.
 - Each git of `update`, with what it starts, can write only the checkout and that folder. A linked
   worktree's can also write the main checkout's `.git`. It needs a `bwrap` that has `--bind-fd` on Linux, and
   `sandbox-exec` on macOS. Where neither starts, such as inside a session's sandbox, every checkout is
-  held with a line that says why.
+  held with a line that says why. Where the tool is missing, or cannot start outside a sandbox, `update`
+  also exits 1. A seat still starts, and says that the update failed.
+- `update`'s git, and all it starts, runs without mise's shim folder on its `PATH`. Empty, relative and
+  in-checkout entries go too. A program that exists only as a shim isn't found: the update that needs
+  it fails with git's error, and exit 1. On any machine, this covers a
+  global or system-wide git config that names such a program: a filter, a credential helper or a hook.
+- `update` also exits 1 when a filter does not run or `git status` fails, and shows git's error. It shows
+  what a merge that succeeds writes, such as a configured hook's warning.
+- `tests/test-fleet-repo-contain.py` is never cached, and fails where the tool cannot start outside a
+  sandbox. A Linux machine needs `bwrap` installed, or its apply stops at this suite.
 - A program that git starts, such as a global filter, can write nowhere else either. ssh runs with
   `ControlMaster=no`, and only warns when it cannot add to `known_hosts`.
 - A held or refused tree's line names the files in the way. A tree whose `HEAD` changed during the

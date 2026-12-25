@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A stand-in for `bwrap` and `sandbox-exec`, for the suites of `fleet-repo update` where neither starts,
-such as inside a sandbox. It CONTAINS NOTHING: it runs the command it was given. With CONTAIN_LOG set, it
-adds one JSON line per call: its arguments, and each `--bind-fd` as (destination, the folder the
-descriptor holds).
+such as inside a sandbox. It CONTAINS NOTHING: it runs the command it was given, in bwrap's `--chdir`
+folder. With CONTAIN_LOG set, it adds one JSON line per call: its arguments, each `--bind-fd` as
+(destination, the folder the descriptor holds), the folder the command starts in, and its PATH.
 
 install(folder) puts it into FOLDER under the tool's name. real_fails() says why the real one cannot start."""
 import json
@@ -42,11 +42,14 @@ def main(argv):
         for i, word in enumerate(rest[:at]):
             if word == "--bind-fd":
                 binds.append((rest[i + 2], os.readlink("/proc/self/fd/%s" % rest[i + 1])))
+            if word == "--chdir":
+                os.chdir(rest[i + 1])
         rest = rest[at + 1:]
     log = os.environ.get("CONTAIN_LOG")
     if log:
         with open(log, "a") as fh:
-            fh.write(json.dumps({"argv": argv, "command": rest, "binds": binds}) + "\n")
+            fh.write(json.dumps({"argv": argv, "command": rest, "binds": binds, "cwd": os.getcwd(),
+                                 "path": os.environ.get("PATH")}) + "\n")
     sys.stdout.flush()
     os.execvp(rest[0], rest)
 
