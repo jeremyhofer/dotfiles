@@ -276,9 +276,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     name, a term) passes when its line ends with the comment
                     <!-- codespell:ignore <word> -->; the word list is not the seat's to edit.
                     Of a park and a checkpoint of one seat staged in the same minute, the one staged
-                    last stays in force: `place` places it last. The staged copy that the seat's
-                    pointer names is placed last of all, whatever names and times say, unless it is
-                    marked SUPERSEDED.
+                    last stays in force: `place` places it last.
                     A park warns, and still stages, when one of its first lines says the seat
                     is held (`held:`, or "working live" not negated) but the "What follows"
                     line does not: `follow` reads the hold only on that line.
@@ -321,7 +319,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     commands that record another. A pointer is written under the seat's stage
                     lock, and only while it holds what was judged: where `stage`, `follow` or
                     `handoff --set` holds the lock, or the pointer moved, it is left, with a
-                    NOT-REPOINTED line.
+                    NOT-REPOINTED line. A link planted as the lock file refuses every writer:
+                    look at it (`ls -li`) and remove the link.
                     --seat NAME places, reports and prunes only that declared canonical's
                     dated handoffs (not one of a canonical whose name extends NAME);
                     `request refresh` runs it before it writes the request.

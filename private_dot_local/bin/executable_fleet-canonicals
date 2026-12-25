@@ -1722,40 +1722,15 @@ def written_at(path: str) -> int:
         return 0
 
 
-_POINTED = None
-
-
-def pointed_staged() -> list:
-    """The staged names that a seat's own pointer named when this process first asked. Read once: `place`
-    moves the pointers, and the order must not change with them."""
-    global _POINTED
-    if _POINTED is None:
-        _POINTED, staging = [], cd_pwd_p(staging_dir())
-        for entry in pointer_entries():
-            target = read_pointer(entry[:-len(".handoff")], own=True)
-            base = basename(target) if target else ""
-            if (base and staging is not None and cd_pwd_p(dirname(target)) == staging
-                    and seat_of(base) == entry[:-len(".handoff")]
-                    and not declares_placed(staging_dir() + "/" + base, SUPERSEDED_RE)):
-                _POINTED.append(base)
-    return _POINTED
-
-
 def in_staging_order(bases: list) -> list:
     """Staged names oldest first: by name, except that a seat's park and checkpoint of one minute go in the
-    order they were written. By name the park always came last, and so stayed in force. The copy that the
-    seat's pointer names is the last of its seat whatever names and times say (a clock step, a `touch`, a
-    restore), unless it is marked SUPERSEDED."""
+    order they were written. By name the park always came last, and so stayed in force."""
     order = sorted(bases, key=collate_key)
     for park in [b for b in order if b.endswith("-park.md")]:
         check = park[:-len("-park.md")] + "-checkpoint.md"
         if check in order and written_at(staging_dir() + "/" + park) < written_at(staging_dir() + "/" + check):
             order.remove(park)
             order.insert(order.index(check), park)
-    for base in [b for b in pointed_staged() if b in order]:
-        order.remove(base)
-        after = [i for i, other in enumerate(order) if seat_of(other) == seat_of(base)]
-        order.insert(after[-1] + 1 if after else len(order), base)
     return order
 
 

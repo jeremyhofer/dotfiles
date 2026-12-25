@@ -1755,7 +1755,8 @@ def stage_lock(name: str, seconds: float) -> tuple[int, str]:
     try:
         fd = open_seat_lock(path)
     except OSError as exc:
-        return -1, f"the stage lock {path} is refused: {exc.strerror}"
+        return -1, (f"the stage lock {path} is refused: {exc.strerror}. Look at it (`ls -li`) and remove the link, "
+                    "or whatever else is there, if nobody meant it")
     if lock_bounded(fd, seconds):
         return fd, ""
     os.close(fd)

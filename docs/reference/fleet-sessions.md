@@ -481,10 +481,10 @@ than the launch directory and its repository root.
      Its text never was in `<name>.md`. The pointer stays. `status` shows this line too.
 
    Each of the last three sets exit status 1 and says what to do. A park and a checkpoint of one
-   seat from the same minute are placed in the order they were written. The copy that the pointer
-   names is placed last, unless it is marked `SUPERSEDED`.
+   seat from the same minute are placed in the order they were written.
 
-   `place`, `stage` and `handoff --set` write a pointer under the seat's stage lock.
+   `place`, `stage` and `handoff --set` write a pointer under the seat's stage lock. A link planted
+   as the lock file refuses each of them. Look at it (`ls -li`) and remove the link.
 
    It reports
    `NOT-PLACED` for a handoff the repository's commit gate refused, or whose `<name>.md` has

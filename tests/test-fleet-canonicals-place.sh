@@ -982,8 +982,8 @@ HOOK
 printf '\n== the pointer leaves a staged copy that an earlier run committed ==\n'
 fresh; put "$O" older; point "$STG/$O"; killed_place; put "$N" newer
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 1 ] && [ "$(first_line "$P")" = "$STG/$O" ] && has "$out" 'OLDER-IN-FORCE *alpha-canonical' && grep -qx newer "$AO" \
-  && ok "a copy that came without stage is placed, and place says the pointer's copy counts as newer" || bad "the pointer was moved off its copy" "rc=$rc: $out; $(cat "$P")"
+[ "$rc" -eq 0 ] && moved && grep -qx newer "$AO" \
+  && ok "with a newer one to place, the pointer moves to <seat>.md and keeps its set-at" || bad "pointer stayed on the older handoff" "rc=$rc: $out; $(cat "$P")"
 fresh; put "$O" older; point "$STG/$O"; killed_place
 out=$("$TOOL" place --dry-run 2>&1); rc=$?
 [ "$rc" -eq 0 ] && has "$out" 'would repoint *alpha-canonical' && [ "$(first_line "$P")" = "$STG/$O" ] \
@@ -1093,9 +1093,11 @@ printf '\n== a pointer that moved while it was judged is left, and the older fil
 cat > "$TMP/place-race.py" <<'PY'
 import importlib.machinery, importlib.util, subprocess, sys
 tool = sys.argv[1]
+sys.argv[0] = tool      # the tool finds its queue file, and so the stage lock, beside this name
 loader = importlib.machinery.SourceFileLoader("fc", tool)
 fc = importlib.util.module_from_spec(importlib.util.spec_from_loader("fc", loader))
 loader.exec_module(fc)
+assert fc.queue_module() is not None, "no queue file, so no lock"
 judge = fc.judge_pointer
 def judged_then_written(*args):
     said = judge(*args)
@@ -1114,6 +1116,41 @@ out=$(FLEET_STAGE_STAMP=2026-12-22-1000 python3 "$RACE" "$TOOL" stage alpha-cano
 [ "$rc" -eq 1 ] && [ "$(first_line "$P")" = "$STG/2026-12-22-1000-alpha-canonical-park.md" ] && has "$out" 'NOT-REPOINTED *alpha-canonical' \
   && ok "and so does a stage" || bad "stage lost its pointer" "rc=$rc: $out; $(cat "$P")"
 rm -f "$RACE"
+
+printf '\n== a place between a stage'\''s new copy and its pointer keeps the newer text in force ==\n'
+# `stage` holds the seat's lock, has renamed the new copy into staging and has not written the pointer yet.
+cat > "$TMP/stage-race.py" <<'PY'
+import importlib.machinery, importlib.util, subprocess, sys
+tool = sys.argv[1]
+sys.argv[0] = tool
+loader = importlib.machinery.SourceFileLoader("fc", tool)
+fc = importlib.util.module_from_spec(importlib.util.spec_from_loader("fc", loader))
+loader.exec_module(fc)
+assert fc.queue_module() is not None, "no queue file, so no lock"
+write = fc.write_pointer
+def placed_then_written(name, text):
+    subprocess.run([tool, "place"])
+    return write(name, text)
+fc.write_pointer = placed_then_written
+sys.exit(fc.cmd_stage(sys.argv[2:]))
+PY
+fresh; handoff "$TMP/case/first.md" ''; printf 'staged first\n' >> "$TMP/case/first.md"
+handoff "$TMP/case/second.md" ''; printf 'staged second\n' >> "$TMP/case/second.md"
+FLEET_STAGE_STAMP=2026-12-21-1000 "$TOOL" stage alpha-canonical "$TMP/case/first.md" >/dev/null 2>&1
+out=$(FLEET_STAGE_STAMP=2026-12-22-1000 python3 "$TMP/stage-race.py" "$TOOL" alpha-canonical "$TMP/case/second.md" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && has "$out" 'NOT-REPOINTED *alpha-canonical .*stage lock' && cmp -s "$TMP/case/second.md" "$AO" \
+  && [ "$(first_line "$P")" = "$STG/2026-12-22-1000-alpha-canonical-park.md" ] \
+  && ok "<seat>.md ends at the newer one, and the pointer names the new copy" || bad "the older text is in force" "rc=$rc: $out; $(tail -n 1 "$AO"); $(cat "$P")"
+rm -f "$TMP/stage-race.py"
+
+printf '\n== a link planted as the lock file is named, with what to do ==\n'
+fresh; put "$O" older; point "$STG/$O"; killed_place; : > "$TMP/case/other"; ln -sf "$TMP/case/other" "$STATE/alpha-canonical.stage.lock"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && has "$out" 'NOT-REPOINTED *alpha-canonical .*symlink.*remove the link' \
+  && ok "place says to look at it and remove the link" || bad "place only says to run again" "rc=$rc: $out"
+out=$("$TOOL" handoff alpha-canonical --set "$AO" 2>&1); rc=$?
+[ "$rc" -ne 0 ] && has "$out" 'symlink.*remove the link' \
+  && ok "handoff --set says the same" || bad "--set does not say it" "rc=$rc: $out"
 
 printf '\n== the pointer is checked and written under the seat'\''s stage lock ==\n'
 # <mode> <tool args...>: run the tool while the seat's stage lock is held here. "given": the held
@@ -1158,27 +1195,6 @@ take_way 'OLDER-IN-FORCE' "$out"
 out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 0 ] && grep -qx newer "$AO" && [ "$(first_line "$P")" = "$AO" ] && ! has "$out" 'OLDER-IN-FORCE' \
   && ok "the next place is clean, and <seat>.md holds the newer text" || bad "the line comes back" "rc=$rc: $out"
-
-printf '\n== the staged copy the pointer names is the last, whatever its name and time say ==\n'
-two() { # <first stamp> <first kind> <second stamp> <second kind>
-  handoff "$TMP/case/first.md" ''; printf 'staged first\n' >> "$TMP/case/first.md"
-  handoff "$TMP/case/second.md" ''; printf 'staged second\n' >> "$TMP/case/second.md"
-  FLEET_STAGE_STAMP=$1 "$TOOL" stage alpha-canonical "$TMP/case/first.md" --kind "$2" >/dev/null 2>&1
-  sleep 1
-  FLEET_STAGE_STAMP=$3 "$TOOL" stage alpha-canonical "$TMP/case/second.md" --kind "$4" >/dev/null 2>&1
-}
-second_in_force() { # <label>
-  out=$("$TOOL" place 2>&1); rc=$?
-  again=$("$TOOL" place 2>&1); rc2=$?
-  [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && cmp -s "$TMP/case/second.md" "$AO" && [ "$(first_line "$P")" = "$AO" ] \
-    && ! has "$out$again" 'OLDER-IN-FORCE' && ok "$1" || bad "$1" "rc=$rc/$rc2: $out; $again; $(tail -n 1 "$AO")"
-}
-fresh; two 2026-12-21-1005 park 2026-12-21-1000 park
-second_in_force "after the clock stepped back between two stages"
-fresh; two 2026-12-21-1000 park 2026-12-21-1000 checkpoint; touch "$STG/2026-12-21-1000-alpha-canonical-park.md"
-second_in_force "after a touch of the park"
-fresh; two 2026-12-21-1000 park 2026-12-21-1000 checkpoint; touch -t 202612210900 "$STG"/*.md
-second_in_force "after staging was restored without its times"
 
 printf '\n== BY-HAND says only what is known ==\n'
 fresh; put "$O" older; point "$STG/$O"; cp "$STG/$O" "$HO/$O"
