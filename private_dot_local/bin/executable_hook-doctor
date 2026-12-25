@@ -31,7 +31,7 @@
 # REPORT-ONLY. It never installs, heals, or writes to a repo. Deployed to Linux and darwin.
 #
 # HOW IT IS BUILT (a Python port of the earlier shell tool; same verbs, flags, exit codes, text).
-# `check --path` runs on every entry to a worktree (once a day), so launches are the cost. Each
+# `check --path --on-entry` runs on every entry to a worktree (once a day), so launches are the cost. Each
 # external fact is read once: the global git config in one `git config --list`, a worktree's
 # paths, object format and HEAD in one `git rev-parse`, its configured-hook events and own
 # core.hooksPath in one `git config --get-regexp`, its tracked gate files in one `git ls-files`.
@@ -89,6 +89,9 @@ class Exit(Exception):
 
 
 _out_lock = threading.Lock()
+_on_entry = False                       # set for the check that the shell starts on entering a folder
+_shims_dropped = False                  # on entry, a mise shim folder was taken off PATH
+_record_unread = False                  # and fleet-decl then could not read the fleet record
 
 
 def say(text=""):
@@ -342,6 +345,9 @@ class FleetRecord:
                 exe = shutil.which("fleet-decl")
                 if exe:
                     rc, out, _ = run([exe, "--values-keyed"] + list(self.KEYS))
+                    if rc not in (0, 1) and _shims_dropped:
+                        global _record_unread
+                        _record_unread = True
                     if rc == 0:
                         for ln in out.split("\n"):
                             kk, sep, rest = ln.partition("\t")
@@ -624,6 +630,12 @@ class Scratch:
 
     def env(self, index):
         e = dict(os.environ)
+        if _on_entry:
+            # read-tree and update-index write an index, and then git runs post-index-change from the
+            # hooks folder. On entry to a folder no hook of that folder runs.
+            n = int(e.get("GIT_CONFIG_COUNT") or 0)
+            e.update({"GIT_CONFIG_COUNT": str(n + 1), "GIT_CONFIG_KEY_%d" % n: "core.hooksPath",
+                      "GIT_CONFIG_VALUE_%d" % n: empty_hooks()})
         e["GIT_OBJECT_DIRECTORY"] = self.root() + "/objects"
         e["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = self.info.objs
         e["GIT_INDEX_FILE"] = index
@@ -1034,6 +1046,171 @@ def husky_status(wt, info, gv):
                              "git runs no husky hook. Run the dependency install, which runs the `prepare` script" % got)
 
 
+# --- the check on entry to a folder ---------------------------------------------------------------
+# The shell starts this check in any folder it enters, one that a sandboxed session made among them,
+# and a repository's own config can name a program that git or a hook then runs (core.fsmonitor, a
+# filter, a diff driver, a configured hook, a remote's upload-pack). So on entry the config of the
+# folder is read first, which starts nothing, and the probes run only when each of its keys is one of
+# the list below, none of which names a program. What the user's own global config names may run: that
+# is what the probes check. The hooks folder is kept out of every command (core.hooksPath, above).
+
+# A key as git lists it: section and variable in lower case, the part between them as written.
+_HARMLESS = re.compile("|".join((
+    r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf"
+    r"|eol|safecrlf|hookspath|excludesfile|attributesfile|untrackedcache|sharedrepository|compression|protecthfs"
+    r"|protectntfs|quotepath|longpaths|abbrev|whitespace|sparsecheckout|sparsecheckoutcone|splitindex|preloadindex"
+    r"|checkstat|trustctime|multipackindex|commitgraph)",
+    r"extensions\.(objectformat|compatobjectformat|worktreeconfig|partialclone|relativeworktrees|refstorage|noop"
+    r"|preciousobjects)",
+    r"remote\..+\.(url|pushurl|fetch|push|mirror|tagopt|prune|prunetags|promisor|partialclonefilter|skipfetchall"
+    r"|skipdefaultupdate|followremotehead|gh-resolved|glab-resolved)",
+    r"remote\.pushdefault",
+    r"branch\..+",
+    r"submodule\.active|submodule\..+\.(url|active|branch|ignore|fetchrecursesubmodules)",
+    r"user\.(name|email|signingkey)|(commit|tag)\.gpgsign",
+    r"pull\.(rebase|ff)|push\.(default|autosetupremote|followtags)|fetch\.prune|init\.defaultbranch",
+    r"gc\.auto|maintenance\.auto|merge\.(conflictstyle|ff)|rebase\.(autostash|autosquash|updaterefs)",
+    r"rerere\.(enabled|autoupdate)|worktree\.(guessremote|userelativepaths)|status\.showuntrackedfiles|diff\.algorithm",
+    r"lfs\.(repositoryformatversion|url)|lfs\..+\.(access|locksverify)",
+    r"hook\..+\.enabled",
+    # Names that git itself never reads: tools keep their own settings and state there.
+    r"(worktrunk|leakguard|land|dotfiles|catch-up|fetch-base|ai-coauthor|oh-my-zsh)\..+",
+)), re.DOTALL)
+
+_BOOLEANS = ("", "true", "false", "yes", "no", "on", "off", "0", "1")
+
+
+def config_entries(text):
+    "(key, whether it has a value, value) of each entry of `git config --list -z`."
+    return [tuple(e.partition("\n")) for e in text.split("\0") if e]
+
+
+def harmless(key, has_value, value, gitdir, top):
+    "Whether this entry of a repository's config names no program and no other folder."
+    if key == "core.fsmonitor":             # any value but a boolean is a program
+        return not has_value or value.lower() in _BOOLEANS
+    if key == "core.worktree":              # a submodule's names its own checkout
+        return os.path.realpath(os.path.join(gitdir, value)) == top
+    if key.startswith("submodule.") and key.endswith(".update"):
+        return not value.startswith("!")
+    return _HARMLESS.fullmatch(key) is not None
+
+
+def shown(text, limit=200):
+    "TEXT on one line, with nothing a terminal would act on."
+    text = "".join(c if c.isprintable() else "?" for c in text)
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def entry_refusal(top):
+    "Why the checkout at TOP can't be checked safely; empty when it can."
+    rc, gitdir, _ = run([GIT, "-C", top, "rev-parse", "--absolute-git-dir"])
+    rc2, out, _ = run([GIT, "-C", top, "config", "--list", "--show-scope", "-z"])
+    if rc != 0 or rc2 != 0:
+        return "git cannot read this repository"
+    toks = out.split("\0")
+    bad = []
+    for i in range(0, len(toks) - 1, 2):
+        if toks[i] not in ("local", "worktree"):
+            continue
+        key, has_value, value = toks[i + 1].partition("\n")
+        if not harmless(key, has_value, value, gitdir.rstrip("\n"), top) and key not in bad:
+            bad.append(key)
+    if not bad:
+        return ""
+    more = " and %d more" % (len(bad) - 3) if len(bad) > 3 else ""
+    return "its git config sets %s%s" % (", ".join(shown(k, 80) for k in bad[:3]), more)
+
+
+def bare_refusal(folder):
+    "The same for a FOLDER without a .git that git could still take for a repository; empty for a bare one."
+    if not os.path.isfile(folder + "/HEAD"):
+        return ""
+    if os.path.lexists(folder + "/commondir"):
+        return "it is shaped like a git folder and has a commondir file"
+    if not os.path.isdir(folder + "/objects") or not os.path.isfile(folder + "/config"):
+        return ""
+    # --file reads that one file and what it includes, and discovers no repository.
+    rc, out, _ = run([GIT, "config", "--file", folder + "/config", "--includes", "--list", "-z"])
+    if rc != 0:
+        return "it is shaped like a git folder whose config git cannot read"
+    for key, has_value, value in config_entries(out):
+        if key == "core.worktree" or (key == "core.bare" and has_value and value.lower() in ("false", "no", "off", "0", "")):
+            return "it is shaped like a git folder and its config sets %s" % key
+    return ""
+
+
+def shim_folders():
+    """The folders that mise's shims may be in, links resolved: an environment may lack a variable."""
+    share = os.environ.get("XDG_DATA_HOME") or HOME + "/.local/share"
+    data = (os.environ.get("MISE_DATA_DIR"), share + "/mise", HOME + "/.local/share/mise")
+    named = [os.environ.get("DOTFILES_MISE_SHIMS"), os.environ.get("MISE_SHIMS_DIR")]
+    named += [folder + "/shims" for folder in data if folder]
+    return {os.path.realpath(folder) for folder in named if folder}
+
+
+def clean_path(top):
+    """-> (the PATH for the check on entry and all it starts, whether a shim folder was left out). Left out:
+    mise's shim folders, since a shim reads the mise config of the folder it starts in; an empty or relative
+    entry, and one inside the checkout at TOP, since a hook runs in the checkout and would run its files."""
+    shims = shim_folders()
+    kept, dropped = [], False
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not os.path.isabs(entry):
+            continue
+        # As written too: a link inside the checkout can be turned after this.
+        places = (os.path.normpath(entry), os.path.realpath(entry))
+        if places[1] in shims:
+            dropped = True
+        elif not any(p == top or p.startswith(top + os.sep) for p in places):
+            kept.append(entry)
+    return os.pathsep.join(kept) or "/usr/bin:/bin", dropped     # an empty PATH would mean the current folder
+
+
+def shims_note(folder, what):
+    """The line for a finding that a program which only mise's shims give could explain."""
+    say("hook-doctor: NOT-CHECKED — %s: mise's shims were off PATH, so %s; `hook-doctor check --path` "
+        "judges with them (hook-doctor explain NOT-CHECKED)" % (shown(folder), what))
+
+
+def not_checked(folder, why):
+    say("hook-doctor: NOT-CHECKED — %s: %s, so the guard was not checked (hook-doctor explain NOT-CHECKED)"
+        % (shown(folder), why))
+    return 2
+
+
+def cmd_check_entry(path, quiet):
+    global _on_entry, _shims_dropped, GIT
+    if not os.path.isdir(path):
+        die("no such directory: %s" % path, 2)
+    d = os.path.realpath(path)
+    if not guard_configured():              # no guard to check, and nothing runs
+        return cmd_check_path_unconfigured(quiet)
+    # Nothing from here on takes a program or a mise config from the folder. The probes' hooks still run
+    # in the checkout.
+    os.chdir("/")
+    os.environ["PATH"], _shims_dropped = clean_path(d)
+    os.environ.pop("DOTFILES_MISE_SHIMS", None)     # a script would put the shims back
+    GIT = shutil.which("git") or "git"
+    # For every git command from here on: no fetch of a missing object, and no transport.
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"
+    os.environ["GIT_ALLOW_PROTOCOL"] = ""
+    if not os.path.lexists(d + "/.git"):
+        why = bare_refusal(d)
+        return not_checked(d, why) if why else 0
+    why = entry_refusal(d)
+    if why:
+        return not_checked(d, why)
+    _on_entry = True
+    return cmd_check_path(d, quiet)
+
+
+def cmd_check_path_unconfigured(quiet):
+    if not quiet:
+        say("hook-doctor: NOT-CONFIGURED — this domain supplies no leak-guard patterns (hook-doctor explain NOT-CONFIGURED)")
+    return 0
+
+
 # --- commands ------------------------------------------------------------------------------------
 
 def analyze(wt, info, sc, mode):
@@ -1120,15 +1297,14 @@ def cmd_check_path(path, quiet):
             gg_fut = ex.submit(git_global)
         info = WtInfo(d)
         if not info.is_repo:
+            if _on_entry:
+                return not_checked(d, "git finds no repository that it can read")
             if quiet:
                 return 0
             say("hook-doctor: %s is not a git repository" % d)
             return 0
         if not configured:
-            if quiet:
-                return 0
-            say("hook-doctor: NOT-CONFIGURED — this domain supplies no leak-guard patterns (hook-doctor explain NOT-CONFIGURED)")
-            return 0
+            return cmd_check_path_unconfigured(quiet)
         gg = gg_fut.result()
     finally:
         ex.shutdown(wait=True)
@@ -1155,8 +1331,13 @@ def cmd_check_path(path, quiet):
             # are warnings here, since this path runs at worktree creation and a machine still being
             # set up can legitimately lack gitleaks for a moment; `check` reports all three as holes.
             cgood = all(c[1].endswith("-GATED") for c in cg)
+            if _record_unread:
+                shims_note(d, "fleet-decl could not read the fleet record and the content checks were not probed")
             if quiet and not lhp and gv != "UNWIRED" and not hv and (not sv or sv == "SCANNED") and cgood:
-                return 0
+                return 2 if _record_unread else 0
+            if _shims_dropped and (sv in ("SCAN-DARK", "SCAN-BLOCKED")
+                                   or any(c[1].endswith(("-DARK", "-BLOCKED")) for c in cg)):
+                shims_note(d, "a check that reads dark or blocked may only miss its program")
             if not quiet:
                 say("hook-doctor: %s — %s" % (v, det))
             if lhp:
@@ -1180,6 +1361,8 @@ def cmd_check_path(path, quiet):
             return 1 if cdark else 0
     finally:
         sc.cleanup()
+    if _shims_dropped and v in ("DARK", "BLOCKED", "UNKNOWN"):
+        shims_note(d, "a guard that reads %s may only miss a program" % v)
     say("")
     say("  !! hook-doctor: %s — %s" % (v, d))
     say("     %s" % det)
@@ -1188,7 +1371,11 @@ def cmd_check_path(path, quiet):
     return 1
 
 
-def cmd_check(one_path, only_repo, quiet):
+def cmd_check(one_path, only_repo, quiet, on_entry=False):
+    if on_entry:
+        if not one_path:
+            die("--on-entry needs --path", 2)
+        return cmd_check_entry(one_path, quiet)
     if one_path:
         return cmd_check_path(one_path, quiet)
     require_manifest()
@@ -1430,23 +1617,36 @@ for _g in GATES:
     EXPLAIN[_P + "-OFF"] = "%s-OFF — this machine's global git config has no hook entry for %s, so %s is not checked on any commit. It ships in the public base's ~/.gitconfig; apply that (git 2.54+ needed for configured hooks)." % (_P, _t, _what)
 EXPLAIN["LOCK-OFF"] = "LOCK-OFF — this machine's global git config has no hook.%s entry, so git-lockfile-lint does not check a staged npm lockfile on any commit. It ships in the public base's ~/.gitconfig; apply that (git 2.54+ needed for configured hooks). The check is reported as configured, never probed: a planted lockfile is refused equally where lockfile-lint is not installed, so a refusal proves nothing." % LOCK_HOOK
 EXPLAIN["D2-VIOLATION"] = EXPLAIN["HOOKSPATH-LOCAL"]
+EXPLAIN["NOT-CHECKED"] = """NOT-CHECKED — on entry to this folder nothing was probed, so it is not known whether the guard is live here.
+  The line says what was found: a key of the folder's own git config that can name a program or another folder, a folder shaped like a git folder, or a repository that git cannot read. A sandboxed session can write such a config, and a probe would run what it names.
+  The line also stands beside a finding that mise's shims, off PATH on entry, could explain. The folder was probed then.
+  Look first: `git --no-pager config --list --show-scope --show-origin` in the folder starts nothing; the folder's keys are the `local` and `worktree` lines. Without --no-pager, git can start a pager that the folder names. When every key is yours, `hook-doctor check --path <dir>` probes it, and runs the programs that the config names."""
 
 
 def cmd_explain(verdict):
     if verdict in EXPLAIN:
         say(EXPLAIN[verdict])
         return 0
-    die("unknown verdict '%s'. One of: GUARDED DARK OFF BLOCKED EXEMPT WARN-ONLY UNKNOWN NOT-CONFIGURED EXTERNAL HOOKSPATH-LOCAL GATES-UNWIRED HUSKY-UNWIRED SCANNED SCAN-DARK SCAN-BLOCKED SCAN-OFF SIZE-/TYPO-GATED -DARK -BLOCKED -OFF LOCK-OFF" % verdict, 2)
+    die("unknown verdict '%s'. One of: GUARDED DARK OFF BLOCKED EXEMPT WARN-ONLY UNKNOWN NOT-CONFIGURED EXTERNAL HOOKSPATH-LOCAL GATES-UNWIRED HUSKY-UNWIRED SCANNED SCAN-DARK SCAN-BLOCKED SCAN-OFF SIZE-/TYPO-GATED -DARK -BLOCKED -OFF LOCK-OFF NOT-CHECKED" % verdict, 2)
 
 
 USAGE = """usage: hook-doctor <command>
 
   list                    the denominator, each entry with the source that contributed it
   check --path <dir>      classify EXACTLY this directory, no enumeration (the primitive a
-                          per-worktree trigger needs: chpwd, or worktree creation)
+                          per-worktree trigger needs, such as worktree creation)
   check --path <dir> --quiet
                           print nothing and exit 0 when clean; a check that speaks every time
                           becomes wallpaper, which is "report loud" failing in a new costume
+  check --path <dir> --on-entry
+                          what the shell runs on entering a folder: it starts no program that the
+                          folder's git config, attributes or hooks folder names. Where the config
+                          holds a key outside a short list, it probes nothing and says NOT-CHECKED.
+                          It runs from /, with mise's shim folders, relative entries and the checkout
+                          off PATH
+
+  Without --on-entry, `check` runs git and the hooks in each folder it checks, so it can run whatever
+  that folder's config, attributes and hooks folder name. Use it only on a folder whose config you trust.
   check [--repo <substr>] every worktree: commit-msg, pre-commit and pre-push each probed
   explain <verdict>       what GUARDED/DARK/OFF/BLOCKED/EXEMPT/WARN-ONLY/UNKNOWN/EXTERNAL/HOOKSPATH-LOCAL mean,
                           and SCANNED/SCAN-DARK/SCAN-BLOCKED/SCAN-OFF for the global secret scan, and
@@ -1454,7 +1654,8 @@ USAGE = """usage: hook-doctor <command>
                           size and typo checks, and LOCK-OFF for the lockfile check, and
                           GATES-UNWIRED and HUSKY-UNWIRED (package.json has a "husky": key, but no
                           husky hooks directory is in effect and run-repo-gates is not running the
-                          gates: the dependency install, which runs `prepare`, has not run here)
+                          gates: the dependency install, which runs `prepare`, has not run here),
+                          and NOT-CHECKED
 
 exit: 0 all GUARDED, EXEMPT, WARN-ONLY or OFF (switched off by a global config file, named) | 1 a hole was found | 2 refused to report (believe nothing above)
 
@@ -1466,6 +1667,7 @@ def main(argv):
     only_repo = ""
     one_path = ""
     quiet = False
+    on_entry = False
     cmd = argv[0] if argv else "check"
     rest = argv[1:]
     while rest:
@@ -1482,6 +1684,9 @@ def main(argv):
         elif a == "--quiet":
             quiet = True
             rest = rest[1:]
+        elif a == "--on-entry":
+            on_entry = True
+            rest = rest[1:]
         elif a in ("-h", "--help"):
             sys.stdout.write(USAGE)
             return 0
@@ -1490,7 +1695,7 @@ def main(argv):
     if cmd == "list":
         return cmd_list()
     if cmd == "check":
-        return cmd_check(one_path, only_repo, quiet)
+        return cmd_check(one_path, only_repo, quiet, on_entry)
     if cmd == "explain":
         return cmd_explain(rest[0] if rest else "")
     if cmd in ("-h", "--help", "help"):

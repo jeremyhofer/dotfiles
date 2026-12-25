@@ -207,6 +207,8 @@ if [[ -n ${SOPS_AGE_KEY_FILE:-} && ! -e $SOPS_AGE_KEY_FILE ]]; then sops-key-loa
 
 [ -f "$HOME/.dotlocal/zshrc" ] && source "$HOME/.dotlocal/zshrc"
 
+{{ includeTemplate "zshrc.git-prompt" . }}
+
 {{ includeTemplate "zshrc.guard-check" . }}
 
 # --- Machine tag at the head of the prompt ----------------------------------------------------

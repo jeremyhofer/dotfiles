@@ -15,9 +15,11 @@ Usage:
   repo-read head DIR
       JSON: branch (null when detached or not a branch), detached, commit, short, date, time, subject,
       and upstream, ahead and behind by the local refs. Nothing is fetched.
-  repo-read changed [--count] [--only tracked|untracked] [--each-file] DIR
+  repo-read changed [--count] [--only tracked|untracked] [--each-file] [--moved-submodules] DIR
       The changed and untracked paths, each ended by NUL, or their number. A rename is one entry, the
-      new path. An untracked folder is one entry, unless --each-file. Submodules are not looked at.
+      new path. An untracked folder is one entry, unless --each-file. Submodules are left out, unless
+      --moved-submodules: then one whose checked-out commit is not the recorded one is a changed path.
+      git runs nothing inside a submodule either way.
   repo-read worktrees DIR
       JSON: default (the default branch) and worktrees, the main checkout first. Each has path, branch,
       bare, commit, date, and merged: whether its branch is in the default branch, null where it can't
@@ -372,7 +374,10 @@ def ask_head(r, _args):
 
 def ask_changed(r, args):
     mode = "no" if args.only == "tracked" else "all" if args.each_file else "normal"
-    toks = r.tree("status", "--porcelain=v1", "-z", "--ignore-submodules=all", "--untracked-files=" + mode)[1].split(b"\0")
+    # "dirty" compares the submodule's HEAD, which git reads itself; only a look for local edits inside one
+    # would start a git there, on its config.
+    submodules = "--ignore-submodules=" + ("dirty" if args.moved_submodules else "all")
+    toks = r.tree("status", "--porcelain=v1", "-z", submodules, "--untracked-files=" + mode)[1].split(b"\0")
     paths, i = [], 0
     while i < len(toks):
         entry = toks[i]
@@ -638,6 +643,7 @@ def main(argv):
             p.add_argument("--count", action="store_true")
             p.add_argument("--only", choices=("tracked", "untracked"))
             p.add_argument("--each-file", action="store_true")
+            p.add_argument("--moved-submodules", action="store_true")
         elif name == "commits":
             p.add_argument("--since", type=int, required=True, metavar="EPOCH")
             p.add_argument("--until", type=int, required=True, metavar="EPOCH")
