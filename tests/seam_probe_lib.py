@@ -223,6 +223,7 @@ stdin = sys.stdin.read() if "-p" in argv else None
 proj = Path.cwd() / ".claude/settings.json"
 with open(st / "calls.jsonl", "a") as f:
     f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "stdin": stdin,
+                        "safepath": "PYTHONSAFEPATH" in os.environ,   # whether it is set, never a value
                         "project_settings": json.loads(proj.read_text()) if proj.is_file() else None,
                         "launch_settings": json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
                         if "--settings" in argv and Path(argv[argv.index("--settings") + 1]).is_file() else None}) + "\n")

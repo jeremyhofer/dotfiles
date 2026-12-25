@@ -41,6 +41,7 @@ import stat
 import subprocess
 import sys
 import time
+import traceback
 # getpass, hashlib, plistlib, tempfile and tomllib are imported where they are used: most calls are
 # primitives a case makes thousands of times a run, which never touch them, and their imports were
 # about a third of a start's import time (measured 2026-12-05).
@@ -221,11 +222,14 @@ clean-up: the record a run keeps decides nothing about what is removed, since a 
   folder under the suite's folder are stopped and removed (`claude rm`, retried with the flag values
   it reports). The transcript of each such session is copied into the results and removed, only from
   a real folder under ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/ named for a fixture path.
-  A session whose row names a worktree outside the suite's folder is left, with the command printed.
+  A session whose row names a worktree outside the suite's folder is left, with the command printed;
+  a relative path with a `/`, or `..`, is read from the row's folder.
   What cannot be removed is named CLEANUP-FAILED with what to do. Once the suite's folder is no longer
-  the one the run opened, no removal command is printed. Before it asks to start, `run` names what an
-  earlier run left, which it removes first. Clean-up also runs after a fault, which is shown after it.
-  Ctrl-C cleans up; a second one stops and prints what is left.
+  the one the run opened, no removal command is printed. Before they ask to start, `run`, `red` and
+  `verify` name what an earlier run left, which is removed first. Clean-up also runs after a fault,
+  which is shown after it, or before the stop when Ctrl-C ends that clean-up.
+  Ctrl-C cleans up; a second one stops and prints what is left. A case script runs with
+  PYTHONSAFEPATH=1; `claude` is started with the caller's own value, or without the variable.
 
 case shared-repo-seats overlap-lists: what the sandbox does with a folder named in more than one of
 sandbox.filesystem's allowWrite, denyRead and denyWrite. It starts one session per overlap, one after
@@ -1533,13 +1537,29 @@ def safe_cwd() -> Path:
     return Path(tempfile.gettempdir())
 
 
+# In a case script's environment: the PYTHONSAFEPATH the run's caller had, "=VALUE", or "" for none.
+SAFEPATH_WAS = "SEAM_PROBE_SAFEPATH_WAS"
+
+
+def claude_env() -> dict[str, str]:
+    """The environment a `claude` call gets. `run_one` sets PYTHONSAFEPATH for the case script, and a
+    probed session must not have a setting that a real one lacks, so the caller's own is put back."""
+    env = dict(os.environ)
+    was = env.pop(SAFEPATH_WAS, None)
+    if was is not None:
+        env.pop("PYTHONSAFEPATH", None)
+        if was.startswith("="):
+            env["PYTHONSAFEPATH"] = was[1:]
+    return env
+
+
 def claude(*args: str, cwd: Path | str | None = None, stdin_text: str | None = None,
            timeout: float = 120) -> subprocess.CompletedProcess:
     cwd = cwd if cwd is not None else safe_cwd()
     kw = {"input": stdin_text} if stdin_text is not None else {"stdin": subprocess.DEVNULL}
     try:
         return subprocess.run([claude_bin(), *args], cwd=cwd, capture_output=True, text=True,
-                              timeout=timeout, errors="replace", **kw)
+                              timeout=timeout, errors="replace", env=claude_env(), **kw)
     except subprocess.TimeoutExpired as e:
         out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         return subprocess.CompletedProcess(e.cmd, 124, out, f"timed out after {timeout:g}s")
@@ -1703,10 +1723,13 @@ def text_under(path, roots: set[str]) -> bool:
 
 
 def row_under(row: dict, roots: set[str]) -> bool:
-    """Is the row's folder under the root, and each worktree it names by its full path too? `claude rm`
+    """Is the row's folder under the root, and each worktree it names by a path too? A relative path
+    (it holds a `/`, or is `..`) is read from the row's folder; a plain name is not judged. `claude rm`
     can delete a row's worktree, so one that lies outside makes the session a stranger's."""
-    return text_under(row.get("cwd"), roots) and all(
-        text_under(row[k], roots) for k in WORKTREE_KEYS if isinstance(row.get(k), str) and os.path.isabs(row[k]))
+    cwd = row.get("cwd")
+    return text_under(cwd, roots) and all(
+        text_under(os.path.join(cwd, row[k]), roots) for k in WORKTREE_KEYS
+        if isinstance(row.get(k), str) and ("/" in row[k] or row[k] == ".."))
 
 
 def by_hand(row: dict) -> str:
@@ -2298,7 +2321,8 @@ def first_line(cmd: list[str]) -> str:
     if not exe:
         return "absent"
     try:
-        p = subprocess.run([exe, *cmd[1:]], capture_output=True, text=True, timeout=30, cwd=safe_cwd())
+        p = subprocess.run([exe, *cmd[1:]], capture_output=True, text=True, timeout=30, cwd=safe_cwd(),
+                           env=claude_env())
         return (p.stdout.strip().splitlines() or ["unknown"])[0] if p.returncode == 0 else "unknown"
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
@@ -2696,6 +2720,7 @@ def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir
     # during the clean-up still cleans up. A second Ctrl-C stops there, and says what is left.
     try:
         env = dict(os.environ)
+        had = claude_env().get("PYTHONSAFEPATH")
         env.update({"SEAM_PROBE": str(Path(sys.argv[0]).resolve()), "SEAM_PROBE_RUN": str(ledger),
                     "SEAM_PROBE_CASE": case["id"], "SEAM_PROBE_REGIME": regime,
                     "SEAM_PROBE_PLANT": plant or "", "SEAM_PROBE_ARM": arm or "", "SEAM_PROBE_FIXTURES": str(fixtures),
@@ -2703,7 +2728,7 @@ def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir
                     "SEAM_PROBE_SEEN_FD": str(seen.fileno()),
                     # The script starts in the run's folder, which its sessions can write: without this,
                     # `python3 -c` would take a module planted there.
-                    "PYTHONSAFEPATH": "1"})
+                    "PYTHONSAFEPATH": "1", SAFEPATH_WAS: "" if had is None else f"={had}"})
         env.pop("CLAUDECODE", None)
         env.pop("SEAM_PROBE_TTY_FD", None)
         env.pop("SEAM_PROBE_ATTENDED", None)
@@ -2738,8 +2763,13 @@ def run_one(suite_dir: Path, case: dict, regime: str, plant: str | None, run_dir
     except KeyboardInterrupt:
         left = clean_up_now()
         raise Interrupted(left, nothing_there())
-    except BaseException:
-        print_left(clean_up_now())
+    except BaseException as fault:
+        try:
+            left = clean_up_now()
+        except Interrupted:
+            traceback.print_exception(fault, file=sys.stderr)
+            raise
+        print_left(left)
         raise
     finally:
         seen.close()
@@ -3054,7 +3084,8 @@ def write_outputs(run_dir: Path, suite: str, records: list[dict], vers: dict, fi
             lines.append(f"  {r['case']:<40} CLEANUP-FAILED {sanitize(c, fixtures)}")
             shown_lines.append(f"  {r['case']:<40} CLEANUP-FAILED {c}")
     # The terminal first: what the clean-up left is shown also where the files cannot be written.
-    print("\n".join(shown_lines), flush=True)
+    # A row's name or folder can hold what UTF-8 cannot write, and that must not lose the lines.
+    print("\n".join(shown_lines).encode(errors="replace").decode(), flush=True)
     with open(run_dir / "results.jsonl", "w") as f:
         for r in records:
             f.write(json.dumps({**r, "suite": suite, "mode": mode, **{f"version_{k}": v for k, v in vers.items()},
@@ -3232,7 +3263,8 @@ def run_plants(args, vers: dict | None, root_fd: int, caller: str, suite_dir: Pa
                   f"{holder or 'another session'}; run it again once the slot is free")
             return EXIT_SKIPPED
     confirm([f"seam-probe red {args.suite} {c['id']} ({regime}): {len(plants)} plant run(s), ~{c['minutes']} min each",
-             *[f"  plant {p['id']}: must come out {p['expect']}{' on arm ' + p['arm'] if p.get('arm') else ''}" for p in plants]],
+             *[f"  plant {p['id']}: must come out {p['expect']}{' on arm ' + p['arm'] if p.get('arm') else ''}" for p in plants],
+             *removed_first(root_fd, fixtures, data)],
             args.yes)
     vers = vers or versions()
     run_dir = new_run_dir(args.suite)
@@ -3283,8 +3315,12 @@ def cmd_verify(args) -> int:
     _, data = load_valid(args.suite)
     c = one_arm(get_case(data, args.case), args.arm)
     start = versions()
+    # Read under the lock, which is let go before the question: the red and the run each take it.
+    with held_root(args.suite) as root_fd:
+        left = removed_first(root_fd, fixture_root(args.suite), data)
     confirm([f"seam-probe verify {args.suite} {c['id']}{f' (arm {args.arm} only)' if args.arm else ''}: a red of every plant, then a run, on Claude Code "
              f"{start['claude']} (~{c['minutes']} min each, {len(c['plants']) + 1} runs)",
+             *left,
              "refused, with nothing recorded as verified, if the version changes at any point"], args.yes)
 
     def refuse(when: str, was: dict, now: dict, ran: bool = False) -> int:

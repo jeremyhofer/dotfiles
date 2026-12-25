@@ -40,6 +40,11 @@ Entries are newest first.
   sessions that `claude agents` shows as this run's. A second run of a suite is now refused.
 - `session stop`, `resume`, `rm` and `term` act only on such a row. A link at the sandbox folder
   (`~/.claude-probe-sandbox`, or `SEAM_PROBE_SANDBOX`) is now refused.
+- `red` and `verify` now name what an earlier run left, before they ask to start, as `run` does.
+- A session whose row names a relative worktree path that leads outside the suite's folder is left,
+  with the command printed.
+- `claude` no longer gets the `PYTHONSAFEPATH` that the tool sets for a case script. The script
+  `session-lifecycle/attached-stop.sh` changed, so record its reds again with `seam-probe red`.
 
 ## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
 

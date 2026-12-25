@@ -1207,6 +1207,16 @@ def test_attached_stop_pass_path(fake, tmp_path):
     assert len(watches) >= 1 and all(x["process"] == "absent" and x["listed"] == "no" and isinstance(x["transcript"], int) for x in watches)
 
 
+@pytest.mark.parametrize("had", [False, True], ids=["unset", "callers-own"])
+def test_attached_stop_starts_claude_with_pythonsafepath_only_when_the_caller_had_it(fake, tmp_path, had):
+    fake["env"].pop("PYTHONSAFEPATH", None)
+    ats(fake, tmp_path, **({"PYTHONSAFEPATH": "mine"} if had else {}))
+    r = ats_run(fake)
+    made = calls(fake, "agents")
+    assert made, r.stdout + r.stderr
+    assert sum(c["safepath"] is not had for c in made) == 0, r.stdout
+
+
 def test_attached_stop_without_a_clock_hook_watches_in_real_time(fake, tmp_path):
     # The default is the system clock: with SEAM_PROBE_CLOCK unset the watch really waits, and the
     # record's header does not carry clock=test, which a verdict from a fake clock must.

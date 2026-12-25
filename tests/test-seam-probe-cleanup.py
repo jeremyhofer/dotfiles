@@ -517,6 +517,35 @@ def test_the_shipped_scripts_start_python_code_isolated():
         assert not re.search(r"python3 -c", f.read_text()), f
 
 
+@pytest.mark.parametrize("had", [False, True], ids=["unset", "callers-own"])
+def test_claude_gets_pythonsafepath_only_when_the_caller_had_it(fake, had):
+    d = make_suite(fake, {"c": (BUILD + LAUNCH + 'printf %s "${SEAM_PROBE_SAFEPATH_WAS-unset}" '
+                                '> "$SEAM_PROBE_SUITE_DIR/was"\n' + DONE, '"real"')})
+    fake["env"].pop("PYTHONSAFEPATH", None)
+    r = tool(fake, "run", "s", "--yes", extra_env={"PYTHONSAFEPATH": "mine"} if had else None)
+    made = calls(fake)
+    assert any("--bg" in c["argv"] for c in made), r.stdout + r.stderr
+    assert [c["argv"][0] for c in made if c["safepath"] is not had] == [], r.stdout
+    assert (d / "was").read_text() == ("=mine" if had else "")
+
+
+@pytest.mark.parametrize("was, want", [("", None), ("=mine", "mine"), (None, "1")],
+                         ids=["none-before", "callers-own", "outside-a-run"])
+def test_each_start_of_claude_puts_the_callers_value_back(fake, monkeypatch, was, want):
+    for k, v in fake["env"].items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("SEAM_PROBE_SAFEPATH_WAS", raising=False)
+    monkeypatch.setenv("PYTHONSAFEPATH", "1")
+    if was is not None:
+        monkeypatch.setenv("SEAM_PROBE_SAFEPATH_WAS", was)
+    sp.versions()
+    sp.listing(True)
+    made = [(c["argv"][0], c["safepath"]) for c in calls(fake)]
+    assert made == [("--version", want is not None), ("agents", want is not None)]
+    got = sp.claude_env().get("PYTHONSAFEPATH")
+    assert got == want
+
+
 # ---- a printed command, and what is said to be gone ----------------------------------------------
 
 SWAP = 'mv "$SEAM_PROBE_FIXTURES" "$SEAM_PROBE_FIXTURES.aside"\n'
@@ -553,6 +582,35 @@ def test_the_plan_names_what_an_earlier_run_left(env):
     assert list(root_of(env).iterdir()) == []
 
 
+@pytest.mark.parametrize("verb", ["red", "verify"])
+def test_red_and_verify_name_what_an_earlier_run_left_before_they_ask(fake, verb):
+    make_suite(fake, {"c": (BUILD + DONE, '"none"')})
+    tool(fake, "run", "s", "c", "--yes", "--keep")
+    # No --yes and no terminal: the plan is printed, the question is not answered, nothing is removed.
+    r = subprocess.run([str(PLAIN), verb, "s", "c"], env=fake["env"], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and "no terminal to confirm on" in r.stderr, r.stdout + r.stderr
+    said = [x for x in r.stdout.splitlines() if "left by an earlier run" in x]
+    assert len(said) == 1 and said[0].endswith(": f1, f1.remote.git"), r.stdout
+    assert (root_of(fake) / "f1").is_dir()
+
+
+def test_a_fault_is_shown_when_ctrl_c_stops_its_clean_up(env, monkeypatch, capsys):
+    make_suite(env, {"c": (BUILD + DONE, '"none"')})
+    in_process(env, monkeypatch)
+    seen = []
+
+    def broken(*_):
+        seen.append(1)
+        if len(seen) == 1:
+            raise RuntimeError("planted")
+        raise KeyboardInterrupt
+    monkeypatch.setattr(sp, "cleanup", broken)
+    assert sp.main(["run", "s", "--yes"]) == 130
+    err = capsys.readouterr().err
+    assert len(seen) == 2 and "left behind" in err and "RuntimeError: planted" in err, err
+
+
 # ---- the rows a run may act on -------------------------------------------------------------------
 
 def edit_rows(code):
@@ -576,6 +634,35 @@ def test_a_row_whose_worktree_lies_inside_is_removed(fake):
                             '"real"')})
     r = tool(fake, "run", "s", "--yes")
     assert rows(fake) == [], r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("key", ["worktree", "worktreePath"])
+@pytest.mark.parametrize("code", ['rows[0][KEY] = "../../work-wt"', 'rows[0]["cwd"] = root\nrows[0][KEY] = ".."'],
+                         ids=["path", "dot-dot"])
+def test_a_row_whose_relative_worktree_leads_outside_is_left_and_named(fake, key, code):
+    make_suite(fake, {"c": (BUILD + LAUNCH + edit_rows(code.replace("KEY", repr(key))) + DONE, '"real"')})
+    r = tool(fake, "run", "s", "--yes")
+    assert not [c for c in calls(fake) if c["argv"][0] in ("stop", "rm")], r.stdout + r.stderr
+    assert "CLEANUP-FAILED" in r.stdout and "claude rm " in r.stdout, r.stdout
+    assert len(rows(fake)) == 1
+
+
+@pytest.mark.parametrize("key", ["worktree", "worktreePath"])
+@pytest.mark.parametrize("value", [".claude/worktrees/w", "w"], ids=["path", "plain-name"])
+def test_a_row_whose_relative_worktree_stays_inside_is_removed(fake, key, value):
+    make_suite(fake, {"c": (BUILD + LAUNCH + edit_rows(f'rows[0]["{key}"] = "{value}"') + DONE, '"real"')})
+    r = tool(fake, "run", "s", "--yes")
+    assert rows(fake) == [], r.stdout + r.stderr
+
+
+# A lone surrogate, written as the escape that the script's own Python reads.
+@pytest.mark.parametrize("code", ['rows[0]["name"] = "mine\\ud800"', 'rows[0]["cwd"] = "/nowhere/\\ud800"'],
+                         ids=["name", "folder"])
+def test_a_row_with_a_lone_surrogate_loses_no_cleanup_line(fake, code):
+    make_suite(fake, {"c": (BUILD + LAUNCH + edit_rows(code) + DONE, '"real"')})
+    r = tool(fake, "run", "s", "--yes")
+    assert "Traceback" not in r.stderr, r.stderr
+    assert "CLEANUP-FAILED session " in r.stdout and "claude rm " in r.stdout and "results: " in r.stdout, r.stdout
 
 
 def test_a_persons_own_session_in_the_fixtures_is_left(fake):

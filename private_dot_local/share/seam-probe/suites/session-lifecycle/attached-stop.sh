@@ -89,7 +89,14 @@ tlines() {
 # 0 a listed row names the id or the uuid, 1 none does, 3 the listing could not be read.
 listed() {
   local out rc=0
-  out=$("$claude_bin" agents --json --all 2>&1 </dev/null) || rc=$?
+  # claude gets the caller's PYTHONSAFEPATH, not the one the run set for this script.
+  out=$(
+    if [ -n "${SEAM_PROBE_SAFEPATH_WAS+set}" ]; then
+      unset PYTHONSAFEPATH
+      [ -z "$SEAM_PROBE_SAFEPATH_WAS" ] || export PYTHONSAFEPATH="${SEAM_PROBE_SAFEPATH_WAS#=}"
+      unset SEAM_PROBE_SAFEPATH_WAS
+    fi
+    "$claude_bin" agents --json --all 2>&1 </dev/null) || rc=$?
   [ "$rc" -eq 0 ] || return 3
   printf '%s' "$out" | python3 -I -c '
 import json, sys
