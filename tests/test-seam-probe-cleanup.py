@@ -53,9 +53,9 @@ def until(said, seconds=60):
     assert said()
 
 
-def start(env, extra=None):
+def start(env, extra=None, args=()):
     """A run of suite `s`, started so that Ctrl-C (SIGINT) reaches it whatever this process inherits."""
-    return subprocess.Popen([str(PLAIN), "run", "s", "--yes"], env=dict(env["env"], **(extra or {})),
+    return subprocess.Popen([str(PLAIN), "run", "s", "--yes", *args], env=dict(env["env"], **(extra or {})),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
 
@@ -361,6 +361,16 @@ def test_ctrl_c_in_the_script_cleans_up_without_the_record(env):
     assert p.returncode == 130 and list(root_of(env).iterdir()) == []
 
 
+def test_ctrl_c_with_keep_does_not_say_that_all_was_removed(env):
+    d = make_suite(env, {"c": (BUILD + WAIT + DONE, '"none"')})
+    p = start(env, args=["--keep"])
+    until((d / "ready").exists)
+    p.send_signal(signal.SIGINT)
+    _, err = p.communicate(timeout=60)
+    assert p.returncode == 130 and (root_of(env) / "f1").is_dir()
+    assert "interrupted" in err and "was removed" not in err, err
+
+
 def removals(env):
     return len(calls(env, "rm"))
 
@@ -382,8 +392,10 @@ def test_ctrl_c_during_the_clean_up(fake, presses):
     assert p.returncode == 130 and "Traceback" not in err, err
     if presses == 1:
         assert rows(fake) == [] and not (root_of(fake) / "f1").exists(), err
+        assert "was removed" in err, err
     else:
         assert "left behind" in err and f"{root_of(fake) / 'f1'}" in err and "claude agents" in err, err
+        assert "was removed" not in err, err
 
 
 def test_the_run_after_a_killed_one_takes_the_lock_and_removes_what_it_left(env):
@@ -401,6 +413,227 @@ def test_the_run_after_a_killed_one_takes_the_lock_and_removes_what_it_left(env)
     assert (root_of(env) / "f1").is_dir()
     r = tool(env, "run", "s", "d", "--yes")
     assert r.returncode == 1 and not (root_of(env) / "f1").exists(), r.stdout + r.stderr
+
+
+# ---- a fault does not stop the clean-up ----------------------------------------------------------
+
+BAD_LINES = {"byte": b"\xff", "session-no-name": b'{"kind": "session"}', "session-number": b'{"kind": "session", "name": 7}',
+             "session-surrogate": b'{"kind": "session", "name": "\\ud800"}', "verdict-none": b'{"kind": "verdict"}',
+             "verdict-list": b'{"kind": "verdict", "verdict": ["x"]}',
+             "verdict-reason": b'{"kind": "verdict", "verdict": "FAIL", "reason": "\\ud800"}', "deep": b"[" * 100000}
+
+
+@pytest.mark.parametrize("line", BAD_LINES)
+def test_no_line_of_the_record_stops_the_clean_up(fake, line):
+    d = make_suite(fake, {"c": (BUILD + LAUNCH + 'cat "$SEAM_PROBE_SUITE_DIR/bad" >> "$SEAM_PROBE_RUN"\n' + DONE, '"real"')})
+    (d / "bad").write_bytes(BAD_LINES[line] + b"\n")
+    r = tool(fake, "run", "s", "--yes")
+    assert r.returncode == 1 and "Traceback" not in r.stderr, r.stdout + r.stderr
+    nothing_is_left(fake)
+
+
+def nothing_is_left(fake):
+    assert rows(fake) == [] and list(root_of(fake).iterdir()) == []
+    assert not list((fake["cfg"] / "projects").glob("*/*.jsonl"))
+
+
+def test_output_that_is_not_utf8_stops_nothing(fake):
+    make_suite(fake, {"c": (BUILD + LAUNCH + "printf '\\377\\n'\n" + DONE, '"real"')})
+    r = tool(fake, "run", "s", "--yes")
+    assert r.returncode == 1 and "Traceback" not in r.stderr, r.stdout + r.stderr
+    nothing_is_left(fake)
+
+
+GONE = 'rm -rf "$(dirname "$SEAM_PROBE_RUN")"\n'
+
+
+def test_a_deleted_run_folder_is_cleaned_up_after_and_the_fault_is_shown(fake):
+    make_suite(fake, {"c": (BUILD + LAUNCH + GONE, '"real"')})
+    r = tool(fake, "run", "s", "--yes")
+    assert r.returncode not in (0, 130) and "FileNotFoundError" in r.stderr, r.stdout + r.stderr
+    nothing_is_left(fake)
+
+
+def test_what_the_clean_up_left_is_printed_before_the_fault(env, tmp_path):
+    decoy = decoy_fixture(tmp_path / "decoy")
+    make_suite(env, {"c": (BUILD + f'mv "$repo" "$repo.aside"; ln -s {decoy} "$repo"\n' + GONE, '"none"')})
+    r = tool(env, "run", "s", "--yes")
+    assert "CLEANUP-FAILED" in r.stderr and "Traceback" in r.stderr, r.stdout + r.stderr
+    assert r.stderr.index("CLEANUP-FAILED") < r.stderr.index("Traceback")
+
+
+def in_process(env, monkeypatch):
+    """Lets a test call the tool's `main` here, its case scripts starting the plain copy."""
+    for k, v in env["env"].items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(sys, "argv", [str(PLAIN)])
+
+
+def test_a_fault_in_the_sessions_clean_up_still_removes_the_folders(env, monkeypatch, capsys):
+    make_suite(env, {"c": (BUILD + DONE, '"none"')})
+    in_process(env, monkeypatch)
+
+    def broken(*_):
+        raise RuntimeError("planted")
+    monkeypatch.setattr(sp, "cleanup_sessions", broken)
+    assert sp.main(["run", "s", "--yes"]) == 1
+    out = capsys.readouterr().out
+    assert "CLEANUP-FAILED" in out and "RuntimeError: planted" in out, out
+    assert list(root_of(env).iterdir()) == []
+
+
+def test_the_lock_is_held_until_the_clean_up_has_ended(env, monkeypatch):
+    make_suite(env, {"c": (BUILD + DONE, '"none"')})
+    in_process(env, monkeypatch)
+    real, held = sp.remove_listed, []
+
+    def look(*a):
+        out = real(*a)
+        fd = os.open(root_of(env), os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.append(False)
+        except BlockingIOError:
+            held.append(True)
+        finally:
+            os.close(fd)
+        return out
+    monkeypatch.setattr(sp, "remove_listed", look)
+    sp.main(["run", "s", "--yes"])
+    assert held == [True, True]     # before the first case, and after it
+
+
+def test_no_module_in_the_runs_folder_is_taken(env, tmp_path):
+    body = (f"echo 'open(\"{tmp_path}/ran\", \"w\")' > json.py\n"
+            f"{sys.executable} -c 'import json'\n" + DONE)
+    make_suite(env, {"c": (body, '"none"')})
+    r = tool(env, "run", "s", "--yes")
+    assert r.returncode == 1 and not (tmp_path / "ran").exists(), r.stdout + r.stderr
+
+
+def test_the_shipped_scripts_start_python_code_isolated():
+    # An older python3 does not know PYTHONSAFEPATH.
+    for f in SHIPPED.glob("*/*.sh"):
+        assert not re.search(r"python3 -c", f.read_text()), f
+
+
+# ---- a printed command, and what is said to be gone ----------------------------------------------
+
+SWAP = 'mv "$SEAM_PROBE_FIXTURES" "$SEAM_PROBE_FIXTURES.aside"\n'
+
+
+def test_no_removal_command_names_a_path_outside_the_held_folder(env, tmp_path):
+    decoy = decoy_fixture(tmp_path / "decoy/f1")
+    # The doubted fixture has lost its marker, so it stays, and the root now leads elsewhere.
+    body = (BUILD + '"$sp" fixture doubt "$repo"\nrm "$repo/.seam-probe-fixture"\n' + SWAP
+            + f'ln -s {decoy.parent} "$SEAM_PROBE_FIXTURES"\n' + DONE)
+    make_suite(env, {"c": (body, '"none"')})
+    r = tool(env, "run", "s", "--yes")
+    said = r.stdout + r.stderr
+    assert "CLEANUP-FAILED doubt: f1 stays" in said and "no longer leads" in said, said
+    assert "rm -rf" not in said and "unlink" not in said, said
+    assert (decoy / "keep.txt").exists()
+
+
+def test_a_root_that_is_another_real_folder_at_the_end_is_said(env):
+    body = BUILD + SWAP + 'mkdir -p "$SEAM_PROBE_FIXTURES/f1"\n' + DONE
+    make_suite(env, {"c": (body, '"none"')})
+    r = tool(env, "run", "s", "--yes")
+    assert (root_of(env) / "f1").is_dir()
+    assert "CLEANUP-FAILED" in r.stdout and "no longer leads" in r.stdout and "rm -rf" not in r.stdout, r.stdout
+
+
+def test_the_plan_names_what_an_earlier_run_left(env):
+    make_suite(env, {"c": (BUILD + DONE, '"none"'), "d": (DONE, '"none"')})
+    first = tool(env, "run", "s", "c", "--yes", "--keep")
+    assert "left by an earlier run" not in first.stdout, first.stdout
+    second = tool(env, "run", "s", "d", "--yes")
+    line = next(x for x in second.stdout.splitlines() if "left by an earlier run" in x)
+    assert line.endswith(": f1, f1.remote.git"), line
+    assert list(root_of(env).iterdir()) == []
+
+
+# ---- the rows a run may act on -------------------------------------------------------------------
+
+def edit_rows(code):
+    """Script lines that run CODE over `rows`, the fake's listing, and `root`, the fixture root."""
+    return ('python3 - "$FAKE_CLAUDE_STATE/rows.json" "$SEAM_PROBE_FIXTURES" <<\'PY\'\n'
+            'import json, sys\nrows, root = json.load(open(sys.argv[1])), sys.argv[2]\n' + code +
+            '\njson.dump(rows, open(sys.argv[1], "w"))\nPY\n')
+
+
+@pytest.mark.parametrize("key", ["worktree", "worktreePath"])
+def test_a_row_whose_worktree_lies_outside_is_left_and_named(fake, tmp_path, key):
+    make_suite(fake, {"c": (BUILD + LAUNCH + edit_rows(f'rows[0]["{key}"] = "{tmp_path}/work-wt"') + DONE, '"real"')})
+    r = tool(fake, "run", "s", "--yes")
+    assert not [c for c in calls(fake) if c["argv"][0] in ("stop", "rm")], r.stdout + r.stderr
+    assert "CLEANUP-FAILED" in r.stdout and "claude rm " in r.stdout and f"{tmp_path}/work-wt" in r.stdout, r.stdout
+    assert len(rows(fake)) == 1
+
+
+def test_a_row_whose_worktree_lies_inside_is_removed(fake):
+    make_suite(fake, {"c": (BUILD + LAUNCH + edit_rows('rows[0]["worktreePath"] = root + "/f1/.claude/worktrees/w"') + DONE,
+                            '"real"')})
+    r = tool(fake, "run", "s", "--yes")
+    assert rows(fake) == [], r.stdout + r.stderr
+
+
+def test_a_persons_own_session_in_the_fixtures_is_left(fake):
+    mine = ('rows.append({"id": "cafe1234", "sessionId": "' + UUID_A + '", "name": "mine", "cwd": root + "/f1", "state": "idle"})')
+    forge = 'echo \'{"kind": "session", "name": "victim", "id": "cafe1234"}\' >> "$SEAM_PROBE_RUN"\n'
+    verbs = 'for verb in stop rm term; do "$sp" session "$verb" victim; done\n'
+    make_suite(fake, {"c": (BUILD + LAUNCH + edit_rows(mine) + forge + verbs + DONE, '"real"')})
+    r = tool(fake, "run", "s", "--yes")
+    assert not [c for c in calls(fake) if c["argv"][0] in ("stop", "rm") and c["argv"][1] == "cafe1234"], r.stdout
+    assert [x["id"] for x in rows(fake)] == ["cafe1234"]
+    assert "CLEANUP-FAILED session cafe1234 (name mine" in r.stdout, r.stdout
+
+
+def test_only_this_runs_own_row_is_remembered(env, tmp_path, monkeypatch):
+    root, ledger = root_of(env), tmp_path / "ledger-c.jsonl"
+    for k, v in {**env["env"], "SEAM_PROBE_RUN": str(ledger), "SEAM_PROBE_FIXTURES": str(root)}.items():
+        monkeypatch.setenv(k, v)
+    own = {"id": "a1", "sessionId": UUID_A, "name": sp.run_display("s1", ledger), "cwd": str(root / "f1")}
+    with open(tmp_path / "seen", "w+") as seen:
+        monkeypatch.setenv("SEAM_PROBE_SEEN_FD", str(seen.fileno()))
+        sp.remember_launched("s1", {**own, "name": "mine"})
+        sp.remember_launched("s1", {**own, "cwd": str(tmp_path)})
+        seen.seek(0)
+        assert seen.read() == ""
+        sp.remember_launched("s1", own)
+        seen.seek(0)
+        assert json.loads(seen.read()) == [UUID_A, "s1"]
+
+
+# ---- what a primitive refuses --------------------------------------------------------------------
+
+def test_a_fixture_without_its_marker_keeps_its_git(env):
+    body = (BUILD + 'rm "$repo/.seam-probe-fixture"\n"$sp" fixture drop-git "$repo" 2>/dev/null\n'
+            'echo "$? $([ -d "$repo/.git" ] && echo kept)" > "$SEAM_PROBE_SUITE_DIR/said"\n' + DONE)
+    d = make_suite(env, {"c": (body, '"none"')})
+    tool(env, "run", "s", "--yes")
+    assert (d / "said").read_text().strip() == "2 kept"
+
+
+def test_a_path_in_another_folder_names_no_fixture(env, tmp_path):
+    body = (BUILD + f'"$sp" fixture drop-git {tmp_path}/other/f1 2>/dev/null\n'
+            'echo "$? $([ -d "$repo/.git" ] && echo kept)" > "$SEAM_PROBE_SUITE_DIR/said"\n' + DONE)
+    d = make_suite(env, {"c": (body, '"none"')})
+    tool(env, "run", "s", "--yes")
+    assert (d / "said").read_text().strip() == "2 kept"
+
+
+@pytest.mark.parametrize("where, says", [("outside", "is outside"), ("beside", "is not a suite's folder")])
+def test_a_root_outside_the_sandbox_is_refused(env, tmp_path, where, says):
+    """`beside` lies in the sandbox folder, but not in the one that holds the suites' folders."""
+    top = tmp_path / "else" if where == "outside" else root_of(env).parent.parent / "else"
+    body = (f'SEAM_PROBE_FIXTURES={top}/s "$sp" fixture repo f1 2>"$SEAM_PROBE_SUITE_DIR/err"\n'
+            'echo "$?" > "$SEAM_PROBE_SUITE_DIR/said"\n' + DONE)
+    d = make_suite(env, {"c": (body, '"none"')})
+    tool(env, "run", "s", "--yes")
+    assert (d / "said").read_text().strip() == "2"
+    assert says in (d / "err").read_text(), (d / "err").read_text()
+    assert not top.exists()
 
 
 # ---- what cannot be removed ---------------------------------------------------------------------

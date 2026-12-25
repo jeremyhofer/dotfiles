@@ -312,15 +312,23 @@ A session can write the run's record and the fixture folder, so neither decides 
 - **One run.** The run holds a lock (`flock`) on the suite's folder. A second run of the suite is refused.
   Where the system refuses the lock itself, the run stops and removes nothing.
 - **Sessions.** Only a row of `claude agents` with this run's display name and a folder under the
-  suite's folder is stopped, removed or signaled. For any other row the tool prints the command.
+  suite's folder is stopped, removed or signaled. A row that names a worktree outside that folder is
+  not taken for the run's. For any other row the tool prints the command.
 - **Transcripts.** Only those of such a session, from a real folder under `projects/`. The run
   remembers each session it saw at launch, so a row you delete yourself does not leave its
   transcript behind.
 - **After Ctrl-C or a kill.** Ctrl-C cleans up. A second one stops and prints what is left. A killed
   run's folders are removed by the next run of the suite, which clears every listed name first. That
-  includes a fixture an earlier run left for your trust: trust is kept by path.
+  includes a fixture an earlier run left for your trust or by `--keep`: trust is kept by path. `run`
+  names what it will remove first, before it asks to start.
+- **After a fault.** An error in the run, or a record that a session filled with other bytes, does not
+  stop the clean-up. The error is shown after it.
+- **Python in a case script.** A script starts in the run's folder, which its sessions can write. The
+  run sets `PYTHONSAFEPATH=1`, so `python3 -c` takes no module from there. An older `python3` does not
+  know that variable: write `python3 -I -c`.
 - **`CLEANUP-FAILED`.** The line names what stays and what to do. For a link it is `unlink PATH`, with
-  no slash at the end: `rm -rf PATH/` would empty the folder behind it.
+  no slash at the end: `rm -rf PATH/` would empty the folder behind it. Once the suite's folder is no
+  longer the one the run opened, the line says so and names no removal command.
 
 The lock and the removal relative to the open folder are tried on Linux only. On macOS they are not
 tried. Its `flock(2)` page names a refusal for an object that is not a file, and says nothing about a
