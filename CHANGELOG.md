@@ -53,6 +53,17 @@ Entries are newest first.
 - Step 7 of "Setting up a new machine" was wrong for a seat that has never run: it needs
   `fleet-canonicals init --handoff`, not `handoff --set`.
 
+## 2026-12-25 (`fleet-canonicals place` moves a pointer that was left on an older handoff; nothing to do)
+
+- `place` now looks at every seat's pointer, also when it places nothing. A pointer at a staged copy that
+  an earlier run committed, or that is marked `SUPERSEDED`, moves to `<name>.md`.
+- `place` can now exit 1 where it exited 0: `BY-HAND`, `OLDER-IN-FORCE` and `NOT-REPOINTED` lines name a
+  seat, and say what to do. `status` shows `handoff BY-HAND` and exits nonzero for it.
+- `follow` queues nothing when `place` prints `OLDER-IN-FORCE` for the seat it follows.
+- Of a park and a checkpoint staged in the same minute, the one staged last now stays in force.
+- `handoff --set` now takes the seat's stage lock. It waits while a `stage` or a `follow` holds it,
+  then writes nothing and exits nonzero.
+
 ## 2026-12-25 (`run-repo-gates` lets a commit through where there is no fleet manifest; nothing to do)
 
 - With nothing at the manifest's path (`$FLEET_RECORD`, else `~/Devel/mani.yaml`), a repository's

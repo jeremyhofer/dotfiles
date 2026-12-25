@@ -198,7 +198,7 @@ say that, and it adds no name to the line.
 | --- | --- | --- | --- |
 | `~/.config/fleet-canonicals/config` | the private layer | the five settings below, the request queue's keys, and `fleet-slot`'s `slot-arbiter` ("Before a director runs") | with the private layer |
 | `$FLEET_STATE/<name>.handoff` | `handoff --set`, `stage`, `place`, `--stub` | the pointer: the handoff's absolute path, then `# set-at <epoch seconds>` | no |
-| `$FLEET_STATE/handoff-staging/YYYY-MM-DD-HHMM-<name>-park.md` (or `-checkpoint.md`) | `stage` | staged handoffs; `place` removes one only when its content is in a commit of the placed copy and no pointer names it | no |
+| `$FLEET_STATE/handoff-staging/YYYY-MM-DD-HHMM-<name>-park.md` (or `-checkpoint.md`) | `stage` | staged handoffs; `place` removes one only when its content is in a commit of the placed copy and no pointer or `OLDER-IN-FORCE` line names it | no |
 | `$FLEET_STATE/<name>.follows` | `stage` (a park) | the draft's "What follows this park" line, replaced by each park; `status` shows it beside the seat while it is stopped | no |
 | `$FLEET_STATE/stub-handoffs/YYYY-MM-DD-HHMMSS-<name>-stub.md` | `down`/`refresh --stub` | a generated "nothing to inherit" handoff; never placed | no |
 | `$FLEET_STATE/<name>.launches` (`adhoc.launches` for every ad hoc session) | `up`, `start`, `init`, `refresh`, `adhoc`, `resume --fork` without `--prompt` | a SHA-256 of each launch text, the last 5 (20 for ad hoc); mode 0600; the presence mark reads it | no |
@@ -466,12 +466,32 @@ than the launch directory and its repository root.
 4. Where the hub acts on parks, it runs `fleet-canonicals follow <name>`. `follow` places the
    handoff, then requests a `refresh` for (1) or a `down` for (2) and (3). Where the human acts on
    them, the human runs `fleet-canonicals refresh <name>`. The successor then reads the staged copy:
-   placing is not a prerequisite for continuity.
+   placing is not a prerequisite for continuity. `follow` queues nothing when `place` prints
+   `OLDER-IN-FORCE` for that seat. Run the command on that line, then follow again.
 5. A handoff that `follow` did not place is placed later, on **the same machine**: the hub runs `fleet-canonicals place --dry-run`, then `place`.
    It copies each staged handoff of a declared canonical into `handoffs` as `<name>.md`, replacing
    the one before, commits each on its own when `place-commit` is on, and repoints every pointer
    that named the staging copy at that file, keeping its `set-at` (a fresh stamp would let the next
-   `refresh` accept a handoff that does not describe the successor's work). It reports
+   `refresh` accept a handoff that does not describe the successor's work).
+
+   Every run also looks at the pointers it did not move itself, even a run that places nothing.
+
+   - A pointer moves to `<name>.md` when its staged copy's text is or was in that file.
+   - A pointer at a copy marked `SUPERSEDED` moves there too. With no `<name>.md` it stays.
+   - `OLDER-IN-FORCE`: `<name>.md` holds an older handoff than a staged copy. The pointer stays.
+     A copy that the line names is kept in staging.
+   - `NOT-REPOINTED`: the pointer stays. `<name>.md` has changes in no commit, or is not there.
+     The line also shows where the pointer moved meanwhile, or its lock was held.
+   - `BY-HAND`: the copy's text is in the tree under its dated name, or the copy is marked `PLACED`.
+     Its text never was in `<name>.md`. The pointer stays. `status` shows this line too.
+
+   Each of the last three sets exit status 1 and says what to do. A park and a checkpoint of one
+   seat from the same minute are placed in the order they were written.
+
+   `place`, `stage` and `handoff --set` write a pointer under the seat's stage lock. A link planted
+   as the lock file refuses each of them. Look at it (`ls -li`) and remove the link.
+
+   It reports
    `NOT-PLACED` for a handoff the repository's commit gate refused, or whose `<name>.md` has
    uncommitted changes or is untracked, and for every later handoff of the same seat staged beside it, and
    `NEEDS-JUDGMENT` for a staged file that is not a canonical's dated handoff; either leaves exit
@@ -482,7 +502,7 @@ than the launch directory and its repository root.
    placement; otherwise it is `NEEDS-JUDGMENT`, for the hub to merge.
    Last, on every run, it removes each staging copy that nothing can need: one whose exact content
    is in a commit of its placed copy (`<name>.md` or the dated file; any commit, so a file that was
-   replaced or amended later still counts) and that no pointer names. It prints `removed` per file (`would remove` on a dry run)
+   replaced or amended later still counts) and that no pointer and no `OLDER-IN-FORCE` line names. It prints `removed` per file (`would remove` on a dry run)
    and one `kept <n>` line for copies whose content is in no commit, which a dry run lists one by
    one. Those hold text the handoffs repository never received, usually edits a canonical made to
    its staged handoff after it was placed; the hub judges them.
