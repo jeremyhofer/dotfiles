@@ -30,6 +30,19 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (ACTION on a machine whose managed settings allow only managed hooks: set `claudeHooks = false`)
+
+- Claude Code ignores every personal hook there. A new switch in the chezmoi data, `claudeHooks`,
+  tells the base so. It is true unless a machine sets it false, and nothing changes where it is unset.
+- With it false, the settings merge wires no base hook and takes out those an earlier apply left. The
+  start file gains a short block on what a session does in their place. `overlay-doctor` prints the
+  route for each hook and names each hook still wired.
+- ACTION there: add `claudeHooks = false` under `[data]` in `~/.config/chezmoi/chezmoi.toml`, then
+  apply. The private layer's fragment declares no hook on that machine, and lists in `retiredHooks`
+  each one it declared before.
+- `overlay-doctor` also says so where the managed settings allow only managed hooks and the switch
+  is not false.
+
 ## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
 
 - A commit or a landing in the base now fails when a `SKILL.md` is over 14,000 bytes. The long pages

@@ -196,6 +196,7 @@ refs test-cache-deny-rename.py      tools/nx/suites.js
 test-chezmoi-overlay.sh             private_dot_local/bin/executable_chezmoi-overlay dot_zshrc.tmpl
 test-pre-commit-sandbox-sync.py     private_dot_local/bin/executable_pre-commit-sandbox-sync
 test-pre-commit-rebuild.py          private_dot_local/bin/executable_pre-commit-rebuild
+test-claude-hooks-switch.py         dot_claude/modify_settings.json.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** setup/overlay-doctor dot_claude/tooling-reference.md tests/source_copy.py
 test-claude-context-probe.sh        private_dot_local/bin/executable_claude-context-probe
 test-claude-context-probe-fleet.sh  private_dot_local/bin/executable_claude-context-probe
 test-claude-context-probe-subagent.py  private_dot_local/bin/executable_claude-context-probe private_dot_local/bin/executable_claude-dispatch-hook dot_config/handing-over-work/forms.json

@@ -429,6 +429,111 @@ def shims_over_system():
     return sorted(over)
 
 
+# --- the switch claudeHooks ------------------------------------------------------------------------
+# chezmoi data, true unless a machine sets it false: the base then wires no Claude Code hook. What
+# stands in for each hook is written once, in the section of dot_claude/tooling-reference.md named
+# below, and printed from there.
+
+ROUTES_HEADING = "## Without Claude Code hooks"
+INTERPRETERS = ("bash", "sh", "zsh", "env", "node", "python", "python3")
+_DATA = []
+
+
+def chezmoi_data():
+    """`chezmoi data` as a dict, asked once; empty where there is no chezmoi or no readable answer."""
+    if not _DATA:
+        import json
+        rc, text = spawn(["chezmoi", "data", "--format", "json"])
+        try:
+            doc = json.loads(text) if rc == 0 else {}
+        except ValueError:
+            doc = {}
+        _DATA.append(doc if isinstance(doc, dict) else {})
+    return _DATA[0]
+
+
+def read_json_object(path):
+    """The JSON object in `path`; None where it cannot be read as one."""
+    import json
+    try:
+        doc = json.loads(read_text(path) or "")
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def hook_name(hook):
+    """What a settings hook runs, by file name only: never an argument, never a directory."""
+    command = hook.get("command") if isinstance(hook, dict) else None
+    if not isinstance(command, str):
+        return "a hook with no command"
+    words = [w.strip("\"'") for w in command.split()]
+    words = [w for w in words if w and not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w)]
+    if not words:
+        return "an empty command"
+    name = basename(words[0])
+    if name in INTERPRETERS:
+        for w in words[1:]:
+            if not w.startswith("-"):
+                return basename(w)
+            if "c" in w:       # inline code follows: name the interpreter, never the code
+                break
+    return name
+
+
+def wired_hooks(settings):
+    """(event, name) for each hook a settings object holds, each pair once."""
+    found = []
+    events = settings.get("hooks")
+    for event, entries in sorted(events.items()) if isinstance(events, dict) else []:
+        for entry in entries if isinstance(entries, list) else []:
+            hooks = entry.get("hooks") if isinstance(entry, dict) else None
+            for hook in hooks if isinstance(hooks, list) else []:
+                pair = (event, hook_name(hook))
+                if pair not in found:
+                    found.append(pair)
+    return found
+
+
+def hook_routes():
+    routes = []
+    inside = False
+    for line in lines_of(read_text(BSRC + "/dot_claude/tooling-reference.md") or ""):
+        if line.startswith("## "):
+            inside = line == ROUTES_HEADING
+        elif inside and line.startswith("- "):
+            routes.append(line[2:])
+    return routes
+
+
+def claude_hooks_report(managed):
+    """`managed` is the managed settings file, or empty where there is none."""
+    if chezmoi_data().get("claudeHooks") is not False:
+        if managed and (read_json_object(managed) or {}).get("allowManagedHooksOnly") is True:
+            note("advisory              managed settings allow only managed hooks, so Claude Code ignores "
+                 "every personal one; set claudeHooks = false in this machine's chezmoi config, then apply")
+        return
+    note("claudeHooks = false   the base wires no Claude Code hook; what stands in for each:")
+    routes = hook_routes()
+    for r in routes:
+        note("route       %s" % r)
+    if not routes:
+        note("route       not readable here; see dot_claude/tooling-reference.md")
+    path = HOME + "/.claude/settings.json"
+    if not os.path.exists(path):
+        return
+    settings = read_json_object(path)
+    if settings is None:
+        note("advisory    ~/.claude/settings.json is not a JSON object, so its hooks were not checked")
+        return
+    wired = wired_hooks(settings)
+    for event, name in wired:
+        note("advisory    claudeHooks = false, but a hook is still wired: %s runs %s" % (event, name))
+    if wired:
+        note("            fix: apply the base, which takes out its own; a private layer's hook leaves when "
+             "its settings fragment stops declaring it and lists it in retiredHooks")
+
+
 def assess():
     out("\n")
     out("machine assessment (advisory):\n")
@@ -528,6 +633,7 @@ def assess():
             note("managed settings      present (install jq to list its key names)")
     else:
         note("managed settings      none")
+    claude_hooks_report(ms if ms and isf(ms) else "")
     note("next: claude-context-probe (what Claude Code loads here); "
          "claude-context-probe --fleet (background-session features)")
 
@@ -1374,15 +1480,7 @@ def trust_check_wanted():
     # from did (a machine without jq has always run Tier W). Only an explicit false turns it off.
     if not which("jq"):
         return True
-    import json
-    rc, text = spawn(["chezmoi", "data", "--format", "json"])
-    if rc != 0:
-        return True
-    try:
-        doc = json.loads(text)
-    except ValueError:
-        return True
-    return not (isinstance(doc, dict) and doc.get("trustCheck") is False)
+    return chezmoi_data().get("trustCheck") is not False
 
 
 def tier_w():

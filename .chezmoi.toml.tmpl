@@ -16,7 +16,9 @@
        each night by a macOS LaunchAgent) are invasive, so they are off until a machine turns them
        on. alacrittyConfig, imageBump, trustCheck (overlay-doctor's Tier W) and
        installFoundation (bootstrap-mac.sh installs Xcode's tools and Homebrew) are on until a machine
-       turns them off; those read hasKey, because sprig's `default` treats false as empty.
+       turns them off, and so is claudeHooks (the base's Claude Code hooks, which a machine whose
+       managed settings allow only managed hooks turns off); those read hasKey, because sprig's
+       `default` treats false as empty.
        sopsSecrets (mise decrypts SOPS files with an age key: the base's SOPS drop-in, and on Linux
        the key loader and SOPS_AGE_KEY_FILE) is on until a machine whose secrets come from elsewhere
        turns it off; it acts only where miseActive is also on. toolchainFloor (the floor file
@@ -29,6 +31,7 @@
 {{- $nightlyAudit := get . "nightlyAudit" | default false -}}
 {{- $devTls := get . "devTls" | default false -}}
 {{- $toolchainFloor := get . "toolchainFloor" | default false -}}
+{{- $claudeHooks := true -}}{{- if hasKey . "claudeHooks" -}}{{- $claudeHooks = .claudeHooks -}}{{- end -}}
 {{- $alacrittyConfig := true -}}{{- if hasKey . "alacrittyConfig" -}}{{- $alacrittyConfig = .alacrittyConfig -}}{{- end -}}
 {{- $imageBump := true -}}{{- if hasKey . "imageBump" -}}{{- $imageBump = .imageBump -}}{{- end -}}
 {{- $trustCheck := true -}}{{- if hasKey . "trustCheck" -}}{{- $trustCheck = .trustCheck -}}{{- end -}}
@@ -83,6 +86,7 @@
     devTls = {{ $devTls }}
     toolchainFloor = {{ $toolchainFloor }}
     alacrittyConfig = {{ $alacrittyConfig }}
+    claudeHooks = {{ $claudeHooks }}
     imageBump = {{ $imageBump }}
     trustCheck = {{ $trustCheck }}
     installFoundation = {{ $installFoundation }}

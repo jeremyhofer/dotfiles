@@ -47,6 +47,7 @@ file, then apply.
 | `slowSuiteCheck` | `true` or `false`, never prompted; absent is `true` | the nightly audit (`tests/apply-suites.py nightly`) fails a suite that took over 60 s uncached and that `tests/coverage.map` does not declare `slow`. The list is defined by the workstation's timings, so `false`, for a machine they do not describe, reports each such suite as a line naming this setting and fails nothing |
 | `miseStrict` | `true` or `false`, never prompted; absent is `false`; acts only where `miseActive` is `true` | the base's strict mise setup (`~/.config/mise/conf.d/30-strict.toml`: a missing version fails, no system fallback, three paranoid categories) deploys, and `tests/test-mise-strict.py` checks at every apply that it is on and behaves. The base recommends it and turns it on nowhere; see [mise's strict setup](#mises-strict-setup) |
 | `claudeWorktrees` | `true` or `false`, never prompted; absent is `false` | where worktrunk nests a standard clone's new worktrees: `<repo>/.claude/worktrees/<branch>` when `true`, else `<repo>/.worktrees/<branch>`. It sets the default in `~/.config/worktrunk/base.toml` and the one-line `~/.config/worktrunk/worktree-dir` that `wt-config-gen` and `fleet-repo` read, and a change to it re-runs `wt-config-gen` at the apply. Off by default; what turning it on involves (each repository's `.gitignore`, the machine's own check, moving existing worktrees) is in [repository-layouts.md](repository-layouts.md#where-the-worktrees-go) |
+| `claudeHooks` | `true` or `false`, never prompted; absent is `true` | the settings merge wires the base's Claude Code hooks. `false` is for a machine whose managed settings allow only managed hooks. Claude Code ignores every personal hook there. The merge then wires none, and takes out those an earlier apply left. The start file says what a session does in their place. `overlay-doctor` prints the route for each (`dot_claude/tooling-reference.md`, "Without Claude Code hooks"). A private layer's own hooks are its to leave out. The doctor names each one still wired |
 | `startFileSkip` | list of line numbers, 1 to 33, never prompted; absent is empty | those lines leave the start file on this machine; see [The start file](#the-start-file) |
 | `startFileGoal` | one or two sentences, never prompted; absent is empty | replaces line 4 of the start file, which says how the user wants to be worked with |
 | `startFileDecisionsDir` | a folder, never prompted; absent is empty | line 3 of the start file also sends a session to the decision records there, which cover every project |
@@ -83,6 +84,8 @@ Every machine gets the same text, except for what its own data sets:
   `startFileOwnReposDir` names the folder it covers. Line 33 stays out until `startFileMemoryOff` is `true`.
 - **Two lines change with a value.** Line 3 gains a sentence from `startFileDecisionsDir`. Line 4 is replaced by
   `startFileGoal`.
+- **A machine with no hooks gets a short block.** Where `claudeHooks` is `false`, an unnumbered block
+  before the import says what a session does where a base hook would have refused it.
 - **The machine's own rules load last,** by an import of `~/.dotlocal/claude/CLAUDE.md`. Claude Code skips an import
   whose file is missing. The import stays unless `startFileImport` is `false`, so that an update can't drop a
   machine's rules unseen. Set it to `false` only where no such file is wanted.
@@ -416,16 +419,18 @@ Rules the merge imposes:
   missing from `permissions.allow` is appended; nothing there is removed or reordered, so the
   app's own grants survive. Dropping a rule from the list does not remove it from a live file.
 - **Hook lists are joined, then replace the live list.** For every hook event that the base or the
-  fragment declares (the base declares `PreToolUse` and `SubagentStart`), the two lists are joined,
-  base first with a duplicate entry kept once, and the result REPLACES that event's list in
+  fragment declares, the two lists are joined. The base declares `PreToolUse` and `SubagentStart`,
+  and no event where `claudeHooks` is `false`. The join puts the
+  base first and keeps a duplicate entry once. The result REPLACES that event's list in
   `~/.claude/settings.json`. A hook a machine has only in its live file for such an event, added by
   hand or by other tooling, is removed on the next apply, so a layer must declare in its fragment
   every hook it relies on for those events. An event neither declares is left as the live file has it.
 - **`retiredHooks`** lists hook script names to remove from every event: the merge can only add, so
   a hook dropped from `declared` would otherwise keep firing. It is applied after the base's block,
-  so it also removes the base's own hooks: **a machine that may not run Claude Code hooks** (a
-  managed work machine) lists `claude-worktree-hook`, the base's only hook script, and its
-  `settings.json` then declares none of the base's hooks.
+  so it also removes a base hook that it names. **A machine that may not run Claude Code hooks** (a
+  managed work machine) sets `claudeHooks = false` in its chezmoi data instead. That covers every
+  base hook. Its fragment declares no hook, and lists in `retiredHooks` each one it declared before.
+  That matters because an event that no layer declares is left as the live file has it.
 - **`retiredEnv`** lists `env` keys to remove from the live file, for a key the fragment once
   declared and has dropped: the merge can only add, so a dropped key would otherwise stay set on
   every machine an earlier apply reached. A key that a layer still declares (the base, the

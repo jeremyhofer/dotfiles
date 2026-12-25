@@ -68,8 +68,8 @@ Where one long-running session owns a repository, and subagents or a person work
   around it. A worktree that an earlier session made is the exception: never write in it (A stream
   across sessions).
 - **It pushes before it dispatches.** A subagent's worktree starts from the base as fetched from the
-  remote, so commits only in the checkout are not in it. A hook warns at dispatch when the checkout
-  has commits on no remote.
+  remote, so commits only in the checkout are not in it. Check for them; a hook warns
+  only where hooks run.
 - **A person works in a worktree through `wt switch`**, never in a session's checkout.
 
 ## Do you need one?
@@ -212,7 +212,7 @@ free a worktree whose branch holds work that isn't on the target. Stand where th
 3. **Prove it is clean**: `git -C <path> status --porcelain` prints nothing but sandbox placeholders.
    Resolve every line in a worktree you made; in another session's, revert nothing you did not write.
 4. **Leave it (ExitWorktree `keep`, never its `remove`), then hand the removal over.** A session
-   can't remove a worktree: `claude-worktree-hook` refuses it (why: `references/removing.md`).
+   never removes a worktree; a hook refuses it where one runs (why: `references/removing.md`).
    A domain may also deny ExitWorktree's `remove` with the permission rule
    `ExitWorktree(action:remove)`.
    The removal is the person's, run in their own terminal.
