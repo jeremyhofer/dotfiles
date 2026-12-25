@@ -1,0 +1,928 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = []
+# ///
+"""`fleet-repo update` runs no program that a checkout's own git config or hooks name.
+
+The request queue's runner starts `update` outside a sandbox, in a checkout whose config and hooks a
+sandboxed session may be able to write. Each planted case plants one way to name a program, and first
+runs the git command that `update` used before, asserting that the marker program RAN: a case whose
+control stays silent proves nothing. Then it runs `update` and asserts that the marker did not run. The
+marker only writes a file inside the fixture. A case with a hook or a filter is held before git runs,
+so it also runs `update` with the hold taken out, which shows that the private git folder alone runs
+nothing. OLD_BIN names a folder with another copy of the tools, under their source names, to see the
+cases fail there."""
+import hashlib
+import http.server
+import json
+import os
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+BIN = os.environ.get("OLD_BIN") or os.path.join(HERE, "..", "private_dot_local", "bin")
+TOOL = os.path.join(BIN, "executable_fleet-repo")
+# Runs the tool with a part of it replaced: `nohold` takes out the hold for a hook or a filter,
+# `noruntime` points the runtime folder's constant elsewhere, as on a system with none.
+WRAPPER = """import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+tool, how = sys.argv[1], sys.argv[2].split(",")
+sys.argv = [tool] + sys.argv[3:]
+loader = importlib.machinery.SourceFileLoader("fleet_repo", tool)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_repo", loader))
+loader.exec_module(mod)
+if "nohold" in how:
+    mod.needs_own = lambda *a, **k: ""
+if "noruntime" in how and hasattr(mod, "reader"):
+    load = mod.reader
+    def reader():
+        got = load()
+        got.RUNTIME = "/nonexistent"
+        return got
+    mod.reader = reader
+sys.exit(mod.main(sys.argv[1:]))
+"""
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.top = os.path.realpath(tempfile.mkdtemp(prefix="fleet-repo-update-test."))
+        self.addCleanup(shutil.rmtree, self.top, True)
+        for name in ("home", "tmp", "ws", "path"):
+            os.mkdir(os.path.join(self.top, name))
+        self.home = os.path.join(self.top, "home")
+        self.ws = os.path.join(self.top, "ws")
+        self.marker = os.path.join(self.top, "marker")
+        self.program = self.script("planted", "echo ran >> '%s'\nexit 0\n" % self.marker)
+        self.wrapper = os.path.join(self.top, "wrapper.py")
+        self.write(self.wrapper, WRAPPER)
+        self.globalconfig = os.path.join(self.top, "gitconfig")
+        self.write(self.globalconfig, "[user]\n\tname = t\n\temail = t@t.invalid\n[commit]\n\tgpgsign = false\n"
+                   "[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n")
+        self.env = {"PATH": os.path.join(self.top, "path") + os.pathsep + os.environ["PATH"], "HOME": self.home,
+                    "TMPDIR": os.path.join(self.top, "tmp"), "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": self.globalconfig}
+        self.form = "sha1"
+
+    # -- helpers --------------------------------------------------------------------------------
+    def write(self, path, text, mode=None):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+        if mode:
+            os.chmod(path, mode)
+        return path
+
+    def read(self, path):
+        with open(path) as fh:
+            return fh.read()
+
+    def script(self, name, body):
+        return self.write(os.path.join(self.top, name), "#!/bin/sh\n" + body, 0o755)
+
+    def git(self, folder, *args, ok=True, env=None):
+        p = subprocess.run(["git", "-C", folder] + list(args), env=dict(self.env, **(env or {})),
+                           capture_output=True, text=True, timeout=120)
+        if ok and p.returncode:
+            self.fail("git %s: %s" % (" ".join(args), p.stderr))
+        return p.stdout.strip()
+
+    def repos(self, extra="", url=None, clone=(), files=None):
+        """origin.git, a pusher of it, and the declared standard checkout ws/c."""
+        self.origin = os.path.join(self.top, "origin.git")
+        self.pusher = os.path.join(self.top, "pusher")
+        self.c = os.path.join(self.ws, "c")
+        self.git(self.top, "init", "-q", "--object-format=" + self.form, self.pusher)
+        for name, text in dict({"a": "one\n"}, **(files or {})).items():
+            self.write(os.path.join(self.pusher, name), text)
+        self.git(self.pusher, "add", "-A")
+        self.git(self.pusher, "commit", "-q", "-m", "one")
+        self.git(self.top, "clone", "-q", "--bare", self.pusher, self.origin)
+        self.git(self.pusher, "remote", "add", "origin", "file://" + self.origin)
+        self.git(self.top, "clone", "-q", *clone, "file://" + self.origin, self.c)
+        self.manifest(url or "file://" + self.origin, extra)
+
+    def manifest(self, url, extra=""):
+        self.write(os.path.join(self.ws, "mani.yaml"),
+                   "projects:\n  p:\n    path: c\n    url: %s\n    branch: main\n%s" % (url, extra))
+
+    def push(self, files=None, branch="main"):
+        self.count = getattr(self, "count", 1) + 1
+        self.git(self.pusher, "checkout", "-q", branch)
+        for name, text in (files or {"a": "commit %d\n" % self.count}).items():
+            path = os.path.join(self.pusher, name)
+            if os.path.exists(path):
+                os.chmod(path, 0o644)       # Git LFS keeps a lockable file read-only
+            self.write(path, text)
+        self.git(self.pusher, "add", "-A")
+        self.git(self.pusher, "commit", "-q", "-m", "commit %d" % self.count)
+        self.git(self.pusher, "push", "-q", "origin", branch)
+        return self.git(self.pusher, "rev-parse", "HEAD")
+
+    def tool(self, *args, how="", cwd=None, env=None):
+        argv = [sys.executable, "-B"]
+        argv += [self.wrapper, TOOL, how] if how else [TOOL]
+        return subprocess.run(argv + ["update", "--project", "p"] + list(args), env=dict(self.env, **(env or {})),
+                              cwd=cwd or self.ws, capture_output=True, text=True, timeout=180)
+
+    def update(self, *args, rc=0, **kw):
+        p = self.tool(*args, **kw)
+        self.assertEqual(p.returncode, rc, "exit %d: %s%s" % (p.returncode, p.stdout, p.stderr))
+        return p.stdout + p.stderr
+
+    def head(self, folder=None):
+        return self.read_ref(folder or self.c, "HEAD")
+
+    def read_ref(self, folder, ref):
+        """The commit of REF, asked of git with the hooks and the planted fsmonitor off."""
+        return self.git(folder, "rev-parse", ref)
+
+    def ran(self):
+        return os.path.exists(self.marker)
+
+    def forget(self):
+        if self.ran():
+            os.unlink(self.marker)
+
+    def control(self, *commands):
+        """Run the old git commands on the checkout, see the marker run, and put the checkout back."""
+        before = self.saved()
+        for command in commands or (("fetch", "-q", "origin"), ("merge", "-q", "--ff-only", "origin/main")):
+            self.git(self.c, *command, ok=False)
+        self.assertTrue(self.ran(), "the control did not run the marker")
+        self.restore(before)
+        self.forget()
+
+    def saved(self):
+        keep = os.path.join(self.top, "saved")
+        shutil.rmtree(keep, True)
+        shutil.copytree(self.c, keep, symlinks=True)
+        return keep
+
+    def restore(self, keep):
+        shutil.rmtree(self.c)
+        shutil.copytree(keep, self.c, symlinks=True)
+
+    def ssh(self):
+        """A stand-in ssh in the global config, which serves the origin from this machine."""
+        stand = self.script("ssh", "for last; do :; done\nprintf '%%s\\n' \"$*\" >> '%s/ssh.log'\n"
+                            "case $last in git-upload-pack*) eval \"git upload-pack ${last#git-upload-pack }\";;\n"
+                            "*) exit 1;; esac\n" % self.top)
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[core]\n\tsshCommand = %s\n" % stand)
+        return "ssh://forge.invalid%s"
+
+    def moved(self, tip, out):
+        self.assertFalse(self.ran(), "fleet-repo ran the planted program")
+        self.assertIn("fast-forwarded", out)
+        self.assertEqual(self.read(os.path.join(self.c, ".git", "refs", "heads", "main")).strip(), tip)
+
+
+class Planted(Fixture):
+    def plant(self, key, value, where=None):
+        self.git(where or self.c, "config", key, value)
+
+    def runs_nothing(self, tip=None, args=(), **kw):
+        p = self.tool(*args, **kw)
+        out = p.stdout + p.stderr
+        self.assertFalse(self.ran(), "fleet-repo ran the planted program")
+        self.assertEqual(p.returncode, 0, out)
+        self.moved(tip or self.tip, out)
+        return out
+
+    def test_uploadpack(self):
+        self.repos()
+        self.tip = self.push()
+        self.plant("remote.origin.uploadpack", self.program)
+        self.control(("fetch", "-q", "origin"))
+        self.runs_nothing()
+
+    def test_vcs(self):
+        self.repos()
+        self.tip = self.push()
+        shutil.copy(self.program, os.path.join(self.top, "path", "git-remote-planted"))
+        self.plant("remote.origin.vcs", "planted")
+        self.control(("fetch", "-q", "origin"))
+        self.runs_nothing()
+
+    def test_fsmonitor(self):
+        self.repos()
+        self.tip = self.push()
+        self.plant("core.fsmonitor", self.program)
+        self.control()
+        self.runs_nothing()
+
+    def test_include_path(self):
+        self.repos()
+        self.tip = self.push()
+        other = self.write(os.path.join(self.top, "other"), "[core]\n\tfsmonitor = %s\n" % self.program)
+        self.plant("include.path", other)
+        self.held("include")
+
+    def test_included_hooks_path(self):
+        """A hooks folder that only an included file names: the file reader does not follow includes."""
+        self.repos()
+        self.tip = self.push()
+        folder = os.path.join(self.top, "hooks")
+        self.hook("post-merge", folder)
+        other = self.write(os.path.join(self.top, "other"), "[core]\n\thooksPath = %s\n" % folder)
+        self.plant("includeIf.gitdir:%s/.path" % self.c, other)
+        self.held("include")
+
+    def test_config_worktree(self):
+        self.repos()
+        self.tip = self.push()
+        self.plant("core.repositoryformatversion", "1")
+        self.plant("extensions.worktreeconfig", "true")
+        self.git(self.c, "config", "--worktree", "core.fsmonitor", self.program)
+        self.control()
+        self.runs_nothing()
+
+    def test_ssh_command(self):
+        url = self.ssh()
+        self.repos()
+        self.manifest(url % self.origin)
+        self.git(self.c, "remote", "set-url", "origin", url % self.origin)
+        for args in ((), ("--batch",)):
+            self.tip = self.push()
+            self.plant("core.sshCommand", self.program)
+            self.control(("fetch", "-q", "origin"))
+            # From the checkout itself, where a bare `git config` would read its config.
+            self.runs_nothing(args=args, cwd=self.c)
+        log = self.read(os.path.join(self.top, "ssh.log"))
+        self.assertIn("-o BatchMode=yes", log.splitlines()[-1])
+
+    def test_instead_of_ext(self):
+        self.repos()
+        self.tip = self.push()
+        self.plant("protocol.ext.allow", "always")
+        self.plant("url.ext::%s .insteadOf" % self.program, "file://" + self.origin)
+        self.control(("fetch", "-q", "origin"))
+        self.runs_nothing()
+
+    def test_credential_helper(self):
+        class Refuse(http.server.BaseHTTPRequestHandler):
+            def do_GET(handler):
+                handler.send_response(401)
+                handler.send_header("WWW-Authenticate", 'Basic realm="t"')
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+
+            def log_message(self, *_a):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refuse)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = "http://127.0.0.1:%d/o.git" % server.server_address[1]
+        self.repos()
+        self.manifest(url)
+        self.git(self.c, "remote", "set-url", "origin", url)
+        self.plant("credential.helper", "!" + self.program)
+        env = {"GIT_TERMINAL_PROMPT": "0", "no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
+        self.env.update(env)
+        self.control(("fetch", "-q", "origin"))
+        p = self.tool()
+        self.assertFalse(self.ran(), "fleet-repo ran the planted program")
+        self.assertIn("fetch failed", p.stdout)
+
+    def held(self, what, control=()):
+        """A checkout that is held: nothing of it moves, not by a fetch either. With the hold taken out,
+        the private folder alone still runs nothing."""
+        self.control(*control)
+        before = (self.head(), self.read_ref(self.c, "origin/main"))
+        self.forget()
+        p = self.tool()
+        out = p.stdout + p.stderr
+        self.assertFalse(self.ran(), "fleet-repo ran the planted program")
+        self.assertRegex(out, "p: held: .*%s" % what)
+        self.assertEqual(len(out.strip().splitlines()), 1, out)
+        self.assertFalse(self.ran(), "fleet-repo ran the planted program")
+        self.assertEqual((self.head(), self.read_ref(self.c, "origin/main")), before)
+        self.forget()
+        self.runs_nothing(how="nohold")
+
+    def hook(self, name, folder=None, body=None):
+        return self.write(os.path.join(folder or os.path.join(self.c, ".git", "hooks"), name),
+                          "#!/bin/sh\n" + (body or "exec '%s'\n" % self.program), 0o755)
+
+    def test_post_merge_hook(self):
+        self.repos()
+        self.tip = self.push()
+        self.hook("post-merge")
+        self.held("post-merge")
+
+    def test_post_checkout_hook(self):
+        self.repos()
+        self.tip = self.push()
+        self.hook("post-checkout")
+        # A fast-forward merge runs no post-checkout: the old `update` never ran it either.
+        self.held("post-checkout", control=(("checkout", "-q", "-B", "main"),))
+
+    def test_reference_transaction_hook(self):
+        self.repos()
+        self.tip = self.push()
+        self.hook("reference-transaction")
+        self.held("reference-transaction", control=(("fetch", "-q", "origin"),))
+
+    def test_hooks_path(self):
+        self.repos()
+        self.tip = self.push()
+        folder = os.path.join(self.top, "hooks")
+        self.hook("post-merge", folder)
+        self.plant("core.hooksPath", folder)
+        self.held("post-merge")
+
+    def test_configured_hook(self):
+        self.repos()
+        self.tip = self.push()
+        self.plant("hook.planted.command", self.program)
+        self.plant("hook.planted.event", "post-merge")
+        self.held("post-merge")
+
+    def test_gc_auto_with_a_hook(self):
+        self.repos()
+        self.tip = self.push()
+        made = 0
+        for n in range(100000):
+            body = b"%d\n" % n
+            if hashlib.sha1(b"blob %d\0%s" % (len(body), body)).hexdigest().startswith("17"):
+                self.write(os.path.join(self.top, "blob"), body.decode())
+                self.git(self.c, "hash-object", "-w", os.path.join(self.top, "blob"))
+                made += 1
+                if made == 3:
+                    break
+        self.plant("gc.auto", "1")
+        self.plant("maintenance.strategy", "gc")
+        self.plant("gc.autoDetach", "false")
+        self.plant("maintenance.autoDetach", "false")
+        self.hook("pre-auto-gc", body="'%s'\nexit 1\n" % self.program)
+        self.held("pre-auto-gc", control=(("fetch", "-q", "origin"),))
+
+    def test_filter_with_info_attributes(self):
+        self.repos()
+        self.tip = self.push()
+        self.plant("filter.planted.smudge", self.program)
+        self.write(os.path.join(self.c, ".git", "info", "attributes"), "* filter=planted\n")
+        self.held("filter planted")
+
+    def test_filter_over_a_global_one(self):
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[filter \"up\"]\n\tsmudge = tr a-z A-Z\n\tclean = tr A-Z a-z\n")
+        self.repos(files={".gitattributes": "b filter=up\n"})
+        self.tip = self.push({"b": "text\n"})
+        self.plant("filter.up.smudge", self.program + " ; cat")
+        self.control()
+        self.runs_nothing()
+        # His global filter still counts.
+        self.assertEqual(self.read(os.path.join(self.c, "b")), "TEXT\n")
+
+    def submodule(self):
+        self.repos()
+        inner = os.path.join(self.top, "inner")
+        self.git(self.top, "init", "-q", inner)
+        self.write(os.path.join(inner, "i"), "one\n")
+        self.git(inner, "add", "-A")
+        self.git(inner, "commit", "-q", "-m", "one")
+        self.git(self.pusher, "submodule", "add", "-q", "file://" + inner, "sub")
+        self.git(self.pusher, "commit", "-q", "-m", "sub")
+        self.git(self.pusher, "push", "-q", "origin", "main")
+        self.git(self.c, "pull", "-q")
+        self.git(self.c, "submodule", "update", "--init", "-q")
+        self.inner = inner
+        return os.path.join(self.c, "sub")
+
+    def test_submodule_filter(self):
+        sub = self.submodule()
+        self.tip = self.push()
+        self.git(sub, "config", "filter.planted.clean", self.program + " ; cat")
+        gitdir = self.git(sub, "rev-parse", "--absolute-git-dir")
+        self.write(os.path.join(gitdir, "info", "attributes"), "* filter=planted\n")
+        # A new time on the file, so that status in the submodule reads it through the filter.
+        os.utime(os.path.join(sub, "i"), (1700000000, 1700000000))
+        self.control(("status", "--porcelain"))
+        os.utime(os.path.join(sub, "i"), (1700000001, 1700000001))
+        self.runs_nothing()
+
+    def test_submodule_fetch(self):
+        sub = self.submodule()
+        self.write(os.path.join(self.inner, "i"), "two\n")
+        self.git(self.inner, "commit", "-q", "-am", "two")
+        self.git(os.path.join(self.pusher, "sub"), "pull", "-q", "origin", "main")
+        self.tip = self.push()
+        self.git(sub, "config", "remote.origin.uploadpack", self.program)
+        self.control(("fetch", "-q", "origin"))
+        self.runs_nothing()
+
+    def test_config_that_git_cannot_read(self):
+        """git would stop on this config, so an update that works never gave it to git."""
+        self.repos()
+        self.tip = self.push()
+        self.plant("core.compression", "bogus")
+        p = subprocess.run(["git", "-C", self.c, "status"], env=self.env, capture_output=True)
+        self.assertNotEqual(p.returncode, 0, "the control: git reads this config without complaint")
+        out = self.update()
+        self.assertIn("fast-forwarded", out)
+
+    def test_fetch_pattern_outside_origin(self):
+        self.repos()
+        self.push()
+        before = self.head()
+        self.plant("remote.origin.fetch", "+refs/heads/*:refs/heads/*")
+        out = self.update(rc=1)
+        self.assertIn("refs/remotes/origin/", out)
+        self.assertEqual(self.head(), before)
+
+
+class Refused(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.repos()
+        self.push()
+        self.outside = os.path.join(self.top, "outside")
+        os.mkdir(self.outside)
+
+    def snapshot(self, folder):
+        got = {}
+        for base, dirs, files in os.walk(folder):
+            for name in dirs + files:
+                path = os.path.join(base, name)
+                st = os.lstat(path)
+                got[path] = (st.st_mtime_ns, st.st_size) if stat.S_ISREG(st.st_mode) else stat.S_IFMT(st.st_mode)
+        return got
+
+    def refused(self, what):
+        before = self.snapshot(self.outside), self.snapshot(self.c)
+        out = self.update(rc=1)
+        self.assertRegex(out, what)
+        self.assertEqual((self.snapshot(self.outside), self.snapshot(self.c)), before)
+
+    def linked(self, name, make=False):
+        path = os.path.join(self.c, *([".git"] if name == ".git" else [".git", name]))
+        away = os.path.join(self.outside, name)
+        if name == "packed-refs" and not os.path.exists(path):
+            self.git(self.c, "pack-refs", "--all")
+        if make and not os.path.exists(path):
+            self.write(path, "kept\n")
+        shutil.move(path, away)
+        os.symlink(away, path)
+        self.refused(r"p: not updated: .*%s is a symbolic link" % name.replace(".", r"\."))
+
+    def test_dot_git(self):
+        self.linked(".git")
+
+    def test_objects(self):
+        self.linked("objects")
+
+    def test_refs(self):
+        self.linked("refs")
+
+    def test_logs(self):
+        self.linked("logs")
+
+    def test_packed_refs(self):
+        self.linked("packed-refs")
+
+    def test_head(self):
+        self.linked("HEAD")
+
+    def test_index(self):
+        self.linked("index")
+
+    def test_fetch_head(self):
+        self.linked("FETCH_HEAD", make=True)
+
+    def test_orig_head(self):
+        self.linked("ORIG_HEAD", make=True)
+
+    def test_commondir(self):
+        self.write(os.path.join(self.c, ".git", "commondir"), self.outside + "\n")
+        self.refused("commondir")
+
+    def test_git_file_of_another_repository(self):
+        other = os.path.join(self.outside, "other")
+        self.git(self.top, "clone", "-q", self.origin, other)
+        self.git(other, "worktree", "add", "-q", "--detach", os.path.join(self.outside, "wt"))
+        shutil.rmtree(os.path.join(self.c, ".git"))
+        shutil.copy(os.path.join(self.outside, "wt", ".git"), os.path.join(self.c, ".git"))
+        self.refused("p: not updated: ")
+
+    def test_worktree_file_of_another_repository(self):
+        other = os.path.join(self.outside, "other")
+        self.git(self.top, "clone", "-q", self.origin, other)
+        self.git(other, "worktree", "add", "-q", "-b", "w", os.path.join(self.c, ".worktrees", "w"))
+        self.manifest("file://" + self.origin, "    worktrees:\n      - name: w\n        path: .worktrees/w\n")
+        before = self.snapshot(other)
+        out = self.update(rc=1)
+        self.assertRegex(out, r"\.worktrees/w.*not a worktree of")
+        self.assertEqual(self.snapshot(other), before)
+
+
+class Shapes(Fixture):
+    """The cases that answer as before, from the private folder."""
+    def folder_check(self):
+        """A global filter that records the private folder's place and mode while git runs from it."""
+        seen = os.path.join(self.top, "seen")
+        probe = self.script("probe", "d=$(dirname \"$GIT_DIR\")\nprintf '%%s %%s\\n' \"$d\" \"$(stat -c %%a \"$d\" "
+                            "2>/dev/null || stat -f %%Lp \"$d\")\" >> '%s'\ncat\n" % seen)
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[filter \"probe\"]\n\tsmudge = %s\n" % probe)
+        return seen
+
+    def test_private_folder(self):
+        seen = self.folder_check()
+        self.repos(files={".gitattributes": "b filter=probe\n"})
+        tip = self.push({"b": "x\n"})
+        self.moved(tip, self.update())
+        path, mode = self.read(seen).split()
+        self.assertEqual(mode, "700")
+        self.assertTrue(os.path.basename(path).startswith("repo-read."), path)
+        self.assertFalse(os.path.exists(path), "the private folder was left")
+        self.assertEqual(self.git(self.c, "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.c, "rev-parse", "HEAD@{1}"), self.git(self.c, "rev-parse", "ORIG_HEAD"))
+        self.assertTrue(os.path.getsize(os.path.join(self.c, ".git", "FETCH_HEAD")))
+
+    def test_without_a_runtime_folder(self):
+        seen = self.folder_check()
+        self.repos(files={".gitattributes": "b filter=probe\n"})
+        tip = self.push({"b": "x\n"})
+        self.moved(tip, self.update(how="noruntime"))
+        state = os.path.join(self.home, ".local", "state", "repo-read")
+        path, mode = self.read(seen).split()
+        self.assertEqual((os.path.dirname(path), mode), (state, "700"))
+        self.assertEqual(stat.S_IMODE(os.stat(state).st_mode), 0o700)
+        self.assertEqual(os.listdir(state), [])
+
+    def test_linked_worktree(self):
+        self.repos("    worktrees:\n      - name: develop\n        path: .worktrees/develop\n")
+        self.git(self.pusher, "branch", "develop")
+        self.git(self.pusher, "push", "-q", "origin", "develop")
+        w = os.path.join(self.c, ".worktrees", "develop")
+        self.git(self.c, "fetch", "-q")
+        self.git(self.c, "worktree", "add", "-q", "--track", "-b", "develop", w, "origin/develop")
+        main, dev = self.push(), self.push(branch="develop")
+        out = self.update()
+        self.assertEqual(out.count("fast-forwarded"), 2, out)
+        self.assertEqual((self.head(), self.head(w)), (main, dev))
+        for where in (self.c, w):
+            self.assertEqual(self.git(where, "status", "--porcelain", "--untracked-files=no"), "")
+        self.assertIn("merge", self.git(w, "reflog", "-1", "HEAD"))
+        self.assertIn("merge", self.git(w, "reflog", "-1", "develop"))
+        self.assertNotIn("develop", self.git(self.c, "reflog", "HEAD"))
+        self.assertEqual(self.git(w, "rev-parse", "ORIG_HEAD"), self.git(w, "rev-parse", "HEAD@{1}"))
+
+    def test_bare_container(self):
+        self.repos()
+        self.write(os.path.join(self.ws, "mani.yaml"), "projects:\n  p:\n    path: k/main\n    url: file://%s\n"
+                   "    clone: fleet-repo clone p\n" % self.origin)
+        k = os.path.join(self.ws, "k")
+        self.git(self.top, "clone", "-q", "--bare", self.origin, os.path.join(k, ".git"))
+        bare = os.path.join(k, ".git")
+        self.git(bare, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+        self.git(bare, "fetch", "-q")
+        main = os.path.join(k, "main")
+        self.git(bare, "worktree", "add", "-q", main, "main")
+        self.git(main, "branch", "-u", "origin/main")
+        tip = self.push()
+        out = self.update()
+        self.assertIn("fast-forwarded", out)
+        self.assertEqual(self.head(main), tip)
+
+    def test_shallow(self):
+        self.repos()
+        self.push()
+        shutil.rmtree(self.c)
+        self.git(self.top, "clone", "-q", "--depth=1", "file://" + self.origin, self.c)
+        tip = self.push()
+        self.moved(tip, self.update())
+        self.assertEqual(self.git(self.c, "rev-parse", "--is-shallow-repository"), "true")
+        self.assertEqual(self.git(self.c, "rev-list", "--count", "HEAD"), "2")
+        self.git(self.c, "fsck", "--connectivity-only")
+
+    def test_partial_clone_is_held(self):
+        self.repos()
+        self.git(self.origin, "config", "uploadpack.allowFilter", "true")
+        shutil.rmtree(self.c)
+        self.git(self.top, "clone", "-q", "--filter=blob:none", "file://" + self.origin, self.c)
+        self.push()
+        before = self.head(), self.git(self.c, "rev-parse", "origin/main")
+        out = self.update()
+        self.assertRegex(out, "p: held: .*partial clone")
+        self.assertEqual((self.head(), self.git(self.c, "rev-parse", "origin/main")), before)
+
+    def test_sha256(self):
+        self.form = "sha256"
+        self.repos()
+        tip = self.push()
+        self.assertEqual(len(tip), 64)
+        self.moved(tip, self.update())
+        self.assertEqual(self.git(self.c, "status", "--porcelain"), "")
+
+    def test_sparse_and_split_index(self):
+        self.repos(files={"in/x": "x\n", "out/y": "y\n"})
+        self.git(self.c, "sparse-checkout", "set", "in")
+        self.git(self.c, "update-index", "--split-index")
+        tip = self.push({"in/x": "x2\n", "out/y": "y2\n"})
+        self.moved(tip, self.update())
+        self.assertEqual(self.git(self.c, "status", "--porcelain"), "")
+        self.assertFalse(os.path.exists(os.path.join(self.c, "out")))
+
+    def test_ignored_by_info_exclude(self):
+        """A fast-forward replaces an ignored file, as before."""
+        self.repos()
+        self.write(os.path.join(self.c, ".git", "info", "exclude"), "n\n")
+        self.write(os.path.join(self.c, "n"), "local\n")
+        tip = self.push({"n": "theirs\n"})
+        self.moved(tip, self.update())
+
+
+class LargeFiles(Fixture):
+    def setUp(self):
+        super().setUp()
+        if not shutil.which("git-lfs"):
+            self.skipTest("git-lfs is not installed")
+        self.git(self.top, "lfs", "install", "--skip-repo")
+        self.url = self.server()
+        self.env.update(no_proxy="127.0.0.1", NO_PROXY="127.0.0.1")
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[lfs]\n\tlocksverify = false\n")
+
+    def server(self):
+        """A stand-in LFS server on this machine. (git-lfs reaches a `file://` remote by an adapter of its
+        own, which does not work from the private folder; a forge is reached as here.)"""
+        store = {}
+
+        class Lfs(http.server.BaseHTTPRequestHandler):
+            def answer(handler, body):
+                handler.send_response(200)
+                handler.send_header("Content-Type", "application/vnd.git-lfs+json")
+                handler.send_header("Content-Length", str(len(body)))
+                handler.end_headers()
+                handler.wfile.write(body)
+
+            def do_POST(handler):
+                asked = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+                base = "http://127.0.0.1:%d/o/" % handler.server.server_address[1]
+                handler.answer(json.dumps({"transfer": "basic", "objects": [
+                    dict(o, authenticated=True, actions={asked["operation"]: {"href": base + o["oid"]}})
+                    for o in asked["objects"]]}).encode())
+
+            def do_PUT(handler):
+                store[handler.path] = handler.rfile.read(int(handler.headers["Content-Length"]))
+                handler.answer(b"")
+
+            def do_GET(handler):
+                handler.answer(store[handler.path])
+
+            def log_message(self, *_a):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Lfs)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d" % server.server_address[1]
+
+    def repo(self, attributes):
+        self.repos(files={".gitattributes": attributes, ".lfsconfig": "[lfs]\n\turl = %s\n" % self.url})
+        self.git(self.pusher, "lfs", "install", "--local")
+        self.write(os.path.join(self.pusher, "big.bin"), "first\n")
+        self.git(self.pusher, "add", "-A")
+        self.git(self.pusher, "commit", "-q", "-m", "big")
+        self.git(self.pusher, "push", "-q", "origin", "main")
+        shutil.rmtree(self.c)
+        self.git(self.top, "clone", "-q", "file://" + self.origin, self.c)
+        self.git(self.c, "lfs", "install", "--local")
+        url = self.ssh() % self.origin
+        self.git(self.c, "remote", "set-url", "origin", url)
+        self.manifest(url)
+
+    def test_content_and_planted_transfer(self):
+        self.repo("*.bin filter=lfs diff=lfs merge=lfs -text\n# nothing is lockable here\n")
+        tip = self.push({"big.bin": "second\n"})
+        self.git(self.c, "config", "lfs.customtransfer.planted.path", self.program)
+        self.git(self.c, "config", "lfs.standalonetransferagent", "planted")
+        keep = self.saved()
+        self.git(self.c, "pull", "-q", ok=False)
+        self.assertTrue(self.ran(), "the control did not run the marker")
+        self.restore(keep)
+        self.forget()
+        p = self.tool()
+        self.assertFalse(self.ran(), "fleet-repo ran the planted program")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.moved(tip, p.stdout)
+        self.assertEqual(self.read(os.path.join(self.c, "big.bin")), "second\n")
+        oid = hashlib.sha256(b"second\n").hexdigest()
+        self.assertTrue(os.path.isfile(os.path.join(self.c, ".git", "lfs", "objects", oid[:2], oid[2:4], oid)))
+
+    def test_lockable_is_held(self):
+        self.repo("*.bin filter=lfs diff=lfs merge=lfs -text lockable\n")
+        self.push({"big.bin": "second\n"})
+        before = self.head()
+        out = self.update()
+        self.assertRegex(out, "p: held: .*post-(merge|checkout).*lockable")
+        self.assertEqual(self.head(), before)
+
+    def test_lockable_that_arrives_is_held_before_the_merge(self):
+        self.repo("*.bin filter=lfs diff=lfs merge=lfs -text\n")
+        self.push({"sub/.gitattributes": "*.dat lockable\n"})
+        before = self.head()
+        out = self.update()
+        self.assertRegex(out, "held: .*lockable")
+        self.assertEqual(self.head(), before)
+
+
+class LargeFilesFromThisMachine(Fixture):
+    """Git LFS's adapter for a local remote does not work from the private folder, and a merge that fails in
+    it leaves files half written: such a checkout is held."""
+    ATTRIBUTES = "*.bin filter=lfs diff=lfs merge=lfs -text\n"
+
+    def setUp(self):
+        super().setUp()
+        if not shutil.which("git-lfs"):
+            self.skipTest("git-lfs is not installed")
+        self.git(self.top, "lfs", "install", "--skip-repo")
+
+    def state(self):
+        return (self.head(), self.git(self.c, "rev-parse", "origin/main"),
+                self.git(self.c, "status", "--porcelain"))
+
+    def test_held_before_the_fetch(self):
+        for form in ("file://%s", "%s"):
+            with self.subTest(form=form):
+                for name in ("origin.git", "pusher", "ws/c"):
+                    shutil.rmtree(os.path.join(self.top, name), True)
+                self.repos()
+                self.git(self.pusher, "lfs", "install", "--local")
+                self.push({".gitattributes": self.ATTRIBUTES, "big.bin": "first\n"})
+                self.git(self.c, "pull", "-q")
+                self.manifest(form % self.origin)
+                self.push({"big.bin": "second\n"})
+                before = self.state()
+                out = self.update()
+                self.assertRegex(out, "p: held: Git LFS .*local")
+                self.assertEqual(len(out.strip().splitlines()), 1, out)
+                self.assertEqual(self.state(), before)
+
+    def test_lfs_that_arrives_is_held_before_the_merge(self):
+        self.repos()
+        self.git(self.pusher, "lfs", "install", "--local")
+        self.push({"sub/.gitattributes": self.ATTRIBUTES, "sub/big.bin": "first\n"})
+        before = self.head()
+        out = self.update()
+        self.assertRegex(out, "held: Git LFS .*local")
+        self.assertEqual((self.head(), self.git(self.c, "status", "--porcelain")), (before, ""))
+
+
+class Husky(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.repos()
+        folder = os.path.join(self.c, ".husky", "_")
+        for name in ("post-merge", "post-checkout", "reference-transaction", "pre-commit"):
+            self.write(os.path.join(folder, name), "#!/bin/sh\nexit 0\n", 0o755)
+        self.git(self.c, "config", "core.hooksPath", ".husky/_")
+
+    def test_wrappers_alone_hold_nothing(self):
+        self.write(os.path.join(self.c, ".husky", "pre-commit"), "true\n")
+        tip = self.push()
+        self.moved(tip, self.update())
+
+    def test_a_file_behind_a_wrapper_is_held(self):
+        self.write(os.path.join(self.c, ".husky", "post-merge"), "true\n")
+        self.push()
+        self.assertRegex(self.update(), "p: held: .*post-merge")
+
+
+class Killed(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.state = os.path.join(self.home, ".local", "state", "repo-read")
+
+    def slow(self, seconds=30):
+        """A program that waits, the first time only, and then passes on its input."""
+        self.gate = os.path.join(self.top, "gate")
+        return self.script("slow", "if [ ! -e '%%s' ]; then touch '%%s'; sleep %d; fi\nexec \"${@:-cat}\"\n"
+                           % seconds % (self.gate, self.gate))
+
+    def kill_during(self, group=True):
+        p = subprocess.Popen([sys.executable, "-B", self.wrapper, TOOL, "noruntime", "update", "--project", "p"],
+                             env=self.env, cwd=self.ws, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        for _ in range(600):
+            if os.path.exists(self.gate):
+                break
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(self.gate), "the run never reached the slow program")
+        # The request runner stops a run that takes too long by its whole process group.
+        os.killpg(p.pid, signal.SIGKILL) if group else p.kill()
+        p.wait()
+
+    def test_during_the_fetch(self):
+        slow = self.slow()
+        self.repos()
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[uploadpack]\n\tpackObjectsHook = %s\n" % slow)
+        tip = self.push()
+        self.kill_during()
+        self.assertTrue(os.listdir(self.state), "the killed run left no private folder")
+        self.moved(tip, self.update(how="noruntime"))
+        self.assertEqual(os.listdir(self.state), [])
+
+    def killed_in_the_merge(self, files):
+        """A run killed while a filter writes "b", the merge bringing FILES. git writes them by name, so
+        those before "b" are written by then. git's lock is left: (the commit to reach, the lock's path)."""
+        slow = self.slow()
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[filter \"slow\"]\n\tsmudge = %s\n" % slow)
+        self.repos(files={".gitattributes": "b filter=slow\n"})
+        tip = self.push(files)
+        self.kill_during()
+        lock = os.path.join(self.c, ".git", "index.lock")
+        # git cannot take its own lock away when it is killed so, and no tool may: the next run stops.
+        said = self.update(how="noruntime")
+        self.assertIn("index.lock present (%s: " % lock, said)
+        self.assertIn("check that no git runs there, then remove it", said)
+        self.assertTrue(os.path.exists(lock), "update removed git's lock")
+        self.assertEqual(os.listdir(self.state), [])
+        return tip, lock
+
+    def test_during_the_merge(self):
+        tip, lock = self.killed_in_the_merge({"b": "x\n"})
+        os.unlink(lock)
+        self.moved(tip, self.update(how="noruntime"))
+        self.assertEqual(self.read(os.path.join(self.c, "b")), "x\n")
+        self.assertEqual(self.git(self.c, "status", "--porcelain"), "")
+
+    def test_during_the_merge_after_a_file_is_written(self):
+        """git leaves the work tree half merged, which looks like someone's own changes: held, not touched."""
+        _tip, lock = self.killed_in_the_merge({"a": "two\n", "b": "x\n"})
+        before = self.head()
+        os.unlink(lock)
+        self.assertIn("held: uncommitted changes to tracked files", self.update(how="noruntime"))
+        self.assertEqual((self.head(), self.read(os.path.join(self.c, "a"))), (before, "two\n"))
+
+    def test_git_that_outlives_its_run_keeps_its_folder(self):
+        slow = self.slow(8)
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[filter \"slow\"]\n\tsmudge = %s\n" % slow)
+        self.repos(files={".gitattributes": "b filter=slow\n"})
+        self.push({"b": "x\n"})
+        self.kill_during(group=False)
+        lock = os.path.join(self.c, ".git", "index.lock")
+        self.assertTrue(os.path.exists(lock), "git did not outlive the run")
+        self.assertIn("index.lock present", self.update(how="noruntime"))
+        self.assertEqual(len(os.listdir(self.state)), 1, "the folder of a running git was swept")
+        for _ in range(600):
+            if not os.path.exists(lock):
+                break
+            time.sleep(0.05)
+        time.sleep(1)
+        self.tool(how="noruntime")
+        self.assertEqual(os.listdir(self.state), [])
+
+    def test_only_dead_runs_are_swept(self):
+        self.repos()
+        self.push()
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        os.makedirs(self.state, mode=0o700)
+        kept = os.path.join(self.state, "repo-read.%d.live" % os.getpid())
+        gone = os.path.join(self.state, "repo-read.%d.dead" % dead.pid)
+        other = os.path.join(self.state, "something-else")
+        for path in (kept, gone, other):
+            os.makedirs(os.path.join(path, "git"))
+        real = os.path.join(self.c, ".git", "objects")
+        os.symlink(real, os.path.join(gone, "git", "objects"))
+        before = sorted(os.listdir(real))
+        self.update(how="noruntime")
+        self.assertEqual(sorted(os.listdir(self.state)), sorted([os.path.basename(kept), "something-else"]))
+        self.assertTrue(set(before) <= set(os.listdir(real)), "the sweep followed a link")
+
+    def test_repo_read_sweeps_and_marks_its_folders(self):
+        self.repos()
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        os.makedirs(self.state, mode=0o700)
+        os.mkdir(os.path.join(self.state, "repo-read.%d.dead" % dead.pid))
+        code = ("import importlib.machinery,importlib.util,os,sys\nsys.dont_write_bytecode=True\n"
+                "l=importlib.machinery.SourceFileLoader('r',sys.argv[1])\n"
+                "m=importlib.util.module_from_spec(importlib.util.spec_from_loader('r',l))\nl.exec_module(m)\n"
+                "m.RUNTIME='/nonexistent'\np=m.private_folder()\nprint(os.path.basename(p).split('.')[1]==str(os.getpid()))\n"
+                "os.rmdir(p)\n")
+        p = subprocess.run([sys.executable, "-B", "-c", code, os.path.join(BIN, "executable_repo-read")],
+                           env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.stdout.strip(), "True", p.stderr)
+        self.assertEqual(os.listdir(self.state), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

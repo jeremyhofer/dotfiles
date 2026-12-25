@@ -90,9 +90,10 @@ OTHERS = {
 # its git then reads the config of a folder that a session can write. Each leaves this list when it asks
 # repo-read.
 OPEN = {
-    "the request runner starts it (`update_checkout` in fleet-canonicals, for `up`, `refresh` and `resume`), and "
-    "so does a person; its `fetch`, `merge` and other calls read the checkout's config, and only its `status` "
-    "sets core.fsmonitor=false": "fleet-repo",
+    # `update`, which the request runner starts, is closed: its git runs from a private folder
+    # (test-fleet-repo-update.py), and `git()` refuses a call of it from anywhere else.
+    "a person starts its `clone` and `check`, whose git reads the checkout's config; its `update` is closed, "
+    "and asks git only from a private folder of its own": "fleet-repo",
     "its `log`, `ls-files` and `status` read the checkouts of the fleet and its registers": "fleet-readout register",
     "its `status` and `ls-files` read worktrees": "worktree-removable",
     "its clean-up DELETES the worktrees that a record names, and a session can write that record: look at the "
@@ -111,9 +112,9 @@ HELD = {
         "config for-each-ref for-each-ref git git git git git git refs/heads refs/remotes/origin remote "
         "rev-parse rev-parse rev-parse rev-parse",
     "fleet-repo":
-        "? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? branch branch branch branch branch clone clone config config "
-        "config config config config config config config fetch fetch fetch for-each-ref for-each-ref git "
-        "ls-remote ls-remote merge remote remote rev-list rev-parse rev-parse rev-parse rev-parse rev-parse "
+        "? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? branch branch branch branch branch clone clone config config "
+        "config config config config config config config config fetch fetch fetch for-each-ref for-each-ref git "
+        "ls-remote ls-remote ls-remote merge remote remote rev-list rev-parse rev-parse rev-parse rev-parse rev-parse "
         "rev-parse rev-parse status symbolic-ref update-ref update-ref worktree worktree worktree worktree",
     "git-ai-coauthor": "config git interpret-trailers",
     "git-branch-gone":

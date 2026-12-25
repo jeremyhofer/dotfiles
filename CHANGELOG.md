@@ -30,6 +30,23 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-24 (`fleet-repo update` runs nothing that a checkout's config or hooks name; some checkouts are now held)
+
+- `update`'s git runs from a private folder, never from the checkout's own config. A session launch
+  runs it. `clone` and `check` are as before.
+- The remote's address is now the manifest's `url`. A changed `origin` in a checkout, and
+  `core.sshCommand`, `url` rewrites or a credential helper set in it, no longer count for `update`.
+  Set them in your global config or the manifest.
+- A checkout is held if an update needs a hook of its own. So is one with a filter or hook that only
+  its own config sets. It gets one line, and nothing is fetched or merged. Update it with `git pull`.
+  Git LFS's hooks count only where a `.gitattributes` marks a path `lockable`.
+- A partial clone, such as a `container.filter` one, is held too.
+- No hook runs after an update, the ones in a global `core.hooksPath` included. No submodule is
+  fetched, and no automatic gc or maintenance runs.
+- A checkout that uses Git LFS with a `file://` or path remote is held. So is one whose config has
+  `include` or `includeIf`.
+- `fleet-repo` now needs `repo-read` beside it; the base deploys both.
+
 ## 2026-12-24 (a settings fragment that prints two JSON values counts as failed; nothing to do)
 
 - A private settings fragment must print exactly one JSON object. Before, one that printed `[]` and then

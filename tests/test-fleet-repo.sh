@@ -627,7 +627,8 @@ cat >> "$GD/mani.yaml" <<EOM
     branch: main
 EOM
 FR clone broken >/dev/null 2>&1
-git -C broken remote set-url origin "file://$TMP/nowhere.git"
+# update takes the remote's address from the record, so the record is what names a place that is not there
+sed -i.bak "s#url: $(url broken)\$#url: file://$TMP/nowhere.git#" "$GD/mani.yaml" && rm "$GD/mani.yaml.bak"
 gd_push main all
 cd "$TMP/nomani" || exit 1
 FLEET_RECORD="$GD/mani.yaml" FR update --all > "$TMP/out" 2>&1; rc=$?
@@ -649,7 +650,8 @@ exit 255
 EOS
 chmod +x "$TMP/sshstub/ssh"
 cd "$GD" || exit 1
-git -C gd remote set-url origin "ssh://git@forge.invalid/gd.git"
+cp mani.yaml "$TMP/gd-mani.yaml"
+sed -i.bak "s#url: $(url gd)\$#url: ssh://git@forge.invalid/gd.git#" mani.yaml && rm mani.yaml.bak
 : > "$TMP/ssh.log"
 SSHLOG="$TMP/ssh.log" PATH="$TMP/sshstub:$PATH" FR update --batch --project gd > "$TMP/out" 2>&1; rc=$?
 check "update --batch: ssh runs with BatchMode=yes, so it never asks for a passphrase" 'grep -q "BatchMode=yes" "$TMP/ssh.log"'
@@ -662,7 +664,7 @@ check "update without --batch: ssh runs as configured, no BatchMode added" '[ -s
 SSHLOG="$TMP/ssh.log" GIT_SSH_COMMAND="$TMP/sshstub/ssh -p 2222" FR update --batch --project gd > "$TMP/out" 2>&1
 check "update --batch: a GIT_SSH_COMMAND already set is kept, with BatchMode added to it" \
   'grep -q -- "-p 2222 -o BatchMode=yes" "$TMP/ssh.log"'
-git -C gd remote set-url origin "$(url gd)"
+cp "$TMP/gd-mani.yaml" mani.yaml
 cd "$WS" || exit 1
 
 # --- check ---------------------------------------------------------------------------------------

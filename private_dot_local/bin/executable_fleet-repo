@@ -23,6 +23,8 @@
 #     clone, fetch, ls-remote, worktree add, merge, config writes, update-ref, set-upstream-to
 #     (skipped when the branch already tracks that ref), remote set-branches, for-each-ref;
 #   * `wt` and the two hooks run as before.
+# `update` runs outside a sandbox, so none of its git reads the checkout's own config or hooks: see "a
+# private git folder" below. It loads repo-read, beside this file, for that folder.
 # A repository that keeps its refs in the reftable format, or whose layout the file reads do not
 # recognize, is read with `git` instead, so those cases keep the answer git gives.
 #
@@ -162,6 +164,7 @@ WHAT EACH VERB DOES, for a BARE entry
                     `--skip-no-url`: an entry that has no url has nothing to update from, so it
                     is one line and exit 0 instead of the exit 2 it is otherwise. A session
                     launch passes it; a name the manifest does not have is still exit 2.
+                    It runs no program that the checkout's own config or hooks name: see below.
   check [<project>] Drift between declaration and disk, reported and never fixed: no container, a
                     plain clone where a container is declared, fetch refspecs that differ from the
                     declared set, a missing worktree, a missing upstream (a branch `clone` cut and
@@ -170,6 +173,31 @@ WHAT EACH VERB DOES, for a BARE entry
                     generated worktrunk config has no table for, a container still in the old
                     .bare shape (old-layout, with the conversion commands). With no project, every entry that
                     declares a container. Offline.
+
+WHAT UPDATE READS OF A CHECKOUT. A session starts `update` outside a sandbox, in a checkout whose
+config and hooks a sandboxed session may be able to write. So its git runs from a private folder of
+its own, mode 700, made where `repo-read` makes its own (repo-read --help) and removed after. That
+folder links to the checkout's objects, refs and reflogs, and git uses the checkout's index and work
+tree. git reads the user's global config as ever (SSH, signing, a filter such as Git LFS set there),
+but never the checkout's config, config.worktree, hooks or info/attributes. The address comes from
+the manifest, not from the checkout's `origin`. The fetch refspecs (which may store only under
+refs/remotes/origin/) and each branch's upstream are read from the config file and checked, and a few
+settings on how files are written are copied. No submodule is fetched or looked into, no automatic gc
+or maintenance runs, and no hook runs, the user's core.hooksPath hooks included.
+  Not updated, exit 1, with a line that names what was found: .git, objects, refs, logs, packed-refs,
+  HEAD, index or another file git writes is a symbolic link; a `.git` file that names no worktree of
+  the declared checkout; a `commondir` in the checkout's `.git`; a refspec that stores elsewhere.
+  Held, exit 0, one line, nothing fetched: a partial clone (no missing object is fetched); reftable
+  refs or an unknown extension; an include or includeIf in the checkout's config; Git LFS (a tracked
+  .gitattributes with filter=lfs) with a path or file:// remote, whose LFS files cannot be fetched
+  from the private folder (an incoming commit that brings LFS holds the merge); a filter or a
+  configured hook that only the checkout's config sets; an
+  executable post-merge, post-checkout, reference-transaction, post-index-change or pre-auto-gc hook
+  of its own. Git LFS's own hooks count only where a tracked .gitattributes marks a path `lockable`
+  (an incoming commit that adds one holds the merge), and a wrapper in a hooks folder named `_`
+  (Husky) only where the file of that name exists one folder up.
+  Limit: an includeIf "gitdir:" in the global config does not match the private folder.
+`clone` and `check`, which a person starts, run git in the checkout as usual.
 
 THE DECLARATION, read through fleet-decl so every tool resolves an entry the same way. Standard:
     path:   <repo>                       the repository root, where mani runs tasks
@@ -244,6 +272,9 @@ class State(object):
     P_FILTER = ""
     P_MODE = "all"
     P_LIST = ""
+    UPDATE = False      # `update` is running
+    BATCH = False       # its --batch
+    GIT = None          # the Private folder that git runs from now
 
 
 S = State()
@@ -318,7 +349,8 @@ def found(name):
     return hit
 
 
-def run(argv, check=True, capture=False, merge_err=False, quiet=False, stdin_text=None, cwd=None, err_null=False):
+def run(argv, check=True, capture=False, merge_err=False, quiet=False, stdin_text=None, cwd=None, err_null=False,
+        env=None, pass_fds=()):
     """Run argv. Returns (status, stdout text). With check, a non-zero status ends the tool with that
     status, as an unguarded command did under `set -e`. capture keeps stdout; quiet drops it."""
     sp = _subprocess()
@@ -339,6 +371,10 @@ def run(argv, check=True, capture=False, merge_err=False, quiet=False, stdin_tex
         kw["stdin"] = sp.PIPE
     if cwd is not None:
         kw["cwd"] = cwd
+    if env is not None:
+        kw["env"] = env
+    if pass_fds:
+        kw["pass_fds"] = pass_fds
     try:
         p = sp.Popen(argv, **kw)
     except OSError as e:
@@ -360,8 +396,13 @@ def run(argv, check=True, capture=False, merge_err=False, quiet=False, stdin_tex
 
 
 def git(args, check=True, capture=False, merge_err=False, quiet=False, stdin_text=None, err_null=False):
+    # In `update`, only from a private folder (Private.use), never on the checkout's own git folder.
+    if S.UPDATE and S.GIT is None:
+        raise AssertionError("update ran git outside a private folder: %s" % " ".join(args))
+    own = S.GIT
     return run(["git"] + list(args), check=check, capture=capture, merge_err=merge_err, quiet=quiet,
-               stdin_text=stdin_text, err_null=err_null)
+               stdin_text=stdin_text, err_null=err_null, env=own and own.env, pass_fds=(own.fd,) if own else (),
+               cwd=own and own.tree)
 
 
 def have_command(name):
@@ -1790,11 +1831,13 @@ def hold_reason(d):
         if os.path.exists(g + "/" + name):
             return "%s in progress (%s)" % (what, name)
     if os.path.exists(g + "/index.lock"):
-        return "index.lock present (a git process is running, or one died holding it)"
+        return ("index.lock present (%s/index.lock: a git process is running, or one died holding it; check that no "
+                "git runs there, then remove it)" % g)
     # --no-optional-locks: reading the status must not rewrite the index of a tree someone is using.
     # core.fsmonitor=false: an update runs outside a sandbox, and the checkout's config may name a program.
-    rc, o = git(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", d, "status", "--porcelain", "--untracked-files=no"], check=False,
-                capture=True, err_null=True)
+    # --ignore-submodules=dirty: looking into a submodule starts git there, which reads that config.
+    rc, o = git(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", d, "status", "--porcelain", "--untracked-files=no",
+                 "--ignore-submodules=dirty"], check=False, capture=True, err_null=True)
     if rc != 0:
         return "git status failed"
     if o.strip():
@@ -1802,10 +1845,386 @@ def hold_reason(d):
     return ""
 
 
-def ahead_behind(d):
+# ---- update: a private git folder ------------------------------------------------------------------
+# `update` is started outside a sandbox, in a checkout whose config and hooks a sandboxed session may be
+# able to write, and both can name a program. No git option makes git skip a repository's config. So its
+# git runs from a folder of this tool's own, made where `repo-read` makes its own, with a config written
+# here. That folder links to the checkout's objects, refs and reflogs, and git uses the checkout's real
+# index and work tree. The checkout's config, config.worktree, hooks and info/attributes are never given
+# to git. What `update` needs from the config is read by the file reader above, and checked. The user's
+# global config counts as ever.
+
+
+class Refuse(Exception):
+    """The checkout is not of a shape that update works on; the text names what was found."""
+
+
+# The hooks that a fetch or a fast-forward runs, and post-checkout, which a checkout that has it for one of
+# them has for the same work.
+UPDATE_HOOKS = ("post-merge", "post-checkout", "reference-transaction", "post-index-change", "pre-auto-gc")
+EXTENSIONS = ("objectformat", "worktreeconfig", "partialclone", "preciousobjects", "relativeworktrees",
+              "refstorage", "noop")
+# What of the checkout's config is carried over: settings that say how files are written, and name nothing.
+BOOL = r"(true|false|yes|no|on|off|1|0)\Z"
+CARRIED = (("core", "filemode", BOOL), ("core", "symlinks", BOOL), ("core", "ignorecase", BOOL),
+           ("core", "precomposeunicode", BOOL), ("core", "logallrefupdates", BOOL + r"|always\Z"),
+           ("core", "trustctime", BOOL), ("core", "checkstat", r"(default|minimal)\Z"),
+           ("core", "sparsecheckout", BOOL), ("core", "sparsecheckoutcone", BOOL),
+           ("core", "autocrlf", BOOL + r"|input\Z"), ("core", "eol", r"(lf|crlf|native)\Z"),
+           ("index", "sparse", BOOL), ("fetch", "prune", BOOL), ("fetch", "prunetags", BOOL))
+CARRIED_ORIGIN = (("tagopt", r"--(no-)?tags\Z"), ("prune", BOOL), ("prunetags", BOOL))
+# GIT_ variables of the caller's that would turn git to another repository.
+TURNS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+         "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE")
+# Git LFS's hook as `git lfs install` writes it: the guard for a missing git-lfs, then the one command.
+LFS_GUARD = r'command -v git-lfs >/dev/null 2>&1 \|\| \{ (echo|printf) >&2 [^`$]*; exit 2; \}\Z'
+LOCKABLE = r"^[^#]*[[:space:]]lockable([[:space:]]|=|$)"
+LFS_FILTER = r"^[^#]*[[:space:]]filter=lfs([[:space:]]|$)"
+
+_reader = []
+
+
+def reader():
+    """repo-read, loaded as a module: update's private folders are made and swept by its code."""
+    if not _reader:
+        import importlib.machinery
+        import importlib.util
+        path = sibling("repo-read")
+        if not path:
+            die("repo-read is not installed beside fleet-repo, and update makes its private git folder with it", 2)
+        loader = importlib.machinery.SourceFileLoader("repo_read", path)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("repo_read", loader))
+        loader.exec_module(mod)
+        _reader.append(mod)
+    return _reader[0]
+
+
+def no_link(path):
+    if os.path.islink(path):
+        raise Refuse("%s is a symbolic link, which update does not follow" % path)
+
+
+def first_line(path):
+    try:
+        return read_text(path).split("\n", 1)[0].rstrip("\r")
+    except OSError:
+        return ""
+
+
+def check_folder(own, common):
+    """Refuse a link in place of anything that git writes, or reads as the repository itself."""
+    for name in ("objects", "refs", "logs", "logs/refs", "packed-refs", "shallow", "worktrees"):
+        no_link(common + "/" + name)
+    for folder in (common, own):
+        for name in ("HEAD", "index", "logs", "logs/HEAD", "FETCH_HEAD", "ORIG_HEAD"):
+            no_link(folder + "/" + name)
+
+
+def main_git_folder(d0):
+    """(git folder, common git folder) of the declared checkout at d0: its own .git, or for a bare
+    container's worktree the folder that the container holds."""
+    dot = d0 + "/.git"
+    no_link(dot)
+    if os.path.isdir(dot):
+        if os.path.lexists(dot + "/commondir"):
+            raise Refuse("%s has a commondir file" % dot)
+        check_folder(dot, dot)
+        return dot, dot
+    if S.P_LAYOUT != "standard":
+        common = S.P_TARGET + "/.git"
+        if os.path.isfile(common) and first_line(common) == "gitdir: ./.bare":
+            common = S.P_TARGET + "/.bare"
+        no_link(common)
+        if os.path.isdir(common):
+            return worktree_git_folder(d0, common), common
+    raise Refuse("%s is not the git folder of the declared checkout" % dot)
+
+
+def worktree_git_folder(d, common):
+    """The git folder of the linked worktree at d, when it is a worktree of the declared checkout."""
+    dot = d + "/.git"
+    no_link(dot)
+    line = first_line(dot) if os.path.isfile(dot) else ""
+    own = os.path.normpath(os.path.join(d, line[len("gitdir: "):])) if line.startswith("gitdir: ") else ""
+    wrong = Refuse("%s is not a worktree of %s" % (d, common))
+    if not own or os.path.realpath(os.path.dirname(own)) != os.path.realpath(common + "/worktrees"):
+        raise wrong
+    no_link(own)
+    back = first_line(own + "/gitdir")
+    shared = first_line(own + "/commondir")
+    if (not back or os.path.realpath(os.path.join(own, back)) != os.path.realpath(dot)
+            or not shared or os.path.realpath(os.path.join(own, shared)) != os.path.realpath(common)):
+        raise wrong
+    check_folder(own, common)
+    return own
+
+
+def own_rows(own, common):
+    """The checkout's own config, and this work tree's where the repository has one, as the file reader reads
+    them."""
+    rows = read_config(common + "/config")
+    if rows is None:
+        raise Refuse("%s/config cannot be read" % common)
+    if setting(rows, "extensions", None, "worktreeconfig") is not None:
+        rows = rows + (read_config(own + "/config.worktree") or [])
+    return rows
+
+
+def setting(rows, section, sub, key):
+    """The last value in ROWS, None when unset; a key with no value is "true"."""
+    got = None
+    for s, u, k, v in rows:
+        if s == section and u == sub and k == key:
+            got = "true" if v is None else v
+    return got
+
+
+def quoted(value):
+    if re.search(r"[\x00-\x1f\x7f]", value):
+        raise Refuse("a value for git's config holds a control character")
+    return '"%s"' % value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def remote_url():
+    """The manifest's url; a relative path is taken from the manifest's folder."""
+    url = S.P_URL
+    if url.startswith("~"):
+        return os.path.expanduser(url)
+    if "://" not in url and ":" not in url.split("/", 1)[0] and not url.startswith("/"):
+        return os.path.join(S.MDIR, url)
+    return url
+
+
+def config_text(rows, common):
+    form = (setting(rows, "extensions", None, "objectformat") or "sha1").lower()
+    if form not in ("sha1", "sha256"):
+        raise Refuse("the checkout's object format %s is unknown" % form)
+    sections = {"core": ["repositoryformatversion = %d" % (form == "sha256"), "bare = false",
+                         "hooksPath = /dev/null", "fsmonitor = false", "splitIndex = false"],
+                "gc": ["auto = 0"], "maintenance": ["auto = false"],
+                # git-lfs keeps the files it fetched in the repository; without this it would use the folder here.
+                "lfs": ["storage = " + quoted(common + "/lfs")]}
+    if form == "sha256":
+        sections["extensions"] = ["objectformat = sha256"]
+    for section, key, shape in CARRIED:
+        value = setting(rows, section, None, key)
+        if value is not None and re.match(shape, value, re.IGNORECASE):
+            sections.setdefault(section, []).append("%s = %s" % (key, value))
+    origin = ["url = " + quoted(remote_url())]
+    for s, u, k, v in rows:
+        if (s, u, k) != ("remote", "origin", "fetch"):
+            continue
+        spec = v or ""
+        if not spec.startswith("^"):
+            dst = (spec[1:] if spec.startswith("+") else spec).partition(":")[2]
+            if dst and (not dst.startswith("refs/remotes/origin/") or ".." in dst):
+                raise Refuse("the checkout's config fetches into %s, and update writes only under "
+                             "refs/remotes/origin/" % dst)
+        origin.append("fetch = " + quoted(spec))
+    for key, shape in CARRIED_ORIGIN:
+        value = setting(rows, "remote", "origin", key)
+        if value is not None and re.match(shape, value, re.IGNORECASE):
+            origin.append("%s = %s" % (key, value))
+    text = "".join("[%s]\n%s" % (name, "".join("\t%s\n" % line for line in lines))
+                   for name, lines in sections.items())
+    return text + '[remote "origin"]\n' + "".join("\t%s\n" % line for line in origin)
+
+
+class Private(object):
+    """The private git folder of one work tree, for the length of one project's update."""
+
+    def __init__(self, tree, own, common):
+        self.tree, self.own, self.common = tree, own, common
+        self.rows = own_rows(own, common)
+        text = config_text(self.rows, common)
+        head = first_line(own + "/HEAD")
+        rr = reader()
+        try:
+            self.hold = rr.private_folder()
+            self.fd = rr.lock(self.hold)
+        except (OSError, rr.Problem) as e:
+            raise Refuse("no private folder: %s" % e)
+        here = self.hold + "/git"
+        os.mkdir(here)
+        os.mkdir(here + "/info")
+        for name, body in (("config", text), ("HEAD", head + "\n")):
+            with open(here + "/" + name, "w", encoding="utf-8", errors="surrogateescape") as fh:
+                fh.write(body)
+        for name in ("objects", "refs", "packed-refs"):
+            os.symlink(common + "/" + name, here + "/" + name)
+        if os.path.exists(common + "/shallow"):
+            os.symlink(common + "/shallow", here + "/shallow")
+        # A work tree's HEAD has its reflog in its own git folder, the branches' are in the common one.
+        os.makedirs(common + "/logs/refs", exist_ok=True)
+        os.makedirs(own + "/logs", exist_ok=True)
+        os.mkdir(here + "/logs")
+        os.symlink(common + "/logs/refs", here + "/logs/refs")
+        os.symlink(own + "/logs/HEAD", here + "/logs/HEAD")
+        os.symlink(own + "/FETCH_HEAD", here + "/FETCH_HEAD")
+        for name in os.listdir(own):
+            if name.startswith("sharedindex."):
+                no_link(own + "/" + name)
+                os.symlink(own + "/" + name, here + "/" + name)
+        for path, name in ((common + "/info/exclude", "exclude"), (own + "/info/sparse-checkout", "sparse-checkout")):
+            if os.path.isfile(path) and not os.path.islink(path):
+                with open(path, "rb") as src, open(here + "/info/" + name, "wb") as dst:
+                    dst.write(src.read())
+        self.env = dict((k, v) for k, v in os.environ.items() if k not in TURNS)
+        self.env.update(GIT_DIR=here, GIT_WORK_TREE=tree, GIT_INDEX_FILE=own + "/index", GIT_NO_LAZY_FETCH="1")
+
+    def use(self):
+        S.GIT = self
+
+    def close(self):
+        import shutil
+        shutil.rmtree(self.hold, ignore_errors=True)
+        os.close(self.fd)
+
+    def outside(self):
+        """[(key, value)] of the user's and the system's config for hooks and filters, the checkout's own
+        left out."""
+        self.use()
+        _, o = git(["config", "--show-scope", "-z", "--includes", "--get-regexp", r"^(core\.hookspath|filter\..*)$"],
+                   check=False, capture=True)
+        parts = o.split("\0")
+        return [tuple(entry.partition("\n")[::2]) for scope, entry in zip(parts[0::2], parts[1::2]) if scope != "local"]
+
+
+def attributed(private, ref, pattern):
+    """Whether a line of a tracked .gitattributes matches PATTERN: in the index, or in the commit REF."""
+    private.use()
+    args = ["grep", "-q"] + ([] if ref else ["--cached"]) + ["-E", pattern] + ([ref] if ref else [])
+    rc, _ = git(args + ["--", ":(glob)**/.gitattributes"], check=False)
+    return rc != 1
+
+
+def from_this_machine(private):
+    """Whether origin, as git would reach it, is a path or a file:// address."""
+    private.use()
+    url = git(["ls-remote", "--get-url", "origin"], capture=True)[1].rstrip("\n")
+    return url.startswith("file://") or ("://" not in url and ":" not in url.split("/", 1)[0])
+
+
+def lfs_hook(path, name):
+    """Whether the hook at path is Git LFS's own, with nothing added."""
+    try:
+        with open(path, "rb") as fh:
+            text = fh.read(4096).decode("utf-8", "replace")
+    except OSError:
+        return False
+    lines = [ln.strip() for ln in text.split("\n") if ln.strip() and not ln.strip().startswith("#")]
+    if lines and re.match(LFS_GUARD, lines[0]):
+        lines = lines[1:]
+    return lines == ['git lfs %s "$@"' % name]
+
+
+def needs_own(private, outside, ref=None):
+    """Why update must leave this work tree alone, because it needs a hook or a filter that its own config
+    or folder has, and that update's git does not run; "" when nothing does. REF: a commit to be merged,
+    whose .gitattributes are asked too. Read from files: a hook or filter that a session planted can only
+    cause a hold."""
+    rows = private.rows
+    # git-lfs reaches such a remote by a program of its own that takes the private folder for the remote's:
+    # the merge would fail part way, with files half written.
+    if attributed(private, ref, LFS_FILTER) and from_this_machine(private):
+        return "Git LFS cannot fetch from a local remote (a path or file://) in update"
+    if any(s in ("include", "includeif") and k == "path" for s, _u, k, _v in rows):
+        return "its own config includes another file (include.path), which update does not read"
+    given = set(k.rsplit(".", 1)[0][len("filter."):] for k, _ in outside
+                if k.startswith("filter.") and k.rsplit(".", 1)[1] in ("smudge", "process"))
+    for s, u, k, v in rows:
+        if s == "filter" and u and k in ("smudge", "process") and v and u not in given:
+            return "its own config sets the filter %s" % u
+        if (s == "hook" and u and k == "event" and v in UPDATE_HOOKS and setting(rows, "hook", u, "command")
+                and (setting(rows, "hook", u, "enabled") or "true").lower() not in ("false", "no", "off", "0")):
+            return "its own config sets a %s hook (hook.%s)" % (v, u)
+    folder = setting(rows, "core", None, "hookspath")
+    if folder is None:
+        if any(k == "core.hookspath" for k, _ in outside):
+            return ""       # git ran the user's hooks folder instead of the checkout's, so none of its own
+        folder = private.common + "/hooks"
+    folder = os.path.join(private.tree, os.path.expanduser(folder))
+    for name in UPDATE_HOOKS:
+        path = os.path.join(folder, name)
+        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            continue
+        # Husky's wrappers, in a folder named `_`, run the file of the same name one folder up, if any.
+        if (os.path.basename(os.path.normpath(folder)) == "_"
+                and not os.path.lexists(os.path.join(os.path.dirname(os.path.normpath(folder)), name))):
+            continue
+        if not lfs_hook(path, name):
+            return "it has a %s hook of its own (%s)" % (name, path)
+        if attributed(private, ref, LOCKABLE):
+            return "Git LFS's %s hook keeps lockable files read-only, and a .gitattributes marks some lockable" % name
+    return ""
+
+
+def partial_clone(private):
+    if setting(private.rows, "extensions", None, "partialclone") is not None:
+        return True
+    return any(s == "remote" and (k == "partialclonefilter" or
+                                  (k == "promisor" and (v or "true").lower() in ("true", "yes", "on", "1")))
+               for s, _u, k, v in private.rows)
+
+
+def cannot_work(private):
+    """Why no update of this repository can be made from a private folder, or ""."""
+    if partial_clone(private):
+        return "a partial clone, and update fetches no missing object by itself"
+    for s, _u, k, v in private.rows:
+        if s == "extensions" and k == "refstorage" and (v or "").lower() != "files":
+            return "it keeps its refs in the %s format, which update does not work on" % v
+        if s == "extensions" and k not in EXTENSIONS:
+            return "its config sets extensions.%s, which update does not know" % k
+    return ""
+
+
+def unmark_file(common, branch):
+    """Take `clone`'s unpushed mark for BRANCH out of the config file, as text: update gives git no write to
+    the checkout's config."""
+    path = common + "/config"
+    if config_get(common, "branch", branch, UNPUSHED) != "true" or os.path.islink(path):
+        return
+    lock = path + ".lock"
+    try:
+        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, os.stat(path).st_mode & 0o777)
+    except OSError:
+        return          # another writer; a later run takes the mark away
+    try:
+        with open(path, "rb") as fh:
+            lines = fh.read().decode("utf-8", "surrogateescape").split("\n")
+        inside, keep = False, []
+        for line in lines:
+            if line.lstrip().startswith("["):
+                head = parse_config(line + "\n\tx\n")
+                inside = bool(head) and head[0][:2] == ("branch", branch)
+            elif inside and re.match(r"(?i)\s*%s\s*=\s*true\s*\Z" % UNPUSHED, line):
+                continue
+            keep.append(line)
+        os.write(fd, "\n".join(keep).encode("utf-8", "surrogateescape"))
+        os.replace(lock, path)
+    finally:
+        os.close(fd)
+        if os.path.lexists(lock):
+            os.unlink(lock)
+
+
+def upstream_ref(common, branch):
+    """The full name of the ref that `<branch>@{u}` stands for, when it exists, else ""."""
+    remote = config_get(common, "branch", branch, "remote")
+    merge = config_get(common, "branch", branch, "merge")
+    if not remote or not merge:
+        return ""
+    ref = merge if remote == "." else refspec_map(common, remote, merge)
+    if not ref or not ref.startswith("refs/") or not check_ref_format(ref) or ref_sha(common, ref) is None:
+        return ""
+    return ref
+
+
+def ahead_behind(d, upstream):
     """(commits HEAD has that its upstream lacks, commits the upstream has that HEAD lacks); None when
     git cannot count them."""
-    rc, o = git(["-C", d, "rev-list", "--left-right", "--count", "HEAD...@{u}"], check=False, capture=True,
+    rc, o = git(["-C", d, "rev-list", "--left-right", "--count", "HEAD...%s" % upstream], check=False, capture=True,
                 err_null=True)
     f = o.split()
     if rc != 0 or len(f) != 2 or not (f[0].isdigit() and f[1].isdigit()):
@@ -1813,17 +2232,17 @@ def ahead_behind(d):
     return int(f[0]), int(f[1])
 
 
-def update_tree(d, declared):
+def update_tree(private, declared, outside):
     """Fast-forward one work tree to its upstream unless something holds it. One line says what
     happened. A hold is a report, not a failure; returns the problems found (0 or 1)."""
-    if not os.path.isdir(d):
-        out("%s: MISSING (run: fleet-repo clone %s)\n" % (d, S.PROJECT))
-        return 1
-    branch = current_branch(d)
+    d, common = private.tree, private.common
+    private.use()
+    branch = head_branch(private.own)
     if not branch:
         out("%s: held: detached HEAD\n" % d)
         return 0
-    if not upstream_ok_c(d, branch):
+    upstream = upstream_ref(common, branch)
+    if not upstream:
         absent = absent_upstream(d, branch)
         if absent == "unpushed":
             out("%s: %s not pushed yet, nothing to update from (skipped)\n" % (d, branch))
@@ -1834,8 +2253,8 @@ def update_tree(d, declared):
         out("%s: %s has no upstream, skipped (fleet-repo clone %s repairs it)\n" % (d, branch, S.PROJECT))
         return 1
     # It has an upstream now, so losing it later is a fault and not the unpushed state.
-    unmark(d, branch)
-    ab = ahead_behind(d)
+    unmark_file(common, branch)
+    ab = ahead_behind(d, upstream)
     if ab is None:
         out("%s: %s: git cannot count it against its upstream\n" % (d, branch))
         return 1
@@ -1850,15 +2269,19 @@ def update_tree(d, declared):
     if ahead:
         out("%s: %s held: diverged, %d ahead and %d behind\n" % (d, branch, ahead, behind))
         return 0
-    why = hold_reason(d)
+    why = hold_reason(d) or needs_own(private, outside, upstream)
     if why:
         out("%s: %s held: %s, %d behind\n" % (d, branch, why, behind))
         return 0
     before = head_sha(d)
-    rc, o = git(["-C", d, "merge", "--ff-only", "--quiet", "@{u}"], check=False, capture=True, merge_err=True)
+    rc, o = git(["-C", d, "merge", "--ff-only", "--quiet", upstream], check=False, capture=True, merge_err=True)
     if rc != 0:
         out("%s: CANNOT fast-forward %s: %s\n" % (d, branch, o.rstrip("\n").split("\n")[0]))
         return 1
+    # git writes ORIG_HEAD into the folder it runs from, which is not the checkout's.
+    fd = os.open(private.own + "/ORIG_HEAD", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o666)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(before + "\n")
     out("%s: %s fast-forwarded %s..%s\n" % (d, branch, before[:7], head_sha(d)[:7]))
     return 0
 
@@ -1884,24 +2307,88 @@ def update_project(project, every, skip_no_url=False):
             return 0
         die("%s is not cloned at %s; run: fleet-repo clone %s" % (project, d0, project))
     # Refused BEFORE the fetch: the manifest says this machine should hold a standard clone, so the
-    # container found instead is waiting to be changed over, and is left exactly as it is.
-    if S.P_LAYOUT == "standard" and container_gitdir(d0):
+    # container found instead is waiting to be changed over, and is left exactly as it is. Read from
+    # the files alone, as everything here is.
+    if S.P_LAYOUT == "standard" and os.path.isfile(d0 + "/.git/HEAD"):
+        bare = config_get(d0 + "/.git", "core", None, "bare")
+    elif S.P_LAYOUT == "standard" and os.path.isfile(d0 + "/.bare/HEAD"):
+        bare = "true" if first_line(d0 + "/.git") == "gitdir: ./.bare" else ""
+    else:
+        bare = ""
+    if bare.strip().lower() in ("true", "yes", "on", "1"):
         out("[bare-container] %s: %s is a bare container, but the manifest declares a standard clone; not "
             "updated (change it over by hand, or revert the manifest entry)\n" % (project, d0))
         return 1
+    opened = []
+    try:
+        return update_private(project, d0, opened)
+    except Refuse as e:
+        out("%s: not updated: %s\n" % (project, e))
+        return 1
+    finally:
+        S.GIT = None
+        for private in opened:
+            private.close()
+
+
+def update_private(project, d0, opened):
+    """update_project from the point where git is needed; OPENED gets each private folder, to be removed."""
+    d0 = os.path.realpath(d0)
+    own, common = main_git_folder(d0)
+    main = Private(d0, own, common)
+    opened.append(main)
+    why = cannot_work(main)
+    if why:
+        out("%s: held: %s\n" % (project, why))
+        return 0
+    outside = main.outside()
+    # Every work tree is judged before the fetch: a held repository is not touched at all.
+    trees = []      # (work tree, its Private or None when it is missing or refused, its declared branch)
+    for d, declared in zip(S.WT_DIRS, S.WT_NAMES):
+        private, why = None, ""
+        if os.path.isdir(d):
+            try:
+                private = Private(d, worktree_git_folder(d, common), common)
+                opened.append(private)
+            except Refuse as e:
+                why = str(e)
+        trees.append((d, private, declared, why))
+    for private in opened:
+        why = needs_own(private, outside)
+        if why:
+            where = "" if private is main else " in %s" % private.tree
+            out("%s: held: %s%s; update does not touch it\n" % (project, why, where))
+            return 0
     if S.P_LAYOUT == "standard":
         ensure_worktrees_subvolume(d0)
-    rc, _ = git(["-C", d0, "fetch", "--quiet", "origin"], check=False)
+    main.use()
+    if S.BATCH:
+        base = os.environ.get("GIT_SSH_COMMAND") or os.environ.get("GIT_SSH") or ""
+        if not base:
+            rc, o = git(["config", "--get", "core.sshCommand"], check=False, capture=True, err_null=True)
+            base = o.strip() if rc == 0 else ""
+        for private in opened:
+            private.env["GIT_SSH_COMMAND"] = (base or "ssh") + " -o BatchMode=yes -o ConnectTimeout=15"
+    # No submodule is fetched: that would start git in it, with its config.
+    rc, _ = git(["-C", d0, "fetch", "--quiet", "--no-recurse-submodules", "--no-auto-maintenance", "origin"],
+                check=False)
     if rc != 0:
         out("%s: fetch failed, nothing moved\n" % project)
         return 1
     # The declared branch: the entry's branch: (else the remote's default, as the clone knows it) for
     # the checkout, and each worktree's name for that worktree.
-    trees = [(d0, S.P_BRANCH or remote_default_branch(d0))] + list(zip(S.WT_DIRS, S.WT_NAMES))
-    problems = 0
-    for d, declared in trees:
-        if d:
-            problems += update_tree(d, declared)
+    head = first_line(common + "/refs/remotes/origin/HEAD")
+    default = head[len("ref: refs/remotes/origin/"):] if head.startswith("ref: refs/remotes/origin/") else ""
+    problems = update_tree(main, S.P_BRANCH or default, outside)
+    for d, private, declared, why in trees:
+        if private is not None:
+            problems += update_tree(private, declared, outside)
+        elif why:
+            out("%s: not updated: %s\n" % (d, why))
+            problems += 1
+        else:
+            out("%s: MISSING (run: fleet-repo clone %s)\n" % (d, S.PROJECT))
+            problems += 1
     return problems
 
 
@@ -1909,15 +2396,12 @@ def enter_batch():
     """--batch: nothing this run starts may prompt, because a timer or a seat's start has no one to
     answer and a prompt would hang the run or open a dialog on the desktop. git's terminal prompt and
     ssh's askpass are turned off, and ssh runs with BatchMode, so a key that is not loaded fails the
-    fetch at once. The ssh command already configured (GIT_SSH_COMMAND, GIT_SSH, core.sshCommand) is
-    kept, with the options added to it. ConnectTimeout bounds a forge that does not answer."""
+    fetch at once. The ssh command already configured (GIT_SSH_COMMAND, GIT_SSH, the user's
+    core.sshCommand) is kept, with the options added to it, in update_private. ConnectTimeout bounds a
+    forge that does not answer."""
     os.environ["GIT_TERMINAL_PROMPT"] = "0"
     os.environ["SSH_ASKPASS_REQUIRE"] = "never"
-    base = os.environ.get("GIT_SSH_COMMAND") or os.environ.get("GIT_SSH") or ""
-    if not base:
-        rc, o = git(["config", "--get", "core.sshCommand"], check=False, capture=True, err_null=True)
-        base = o.strip() if rc == 0 else ""
-    os.environ["GIT_SSH_COMMAND"] = (base or "ssh") + " -o BatchMode=yes -o ConnectTimeout=15"
+    S.BATCH = True
 
 
 def declared_repositories():
@@ -1966,6 +2450,7 @@ def cmd_update(args):
             skip_no_url = True
         else:
             die("usage: fleet-repo update [--project <name> | --all] [--batch] [--skip-no-url]", 2)
+    S.UPDATE = True
     if every and project:
         die("--all and --project name different sets; give one", 2)
     load_manifest()
