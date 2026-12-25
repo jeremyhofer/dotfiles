@@ -22,6 +22,10 @@ Every seam, with its format and an example: the base's `docs/reference/private-l
 stubs: `dot_dotlocal/skill-externals.yaml` with `run_onchange_after_sync-skill-externals.sh.tmpl`
 (skills installed from this domain's own repositories); delete both if the domain has none.
 
+`Devel/mani.yaml.tmpl` holds a first organization of four long-running seats, commented out, and
+`dot_dotlocal/claude/seats/duties/` a duties stub for each. Both do nothing until you take them: the
+base's `docs/reference/starting-an-organization.md`.
+
 The `run_onchange_` scripts here re-run a base mechanism when an input this layer ships changes;
 keep each one whose input you keep. `opt-in/` holds more, which `scaffold-overlay` does not copy:
 a plugin installer, a trigger for per-project Claude settings, the mise trust trigger, a test-suite

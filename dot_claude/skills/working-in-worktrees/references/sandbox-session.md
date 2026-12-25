@@ -47,14 +47,14 @@ machine where Claude Code's hooks are not available, has none of them.
   cannot unlink, leaving a partly deleted worktree for a person to finish. Unlisted, the same
   command refuses cleanly instead. The base grants no sandbox exclusion for a removal
   (`git worktree remove`, `wt remove`), so a session never runs one, ExitWorktree's `remove`
-  included, and `claude-worktree-hook` refuses every form. The removal is the person's step, in their
+  included. Where hooks run, `claude-worktree-hook` refuses every form. The removal is the person's step, in their
   own terminal.
 - **From a sandbox, hand over the command that lists.** `worktree-removable` cannot see processes
   there, so it prints no removal. SKILL.md, Removing it, step 4, says when a removal list is due and
   who gets the command.
-- **Write a document that names a removal command with the Write tool.** `claude-worktree-hook`
-  reads a Bash command's text, so a heredoc or an `echo` that holds `wt remove` or
-  `git worktree remove` is refused, as if it ran the removal. The Write and Edit tools pass no
+- **Write a document that names a removal command with the Write tool.** Where hooks run,
+  `claude-worktree-hook` reads a Bash command's text. So it refuses a heredoc or an `echo` that holds
+  `wt remove` or `git worktree remove`, as if that ran the removal. The Write and Edit tools pass no
   command text through the hook.
 - **Claude Code's own sandbox note is right here.** Its always-on text says `git worktree remove`
   fails in the sandbox and to give the person the command. The base sets up no exception, so that

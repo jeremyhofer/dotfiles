@@ -16,7 +16,8 @@
 #
 #   1. The base block below: preferences true on any machine (editor mode, UI, the status line),
 #      and the hooks of the tools this base ships (claude-worktree-hook, claude-message-stamp-hook,
-#      and claude-mise-path-hook where miseActive is set; see each script's header).
+#      and claude-mise-path-hook where miseActive is set; see each script's header). None of them
+#      where claudeHooks is false (THE SWITCH claudeHooks).
 #   2. The domain's fragment: an executable at ~/.dotlocal/claude/settings-declared (or
 #      $CLAUDE_SETTINGS_FRAGMENT) that prints {"declared": {...}, "retiredHooks": [...]} (and
 #      optionally "ensureAllow" and "retiredEnv", below). A private
@@ -212,6 +213,13 @@
 # base retires the hook itself (base_retired below, joined with the fragment's list), so a machine
 # that turns the switch off loses the entry at its next apply rather than keeping it forever.
 #
+# THE SWITCH claudeHooks. A machine whose managed settings allow only managed hooks sets it false in
+# its chezmoi data; absent, it is true. False wires none of the base's hooks, and takes each one that
+# an earlier apply left out of every event, whether the fragment works, fails or is absent. A base hook
+# is known by its program name (below) and leaves its entry alone, so another hook in the same entry
+# stays. One that a fragment declares goes too, as a retired hook does. What stands in for each hook:
+# dot_claude/tooling-reference.md, "Without Claude Code hooks".
+#
 # RETIRED HOOKS. The merge can only add, so a hook dropped from a declaration survives in every live
 # file that already carried it and keeps firing on machines nobody touches. The fragment names each
 # retired hook script once in "retiredHooks"; any hook entry whose command contains one is removed
@@ -243,6 +251,8 @@ if [ -z "${live//[[:space:]]/}" ] || ! printf '%s' "$live" | jq -e . >/dev/null 
   live='{}'
 fi
 
+# The switch claudeHooks (header). hasKey, because sprig's `default` treats false as empty.
+{{ $claudeHooks := true }}{{ if hasKey . "claudeHooks" }}{{ $claudeHooks = .claudeHooks }}{{ end -}}
 base=$(cat <<EOF
 {
   "awaySummaryEnabled": false,
@@ -275,6 +285,7 @@ base=$(cat <<EOF
   "tui": "fullscreen",
   "wheelScrollAccelerationEnabled": true,
   "hooks": {
+{{- if $claudeHooks }}
 {{- if get . "miseActive" }}
     "SessionStart": [
       { "hooks": [ { "command": "${HOME}/.local/bin/claude-mise-path-hook --shims ${HOME}/{{ .mise_shims_dir }}", "type": "command" } ] }
@@ -293,6 +304,7 @@ base=$(cat <<EOF
     "SubagentStart": [
       { "hooks": [ { "command": "${HOME}/.local/bin/claude-worktree-hook subagent-start", "type": "command" } ] }
     ]
+{{- end }}
   }
 }
 EOF
@@ -305,6 +317,13 @@ retired_env='["NX_SOCKET_DIR","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]'
 base_retired='[]'
 {{- else -}}
 base_retired='["claude-mise-path-hook"]'
+{{- end }}
+
+# The programs of the base's hooks, taken out where claudeHooks is false (header, THE SWITCH).
+{{ if $claudeHooks -}}
+hooks_off='[]'
+{{- else -}}
+hooks_off='["claude-mise-path-hook","claude-worktree-hook","claude-message-stamp-hook"]'
 {{- end }}
 
 # The base's sandbox grants (header, SANDBOX GRANTS), rendered by chezmoi from
@@ -470,7 +489,7 @@ fi
 
 # The merge is captured, with a sentinel so its trailing newline survives, and printed unchanged
 # after the env-change lines below; its exit status is the script's, as when it went straight out.
-merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson grants "$grants" --argjson lockEntries "$lock_entries" --argjson lockActive "$lock_active" --argjson dropped "$dropped" --argjson unread "$unread" "$hookdefs"'
+merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson grants "$grants" --argjson lockEntries "$lock_entries" --argjson lockActive "$lock_active" --argjson dropped "$dropped" --argjson unread "$unread" --argjson hooksOff "$hooks_off" "$hookdefs"'
   def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
   def arr: if type == "array" then . else [] end;
   ($base.hooks // {}) as $bh | ($domain.hooks // {}) as $dh
@@ -505,6 +524,11 @@ merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$d
       .hooks = ((if (.hooks | type) == "object" then .hooks else {} end)
         + reduce ((($bh | keys_unsorted) + ($dh | keys_unsorted)) | unique[]) as $e ({};
             .[$e] = reduce (($bh[$e] // []) + ($dh[$e] // []))[] as $h ([]; if index([$h]) then . else . + [$h] end)))
+    else . end
+  | if (.hooks | type) == "object" and ($hooksOff | length) > 0 then
+      .hooks |= (with_entries(if (.value | type) == "array"
+          then .value |= map(only(prog as $p | any($hooksOff[]; . == $p) | not)) else . end)
+        | with_entries(select(.value != [])))
     else . end
   | if (.hooks | type) == "object" and ($retired | length) > 0 and $unread then
       .hooks |= (with_entries(if (.value | type) == "array" then .value |= map(without_retired($retired)) else . end)

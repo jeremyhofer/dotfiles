@@ -15,6 +15,8 @@
   [`setting-up-a-seat.md`](reference/setting-up-a-seat.md): adding, splitting or removing a
   long-running seat: choosing its role, what the fleet record says about it, what it can reach, its
   model and first order, and where it differs from the shared lines, with filled-in examples.
+  [`starting-an-organization.md`](reference/starting-an-organization.md): from a new private layer
+  to a first running seat, with the skeleton's four seats to copy.
   [`private-layer.md`](reference/private-layer.md) is the how-to for every seam a private layer
   configures: the file, its format, an example, what happens without it, and how to check it.
   [`fleet-sessions.md`](reference/fleet-sessions.md): the long-lived session fleet's roles, the

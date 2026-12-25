@@ -34,7 +34,7 @@ This page holds the section 'Landing it' of the skill, whole, moved from SKILL.m
 branch, a merge commit, a cherry-pick of reviewed commits, or a separate integration branch with the
 main branch reserved for releases. `wt merge` squashes, rebases and removes the worktree by default,
 so use it only where that is the route, or with the flags that make it so. In a session, `wt merge`
-takes `--no-remove`: the worktree hook refuses it without that flag, since the removal is the user's.
+takes `--no-remove`, since the removal is the user's; where hooks run, one refuses it otherwise.
 
 - **Land in a checkout of the branch the work was cut from.** For `main`, that is the main checkout of
   a standard clone, or `<repo>/main/` in a bare container. For another branch, it is a checkout that

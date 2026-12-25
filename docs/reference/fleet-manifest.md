@@ -305,5 +305,5 @@ canonicalDefaults:
 
 ## A starting point
 
-`overlay-skeleton/Devel/mani.yaml.tmpl.example` carries every key above, commented, for a new
-domain to fill in. Run `fleet-decl --check` after writing it.
+`overlay-skeleton/Devel/mani.yaml.tmpl.example` carries the keys that a first set of repositories
+and seats needs, for a new domain to fill in. Run `fleet-decl --check` after writing it.

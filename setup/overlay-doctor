@@ -42,6 +42,7 @@ SPACE = " \t\n\v\f\r"               # [[:space:]]
 SP = r"[ \t\v\f\r]"                 # [[:space:]] within one line
 HOME = os.environ.get("HOME", "")
 STUB_MARK = "FIXME(overlay-doctor)"  # scaffold stubs carry this until filled in
+DUTIES_MARK = "FIXME(seat-duties)"    # the skeleton's duties stubs carry this one
 EXTERNAL_PREFIXES = ("encrypted_", "private_", "readonly_", "exact_", "executable_", "symlink_",
                      "create_", "modify_", "remove_")
 # Entries of a source tree's top level that a source tree holds but never deploys (the repository's
@@ -429,6 +430,147 @@ def shims_over_system():
     return sorted(over)
 
 
+# --- the switch claudeHooks ------------------------------------------------------------------------
+# chezmoi data, true unless a machine sets it false: the base then wires no Claude Code hook. What
+# stands in for each hook is written once, in the section of dot_claude/tooling-reference.md named
+# below, and printed from there.
+
+ROUTES_HEADING = "## Without Claude Code hooks"
+# A hook's program is not named after these: the file it is given says what runs.
+INTERPRETERS = r"(ba|da|fi|k|tc|z)?sh|env|node|(python|perl|ruby)[0-9.]*"
+_DATA = []
+
+
+def chezmoi_data():
+    """`chezmoi data` as a dict, asked once; empty where there is no chezmoi or no readable answer."""
+    if not _DATA:
+        import json
+        rc, text = spawn(["chezmoi", "data", "--format", "json"])
+        try:
+            doc = json.loads(text) if rc == 0 else {}
+        except ValueError:
+            doc = {}
+        _DATA.append(doc if isinstance(doc, dict) else {})
+    return _DATA[0]
+
+
+def read_json_object(path):
+    """The JSON object in `path`; None where it cannot be read as one."""
+    import json
+    try:
+        doc = json.loads(read_text(path) or "")
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def hook_name(hook):
+    """What a settings hook runs, by file name only; None where the command does not show it.
+
+    One rule: a word of the command is named only where the word, with `~`, $HOME or ${HOME} expanded,
+    is the absolute path of a regular file that is there and is not an interpreter or a shell. The first
+    such word counts. So a value is printed only where it is itself the path of a real file."""
+    command = hook.get("command") if isinstance(hook, dict) else None
+    if not isinstance(command, str):
+        return "a hook with no command"
+    import shlex
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        words = list(lexer)
+    except ValueError:
+        return None
+    for word in words:
+        path = re.sub(r"^~(?=/)|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])", lambda _: HOME, word)
+        if os.path.isabs(path) and os.path.isfile(path):
+            if not any(re.fullmatch(INTERPRETERS, basename(p)) for p in (path, os.path.realpath(path))):
+                return basename(path)
+    return None
+
+
+def wired_hooks(settings):
+    """(event, what it runs) for the hooks a settings object holds: each named program once, and the
+    hooks whose command does not show one counted."""
+    found = []
+    events = settings.get("hooks")
+    for event, entries in sorted(events.items()) if isinstance(events, dict) else []:
+        hidden = 0
+        for entry in entries if isinstance(entries, list) else []:
+            hooks = entry.get("hooks") if isinstance(entry, dict) else None
+            for hook in hooks if isinstance(hooks, list) else []:
+                name = hook_name(hook)
+                if name is None:
+                    hidden += 1
+                elif (event, name) not in found:
+                    found.append((event, name))
+        if hidden:
+            found.append((event, "a hook whose command isn't shown" if hidden == 1
+                          else "%d hooks whose command isn't shown" % hidden))
+    return found
+
+
+def hook_routes():
+    routes = []
+    inside = False
+    for line in lines_of(read_text(BSRC + "/dot_claude/tooling-reference.md") or ""):
+        if line.startswith("## "):
+            inside = line == ROUTES_HEADING
+        elif inside and line.startswith("- "):
+            routes.append(line[2:])
+    return routes
+
+
+def only_managed_hooks(managed_dir):
+    """Whether the managed settings allow only managed hooks, read as sandbox-grants reads a managed
+    boolean: managed-settings.json, then each managed-settings.d/*.json by name, the last that sets true
+    or false counting, quoted or not."""
+    import glob
+    only = False
+    for src in [managed_dir + "/managed-settings.json"] + sorted(
+            glob.glob(glob.escape(managed_dir) + "/managed-settings.d/*.json")):
+        value = (read_json_object(src) or {}).get("allowManagedHooksOnly")
+        if value in (True, "true"):
+            only = True
+        elif value in (False, "false"):
+            only = False
+    return only
+
+
+def claude_hooks_report(managed_dir):
+    data = chezmoi_data()
+    value = data.get("claudeHooks", True)
+    # The settings merge tests the value as a template does: false, "", 0 and an empty list are off.
+    on = bool(value)
+    if not isinstance(value, bool):
+        note("advisory              claudeHooks is neither true nor false, so the apply reads it as %s; write "
+             "claudeHooks = true or claudeHooks = false, unquoted, in this machine's chezmoi config, then apply"
+             % ("true" if on else "false"))
+    if on:
+        if only_managed_hooks(managed_dir):
+            note("advisory              managed settings allow only managed hooks, so Claude Code ignores "
+                 "every personal one; set claudeHooks = false in this machine's chezmoi config, then apply")
+        return
+    note("claudeHooks = false   the base wires no Claude Code hook; what stands in for each:")
+    routes = hook_routes()
+    for r in routes:
+        note("route       %s" % r)
+    if not routes:
+        note("route       not readable here; see dot_claude/tooling-reference.md")
+    path = HOME + "/.claude/settings.json"
+    if not os.path.exists(path):
+        return
+    settings = read_json_object(path)
+    if settings is None:
+        note("advisory    ~/.claude/settings.json is not a JSON object, so its hooks were not checked")
+        return
+    wired = wired_hooks(settings)
+    for event, name in wired:
+        note("advisory    claudeHooks = false, but still wired: %s runs %s" % (event, name))
+    if wired:
+        note("            fix: apply the base, which takes out its own; a private layer's hook leaves when "
+             "its settings fragment stops declaring it and lists it in retiredHooks")
+
+
 def assess():
     out("\n")
     out("machine assessment (advisory):\n")
@@ -521,13 +663,27 @@ def assess():
             if isf(c2):
                 ms = c2
                 break
+    override = os.environ.get("ASSESS_MANAGED_SETTINGS", "")
+    for folder in ([os.path.dirname(override)] if override else
+                   ["/Library/Application Support/ClaudeCode", "/etc/claude-code"]):
+        if os.path.exists(folder + "/managed-settings.json") or os.path.isdir(folder + "/managed-settings.d"):
+            break
+    import glob
+    dropins = sorted(glob.glob(glob.escape(folder) + "/managed-settings.d/*.json"))
     if ms and isf(ms):
         if which("jq"):
             note("managed settings keys %s" % managed_keys(ms))
         else:
             note("managed settings      present (install jq to list its key names)")
+    elif dropins:
+        note("managed settings      in managed-settings.d only")
     else:
         note("managed settings      none")
+    for dropin in dropins:
+        if read_json_object(dropin) is None:
+            note("advisory              managed-settings.d/%s is not a JSON object, so it was not read"
+                 % basename(dropin))
+    claude_hooks_report(folder)
     note("next: claude-context-probe (what Claude Code loads here); "
          "claude-context-probe --fleet (background-session features)")
 
@@ -915,6 +1071,31 @@ def check_manifest():
             fail = 1
         else:
             miss("manifest: fleet-decl --check cannot read %s: %s" % (home_safe(REC), mo.split("\n")[0]))
+
+
+def check_seat_duties():
+    """A duties file goes into its seat's prompt as it stands, and neither the launcher nor fleet-decl
+    reads what it says. So a stub left unfilled is refused here, where the record (the source, not yet
+    deployed) declares it for a seat. A stub that no seat declares is inert: a layer that wants no
+    seats passes with the skeleton's stubs in place."""
+    declared = set()
+    for rel in ("Devel/mani.yaml", "Devel/mani.yaml.tmpl"):
+        text = read_text(OSRC + "/" + rel) or ""
+        declared.update(re.findall(r"(?m)^[ \t]+canonicalDuties:[ \t]*[\"']?([^\s\"'#]+)", text))
+    marked = []
+    for parent, dirs, files in os.walk(OSRC + "/dot_dotlocal"):
+        dirs.sort()
+        for name in sorted(files):
+            if DUTIES_MARK in (read_text(parent + "/" + name) or ""):
+                marked.append(os.path.relpath(parent + "/" + name, OSRC))
+    for rel in marked:
+        target = rel[len("dot_dotlocal/"):]
+        if target.endswith(".tmpl"):
+            target = target[:-len(".tmpl")]
+        if target in declared:
+            stub(rel)
+        else:
+            note("advisory    %s still holds %s; no seat declares it" % (rel, DUTIES_MARK))
 
 
 def read_lines_dropping_last_partial(text):
@@ -1374,15 +1555,7 @@ def trust_check_wanted():
     # from did (a machine without jq has always run Tier W). Only an explicit false turns it off.
     if not which("jq"):
         return True
-    import json
-    rc, text = spawn(["chezmoi", "data", "--format", "json"])
-    if rc != 0:
-        return True
-    try:
-        doc = json.loads(text)
-    except ValueError:
-        return True
-    return not (isinstance(doc, dict) and doc.get("trustCheck") is False)
+    return chezmoi_data().get("trustCheck") is not False
 
 
 def tier_w():
@@ -1544,6 +1717,7 @@ def run(argv):
     require("dot_dotlocal/ssh/config", "ssh host config")
     require("Devel/mani.yaml.tmpl", "fleet repo manifest (mani clones/syncs ~/Devel)")
     check_manifest()
+    check_seat_duties()
 
     tier_t()
     check_gitignore()
