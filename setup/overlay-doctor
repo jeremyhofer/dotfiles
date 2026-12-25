@@ -101,6 +101,9 @@ def note(s):
     out("  %s\n" % s)
 
 
+UNCHECKED = []     # what a check could not look at, named beside "compliant"
+
+
 def miss(s):
     global fail
     out("  MISSING     %s\n" % s)
@@ -1203,8 +1206,10 @@ def check_manifest():
     global fail
     if not isf(REC):
         note("WARN        manifest: %s is not deployed yet; apply the overlay, then re-run" % home_safe(REC))
+        UNCHECKED.append("the manifest's schema (it is not deployed yet)")
     elif not isf(FD_PATH):
         note("WARN        manifest: no fleet-decl in the base checkout, so its schema is not checked")
+        UNCHECKED.append("the manifest's schema (no fleet-decl in the base checkout)")
     else:
         rc, so, se = fleet_decl(["--check"])
         mo = cmd_out(se + so)       # fleet-decl writes a diagnostic as it happens, its answer at exit
@@ -1890,7 +1895,8 @@ def run(argv):
     if fail != 0:
         err(INCOMPLETE)
         raise Exit(1)
-    out("overlay-doctor: compliant — every required tier is present and filled.\n")
+    out("overlay-doctor: compliant — every required tier is present and filled.%s\n"
+        % (" NOT CHECKED: " + ", ".join(UNCHECKED) + "." if UNCHECKED else ""))
     raise Exit(0)
 
 

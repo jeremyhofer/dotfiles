@@ -17,6 +17,8 @@ of this source tree as processes. The environment is built here from nothing but
 state and configuration variable, the session listing and the `claude` launcher are fixtures under
 the case's own directory, so no real session, record or state is read or written.
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -335,6 +337,25 @@ def test_a_missing_or_stale_snapshot_names_the_command_that_takes_one(filled):
             r = filled.canonicals(*verb)
             assert r.returncode == 2 and "`fleet-canonicals snapshot`" in r.stdout, r.stdout
             assert "fleet-canonicals-snapshot.timer" in r.stdout, r.stdout
+
+
+def test_with_no_hostname_program_the_launcher_asks_uname(tmp_path, monkeypatch):
+    """A minimal install has no `hostname`. A stand-in `uname` alone is on PATH here."""
+    stand_in = tmp_path / "bin" / "uname"
+    stand_in.parent.mkdir()
+    stand_in.write_text('#!/bin/sh\n[ "$*" = -n ] && echo box.example.invalid\n')
+    stand_in.chmod(0o755)
+    loader = importlib.machinery.SourceFileLoader("launcher", str(BIN / "executable_fleet-canonicals"))
+    launcher = importlib.util.module_from_spec(importlib.util.spec_from_loader("launcher", loader))
+    loader.exec_module(launcher)
+    monkeypatch.setenv("PATH", str(stand_in.parent))
+    assert launcher.host_name() == "box.example.invalid"
+
+
+def test_a_machine_with_no_snapshot_is_not_sent_to_a_seat(filled):
+    (filled.top / "sessions.json").unlink(missing_ok=True)
+    r = filled.canonicals("up", "--dry-run", "widget-canonical")
+    assert r.returncode == 2 and "seat that holds" not in r.stdout, r.stdout
 
 
 def test_the_pages_kickoff_step_records_a_handoff_that_up_takes(filled):

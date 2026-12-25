@@ -58,6 +58,13 @@ OVERLAY_SRC="$tmp/ov" sh "$script" >/dev/null 2>&1 && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(A): complete overlay should pass, got ${rc:-0}"; exit 1; }
 echo "ok:   complete overlay passes (exit 0)"
 
+# A manifest that the doctor could not check is named in the last line, and the exit status stays 0.
+out=$(OVERLAY_SRC="$tmp/ov" FLEET_RECORD="$tmp/not-deployed.yaml" python3 "$script" 2>&1) && rc=0 || rc=$?
+[ "$rc" -eq 0 ] || { echo "FAIL(A2): an unchecked manifest must not change the exit status, got $rc"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q '^overlay-doctor: compliant.*NOT CHECKED: the manifest' \
+  || { echo "FAIL(A2): a bare compliant with the manifest unchecked"; echo "$out"; exit 1; }
+echo "ok:   an unchecked manifest is named beside compliant"
+
 # Case B — missing required (Brewfile.role) -> exit 1, flagged
 mk "$tmp/ov"; rm "$tmp/ov/dot_dotlocal/Brewfile.role"
 out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?

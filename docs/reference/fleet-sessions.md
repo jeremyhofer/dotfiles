@@ -626,7 +626,9 @@ Some of them refuse inside a sandbox, before they act:
   list answers "no such process" for a process outside it. A running session would read as ended and
   lose its row. `--dry-run` runs.
 - `up`, `start` and `init --up`, under any sandbox. They name `fleet-canonicals request`.
-  `up --dry-run` runs.
+  `up --dry-run` runs, given a session snapshot at most 45 seconds old (the `snapshot-max-age`
+  key). `snapshot` refuses inside a sandbox, so a dry run there can't take its own. The timer or a
+  terminal takes it.
 - `resume-at`, under any sandbox, before it waits. Run it from a terminal. `request up <seat>` only
   starts one seat now.
 

@@ -506,9 +506,10 @@ def snapshot_gate(verb: str) -> None:
     if not os.path.exists(SNAPSHOT_FILE):
         die("%s: no session snapshot (%s), so a seat this session cannot see could be reported absent; "
             "refusing. To take one now, run `fleet-canonicals snapshot` in a terminal, outside any sandbox. "
-            "Is the snapshot timer running? machine-log state "
-            "fleet-canonicals-snapshot.timer (%s; macOS: the local.dotfiles.fleet-canonicals-snapshot "
-            "LaunchAgent)" % (verb, SNAPSHOT_FILE, MACHINE_LOG_HINT))
+            "A timer takes one every 15s once the machine's owner has enabled it: "
+            "fleet-canonicals-snapshot.timer (macOS: the local.dotfiles.fleet-canonicals-snapshot "
+            "LaunchAgent). Where it is enabled, `machine-log state fleet-canonicals-snapshot.timer` says "
+            "whether it runs" % (verb, SNAPSHOT_FILE))
     taken = snapshot_taken()
     if not re.fullmatch(r"[0-9]+", taken):
         die("%s: the session snapshot %s is not a regular file of at most 16 MiB holding JSON with a takenAt "
@@ -826,9 +827,13 @@ def host_name() -> str:
         h = q.hostname_read()
         if h:
             return h
-    try:
-        p = subprocess.run(["hostname"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except OSError:
+    for argv in (["hostname"], ["uname", "-n"]):      # a minimal install has no `hostname`
+        try:
+            p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            break
+        except OSError:
+            pass
+    else:
         return "unknown"
     if p.returncode != 0:
         return "unknown"

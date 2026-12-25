@@ -47,7 +47,10 @@ this order:
    - If you rename the director, set `hub`, `request-any`, `request-override`, `never-touch` and
      `slot-arbiter` to its new name in `dot_config/fleet-canonicals/config`. Each key names the seat
      that may do one thing; `request-override`, for one, may ask for another model. Use the new name in
-     step 10 too.
+     step 10 too. Where you set `idle-wake-seats` or `request-usage-exempt`, change the name there too.
+   - When you rename any seat, change its `canonical`, its `canonicalDuties` path, and each
+     `canonicalManager` that names it. `canonicalWrites`, `canonicalRegister` and `canonicalDecisions`
+     carry a project's name, not a seat's: change them when you rename the project.
 3. In each file under `dot_dotlocal/claude/seats/duties/`, replace the lines and delete the
    `FIXME(seat-duties)` line. When you rename a seat, rename its file. In the director's file, list
    each approval that you give it, with the date.

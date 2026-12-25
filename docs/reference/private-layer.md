@@ -14,10 +14,17 @@ Everything here is optional. A machine with only the base is a working, generic 
    `.example` off. Its [`README.md`](../../overlay-skeleton/README.md) says which stubs are optional. It
    looks for the stubs in `~/.local/share/chezmoi`. From a base checkout anywhere else, name them:
    `SKEL=<checkout>/overlay-skeleton sh setup/scaffold-overlay <dir>`.
-2. Fill in each stub. A required one carries a `FIXME(overlay-doctor)` line until it is real.
+2. Fill in each stub. A required one carries a `FIXME(overlay-doctor)` line until it is real. Where
+   the domain has nothing for `dot_dotlocal/Brewfile.role`, `dot_dotlocal/ssh/config` or
+   `dot_dotlocal/zshenv.tmpl`, a file that holds only a comment is enough.
 3. Run `setup/overlay-doctor` from the base checkout: it fails until every required piece is filled.
    It reads the layer at `~/.local/share/chezmoi-overlay`. For a layer anywhere else, run
    `OVERLAY_SRC=<dir> sh setup/overlay-doctor`.
+   Before the first apply the seats' manifest isn't deployed, so the doctor says that it was not
+   checked. Check the source from the base checkout:
+   `FLEET_RECORD=<layer>/Devel/mani.yaml.tmpl python3 private_dot_local/bin/executable_fleet-decl --check`.
+   Where the file holds a `{{` template action, render it first with `chezmoi execute-template`, and
+   name the rendered copy instead.
 4. Make the layer a Git repository, commit it and push it to a private remote. Do this before the
    first apply.
 5. Name that remote in `overlayRepo` ([Machine data](#machine-data-chezmoi-data)), and apply:
@@ -302,6 +309,14 @@ the domain's own script that loads it. The skeleton has a stub,
 - **What it returns:** exit 0 when the key is in the agent, and another status when it is not.
 - **What it prints:** nothing on standard output, so that a program that reads a command's output
   never reads a line of this script.
+
+**Making the key** is a step for you, the person who owns the machine. No session runs it.
+
+1. Run `ssh-keygen -t ed25519 -f ~/.ssh/<name> -C you@example.com`, and give it a passphrase.
+2. In `dot_dotlocal/gitconfig`, set `signingkey = ~/.ssh/<name>.pub`. In the `ensure-keys` stub, set
+   `key` to `$HOME/.ssh/<name>`.
+3. Write `dot_dotlocal/allowed_signers` from the public key. Each line is your Git email, then the first
+   two fields of `~/.ssh/<name>.pub`: `you@example.com ssh-ed25519 AAAA...`.
 
 The stub uses `ssh-add`, which asks for the passphrase. Replace that where the key comes from a vault
 or a hardware device. The key stays usable until the agent ends or the key is removed, and
@@ -1309,6 +1324,8 @@ Devel/mani.yaml	domain-program	the list of projects
 
 - The path is where the file deploys, relative to the home folder, without `.tmpl`. `*` matches any
   characters, `/` included. The first line that matches a file counts.
+- A `run_` script deploys nowhere. Write its source name without `.tmpl`, such as
+  `run_onchange_after_*`, under the deployed form of its folder.
 - The reason is one of `secrets`, `identity`, `infra`, `domain-program` and `domain-context`.
 - A line that starts with `#` is a comment. End the last line with a newline, or it is not read.
 - List `PRIVATE-REASONS` in the layer's `.chezmoiignore`, so that it doesn't deploy. The skeleton's

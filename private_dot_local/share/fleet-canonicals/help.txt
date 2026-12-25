@@ -124,7 +124,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     is refused rather than treated as "no filter", and so is a name a live
                     process holds though the sessions list omits it (a second session would
                     start). Names and --all together are refused. In a sandbox, `up` refuses before
-                    it acts and names `request up`; --dry-run runs. So do `init --up` (naming
+                    it acts and names `request up`; --dry-run runs, given a session snapshot at
+                    most snapshot-max-age (45 s) old. `snapshot` refuses in a sandbox, so a dry run
+                    there can't take one: the timer or a terminal does. So do `init --up` (naming
                     `request init`, with its --handoff) and `resume-at`, before it waits.
   down | stop [--dry-run] [--stub [reason] | --force [reason]] <name>... | --all
                     stop the named canonical(s) and delete their rows (transcripts kept,

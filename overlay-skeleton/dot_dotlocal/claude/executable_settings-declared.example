@@ -20,6 +20,7 @@
 # files. A grant one seat alone needs goes in that seat's launch file instead
 # (`canonicalLaunchSettings`). docs/reference/sandbox-grants.md has the layers;
 # `sandbox-grants check` says whether this machine carries every base grant.
+# On Linux, the folder of each write grant listed here must exist, or the grant has no effect: create it.
 cat <<EOF
 {
   "declared": {
