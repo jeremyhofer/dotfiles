@@ -37,7 +37,10 @@ Entries are newest first.
 - `place` can now exit 1 where it exited 0: `BY-HAND`, `OLDER-IN-FORCE` and `NOT-REPOINTED` lines name a
   seat, and say what to do. `status` shows `handoff BY-HAND` and exits nonzero for it.
 - `follow` queues nothing when `place` prints `OLDER-IN-FORCE` for the seat it follows.
-- Of a park and a checkpoint staged in the same minute, the one staged last now stays in force.
+- Of a park and a checkpoint staged in the same minute, the one staged last now stays in force. The
+  staged copy that a seat's pointer names is placed last, unless it is marked `SUPERSEDED`.
+- `handoff --set` now takes the seat's stage lock. It waits while a `stage` or a `follow` holds it,
+  then writes nothing and exits nonzero.
 
 ## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
 

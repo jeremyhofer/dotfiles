@@ -25,6 +25,7 @@ Open this when you are the hub, or you place, repair or re-stamp a pointer. Path
   - It leaves files that are not a canonical's dated handoff for a judgment call (`NEEDS-JUDGMENT`).
   - It repoints each pointer that named the staged copy at `<name>.md`. Every run does the same for
     a pointer at a staged copy whose text an earlier run committed there, or one marked `SUPERSEDED`.
+    It writes a pointer only under the seat's stage lock, which `stage` and `handoff --set` take too.
   - `OLDER-IN-FORCE`, `NOT-REPOINTED` or `BY-HAND` names a seat whose pointer or `<name>.md` needs
     you. Do what the line says, then run `place` again. `status` shows `handoff BY-HAND` too. `follow`
     queues nothing for a seat under `OLDER-IN-FORCE`.

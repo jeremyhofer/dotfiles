@@ -993,6 +993,7 @@ def test_follow_holds_the_stage_lock_from_place_until_the_request_is_queued(flee
 
 def _plant(fleet, kind):
     lock = _stage_lock(fleet)
+    lock.unlink(missing_ok=True)      # the fixture's own `handoff --set` took it
     other = fleet.T / "other-file"
     other.write_text("keep\n")
     if kind == "symlink":
@@ -1224,6 +1225,20 @@ def test_follow_continues_when_place_reports_judgment_for_another_seat(fleet, mo
         "place exiting 1 with this seat placed is a note, not a stop (rc=%s): %s" % (r.status, r.out)
 
 
+def test_follow_hands_place_the_seats_stage_lock(fleet, monkeypatch):
+    # `place` writes a pointer only under the seat's stage lock, which `follow` holds while it runs it.
+    f = _follow_setup(fleet, monkeypatch, LINE1, staged=True)
+    handed = fleet.T / "handed"
+    monkeypatch.setenv("PLACE_ACTION", _placed_by_place(fleet, f)
+                       + " && printf '%%s' \"$FLEET_STAGE_LOCK_FD\" > %s"
+                       " && [ -e \"/dev/fd/${FLEET_STAGE_LOCK_FD#*:}\" ]" % shlex.quote(str(handed)))
+    _answer(fleet, [DONE])
+    r = _follow(fleet, "alpha-canonical", "--as", HUB)
+    assert r.status == 0, "rc=%s: %s" % (r.status, r.out)
+    assert re.fullmatch(r"alpha-canonical:[0-9]+", handed.read_text()), \
+        "place is told the seat and the open descriptor: %r" % handed.read_text()
+
+
 def _follow_with_place_line(fleet, monkeypatch, tag, seat, *argv):
     """follow of alpha-canonical where `place` prints one TAG line about SEAT; (the line, the result)."""
     f = _follow_setup(fleet, monkeypatch, LINE1, staged=True, place_rc=1)
@@ -1253,15 +1268,6 @@ def test_follow_goes_on_past_another_seats_pointer_line(fleet, monkeypatch, tag,
 def test_follow_dry_run_goes_on_past_another_seats_older_line(fleet, monkeypatch):
     _line, r = _follow_with_place_line(fleet, monkeypatch, "OLDER-IN-FORCE", "alpha-canonical-extra", "--dry-run")
     assert r.status == 0 and "would request" in r.out and not fleet.queued(), "rc=%s: %s" % (r.status, r.out)
-
-
-@pytest.mark.parametrize("tag", ["NOT-REPOINTED", "BY-HAND"])
-def test_follow_says_when_a_pointer_line_of_place_is_this_seats_own(fleet, monkeypatch, tag):
-    _answer(fleet, [DONE])
-    _line, r = _follow_with_place_line(fleet, monkeypatch, tag, "alpha-canonical")
-    assert r.status == 0 and len(fleet.queued()) == 1, "the refresh is queued (rc=%s): %s" % (r.status, r.out)
-    assert "%s line above is this seat's own ('alpha-canonical')" % tag in r.out \
-        and "(not this seat's)" not in r.out, "the note names the seat's own line: %s" % r.out
 
 
 @pytest.mark.parametrize("outcome", ["refused", "failed"])

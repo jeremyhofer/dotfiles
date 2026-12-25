@@ -334,11 +334,12 @@ def child_env() -> dict[str, str]:
     return env
 
 
-def run(cmd: list[str], timeout: int = 60, extra_env: dict[str, str] | None = None) -> tuple[int, str]:
+def run(cmd: list[str], timeout: int = 60, extra_env: dict[str, str] | None = None,
+        pass_fds: tuple[int, ...] = ()) -> tuple[int, str]:
     try:
         p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=timeout,
-                           env={**child_env(), **(extra_env or {})})
+                           env={**child_env(), **(extra_env or {})}, pass_fds=pass_fds)
         return p.returncode, p.stdout
     except FileNotFoundError:
         return 127, f"not found: {cmd[0]}"
@@ -1761,6 +1762,26 @@ def stage_lock(name: str, seconds: float) -> tuple[int, str]:
     return -1, f"the stage lock {path} was held by another process for {seconds:g}s"
 
 
+STAGE_LOCK_ENV = "FLEET_STAGE_LOCK_FD"      # "<seat>:<descriptor>", from `follow` to its `place`
+
+
+def inherited_stage_lock(name: str) -> int:
+    """The descriptor of NAME's stage lock that the parent `follow` handed down, -1 when there is none. It
+    is taken only where it is the lock file and flock succeeds on it: on the parent's own open file, or on
+    one that nobody else holds, so a forged value gains nothing. The caller must not close it."""
+    seat, _, number = os.environ.get(STAGE_LOCK_ENV, "").partition(":")
+    if seat != name or not number.isdigit():
+        return -1
+    try:
+        held, there = os.fstat(int(number)), os.lstat(STATE / f"{name}.stage.lock")
+        if (held.st_dev, held.st_ino) != (there.st_dev, there.st_ino):
+            return -1
+        fcntl.flock(int(number), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, OverflowError):
+        return -1
+    return int(number)
+
+
 def open_mark_lock(folder: Path) -> int:
     """The park mark's lock file in FOLDER, opened by open_seat_lock: the requester folder is the seat's
     own, so the name may be a link or a FIFO it planted. A refusal says so on stderr and raises
@@ -1974,7 +1995,7 @@ def run_follow(argv: list[str], locked: list[int]) -> int:
     # 3e. The seat's stage lock, from here until the request is queued, so no `stage` lands between the
     # read and the queueing. A held lock is a newer handoff being written: refuse rather than wait it
     # out, since the newer one can change the line, the hold and the override checks above, so all of
-    # them must run again. Writers take no lock in two cases, `handoff --set` and an edit of the staged
+    # them must run again. A writer takes no lock in one case, an edit of the staged
     # file, so the handoff is read again, under the lock, before and after placing. One case is not
     # seen: an edit of the staged file after `place` has copied it. The pointer then names the copy,
     # so the second read passes and the old text is queued.
@@ -1990,8 +2011,9 @@ def run_follow(argv: list[str], locked: list[int]) -> int:
     # exit is not the test: this seat's pointer is.
     if passed_line:
         print(passed_line)
+    # `place` writes this seat's pointer under the lock held here, so it is handed the descriptor.
     rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + ["place"] + (["--dry-run"] if dry else []),
-                  timeout=300)
+                  timeout=300, extra_env={STAGE_LOCK_ENV: f"{name}:{lock_fd}"}, pass_fds=(lock_fd,))
     print(out.rstrip("\n"))
     own = pointer_lines(out, name)
     older = [line for tag, line in own if tag == "OLDER-IN-FORCE"]
@@ -2009,9 +2031,7 @@ def run_follow(argv: list[str], locked: list[int]) -> int:
             die(f"follow: this seat's handoff was not placed; see place's output above "
                 f"(pointer: {now_at.splitlines()[-1] if rc2 == 0 else 'unresolvable'}). Nothing was queued.", 1)
         handoff = follow_unchanged(name, seen, "queued", placed=True)
-        if tags:
-            print(f"note     place's {tags} line above is this seat's own ('{name}'); continuing")
-        elif rc != 0:
+        if rc != 0:
             print("note     place reported items needing judgment (not this seat's); continuing")
 
     # 5. The request.

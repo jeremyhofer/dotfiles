@@ -982,8 +982,8 @@ HOOK
 printf '\n== the pointer leaves a staged copy that an earlier run committed ==\n'
 fresh; put "$O" older; point "$STG/$O"; killed_place; put "$N" newer
 out=$("$TOOL" place 2>&1); rc=$?
-[ "$rc" -eq 0 ] && moved && grep -qx newer "$AO" \
-  && ok "with a newer one to place, the pointer moves to <seat>.md and keeps its set-at" || bad "pointer stayed on the older handoff" "rc=$rc: $out; $(cat "$P")"
+[ "$rc" -eq 1 ] && [ "$(first_line "$P")" = "$STG/$O" ] && has "$out" 'OLDER-IN-FORCE *alpha-canonical' && grep -qx newer "$AO" \
+  && ok "a copy that came without stage is placed, and place says the pointer's copy counts as newer" || bad "the pointer was moved off its copy" "rc=$rc: $out; $(cat "$P")"
 fresh; put "$O" older; point "$STG/$O"; killed_place
 out=$("$TOOL" place --dry-run 2>&1); rc=$?
 [ "$rc" -eq 0 ] && has "$out" 'would repoint *alpha-canonical' && [ "$(first_line "$P")" = "$STG/$O" ] \
@@ -1087,6 +1087,114 @@ fresh; put "$N" newer; point "$STG/$N"; killed_place; put "$O" older
 out=$("$TOOL" place 2>&1); rc=$?
 [ "$rc" -eq 1 ] && [ "$(first_line "$P")" = "$STG/$N" ] && has "$out" "OLDER-IN-FORCE *alpha-canonical .*$AO holds an older handoff than $STG/$N" \
   && ok "a pointer on the newer staged copy is not moved back to an older <seat>.md" || bad "moved back, or unsaid" "rc=$rc: $out; $(cat "$P")"
+
+printf '\n== a pointer that moved while it was judged is left, and the older file gets no new set-at ==\n'
+# The race, forced: the other writer runs between `place`'s judgment of the pointer and its write.
+cat > "$TMP/place-race.py" <<'PY'
+import importlib.machinery, importlib.util, subprocess, sys
+tool = sys.argv[1]
+loader = importlib.machinery.SourceFileLoader("fc", tool)
+fc = importlib.util.module_from_spec(importlib.util.spec_from_loader("fc", loader))
+loader.exec_module(fc)
+judge = fc.judge_pointer
+def judged_then_written(*args):
+    said = judge(*args)
+    subprocess.run([tool] + sys.argv[2:], check=True, stdout=subprocess.DEVNULL)
+    return said
+fc.judge_pointer = judged_then_written
+sys.exit(fc.cmd_place([]))
+PY
+RACE="$TMP/place-race.py"
+fresh; put "$O" older; point "$STG/$O"; killed_place; handoff "$TMP/case/later.md" ''
+out=$(python3 "$RACE" "$TOOL" handoff alpha-canonical --set "$TMP/case/later.md" 2>&1); rc=$?
+[ "$rc" -eq 1 ] && [ "$(first_line "$P")" = "$TMP/case/later.md" ] && has "$out" 'NOT-REPOINTED *alpha-canonical .*changed' \
+  && ok "a handoff --set in the gap keeps its pointer, and place says so" || bad "--set lost its pointer" "rc=$rc: $out; $(cat "$P")"
+fresh; put "$O" older; point "$STG/$O"; killed_place; handoff "$TMP/case/later.md" ''
+out=$(FLEET_STAGE_STAMP=2026-12-22-1000 python3 "$RACE" "$TOOL" stage alpha-canonical "$TMP/case/later.md" 2>&1); rc=$?
+[ "$rc" -eq 1 ] && [ "$(first_line "$P")" = "$STG/2026-12-22-1000-alpha-canonical-park.md" ] && has "$out" 'NOT-REPOINTED *alpha-canonical' \
+  && ok "and so does a stage" || bad "stage lost its pointer" "rc=$rc: $out; $(cat "$P")"
+rm -f "$RACE"
+
+printf '\n== the pointer is checked and written under the seat'\''s stage lock ==\n'
+# <mode> <tool args...>: run the tool while the seat's stage lock is held here. "given": the held
+# descriptor is handed down, as `follow` does. "other": a second open of the lock file is handed down.
+cat > "$TMP/hold-lock.py" <<'PY'
+import fcntl, os, subprocess, sys
+state, mode, tool = sys.argv[1], sys.argv[2], sys.argv[3]
+path = state + "/alpha-canonical.stage.lock"
+held = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+fcntl.flock(held, fcntl.LOCK_EX)
+env, fds = dict(os.environ, FLEET_STAGE_LOCK_WAIT="0.5"), ()
+if mode != "held":
+    fd = held if mode == "given" else os.open(path, os.O_WRONLY)
+    env["FLEET_STAGE_LOCK_FD"], fds = "alpha-canonical:%d" % fd, (fd,)
+sys.exit(subprocess.run([tool] + sys.argv[4:], env=env, pass_fds=fds).returncode)
+PY
+HOLD="$TMP/hold-lock.py"
+for mode in held other; do
+  fresh; put "$O" older; point "$STG/$O"; killed_place
+  out=$(python3 "$HOLD" "$STATE" $mode "$TOOL" place 2>&1); rc=$?
+  [ "$rc" -eq 1 ] && [ "$(first_line "$P")" = "$STG/$O" ] && has "$out" 'NOT-REPOINTED *alpha-canonical .*stage lock' \
+    && ok "place leaves the pointer while the lock is held ($mode), and says so" || bad "$mode: moved past the lock" "rc=$rc: $out"
+done
+handoff "$TMP/case/later.md" ''
+out=$(python3 "$HOLD" "$STATE" held "$TOOL" handoff alpha-canonical --set "$TMP/case/later.md" 2>&1); rc=$?
+[ "$rc" -ne 0 ] && [ "$(first_line "$P")" = "$STG/$O" ] && has "$out" 'Nothing was written' \
+  && ok "handoff --set waits for the lock, then writes nothing" || bad "--set wrote past the lock" "rc=$rc: $out"
+out=$(python3 "$HOLD" "$STATE" given "$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && moved && ok "a place that is handed the held lock moves the pointer" || bad "the handed lock is not used" "rc=$rc: $out"
+rm -f "$HOLD"
+
+printf '\n== the way out of OLDER-IN-FORCE works for a copy marked SUPERSEDED ==\n'
+mark() { { printf '> **SUPERSEDED** by a later park.\n'; cat "$STG/$1"; } > "$TMP/case/marked" && cp "$TMP/case/marked" "$STG/$1"; }
+take_way() { # <tag> <output>: run the command the line gives, as the seat would
+  way=$(grep "$1" <<< "$2" | sed 's/.*own sandbox: `\([^`]*\)`.*/\1/')
+  ( fleet-canonicals() { "$TOOL" "$@"; }; export TMPDIR="$TMP/case" FLEET_STAGE_STAMP=2026-12-22-1000; eval "$way" ) >/dev/null 2>&1
+}
+fresh; put "$O" older; "$TOOL" place >/dev/null 2>&1; put "$N" newer; mark "$N"; point "$STG/$N"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && has "$out" 'OLDER-IN-FORCE *alpha-canonical' || bad "fixture: no OLDER-IN-FORCE" "rc=$rc: $out"
+take_way 'OLDER-IN-FORCE' "$out"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -qx newer "$AO" && [ "$(first_line "$P")" = "$AO" ] && ! has "$out" 'OLDER-IN-FORCE' \
+  && ok "the next place is clean, and <seat>.md holds the newer text" || bad "the line comes back" "rc=$rc: $out"
+
+printf '\n== the staged copy the pointer names is the last, whatever its name and time say ==\n'
+two() { # <first stamp> <first kind> <second stamp> <second kind>
+  handoff "$TMP/case/first.md" ''; printf 'staged first\n' >> "$TMP/case/first.md"
+  handoff "$TMP/case/second.md" ''; printf 'staged second\n' >> "$TMP/case/second.md"
+  FLEET_STAGE_STAMP=$1 "$TOOL" stage alpha-canonical "$TMP/case/first.md" --kind "$2" >/dev/null 2>&1
+  sleep 1
+  FLEET_STAGE_STAMP=$3 "$TOOL" stage alpha-canonical "$TMP/case/second.md" --kind "$4" >/dev/null 2>&1
+}
+second_in_force() { # <label>
+  out=$("$TOOL" place 2>&1); rc=$?
+  again=$("$TOOL" place 2>&1); rc2=$?
+  [ "$rc" -eq 0 ] && [ "$rc2" -eq 0 ] && cmp -s "$TMP/case/second.md" "$AO" && [ "$(first_line "$P")" = "$AO" ] \
+    && ! has "$out$again" 'OLDER-IN-FORCE' && ok "$1" || bad "$1" "rc=$rc/$rc2: $out; $again; $(tail -n 1 "$AO")"
+}
+fresh; two 2026-12-21-1005 park 2026-12-21-1000 park
+second_in_force "after the clock stepped back between two stages"
+fresh; two 2026-12-21-1000 park 2026-12-21-1000 checkpoint; touch "$STG/2026-12-21-1000-alpha-canonical-park.md"
+second_in_force "after a touch of the park"
+fresh; two 2026-12-21-1000 park 2026-12-21-1000 checkpoint; touch -t 202612210900 "$STG"/*.md
+second_in_force "after staging was restored without its times"
+
+printf '\n== BY-HAND says only what is known ==\n'
+fresh; put "$O" older; point "$STG/$O"; cp "$STG/$O" "$HO/$O"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && has "$out" "BY-HAND *alpha-canonical .*$HO/$O" && ! has "$out" 'committed as' && ! has "$out" 'by hand' \
+  && ok "a copy in no commit is not called committed" || bad "claims a commit" "rc=$rc: $out"
+
+printf '\n== a pointer at a SUPERSEDED copy with no <seat>.md stays, and is named ==\n'
+fresh; put "$O" older; mark "$O"; point "$STG/$O"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 1 ] && [ "$(first_line "$P")" = "$STG/$O" ] && has "$out" "NOT-REPOINTED *alpha-canonical .*$P .*SUPERSEDED" \
+  && ok "place says so and moves nothing" || bad "silent" "rc=$rc: $out"
+take_way 'NOT-REPOINTED' "$out"
+out=$("$TOOL" place 2>&1); rc=$?
+[ "$rc" -eq 0 ] && grep -qx older "$AO" && [ "$(first_line "$P")" = "$AO" ] \
+  && ok "the way out it gives works" || bad "the way out does not work" "rc=$rc: $out"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

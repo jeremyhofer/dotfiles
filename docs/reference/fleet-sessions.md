@@ -472,15 +472,19 @@ than the launch directory and its repository root.
    Every run also looks at the pointers it did not move itself, even a run that places nothing.
 
    - A pointer moves to `<name>.md` when its staged copy's text is or was in that file.
-   - A pointer at a copy marked `SUPERSEDED` moves there too.
+   - A pointer at a copy marked `SUPERSEDED` moves there too. With no `<name>.md` it stays.
    - `OLDER-IN-FORCE`: `<name>.md` holds an older handoff than a staged copy. The pointer stays.
      A copy that the line names is kept in staging.
-   - `NOT-REPOINTED`: `<name>.md` has changes in no commit. The pointer stays.
-   - `BY-HAND`: the copy was committed by hand under its dated name, or marked `PLACED`. Its text
-     never was in `<name>.md`. The pointer stays. `status` shows this line too.
+   - `NOT-REPOINTED`: the pointer stays. `<name>.md` has changes in no commit, or is not there.
+     The line also shows where the pointer moved meanwhile, or its lock was held.
+   - `BY-HAND`: the copy's text is in the tree under its dated name, or the copy is marked `PLACED`.
+     Its text never was in `<name>.md`. The pointer stays. `status` shows this line too.
 
    Each of the last three sets exit status 1 and says what to do. A park and a checkpoint of one
-   seat from the same minute are placed in the order they were written.
+   seat from the same minute are placed in the order they were written. The copy that the pointer
+   names is placed last, unless it is marked `SUPERSEDED`.
+
+   `place`, `stage` and `handoff --set` write a pointer under the seat's stage lock.
 
    It reports
    `NOT-PLACED` for a handoff the repository's commit gate refused, or whose `<name>.md` has
