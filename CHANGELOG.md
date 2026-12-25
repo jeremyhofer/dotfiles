@@ -69,7 +69,7 @@ The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output ca
    ```
 
    - Under 1, "deployed head" is the commit to note, for each layer. The base's checkout is already newer, so its `git log` doesn't show it.
-   - This section fits a base that was last applied between 2026-12-14 and 2026-12-16. For an older one, read the entries before that first.
+   - This section fits a base whose deployed head is a commit dated before 2026-12-14. First read any entries between that commit and 2026-12-14. If the commit is dated 2026-12-14 or later, skip this section and read the entries after your commit.
    - Under 8, a line names a worktree or clone that holds chezmoi data. The apply is refused until it has moved.
    - Under 9, Python must be 3.11 or newer for the `pre-commit` rebuild. The new Brewfile brings `uv` and Vale.
 3. Search the projects, in the folder that holds them. Set `root` to it. Give each kept-out folder as a full path in `skip1` and `skip2`, or leave them empty. For a third, add one more `-o -path` with its path.
