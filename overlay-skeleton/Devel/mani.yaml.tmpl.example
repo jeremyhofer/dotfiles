@@ -42,21 +42,7 @@ projects:
     tags: [internal, active]
     scope: internal/journal
     leakPolicy: notes
-    # canonical: journal-canonical                 # a long-running agent session for this project;
-    # canonicalIdentity: "..."                     #   with `canonical`, all four companions are required
-    # canonicalLaunchDir: internal/journal
-    # canonicalLaunchModel: claude-opus-5-6
-    # canonicalMachines: [workstation]          #   each exactly as `hostname` prints it on that machine
-    # A seat's role and reach (all optional; docs/reference/setting-up-a-seat.md):
-    # canonicalBgIsolation: none                   # optional: none or worktree, the seat's worktree.bgIsolation
-    # canonicalRole: project                       # director, program-manager, project or builder
-    # canonicalManager: platform-manager           # its program manager: another declared seat
-    # canonicalWrites: [journal]                   # the repositories it may write: project keys, one seat each
-    # canonicalData: ["~/journal-data"]            # the data folders it looks after, one seat each
-    # canonicalDuties: claude/seats/duties/journal-canonical.md   # its own duties, relative to ~/.dotlocal
-    # A builder seat also declares where its program manager keeps its records:
-    # canonicalRegister: ~/Devel/internal/journal/docs/register/atlas/
-    # canonicalDecisions: ~/Devel/internal/journal/docs/decisions/atlas/
+    # A seat (`canonical`) is declared in the seats block below.
 
   # Somebody else's repository, cloned to read or build: no policy needed, its hooks are not run.
   some-upstream-tool:
@@ -65,16 +51,75 @@ projects:
     tags: [external, upstream]
     # sync: false                                  # leave it out of `mani sync`
 
-# Optional, fleet-level: values that each project declaring `canonical` takes where its own entry has
-# none (the keys it takes: docs/reference/fleet-manifest.md). A null in the entry opts a seat out.
-# Three keys have role limits: a default manager goes to no director, program-manager or independent
-# seat, nor to the manager itself; canonicalRegister and canonicalDecisions go to builder seats only.
-# A project seat that takes a default manager is told that the manager gives it orders. A default
-# canonicalBgIsolation: none applies to every seat that takes it.
-# canonicalDefaults:
-#   canonicalLaunchModel: claude-opus-5-6
-#   canonicalMachines: [workstation]
-#   canonicalManager: platform-manager
+# Optional: a first organization of four seats, with invented names. Each line down to `# <<< seats` is
+# commented out, so a domain that wants no seats gets none. To take it, delete the first `#` of each of
+# those lines (in vim, select them and run `:s/^#//`), then replace the names, paths and `workstation`
+# with your own. Which seat to start first: the base's docs/reference/starting-an-organization.md.
+# Every key: docs/reference/fleet-manifest.md.
+# >>> seats
+#  coordination:                         # the director's repository, which also holds the handoffs
+#    path: internal/coordination
+#    url: https://git.example.com/org/coordination.git
+#    tags: [internal, active]
+#    scope: internal/coordination
+#    leakPolicy: private
+#    canonical: director-canonical       # the default name of the director (keys `request-any`, `never-touch`)
+#    canonicalIdentity: "the director, who coordinates the seats"
+#    canonicalRole: director
+#    canonicalLaunchDir: internal/coordination
+#    canonicalOwnFiles: "the handoffs and your own lists"
+#    canonicalDuties: claude/seats/duties/director-canonical.md
+#
+#  widget:                               # a project that can hold its own plans and records
+#    path: internal/widget
+#    url: https://git.example.com/org/widget.git
+#    tags: [internal, active]
+#    scope: internal/widget
+#    leakPolicy: private
+#    canonical: widget-canonical
+#    canonicalIdentity: "the project seat for widget"
+#    canonicalRole: project
+#    canonicalLaunchDir: internal/widget
+#    canonicalWrites: [widget]
+#    # canonicalData: ["~/widget-data"]  # optional: data folders it looks after, one seat each
+#    # canonicalBgIsolation: none        # optional: none or worktree, the seat's worktree.bgIsolation
+#    canonicalDuties: claude/seats/duties/widget-canonical.md
+#
+#  platform:                             # your own repository, which holds the builder's plans and records
+#    path: internal/platform
+#    url: https://git.example.com/org/platform.git
+#    tags: [internal, active]
+#    scope: internal/platform
+#    leakPolicy: private
+#    canonical: platform-manager
+#    canonicalIdentity: "the program manager for atlas"
+#    canonicalRole: program-manager
+#    canonicalLaunchDir: internal/platform
+#    canonicalWrites: [platform]
+#    canonicalDuties: claude/seats/duties/platform-manager.md
+#
+#  atlas:                                # a repository that a team shares, so its plans live elsewhere
+#    path: team/atlas
+#    url: https://git.example.com/team/atlas.git
+#    tags: [internal, active]
+#    scope: team/atlas
+#    leakPolicy: strict
+#    canonical: atlas-builder
+#    canonicalIdentity: "the builder seat for atlas"
+#    canonicalRole: builder
+#    canonicalManager: platform-manager
+#    canonicalLaunchDir: team/atlas
+#    canonicalWrites: [atlas]
+#    canonicalRegister: ~/Devel/internal/platform/docs/register/atlas/
+#    canonicalDecisions: ~/Devel/internal/platform/docs/decisions/atlas/
+#    canonicalDuties: claude/seats/duties/atlas-builder.md
+#
+## Values every seat takes where its entry has none. A `canonicalManager` here would reach the project
+## seat too, so the builder's entry names its manager itself.
+#canonicalDefaults:
+#  canonicalLaunchModel: claude-opus-5-6
+#  canonicalMachines: [workstation]      # as `hostname` prints it
+# <<< seats
 
 # Optional, fleet-level: how a domain's own remote-setup tool wires remotes.
 # remoteConvention:

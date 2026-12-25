@@ -63,6 +63,11 @@ may not be up yet. No tool refuses, waits on it, launches it or reports it missi
 | requesting another canonical's lifecycle action (`request-any`) | each canonical requests its own; another's is the human's, from a terminal |
 | taking cross-project asks | the session asks the human itself, marked cross-project, and writes the ask into its handoff (skill `fleet-messaging`) |
 
+**Write the standing stops before the first launch.** Every seat's first prompt opens with the
+director's `standing-stops.md` ("The standing stops"). While that file is missing, a seat is told
+that the stops could not be read, and to ask the director before any work. No director has to run
+for you to write it: [`starting-an-organization.md`](starting-an-organization.md) has the command.
+
 `status` and `up` act only on what the record declares for this machine, so an undeclared director
 is neither reported nor launched. Once declared, it is a canonical like any other: `status` reports
 it `MISSING`, exit 1, until it is up.
@@ -1303,10 +1308,17 @@ earlier one.
 
 1. **Prerequisites.** The base applied (`fleet-canonicals` and `fleet-decl` on `PATH`), `jq`, and a
    Claude Code with background sessions. Check: `claude agents --json` prints a JSON array.
-2. **Declare the canonicals in the record.** Each project entry that has one sets `canonical`,
-   `canonicalIdentity`, `canonicalLaunchDir` (relative to `~/Devel`), `canonicalLaunchModel` and
-   `canonicalMachines`. Run `hostname` on this machine first and list exactly what it prints: the
-   match is whole and case-sensitive, and a mismatch makes the canonical silently unexpected here.
+2. **Declare the canonicals in the record.** Each project entry that has one sets these keys:
+   - `canonical`, `canonicalIdentity` and `canonicalLaunchDir` (relative to `~/Devel`);
+   - `canonicalLaunchModel` and `canonicalMachines`, which
+     [`canonicalDefaults`](fleet-manifest.md#values-every-seat-shares-canonicaldefaults) may give to
+     every seat;
+   - for a seat with a role, `canonicalRole` and the keys that role needs
+     ([`setting-up-a-seat.md`](setting-up-a-seat.md)). A first set to copy:
+     [`starting-an-organization.md`](starting-an-organization.md).
+
+   Run `hostname` on this machine first. List exactly what it prints. The match is whole and
+   case-sensitive, and a mismatch makes the canonical silently unexpected here.
    On macOS, compare it with `scutil --get HostName`; if that is unset, `hostname` can change with
    the network. **The model is declared** because a launch with no `--model` takes the account's
    saved default, which one `/model` pick in any session rewrites for every later launch. Check:
@@ -1320,6 +1332,8 @@ earlier one.
    handoffs-search = ~/Devel/coordination
    hub = director-canonical
    place-commit = true
+   # your name, as seats write it in a wait
+   person-name = Alex
    # optional: the handoffs repository's gates, run on each draft at `stage`
    stage-check = ~/Devel/coordination/tools/check-handoff-draft
    ```
@@ -1346,10 +1360,15 @@ earlier one.
 6. **Accept workspace trust** in each `canonicalLaunchDir` by starting `claude` there once
    interactively; Claude Code refuses a background launch in an untrusted directory. Check:
    `claude-trust-check` exits 0 (1 lists what is still untrusted; 3 means the state is unknown).
-7. **Seed each canonical's first handoff.** A launch needs a pointer to a file that exists. Write a short starting handoff (what the project is, where its tracked state
-   lives) where it persists, then `fleet-canonicals handoff <name> --set <path>`. Check:
-   `fleet-canonicals handoff <name>` prints that path, and `fleet-canonicals up --dry-run <name>`
-   prints `would start`, not `REFUSED`.
+7. **Seed each canonical's first handoff**, since a launch needs a pointer to a file that exists.
+
+   - Write a short kickoff: what the project is, and where its tracked state lives.
+   - Put it in the `handoffs` tree, committed where that tree is in Git.
+   - For a seat that has never run, run `fleet-canonicals init --handoff <path> <name>`: after
+     `handoff --set` alone, its launch is refused.
+
+   Check that `fleet-canonicals handoff <name>` prints a path under `stub-handoffs/`, and that
+   `fleet-canonicals up --dry-run <name>` prints `would start`, not `REFUSED`.
 8. **First `status`.** Check: one `<name> MISSING` line per canonical declared for this machine (a
    canonical set not to autostart reads `off (on demand)` and does not count), exit 1. A canonical with no line has a `canonicalMachines` that does not match `hostname`; exit 2
    (`could not run: claude agents --json`) is step 1.

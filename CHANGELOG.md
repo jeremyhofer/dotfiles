@@ -30,6 +30,16 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (a first set of seats to copy; nothing to do)
+
+- `overlay-skeleton/` now holds four long-running seats under invented names, commented out, and a
+  duties stub for each. `docs/reference/starting-an-organization.md` takes a new private layer to a
+  first running seat. An existing layer changes nothing.
+- `overlay-doctor` now reports a duties file that a seat declares and that still holds the
+  skeleton's `FIXME(seat-duties)` mark.
+- Step 7 of "Setting up a new machine" was wrong for a seat that has never run: it needs
+  `fleet-canonicals init --handoff`, not `handoff --set`.
+
 ## 2026-12-25 (ACTION on a machine whose managed settings allow only managed hooks: set `claudeHooks = false`)
 
 - Claude Code ignores every personal hook there. A new switch in the chezmoi data, `claudeHooks`,

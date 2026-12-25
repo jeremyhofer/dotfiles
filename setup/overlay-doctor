@@ -42,6 +42,7 @@ SPACE = " \t\n\v\f\r"               # [[:space:]]
 SP = r"[ \t\v\f\r]"                 # [[:space:]] within one line
 HOME = os.environ.get("HOME", "")
 STUB_MARK = "FIXME(overlay-doctor)"  # scaffold stubs carry this until filled in
+DUTIES_MARK = "FIXME(seat-duties)"    # the skeleton's duties stubs carry this one
 EXTERNAL_PREFIXES = ("encrypted_", "private_", "readonly_", "exact_", "executable_", "symlink_",
                      "create_", "modify_", "remove_")
 # Entries of a source tree's top level that a source tree holds but never deploys (the repository's
@@ -1072,6 +1073,31 @@ def check_manifest():
             miss("manifest: fleet-decl --check cannot read %s: %s" % (home_safe(REC), mo.split("\n")[0]))
 
 
+def check_seat_duties():
+    """A duties file goes into its seat's prompt as it stands, and neither the launcher nor fleet-decl
+    reads what it says. So a stub left unfilled is refused here, where the record (the source, not yet
+    deployed) declares it for a seat. A stub that no seat declares is inert: a layer that wants no
+    seats passes with the skeleton's stubs in place."""
+    declared = set()
+    for rel in ("Devel/mani.yaml", "Devel/mani.yaml.tmpl"):
+        text = read_text(OSRC + "/" + rel) or ""
+        declared.update(re.findall(r"(?m)^[ \t]+canonicalDuties:[ \t]*[\"']?([^\s\"'#]+)", text))
+    marked = []
+    for parent, dirs, files in os.walk(OSRC + "/dot_dotlocal"):
+        dirs.sort()
+        for name in sorted(files):
+            if DUTIES_MARK in (read_text(parent + "/" + name) or ""):
+                marked.append(os.path.relpath(parent + "/" + name, OSRC))
+    for rel in marked:
+        target = rel[len("dot_dotlocal/"):]
+        if target.endswith(".tmpl"):
+            target = target[:-len(".tmpl")]
+        if target in declared:
+            stub(rel)
+        else:
+            note("advisory    %s still holds %s; no seat declares it" % (rel, DUTIES_MARK))
+
+
 def read_lines_dropping_last_partial(text):
     """The lines a shell `while read` loop sees: a final line with no newline is not one of them."""
     return text.split("\n")[:-1]
@@ -1691,6 +1717,7 @@ def run(argv):
     require("dot_dotlocal/ssh/config", "ssh host config")
     require("Devel/mani.yaml.tmpl", "fleet repo manifest (mani clones/syncs ~/Devel)")
     check_manifest()
+    check_seat_duties()
 
     tier_t()
     check_gitignore()

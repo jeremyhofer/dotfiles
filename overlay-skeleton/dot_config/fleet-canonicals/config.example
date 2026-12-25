@@ -2,6 +2,12 @@
 # lists every key and the variable that overrides it for one run). One `key = value` per line;
 # a leading ~/ is the home directory. With no file every key is unset and the tool's defaults hold.
 #
+# The seat organization in Devel/mani.yaml.tmpl needs these three: where placed handoffs go, where
+# they are searched for, and the seat that places them.
+# handoffs = ~/Devel/internal/coordination/handoffs
+# handoffs-search = ~/Devel/internal/coordination
+# hub = director-canonical
+#
 # context-window: the context window `status` measures a seat against when its launch model does
 # not end in [1m] (default 200000). Set it to this machine's plan's window: on a plan whose models
 # all run with a 1M window, a 200k default makes every seat read five times fuller than it is, and
