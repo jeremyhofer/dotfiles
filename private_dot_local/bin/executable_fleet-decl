@@ -36,6 +36,11 @@ so, as it does for a key that no seat's role may take. A YAML null in a seat's e
 default either. canonicalManager goes to no director, program-manager or independent seat, nor to the manager
 itself; canonicalRegister and canonicalDecisions go only to a builder seat.
 
+A seat's canonicalMcpConfig names the server file its launch passes to `claude --mcp-config`: an absolute path
+under /usr/local/lib/, with no `.`, `..` or empty part and no symbolic link on it, as far as it exists on this
+machine. Any other value (a null too) is a --check finding, and `--canonical <name> canonicalMcpConfig` exits 2
+on it. canonicalDefaults supplies no such key.
+
   exit 0  value printed on stdout (empty output means the key is declared empty)
   exit 1  no declaration -- either the path is not a known repo, or the key is absent
   exit 2  THE RECORD IS UNUSABLE. A caller enforcing anything MUST FAIL CLOSED on this.
@@ -83,6 +88,7 @@ WHAT THE JSON ROUTE HAS TO PRESERVE, because the shell version printed what `yq 
     the merged keys rather than `<<` itself.
 """
 import os
+import stat
 import sys
 import json
 
@@ -611,6 +617,50 @@ def help_text():
     return __doc__.split("\nWHY ", 1)[0].rstrip("\n") + "\n"
 
 
+# The server file a seat's launch passes to `claude --mcp-config`, and the one folder it may be under.
+MCP_KEY = "canonicalMcpConfig"
+MCP_ROOT = "/usr/local/lib/"
+LSTAT = os.lstat        # how the path's parts are looked at; a test stands another in
+
+
+def mcp_config_bad(node):
+    """Why NODE is no canonicalMcpConfig, or "". A link is judged on what is there: each part of the path as
+    written is looked at from the root down, up to the first that does not exist. A file that is not on this
+    machine therefore passes here, and the launch refuses it."""
+    if not isinstance(node, str):
+        return "is not a string"
+    if node == "":
+        return "is empty"
+    if not node.isprintable():
+        return "has a character that does not print"
+    if not node.startswith("/"):
+        return "is a relative path"
+    if not node.startswith(MCP_ROOT):
+        return "is not under %s" % MCP_ROOT
+    parts = node[1:].split("/")
+    if ".." in parts:
+        return "has a .. part"
+    if "" in parts or "." in parts:
+        return "has an empty or . part"
+    at = ""
+    for part in parts:
+        at += "/" + part
+        try:
+            st = LSTAT(at)
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        except OSError as e:
+            return "cannot be looked at (%s: %s)" % (at, e.strerror)
+        if stat.S_ISLNK(st.st_mode):
+            return "goes through a link (%s)" % at
+    return ""
+
+
+def mcp_config_said(node, why):
+    """The value, where it is a string that can be shown on one line, and WHY it is refused."""
+    return "%s%s" % ("'%s' " % node if isinstance(node, str) and node and node.isprintable() else "", why)
+
+
 def valid_key(k):
     if not k or not set(k) <= KEY_CHARS:
         say_err("fleet-decl: key %s is not an identifier path\n" % k)
@@ -725,6 +775,16 @@ def form_canonical_list(rec, name, key):
 def form_canonical(rec, name, key):
     valid_key(key)
     proj = rec.canonical_project(name)
+    if key == MCP_KEY and has(rec.projects.get(proj), key):
+        # Judged on the node: a null would read as not declared below, and the seat would start without
+        # its server with nothing said.
+        value = rec.projects[proj][key]
+        why = mcp_config_bad(value)
+        if why:
+            say_err("fleet-decl: %s of %s %s\n" % (key, name, mcp_config_said(value, why)))
+            raise Exit(2)
+        emit(value + "\n")
+        raise Exit(0)
     if key == NEW_KEY:
         # The string "null" reads as an absent key below; here it is a value, which the launch refuses.
         value = walk(rec.projects.get(proj), [key])
@@ -1405,6 +1465,7 @@ KNOWN_KEYS = frozenset((
     "canonicalRole", "canonicalManager", "canonicalWrites", "canonicalData",   # a seat's role and reach
     "canonicalDuties", "canonicalRegister", "canonicalDecisions",              # (checked in seat_findings)
     "canonicalOwnFiles", "canonicalActiveLimit",   # (canonicalActiveLimit: read by register-lint)
+    "canonicalMcpConfig",       # read by fleet-canonicals: a server file under /usr/local/lib/ (checked below)
     "miseTrust", "miseIgnore",  # read by the mise trust render (checked below)
     "commitConvention",         # read by commit-msg-lint: `own` (checked below)
     "readoutKind",              # read by fleet-readout: product or tooling (checked below)
@@ -1562,6 +1623,15 @@ def form_check(rec):
             iv = rec.node_text(n, '.projects."%s".canonicalBgIsolation | tostring' % p)
             if tag_of(n) != "!!str" or iv not in ("none", "worktree"):
                 finding("[canonicalBgIsolation-value] %s: canonicalBgIsolation must be none or worktree\n" % p)
+                rc = 1
+
+    # canonicalMcpConfig is what a seat's launch passes to --mcp-config, so it names a tool server: held to
+    # one folder that only root writes (mcp_config_bad).
+    for p, v in rec.project_items():
+        if has(v, MCP_KEY):
+            why = mcp_config_bad(v[MCP_KEY])
+            if why:
+                finding("[%s-value] %s: %s %s\n" % (MCP_KEY, p, MCP_KEY, mcp_config_said(v[MCP_KEY], why)))
                 rc = 1
 
     # commitConvention is read by commit-msg-lint, which skips a repository declaring `own` (its

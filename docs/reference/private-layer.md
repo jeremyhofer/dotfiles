@@ -586,6 +586,21 @@ run). `FLEET_LAUNCH_ENV` names another
 file for one run. Without the file nothing is exported and launches are unchanged. The base never
 writes it. `fleet-canonicals up --dry-run` names the file and how many variables it would export.
 
+## A seat's MCP server file: `canonicalMcpConfig`
+
+A domain may give one seat a tool server of its own. It names the server's file in that seat's entry of the fleet
+record. It installs the file itself, as root. The base writes neither.
+
+```yaml
+canonicalMcpConfig: /usr/local/lib/example-server/server.json
+```
+
+The path must be under `/usr/local/lib/`. The file and every folder above it must be root's, not writable by
+group or others, and no symbolic link. The file must be readable JSON with an `mcpServers` object. Install the file first, then add the line: a start without the file is
+refused. Start the seat with `up` or `refresh` the first time. `fleet-sessions.md` ("A seat's own MCP server")
+has the rules. The file is what Claude Code's `--mcp-config` reads. It must hold no secret, since the seat
+can read it.
+
 ## Context budget: `~/.dotlocal/context-budget`
 
 `context-footprint` measures the context a Claude Code session loads before it does any work and compares it

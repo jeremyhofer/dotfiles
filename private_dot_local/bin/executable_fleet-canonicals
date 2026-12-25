@@ -12,7 +12,8 @@ WHAT RUNS WHERE. Every verb runs in this process:
     verbs below);
   * the launch path: `up`/`start`, `init` and `refresh`, with the launch's own helpers (the settings, the seat
     record, the launch fragment, the temp root, Remote Control), and the two verbs that resume a session or
-    wait to launch: `resume` (wake in place; `--fork` for a copy) and `resume-at`;
+    wait to launch: `resume` (wake in place, never for a seat with canonicalMcpConfig; `--fork` for a copy)
+    and `resume-at`;
   * the request queue's verbs `request`, `follow`, `serve-requests`, `snapshot` and `presence`: the queue file,
     fleet-canonicals-queue, stays a separate file, loaded here as a module, so no interpreter starts for them;
   * `access`: what a seat can reach, printed, saved and compared (WHAT A SEAT CAN REACH, below);
@@ -1021,6 +1022,8 @@ def stopped_next(name: str, rows) -> str:
     later = "retry after the next snapshot: the sessions list lacks this seat, so a refresh refuses until they agree"
     refresh = request_form("refresh", name) if sandbox else "fleet-canonicals refresh %s" % name
     resume = request_form("resume", name) if sandbox else "fleet-canonicals resume %s" % name
+    if never_woken(name) is not None:       # no wake: only the copy brings that session back
+        resume = "%sfleet-canonicals resume %s --fork" % ("from a terminal, " if sandbox else "", name)
     newest = newest_id(everything, name, ())
     resumable = bool(newest) and transcript_uuid_for(newest) is not None
     verdict = None
@@ -4848,7 +4851,7 @@ def handoff_gate(name: str, rows: list, stub_set: int, stub_text: str, verb: str
         if verb == "refresh":       # a `refresh` never starts a seat without a handoff; say what does
             if holder_field(rows, name, "name") or last_session_from_transcripts(name) is not None:
                 served = ("\n  The seat has run. To bring its last session back from its transcript instead:\n"
-                          "      fleet-canonicals resume %s" % name)
+                          "      fleet-canonicals resume %s%s" % (name, "" if never_woken(name) is None else " --fork"))
             else:
                 served = ("\n  No session of it is listed or in its transcripts. To start a seat that never ran:\n"
                           "      fleet-canonicals init --up %s" % name)
@@ -6234,6 +6237,126 @@ def compose_settings(name: str, root: str):
     return with_request_grants(name, seat, root)
 
 
+# ---- a seat's own MCP server file (canonicalMcpConfig) -----------------------------------------
+# A launch passes it as `--mcp-config`, so whoever can change the file, or a folder above it, chooses what
+# the seat runs. fleet-decl judges the path as the record writes it; the launch judges the file that is there.
+
+MCP_KEY = "canonicalMcpConfig"
+MCP_OWNER = 0       # root. No variable and no option changes it; a test hands mcp_file_problem another.
+
+
+def mcp_read(path: str) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def mcp_file_problem(path: str, owner, lstat=os.lstat, read=mcp_read) -> str:
+    """"" when a launch may pass PATH, else why not, naming the file. PATH and every folder above it, up to
+    /, must be there, be no symbolic link, be OWNER's and not be writable by group or others, and PATH must be
+    a regular file that can be read and is JSON with an `mcpServers` object. OWNER None leaves the owner
+    unchecked: only a dry run in a sandbox, which cannot see it, passes that. No refusal quotes the file's
+    content, since such a file can hold a token."""
+    def refused(why: str) -> str:
+        return "the MCP server file %s cannot be used: %s" % (path, why)
+    if not path.startswith("/"):
+        return refused("it is not an absolute path")
+    parts = path[1:].split("/")
+    for n in range(len(parts) + 1):
+        at = "/" + "/".join(parts[:n])
+        what = "it" if n == len(parts) else "the folder %s above it" % at
+        try:
+            st = lstat(at)
+        except FileNotFoundError:
+            return refused("%s is missing" % what)
+        except OSError as e:
+            return refused("%s cannot be looked at (%s)" % (what, e.strerror))
+        if stat_mod.S_ISLNK(st.st_mode):
+            return refused("%s is a symbolic link" % what)
+        if n == len(parts) and not stat_mod.S_ISREG(st.st_mode):
+            return refused("it is not a regular file")
+        if owner is not None and st.st_uid != owner:
+            return refused("%s is owned by uid %d, not by %s" % (what, st.st_uid,
+                                                                  "root" if owner == 0 else "uid %d" % owner))
+        if st.st_mode & 0o022:
+            return refused("%s can be written by group or others" % what)
+    try:
+        data = read(path)
+    except OSError as e:
+        return refused("it cannot be read (%s)" % e.strerror)
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except json.JSONDecodeError as e:
+        return refused("it is not valid JSON (line %d, column %d)" % (e.lineno, e.colno))
+    except UnicodeDecodeError:
+        return refused("it is not valid JSON (it is not UTF-8 text)")
+    except ValueError:      # after the two above, which are kinds of it: a number too long to convert
+        return refused("it is not valid JSON that can be read (a number is too long)")
+    except RecursionError:
+        return refused("it is not valid JSON that can be read (nested too deeply)")
+    if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers"), dict):
+        return refused("it has no `mcpServers` that is an object")
+    return ""
+
+
+def mcp_record(name: str):
+    """(path, None) for the seat's canonicalMcpConfig, ("", None) when it declares none, or (None, why) for a
+    record that cannot be read or a value fleet-decl refuses: a seat started without its server in silence
+    looks right and is not."""
+    rc, text = DECL("--canonical", name, MCP_KEY, merge=True)
+    if rc == 1:
+        return "", None
+    if rc != 0:
+        return None, "the fleet record could not be read for %s of %s (fleet-decl exit %s)%s" % (
+            MCP_KEY, name, rc, ": " + text.strip() if text.strip() else "")
+    return text.rstrip("\n"), None
+
+
+def seat_mcp(name: str, dry: int = 0):
+    """(path, note, None): what a launch of NAME passes to --mcp-config ("" for a seat without the key), or
+    (None, "", why) when the launch must be refused. NOTE is the line a dry run in a sandbox prints, where the
+    owner cannot be checked: root's files show another owner there, which is never accepted as root's."""
+    path, why = mcp_record(name)
+    if why is not None:
+        return None, "", why
+    if not path:
+        return "", "", None
+    unchecked = bool(dry) and in_sandbox()
+    why = mcp_file_problem(path, None if unchecked else MCP_OWNER)
+    if why:
+        return None, "", why
+    note = ("note     %-24s dry run in a sandbox: can't check here who owns the MCP server file %s; a real "
+            "start refuses it unless root owns it and every folder above it\n" % (name, path)) if unchecked else ""
+    return path, note, None
+
+
+def never_woken(name: str):
+    """THE one rule for which seats `resume` never wakes in place: why, for such a seat, else None. A seat
+    with canonicalMcpConfig: a wake passes no flag, so only a start, or a fork, passes its server. A record
+    that cannot say whether the seat has the key holds the wake too."""
+    path, why = mcp_record(name)
+    if why is not None:
+        return why
+    if not path:
+        return None
+    return ("the fleet record gives it the MCP server file %s (%s), and such a seat is never woken in place: "
+            "a wake passes no --mcp-config" % (path, MCP_KEY))
+
+
+def never_woken_next(name: str) -> str:
+    """What `resume` names in place of a wake. `up` starts a seat the sessions list does not show; one it
+    still shows takes `refresh`, which closes that row and then runs `up`."""
+    listed = snapshot_seat(name)[0] == "stopped" or row_listed(agents_json() or [], name)
+    verb = "refresh" if listed else "up"
+    if in_sandbox():
+        command = request_form(verb, name)
+    elif os.environ.get("FLEET_VERB_FROM_RUNNER"):      # its result is read by the requester, who asks
+        command = "fleet-canonicals request %s %s --reason '<why>'" % (verb, name)
+    else:
+        command = "fleet-canonicals %s %s" % (verb, name)
+    return ("Start it with: %s. Where no handoff covers its last sitting, `fleet-canonicals resume %s --fork`, "
+            "from a terminal, copies that session with its server" % (command, name))
+
+
 # ---- what a seat can reach: the record's canonicalWrites and canonicalData ----
 # The record says which repositories a seat may write (canonicalWrites, project names) and which data
 # folders it looks after (canonicalData). Claude Code merges lists across settings scopes, so a launch
@@ -7336,13 +7459,16 @@ def standing_stops(name: str) -> str:
             % (code, code, path, text, "" if text.endswith("\n") else "\n", code))
 
 
-def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: str, resume_uuid=None) -> list:
+def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: str, resume_uuid=None,
+                mcp_config: str = "") -> list:
     """The arguments `claude` is started with for a seat, built in the one place both `up` and `resume --fork`
     use, so a fork cannot drift from a launch: the name, Remote Control, the declared model, (for a fork) the
-    transcript it copies, the context flags, the settings with the launch's own scratch root, and the prompt
-    under the standing stops."""
+    transcript it copies, the context flags, the seat's own MCP server file where it has one, the settings
+    with the launch's own scratch root, and the prompt under the standing stops. --mcp-config takes several
+    values, so it stands right before --settings: the next option ends its list."""
     return (["--bg", "-n", name] + remote_control_args(name) + ["--model", model]
             + (["--resume", resume_uuid] if resume_uuid else []) + ctx_args
+            + (["--mcp-config", mcp_config] if mcp_config else [])
             + ["--settings", settings, standing_stops(name) + prompt])
 
 
@@ -7422,10 +7548,10 @@ LAUNCH_TIMES: dict = {}   # name -> (checkout update seconds, claude launch seco
 CHECKOUT_SECS: dict = {}  # name -> how long the update before its handoff check took
 
 
-def launch_problem(name: str):
+def launch_problem(name: str, dry: int = 0):
     """None when a launch of NAME has what it needs, else why: it is declared for this machine, its
-    launch folder is there, and its model, identity, duties file, settings and the launch fragment can
-    be read. `up` and `init --up` ask after their update, which can change each of these."""
+    launch folder is there, its model, identity, duties file, settings and the launch fragment can
+    be read, and its MCP server file, where it has one, can be used (DRY as for seat_mcp). `up` and `init --up` ask after their update, which can change each of these."""
     if name not in expected_names():
         return "'%s' is not a canonical declared for this machine (known: %s)" % (name, known_names())
     got = {}
@@ -7441,6 +7567,8 @@ def launch_problem(name: str):
     why = prepare_context(name)[1]
     if why is None:
         why = compose_settings(name, "/unused")[1]
+    if why is None:
+        why = seat_mcp(name, dry)[2]
     if why is None:
         why = launch_preflight()
     return None if why is None else why.rstrip("\n")
@@ -7758,6 +7886,10 @@ def launch_canonical(name: str) -> int:
     if handoff is None:
         err(why + "\n")
         return 1
+    mcp_config, _note, why = seat_mcp(name)
+    if why is not None:
+        err("%s: %s\n" % (ARGV0, why))
+        return 1
     ctx, why = prepare_context(name)
     if why is None:
         why = ctx.write()
@@ -7796,7 +7928,8 @@ def launch_canonical(name: str) -> int:
         t_update = time.monotonic()
         update_checkout(name)
         t_update = time.monotonic() - t_update
-    rc = run_launch(name, "%s/%s" % (FLEET_ROOT, d), model, ctx.args, settings, prompt, fragment, t_update)
+    rc = run_launch(name, "%s/%s" % (FLEET_ROOT, d), model, ctx.args, settings, prompt, fragment, t_update,
+                    mcp_config)
     # `claude --bg` returns once it has started the session, so success is known here: an answer is marked
     # shown only after the launch command itself returned 0. A failed launch leaves it to the next start.
     if rc == 0:
@@ -7862,10 +7995,10 @@ def record_launch(name: str, prompt: str) -> None:
 
 
 def run_launch(name: str, cwd: str, model: str, ctx_args: list, settings: str, prompt: str, fragment: list,
-               t_update: float) -> int:
+               t_update: float, mcp_config: str = "") -> int:
     """Start `claude` for a launch composed by launch_canonical or launch_adhoc, from CWD; its exit
     status. The one place a launch is started, so the two cannot drift."""
-    argv = launch_argv(name, model, ctx_args, settings, prompt)
+    argv = launch_argv(name, model, ctx_args, settings, prompt, mcp_config=mcp_config)
     env = launch_environ(fragment, cwd)
     if env is None:
         return 1
@@ -8216,7 +8349,7 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             err("REFUSED %-24s %s\n" % (name, launch_desc_refusal("not fully declared in the fleet record")))
             refused = 1
             continue
-        why = None if gate_done else launch_problem(name)
+        why = None if gate_done else launch_problem(name, dry)
         if why is not None:
             err("REFUSED %-24s %s\n" % (name, why))
             refused = 1
@@ -8256,6 +8389,10 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             refused = 1
             continue
         if dry == 1:
+            # The server file was judged by launch_problem above, and launch_canonical judges it again.
+            mcp_note = seat_mcp(name, dry)[1]
+            if mcp_note:
+                out(mcp_note)
             out("would start %-20s %s\n" % (name, script))
             if ctx.text:
                 out("  seat lines %s (%d characters)\n" % (ctx.role, len(ctx.text)))
@@ -8392,11 +8529,15 @@ def refuse_listed_init(name: str) -> None:
             "  No handoff was written. Check 'fleet-canonicals status', then run this again." % name)
 
 
-def refuse_unlaunchable_init(name: str) -> None:
+def refuse_unlaunchable_init(name: str, dry: int = 0) -> None:
     """`init --up` ends here, before it writes, for a seat that could not be launched."""
-    why = launch_problem(name)
+    why = launch_problem(name, dry)
     if why is not None:
         die("init: %s\n  No handoff was written and nothing was started." % why)
+    if dry:
+        note = seat_mcp(name, dry)[1]
+        if note:
+            out(note)
 
 
 def cmd_init(args: list) -> int:
@@ -8484,7 +8625,7 @@ def cmd_init(args: list) -> int:
     if dry == 1:
         if up != 0:
             dry_run_note(name)
-            refuse_unlaunchable_init(name)
+            refuse_unlaunchable_init(name, dry)
         out("would init %-21s first-launch handoff in %s\n" % (name, stub_dir()))
         if up != 0:
             out("would start %-20s %s\n" % (name, launch_desc(name)))
@@ -8725,6 +8866,11 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
     why = launch_preflight()
     if why is not None:
         die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why.rstrip("\n"))
+    _mcp, mcp_note, why = seat_mcp(name, dry)
+    if why is not None:
+        die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why)
+    if mcp_note:
+        out(mcp_note)
     # A missing launch folder's update runs here, ahead of every read of the sessions, rows and snapshot: it
     # can take minutes, and nothing read before it may steer the stop.
     update_for_missing_folder(name, dry)
@@ -9204,6 +9350,9 @@ def cmd_resume(args: list) -> int:
     why = compose_settings(name, "/unused")[1]
     if why is not None:
         die("resume: %s" % why.rstrip("\n"))
+    mcp_config, mcp_note, why = seat_mcp(name, dry)
+    if why is not None:
+        die("resume: %s" % why)
     given = bool(prompt)      # --prompt: a person's own words, which a fork must not record as a launch text
     if not prompt:
         prompt = RESUME_PROMPT
@@ -9212,6 +9361,8 @@ def cmd_resume(args: list) -> int:
     prompt += runner_message()
 
     if dry == 1:
+        if mcp_note:
+            out(mcp_note)
         out("would resume %-20s from %s\n" % (name, uuid))
         # Enumerate EVERY row that would be closed, not just the one being forked from. A canonical that has
         # already been resumed by hand carries more than one stale row, and a dry run that names one of them
@@ -9268,7 +9419,7 @@ def cmd_resume(args: list) -> int:
     before_ids = {r.get("id") for r in (before_rows if before_rows is not None else json_rows)
                   if isinstance(r, dict) and r.get("name") == name and isinstance(r.get("id"), str)} | {old_id}
     prompt += blocks_text.rstrip("\n")
-    argv = launch_argv(name, model, ctx.args, settings, prompt, uuid)
+    argv = launch_argv(name, model, ctx.args, settings, prompt, uuid, mcp_config)
     if src_cwd and os.path.isdir(src_cwd):
         cwd, failed = src_cwd, "resume: launch failed for '%s' (from %s)" % (name, src_cwd)
     else:
@@ -9401,8 +9552,14 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
     """The default `resume`: `claude --bg --resume UUID PROMPT`, no other argument, from the row's recorded
     directory. No scratch root, no --settings, no -n, no Remote Control, no context flag and no model: a flag
     of any kind makes Claude Code start a copy with only that flag, and the session keeps its own saved
-    options (model, settings, added directories) when none is given. Done only when a pid record for the row's
+    options (model, settings, added directories) when none is given. A seat that never_woken names is
+    refused first, a dry run included. Done only when a pid record for the row's
     SESSION ID (the listing's rows carry no pid) is alive or began at or after the launch. Nothing is closed here, whatever happens."""
+    why = never_woken(name)
+    if why is not None:
+        err("REFUSED %-24s %s. Nothing was woken, and no message was delivered. %s\n"
+            % (name, why, never_woken_next(name)))
+        return 1
     # Launched from the recorded directory or not at all: the directory selects the project (its CLAUDE.md,
     # its memory store), and a resume from the caller's would bring the seat up reading another project's.
     if not (src_cwd and os.path.isdir(src_cwd)):

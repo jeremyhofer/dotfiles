@@ -81,7 +81,8 @@ that should start only when someone asks sets `canonicalAutostart: false` in its
 - For a stopped seat, `status` and `up` say what to run. They run the handoff gate that `refresh`
   runs, which writes nothing.
   - It passes: `refresh`.
-  - It refuses: `resume`, where there is a transcript to resume.
+  - It refuses: `resume`, where there is a transcript to resume. For a seat with `canonicalMcpConfig` the
+    line names `resume --fork` instead.
   - The pointer is wrong (its file is gone, or a newer handoff exists): the line names the `handoff
     --set` that records the right one.
   - It cannot make its comparison (no session start, document date or transcript): `resume`,
@@ -484,6 +485,38 @@ than the launch directory and its repository root.
 
 `place` reads only this machine's `$FLEET_STATE`. A canonical on a machine where the hub does not
 run is placed by whoever can write a clone of the handoffs repository there, usually the human.
+
+### A seat's own MCP server
+
+A seat's `canonicalMcpConfig` names one MCP server file under `/usr/local/lib/`, such as
+`/usr/local/lib/example-server/server.json`. `up`, `refresh` and `resume --fork` pass it to that seat alone as
+`--mcp-config <path>`, right before `--settings`. `--mcp-config` takes more than one value, and the next option ends
+its list. A seat without the key starts as before.
+
+A launch refuses the file, naming it and the reason, when:
+
+- the file is missing or is not a regular file;
+- the file, or a folder above it up to `/`, is not root's;
+- one of them can be written by group or others;
+- one of them is a symbolic link;
+- the file can't be read, is not valid JSON, or has no `mcpServers` that is an object.
+
+The message names the file and the fault, and quotes none of its content, since such a file can hold a token.
+
+The refusal comes before anything is stopped or started. `refresh` leaves the running seat as it is, and
+`init --up` writes no handoff. A record that can't be read, or a bad value of the key, refuses the start too.
+A dry run inside a sandbox cannot see who owns root's files. It says so, checks the rest, and accepts no other
+owner as root's. `access` does not print the key.
+
+**Such a seat is never woken in place.** A wake passes no flag, so it would not pass the server. `resume`
+refuses and names the start. That is `up` for a seat that the sessions list does not show, else `refresh`,
+which closes the listed row and runs `up`. Where no handoff covers the last sitting, `resume --fork`, from a
+terminal, copies the session with its server. A queued `resume` ends as failed, with the same lines. This rule
+binds this tool alone. It cannot stop Claude Code from resuming a session itself, as when a stopped row is
+opened in the agents view.
+
+Add the key to a seat only when its file is installed, and start the seat with `up` or `refresh` the first
+time.
 
 ### The checkout a seat starts on
 
@@ -1015,7 +1048,8 @@ timer (Linux) or a LaunchAgent (macOS), reads the queue and runs the plain verb,
 pre-flight and handoff gate still apply, and a request is served within about two minutes. It reads
 the sessions list from outside the sandbox, where the list is reliable. `resume` runs
 `fleet-canonicals resume` on the canonical's last session: a flagless `claude --bg --resume <uuid>`
-from the session's recorded directory, which continues the same session id.
+from the session's recorded directory, which continues the same session id. It refuses a seat with
+`canonicalMcpConfig` ("A seat's own MCP server").
 
 The runner cannot tell who wrote a file; a request records who it claims to be from (the calling
 session's name, read from `CLAUDE_CODE_SESSION_ID` and the status-line usage file, else `--as`), so

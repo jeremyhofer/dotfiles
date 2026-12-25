@@ -37,7 +37,8 @@ measured on one self-refresh (2026-12-07).
 
 - **`resume`** runs `fleet-canonicals resume <name>` (the wake in place, `lifecycle-verbs.md`) on the canonical's
   last session, for a session that stopped without parking; `up` starts a fresh one from its
-  handoff. `--message` (or `--message-file`; at most 40 lines and 6,000 characters) is accepted on it as on `up` and
+  handoff. A queued `resume` of a seat with `canonicalMcpConfig` fails and names the request to make instead.
+  `--message` (or `--message-file`; at most 40 lines and 6,000 characters) is accepted on it as on `up` and
   `refresh`. On `up` and `refresh` it is an order the seat sees above its handoff and does first; on `resume` it follows
   the woken session's prompt.
   A session the list still shows, in any state (an idle stop often leaves one `blocked`), is

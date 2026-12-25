@@ -1,0 +1,665 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = ["pytest==8.4.2"]
+# ///
+"""Tests for `canonicalMcpConfig`, the server file a seat's launch passes to `claude --mcp-config`: what
+fleet-decl refuses in the record, what `fleet-canonicals` refuses of the file, where the flag stands in the
+launch, and that such a seat is never woken in place.
+
+Run: python3 tests/apply-suites.py run suite-fleet-canonicals-mcp
+ or: uv run --script tests/test-fleet-canonicals-mcp.py [-k <pattern>]
+
+No test can write under /usr/local/lib or own a file as root. A folder under the case's tmp_path stands
+for `/`: the file checks take the expected owner and the `lstat` to use as arguments. The process cases run
+the real tool through a wrapper that hands it those two, in the fixtures of tests/test-fleet-canonicals.py.
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+BIN = HERE.parent / "private_dot_local/bin"
+
+
+def _load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+T = _load("tests_fleet_canonicals_for_mcp", HERE / "test-fleet-canonicals.py")
+world, fx, leak, rs, gate = T.world, T.fx, T.leak, T.rs, T.gate
+REAL_TOOL = T.TOOL
+
+SERVER = "/usr/local/lib/example-server/server.json"
+FOLDER = "/usr/local/lib/example-server"
+KEY = "    canonicalMcpConfig: %s\n"
+FOREIGN = 65534         # what root's files show as inside a sandbox
+
+
+def tree(base):
+    """BASE as `/`, holding SERVER, every folder 0755 and the file 0644."""
+    base.mkdir()
+    base.chmod(0o755)
+    folder = base
+    for part in SERVER[1:].split("/")[:-1]:
+        folder = folder / part
+        folder.mkdir()
+        folder.chmod(0o755)
+    f = folder / "server.json"
+    f.write_text('{"mcpServers": {}}\n')
+    f.chmod(0o644)
+    return base
+
+
+def under(base, logical):
+    return Path(str(base) + logical)
+
+
+def lstat_in(base, foreign=()):
+    """`os.lstat` with BASE as `/`; a path in FOREIGN shows another owner."""
+    def lstat(at):
+        st = os.lstat(str(base) + at)
+        if at in foreign:
+            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=FOREIGN)
+        return st
+    return lstat
+
+
+def read_in(base):
+    """The reader of `mcp_file_problem` with BASE as `/`."""
+    def read(at):
+        with open(str(base) + at, "rb") as fh:
+            return fh.read()
+    return read
+
+
+def holding(data):
+    return lambda base: under(base, SERVER).write_bytes(data)
+
+
+def relink(base, logical):
+    """Put a link where LOGICAL is, pointing at what was there."""
+    p = under(base, logical)
+    moved = p.with_name(p.name + "-real")
+    p.rename(moved)
+    p.symlink_to(moved.name)
+
+
+def replace_with_folder(base):
+    under(base, SERVER).unlink()
+    under(base, SERVER).mkdir(mode=0o755)
+
+
+# Each fault of the file or a folder above it: what breaks it, and the words the refusal gives.
+FAULTS = {
+    "the file is missing": (lambda b: under(b, SERVER).unlink(), "it is missing"),
+    "a folder is missing": (lambda b: shutil.rmtree(under(b, FOLDER)), "the folder %s above it is missing" % FOLDER),
+    "not a regular file": (replace_with_folder, "it is not a regular file"),
+    "the file writable by group": (lambda b: under(b, SERVER).chmod(0o664), "it can be written by group or others"),
+    "the file writable by others": (lambda b: under(b, SERVER).chmod(0o646), "it can be written by group or others"),
+    "a folder writable by group": (lambda b: under(b, FOLDER).chmod(0o775),
+                                   "the folder %s above it can be written by group or others" % FOLDER),
+    "a far folder writable by others": (lambda b: under(b, "/usr").chmod(0o757),
+                                        "the folder /usr above it can be written by group or others"),
+    "/ writable by others": (lambda b: b.chmod(0o757), "the folder / above it can be written by group or others"),
+    "the file is a link": (lambda b: relink(b, SERVER), "it is a symbolic link"),
+    "a folder is a link": (lambda b: relink(b, "/usr/local/lib"),
+                           "the folder /usr/local/lib above it is a symbolic link"),
+    "the file cannot be read": (lambda b: under(b, SERVER).chmod(0o000), "it cannot be read (Permission denied)"),
+    "not JSON": (holding(b'{"mcpServers": {}'), "it is not valid JSON (line 1, column "),
+    "not UTF-8": (holding(b'{"mcpServers": {"\xff": {}}}'), "it is not valid JSON (it is not UTF-8 text)"),
+    # Deep enough that json raises RecursionError: at 100,000 it still reads to the end and says where.
+    "nested too deeply": (holding(b"[" * 1000000), "(nested too deeply)"),
+    "a number too long to read": (holding(b'{"mcpServers": {}, "n": ' + b"1" * 5000 + b"}"), "it is not valid JSON"),
+    "no mcpServers": (holding(b'{"servers": {}}'), "it has no `mcpServers` that is an object"),
+    "mcpServers a list": (holding(b'{"mcpServers": []}'), "it has no `mcpServers` that is an object"),
+    "mcpServers null": (holding(b'{"mcpServers": null}'), "it has no `mcpServers` that is an object"),
+    "not an object": (holding(b'["mcpServers"]'), "it has no `mcpServers` that is an object"),
+}
+
+
+@pytest.fixture(scope="module")
+def fc():
+    return _load("fc_mcp_unit", REAL_TOOL)
+
+
+# ---- the file the launch looks at ----------------------------------------------------------------------
+
+def test_a_file_that_passes_every_check_is_accepted(fc, tmp_path):
+    base = tree(tmp_path / "root")
+    assert fc.mcp_file_problem(SERVER, os.getuid(), lstat_in(base), read_in(base)) == ""
+
+
+@pytest.mark.parametrize("fault", sorted(FAULTS))
+def test_each_fault_of_the_file_is_refused_and_named(fc, tmp_path, fault):
+    base = tree(tmp_path / "root")
+    breaks, words = FAULTS[fault]
+    breaks(base)
+    why = fc.mcp_file_problem(SERVER, os.getuid(), lstat_in(base), read_in(base))
+    assert why.startswith("the MCP server file %s cannot be used: " % SERVER) and words in why, why
+
+
+@pytest.mark.parametrize("at", [SERVER, "/usr/local", "/"])
+def test_another_owner_of_the_file_or_a_folder_is_refused(fc, tmp_path, at):
+    base = tree(tmp_path / "root")
+    why = fc.mcp_file_problem(SERVER, os.getuid(), lstat_in(base, foreign=(at,)))
+    what = "it" if at == SERVER else "the folder %s above it" % at
+    assert "%s is owned by uid %d, not by uid %d" % (what, FOREIGN, os.getuid()) in why, why
+
+
+@pytest.mark.parametrize("data", [b'{"token": "planted-token"', b'{"token": "planted-token"}',
+                                  b'"planted-token"', b'{"mcpServers": "planted-token"}',
+                                  b'{"planted-token": \xff}'])
+def test_a_refusal_prints_none_of_the_files_content(fc, tmp_path, data):
+    base = tree(tmp_path / "root")
+    holding(data)(base)
+    why = fc.mcp_file_problem(SERVER, os.getuid(), lstat_in(base), read_in(base))
+    assert why and "planted" not in why and "token" not in why and "0xff" not in why, why
+
+
+def test_a_relative_path_is_refused_at_the_launch_too(fc):
+    assert "not an absolute path" in fc.mcp_file_problem("server.json", os.getuid())
+
+
+def test_an_unchecked_owner_leaves_every_other_check(fc, tmp_path):
+    base = tree(tmp_path / "root")
+    assert fc.mcp_file_problem(SERVER, None, lstat_in(base, foreign=(SERVER, "/")), read_in(base)) == ""
+    under(base, SERVER).chmod(0o666)
+    assert "written by group or others" in fc.mcp_file_problem(SERVER, None, lstat_in(base))
+
+
+def _decl(answer):
+    return lambda *args, **kw: answer
+
+
+@pytest.mark.parametrize("sandbox,dry,owner,noted", [
+    (False, 0, 0, False), (False, 1, 0, False), (True, 0, 0, False), (True, 1, None, True)])
+def test_the_owner_asked_for_is_roots_except_in_a_sandboxed_dry_run(fc, monkeypatch, sandbox, dry, owner, noted):
+    asked = []
+    monkeypatch.setattr(fc, "DECL", _decl((0, SERVER + "\n")))
+    monkeypatch.setattr(fc, "in_sandbox", lambda: sandbox)
+    monkeypatch.setattr(fc, "mcp_file_problem", lambda path, who, *a: asked.append((path, who)) or "")
+    path, note, why = fc.seat_mcp("one-canonical", dry)
+    assert (path, why, asked) == (SERVER, None, [(SERVER, owner)]), (path, why, asked)
+    assert ("can't check here who owns" in note) is noted and (SERVER in note) is noted, note
+
+
+@pytest.mark.parametrize("status", [2, 127])
+def test_a_record_that_cannot_be_read_refuses_the_start_and_the_wake(fc, monkeypatch, status):
+    monkeypatch.setattr(fc, "DECL", _decl((status, "")))
+    path, _note, why = fc.seat_mcp("one-canonical")
+    assert path is None and "canonicalMcpConfig" in why and "exit %d" % status in why, (path, why)
+    assert "canonicalMcpConfig" in (fc.never_woken("one-canonical") or ""), "the wake was not held"
+
+
+def test_a_seat_without_the_key_gets_no_path_and_may_be_woken(fc, monkeypatch):
+    monkeypatch.setattr(fc, "DECL", _decl((1, "")))
+    assert fc.seat_mcp("one-canonical") == ("", "", None)
+    assert fc.never_woken("one-canonical") is None
+
+
+def test_the_launch_itself_judges_the_file_again(fc, monkeypatch, tmp_path):
+    """Every launch passes launch_canonical, whatever a caller checked before it."""
+    launched = []
+    monkeypatch.setattr(fc, "launch_refusal", lambda: None)
+    monkeypatch.setattr(fc, "read_launch_env", lambda: ([], None))
+    monkeypatch.setattr(fc, "DECL", _decl((0, "x\n")))
+    monkeypatch.setattr(fc, "runner_override_parts", lambda: {})
+    monkeypatch.setattr(fc, "runner_message_parts", lambda: ("", ""))
+    monkeypatch.setattr(fc, "resolve_handoff", lambda name: ("/handoff.md", None))
+    monkeypatch.setattr(fc, "prepare_context", lambda name: (types.SimpleNamespace(write=lambda: None, note="", args=[]), None))
+    monkeypatch.setattr(fc, "start_blocks", lambda name: ("", []))
+    monkeypatch.setattr(fc, "new_tmproot", lambda name: str(tmp_path / "scratch"))
+    monkeypatch.setattr(fc, "compose_settings", lambda name, root: ("{}", None))
+    monkeypatch.setattr(fc, "apply_override_settings", lambda settings, ov: settings)
+    monkeypatch.setattr(fc, "make_request_folder", lambda name: None)
+    monkeypatch.setattr(fc, "record_tmproot", lambda name, root: True)
+    monkeypatch.setattr(fc, "update_checkout", lambda *a: None)
+    monkeypatch.setattr(fc, "run_launch", lambda *a: launched.append(a) or 0)
+    monkeypatch.setattr(fc, "seat_mcp", lambda name, dry=0: (None, "", "no server file"))
+    assert fc.launch_canonical("one-canonical") == 1 and launched == []
+    monkeypatch.setattr(fc, "seat_mcp", lambda name, dry=0: (SERVER, "", None))      # the control
+    assert fc.launch_canonical("one-canonical") == 0 and launched[0][-1] == SERVER
+
+
+# ---- where the flag stands -----------------------------------------------------------------------------
+
+def _argv(fc, monkeypatch, resume_uuid=None, mcp=""):
+    monkeypatch.setattr(fc, "remote_control_args", lambda name: ["--remote-control", name])
+    monkeypatch.setattr(fc, "standing_stops", lambda name: "")
+    return fc.launch_argv("n", "fable", ["--ctx", "f"], "{}", "the prompt", resume_uuid, mcp)
+
+
+def test_a_seat_without_the_key_starts_with_the_argv_of_before(fc, monkeypatch):
+    assert _argv(fc, monkeypatch) == ["--bg", "-n", "n", "--remote-control", "n", "--model", "fable",
+                                      "--ctx", "f", "--settings", "{}", "the prompt"]
+    assert _argv(fc, monkeypatch, "u") == ["--bg", "-n", "n", "--remote-control", "n", "--model", "fable",
+                                           "--resume", "u", "--ctx", "f", "--settings", "{}", "the prompt"]
+
+
+def test_a_start_and_a_fork_pass_the_same_server_right_before_the_settings(fc, monkeypatch):
+    for uuid in (None, "u"):
+        argv, plain = _argv(fc, monkeypatch, uuid, SERVER), _argv(fc, monkeypatch, uuid)
+        i = argv.index("--mcp-config")
+        assert argv[i:i + 3] == ["--mcp-config", SERVER, "--settings"], argv
+        assert argv[:i] + argv[i + 2:] == plain, argv
+        # --mcp-config takes several values: an option right after the path ends its list.
+        assert argv.count("--mcp-config") == 1 and argv[i + 2].startswith("--"), argv
+
+
+# ---- what fleet-decl refuses in the record -------------------------------------------------------------
+
+SEAT = """projects:
+  a:
+    scope: internal/a
+    leakPolicy: private
+    canonical: a-seat
+    canonicalIdentity: x
+    canonicalLaunchDir: internal/a
+    canonicalLaunchModel: opus
+    canonicalMachines: [one]
+%s"""
+BAD_VALUES = {
+    "relative": ("usr/local/lib/x/server.json", "is a relative path"),
+    "another folder": ("/etc/x/server.json", "is not under /usr/local/lib/"),
+    "a folder with a longer name": ("/usr/local/libexec/server.json", "is not under /usr/local/lib/"),
+    "climbs out": ("/usr/local/lib/../share/server.json", "has a .. part"),
+    "a . part": ("/usr/local/lib/./server.json", "has an empty or . part"),
+    "an empty part": ("/usr/local/lib//server.json", "has an empty or . part"),
+    "a trailing slash": ("/usr/local/lib/x/", "has an empty or . part"),
+    "a newline": ('"/usr/local/lib/x\\ny"', "has a character that does not print"),
+    "null": ("null", "is not a string"),
+    "a tilde": ("~", "is not a string"),
+    "nothing": ('""', "is empty"),
+    "a list": ("[/usr/local/lib/x/server.json]", "is not a string"),
+    "a number": ("3", "is not a string"),
+}
+
+
+def decl(tmp_path, text):
+    """(the fleet-decl module reading a record of TEXT, a function that runs it: (status, stdout, stderr))."""
+    mod = _load("fd_mcp", BIN / "executable_fleet-decl")
+    record = tmp_path / "mani.yaml"
+    record.write_text(text)
+    mod.RECORD = str(record)
+    said = []
+    mod.say_err = said.append
+
+    def run(*args):
+        del mod.OUT[:], said[:]
+        try:
+            mod.run(list(args))
+            rc = 0
+        except mod.Exit as e:
+            rc = e.code
+        return rc, "".join(mod.OUT), "".join(said)
+    return mod, run
+
+
+def test_a_good_value_reads_and_the_record_is_clean(tmp_path):
+    _mod, run = decl(tmp_path, SEAT % (KEY % SERVER))
+    assert run("--canonical", "a-seat", "canonicalMcpConfig")[:2] == (0, SERVER + "\n")
+    assert run("--check")[:2] == (0, "fleet-decl: record is clean.\n")
+
+
+def test_a_seat_without_the_key_reads_as_not_declared(tmp_path):
+    _mod, run = decl(tmp_path, SEAT % "")
+    assert run("--canonical", "a-seat", "canonicalMcpConfig")[:2] == (1, "")
+
+
+@pytest.mark.parametrize("case", sorted(BAD_VALUES))
+def test_a_bad_value_is_a_finding_and_is_refused_when_read(tmp_path, case):
+    value, words = BAD_VALUES[case]
+    _mod, run = decl(tmp_path, SEAT % (KEY % value))
+    rc, out, _err = run("--check")
+    assert rc == 1 and out.startswith("[canonicalMcpConfig-value] a: ") and words in out and out.count("\n") == 1, out
+    rc, out, err = run("--canonical", "a-seat", "canonicalMcpConfig")
+    assert (rc, out) == (2, "") and words in err, (rc, out, err)
+
+
+@pytest.mark.parametrize("linked", [SERVER, FOLDER, "/usr/local"])
+def test_a_link_in_the_path_as_written_is_refused(tmp_path, linked):
+    base = tree(tmp_path / "root")
+    mod, run = decl(tmp_path, SEAT % (KEY % SERVER))
+    mod.LSTAT = lstat_in(base)
+    assert run("--check")[0] == 0            # the control
+    relink(base, linked)
+    rc, out, _err = run("--check")
+    assert rc == 1 and "goes through a link (%s)" % linked in out, out
+    assert run("--canonical", "a-seat", "canonicalMcpConfig")[0] == 2
+
+
+def test_a_file_that_is_not_on_this_machine_passes_the_record(tmp_path):
+    base = tree(tmp_path / "root")
+    shutil.rmtree(under(base, "/usr/local"))
+    mod, run = decl(tmp_path, SEAT % (KEY % SERVER))
+    mod.LSTAT = lstat_in(base)
+    assert run("--check")[0] == 0
+    assert run("--canonical", "a-seat", "canonicalMcpConfig")[0] == 0
+
+
+def test_a_path_that_cannot_be_looked_at_is_refused(tmp_path):
+    mod, run = decl(tmp_path, SEAT % (KEY % SERVER))
+
+    def denied(at):
+        raise PermissionError(13, "Permission denied")
+    mod.LSTAT = denied
+    rc, out, _err = run("--check")
+    assert rc == 1 and "cannot be looked at" in out, out
+
+
+def test_the_defaults_block_supplies_no_server(tmp_path):
+    _mod, run = decl(tmp_path, "canonicalDefaults:\n  canonicalMcpConfig: %s\n%s" % (SERVER, SEAT % ""))
+    assert run("--canonical", "a-seat", "canonicalMcpConfig")[:2] == (1, "")
+    rc, out, _err = run("--check")
+    assert rc == 1 and "[canonicalDefaults-key] canonicalDefaults.canonicalMcpConfig " in out, out
+
+
+# ---- the real tool, as a process -----------------------------------------------------------------------
+
+WRAPPER = """#!%s
+import importlib.machinery, importlib.util, os, sys, types
+
+tool = os.environ["TEST_MCP_TOOL"]
+loader = importlib.machinery.SourceFileLoader("fc_mcp_wrapped", tool)
+fc = importlib.util.module_from_spec(importlib.util.spec_from_loader("fc_mcp_wrapped", loader))
+sys.argv[0] = tool
+loader.exec_module(fc)
+real, root = fc.mcp_file_problem, os.environ["TEST_MCP_ROOT"]
+# "foreign": every path shows another owner. "sandbox": that, and the check runs inside a sandbox.
+mode = os.environ.get("TEST_MCP_MODE", "")
+
+
+def lstat(at):
+    st = os.lstat(root + at)
+    return types.SimpleNamespace(st_mode=st.st_mode, st_uid=65534) if mode else st
+
+
+
+
+def read(at):
+    with open(root + at, "rb") as fh:
+        return fh.read()
+
+
+fc.mcp_file_problem = lambda path, owner: real(path, None if owner is None else os.getuid(), lstat, read)
+if mode == "sandbox":
+    seat_mcp = fc.seat_mcp
+
+    def in_a_sandbox(*args):
+        was, fc.in_sandbox = fc.in_sandbox, lambda: True
+        try:
+            return seat_mcp(*args)
+        finally:
+            fc.in_sandbox = was
+
+    fc.seat_mcp = in_a_sandbox
+sys.exit(fc.main(sys.argv[1:]))
+"""
+
+
+@pytest.fixture
+def base(fx, monkeypatch):
+    """The stand-in `/` the wrapped tool looks in; every run of the case's fixtures goes through the wrapper."""
+    root = tree(fx.T / "mcproot")
+    wrapper = fx.T / "mcp-wrapper"
+    wrapper.write_text(WRAPPER % sys.executable)
+    wrapper.chmod(0o755)
+    fx.env.update({"TEST_MCP_TOOL": str(REAL_TOOL), "TEST_MCP_ROOT": str(root)})
+    monkeypatch.setattr(T, "TOOL", wrapper)
+    return root
+
+
+def give(record, seat, value=SERVER):
+    """Add the key to SEAT in the record file."""
+    text = record.read_text()
+    line = "    canonical: %s\n" % seat
+    assert line in text
+    record.write_text(text.replace(line, line + KEY % value))
+
+
+def up(leak, *args, env=None):
+    (leak.dir / "args.log").write_text("")
+    return leak.up(*args, env=env)
+
+
+def one_start(leak):
+    """one-canonical's launch line, its scratch root blanked."""
+    lines = [l for l in leak.args_log().split("\n") if "-n one-canonical " in l]
+    assert len(lines) == 1, leak.args_log()
+    return re.sub(r'("CLAUDE_CODE_TMPDIR":)"[^"]*"', r'\1"ROOT"', lines[0])
+
+
+def test_up_passes_the_file_and_nothing_else_changes(fx, leak, base):
+    r = up(leak, "up", "one-canonical")
+    assert r.rc == 0, r
+    before = one_start(leak)
+    assert "--mcp-config" not in before
+    give(leak.rec, "one-canonical")
+    r = up(leak, "up", "one-canonical")
+    assert r.rc == 0, r
+    after = one_start(leak)
+    assert "--mcp-config %s --settings {" % SERVER in after, after
+    assert after.replace("--mcp-config %s " % SERVER, "") == before
+
+
+def test_no_other_seat_gets_the_server(fx, leak, base):
+    give(leak.rec, "one-canonical")
+    r = up(leak, "up")
+    assert r.rc == 0, r
+    lines = [l for l in leak.args_log().split("\n") if l]
+    assert len(lines) == 3 and [("--mcp-config" in l) for l in lines].count(True) == 1, lines
+
+
+@pytest.mark.parametrize("args", [("up", "one-canonical"), ("up", "--dry-run", "one-canonical")])
+@pytest.mark.parametrize("fault", ["the file is missing", "a folder writable by group", "a folder is a link",
+                                   "the file cannot be read", "not JSON", "no mcpServers"])
+def test_up_refuses_a_file_it_cannot_use(fx, leak, base, args, fault):
+    give(leak.rec, "one-canonical")
+    breaks, words = FAULTS[fault]
+    breaks(base)
+    r = up(leak, *args)
+    assert r.rc != 0 and leak.args_log() == "" and "would start" not in r.out, r
+    assert "one-canonical" in r.out and SERVER in r.out and words in r.out, r
+
+
+def test_the_unwrapped_tool_refuses_a_file_that_is_not_there(fx, leak):
+    missing = "/usr/local/lib/example-server-that-is-not-installed/server.json"
+    give(leak.rec, "one-canonical", missing)
+    r = up(leak, "up", "one-canonical")
+    # The real `/` is looked at here. In a sandbox root's folders show another owner, and that refuses first.
+    other = any(os.lstat(at).st_uid != 0 for at in ("/", "/usr", "/usr/local", "/usr/local/lib"))
+    words = "not by root" if other else "is missing"
+    assert r.rc != 0 and leak.args_log() == "" and missing in r.out and words in r.out, r
+
+
+@pytest.mark.parametrize("value", ["server.json", "null", '""'])
+def test_up_refuses_a_bad_value_of_the_key(fx, leak, base, value):
+    give(leak.rec, "one-canonical", value)
+    r = up(leak, "up", "one-canonical")
+    assert r.rc != 0 and leak.args_log() == "" and "canonicalMcpConfig" in r.out, r
+
+
+def test_a_refused_up_with_a_stub_leaves_the_handoff(fx, leak, base):
+    give(leak.rec, "one-canonical")
+    FAULTS["the file is missing"][0](base)
+    before = {p.name: p.read_bytes() for p in leak.st.iterdir() if p.is_file()}
+    r = up(leak, "up", "--stub", "nothing to hand over", "one-canonical")
+    assert r.rc != 0 and SERVER in r.out, r
+    assert {p.name: p.read_bytes() for p in leak.st.iterdir() if p.is_file()} == before
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_another_owner_refuses_a_start_and_a_dry_run_outside_a_sandbox(fx, leak, base, dry):
+    give(leak.rec, "one-canonical")
+    r = up(leak, "up", *dry, "one-canonical", env={"TEST_MCP_MODE": "foreign"})
+    assert r.rc != 0 and leak.args_log() == "" and "owned by uid %d" % FOREIGN in r.out, r
+
+
+def test_a_sandboxed_dry_run_says_it_cannot_check_the_owner(fx, leak, base):
+    give(leak.rec, "one-canonical")
+    r = up(leak, "up", "--dry-run", "one-canonical", env={"TEST_MCP_MODE": "sandbox"})
+    assert r.rc == 0 and "can't check here who owns" in r.out and "would start" in r.out, r
+    assert "owned by uid" not in r.out and leak.args_log() == "", r
+
+
+def test_resume_at_refuses_the_seat_with_a_bad_file_and_starts_the_others(fx, leak, base):
+    give(leak.rec, "one-canonical")
+    FAULTS["the file is missing"][0](base)
+    r = up(leak, "resume-at", "--at", T.at_wall_clock(fx.now - 3600))
+    lines = [l for l in leak.args_log().split("\n") if l]
+    assert r.rc != 0 and len(lines) == 2 and not any("-n one-canonical " in l for l in lines), (r, lines)
+    assert SERVER in r.out, r
+
+
+def test_resume_at_passes_the_file(fx, leak, base):
+    give(leak.rec, "one-canonical")
+    r = up(leak, "resume-at", "--at", T.at_wall_clock(fx.now - 3600))
+    assert r.rc == 0 and "--mcp-config %s --settings " % SERVER in one_start(leak), r
+
+
+def add_new_seat(leak):
+    (leak.dir / "four").mkdir()
+    leak.rec.write_text(leak.rec.read_text() + T.seat_yaml("four", "four", "four-canonical", "four", "fable",
+                                                           "    leakPolicy: private\n" + KEY % SERVER))
+
+
+def test_init_up_writes_nothing_for_a_file_it_cannot_use(fx, leak, base):
+    add_new_seat(leak)
+    FAULTS["the file is missing"][0](base)
+    r = up(leak, "init", "--up", "four-canonical")
+    assert r.rc != 0 and leak.args_log() == "" and SERVER in r.out and "No handoff was written" in r.out, r
+    assert not list(leak.st.glob("four-canonical*"))
+
+
+def test_init_up_passes_the_file(fx, leak, base):
+    add_new_seat(leak)
+    r = up(leak, "init", "--up", "four-canonical")
+    assert r.rc == 0 and "--mcp-config %s --settings " % SERVER in leak.args_log(), r
+
+
+def test_a_sandboxed_dry_run_of_init_up_says_the_same(fx, leak, base):
+    add_new_seat(leak)
+    r = up(leak, "init", "--up", "--dry-run", "four-canonical", env={"TEST_MCP_MODE": "sandbox"})
+    assert r.rc == 0 and "can't check here who owns" in r.out and "would start" in r.out, r
+
+
+@pytest.mark.parametrize("fault,words", [("the file is missing", "it is missing"),
+                                         ("a bad value", "canonicalMcpConfig")])
+def test_refresh_refuses_before_it_stops_the_seat(fx, gate, base, fault, words):
+    gate.set_ptr(gate.now)
+    give(fx.T / "rec.yaml", "zeta-canonical", "server.json" if fault == "a bad value" else SERVER)
+    if fault != "a bad value":
+        FAULTS[fault][0](base)
+    r = gate.zfc("refresh", "zeta-canonical", "--force", "why")
+    assert r.rc != 0 and "Refusing to stop" in r.out and words in r.out, r
+    assert "stopping" not in r.out and fx.launches() == "", r
+
+
+@pytest.mark.parametrize("env,noted", [({}, False), ({"TEST_MCP_MODE": "sandbox"}, True)])
+def test_a_refresh_dry_run_with_the_file(fx, gate, base, env, noted):
+    gate.set_ptr(gate.now)
+    give(fx.T / "rec.yaml", "zeta-canonical")
+    r = gate.zfc("refresh", "zeta-canonical", "--force", "why", "--dry-run", env=env)
+    assert r.rc == 0 and "would start" in r.out and ("can't check here who owns" in r.out) is noted, r
+
+
+def forks(rs):
+    return [c for c in rs.calls() if c.startswith("fork:")]
+
+
+def test_a_fork_passes_the_file_right_before_the_settings(fx, rs, base):
+    give(rs.leak.rec, "one-canonical")
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork")
+    assert r.rc == 0 and len(forks(rs)) == 1, (r, rs.calls())
+    assert "--mcp-config %s --settings {" % SERVER in forks(rs)[0], forks(rs)
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+@pytest.mark.parametrize("fault", ["the file is missing", "not JSON"])
+def test_a_fork_with_a_bad_file_starts_and_closes_nothing(fx, rs, base, dry, fault):
+    give(rs.leak.rec, "one-canonical")
+    FAULTS[fault][0](base)
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork", *dry)
+    assert r.rc != 0 and rs.calls() == [] and SERVER in r.out, (r, rs.calls())
+
+
+def test_a_sandboxed_fork_dry_run_says_it_cannot_check_the_owner(fx, rs, base):
+    give(rs.leak.rec, "one-canonical")
+    r = rs.run("--fork", "--dry-run", env={"TEST_MCP_MODE": "sandbox"})
+    assert r.rc == 0 and "can't check here who owns" in r.out and "would resume" in r.out, r
+
+
+# ---- never woken in place ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_a_listed_seat_with_a_server_is_not_woken_and_refresh_is_named(fx, rs, dry):
+    give(rs.leak.rec, "one-canonical")
+    r = rs.run(*dry)
+    assert r.rc == 1 and rs.calls() == [] and "would wake" not in r.out, (r, rs.calls())
+    assert "never woken in place" in r.out and "Start it with: fleet-canonicals refresh one-canonical." in r.out, r
+    assert "resume one-canonical --fork" in r.out, r
+
+
+def test_an_unlisted_seat_with_a_server_is_told_up(fx, rs):
+    give(rs.leak.rec, "one-canonical")
+    rs.listing([], [rs.row("a1a1a1a1", None, 2000)])
+    r = rs.run()
+    assert r.rc == 1 and rs.calls() == [], (r, rs.calls())
+    assert "Start it with: fleet-canonicals up one-canonical." in r.out, r
+
+
+def test_the_request_runners_resume_names_the_request(fx, rs):
+    give(rs.leak.rec, "one-canonical")
+    r = rs.run(env={"FLEET_VERB_FROM_RUNNER": "1"})
+    assert r.rc == 1 and rs.calls() == [], (r, rs.calls())
+    assert "fleet-canonicals request refresh one-canonical --reason" in r.out, r
+
+
+def test_a_bad_value_holds_the_wake(fx, rs):
+    give(rs.leak.rec, "one-canonical", "server.json")
+    r = rs.run()
+    assert r.rc == 1 and rs.calls() == [] and "canonicalMcpConfig" in r.out, (r, rs.calls())
+
+
+def test_a_seat_without_a_server_is_still_woken(fx, rs):
+    give(rs.leak.rec, "two-canonical")       # another seat's key holds nothing here
+    rs.arm(rs.after_wake())
+    r = rs.run()
+    assert r.rc == 0 and len(rs.calls()) == 1 and rs.calls()[0].startswith("wake: --bg --resume "), (r, rs.calls())
+
+
+@pytest.mark.parametrize("answer,want", [((1, ""), "fleet-canonicals resume one-canonical"),
+                                         ((0, SERVER + "\n"), "fleet-canonicals resume one-canonical --fork")])
+def test_a_stopped_seats_advice_never_names_a_wake_it_would_refuse(fc, monkeypatch, answer, want):
+    monkeypatch.setattr(fc, "DECL", _decl(answer))
+    monkeypatch.setattr(fc, "in_sandbox", lambda: False)
+    monkeypatch.setattr(fc, "advice_rows", lambda: [])
+    monkeypatch.setattr(fc, "live_holder_ids", lambda name: "1 a1")
+    monkeypatch.setattr(fc, "newest_id", lambda rows, name, exclude=None: "a1")
+    monkeypatch.setattr(fc, "transcript_uuid_for", lambda prefix: "u")
+    monkeypatch.setattr(fc, "capture_both", lambda *a: ("", 1))          # the refresh gate refuses
+    assert fc.stopped_next("one-canonical", []) == "resume it: " + want
+
+
+def test_a_refresh_with_no_handoff_names_the_fork(fx, gate, base):
+    give(fx.T / "rec.yaml", "zeta-canonical")
+    r = gate.zfc("refresh", "zeta-canonical", "--dry-run")
+    assert r.rc != 0 and "fleet-canonicals resume zeta-canonical --fork" in r.out, r
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))

@@ -35,6 +35,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
       session unseen; a fork leaves it listed and says it may be running. A fork shows the
       seat's unseen answers (asks) and its open disputed questions in its start text but
       never marks an answer shown; the next start does.
+      A seat with `canonicalMcpConfig` in the fleet record is never woken in place, since a
+      wake passes no --mcp-config: the wake is refused, a dry run too, and the line names `up`,
+      or `refresh` where the sessions list still shows the seat. --fork passes the file.
       FLEET_RESUME_WAIT (seconds) overrides how long either path waits for the result.
 
   list              every canonical the fleet record declares, with what it owns and where it
@@ -113,7 +116,14 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     worktree.bgIsolation by every start, `refresh` and `resume --fork`, over
                     the launch file's own value; another value, or a record that can't be read,
                     refuses the start, and `access` with it. A YAML null reads as not set. `access` does not
-                    print it. A canonical autostarts
+                    print it. A seat's `canonicalMcpConfig`, the path of an MCP server file under
+                    /usr/local/lib/, is passed as `--mcp-config <path>` right before --settings by the
+                    same three. A start is refused, before anything is stopped or started, when the
+                    file is missing or not a regular file, when it or a folder above it is not root's,
+                    can be written by group or others, or is a symbolic link, when it can't be read, is not
+                    valid JSON or has no `mcpServers` object (none of its content is printed), and when the
+                    record can't be read or holds another value. A dry run in a sandbox says it can't check
+                    the owner there. The first start with the key is an `up`. A canonical autostarts
                     unless its `canonicalAutostart` in the fleet record, or else the config's
                     `autostart-default`, is false. Nothing that acts on seats without naming
                     them (a bare `up`, `resume-at`) starts one that does not. An unknown name
