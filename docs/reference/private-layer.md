@@ -1517,6 +1517,329 @@ applying.
 | `hook-doctor check` | after configuring the guard | each configured git hook is live, and the guard refuses a planted marker |
 | `chezmoi diff`, `chezmoi-overlay diff` | before applying | what an apply would change |
 
+### Seeing each point at work
+
+The checks above say whether a layer is complete. These say whether the base reads each of 21
+configuration points on this machine. The 21 are a choice, not every point that the base reads.
+[`architecture.md`](architecture.md#seams-how-a-domain-plugs-in) lists the rest.
+
+Each check is of one kind:
+
+- **A command:** one read-only command.
+- **A small try:** commands that write only in a temporary folder that they make, then delete it.
+- **A session:** a question to a new Claude Code session.
+
+Each check reads what is deployed, so apply both layers first. Run it in a terminal outside the
+sandbox. The examples are invented. Where an entry says **private**, don't paste its output anywhere
+public.
+
+#### The blocks to paste
+
+The 15 commands, in four blocks. A block judges nothing: compare each output with its entry below. A
+name with nothing under it means that the command printed nothing.
+
+The output of this block is private.
+
+```sh
+echo '## startFileGoal'
+grep '^4\. ' ~/.claude/CLAUDE.md
+echo '## startFileDecisionsDir'
+grep -A1 'Then search the ones that cover every project' ~/.claude/CLAUDE.md
+echo '## startFileOwnReposDir'
+grep -A3 '^14\. ' ~/.claude/CLAUDE.md
+echo '## startFileMemoryOff'
+grep '^33\. ' ~/.claude/CLAUDE.md
+echo '## startFileSkip'
+echo $(grep -o '^[0-9]*\.' ~/.claude/CLAUDE.md)
+echo '## startFileImport'
+grep -c '^@.*/\.dotlocal/claude/CLAUDE\.md$' ~/.claude/CLAUDE.md
+```
+
+The output of this block holds no private value.
+
+```sh
+echo '## skipSkills'
+chezmoi ignored | grep '^\.claude/skills/'
+echo '## claudeWorktrees'
+cat ~/.config/worktrunk/worktree-dir
+echo
+echo '## settings-declared'
+bash ~/.dotlocal/claude/settings-declared | jq --slurpfile live ~/.claude/settings.json '(.declared // {}) as $d | $live[0] | contains($d)'
+echo '## context-budget'
+context-footprint | grep -E '^ +budget'
+```
+
+The output of this block is private.
+
+```sh
+echo '## fleet-canonicals/config'
+fleet-slot status | grep '^arbiter'
+echo '## canonical entries'
+fleet-canonicals list | grep -E "runs on:[^]]*$(hostname)"
+echo '## launch.env'
+fleet-canonicals up --dry-run
+```
+
+The output of this block is private.
+
+```sh
+echo '## skill-externals.yaml'
+skill-externals-sync --status
+echo '## sandbox-grants/skip'
+sandbox-grants check | grep '^NOT CHECKED'
+```
+
+#### `startFileGoal`
+
+- **Without it:** line 4 of the start file is the base's own sentence.
+- **Check (a command):** `grep '^4\. ' ~/.claude/CLAUDE.md`. **Private.**
+- **Works:** line 4 is your sentence, such as `4. Give the result first, then the reason.`
+- **Empty:** line 4 begins the base's sentence, about wanting to understand the decisions.
+- **Shows nothing:** where `startFileSkip` holds 4, with or without a goal.
+
+#### `startFileDecisionsDir`
+
+- **Without it:** line 3 sends a session to the repository's own decision records only.
+- **Check (a command):** `grep -A1 'Then search the ones that cover every project' ~/.claude/CLAUDE.md`.
+  **Private.**
+- **Works:** that sentence, and your folder on the next line.
+- **Empty:** nothing.
+- **Shows nothing:** where `startFileSkip` holds 3.
+
+#### `startFileOwnReposDir`
+
+- **Without it:** line 14, a standing yes to commit and push, is not in the start file.
+- **Check (a command):** `grep -A3 '^14\. ' ~/.claude/CLAUDE.md`. **Private.**
+- **Works:** line 14, with your folder at its end.
+- **Empty:** nothing.
+- **Shows nothing:** where `startFileSkip` holds 14.
+
+#### `startFileMemoryOff`
+
+- **Without it:** line 33 is not in the start file.
+- **Check (a command):** `grep '^33\. ' ~/.claude/CLAUDE.md`.
+- **Works:** the first line of line 33.
+- **Empty** (absent or `false`): nothing.
+- **Shows nothing:** where `startFileSkip` holds 33.
+
+#### `startFileSkip`
+
+- **Without it:** every line that loads by default is there: 1 to 32, without 14.
+- **Check (a command):** `echo $(grep -o '^[0-9]*\.' ~/.claude/CLAUDE.md)`.
+- **Works:** the numbers, without the ones you list. With `[7, 28]`, no `7.` and no `28.`.
+- **Empty:** every number but `14.` and `33.`, which their own keys add.
+- **Shows nothing:** for 14 or 33 where their keys are unset, since both are off already.
+
+#### `startFileImport`
+
+- **Without it:** the start file ends with the import of `~/.dotlocal/claude/CLAUDE.md`.
+- **Check (a command):** `grep -c '^@.*/\.dotlocal/claude/CLAUDE\.md$' ~/.claude/CLAUDE.md`.
+- **Works** (`false`): `0`.
+- **Empty** (absent, or `true`): `1`.
+- **Shows nothing:** where no apply wrote `~/.claude/CLAUDE.md`. Then `grep` reports a missing file.
+
+#### `skipSkills`
+
+- **Without it:** every skill of the base deploys.
+- **Check (a command):** `chezmoi ignored | grep '^\.claude/skills/'`. It reads the config, and needs
+  chezmoi's cache of the base's downloads, or the network.
+- **Works:** a line for each skill that you list, such as `.claude/skills/brew-and-brewfiles`.
+- **Empty:** nothing.
+- **Shows nothing:** about a skill that an earlier apply deployed. It stays until you remove it by
+  hand.
+
+#### `claudeWorktrees`
+
+- **Without it:** worktrunk nests new worktrees under `.worktrees`.
+- **Check (a command):** `cat ~/.config/worktrunk/worktree-dir`.
+- **Works** (`true`): `.claude/worktrees`.
+- **Empty:** `.worktrees`.
+- **Shows nothing:** about worktrees that already exist, or a repository with its own layout.
+
+#### `~/.dotlocal/claude/CLAUDE.md`
+
+- **Without it:** Claude Code skips the import, and the start file stands alone.
+- **Check (a session):** start a new session and ask: "Quote the first heading of the file
+  `~/.dotlocal/claude/CLAUDE.md` as it was loaded into your context. Open no file." **Private.**
+- **Works:** it quotes your heading.
+- **Empty:** it says that no such file was loaded. The empty case is not tried.
+- **Shows nothing:** where `startFileImport` is `false`, in a session that started before the apply,
+  and for a file with no heading.
+
+#### `~/.dotlocal/claude/settings-declared`
+
+- **Without it:** `~/.claude/settings.json` gets the base's keys only.
+- **Check (a command):**
+  `bash ~/.dotlocal/claude/settings-declared | jq --slurpfile live ~/.claude/settings.json '(.declared // {}) as $d | $live[0] | contains($d)'`.
+  It runs your fragment.
+- **Works:** `true`: the live file holds every key and value that the fragment declares. `false` or an
+  error means that the last apply did not merge it, or that something changed the file since.
+- **Empty** (no fragment): `bash` reports a missing file, and no `true` follows.
+- **Shows nothing:** for a fragment with no `declared` key, which answers `true` whatever the file
+  holds. It does not read `CLAUDE_SETTINGS_FRAGMENT`; name that file in the command instead.
+
+#### `~/.dotlocal/fleet-canonicals/launch.env`
+
+- **Without it:** a launch carries only the environment the tool was run with.
+- **Check (a command):** `fleet-canonicals up --dry-run`. **Private.**
+- **Works:** under a `would start` line, `launch env <path> (2 variables)`.
+- **Empty:** the `would start` line has no `launch env` line under it.
+- **Shows nothing:**
+  - for a seat that is running, so stop one first or wait for one that is down;
+  - for a seat whose `autostart` is `false`, unless you name it;
+  - for a seat it refuses, such as one with no handoff, or with a session newer than its handoff;
+  - without a fresh session snapshot;
+  - inside the sandbox, or over SSH, where the file is not read.
+
+#### `~/.dotlocal/sandbox-grants/skip`
+
+- **Without it:** `sandbox-grants check` walks every granted folder.
+- **Check (a command):** `sandbox-grants check | grep '^NOT CHECKED'`. **Private.**
+- **Works:** one `NOT CHECKED` line for each folder that you list.
+- **Empty:** nothing.
+- **Shows nothing:** where the check stops first, with a message and exit 2: a line it refuses, or no
+  `~/.claude/settings.json`.
+
+#### `~/.dotlocal/skill-externals.yaml`
+
+- **Without it:** only the base's skills and its public pinned ones install.
+- **Check (a command):** `skill-externals-sync --status`. **Private.**
+- **Works:** one line for each installed skill: name, ref, commit and URL.
+- **Empty:** `skill-externals: nothing installed`.
+- **Shows nothing:** about the list itself, since it prints the record of installs. An entry that you
+  added appears after the next sync, and a failed one does not.
+
+#### `~/.dotlocal/context-budget`
+
+- **Without it:** the budget is 25000 tokens.
+- **Check (a command):** `context-footprint | grep -E '^ +budget'`.
+- **Works:** your number, such as `budget  18000`.
+- **Empty:** `budget  25000`.
+- **Shows nothing:** where your number is 25000, where `CONTEXT_BUDGET_TOKENS` is set, or where the
+  file holds no positive integer. The last prints a warning and uses 25000.
+
+#### The four leak files
+
+The four entries below are small tries, and share these conditions:
+
+- With neither `git-leak-markers` nor `git-leak-sensitive`, the guard passes everything.
+- At your own commits, a commit can pass whatever the files hold. That is so with `mode=warn` in
+  `git-leak-policy`, and where the manifest says `leakPolicy: notes` or `internal`, or `leakDisable`.
+- With `leakPolicy: private`, an empty `git-leak-sensitive` refuses nothing at a commit.
+- So each try uses a new repository that no manifest lists, which gets the strictest treatment.
+- With `mode=warn`, a try still names what it found, prints `WARNED` and ends with `exit 0`.
+- The guard refuses every try where the manifest is unreadable.
+
+In each block, put your own values in place of the invented ones. An invented value that your files
+don't match shows the same as an empty file. **The output is private**, since it names the term.
+
+#### `~/.dotlocal/git-leak-markers`
+
+- **Without it:** no marker is refused.
+- **Check (a small try).** Use a marker that your pattern matches:
+
+  ```sh
+  t=$(mktemp -d)
+  git init -q "$t"
+  echo 'see ABC-0012' > "$t/message"
+  (cd "$t" && ~/.local/bin/leak-guard commit-msg message); echo "exit $?"
+  rm -rf "$t"
+  ```
+
+- **Works:** `marker: ABC-0012`, then `BLOCKED` and `exit 1`. With no `git-leak-sensitive`, a
+  `FAIL-CLOSED` line for that file comes first.
+- **Empty:** `exit 0` alone, where there is no `git-leak-sensitive` either. Where there is one,
+  `FAIL-CLOSED` and `git-leak-markers is missing`.
+
+#### `~/.dotlocal/git-leak-sensitive`
+
+- **Without it:** no sensitive term is refused.
+- **Check (a small try).** Use a term that your pattern matches:
+
+  ```sh
+  t=$(mktemp -d)
+  git init -q "$t"
+  echo 'see build.internal.example.com' > "$t/message"
+  (cd "$t" && ~/.local/bin/leak-guard commit-msg message); echo "exit $?"
+  rm -rf "$t"
+  ```
+
+- **Works:** `sensitive: build.internal.example.com`, then `BLOCKED` and `exit 1`.
+- **Empty:** `exit 0` alone, where there is no `git-leak-markers` either. Where there is one,
+  `FAIL-CLOSED` and `git-leak-sensitive is missing`.
+
+#### `~/.dotlocal/git-leak-policy`
+
+- **Without it:** every push destination counts as public, and the guard refuses what it finds.
+- **Check (a small try).** Use a sensitive term and a URL that your `private-url` matches. It makes one
+  unsigned commit in the temporary repository, and contacts no server:
+
+  ```sh
+  t=$(mktemp -d)
+  git init -q "$t"
+  url='ssh://git@git.example.com/me/notes.git'
+  tree=$(git -C "$t" mktree < /dev/null)
+  c=$(git -C "$t" -c user.name=try -c user.email=try@example.com commit-tree -m 'see build.internal.example.com' "$tree")
+  (cd "$t" && echo "refs/heads/main $c refs/heads/main 0000000000000000000000000000000000000000" | ~/.local/bin/leak-guard pre-push origin "$url"); echo "exit $?"
+  rm -rf "$t"
+  ```
+
+- **Works:** `exit 0` alone: the URL is private, so the term may go there.
+- **Empty:** `sensitive: build.internal.example.com`, then `BLOCKED` and `exit 1`.
+- **Shows nothing:** where `git-leak-markers` is missing, which refuses both ways. `mode=warn` shows
+  as `WARNED` only on a try with a URL that is not private.
+
+#### `~/.dotlocal/git-leak-allow`
+
+- **Without it:** a sensitive term is refused in every file.
+- **Check (a small try).** Use a file path and a whole line that your rule allows. The line must hold a
+  sensitive term and no marker:
+
+  ```sh
+  t=$(mktemp -d)
+  git init -q "$t"
+  f='web/package-lock.json'
+  mkdir -p "$t/$(dirname "$f")"
+  printf '%s\n' '"resolved": "https://build.internal.example.com/a.tgz"' > "$t/$f"
+  git -C "$t" add -f "$f"
+  (cd "$t" && ~/.local/bin/leak-guard pre-commit); echo "exit $?"
+  rm -rf "$t"
+  ```
+
+- **Works:** `exit 0` alone.
+- **Empty:** `sensitive: build.internal.example.com`, then `BLOCKED` and `exit 1`.
+- **Shows nothing:** for a line with no sensitive term, which passes both ways. The guard never
+  reads a path under `node_modules`, `vendor` or `third_party`.
+
+#### `~/.config/fleet-canonicals/config`
+
+- **Without it:** each key has its default. No handoff is placed, and the slot has its default arbiter.
+- **Check (a command):** `fleet-slot status | grep '^arbiter'`. **Private.**
+- **Works:** `arbiter` and the names that your `slot-arbiter` lists.
+- **Empty:** `arbiter  none`, with the reason, or `director-canonical` where the manifest declares that
+  seat for this machine.
+- **Shows nothing:** for a file that sets no `slot-arbiter`, and where `slot-arbiter` names what the
+  default would. `FLEET_CANONICALS_CONFIG` points the tool at another file.
+
+#### `~/.dotlocal/skills/*.md`
+
+- **Without it:** each skill's generic text stands alone.
+- **Check (a session):** ask a new session, about one skill that you wrote a file for: "Open the skill
+  `overlay-doctor`, then quote the first heading of this machine's file for it." **Private.**
+- **Works:** it quotes your heading.
+- **Empty:** ask about a skill with no such file. It says that the file does not exist.
+- **Shows nothing:** about your other files, so ask about each one. A skill in `skipSkills` is not
+  there to open.
+
+#### `canonical` entries
+
+- **Without it:** no seat runs on this machine.
+- **Check (a command):** `fleet-canonicals list | grep -E "runs on:[^]]*$(hostname)"`. **Private.**
+- **Works:** one line for each seat whose `canonicalMachines` names this machine.
+- **Empty:** nothing. A manifest with no seat at all says so.
+- **Shows nothing:** where the manifest is missing or unreadable, which prints an error. A host name
+  that is part of another one matches that one too.
+
 ## What a private layer cannot change
 
 Fixed in the base on purpose, because they are the same on every machine: the oh-my-zsh plugin list,

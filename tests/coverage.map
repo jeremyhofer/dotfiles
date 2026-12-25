@@ -284,6 +284,7 @@ test-worktree-removable.py          private_dot_local/bin/executable_worktree-re
 test-changelog-rehearsal.py         CHANGELOG*.md private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_repo-read
 test-changelog-entries.py           CHANGELOG*.md tests/test-sandbox-lock.py
 test-catching-up-section.py         CHANGELOG*.md
+test-seeing-points.py               docs/reference/private-layer.md docs/reference/architecture.md
 test-nested-data-cli.py             tests/apply-suites.py
 # The chezmoi on the machine, pinned: it skips a worktree under a dot folder (the guard above relies on it). `chezmoi --version` is an Nx runtime input of every suite, so an upgrade re-runs it.
 test-chezmoi-skips-worktrees.py     tests/test-chezmoi-skips-worktrees.py

@@ -12,6 +12,10 @@ placeholder · **2** precondition error (usually: no overlay source at all — s
 Running it is the easy part. This skill is about **what to do with each finding**, which the tool
 deliberately does not tell you, because the answer is per-domain.
 
+The doctor checks that the pieces are there. To see that the base reads a configuration point on this
+machine, run its check: "Seeing each point at work" in `docs/reference/private-layer.md`, in the
+base checkout.
+
 ## The tier model — it tells you WHERE a fix comes from
 
 | Tier | What it is | How it gets fixed |
