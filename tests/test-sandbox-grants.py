@@ -2821,26 +2821,96 @@ def test_the_recorder_sees_a_check_that_is_not_told_to_skip_the_folder(tmp_path)
 STRACE_CALL = re.compile(r'^\d+ +(\w+)\((?:AT_FDCWD(?:<[^>]*>)?, )?"((?:[^"\\]|\\.)*)"(.*)$')
 
 
+# strace's own errors, which start with its name. "strace: Process 12 attached" is a note, not an error.
+STRACE_FAULT = re.compile(r"^(?:\S*/)?strace: (?!Process \d)(.*)$", re.M)
+
+
+def traced_check(m, strace):
+    """One seat check under STRACE. Returns (result, calls, strace's own error or "")."""
+    log = m.tmp / "strace.log"
+    log.unlink(missing_ok=True)
+    wrapper = m.tmp / "traced.py"
+    wrapper.write_text("import os, sys\nos.execv(%r, [%r, '-f', '-s', '4096', '-e', 'trace=%%file', '-o', %r, sys.executable, "
+                       "%r, *sys.argv[1:]])\n" % (strace, strace, str(log), str(TOOL)))
+    p = seat_check(m, tool=wrapper)
+    calls = []
+    for line in log.read_text(errors="replace").splitlines() if log.exists() else []:
+        found = STRACE_CALL.match(line)
+        if found and found[2].startswith("/") and found[1] != "execve":
+            name, path, rest = found.groups()
+            follow = not (name.startswith(("lstat", "readlink")) or "AT_SYMLINK_NOFOLLOW" in rest or "O_NOFOLLOW" in rest)
+            calls.append((name, path, follow))
+    fault = STRACE_FAULT.search(p.stderr)
+    return p, calls, fault[1] if fault else ""
+
+
+def assert_traced_untouched(m, strace, folder):
+    """No process of the check looks into FOLDER. strace itself can fail on a loaded machine. Then the calls it
+    did record are still judged, the check runs once more, and a second failure is a skip: nothing was measured,
+    which is neither a pass nor a fault of the check."""
+    for _ in range(2):
+        p, calls, fault = traced_check(m, strace)
+        if calls or not fault:
+            assert_untouched(calls, folder)
+        if not fault:
+            assert not_checked(p), p.stdout + p.stderr
+            return
+    pytest.skip("nothing was measured: strace itself failed twice, last with: " + fault)
+
+
 def test_no_process_the_check_starts_looks_into_a_declared_folder(tmp_path):
     strace = shutil.which("strace")
     if not strace or subprocess.run([strace, "-f", "-o", os.devnull, "true"], capture_output=True).returncode:
         pytest.skip("strace cannot run here")
     m, priv = private_machine(tmp_path)
     declare(m, "~/.cache/private")
-    log = tmp_path / "strace.log"
-    wrapper = tmp_path / "traced.py"
-    wrapper.write_text("import os, sys\nos.execv(%r, [%r, '-f', '-s', '4096', '-e', 'trace=%%file', '-o', %r, sys.executable, "
-                       "%r, *sys.argv[1:]])\n" % (strace, strace, str(log), str(TOOL)))
-    p = seat_check(m, tool=wrapper)
-    assert not_checked(p), p.stdout + p.stderr
-    calls = []
-    for line in log.read_text(errors="replace").splitlines():
-        found = STRACE_CALL.match(line)
-        if found and found[2].startswith("/") and found[1] != "execve":
-            name, path, rest = found.groups()
-            follow = not (name.startswith(("lstat", "readlink")) or "AT_SYMLINK_NOFOLLOW" in rest or "O_NOFOLLOW" in rest)
-            calls.append((name, path, follow))
-    assert_untouched(calls, priv)
+    assert_traced_untouched(m, strace, priv)
+
+
+# A stand-in for strace. Each run takes the next word of its plan: "fault" records one harmless call and fails as
+# strace does under load, "bad" records a look into the folder and fails the same way, "good" runs the check.
+STRACE_STAND_IN = r'''#!%(python)s
+import os, sys
+plan = %(plan)r
+with open(%(count)r, "a+") as f:
+    f.write("x")
+    f.seek(0)
+    step = plan[len(f.read()) - 1]
+args = sys.argv[1:]
+path = %(folder)r + "/repo" if step == "bad" else "/"
+with open(args[args.index("-o") + 1], "w") as f:
+    f.write('12 openat(AT_FDCWD, "%%s", O_RDONLY) = 3\n' %% path)
+if step == "good":
+    rest = args[args.index("-o") + 2:]
+    os.execv(rest[0], rest)
+sys.stderr.write("strace: ptrace(PTRACE_LISTEN, pid:12, sig:0): Input/output error\n")
+sys.exit(1)
+'''
+
+
+@pytest.mark.parametrize("plan, outcome", [(["good"], "passes"), (["fault", "good"], "passes"),
+                                           (["fault", "fault"], "skips"), (["bad", "good"], "fails"),
+                                           (["fault", "bad"], "fails")], ids=lambda x: x if isinstance(x, str) else "-".join(x))
+def test_a_failure_of_strace_is_no_pass_and_hides_no_finding(tmp_path, plan, outcome):
+    m, priv = private_machine(tmp_path)
+    declare(m, "~/.cache/private")
+    stand_in = m.tmp / "strace"
+    count = m.tmp / "strace-runs"
+    stand_in.write_text(STRACE_STAND_IN % {"python": sys.executable, "plan": plan, "count": str(count), "folder": str(priv)})
+    stand_in.chmod(0o755)
+    if outcome == "skips":
+        with pytest.raises(pytest.skip.Exception, match="nothing was measured"):
+            assert_traced_untouched(m, str(stand_in), priv)
+    else:
+        try:
+            if outcome == "passes":
+                assert_traced_untouched(m, str(stand_in), priv)
+            else:
+                with pytest.raises(AssertionError, match="called in"):
+                    assert_traced_untouched(m, str(stand_in), priv)
+        except pytest.skip.Exception as e:      # else a case that must pass or fail would only show as skipped
+            pytest.fail("skipped, where it must not: %s" % e)
+    assert len(count.read_text()) == (1 if plan[0] in ("good", "bad") else 2)
 
 
 @pytest.mark.parametrize("linked", ["the-folder", "a-parent"])
