@@ -488,25 +488,52 @@ run is placed by whoever can write a clone of the handoffs repository there, usu
 
 ### A seat's own MCP server
 
-A seat's `canonicalMcpConfig` names one MCP server file under `/usr/local/lib/`, such as
-`/usr/local/lib/example-server/server.json`. `up`, `refresh` and `resume --fork` pass it to that seat alone as
-`--mcp-config <path>`, right before `--settings`. `--mcp-config` takes more than one value, and the next option ends
-its list. A seat without the key starts as before.
+A seat's `canonicalMcpConfig` names one MCP server file. `up`, `refresh` and `resume --fork` pass it to that
+seat alone as `--mcp-config <path>`, right before `--settings`. `--mcp-config` takes more than one value, and the
+next option ends its list. A seat without the key starts as before.
 
-A launch refuses the file, naming it and the reason, when:
+The value has one of two forms:
+
+- **A file of root's**, such as `/usr/local/lib/example-server/server.json`. Only root can change it. So it
+  suits a server that reads a secret of its own.
+- **A file of the private layer's**, `claude/seats/<name>.json`, relative to the seat-settings root
+  (`${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal}`), such as `claude/seats/example-mcp.json`. An apply can write it.
+  It is the user's own file, so whoever can write that folder chooses what the seat runs. The seat's launch
+  settings come from there under the same condition.
+
+A launch refuses either file, naming it and the reason, when:
 
 - the file is missing or is not a regular file;
+- the file can't be read, is not valid JSON, or has no `mcpServers` that is an object.
+
+It refuses root's file also when:
+
 - the file, or a folder above it up to `/`, is not root's;
 - one of them can be written by group or others;
-- one of them is a symbolic link;
-- the file can't be read, is not valid JSON, or has no `mcpServers` that is an object.
+- one of them is a symbolic link.
+
+It refuses the private layer's file also when:
+
+- the value has any other shape, or a `..`;
+- the file, or a folder above it below the seat-settings root, is a symbolic link. The root itself may be one;
+- the seat-settings root is not an absolute path;
+- a string in the file holds half a surrogate pair, as for `canonicalLaunchSettings`.
+
+Its owner and mode are not looked at. `canonicalLaunchSettings` has the same checks without the one for links:
+that key follows a link.
 
 The message names the file and the fault, and quotes none of its content, since such a file can hold a token.
 
-The refusal comes before anything is stopped or started. `refresh` leaves the running seat as it is, and
+The first look comes before anything is stopped or started. `refresh` leaves the running seat as it is, and
 `init --up` writes no handoff. A record that can't be read, or a bad value of the key, refuses the start too.
-A dry run inside a sandbox cannot see who owns root's files. It says so, checks the rest, and accepts no other
-owner as root's. `access` does not print the key.
+The file is looked at again right before `claude` starts, after the checkout's update. A refusal there starts
+nothing, though a `refresh` has stopped the old session by then. A dry run inside a sandbox cannot see who owns
+root's files. It says so, checks the rest, and accepts no other owner as root's. `access` does not print the key.
+
+**What stays open.** `claude` gets the path, not the content, and reads the file after the last look. Claude
+Code may read it again when it restarts that session by itself, which was not measured, and no look comes before
+that. Whoever can write the file or its folder in between chooses what the seat runs. For root's file that is
+root. For the private layer's file it is the user and every process that writes as the user.
 
 **Such a seat is never woken in place.** A wake passes no flag, so it would not pass the server. `resume`
 refuses and names the start. That is `up` for a seat that the sessions list does not show, else `refresh`,

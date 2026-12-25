@@ -661,5 +661,358 @@ def test_a_refresh_with_no_handoff_names_the_fork(fx, gate, base):
     assert r.rc != 0 and "fleet-canonicals resume zeta-canonical --fork" in r.out, r
 
 
+# ---- the second form: claude/seats/<name>.json under the seat-settings root -----------------------------
+# The private layer's own file. It is the user's, so these cases need no stand-in for `/` or for root:
+# FLEET_SEAT_SETTINGS_ROOT names a folder of the case's own.
+
+SEAT_REL = "claude/seats/example-mcp.json"
+
+
+def seat_tree(root):
+    """ROOT as the seat-settings root, holding SEAT_REL."""
+    (root / "claude/seats").mkdir(parents=True)
+    (root / SEAT_REL).write_text('{"mcpServers": {}}\n')
+    return root
+
+
+def linked(root, logical):
+    """Put a link where ROOT/LOGICAL is, pointing at what was there."""
+    p = root / logical
+    moved = p.with_name(p.name + "-real")
+    p.rename(moved)
+    p.symlink_to(moved.name)
+
+
+def seat_holding(data):
+    return lambda root: (root / SEAT_REL).write_bytes(data)
+
+
+def seat_folder_instead(root):
+    (root / SEAT_REL).unlink()
+    (root / SEAT_REL).mkdir()
+
+
+def seat_dangling(root):
+    (root / SEAT_REL).unlink()
+    (root / SEAT_REL).symlink_to("nowhere.json")
+
+
+SEAT_FAULTS = {
+    "the file is missing": (lambda r: (r / SEAT_REL).unlink(), "is missing or unreadable"),
+    "a folder is missing": (lambda r: shutil.rmtree(r / "claude"), "is missing or unreadable"),
+    "not a regular file": (seat_folder_instead, "is missing or unreadable"),
+    "the file cannot be read": (lambda r: (r / SEAT_REL).chmod(0o000), "is missing or unreadable"),
+    "the file is a link": (lambda r: linked(r, SEAT_REL), ": it is a symbolic link"),
+    "a dangling link": (seat_dangling, ": it is a symbolic link"),
+    "seats is a link": (lambda r: linked(r, "claude/seats"), "claude/seats above it is a symbolic link"),
+    "claude is a link": (lambda r: linked(r, "claude"), "/claude above it is a symbolic link"),
+    "not JSON": (seat_holding(b'{"mcpServers": {}'), "it is not valid JSON (line 1, column "),
+    "two documents": (seat_holding(b'{"mcpServers": {}} {}'), "it is not valid JSON (line 1, column "),
+    "not UTF-8": (seat_holding(b'{"mcpServers": {"\xff": {}}}'), "it is not valid JSON (it is not UTF-8 text)"),
+    "no mcpServers": (seat_holding(b'{"servers": {}}'), "it has no `mcpServers` that is an object"),
+    "mcpServers a list": (seat_holding(b'{"mcpServers": []}'), "it has no `mcpServers` that is an object"),
+    "not an object": (seat_holding(b'["mcpServers"]'), "it has no `mcpServers` that is an object"),
+    "half a surrogate pair": (seat_holding(b'{"mcpServers": {"\\ud800": {}}}'), "half a surrogate pair"),
+}
+
+
+@pytest.fixture
+def droot(tmp_path, monkeypatch):
+    root = seat_tree(tmp_path / "dotlocal")
+    monkeypatch.setenv("FLEET_SEAT_SETTINGS_ROOT", str(root))
+    return root
+
+
+@pytest.mark.parametrize("sandbox,dry", [(False, 0), (False, 1), (True, 1)])
+def test_a_seat_file_is_accepted_and_passed_by_its_whole_path(fc, monkeypatch, droot, sandbox, dry):
+    monkeypatch.setattr(fc, "DECL", _decl((0, SEAT_REL + "\n")))
+    monkeypatch.setattr(fc, "in_sandbox", lambda: sandbox)
+    assert fc.seat_mcp("one-canonical", dry) == ("%s/%s" % (droot, SEAT_REL), "", None)
+
+
+def test_a_seat_files_owner_and_mode_are_not_looked_at(fc, droot):
+    (droot / SEAT_REL).chmod(0o666)
+    assert fc.mcp_seat_file(SEAT_REL) == ("%s/%s" % (droot, SEAT_REL), "")
+
+
+def test_the_seat_settings_root_is_dotlocal_unless_named(fc, monkeypatch, tmp_path):
+    seat_tree(tmp_path / ".dotlocal")
+    monkeypatch.delenv("FLEET_SEAT_SETTINGS_ROOT", raising=False)
+    monkeypatch.setattr(fc, "HOME", str(tmp_path))
+    assert fc.mcp_seat_file(SEAT_REL) == ("%s/.dotlocal/%s" % (tmp_path, SEAT_REL), "")
+
+
+def test_the_root_itself_may_be_a_link(fc, monkeypatch, tmp_path, droot):
+    link = tmp_path / "link-to-root"
+    link.symlink_to(droot)
+    monkeypatch.setenv("FLEET_SEAT_SETTINGS_ROOT", str(link))
+    assert fc.mcp_seat_file(SEAT_REL) == ("%s/%s" % (link, SEAT_REL), "")
+
+
+@pytest.mark.parametrize("fault", sorted(SEAT_FAULTS))
+def test_each_fault_of_a_seat_file_is_refused_and_named(fc, droot, fault):
+    breaks, words = SEAT_FAULTS[fault]
+    breaks(droot)
+    path, why = fc.mcp_seat_file(SEAT_REL)
+    assert path is None and "%s/%s" % (droot, SEAT_REL) in why and words in why, (path, why)
+
+
+def test_a_seat_folder_that_cannot_be_searched_is_refused(fc, droot):
+    (droot / "claude/seats").chmod(0o000)
+    try:
+        path, why = fc.mcp_seat_file(SEAT_REL)
+    finally:
+        (droot / "claude/seats").chmod(0o755)
+    assert path is None and "cannot be looked at" in why, (path, why)
+
+
+def test_a_seat_file_whose_read_fails_is_refused(fc, monkeypatch, droot):
+    def fails(path):
+        raise OSError(5, "Input/output error")
+    monkeypatch.setattr(fc, "mcp_read", fails)
+    path, why = fc.mcp_seat_file(SEAT_REL)
+    assert path is None and "it cannot be read (Input/output error)" in why, (path, why)
+
+
+@pytest.mark.parametrize("data", [b'{"token": "planted-token"', b'{"token": "planted-token"}',
+                                  b'{"planted-token": \xff}', b'{"mcpServers": {"planted-token\\ud800": {}}}'])
+def test_a_refusal_of_a_seat_file_prints_none_of_its_content(fc, droot, data):
+    seat_holding(data)(droot)
+    why = fc.mcp_seat_file(SEAT_REL)[1]
+    assert why and "planted" not in why and "0xff" not in why, why
+
+
+SHAPE = "must be claude/seats/<name>.json"
+INSIDE = "no leading / or ~ or .."
+
+
+@pytest.mark.parametrize("rel,words", [
+    ("claude/seats/../seats/example-mcp.json", INSIDE), ("../dotlocal/claude/seats/example-mcp.json", INSIDE),
+    ("~/.dotlocal/claude/seats/example-mcp.json", INSIDE), ("example-mcp.json", SHAPE),
+    ("claude/example-mcp.json", SHAPE), ("claude/seats/sub/example-mcp.json", SHAPE),
+    ("claude/seats/sub.json/example-mcp.json", SHAPE), ("claude/seats", SHAPE),
+    ("other/seats/example-mcp.json", SHAPE), ("claude/seats/.json", SHAPE), ("claude/seats/example-mcp.yaml", SHAPE),
+    ("claude/seats/example\tmcp.json", SHAPE)])
+def test_every_other_place_under_the_root_is_refused(fc, droot, rel, words):
+    target = droot / rel.replace("~/.dotlocal/", "")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        target.write_text('{"mcpServers": {}}\n')       # a good file, so only the place refuses it
+    path, why = fc.mcp_seat_file(rel)
+    assert path is None and words in why, (path, why)
+
+
+def test_a_root_that_is_not_absolute_is_refused(fc, monkeypatch, tmp_path, droot):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLEET_SEAT_SETTINGS_ROOT", "dotlocal")
+    path, why = fc.mcp_seat_file(SEAT_REL)
+    assert path is None and "is not an absolute path" in why, (path, why)
+
+
+def test_the_launch_settings_key_still_follows_a_link(fc, monkeypatch, droot):
+    """What the MCP key adds to the checks it shares with canonicalLaunchSettings."""
+    linked(droot, SEAT_REL)
+    monkeypatch.setattr(fc, "DECL", _decl((0, SEAT_REL + "\n")))
+    assert fc.seat_file_settings("one-canonical") == ({"mcpServers": {}}, None)
+
+
+def test_a_seat_with_a_seat_file_is_never_woken(fc, monkeypatch):
+    monkeypatch.setattr(fc, "DECL", _decl((0, SEAT_REL + "\n")))
+    why = fc.never_woken("one-canonical")
+    assert SEAT_REL in why and "never woken in place" in why, why
+
+
+def _launchable(fc, monkeypatch, tmp_path, during_update):
+    """launch_canonical with everything around the server file stood in; returns the launches it made."""
+    launched = []
+    for name, stand_in in (
+            ("launch_refusal", lambda: None), ("read_launch_env", lambda: ([], None)),
+            ("runner_override_parts", lambda: {}), ("runner_message_parts", lambda: ("", "")),
+            ("resolve_handoff", lambda name: ("/handoff.md", None)),
+            ("prepare_context", lambda name: (types.SimpleNamespace(write=lambda: None, note="", args=[]), None)),
+            ("start_blocks", lambda name: ("", [])), ("new_tmproot", lambda name: str(tmp_path / "scratch")),
+            ("compose_settings", lambda name, root: ("{}", None)),
+            ("apply_override_settings", lambda settings, ov: settings),
+            ("make_request_folder", lambda name: None), ("record_tmproot", lambda name, root: True),
+            ("update_checkout", lambda *a: during_update()),
+            ("run_launch", lambda *a: launched.append(a) or 0)):
+        monkeypatch.setattr(fc, name, stand_in)
+    monkeypatch.setattr(fc, "CHECKOUT_SECS", {})
+    return launched
+
+
+@pytest.mark.parametrize("change,words", [(lambda r: linked(r, SEAT_REL), "symbolic link"),
+                                          (lambda r: (r / SEAT_REL).unlink(), "is missing")])
+def test_the_file_is_looked_at_again_right_before_the_start(fc, monkeypatch, capsys, tmp_path, droot, change, words):
+    launched = _launchable(fc, monkeypatch, tmp_path, lambda: change(droot))
+    monkeypatch.setattr(fc, "DECL", _decl((0, SEAT_REL + "\n")))
+    assert fc.launch_canonical("one-canonical") == 1 and launched == []
+    assert words in capsys.readouterr().err
+
+
+def test_a_record_that_changes_during_the_update_stops_the_start(fc, monkeypatch, capsys, tmp_path, droot):
+    value = [SEAT_REL]
+    (droot / "claude/seats/other.json").write_text('{"mcpServers": {}}\n')
+    launched = _launchable(fc, monkeypatch, tmp_path, lambda: value.__setitem__(0, "claude/seats/other.json"))
+    monkeypatch.setattr(fc, "DECL", lambda *a, **kw: (0, value[0] + "\n"))
+    assert fc.launch_canonical("one-canonical") == 1 and launched == []
+    assert "changed while this launch was made" in capsys.readouterr().err
+
+
+def test_an_unchanged_seat_file_is_started_with(fc, monkeypatch, tmp_path, droot):
+    launched = _launchable(fc, monkeypatch, tmp_path, lambda: None)
+    monkeypatch.setattr(fc, "DECL", _decl((0, SEAT_REL + "\n")))
+    assert fc.launch_canonical("one-canonical") == 0 and launched[0][-1] == "%s/%s" % (droot, SEAT_REL)
+
+
+# ---- the second form in the record ----------------------------------------------------------------------
+
+BAD_SEAT_VALUES = {
+    "climbs out": ("claude/seats/../x.json", "has a .. part"),
+    "another folder": ("claude/other/x.json", "is a relative path"),
+    "a tilde": ('"~/.dotlocal/claude/seats/x.json"', "is a relative path"),
+    "deeper": ("claude/seats/sub/x.json", "is not claude/seats/<name>.json"),
+    "no name": ("claude/seats/.json", "is not claude/seats/<name>.json"),
+    "another ending": ("claude/seats/x.yaml", "does not end in .json"),
+    "a glob": ('"claude/seats/x*.json"', "has a glob character"),
+    "a . part": ("claude/seats/./x.json", "has an empty, . or .. component"),
+    "an empty part": ("claude/seats//x.json", "has an empty, . or .. component"),
+    "an absolute path to it": ("/home/x/.dotlocal/claude/seats/x.json", "is not under /usr/local/lib/"),
+}
+
+
+def test_a_good_seat_value_reads_and_the_record_is_clean(tmp_path, droot):
+    _mod, run = decl(tmp_path, SEAT % (KEY % SEAT_REL))
+    assert run("--canonical", "a-seat", "canonicalMcpConfig")[:2] == (0, SEAT_REL + "\n")
+    assert run("--check")[:2] == (0, "fleet-decl: record is clean.\n")
+    (droot / SEAT_REL).unlink()                 # not on this machine: the launch refuses it, the record does not
+    assert run("--check")[0] == 0
+
+
+@pytest.mark.parametrize("case", sorted(BAD_SEAT_VALUES))
+def test_a_bad_seat_value_is_a_finding_and_is_refused_when_read(tmp_path, droot, case):
+    value, words = BAD_SEAT_VALUES[case]
+    _mod, run = decl(tmp_path, SEAT % (KEY % value))
+    rc, out, _err = run("--check")
+    assert rc == 1 and out.startswith("[canonicalMcpConfig-value] a: ") and words in out and out.count("\n") == 1, out
+    rc, out, err = run("--canonical", "a-seat", "canonicalMcpConfig")
+    assert (rc, out) == (2, "") and words in err, (rc, out, err)
+
+
+@pytest.mark.parametrize("at", [SEAT_REL, "claude/seats", "claude"])
+def test_a_link_below_the_seat_settings_root_is_refused_in_the_record(tmp_path, droot, at):
+    linked(droot, at)
+    _mod, run = decl(tmp_path, SEAT % (KEY % SEAT_REL))
+    rc, out, _err = run("--check")
+    assert rc == 1 and "goes through a link (%s/%s)" % (droot, at) in out, out
+    assert run("--canonical", "a-seat", "canonicalMcpConfig")[0] == 2
+
+
+def test_the_record_looks_under_dotlocal_unless_told(tmp_path, monkeypatch):
+    linked(seat_tree(tmp_path / ".dotlocal"), "claude")
+    monkeypatch.delenv("FLEET_SEAT_SETTINGS_ROOT", raising=False)
+    mod, run = decl(tmp_path, SEAT % (KEY % SEAT_REL))
+    mod.HOME = str(tmp_path)
+    rc, out, _err = run("--check")
+    assert rc == 1 and "goes through a link (%s/.dotlocal/claude)" % tmp_path in out, out
+
+
+# ---- the second form, through the real tool ---------------------------------------------------------------
+
+@pytest.fixture
+def seatroot(fx):
+    root = seat_tree(fx.T / "dotlocal")
+    fx.env["FLEET_SEAT_SETTINGS_ROOT"] = str(root)
+    return root
+
+
+def test_up_passes_a_seat_file_and_nothing_else_changes(fx, leak, seatroot):
+    r = up(leak, "up", "one-canonical")
+    assert r.rc == 0, r
+    before = one_start(leak)
+    give(leak.rec, "one-canonical", SEAT_REL)
+    r = up(leak, "up", "one-canonical")
+    assert r.rc == 0, r
+    after = one_start(leak)
+    flag = "--mcp-config %s/%s " % (seatroot, SEAT_REL)
+    assert flag + "--settings {" in after and after.replace(flag, "") == before, after
+
+
+@pytest.mark.parametrize("args", [("up", "one-canonical"), ("up", "--dry-run", "one-canonical")])
+@pytest.mark.parametrize("fault", ["the file is missing", "the file is a link", "claude is a link",
+                                   "no mcpServers"])
+def test_up_refuses_a_seat_file_it_cannot_use(fx, leak, seatroot, args, fault):
+    give(leak.rec, "one-canonical", SEAT_REL)
+    breaks, words = SEAT_FAULTS[fault]
+    breaks(seatroot)
+    if "link" in words:
+        words = "goes through a link"           # the record's read refuses these first
+    r = up(leak, *args)
+    assert r.rc != 0 and leak.args_log() == "" and "would start" not in r.out, r
+    assert "one-canonical" in r.out and SEAT_REL in r.out and words in r.out, r
+
+
+def test_up_refuses_an_absolute_path_outside_usr_local_lib(fx, leak, seatroot):
+    give(leak.rec, "one-canonical", "%s/%s" % (seatroot, SEAT_REL))
+    r = up(leak, "up", "one-canonical")
+    assert r.rc != 0 and leak.args_log() == "" and "is not under /usr/local/lib/" in r.out, r
+
+
+def test_refresh_refuses_a_linked_seat_file_before_it_stops_the_seat(fx, gate, seatroot):
+    gate.set_ptr(gate.now)
+    give(fx.T / "rec.yaml", "zeta-canonical", SEAT_REL)
+    linked(seatroot, SEAT_REL)
+    r = gate.zfc("refresh", "zeta-canonical", "--force", "why")
+    assert r.rc != 0 and "Refusing to stop" in r.out and "goes through a link" in r.out, r
+    assert "stopping" not in r.out and fx.launches() == "", r
+
+
+def test_a_fork_passes_a_seat_file(fx, rs, seatroot):
+    give(rs.leak.rec, "one-canonical", SEAT_REL)
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork")
+    assert r.rc == 0 and len(forks(rs)) == 1, (r, rs.calls())
+    assert "--mcp-config %s/%s --settings {" % (seatroot, SEAT_REL) in forks(rs)[0], forks(rs)
+
+
+LINKS_DURING_UPDATE = """#!%s
+import importlib.machinery, importlib.util, os, sys
+
+tool = os.environ["TEST_MCP_TOOL"]
+loader = importlib.machinery.SourceFileLoader("fc_mcp_moved", tool)
+fc = importlib.util.module_from_spec(importlib.util.spec_from_loader("fc_mcp_moved", loader))
+sys.argv[0] = tool
+loader.exec_module(fc)
+
+
+def update_checkout(*args):
+    path = os.environ["TEST_MCP_SEAT_FILE"]
+    os.rename(path, path + "-real")
+    os.symlink(path + "-real", path)
+
+
+fc.update_checkout = update_checkout
+sys.exit(fc.main(sys.argv[1:]))
+"""
+
+
+def test_a_fork_looks_at_the_file_again_right_before_the_start(fx, rs, seatroot, monkeypatch):
+    wrapper = fx.T / "mcp-moved-wrapper"
+    wrapper.write_text(LINKS_DURING_UPDATE % sys.executable)
+    wrapper.chmod(0o755)
+    fx.env.update({"TEST_MCP_TOOL": str(REAL_TOOL), "TEST_MCP_SEAT_FILE": str(seatroot / SEAT_REL)})
+    monkeypatch.setattr(T, "TOOL", wrapper)
+    give(rs.leak.rec, "one-canonical", SEAT_REL)
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork")
+    assert r.rc != 0 and forks(rs) == [] and "goes through a link" in r.out, (r, rs.calls())
+
+
+def test_a_seat_with_a_seat_file_is_refused_a_wake(fx, rs, seatroot):
+    give(rs.leak.rec, "one-canonical", SEAT_REL)
+    r = rs.run()
+    assert r.rc == 1 and rs.calls() == [] and "never woken in place" in r.out, (r, rs.calls())
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))

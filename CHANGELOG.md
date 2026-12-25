@@ -30,6 +30,17 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (a seat's MCP server file may come from the private layer; nothing to do without the key)
+
+- `canonicalMcpConfig` also takes `claude/seats/<name>.json`, relative to `~/.dotlocal`, such as
+  `claude/seats/example-mcp.json`. An apply can write that file, so it needs no root step. `up`, `refresh` and
+  `resume --fork` pass it as before. The file must be readable JSON with an `mcpServers` object, with no symbolic
+  link on it below `~/.dotlocal`. Its owner and mode are not checked. A path under `/usr/local/lib/` keeps its
+  rule.
+- **Apply the base before a private layer's record uses the new form.** An older `fleet-decl` refuses the line.
+- A server file is now looked at again right before `claude` starts. A refusal there leaves a `refresh` with its
+  old session stopped.
+
 ## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
 
 - A commit or a landing in the base now fails when a `SKILL.md` is over 14,000 bytes. The long pages
@@ -86,11 +97,12 @@ Entries are newest first.
 ## 2026-12-24 (a seat may start with an MCP server file of its own; nothing to do without the key)
 
 - The fleet record takes `canonicalMcpConfig` on a seat's project: one server file, under `/usr/local/lib/`,
-  such as `/usr/local/lib/example-server/server.json`. `up`, `refresh` and `resume --fork` pass it as
-  `--mcp-config`, right before `--settings`. A seat without the key starts as before.
-- **A seat's line may land only when its root-owned file is installed.** The file and every folder above it
-  must be root's, not writable by group or others, and no symbolic link. The file must be readable JSON with
-  an `mcpServers` object. Else the start is refused, and `refresh` refuses before it stops the seat.
+  such as `/usr/local/lib/example-server/server.json`. The entry of 2026-12-25 above adds a second place.
+  `up`, `refresh` and `resume --fork` pass it as `--mcp-config`, right before `--settings`. A seat
+  without the key starts as before.
+- **A seat's line may land only when its file is installed.** A file under `/usr/local/lib/`, and every folder
+  above it, must be root's, not writable by group or others, and no symbolic link. The file must be readable
+  JSON with an `mcpServers` object. Else the start is refused, and `refresh` refuses before it stops the seat.
 - **The first start with the key is an `up`** (or a `refresh`, which closes the old session first). A wake
   keeps the old session's options.
 - `resume` never wakes a seat with the key in place. It refuses and names the command to run.

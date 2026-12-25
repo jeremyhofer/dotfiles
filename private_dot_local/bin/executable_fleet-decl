@@ -36,10 +36,12 @@ so, as it does for a key that no seat's role may take. A YAML null in a seat's e
 default either. canonicalManager goes to no director, program-manager or independent seat, nor to the manager
 itself; canonicalRegister and canonicalDecisions go only to a builder seat.
 
-A seat's canonicalMcpConfig names the server file its launch passes to `claude --mcp-config`: an absolute path
-under /usr/local/lib/, with no `.`, `..` or empty part and no symbolic link on it, as far as it exists on this
-machine. Any other value (a null too) is a --check finding, and `--canonical <name> canonicalMcpConfig` exits 2
-on it. canonicalDefaults supplies no such key.
+A seat's canonicalMcpConfig names the server file its launch passes to `claude --mcp-config`, in one of two
+forms: an absolute path under /usr/local/lib/, or claude/seats/<name>.json, relative to
+${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal}. Neither has a `.`, `..` or empty part, or a symbolic link on it (below
+the seat-settings root, for the second), as far as it exists on this machine. Any other value (a null too) is a
+--check finding, and `--canonical <name> canonicalMcpConfig` exits 2 on it. canonicalDefaults supplies no such
+key.
 
   exit 0  value printed on stdout (empty output means the key is declared empty)
   exit 1  no declaration -- either the path is not a known repo, or the key is absent
@@ -617,7 +619,7 @@ def help_text():
     return __doc__.split("\nWHY ", 1)[0].rstrip("\n") + "\n"
 
 
-# The server file a seat's launch passes to `claude --mcp-config`, and the one folder it may be under.
+# The server file a seat's launch passes to `claude --mcp-config`, and the folder an absolute one is under.
 MCP_KEY = "canonicalMcpConfig"
 MCP_ROOT = "/usr/local/lib/"
 LSTAT = os.lstat        # how the path's parts are looked at; a test stands another in
@@ -634,15 +636,37 @@ def mcp_config_bad(node):
     if not node.isprintable():
         return "has a character that does not print"
     if not node.startswith("/"):
-        return "is a relative path"
+        return mcp_seat_bad(node)
     if not node.startswith(MCP_ROOT):
-        return "is not under %s" % MCP_ROOT
+        return ("is not under %s (a file under ~/.dotlocal is written relative, as claude/seats/<name>.json)"
+                % MCP_ROOT)
     parts = node[1:].split("/")
     if ".." in parts:
         return "has a .. part"
     if "" in parts or "." in parts:
         return "has an empty or . part"
-    at = ""
+    return mcp_link_bad("", parts)
+
+
+def mcp_seat_bad(node):
+    """Why NODE, a relative path, is no claude/seats/<name>.json, or ""."""
+    parts = node.split("/")
+    if ".." in parts:
+        return "has a .. part"
+    if parts[:2] != ["claude", "seats"]:
+        return "is a relative path, and not claude/seats/<name>.json under ~/.dotlocal"
+    bad = seat_path_bad(node, ".json", "the seat-settings root")
+    if bad:
+        return bad
+    if len(parts) != 3 or parts[2] == ".json":
+        return "is not claude/seats/<name>.json"
+    return mcp_link_bad(os.environ.get("FLEET_SEAT_SETTINGS_ROOT") or (HOME + "/.dotlocal"), parts)
+
+
+def mcp_link_bad(base, parts):
+    """Why the path PARTS below BASE ("" for /) cannot be taken, or "": a link, or a part that cannot be looked
+    at, up to the first that does not exist."""
+    at = base
     for part in parts:
         at += "/" + part
         try:
@@ -1174,6 +1198,22 @@ def live_overlap_findings(rec):
     return out
 
 
+def seat_path_bad(kv, ext, root):
+    """Why KV is no path below ROOT that ends in EXT, or "": the first reason."""
+    bad = ""
+    if kv == "":
+        bad = "is empty"
+    elif kv.startswith("/") or kv.startswith("~"):
+        bad = "is not relative to %s" % root
+    if slash_components_bad(kv):
+        bad = first(bad, "has an empty, . or .. component")
+    if has_glob(kv):
+        bad = first(bad, "has a glob character")
+    if not kv.endswith(ext):
+        bad = first(bad, "does not end in %s" % ext)
+    return bad
+
+
 def seat_file_findings(rec):
     """canonicalLaunchSettings and canonicalDuties: a path, relative to the
     seat-settings root, to a JSON file of Claude Code settings that the session launcher merges
@@ -1189,16 +1229,7 @@ def seat_file_findings(rec):
             n = v[key]
             kv = rec.node_text(n, '.projects."%s".%s | tostring' % (kp, key))
             bad = "" if tag_of(n) == "!!str" else "is not a string"
-            if kv == "":
-                bad = first(bad, "is empty")
-            elif kv.startswith("/") or kv.startswith("~"):
-                bad = first(bad, "is not relative to %s" % root)
-            if slash_components_bad(kv):
-                bad = first(bad, "has an empty, . or .. component")
-            if has_glob(kv):
-                bad = first(bad, "has a glob character")
-            if not kv.endswith(ext):
-                bad = first(bad, "does not end in %s" % ext)
+            bad = first(bad, seat_path_bad(kv, ext, root))
             if bad:
                 out.append("[%s-value] %s: %s '%s' %s\n" % (key, kp, key, kv, bad))
     return out
@@ -1465,7 +1496,7 @@ KNOWN_KEYS = frozenset((
     "canonicalRole", "canonicalManager", "canonicalWrites", "canonicalData",   # a seat's role and reach
     "canonicalDuties", "canonicalRegister", "canonicalDecisions",              # (checked in seat_findings)
     "canonicalOwnFiles", "canonicalActiveLimit",   # (canonicalActiveLimit: read by register-lint)
-    "canonicalMcpConfig",       # read by fleet-canonicals: a server file under /usr/local/lib/ (checked below)
+    "canonicalMcpConfig",       # read by fleet-canonicals: a seat's MCP server file, two forms (checked below)
     "miseTrust", "miseIgnore",  # read by the mise trust render (checked below)
     "commitConvention",         # read by commit-msg-lint: `own` (checked below)
     "readoutKind",              # read by fleet-readout: product or tooling (checked below)
@@ -1626,7 +1657,7 @@ def form_check(rec):
                 rc = 1
 
     # canonicalMcpConfig is what a seat's launch passes to --mcp-config, so it names a tool server: held to
-    # one folder that only root writes (mcp_config_bad).
+    # one folder that only root writes, or to the seat-settings root's claude/seats/ (mcp_config_bad).
     for p, v in rec.project_items():
         if has(v, MCP_KEY):
             why = mcp_config_bad(v[MCP_KEY])

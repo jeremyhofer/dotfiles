@@ -6181,6 +6181,37 @@ def live_overlaps(name: str, writes: list, why_of: dict, from_file: list):
     return refusal, notes, None
 
 
+# The checks of a file the record names relative to the seat-settings root: canonicalLaunchSettings', and
+# canonicalMcpConfig's second form.
+
+def seat_root() -> str:
+    return os.environ.get("FLEET_SEAT_SETTINGS_ROOT") or os.path.join(HOME, ".dotlocal")
+
+
+def seat_rel_problem(key: str, rel: str) -> str:
+    """"" when REL, the value of KEY, stays inside the seat-settings root as written, else why not."""
+    if (rel == "" or rel.startswith("/") or rel.startswith("~") or rel == ".." or rel.startswith("../")
+            or rel.endswith("/..") or "/../" in rel):
+        return "%s %s must be a path inside the seat-settings root, with no leading / or ~ or .." % (key, rel)
+    return ""
+
+
+def seat_file_unreadable(what: str, path: str, key: str, rel: str, base: str) -> str:
+    """"" when PATH is a file that can be read, else why not."""
+    if os.path.isfile(path) and os.access(path, os.R_OK):
+        return ""
+    return "the %s file %s is missing or unreadable (%s %s under %s)" % (what, path, key, rel, base)
+
+
+def seat_file_docs(data: bytes):
+    """The JSON documents in DATA when the last is an object and no string holds half a surrogate pair, else
+    None."""
+    docs = parse_docs_exact(data)
+    if not docs or not isinstance(docs[-1], dict) or has_lone_surrogate(docs):
+        return None
+    return docs
+
+
 def seat_file_settings(name: str):
     """(the seat's own launch file as a dict, None), {} when the seat declares none, or (None, why) when
     the launch must be refused: a path under ${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal}, valid JSON with an
@@ -6191,21 +6222,20 @@ def seat_file_settings(name: str):
     if rc != 0:
         return None, "the fleet record could not be read for canonicalLaunchSettings (fleet-decl exit %s)" % rc
     rel = rel.rstrip("\n")
-    if (rel == "" or rel.startswith("/") or rel.startswith("~") or rel == ".." or rel.startswith("../")
-            or rel.endswith("/..") or "/../" in rel):
-        return None, ("canonicalLaunchSettings %s must be a path inside the seat-settings root, with no "
-                      "leading / or ~ or .." % rel)
-    base = os.environ.get("FLEET_SEAT_SETTINGS_ROOT") or os.path.join(HOME, ".dotlocal")
+    why = seat_rel_problem("canonicalLaunchSettings", rel)
+    if why:
+        return None, why
+    base = seat_root()
     path = "%s/%s" % (base, rel)
-    if not (os.path.isfile(path) and os.access(path, os.R_OK)):
-        return None, "the seat settings file %s is missing or unreadable (canonicalLaunchSettings %s under %s)" % (
-            path, rel, base)
+    why = seat_file_unreadable("seat settings", path, "canonicalLaunchSettings", rel, base)
+    if why:
+        return None, why
     try:
         with open(path, "rb") as fh:
-            docs = parse_docs_exact(fh.read())
+            docs = seat_file_docs(fh.read())
     except OSError:
         docs = None
-    if not docs or not isinstance(docs[-1], dict) or has_lone_surrogate(docs):
+    if docs is None:
         return None, ("the seat settings file %s is not valid JSON with an object at the top "
                       "(canonicalLaunchSettings %s)" % (path, rel))
     env = docs[-1].get("env")
@@ -6240,6 +6270,10 @@ def compose_settings(name: str, root: str):
 # ---- a seat's own MCP server file (canonicalMcpConfig) -----------------------------------------
 # A launch passes it as `--mcp-config`, so whoever can change the file, or a folder above it, chooses what
 # the seat runs. fleet-decl judges the path as the record writes it; the launch judges the file that is there.
+# Two forms. An absolute path, under /usr/local/lib/, is root's file (mcp_file_problem). A relative one,
+# claude/seats/<name>.json under the seat-settings root, is the private layer's, held to the checks of
+# canonicalLaunchSettings and reached through no link (mcp_seat_file). That one is the user's own file, so
+# whoever can write the folder it is in chooses what the seat runs, as with the seat's launch settings.
 
 MCP_KEY = "canonicalMcpConfig"
 MCP_OWNER = 0       # root. No variable and no option changes it; a test hands mcp_file_problem another.
@@ -6283,19 +6317,68 @@ def mcp_file_problem(path: str, owner, lstat=os.lstat, read=mcp_read) -> str:
         data = read(path)
     except OSError as e:
         return refused("it cannot be read (%s)" % e.strerror)
+    why = mcp_content_problem(data)
+    return refused(why) if why else ""
+
+
+def mcp_content_problem(data: bytes) -> str:
+    """"" when DATA is one JSON document with an `mcpServers` object, else why not, quoting none of it."""
     try:
         doc = json.loads(data.decode("utf-8"))
     except json.JSONDecodeError as e:
-        return refused("it is not valid JSON (line %d, column %d)" % (e.lineno, e.colno))
+        return "it is not valid JSON (line %d, column %d)" % (e.lineno, e.colno)
     except UnicodeDecodeError:
-        return refused("it is not valid JSON (it is not UTF-8 text)")
+        return "it is not valid JSON (it is not UTF-8 text)"
     except ValueError:      # after the two above, which are kinds of it: a number too long to convert
-        return refused("it is not valid JSON that can be read (a number is too long)")
+        return "it is not valid JSON that can be read (a number is too long)"
     except RecursionError:
-        return refused("it is not valid JSON that can be read (nested too deeply)")
+        return "it is not valid JSON that can be read (nested too deeply)"
     if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers"), dict):
-        return refused("it has no `mcpServers` that is an object")
+        return "it has no `mcpServers` that is an object"
     return ""
+
+
+def mcp_seat_file(rel: str):
+    """(the absolute path a launch passes, "") for REL written as claude/seats/<name>.json, or (None, why).
+    Each part of REL below the seat-settings root, the file included, must be no symbolic link; the root
+    itself is taken as it is. The path returned is the one looked at."""
+    why = seat_rel_problem(MCP_KEY, rel)
+    if why:
+        return None, why
+    parts = rel.split("/")
+    if (len(parts) != 3 or parts[:2] != ["claude", "seats"] or not parts[2].endswith(".json")
+            or parts[2] == ".json" or not rel.isprintable()):
+        return None, ("%s %s must be claude/seats/<name>.json under the seat-settings root, or a path under "
+                      "/usr/local/lib/" % (MCP_KEY, rel))
+    base = seat_root()
+    if not base.startswith("/"):        # claude would look from the launch folder, not from here
+        return None, "%s %s: the seat-settings root %s is not an absolute path" % (MCP_KEY, rel, base)
+    path = "%s/%s" % (base, rel)
+
+    def refused(why: str):
+        return None, "the MCP server file %s cannot be used: %s" % (path, why)
+    at = base
+    for part in parts:
+        at += "/" + part
+        try:
+            st = os.lstat(at)
+        except FileNotFoundError:
+            break                       # the next check says that it is missing
+        except OSError as e:
+            return refused("%s cannot be looked at (%s)" % (at, e.strerror))
+        if stat_mod.S_ISLNK(st.st_mode):
+            return refused("%s is a symbolic link" % ("it" if at == path else "the folder %s above it" % at))
+    why = seat_file_unreadable("MCP server", path, MCP_KEY, rel, base)
+    if why:
+        return None, why
+    try:
+        data = mcp_read(path)
+    except OSError as e:
+        return refused("it cannot be read (%s)" % e.strerror)
+    why = mcp_content_problem(data)
+    if not why and seat_file_docs(data) is None:
+        why = "it is not valid JSON that can be read (a string holds half a surrogate pair)"
+    return refused(why) if why else (path, "")
 
 
 def mcp_record(name: str):
@@ -6320,6 +6403,9 @@ def seat_mcp(name: str, dry: int = 0):
         return None, "", why
     if not path:
         return "", "", None
+    if not path.startswith("/"):    # the private layer's file: no owner to check, so a dry run checks it all
+        full, why = mcp_seat_file(path)
+        return (None, "", why) if why else (full, "", None)
     unchecked = bool(dry) and in_sandbox()
     why = mcp_file_problem(path, None if unchecked else MCP_OWNER)
     if why:
@@ -6327,6 +6413,15 @@ def seat_mcp(name: str, dry: int = 0):
     note = ("note     %-24s dry run in a sandbox: can't check here who owns the MCP server file %s; a real "
             "start refuses it unless root owns it and every folder above it\n" % (name, path)) if unchecked else ""
     return path, note, None
+
+
+def mcp_moved(name: str, path: str):
+    """None when NAME's server file still passes and is still PATH, else why. Asked again right before
+    `claude` is started, since the checkout's update stands between the first check and the launch."""
+    again, _note, why = seat_mcp(name)
+    if why is None and again != path:
+        why = "the fleet record's %s for %s changed while this launch was made" % (MCP_KEY, name)
+    return why
 
 
 def never_woken(name: str):
@@ -7928,6 +8023,10 @@ def launch_canonical(name: str) -> int:
         t_update = time.monotonic()
         update_checkout(name)
         t_update = time.monotonic() - t_update
+    why = mcp_moved(name, mcp_config) if mcp_config else None
+    if why is not None:
+        err("%s: %s\n" % (ARGV0, why))
+        return 1
     rc = run_launch(name, "%s/%s" % (FLEET_ROOT, d), model, ctx.args, settings, prompt, fragment, t_update,
                     mcp_config)
     # `claude --bg` returns once it has started the session, so success is known here: an answer is marked
@@ -9419,6 +9518,9 @@ def cmd_resume(args: list) -> int:
     before_ids = {r.get("id") for r in (before_rows if before_rows is not None else json_rows)
                   if isinstance(r, dict) and r.get("name") == name and isinstance(r.get("id"), str)} | {old_id}
     prompt += blocks_text.rstrip("\n")
+    why = mcp_moved(name, mcp_config) if mcp_config else None
+    if why is not None:
+        die("resume: %s" % why)
     argv = launch_argv(name, model, ctx.args, settings, prompt, uuid, mcp_config)
     if src_cwd and os.path.isdir(src_cwd):
         cwd, failed = src_cwd, "resume: launch failed for '%s' (from %s)" % (name, src_cwd)

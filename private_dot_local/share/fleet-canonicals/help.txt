@@ -116,14 +116,19 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     worktree.bgIsolation by every start, `refresh` and `resume --fork`, over
                     the launch file's own value; another value, or a record that can't be read,
                     refuses the start, and `access` with it. A YAML null reads as not set. `access` does not
-                    print it. A seat's `canonicalMcpConfig`, the path of an MCP server file under
-                    /usr/local/lib/, is passed as `--mcp-config <path>` right before --settings by the
-                    same three. A start is refused, before anything is stopped or started, when the
-                    file is missing or not a regular file, when it or a folder above it is not root's,
-                    can be written by group or others, or is a symbolic link, when it can't be read, is not
-                    valid JSON or has no `mcpServers` object (none of its content is printed), and when the
-                    record can't be read or holds another value. A dry run in a sandbox says it can't check
-                    the owner there. The first start with the key is an `up`. A canonical autostarts
+                    print it. A seat's `canonicalMcpConfig` names an MCP server file, which the same three
+                    pass as `--mcp-config <path>` right before --settings. It is a path under
+                    /usr/local/lib/, or claude/seats/<name>.json under the seat-settings root. A start
+                    is refused, before anything is stopped or started, when the file is missing or not
+                    a regular file, can't be read, is not valid JSON or has no `mcpServers` object
+                    (none of its content is printed), and when the record can't be read or holds
+                    another value. A file under /usr/local/lib/ is refused too when it or a folder
+                    above it is not root's, can be written by group or others, or is a symbolic link.
+                    A file under the seat-settings root is refused when it, or a folder above it below
+                    that root, is a symbolic link; its owner and mode are not looked at. The file is
+                    looked at again right before `claude` starts. A dry run in a sandbox says it can't
+                    check the owner of root's file there. The first start with the key is an `up`. A
+                    canonical autostarts
                     unless its `canonicalAutostart` in the fleet record, or else the config's
                     `autostart-default`, is false. Nothing that acts on seats without naming
                     them (a bare `up`, `resume-at`) starts one that does not. An unknown name
@@ -784,8 +789,8 @@ environment:
                           /proc/self/mounts:/etc/fstab)
   FLEET_USER_SETTINGS     the shared user settings `access` reads (default ~/.claude/settings.json)
   FLEET_SEAT_LINES        the text of the role lines (default ~/.local/share/fleet-canonicals/seat-lines.md)
-  FLEET_SEAT_SETTINGS_ROOT  root that each canonicalLaunchSettings and canonicalDuties path is relative
-                          to (default ~/.dotlocal)
+  FLEET_SEAT_SETTINGS_ROOT  root that each canonicalLaunchSettings, canonicalDuties and relative
+                          canonicalMcpConfig path is relative to (default ~/.dotlocal)
   FLEET_STATE             handoff pointers, staging (handoff-staging/), stub handoffs and
                           per-session temp-root records (<name>.tmproot)
                           (default $XDG_STATE_HOME/fleet-canonicals, else ~/.local/state/...)
