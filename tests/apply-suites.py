@@ -2726,6 +2726,29 @@ def not_in_settings(have, want, at: str = "") -> list:
     return [] if have == want else [at]
 
 
+def merge_refuses(declared: dict) -> list:
+    """The keys of the fragment's declared block that modify_settings.json.tmpl drops, so that running
+    the merge again cannot mend them: DENY VALUES THAT CANNOT BE MEANT, in that file's header."""
+    def meant(x):
+        return isinstance(x, str) and x.strip() not in ("", "null") and "<no value>" not in x
+
+    def texts(x):
+        return isinstance(x, list) and all(map(meant, x))
+
+    bad = [k for k in ("permissions", "sandbox") if k in declared and not isinstance(declared[k], dict)]
+    sandbox, permissions = declared.get("sandbox"), declared.get("permissions")
+    if isinstance(sandbox, dict):
+        bad += ["sandbox." + k for k in ("filesystem", "network")
+                if k in sandbox and not isinstance(sandbox[k], dict)]
+        files = sandbox.get("filesystem")
+        if isinstance(files, dict):
+            bad += ["sandbox.filesystem." + k for k in ("denyRead", "denyWrite")
+                    if k in files and not texts(files[k])]
+    if isinstance(permissions, dict) and "deny" in permissions and not texts(permissions["deny"]):
+        bad.append("permissions.deny")
+    return bad
+
+
 def declared_settings(fragment: Path):
     """What of the fragment must be in the file: its sandbox and permissions blocks, and its
     ensureAllow rules as allow rules. The rest (a hook the machine switches off, an env value the
@@ -2756,8 +2779,12 @@ def check_layer_settings() -> int:
             or Path(env.get("CHEZMOI_DEST_DIR") or home) != home or not fragment.is_file()):
         return 0
     wanted = declared_settings(fragment)
+    # What has to be repaired before the command below can mend it.
+    first = ""
     if wanted is None:
         why = "~/.dotlocal/claude/settings-declared failed or did not print exactly one JSON object"
+        first = ("Repair the fragment first, in the private layer: `bash ~/.dotlocal/claude/settings-declared`"
+                 " must exit 0 and print one JSON object. Then ")
     else:
         try:
             live = json.loads((home / ".claude" / "settings.json").read_text())
@@ -2767,9 +2794,16 @@ def check_layer_settings() -> int:
         if not lacking:
             return 0
         why = "it lacks entries of " + ", ".join(lacking)
+        refused = merge_refuses(wanted[0])
+        if not shutil.which("jq"):
+            first = "Install jq first, which the merge needs. Then "
+        elif refused:
+            first = ("The merge refuses the fragment's " + ", ".join(refused) + ": correct that first, in the"
+                     " private layer, and apply the layer. Then ")
+    run = "Run" if not first else "run"
     say("settings", "the private layer's settings are NOT MERGED into ~/.claude/settings.json, so its"
-        f" sandbox grants and denies may be absent: {why}. Run `chezmoi apply ~/.claude/settings.json`"
-        " and read its messages (the merge needs jq).")
+        f" sandbox grants and denies may be absent: {why}. {first}{run} `chezmoi apply ~/.claude/settings.json`"
+        " and read its messages.")
     return 1
 
 

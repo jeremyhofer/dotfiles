@@ -12,4 +12,5 @@ fingerprint=${line#* }; fingerprint=${fingerprint%% *}
 case "$(ssh-add -l 2>/dev/null || :)" in
   *" $fingerprint "*) exit 0 ;;     # already loaded
 esac
+# The key stays usable until the agent ends or the key is removed; `ssh-add -t <seconds>` limits that.
 exec ssh-add "$key" >&2

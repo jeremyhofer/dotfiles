@@ -37,21 +37,26 @@ Entries are newest first.
 - A first install left the layer's sandbox settings, grants and denies out of
   `~/.claude/settings.json`, and exited 0. The layer's `~/.dotlocal` is now deployed before the base's
   files, by `run_once_before_deploy-layer-fragment.sh`. That script runs once on an adopted machine,
-  and does nothing where the fragment is deployed.
-- **`chezmoi apply` now exits non-zero**, with `the private layer's settings are NOT MERGED`, where
-  the live settings lack part of the fragment's `sandbox`, `permissions` or `ensureAllow`, or the
-  fragment fails. Run `chezmoi apply ~/.claude/settings.json` and read what it says.
+  and does nothing where the fragment is deployed. A first install prints one expected line:
+  `merge-claude-settings: re-applying ~/.claude/settings.json failed`. The script says so before it.
+- **Every `chezmoi apply`, even of one other file, now exits non-zero** while the live settings lack
+  what the fragment declares. That is part of its `sandbox`, `permissions` or `ensureAllow`, or all of
+  it where the fragment fails. The message says `the private layer's settings are NOT MERGED`.
+  Run `chezmoi apply ~/.claude/settings.json` and read what it says. Where that command can't mend it,
+  the message says what to repair first. That is a fragment that fails, a value that the merge
+  refuses, or no `jq`.
 
 ## 2026-12-25 (`overlay-doctor` reports a trigger that includes a missing file, and `fleet-canonicals up` words four lines anew; ACTION only where the doctor says so)
 
 - **`overlay-doctor` has a new `MISSING` line:** `<trigger> includes <file>, which this layer does not
   have`. chezmoi can't render such a trigger, so the apply stops there. `--triggers`, and a commit gate
-  that runs it, fail on it too. An include behind `stat` passes.
+  that runs it, fail on it too. It leaves alone an include inside an `if`, `with` or `range` block. It
+  also leaves a path built from data, and a template that `.chezmoiignore` keeps from deploying.
 - ACTION if it names one of your triggers: add the file, or delete the line that includes it. The
   skeleton's worktrunk and mise triggers now read `none` for an optional file that is absent.
 - `overlay-doctor` also reports an `ensure-keys` that still has its `FIXME(overlay-doctor)` line, where
   `gpgsign = true`. The skeleton now ships a stub, and `docs/reference/private-layer.md` says what the
-  script does. One that you wrote yourself still passes.
+  script does. One that you wrote yourself still passes. The doctor reads `gitconfig.tmpl` too.
 - **`fleet-canonicals up --dry-run` ends with `would start <n>`,** not `started <n>`. It ends with
   `started 0` when nothing would start. Change a script of yours that reads that line.
 - A dry run of `up`, `refresh` or `init --up` prints `background isolation <value>` where the record sets

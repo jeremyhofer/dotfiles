@@ -998,29 +998,149 @@ def trigger(trig, why, *inputs):
         note("OK          Tier T: %s" % trig)
 
 
+# One template action, with the strings and comments in it whole, so that a `}}` inside one does not end it.
+ACTION = re.compile(r'\{\{((?:/\*.*?\*/|"(?:\\.|[^"\\\n])*"|`[^`]*`|\'(?:\\.|[^\'\\\n])*\'|\}(?!\})|/(?!\*)'
+                    r'|[^"\'`}/])*)\}\}', re.S)
+TOKEN = re.compile(r'"((?:\\.|[^"\\\n])*)"|`([^`]*)`|([()|])|([^\s"`()|]+)')
+
+
+def template_actions(text):
+    """(action, inside) for each action of a template: `inside` is true for the line that opens an `if`,
+    `with`, `range` or `define` block and for everything up to its `end`."""
+    stack = []
+    for m in ACTION.finditer(text):
+        action = m.group(1).strip().strip("-").strip()
+        words = action.split(None, 1)
+        word = words[0] if words and not action.startswith("/*") else ""
+        opens = word in ("if", "with", "range", "define")
+        yield ("" if action.startswith("/*") else action), opens or any(stack)
+        if opens or word == "block":
+            stack.append(opens)
+        elif word == "end" and stack:
+            stack.pop()
+
+
+def included(action):
+    """(function, path) for each `include` and `includeTemplate` of an action whose path is written out: a
+    literal, or `joinPath .chezmoi.sourceDir` of literals. A path built from anything else is left alone."""
+    # (kind, value): a string literal is "s", everything else is a word.
+    toks = [("s", m.group(1) if m.group(1) is not None else m.group(2)) if m.group(3) is None and m.group(4) is None
+            else ("w", m.group(3) or m.group(4)) for m in TOKEN.finditer(action)]
+    for i, (kind, fn) in enumerate(toks):
+        if kind != "w" or fn not in ("include", "includeTemplate") or i + 1 >= len(toks):
+            continue
+        rest = toks[i + 1:]
+        if rest[0][0] == "s":
+            yield fn, rest[0][1]
+        elif rest[:3] == [("w", "("), ("w", "joinPath"), ("w", ".chezmoi.sourceDir")]:
+            parts = []
+            for kind, value in rest[3:]:
+                if kind != "s":
+                    break
+                parts.append(value)
+            if parts and rest[3 + len(parts):][:1] == [("w", ")")]:
+                yield fn, "/".join(parts)
+
+
+def ignore_regex(pattern):
+    """A .chezmoiignore pattern as a regular expression over a target path."""
+    out, i, braces = "", 0, 0
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+            continue
+        if pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+            continue
+        if c == "*":
+            out += "[^/]*"
+        elif c == "?":
+            out += "[^/]"
+        elif c == "{":
+            out, braces = out + "(?:", braces + 1
+        elif c == "}" and braces:
+            out, braces = out + ")", braces - 1
+        elif c == "," and braces:
+            out += "|"
+        elif c == "[" and "]" in pattern[i + 2:]:
+            j = pattern.index("]", i + 2)
+            body = pattern[i + 1:j]
+            out += "[" + ("^" + body[1:] if body[:1] in "!^" else body).replace("\\", "\\\\") + "]"
+            i = j
+        else:
+            out += re.escape(c)
+        i += 1
+    return out
+
+
+def ignore_patterns(folder):
+    """(ignored, taken back) from the .chezmoiignore of a source folder. The file is a template, which is not
+    rendered: a pattern inside a block, or holding an expression, counts only where it takes a target back."""
+    ignored_, back = [], []
+    for name in (".chezmoiignore", ".chezmoiignore.tmpl"):
+        depth = 0
+        for line in lines_of(read_text(os.path.join(folder, name)) or ""):
+            found = [m.group(1).strip().strip("-").strip().split(None, 1)[:1] for m in ACTION.finditer(line)]
+            for word in found:
+                if word and word[0] in ("if", "with", "range", "define", "block"):
+                    depth += 1
+                elif word == ["end"]:
+                    depth -= 1
+            pattern = re.sub(r"(^|\s)#.*", "", line).strip()
+            if not pattern or "{{" in pattern:
+                continue
+            if pattern.startswith("!"):
+                back.append(pattern[1:].rstrip("/"))
+            elif depth <= 0:
+                ignored_.append(pattern.rstrip("/"))
+    return ignored_, back
+
+
+def script_target(path):
+    """The target path of a script template's source path, as .chezmoiignore names it."""
+    parts = path.split("/")
+    name = re.sub(r"^run_(once_|onchange_)?(before_|after_)?", "", parts[-1])
+    return totarget("/".join(parts[:-1] + [name]))[0]
+
+
+def kept_from_deploying(rel):
+    """True where a .chezmoiignore keeps the script template at source path REL, or a folder above it."""
+    parts = rel.split("/")
+    for depth in range(len(parts)):
+        ignored_, back = ignore_patterns(os.path.join(OSRC, *parts[:depth]))
+        if not ignored_:
+            continue
+        target = script_target("/".join(parts[depth:])).split("/")
+        heads = ["/".join(target[:n]) for n in range(1, len(target) + 1)]
+        matches = lambda patterns: any(re.fullmatch(ignore_regex(p), h) for p in patterns for h in heads)
+        if matches(ignored_) and not matches(back):
+            return True
+    return False
+
+
 def missing_includes():
-    """A template script whose `include "<file>"` names a file this layer does not have does not render,
-    and chezmoi then stops the apply. An include whose path a `stat` in the same script tests is a guarded
-    one and passes. Only literal paths are read; one built from data is left alone."""
+    """A template script that includes a file this layer does not have does not render, and chezmoi then
+    stops the apply. Left alone: an include inside an `if`, `with` or `range` block, one with a path built
+    from data, and a template that .chezmoiignore keeps from deploying. Nothing is rendered: a layer's
+    template may ask a password manager."""
     for top, dirs, files in os.walk(OSRC):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") or d == ".chezmoiscripts")
         for n in sorted(files):
             if not (n.startswith("run_") and n.endswith(".tmpl")):
                 continue
-            text = re.sub(r"\{\{-?\s*/\*.*?\*/\s*-?\}\}", "", read_text(top + "/" + n) or "", flags=re.S)
-            actions = re.findall(r"\{\{(.*?)\}\}", text, re.S)
-            tested, seen = set(), set()
-            for a in actions:
-                if re.search(r"\bstat\b", a):
-                    parts = re.findall(r'"([^"]*)"', a)
-                    tested.update(parts + ["/".join(parts)])
-            for inp in (i for a in actions for i in re.findall(r'\binclude\s+"([^"]+)"', a)):
-                if inp in seen or inp in tested or os.path.exists(os.path.join(OSRC, inp)):
-                    continue
-                seen.add(inp)
-                miss("%s includes %s, which this layer does not have, so chezmoi cannot render it and the apply "
-                     "stops: add the file, or delete the line that includes it"
-                     % (os.path.relpath(top + "/" + n, OSRC), inp))
+            rel = os.path.relpath(top + "/" + n, OSRC)
+            seen = set()
+            for action, inside in template_actions(read_text(top + "/" + n) or ""):
+                for fn, path in () if inside else included(action):
+                    places = [os.path.join(OSRC, path)]
+                    if fn == "includeTemplate":
+                        places.insert(0, os.path.join(OSRC, ".chezmoitemplates", path))
+                    if path in seen or any(map(os.path.exists, places)) or kept_from_deploying(rel):
+                        continue
+                    seen.add(path)
+                    miss("%s includes %s, which this layer does not have, so chezmoi cannot render it and the "
+                         "apply stops: add the file, or delete the line that includes it" % (rel, path))
 
 
 def tier_t():
@@ -1735,7 +1855,8 @@ def run(argv):
     require("dot_dotlocal/zshenv.tmpl", "private env layer")
     require("dot_config/nvim/spell/private.utf-8.add", "private spell tier (may be empty)")
     # ensure-keys required only where this domain actually signs.
-    if isf(gitconfig) and file_has(gitconfig, r"gpgsign" + SP + r"*=" + SP + r"*true"):
+    # A templated gitconfig is read as its text: a literal there may hold on some machine of the layer.
+    if any(file_has(f, r"gpgsign" + SP + r"*=" + SP + r"*true") for f in (gitconfig, gitconfig + ".tmpl")):
         require("private_dot_local/bin/executable_ensure-keys",
                 "gpgsign = true needs it to load the signing key; a machine that doesn't sign sets gpgsign = false: "
                 "docs/reference/private-layer.md, \"The signing key: ensure-keys\"")

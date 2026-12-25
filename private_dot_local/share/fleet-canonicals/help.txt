@@ -115,8 +115,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     worktree.bgIsolation by every start, `refresh` and `resume --fork`, over
                     the launch file's own value; another value, or a record that can't be read,
                     refuses the start, and `access` with it. A YAML null reads as not set. `access` does not
-                    print it; a dry run of a start does, under its `would start` line. The last line
-                    of a dry run is `would start <n>`, or `started 0` when nothing would start. A canonical autostarts
+                    print it; a dry run of a start does, under its `would start` line. A dry run of
+                    `up` or `start`, not of `refresh`, ends with `would start <n>`, and one that
+                    would start nothing ends with `started 0`. A canonical autostarts
                     unless its `canonicalAutostart` in the fleet record, or else the config's
                     `autostart-default`, is false. Nothing that acts on seats without naming
                     them (a bare `up`, `resume-at`) starts one that does not. An unknown name

@@ -41,7 +41,15 @@ overwrites it.
 `run_once_after_setup-overlay.sh`, when `overlayRepo` is set. On a first install,
 `run_once_before_deploy-layer-fragment.sh` runs before the base writes a file. It does steps 1 and 2
 and deploys the layer's `~/.dotlocal`. So the base's Claude settings merge the layer's fragment at
-once. Expect one line that says `merge-claude-settings` could not re-apply them.
+once.
+
+A first install prints one line that is expected, from the layer's trigger:
+`merge-claude-settings: re-applying ~/.claude/settings.json failed`. The script says so before it.
+
+Every `chezmoi apply`, even of one other file, exits non-zero while `~/.claude/settings.json` lacks
+what the fragment declares. The message says the settings are `NOT MERGED` and names what is missing.
+`chezmoi apply ~/.claude/settings.json` mends it. Where that command can't, the message says what to
+repair first: a fragment that fails, a value that the merge refuses, or no `jq`.
 
 The script that does all three steps:
 
@@ -245,6 +253,8 @@ the domain's own script that loads it. The skeleton has a stub,
 - **When it is needed:** `overlay-doctor` requires it, filled, where `dot_dotlocal/gitconfig` has
   `gpgsign = true`.
 - **On a domain that doesn't sign:** set `gpgsign = false` there, and delete the stub.
+- **A layer for a signing and a non-signing machine** keeps the stub. That is one with
+  `dot_dotlocal/gitconfig.tmpl`, which the doctor reads too: a literal `gpgsign = true` there requires it.
 - **What runs it:** nothing in the base. Run it yourself before you commit, or from a login file of
   the layer. The doctor checks only that the file is there and has no `FIXME` line. So the next three
   points are what the stub does, and no tool enforces them.
@@ -254,7 +264,9 @@ the domain's own script that loads it. The skeleton has a stub,
   never reads a line of this script.
 
 The stub uses `ssh-add`, which asks for the passphrase. Replace that where the key comes from a vault
-or a hardware device. To check it, run `~/.local/bin/ensure-keys && ssh-add -l`: the list shows the key.
+or a hardware device. The key stays usable until the agent ends or the key is removed, and
+`ssh-add -t <seconds>` limits that. To check it, run `~/.local/bin/ensure-keys && ssh-add -l`: the
+list shows the key.
 
 ## tmux
 
@@ -1232,9 +1244,11 @@ unasked: until 2026-11-18 the doctor would have reported a missing mise trigger,
 it while a generated mise config went stale on two machines.
 
 **A trigger that includes a missing file stops the apply,** because chezmoi can't render it.
-`overlay-doctor` reports each `run_` template whose `include "<file>"` names a file the layer doesn't
-have. For a file that may be absent, put the include behind `stat`, as the skeleton's worktrunk trigger
-does for `dot_dotlocal/worktrunk.toml`.
+`overlay-doctor` reports each `run_` template whose `include` or `includeTemplate` names a file the
+layer doesn't have. It leaves alone an include inside an `if`, `with` or `range` block. It also leaves
+a path built from data, and a template that `.chezmoiignore` keeps from deploying. For a file that may
+be absent, put the include inside an `if stat` block, as the skeleton's worktrunk trigger does for
+`dot_dotlocal/worktrunk.toml`.
 
 ## Reasons to stay private: `PRIVATE-REASONS`
 

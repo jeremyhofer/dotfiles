@@ -401,7 +401,7 @@ tree test-chezmoiremove.py          **
 test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_claude/CLAUDE.md.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land tools/nx/suites.js
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl tests/source_copy.py
-test-first-install.py             .chezmoi.toml.tmpl run_once_before_deploy-layer-fragment.sh.tmpl tests/apply-suites.py tests/post-apply.sh tests/seed-uv-cache.py private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_repo-read tests/source_copy.py
+test-first-install.py             .chezmoi.toml.tmpl run_once_before_deploy-layer-fragment.sh.tmpl tests/apply-suites.py tests/post-apply.sh tests/seed-uv-cache.py private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_repo-read tests/source_copy.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example CHANGELOG.md docs/reference/private-layer.md
 test-update-refusal.py             .chezmoi.toml.tmpl tests/source_copy.py overlay-skeleton/dot-chezmoi.toml.tmpl.example docs/reference/private-layer.md
 test-mise-literals.py               .chezmoidata.yaml .chezmoiignore
 test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* .chezmoiignore .chezmoitemplates/zprofile.linux .chezmoitemplates/zshrc.* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/*

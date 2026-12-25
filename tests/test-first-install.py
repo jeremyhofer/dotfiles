@@ -214,11 +214,68 @@ def test_settings_that_lack_a_declaration_are_loud_and_not_exit_0(tmp_path, live
     assert "example/keys" not in done.stderr, "a declared value can be private"
 
 
-def test_a_fragment_that_fails_is_loud_and_not_exit_0(tmp_path):
+MEND = "Run `chezmoi apply ~/.claude/settings.json`"
+
+
+def declare(rig, declared):
+    rig.fragment.write_text("cat <<'EOF'\n" + json.dumps({"declared": declared}) + "\nEOF\n")
+
+
+def test_an_apply_of_one_other_file_is_not_exit_0_either(tmp_path):
+    done = Home(tmp_path, live={"model": "kept"}).hook(args="chezmoi apply /home/someone/.zshrc")
+    assert done.returncode != 0 and "NOT MERGED" in done.stderr
+
+
+def test_what_the_one_command_mends_is_said_with_nothing_to_repair_first(tmp_path):
+    done = Home(tmp_path, live={"model": "kept"}).hook()
+    assert "it lacks entries of " in done.stderr and MEND in done.stderr, done.stderr
+    assert "first" not in done.stderr, done.stderr
+
+
+def test_a_fragment_that_fails_is_loud_and_says_to_repair_it_first(tmp_path):
     rig = Home(tmp_path, live=COMPLETE)
     rig.fragment.write_text("exit 3\n")
     done = rig.hook()
     assert done.returncode != 0 and "NOT MERGED" in done.stderr
+    assert "Repair the fragment first" in done.stderr, done.stderr
+    assert done.stderr.index("Repair the fragment first") < done.stderr.index("chezmoi apply ~/.claude/settings.json")
+
+
+@pytest.mark.parametrize("declared,named", [
+    ({"permissions": {"deny": ["Edit(~/x/**)", ""]}}, "permissions.deny"),
+    ({"permissions": {"deny": None}}, "permissions.deny"),
+    ({"sandbox": None}, "sandbox"),
+    ({"sandbox": {"filesystem": {"denyRead": "~/x"}}}, "sandbox.filesystem.denyRead"),
+    ({"sandbox": {"network": "example.invalid"}}, "sandbox.network"),
+])
+def test_a_value_the_merge_refuses_is_named_to_be_corrected_first(tmp_path, declared, named):
+    rig = Home(tmp_path, live={"permissions": {"deny": ["Edit(~/.cache/yay)"]}, "sandbox": {"enabled": True,
+                               "filesystem": {"denyRead": ["/a"]}, "network": {}}})
+    declare(rig, declared)
+    done = rig.hook()
+    assert done.returncode != 0 and "NOT MERGED" in done.stderr, done.stderr
+    assert "The merge refuses the fragment's " + named + ": correct that first" in done.stderr, done.stderr
+    assert "Edit(~/x" not in done.stderr, "a declared value can be private"
+
+
+def test_with_no_jq_the_message_says_to_install_it_first(tmp_path):
+    rig = Home(tmp_path, live={"model": "kept"})
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("sh", "bash", "python3", "git", "cat", "dirname", "env"):
+        (tools / name).symlink_to(sys.executable if name == "python3" else shutil.which(name))
+    done = rig.hook(PATH=str(tools))
+    assert done.returncode != 0 and "Install jq first" in done.stderr, done.stderr
+
+
+def test_the_line_before_a_first_installs_failure_quotes_the_line_that_fails():
+    trigger = (ROOT / "overlay-skeleton" / "run_onchange_after_merge-claude-settings.sh.tmpl.example").read_text()
+    [failed] = [w for w in trigger.split('"') if w.startswith("merge-claude-settings: re-applying")]
+    quoted = failed.split(";")[0]
+    script = (ROOT / "run_once_before_deploy-layer-fragment.sh.tmpl").read_text()
+    assert "A later line, '" + quoted + "', is expected." in script
+    for page in ("CHANGELOG.md", "docs/reference/private-layer.md"):
+        assert quoted in " ".join((ROOT / page).read_text().split()), page
 
 
 @pytest.mark.parametrize("case", ["no layer", "complete", "another fragment", "dry run", "-n",

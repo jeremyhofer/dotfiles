@@ -804,8 +804,8 @@ sandbox, the seat stays `LIVE-UNLISTED`. `up`, `down` and `refresh` go by the sn
 both words name a running seat to them. A seat it reads dead while a pid record started after the snapshot reads
 `STARTING`, and from inside a sandbox a declared seat the fresh snapshot lacks reads `UNKNOWN`, since the
 direct reads there cannot see other sessions' processes. A missing, unreadable or stale snapshot makes
-them refuse with exit 2, naming the timer. The request runner refuses every request then too, and
-refuses starting a seat it reads as `unknown`.
+them refuse with exit 2, naming the timer and `fleet-canonicals snapshot`. The request runner refuses
+every request then too, and refuses starting a seat it reads as `unknown`.
 
 `up` also refuses a seat the request queue is about to start: an `up`, `refresh`, `resume` or `init`
 request for it that is queued or that the runner has claimed. Its line names the request and the

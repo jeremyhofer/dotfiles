@@ -209,10 +209,10 @@ class World:
                 if "FIXME(overlay-doctor)" in text:
                     f.write_text("".join(l for l in text.splitlines(keepends=True) if "FIXME(overlay-doctor)" not in l))
 
-    def render(self, template):
+    def render(self, template, data=""):
         """What the real chezmoi makes of TEMPLATE, a file of the layer: rendered only, nothing is applied."""
         config = self.top / "chezmoi.toml"
-        config.write_text("[data]\n")
+        config.write_text("[data]\n" + data)
         init = ["--init"] if template.name == ".chezmoi.toml.tmpl" else []
         return self.run(CHEZMOI, "--config", str(config), "--source", str(self.layer), "--destination", str(self.home),
                         "--cache", str(self.top / "cache"), "--persistent-state", str(self.top / "state.boltdb"),
@@ -381,7 +381,9 @@ def test_the_stubs_the_readme_calls_optional_can_go(scaffolded):
 
 MACHINE_PAGE = ROOT / "docs" / "reference" / "fleet-sessions.md"
 # The commands that refuse to run without a session snapshot, as a page writes them.
-NEEDS_SNAPSHOT = re.compile(r"fleet-canonicals (?:up|start|status)\b|`(?:up|status)`|First `(?:up|status)`")
+NEEDS_SNAPSHOT = re.compile(
+    r"fleet-canonicals (?:up|start|status|down|stop|refresh|resume|resume-at|clean|init(?: +(?!--up\b)\S+)* +--up)\b"
+    r"|`(?:up|status|down|refresh|resume|clean)`|First `(?:up|status)`")
 
 
 def machine_steps():
@@ -391,6 +393,17 @@ def machine_steps():
     assert [int(m.group(1)) for m in marks] == list(range(1, len(marks) + 1)), "the steps are not numbered in order"
     return [part[m.end():n.start() if n else len(part)]
             for m, n in zip(marks, marks[1:] + [None])]
+
+
+def test_the_snapshot_pattern_has_each_command_that_refuses_without_one():
+    source = (BIN / "executable_fleet-canonicals").read_text()
+    gated = set(re.findall(r'snapshot_gate\("([a-z-]+)"\)', source))
+    assert gated >= {"status", "up", "down", "refresh", "resume", "clean"}, gated
+    # Beside them, the commands that reach the gate of `up` or of `down` by another name.
+    for command in sorted(gated) + ["start", "stop", "resume-at", "init --up", "init --handoff note --up"]:
+        line = "run `fleet-canonicals %s widget-canonical`" % command
+        assert NEEDS_SNAPSHOT.search(line), command
+    assert not NEEDS_SNAPSHOT.search("fleet-canonicals init --handoff note widget-canonical; fleet-canonicals list")
 
 
 def test_no_command_needs_a_snapshot_before_the_step_that_makes_one():
@@ -403,6 +416,8 @@ def test_no_command_needs_a_snapshot_before_the_step_that_makes_one():
     text = PAGE.read_text()
     sent = text.index("(fleet-sessions.md#setting-up-a-new-machine)")
     assert "Do them in order" in text[sent:sent + 200]
+    early = NEEDS_SNAPSHOT.findall(text[:sent])
+    assert not early, "before the steps that make the snapshot: %s" % early
     first = re.search(r"(?m)^ *fleet-canonicals (?:up|status)\b", text)
     assert first and sent < first.start()
 
@@ -428,6 +443,55 @@ def test_a_layer_with_each_mark_filled_and_nothing_deleted_renders(scaffolded):
     (w.layer / "dot_dotlocal" / "worktrunk.toml").write_text("# a fragment\n")
     after = w.render(trigger)
     assert after.returncode == 0 and after.stdout != before, "the trigger does not follow the fragment"
+
+
+@pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
+def test_each_opt_in_trigger_renders_without_its_optional_files(scaffolded):
+    w = scaffolded
+    w.fill()
+    w.fill_required()
+    assert not (w.layer / "dot_dotlocal" / "mise" / "miserc.extra.toml").exists()
+    templates = sorted((SKELETON / "opt-in").glob("*.tmpl.example"))
+    assert len(templates) >= 4, templates
+    for source in templates:
+        copy = w.layer / source.name[:-len(".example")]
+        shutil.copy(source, copy)
+        # `miseActive`, or the mise trust trigger renders empty and reads none of its includes.
+        r = w.render(copy, data="miseActive = true\n")
+        assert r.returncode == 0 and r.stdout.strip(), "%s: %s" % (copy.name, r.stdout)
+
+
+def isolate(world):
+    record = world.devel / "mani.yaml"
+    line = "    canonical: widget-canonical\n"
+    text = record.read_text()
+    assert line in text
+    record.write_text(text.replace(line, line + "    canonicalBgIsolation: none\n"))
+
+
+def test_init_up_dry_run_names_the_background_isolation(filled):
+    isolate(filled)
+    (filled.home / ".local" / "state" / "fleet-canonicals" / "widget-canonical.handoff").unlink()
+    note = filled.devel / "internal" / "coordination" / "handoffs" / "widget-canonical.md"
+    r = filled.canonicals("init", "--up", "--dry-run", "--handoff", str(note), "widget-canonical")
+    assert r.returncode == 0 and "would start widget-canonical" in r.stdout, r.stdout
+    assert "\n  background isolation none " in r.stdout.split("would start widget-canonical")[1], r.stdout
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["not running", "running"])
+def test_refresh_dry_run_names_the_background_isolation(filled, running):
+    isolate(filled)
+    if running:
+        (filled.top / "agents.json").write_text(json.dumps([{
+            "pid": 999999999, "id": "ddd1", "name": "widget-canonical", "sessionId": "an-invented-session",
+            "startedAt": int(time.time()) - 3600, "kind": "background", "cwd": "/x", "status": "idle",
+            "state": "done"}]))
+    # A running seat's gate would want its transcript, so the case keeps the recorded handoff by name.
+    force = ("--force", "an invented reason") if running else ()
+    r = filled.canonicals("refresh", "--dry-run", *force, "widget-canonical")
+    end = "nothing stopped, nothing started" if running else "nothing to stop, nothing started"
+    assert r.returncode == 0 and r.stdout.splitlines()[-1] == "refresh: dry run -- " + end, r.stdout
+    assert "\n  background isolation none " in r.stdout.split("would start widget-canonical")[1], r.stdout
 
 
 @pytest.mark.parametrize("seat", SEATS)

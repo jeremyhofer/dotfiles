@@ -20,7 +20,7 @@ deliberately does not tell you, because the answer is per-domain.
 | **B** | **Private vocabulary**, authored per-domain | Author it from **THIS domain's own** vault/records |
 | **C** | Domain-specific config (role packages, ssh hosts, repo manifest, bootstrap stages) | Author for this machine/domain |
 | **H** | Leak-guard | **Optional and home-only by design.** Reported, never enforced — its absence is not a failure |
-| **T** | A **trigger** for each input the layer ships to a base mechanism (manifest → worktrunk config, settings fragment → merge, skill list → install) | Copy the `run_onchange_` example from `overlay-skeleton/`, keep the `include` line for each input you ship. A trigger that exists but does not hash its input is reported too: it fails exactly as silently. So is one that includes a file the layer lacks, which stops the apply: delete that line or add the file |
+| **T** | A **trigger** for each input the layer ships to a base mechanism (manifest → worktrunk config, settings fragment → merge, skill list → install) | Copy the `run_onchange_` example from `overlay-skeleton/`, keep the `include` line for each input you ship. A trigger that exists but does not hash its input is reported too: it fails exactly as silently. So is one that includes a file the layer lacks, which stops the apply: delete that line or add the file. That check leaves alone an include inside an `if`, `with` or `range` block. It also leaves a path built from data, and a template that `.chezmoiignore` keeps from deploying |
 
 Only required A/B/C/T pieces gate the exit code. Two triggers are **opt-in** and never required: the
 plugin installer (only where the settings fragment declares plugins) and the commit gate for the
