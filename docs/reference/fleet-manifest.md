@@ -147,7 +147,10 @@ declares `branch:`. So a machine whose manifest declares no standard entries see
 With `--all` it does every repository cloned here. It takes the remote's address from `url`, not from
 the checkout's `origin`. It runs no hook or filter of the checkout's own, so it holds a checkout that
 needs one. It also holds a partial clone (`container.filter`) and Git LFS with a `file://` or path
-`url`. `fleet-repo --help` has the details.
+`url`.
+
+Its git can write only the checkout (`bwrap` or `sandbox-exec`), so inside a session's sandbox it
+holds every checkout. `fleet-repo --help` has the details.
 
 `fleet-repo update` on an entry with no `url` is an error (exit 2). With `--skip-no-url`, which a
 session launch passes, it is one line and exit 0: there is nothing to update from.

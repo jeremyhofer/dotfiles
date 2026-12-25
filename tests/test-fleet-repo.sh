@@ -69,6 +69,10 @@ chmod +x "$TMP/bin/fleet-repo" "$TMP/bin/fleet-decl"; export PATH="$TMP/bin:$PAT
 # file reads to it as "not Linux", so every case does nothing there whatever filesystem TMPDIR is on;
 # the subvolume arm below gives it a table of its own.
 export WORKTREES_SUBVOLUME_MOUNTINFO="$TMP/no-mount-table"
+# update runs its git inside bwrap / sandbox-exec, which cannot start inside a sandbox, and the cases here
+# log outside the checkout. So a stand-in that contains nothing: tests/test-fleet-repo-contain.py has that.
+python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import contain_stand_in as s; s.install(sys.argv[2])' \
+  "$HERE/tests" "$TMP/bin" || exit 1
 
 WS="$TMP/ws"; mkdir -p "$WS"
 
@@ -544,7 +548,7 @@ gdir=$(git -C gd rev-parse --absolute-git-dir)
 gd_push main dirty; before=$(git -C gd rev-parse HEAD); printf 'two\n' > gd/f
 FR update --project gd > "$TMP/out" 2>&1; rc=$?
 check "guard: an uncommitted change to a tracked file holds the checkout: exit 0, not moved, said why" \
-  '[ "$rc" = 0 ] && [ "$(git -C gd rev-parse HEAD)" = "$before" ] && grep -q "/gd: main held: uncommitted changes to tracked files, 1 behind" "$TMP/out"'
+  '[ "$rc" = 0 ] && [ "$(git -C gd rev-parse HEAD)" = "$before" ] && grep -q "/gd: main held: uncommitted changes to tracked files (f; a stopped update may have written them), 1 behind" "$TMP/out"'
 check "guard: ...and the change is still there" '[ "$(cat gd/f)" = two ]'
 git -C gd add f
 FR update --project gd > "$TMP/out" 2>&1; rc=$?

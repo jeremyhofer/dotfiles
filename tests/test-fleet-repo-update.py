@@ -15,6 +15,8 @@ nothing. OLD_BIN names a folder with another copy of the tools, under their sour
 cases fail there."""
 import hashlib
 import http.server
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shutil
@@ -33,13 +35,57 @@ BIN = os.environ.get("OLD_BIN") or os.path.join(HERE, "..", "private_dot_local",
 TOOL = os.path.join(BIN, "executable_fleet-repo")
 # Runs the tool with a part of it replaced: `nohold` takes out the hold for a hook or a filter,
 # `noruntime` points the runtime folder's constant elsewhere, as on a system with none.
-WRAPPER = """import importlib.machinery, importlib.util, sys
+WRAPPER = """import importlib.machinery, importlib.util, os, sys
 sys.dont_write_bytecode = True
+import subprocess
 tool, how = sys.argv[1], sys.argv[2].split(",")
 sys.argv = [tool] + sys.argv[3:]
 loader = importlib.machinery.SourceFileLoader("fleet_repo", tool)
 mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_repo", loader))
 loader.exec_module(mod)
+if "swap" in how:
+    # A worktree's folder replaced by a link just after update has checked it.
+    checked = mod.worktree_git_folder
+    def swapped(d, common):
+        own = checked(d, common)
+        os.rename(d, d + ".away")
+        os.symlink(os.environ["SWAP_TO"], d)
+        return own
+    mod.worktree_git_folder = swapped
+if "vanish" in how:
+    # The upstream's ref deleted after update has counted against it.
+    counted = mod.ahead_behind
+    def vanished(d, upstream):
+        got = counted(d, upstream)
+        subprocess.run(["git", "-C", d, "update-ref", "-d", upstream], check=True)
+        return got
+    mod.ahead_behind = vanished
+left = None
+if "setupfails" in how:
+    # SETUP_FAILS makes the private folder's set-up fail once: `open:N` at the N-th folder opened,
+    # `refused` or `oserror` at its last step, with every descriptor open.
+    fails, opened, made, done = os.environ["SETUP_FAILS"], [], [], []
+    rr = mod.reader()
+    new_folder, open_folder, contain = rr.private_folder, mod.open_folder, mod.containment
+    def private_folder():
+        made.append(new_folder())
+        return made[-1]
+    def failing_open(path):
+        opened.append(path)
+        if fails == "open:%d" % len(opened):
+            raise OSError(24, "planted failure")
+        return open_folder(path)
+    def failing_contain(*a):
+        if not fails.startswith("open:") and not done:
+            done.append(1)
+            raise (mod.Refuse if fails == "refused" else OSError)("planted failure")
+        return contain(*a)
+    rr.private_folder, mod.open_folder, mod.containment = private_folder, failing_open, failing_contain
+    left = len(os.listdir("/dev/fd"))
+if "notool" in how:
+    mod.BWRAP = mod.SANDBOX_EXEC = "no-such-containment"
+if "uncontained" in how:
+    mod.containment = lambda *a, **k: ([], (), "")
 if "nohold" in how:
     mod.needs_own = lambda *a, **k: ""
 if "noruntime" in how and hasattr(mod, "reader"):
@@ -49,8 +95,23 @@ if "noruntime" in how and hasattr(mod, "reader"):
         got.RUNTIME = "/nonexistent"
         return got
     mod.reader = reader
-sys.exit(mod.main(sys.argv[1:]))
+rc = mod.main(sys.argv[1:])
+if left is not None:
+    print("made %d folders, left %d, and %d descriptors"
+          % (len(made), len([p for p in made if os.path.exists(p)]), len(os.listdir("/dev/fd")) - left))
+sys.exit(rc)
 """
+
+_spec = importlib.util.spec_from_file_location("contain_stand_in", os.path.join(HERE, "contain_stand_in.py"))
+STAND_IN = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(STAND_IN)
+
+
+def load_tool():
+    loader = importlib.machinery.SourceFileLoader("fleet_repo_tool", TOOL)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_repo_tool", loader))
+    loader.exec_module(mod)
+    return mod
 
 
 class Fixture(unittest.TestCase):
@@ -59,6 +120,9 @@ class Fixture(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.top, True)
         for name in ("home", "tmp", "ws", "path"):
             os.mkdir(os.path.join(self.top, name))
+        # A stand-in for bwrap / sandbox-exec that contains nothing: the helper programs of these cases log outside
+        # the checkout, which the real one refuses. tests/test-fleet-repo-contain.py has the real one.
+        STAND_IN.install(os.path.join(self.top, "path"))
         self.home = os.path.join(self.top, "home")
         self.ws = os.path.join(self.top, "ws")
         self.marker = os.path.join(self.top, "marker")
@@ -444,10 +508,194 @@ class Planted(Fixture):
 
 
 class Repaired(Fixture):
+    def test_a_hook_linked_to_a_tracked_file_stops_nothing(self):
+        self.repos(files={"tools/hooks/pre-commit": "#!/bin/sh\nexec '%s'\n" % self.program})
+        os.chmod(os.path.join(self.c, "tools", "hooks", "pre-commit"), 0o755)
+        os.symlink("../../tools/hooks/pre-commit", os.path.join(self.c, ".git", "hooks", "pre-commit"))
+        self.git(self.c, "-c", "core.filemode=false", "commit", "-q", "--allow-empty", "-m", "control")
+        self.assertTrue(self.ran(), "the control did not run the hook")
+        self.git(self.c, "reset", "-q", "--hard", "origin/main")
+        os.chmod(os.path.join(self.c, "tools", "hooks", "pre-commit"), 0o755)
+        self.git(self.c, "config", "core.filemode", "false")
+        self.forget()
+        tip = self.push()
+        self.moved(tip, self.update())
+
+    def test_a_branch_switch_during_the_fetch_moves_nothing(self):
+        self.repos()
+        self.git(self.pusher, "branch", "other")
+        self.git(self.pusher, "push", "-q", "origin", "other")
+        self.git(self.c, "fetch", "-q")
+        self.git(self.c, "branch", "-q", "--track", "other", "origin/other")
+        self.push()
+        self.push(branch="other")
+        hook = self.script("switch", "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C '%s' checkout -q other "
+                           "1>&2\nexec \"$@\"\n" % self.c)
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[uploadpack]\n\tpackObjectsHook = %s\n" % hook)
+        before = self.read_ref(self.c, "main"), self.read_ref(self.c, "other")
+        out = self.update()
+        self.assertEqual(self.git(self.c, "symbolic-ref", "--short", "HEAD"), "other", "the switch never happened")
+        self.assertEqual((self.read_ref(self.c, "main"), self.read_ref(self.c, "other")), before, out)
+        self.assertIn("held: HEAD changed during the fetch", out)
+
+    def test_an_lfsconfig_with_a_local_address_is_held(self):
+        for text in ("[lfs]\n\turl = file:///nonexistent/lfs\n", "[remote \"origin\"]\n\tlfsurl = ../lfs\n",
+                     "[lfs]\n\tpushurl = /nonexistent/lfs\n"):
+            with self.subTest(text=text):
+                for name in ("origin.git", "pusher", "ws/c"):
+                    shutil.rmtree(os.path.join(self.top, name), True)
+                self.repos(files={".lfsconfig": text})
+                self.push()
+                before = self.head(), self.read_ref(self.c, "origin/main")
+                out = self.update()
+                self.assertRegex(out, r"p: held: \.lfsconfig names a path or a file:// address")
+                self.assertEqual((self.head(), self.read_ref(self.c, "origin/main")), before)
+
+    def test_an_incoming_lfsconfig_with_a_local_address_holds_the_merge(self):
+        self.repos()
+        self.push({".lfsconfig": "[lfs]\n\turl = file:///nonexistent/lfs\n"})
+        before = self.head()
+        out = self.update()
+        self.assertRegex(out, r"held: \.lfsconfig names")
+        self.assertEqual((self.head(), self.git(self.c, "status", "--porcelain")), (before, ""))
+
+    def test_an_upstream_ref_that_goes_away_moves_nothing(self):
+        self.repos()
+        self.push()
+        before = self.head()
+        out = self.update(how="vanish")
+        self.assertIn("main held: its upstream's ref could not be read, 1 behind", out)
+        self.assertEqual((self.head(), self.git(self.c, "status", "--porcelain")), (before, ""))
+
+    def test_a_set_up_that_fails_leaves_nothing(self):
+        self.repos()
+        self.push()
+        before = self.head()
+        # open:1 and open:2 fail before the later descriptors exist, open:4 among the writable folders.
+        for fails in ("open:1", "open:2", "open:4", "refused", "oserror"):
+            with self.subTest(fails=fails):
+                out = self.update(how="setupfails", rc=1, env={"SETUP_FAILS": fails})
+                self.assertRegex(out, "p: not updated: .*planted failure")
+                self.assertNotIn("Traceback", out)
+                self.assertIn("made 1 folders, left 0, and 0 descriptors", out)
+                self.assertEqual(self.head(), before)
+
+    def test_the_all_pass_goes_on_after_a_set_up_that_fails(self):
+        self.repos()
+        d = os.path.join(self.ws, "d")
+        self.git(self.top, "clone", "-q", "file://" + self.origin, d)
+        with open(os.path.join(self.ws, "mani.yaml"), "a") as fh:
+            fh.write("  q:\n    path: d\n    url: file://%s\n    branch: main\n" % self.origin)
+        tip = self.push()
+        before = self.head()
+        p = subprocess.run([sys.executable, "-B", self.wrapper, TOOL, "setupfails", "update", "--all"],
+                           env=dict(self.env, SETUP_FAILS="open:1"), cwd=self.ws, capture_output=True, text=True,
+                           timeout=180)
+        out = p.stdout + p.stderr
+        self.assertEqual(p.returncode, 1, out)
+        self.assertRegex(out, "p: not updated: the private folder could not be set up: .*planted failure")
+        self.assertEqual((self.head(), self.head(d)), (before, tip), out)
+
+    def test_files_in_the_way_are_named(self):
+        self.repos()
+        self.write(os.path.join(self.c, "n"), "half\n")
+        self.push({"n": "theirs\n"})
+        out = self.update(rc=1)
+        self.assertRegex(out, "CANNOT fast-forward main: files in the way: n; a stopped update may have written them")
+
+    def test_uncommitted_files_are_named(self):
+        self.repos()
+        self.write(os.path.join(self.c, "a"), "local\n")
+        self.push()
+        self.assertRegex(self.update(), r"held: uncommitted changes to tracked files \(a; a stopped update may have")
+
+    def test_prune_tags_deletes_no_local_tag(self):
+        self.repos()
+        tip = self.push()
+        for key in ("fetch.prune", "fetch.prunetags", "remote.origin.prune", "remote.origin.prunetags"):
+            self.git(self.c, "config", key, "true")
+        self.git(self.c, "tag", "mine")
+        self.git(self.c, "fetch", "-q", "origin")
+        self.assertEqual(self.git(self.c, "tag"), "", "the control: git keeps the tag")
+        self.git(self.c, "tag", "mine")
+        self.moved(tip, self.update())
+        self.assertEqual(self.git(self.c, "tag"), "mine")
+
+    def test_the_reflog_has_a_fixed_name(self):
+        self.repos()
+        self.push()
+        self.update()
+        line = self.git(self.c, "reflog", "-1", "--format=%gs", "main")
+        self.assertEqual(line, "merge (fleet-repo update): Fast-forward")
+
     def test_from_names_where_to_look(self):
         self.repos()
         tip = self.push()
         self.moved(tip, self.update("--from", self.ws, cwd="/"))
+
+
+class Protections(Fixture):
+    """One case for each protection that no other case fails without."""
+    def test_no_lazy_fetch(self):
+        seen = os.path.join(self.top, "seen")
+        probe = self.script("probe", "echo \"lazy=$GIT_NO_LAZY_FETCH\" >> '%s'\ncat\n" % seen)
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[filter \"probe\"]\n\tsmudge = %s\n" % probe)
+        self.repos(files={".gitattributes": "b filter=probe\n"})
+        self.moved(self.push({"b": "x\n"}), self.update())
+        self.assertEqual(self.read(seen), "lazy=1\n")
+
+    def test_the_users_hooks_folder_runs_nothing(self):
+        self.repos()
+        folder = os.path.join(self.top, "hooks")
+        self.write(os.path.join(folder, "post-merge"), "#!/bin/sh\nexec '%s'\n" % self.program, 0o755)
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[core]\n\thooksPath = %s\n" % folder)
+        tip = self.push()
+        self.control()
+        self.moved(tip, self.update())
+
+    def test_the_callers_git_variables_turn_nothing(self):
+        self.repos()
+        tip = self.push()
+        other = os.path.join(self.top, "other-objects")
+        os.mkdir(other)
+        self.moved(tip, self.update(env={"GIT_OBJECT_DIRECTORY": other}))
+        self.assertEqual(os.listdir(other), [])
+
+    def test_reftable_refs_are_held(self):
+        self.extension("refstorage", "reftable", "reftable format")
+
+    def test_an_unknown_extension_is_held(self):
+        self.extension("planted", "true", r"extensions\.planted")
+
+    def extension(self, key, value, said):
+        self.repos()
+        self.push()
+        before = self.head(), self.read_ref(self.c, "origin/main")
+        keep = self.read(os.path.join(self.c, ".git", "config"))
+        self.write(os.path.join(self.c, ".git", "config"), keep.replace(
+            "repositoryformatversion = 0", "repositoryformatversion = 1") + "[extensions]\n\t%s = %s\n" % (key, value))
+        out = self.update()
+        self.write(os.path.join(self.c, ".git", "config"), keep)
+        self.assertRegex(out, "p: held: .*" + said)
+        self.assertEqual((self.head(), self.read_ref(self.c, "origin/main")), before)
+
+    def test_a_fetch_target_with_dots(self):
+        self.repos()
+        self.push()
+        before = self.head()
+        self.git(self.c, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/../../heads/*")
+        # git refuses this refspec too: the line must be update's own, from before any git.
+        self.assertIn("not updated: the checkout's config fetches into", self.update(rc=1))
+        self.assertEqual(self.head(), before)
+
+    def test_git_never_runs_outside_a_private_folder(self):
+        mod = load_tool()
+        mod.S.UPDATE, mod.S.GIT = True, None
+        with self.assertRaises(AssertionError):
+            mod.git(["--version"], quiet=True)
 
 
 class CalledByCanonicals(Fixture):
@@ -495,7 +743,7 @@ class Refused(Fixture):
 
     def linked(self, name, make=False):
         path = os.path.join(self.c, *([".git"] if name == ".git" else [".git", name]))
-        away = os.path.join(self.outside, name)
+        away = os.path.join(self.outside, os.path.basename(name))
         if name == "packed-refs" and not os.path.exists(path):
             self.git(self.c, "pack-refs", "--all")
         if make and not os.path.exists(path):
@@ -530,6 +778,19 @@ class Refused(Fixture):
 
     def test_orig_head(self):
         self.linked("ORIG_HEAD", make=True)
+
+    def test_logs_refs(self):
+        self.linked("logs/refs")
+
+    def test_logs_head(self):
+        self.linked("logs/HEAD")
+
+    def test_shallow_file(self):
+        self.linked("shallow", make=True)
+
+    def test_worktrees_folder(self):
+        os.mkdir(os.path.join(self.c, ".git", "worktrees"))
+        self.linked("worktrees")
 
     def test_commondir(self):
         self.write(os.path.join(self.c, ".git", "commondir"), self.outside + "\n")
@@ -757,6 +1018,16 @@ class LargeFiles(Fixture):
         out = self.update()
         self.assertRegex(out, "p: held: .*post-(merge|checkout).*lockable")
         self.assertEqual(self.head(), before)
+
+    def test_lockable_with_no_hook_is_updated(self):
+        self.repo("*.bin filter=lfs diff=lfs merge=lfs -text lockable\n")
+        hooks = os.path.join(self.c, ".git", "hooks")
+        for name in os.listdir(hooks):
+            if not name.endswith(".sample"):
+                os.unlink(os.path.join(hooks, name))
+        tip = self.push({"big.bin": "second\n"})
+        self.moved(tip, self.update())
+        self.assertEqual(self.read(os.path.join(self.c, "big.bin")), "second\n")
 
     def test_lockable_that_arrives_is_held_before_the_merge(self):
         self.repo("*.bin filter=lfs diff=lfs merge=lfs -text\n")

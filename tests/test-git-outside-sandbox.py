@@ -113,7 +113,7 @@ HELD = {
         "rev-parse rev-parse rev-parse rev-parse",
     "fleet-repo":
         "? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? branch branch branch branch branch clone clone config config "
-        "config config config config config config config config fetch fetch fetch for-each-ref for-each-ref git "
+        "config config config config config config config config config fetch fetch fetch for-each-ref for-each-ref git "
         "ls-remote ls-remote ls-remote merge remote remote rev-list rev-parse rev-parse rev-parse rev-parse rev-parse "
         "rev-parse rev-parse status symbolic-ref update-ref update-ref worktree worktree worktree worktree",
     "git-ai-coauthor": "config git interpret-trailers",

@@ -34,6 +34,15 @@ Entries are newest first.
 
 - `update`'s git runs from a private folder, never from the checkout's own config. A session launch
   runs it. `clone` and `check` are as before.
+- Each git of `update`, with what it starts, can write only the checkout and that folder. A linked
+  worktree's can also write the main checkout's `.git`. It needs a `bwrap` that has `--bind-fd` on Linux, and
+  `sandbox-exec` on macOS. Where neither starts, such as inside a session's sandbox, every checkout is
+  held with a line that says why.
+- A program that git starts, such as a global filter, can write nowhere else either. ssh runs with
+  `ControlMaster=no`, and only warns when it cannot add to `known_hosts`.
+- A held or refused tree's line names the files in the way. A tree whose `HEAD` changed during the
+  fetch is held. So is a `.lfsconfig` with a `file://` address or a path. `pruneTags` in a
+  checkout's config no longer counts.
 - `fleet-canonicals` starts `fleet-repo update` from `/` and names the launch folder with `--from`.
 - The remote's address is now the manifest's `url`. A changed `origin` in a checkout, and
   `core.sshCommand`, `url` rewrites or a credential helper set in it, no longer count for `update`.
@@ -42,8 +51,9 @@ Entries are newest first.
   its own config sets. It gets one line, and nothing is fetched or merged. Update it with `git pull`.
   Git LFS's hooks count only where a `.gitattributes` marks a path `lockable`.
 - A partial clone, such as a `container.filter` one, is held too.
-- No hook runs after an update, the ones in a global `core.hooksPath` included. No submodule is
-  fetched, and no automatic gc or maintenance runs.
+- No hook of a checkout or of a hooks folder runs after an update, a global `core.hooksPath` included.
+  A `hook.<name>.command` in your global config does run. No submodule is fetched, and no automatic
+  gc or maintenance runs.
 - A checkout that uses Git LFS with a `file://` or path remote is held. So is one whose config has
   `include` or `includeIf`.
 - `fleet-repo` now needs `repo-read` beside it; the base deploys both.
