@@ -182,7 +182,7 @@ fleet-canonicals access --all --save after.json
 fleet-canonicals access --compare before.json after.json
 ```
 
-- **Add:** declare the seat and write its duties file. Give it a first handoff (step 7 of
+- **Add:** declare the seat and write its duties file. Give it a first handoff (step 8 of
   [Setting up a new machine](fleet-sessions.md#setting-up-a-new-machine)). The compare exits 1 and
   names what it gained.
 - **Split:** move a repository, say `tools`, from one seat's `canonicalWrites` to a new seat's. Then

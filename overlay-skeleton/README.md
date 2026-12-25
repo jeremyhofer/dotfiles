@@ -30,7 +30,7 @@ These stubs are optional. Keep one, or delete it with everything on its line:
 - `dot_dotlocal/claude/seats/` and `dot_config/fleet-canonicals/`: only for long-running seats.
 - `private_dot_local/bin/executable_ensure-keys`: it loads the commit-signing key. It is required
   while `dot_dotlocal/gitconfig` has `gpgsign = true`. If this domain doesn't sign, set that to
-  `false` and delete the stub. What it must do: `docs/reference/private-layer.md`, "The signing key:
+  `false` and delete the stub. The `signingkey` line stays either way: the doctor requires it. What it must do: `docs/reference/private-layer.md`, "The signing key:
   `ensure-keys`".
 
 `dot_dotlocal/bootstrap.d/50-example.sh` is an example, but `overlay-doctor` requires at least one
@@ -54,12 +54,18 @@ them by hand where the machine allows it. Which trigger each input needs: the ba
 
 Run both commands from the base checkout.
 
-1. `sh setup/scaffold-overlay <dir>` copies these stubs (renaming `.example` off). If the checkout is
-   not `~/.local/share/chezmoi`, put `SKEL=<checkout>/overlay-skeleton` before the command.
+1. `sh setup/scaffold-overlay ~/.local/share/chezmoi-overlay` copies these stubs (renaming `.example`
+   off). If the checkout is not `~/.local/share/chezmoi`, put `SKEL=<checkout>/overlay-skeleton`
+   before the command.
 2. Fill in every stub; each required one carries a `FIXME(overlay-doctor)` line — delete it once real.
 3. Run `sh setup/overlay-doctor` — it fails loudly until every required Tier-B/C piece is present and
    filled. If this layer is not at `~/.local/share/chezmoi-overlay`, put `OVERLAY_SRC=<dir>` before it.
-4. `git init`, add your (machine-local) overlay remote, and point `overlayRepo` at it during the base's `chezmoi init`.
+4. `git init`, commit, add your private remote and push, before the first apply.
+5. Name the remote in `overlayRepo` and apply. On a new base, `chezmoi init --apply` asks for it. On a
+   base that is already applied, set it under `[data]` in `~/.config/chezmoi/chezmoi.toml`, then run
+   `chezmoi apply` and `chezmoi-overlay apply`.
+
+After a `MISSING` or `PLACEHOLDER` line: edit the layer, commit, and apply again.
 
 ## Optional: the leak-guard
 

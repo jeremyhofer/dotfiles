@@ -1,8 +1,21 @@
 # Starting an organization of seats
 
-A seat is a long-running, named Claude Code session that looks after one project. This page takes a
-new private layer from no seats to a first running one. It points to the steps and does not repeat
-them.
+This page takes a new private layer from no seats to a first running one. It points to the steps and
+does not repeat them.
+
+- **Base:** this public repository, which supplies the tools.
+- **Private layer:** your own repository, which `chezmoi-overlay` applies over the base.
+- **Seat:** a long-running, named Claude Code session that looks after one project. The other pages
+  also call it a canonical.
+- **Handoff:** the file that a seat's next session starts from.
+
+## What you need first
+
+- The base cloned to `~/.local/share/chezmoi`. On a new machine,
+  `git clone https://github.com/jeremyhofer/dotfiles.git ~/.local/share/chezmoi` clones it and applies
+  nothing. [Getting started](../../README.md#getting-started) lists the tools to install.
+- A machine that already has configuration: read [`setup/README.md`](../../setup/README.md) before you
+  apply anything.
 
 ## Which seats, and in what order
 
@@ -23,51 +36,59 @@ this order:
 
 ## From an empty layer to the first seat
 
-1. Scaffold the layer and fill its required stubs: steps 1 to 3 of
-   [Start here](private-layer.md#start-here).
+1. Scaffold the layer at `~/.local/share/chezmoi-overlay`, fill its required stubs. Commit and push
+   it: steps 1 to 4 of [Start here](private-layer.md#start-here). Don't apply yet.
 2. In `Devel/mani.yaml.tmpl`, uncomment the seats block. Replace the names, paths, URLs and
    `workstation`. Delete the example entries above it that you don't use.
    - If you rename the director, set `hub`, `request-any`, `request-override`, `never-touch` and
-     `slot-arbiter` to its new name in `dot_config/fleet-canonicals/config`. Use it in step 10 too.
+     `slot-arbiter` to its new name in `dot_config/fleet-canonicals/config`. Each key names the seat
+     that may do one thing; `request-override`, for one, may ask for another model. Use the new name in
+     step 10 too.
 3. In each file under `dot_dotlocal/claude/seats/duties/`, replace the lines and delete the
    `FIXME(seat-duties)` line. When you rename a seat, rename its file. In the director's file, list
    each approval that you give it, with the date.
 4. In `dot_config/fleet-canonicals/config`, uncomment `handoffs`, `handoffs-search` and `hub`, and
    set `person-name`.
-5. If the machine's managed settings allow only managed hooks, do this before you apply:
+5. An administrator's managed settings may allow only managed hooks. That is the key
+   `allowManagedHooksOnly` in `/etc/claude-code/managed-settings.json`, or on macOS in
+   `/Library/Application Support/ClaudeCode/managed-settings.json`. If it is `true`, do this before
+   you apply:
    - Set `claudeHooks = false` in the [machine data](private-layer.md#machine-data-chezmoi-data).
      The base then wires no hook, and the start file says what a session does instead
      ([the list](../../dot_claude/tooling-reference.md#without-claude-code-hooks)).
    - Leave your layer's own hooks out of its `settings-declared`. Name any that it declared before in
-     `retiredHooks`.
-6. Apply both layers: step 4 of [Start here](private-layer.md#start-here).
-7. Run `sh setup/overlay-doctor` from the base checkout. Fix each `MISSING` and `PLACEHOLDER` line.
+     `retiredHooks`, the fragment's list of hooks to remove.
+6. Commit and push what you changed. Then apply both layers: step 5 of
+   [Start here](private-layer.md#start-here).
+7. Run `sh setup/overlay-doctor` from the base checkout. Fix each `MISSING` and `PLACEHOLDER` line
+   in the layer, commit, and apply again: `chezmoi apply`, then `chezmoi-overlay apply`.
    If your layer isn't at `~/.local/share/chezmoi-overlay`, put `OVERLAY_SRC=<dir>` before the command.
-8. Create each repository on your Git host. Then run `mani sync` in `~/Devel`, and create the
-   handoffs folder that `handoffs` names.
-9. Follow [Setting up a new machine](fleet-sessions.md#setting-up-a-new-machine). Do its steps in
-   this order: steps 1 to 7, step 11, step 8.
+8. Create each repository on your Git host. A new, empty one needs a first commit, pushed. Do that
+   before its seat starts. A README is enough, since a session's worktrees are cut from a commit. Then run
+   `mani sync` in `~/Devel`, and create the handoffs folder that `handoffs` names.
+9. Follow [Setting up a new machine](fleet-sessions.md#setting-up-a-new-machine). Do them in order.
    - Skip its step 3: your file from step 4 is the config. `place-commit` and `stage-check` are
      optional.
-   - Its step 7 records each seat's first handoff. For the first seat, in a plain terminal, write a
-     kickoff in your own words, commit it and record it:
+   - Its step 7 starts the timer that takes a session snapshot every 15 seconds. `status` and `up`
+     refuse to run without a snapshot from the last 45 seconds. If you can't enable the timer, run
+     `fleet-canonicals snapshot` in a plain terminal right before each `status` and each `up`.
+   - Its step 8 records each seat's first handoff. Where your layer signs commits, load the key first
+     with `ensure-keys` ([the signing key](private-layer.md#the-signing-key-ensure-keys)).
+   - For the first seat, in a plain terminal, write a kickoff in your own words, commit it and record
+     it. Name only what exists; a project that has an `AGENTS.md` or tracked work can name those.
 
      ```sh
      cat > ~/Devel/internal/coordination/handoffs/widget-canonical-kickoff.md <<'EOF'
      # Kickoff: widget-canonical
      The project: `widget`, a command-line tool that resizes images.
-     Its tracked work: `docs/register/` in its repository.
-     First: read its `AGENTS.md` and the open work, then propose the next step.
+     Its repository is new: a README, and no tracked work yet.
+     First: ask me what the tool has to do, then propose the first step.
      EOF
      git -C ~/Devel/internal/coordination add handoffs/widget-canonical-kickoff.md
      git -C ~/Devel/internal/coordination commit -m 'docs: the kickoff of widget-canonical'
      fleet-canonicals init --handoff ~/Devel/internal/coordination/handoffs/widget-canonical-kickoff.md widget-canonical
      ```
 
-   - Its step 11 starts the timer that takes a session snapshot every 15 seconds. `status` and `up`
-     refuse to run without a snapshot from the last 45 seconds.
-   - If you can't enable the timer, run `fleet-canonicals snapshot` in a plain terminal right before
-     each `status` and each `up`.
 10. In a plain terminal, write the director's standing stops. Without this file, a seat is told
     to ask the director before any work.
 
@@ -89,22 +110,35 @@ this order:
 
 ## Start the other seats
 
-The director comes second, then the program manager and its builder seat. Give each its first handoff
-before you start it, as step 9 does for the first seat. Check each as in step 12.
+The director comes second, then the program manager and its builder seat. Write and commit a kickoff
+for each, as step 9 does for the first:
+
+- The director: which seats the record declares, and where the handoffs folder is.
+- The program manager: the repository it plans for, and that `atlas-builder` builds it.
+- The builder seat: the repository it builds, and that it takes its orders from `platform-manager`.
+
+Then record each and start it:
 
 ```sh
+cd ~/Devel/internal/coordination/handoffs
+fleet-canonicals init --handoff "$PWD/director-canonical-kickoff.md" director-canonical
 fleet-canonicals up director-canonical
+fleet-canonicals init --handoff "$PWD/platform-manager-kickoff.md" platform-manager
 fleet-canonicals up platform-manager
+fleet-canonicals init --handoff "$PWD/atlas-builder-kickoff.md" atlas-builder
 fleet-canonicals up atlas-builder
 ```
 
+Check each as in step 12.
+
 ## Why a plain terminal
 
-`up`, `start` and `init --up` refuse in any sandbox, and a session that writes a new layer usually
+`up` (`start` is another name for it) and `init --up` refuse in any sandbox, and a session that writes a new layer usually
 runs in one. The refusal names `fleet-canonicals request`, the request queue. **That queue does not
 work yet on a new machine:**
 
-- its runner is off until you enable it (step 10 of the setup steps);
+- its runner is off until you enable it
+  ([step 11 of the machine steps](fleet-sessions.md#setting-up-a-new-machine));
 - a session gets its folder in the queue only when `fleet-canonicals` launches it.
 
 So the session hands you the command, and you run it.

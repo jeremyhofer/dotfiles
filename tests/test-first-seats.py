@@ -332,7 +332,7 @@ def test_the_pages_kickoff_step_records_a_handoff_that_up_takes(filled):
                        for what in ("NAME", "EMAIL")})
     coordination = filled.devel / "internal" / "coordination"
     assert filled.run("git", "init", "-q", str(coordination)).returncode == 0
-    r = filled.run("/bin/sh", "-ec", page_block("init --handoff"))
+    r = filled.run("/bin/sh", "-ec", page_block("Kickoff: widget-canonical"))
     assert r.returncode == 0, r.stdout
     r = filled.canonicals("up", "--dry-run", "widget-canonical")
     assert r.returncode == 0 and r.stdout.splitlines()[-1] == "would start 1", r.stdout
@@ -379,12 +379,38 @@ def test_the_stubs_the_readme_calls_optional_can_go(scaffolded):
     assert r.returncode == 0, r.stdout
 
 
-def test_the_page_enables_the_snapshot_before_the_first_status_and_up():
+MACHINE_PAGE = ROOT / "docs" / "reference" / "fleet-sessions.md"
+# The commands that refuse to run without a session snapshot, as a page writes them.
+NEEDS_SNAPSHOT = re.compile(r"fleet-canonicals (?:up|start|status)\b|`(?:up|status)`|First `(?:up|status)`")
+
+
+def machine_steps():
+    """"Setting up a new machine": each numbered step's text, in the page's order, by its number."""
+    part = MACHINE_PAGE.read_text().split("\n## Setting up a new machine\n")[1].split("\n### ")[0]
+    marks = list(re.finditer(r"(?m)^(\d+)\. ", part))
+    assert [int(m.group(1)) for m in marks] == list(range(1, len(marks) + 1)), "the steps are not numbered in order"
+    return [part[m.end():n.start() if n else len(part)]
+            for m, n in zip(marks, marks[1:] + [None])]
+
+
+def test_no_command_needs_a_snapshot_before_the_step_that_makes_one():
+    steps = machine_steps()
+    [makes] = [i for i, step in enumerate(steps) if step.startswith("**Enable the session-state snapshot**")]
+    early = {i + 1: NEEDS_SNAPSHOT.findall(step) for i, step in enumerate(steps[:makes]) if NEEDS_SNAPSHOT.search(step)}
+    assert not early, "before step %d, which makes the snapshot: %s" % (makes + 1, early)
+    assert "Do them in order" in MACHINE_PAGE.read_text()
+    # The first-seat page sends the reader through those steps, in their order, before its own commands.
     text = PAGE.read_text()
-    snapshot = text.index("fleet-canonicals snapshot")
-    for later in ("fleet-canonicals up ", "fleet-canonicals status"):
-        assert snapshot < text.index(later), later
-    assert "steps 1 to 7, step 11, step 8" in text
+    sent = text.index("(fleet-sessions.md#setting-up-a-new-machine)")
+    assert "Do them in order" in text[sent:sent + 200]
+    first = re.search(r"(?m)^ *fleet-canonicals (?:up|status)\b", text)
+    assert first and sent < first.start()
+
+
+def test_no_scaffolded_file_says_to_drop_its_suffix(scaffolded):
+    told = [str(f.relative_to(scaffolded.layer)) for f in scaffolded.layer.rglob("*")
+            if f.is_file() and f.name != "README.md" and re.search(r"Drop the `\.example` suffix", f.read_text())]
+    assert not told, told
 
 
 @pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
@@ -633,6 +659,18 @@ def test_the_doctor_passes_a_layer_that_takes_no_seats(scaffolded):
                                          ("director-canonical", ["director-canonical", "platform-manager",
                                                                  "atlas-builder"])])
 def test_the_pages_start_commands_start_those_seats(filled, first, seats):
+    if first == "director-canonical":
+        # The reader has no handoff recorded for these three yet, and writes and commits their kickoffs.
+        coordination = filled.devel / "internal" / "coordination"
+        filled.env.update({"GIT_%s_%s" % (who, what): "seat@example.com" for who in ("AUTHOR", "COMMITTER")
+                           for what in ("NAME", "EMAIL")})
+        assert filled.run("git", "init", "-q", str(coordination)).returncode == 0
+        for seat in seats:
+            (filled.home / ".local" / "state" / "fleet-canonicals" / (seat + ".handoff")).unlink()
+            (coordination / "handoffs" / (seat + ".md")).unlink()
+            (coordination / "handoffs" / (seat + "-kickoff.md")).write_text("# Kickoff: %s\n" % seat)
+        assert filled.run("git", "-C", str(coordination), "add", "handoffs").returncode == 0
+        assert filled.run("git", "-C", str(coordination), "commit", "-qm", "kickoffs").returncode == 0
     r = filled.run("/bin/sh", "-ec", page_block("fleet-canonicals up " + first + "\n"))
     assert r.returncode == 0, r.stdout
     assert "would start" in r.stdout or first == "director-canonical", r.stdout

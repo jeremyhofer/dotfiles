@@ -51,8 +51,8 @@ An honest MISSING is a correct result.
 
 Some requirements only apply if this domain does the thing. The signing-key loader, `ensure-keys`, is
 required, filled, only where the identity signs (`gpgsign = true`). What it must do:
-`docs/reference/private-layer.md`, "The signing key: `ensure-keys`". The identity file must additionally carry a
-`signingkey`, so a gitconfig without one reads as incomplete even though the file exists.
+`docs/reference/private-layer.md`, "The signing key: `ensure-keys`". The identity file must carry a
+`signingkey`, with `gpgsign = true` or `false`: without one it reads as incomplete.
 
 So a check that passed on one machine may legitimately fail on another with different config. Read
 the finding, not just the exit code.

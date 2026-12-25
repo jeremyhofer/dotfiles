@@ -1381,7 +1381,15 @@ earlier one.
 6. **Accept workspace trust** in each `canonicalLaunchDir` by starting `claude` there once
    interactively; Claude Code refuses a background launch in an untrusted directory. Check:
    `claude-trust-check` exits 0 (1 lists what is still untrusted; 3 means the state is unknown).
-7. **Seed each canonical's first handoff**, since a launch needs a pointer to a file that exists.
+7. **Enable the session-state snapshot** ("The session-state snapshot"), from a terminal:
+   - Linux: `systemctl --user enable --now fleet-canonicals-snapshot.timer`. Check:
+     `jq .takenAtIso ~/.local/state/fleet-canonicals/sessions.json` moves every 15 seconds.
+   - macOS: `launchagent-status reload local.dotfiles.fleet-canonicals-snapshot`, which loads it and
+     records the load, so an apply that changes the plist reloads it.
+     Check the same file; output goes to `~/Library/Logs/fleet-canonicals-snapshot.log`.
+   - Where neither can be enabled: run `fleet-canonicals snapshot` from a terminal right before each
+     command that needs one, from the next step on.
+8. **Seed each canonical's first handoff**, since a launch needs a pointer to a file that exists.
 
    - Write a short kickoff: what the project is, and where its tracked state lives.
    - Put it in the `handoffs` tree, committed where that tree is in Git.
@@ -1390,18 +1398,17 @@ earlier one.
 
    Check that `fleet-canonicals handoff <name>` prints a path under `stub-handoffs/`, and that
    `fleet-canonicals up --dry-run <name>` prints `would start`, not `REFUSED`.
-8. **First `status`.** It needs a session snapshot: do step 11 first. If you can't, run
-   `fleet-canonicals snapshot` from a terminal right before each `status` and `up`.
+9. **First `status`.** It needs the session snapshot of step 7.
    Check: one `<name> MISSING` line per canonical declared for this machine (a
    canonical set not to autostart reads `off (on demand)` and does not count), exit 1. A canonical with no line has a `canonicalMachines` that does not match `hostname`; exit 2
    (`could not run: claude agents --json`) is step 1.
-9. **First `up`,** from a terminal. `fleet-canonicals up --dry-run` prints `would start <name>
+10. **First `up`,** from a terminal. `fleet-canonicals up --dry-run` prints `would start <name>
    <dir> (<model>)` for each. Its last line is `would start <n>`. A `REFUSED` line is an incomplete declaration or a missing handoff
-   (step 7), and says which. Then `fleet-canonicals up` prints `starting` lines and `started <n>`
+   (step 8), and says which. Then `fleet-canonicals up` prints `starting` lines and `started <n>`
    and exits 0; a `FAILED <name> launch exited <n>` line is the launch itself failing, often a
    sandboxed `up` (see "Sandbox and permissions"). Check: `fleet-canonicals status`
    shows `OK (<id>, started <time>)` for each, and each session's first reply confirms takeover.
-10. **Optionally, enable the request runner** ("Requesting a lifecycle action"), from a terminal; it
+11. **Optionally, enable the request runner** ("Requesting a lifecycle action"), from a terminal; it
     needs `uv` on `PATH`. Its queue is `~/.local/state/fleet-requests`, which no settings layer
     grants: `fleet-canonicals` grants each seat its own folder in the seat's `--settings` when it
     launches the seat, so a seat started some other way cannot request. Its canonicals must be declared in a fleet record
@@ -1425,12 +1432,6 @@ earlier one.
     result file. Pause the runner with `touch ~/.local/state/fleet-requests/PAUSED`;
     disable it with `systemctl --user disable --now fleet-canonicals-requests.timer` or `launchctl
     bootout gui/$(id -u)/local.dotfiles.fleet-canonicals-requests`.
-11. **Enable the session-state snapshot** ("The session-state snapshot"), from a terminal:
-    - Linux: `systemctl --user enable --now fleet-canonicals-snapshot.timer`. Check:
-      `jq .takenAtIso ~/.local/state/fleet-canonicals/sessions.json` moves every 15 seconds.
-    - macOS: `launchagent-status reload local.dotfiles.fleet-canonicals-snapshot`, which loads it and
-      records the load, so an apply that later changes the plist reloads it.
-      Check the same file; output goes to `~/Library/Logs/fleet-canonicals-snapshot.log`.
 
 ### Where hooks or messaging are absent
 

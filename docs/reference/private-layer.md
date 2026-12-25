@@ -9,18 +9,26 @@ Everything here is optional. A machine with only the base is a working, generic 
 
 ## Start here
 
-1. `setup/scaffold-overlay <dir>` copies the stubs in [`overlay-skeleton/`](../../overlay-skeleton/)
-   into a new private chezmoi source, renaming `.example` off. Its
-   [`README.md`](../../overlay-skeleton/README.md) says which stubs are optional. It looks for the stubs
-   in `~/.local/share/chezmoi`. From a base checkout anywhere else, name them:
+1. `sh setup/scaffold-overlay ~/.local/share/chezmoi-overlay` copies the stubs in
+   [`overlay-skeleton/`](../../overlay-skeleton/) into a new private chezmoi source, renaming
+   `.example` off. Its [`README.md`](../../overlay-skeleton/README.md) says which stubs are optional. It
+   looks for the stubs in `~/.local/share/chezmoi`. From a base checkout anywhere else, name them:
    `SKEL=<checkout>/overlay-skeleton sh setup/scaffold-overlay <dir>`.
 2. Fill in each stub. A required one carries a `FIXME(overlay-doctor)` line until it is real.
 3. Run `setup/overlay-doctor` from the base checkout: it fails until every required piece is filled.
    It reads the layer at `~/.local/share/chezmoi-overlay`. For a layer anywhere else, run
    `OVERLAY_SRC=<dir> sh setup/overlay-doctor`.
-4. Point the base at the private source with `overlayRepo` (next section), then apply both, base
-   first and the private layer last, so its files land last: `chezmoi apply`, then
-   `chezmoi-overlay apply` (`setup/chezmoi-safe-apply` does both, with a diff and a confirmation).
+4. Make the layer a Git repository, commit it and push it to a private remote. Do this before the
+   first apply.
+5. Name that remote in `overlayRepo` ([Machine data](#machine-data-chezmoi-data)), and apply:
+   - On a new base, which has no `~/.config/chezmoi/chezmoi.toml`, run `chezmoi init --apply`. It asks
+     for the address, applies the base, then applies the layer.
+   - On a base that is already applied, set `overlayRepo` under `[data]` in that file. Then run
+     `chezmoi apply`, and after it `chezmoi-overlay apply` (`setup/chezmoi-safe-apply` does both,
+     with a diff and a confirmation).
+
+After a `MISSING` or `PLACEHOLDER` line from the doctor: edit the layer, commit, and apply again, base
+first and the layer last.
 
 Files under the private source's `dot_dotlocal/` deploy to `~/.dotlocal/`, which is where the base
 looks. Edit the private source and apply; never edit `~/.dotlocal/` directly, or the next apply
