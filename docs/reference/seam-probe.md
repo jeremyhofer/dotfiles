@@ -322,6 +322,8 @@ A session can write the run's record and the fixture folder, so neither decides 
   run's folders are removed by the next run of the suite, which clears every listed name first. That
   includes a fixture an earlier run left for your trust or by `--keep`: trust is kept by path. `run`,
   `red` and `verify` name what they will remove first, before they ask to start.
+  `verify` doesn't hold the lock while it waits for your answer. So what a `run --keep` of the same suite
+  leaves in that time is removed without being named.
 - **After a fault.** An error in the run, or a record that a session filled with other bytes, does not
   stop the clean-up. The error is shown after it. When Ctrl-C ends that clean-up, the error is shown
   and then the run stops.
