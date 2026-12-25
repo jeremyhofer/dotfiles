@@ -271,6 +271,7 @@ refused() { # <label> <record>
 }
 mkdir -p "$tmp/dir.yaml"
 refused "a folder at the manifest's path" "$tmp/dir.yaml"
+refused "a good manifest named with a trailing slash" "$tmp/good.yaml/"
 ln -s "$tmp/absent.yaml" "$tmp/dangling.yaml"
 refused "a link with no target at the manifest's path" "$tmp/dangling.yaml"
 ln -s "$tmp/absent-folder" "$tmp/dangling-folder"

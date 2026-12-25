@@ -59,9 +59,11 @@ fi
 [ "${HUSKY:-}" = 0 ] && exit 0
 
 # NO MANIFEST (see the header). Asked before fleet-decl is looked for, so a machine with neither still
-# commits. The path is the one fleet-decl reads. -e follows a link, hence -L as well.
+# commits. The path is the one fleet-decl reads. -e follows a link, hence -L as well. Both are asked of
+# the path without a trailing slash, which would hide a manifest that is there; fleet-decl then refuses it.
 record=${FLEET_RECORD:-${HOME:-}/Devel/mani.yaml}
-if [ ! -e "$record" ] && [ ! -L "$record" ]; then
+bare=${record%"${record##*[!/]}"}
+if [ ! -e "$record" ] && [ ! -e "$bare" ] && [ ! -L "$bare" ]; then
   # Both tests are also false for a path that cannot be reached. So the nearest thing above it that
   # does exist must be a folder this user can search: a closed folder, or a link with no target on the
   # way, refuses.

@@ -37,7 +37,8 @@ Entries are newest first.
   goes on. This holds with or without `fleet-decl`.
 - A manifest that is there and cannot be read still refuses. That covers a file that does not parse
   or may not be read, a folder, and a link with no target. A missing or wrong `yq` refuses too.
-- A machine that relied on the refusal to notice a lost manifest now gets only that line.
+- A machine that relied on the refusal to notice a lost manifest now gets only that line. So does one
+  with a mistyped `FLEET_RECORD`: a path with nothing at it lets the commit through.
 
 ## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
 
