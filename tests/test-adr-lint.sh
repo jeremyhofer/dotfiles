@@ -286,6 +286,18 @@ assert_has "a decided record at the floor with no Review is refused" "[review]" 
 python3 "$lint" "$r" --review-floor 0079 --quiet >/dev/null 2>&1 && bad "a missing review exits non-zero" || ok "a missing review exits non-zero"
 r="$tmp/rv-living"; bullet "$r" 0080 Living
 assert_has "Living counts as decided" "[review]" "$(rf "$r")"
+# a status that goes on after "Accepted" is still accepted
+for st in "Accepted, D1 to D9" "Accepted; D2 is deferred" "Accepted in part"; do
+  r="$tmp/rv-qual"; rm -rf "$r"; bullet "$r" 0079 "$st"
+  assert_has "'$st' counts as decided for the review" "[review]" "$(rf "$r")"
+  assert_has "'$st' counts as decided for the tracker" "[tracking]" "$(run "$r" --floor 0079 --register "$reg")"
+done
+r="$tmp/rv-qualidx"; bullet "$r" 0079 "Accepted, D1 to D9"; index "$r" "| [0079](0079-a-decision.md) | A decision | Accepted |"
+assert_lacks "an index saying Accepted agrees with 'Accepted, D1 to D9'" "[index-status]" "$(run "$r")"
+index "$r" "| [0079](0079-a-decision.md) | A decision | Proposed |"
+assert_has "an index saying Proposed still disagrees with it" "[index-status]" "$(run "$r")"
+r="$tmp/rv-notyet"; bullet "$r" 0079 "Proposed, to be Accepted"
+assert_lacks "a status that only mentions Accepted owes no review" "[review]" "$(rf "$r")"
 r="$tmp/rv-dim"; bullet "$r" 0079 Accepted; review "$r/0079-a-decision.md" "Fresh-eyes review, 2026-09-22:" "$C" "$K"
 out=$(rf "$r"); assert_has "ONE missing dimension is refused" "[review]" "$out"; assert_has "the missing dimension is named" "self-containment" "$out"
 r="$tmp/rv-empty"; bullet "$r" 0079 Accepted; review "$r/0079-a-decision.md" "Fresh-eyes review, 2026-09-22:" "$C" "- **self-containment** —" "$K"

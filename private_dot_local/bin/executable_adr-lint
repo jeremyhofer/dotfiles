@@ -194,6 +194,11 @@ class Record:
         raw = clean(self.fields.get("status", ""))
         return raw.split("(")[0].split("—")[0].split("--")[0].strip()
 
+    @property
+    def decided(self):
+        """Whether the record is in force. "Accepted" may go on ("Accepted, D1 to D9")."""
+        return self.status == "Living" or re.match(r"Accepted\b", self.status) is not None
+
 
 def index_status(index_text, filename):
     """The status an index table states for one record, found by COLUMN HEADER.
@@ -413,7 +418,7 @@ def check(records, adr_dir, register, floor, review_floor=None, dimensions=()):
             # Compare the FIRST word only. An index legitimately qualifies a status
             # ("Resolved (Phase 4.5c, 2026-06-12)") and demanding an exact match would report
             # a correct index as drifted -- a gate manufacturing a defect.
-            if stated and st and stated.split()[0].rstrip(",;") != st.split()[0]:
+            if stated and st and stated.split()[0].rstrip(",;") != st.split()[0].rstrip(",;"):
                 out.append(("index-status", where,
                             "index says %r, the record says %r" % (stated, st)))
 
@@ -567,7 +572,7 @@ def check_tracking(records, register, floor):
                         "a `Tracked by` declaration that names no entry"))
             continue
         if not decl:
-            if num and floor is not None and num >= floor and r.status in ("Accepted", "Living"):
+            if num and floor is not None and num >= floor and r.decided:
                 out.append(("tracking", str(r.path),
                             "at or above the %s floor and decided, but names no tracking entry"
                             % floor))
@@ -602,7 +607,7 @@ def check_review(records, floor, dimensions):
         body = review_section(r.text)
         num = r.number
         if body is None:
-            if num and floor is not None and num >= floor and r.status in ("Accepted", "Living"):
+            if num and floor is not None and num >= floor and r.decided:
                 out.append(("review", str(r.path),
                             "at or above the %s floor and decided, but carries no `## Review` "
                             "section -- a fresh-eyes review is owed before acceptance" % floor))

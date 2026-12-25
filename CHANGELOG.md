@@ -30,6 +30,13 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (`adr-lint` counts "Accepted, D1 to D9" as accepted)
+
+- A record whose status goes on after "Accepted", after a comma, a semicolon or a space, was not
+  counted as decided. `adr-lint` asked it for no review and no tracking entry.
+- It now does, so a run with `--review-floor` or `--floor` can refuse a record that passed before. Add
+  what the finding names to that record.
+
 ## 2026-12-25 (Nx keeps no copy of its compiled file in /tmp for each worktree)
 
 - A package install in a new worktree left a copy of Nx's compiled file, about 27 MiB, in
