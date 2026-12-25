@@ -43,8 +43,15 @@ Entries are newest first.
   in-checkout entries go too. A program that exists only as a shim isn't found: the update that needs
   it fails with git's error, and exit 1. On any machine, this covers a
   global or system-wide git config that names such a program: a filter, a credential helper or a hook.
+  The same holds for an entry with a link on its way inside the checkout. `SHELL` is `/bin/sh`, and
+  `ZDOTDIR`, `ENV` and `BASH_ENV` are unset, so a `Match exec` in your ssh config finds no shim either.
 - `update` also exits 1 when a filter does not run or `git status` fails, and shows git's error. It shows
   what a merge that succeeds writes, such as a configured hook's warning.
+- After a filter that isn't `required` did not run, the branch has moved and the files stay unfiltered.
+  The next update says `already up to date`. Run the command that the line names: it filters them again.
+- `fleet-repo` itself writes nothing in a checkout: git or a small contained command does. A declared
+  worktree inside the checkout with a symbolic link on its way is not updated, with exit 1. Declare its
+  real path.
 - `tests/test-fleet-repo-contain.py` is never cached, and fails where the tool cannot start outside a
   sandbox. A Linux machine needs `bwrap` installed, or its apply stops at this suite.
 - A program that git starts, such as a global filter, can write nowhere else either. ssh runs with

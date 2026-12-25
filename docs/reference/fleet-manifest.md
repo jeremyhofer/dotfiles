@@ -151,7 +151,8 @@ needs one. It also holds a partial clone (`container.filter`) and Git LFS with a
 
 Its git can write only the checkout (`bwrap` or `sandbox-exec`), so inside a session's sandbox it
 holds every checkout. Its `PATH` has no mise shim folder, so a program that exists only as a shim
-isn't found. Where that tool is missing, or cannot start outside a sandbox, it also exits 1.
+isn't found. It follows no symbolic link inside the checkout: a declared worktree behind one is not
+updated, with exit 1. Where that tool is missing, or cannot start outside a sandbox, it also exits 1.
 `fleet-repo --help` has the details.
 
 `fleet-repo update` on an entry with no `url` is an error (exit 2). With `--skip-no-url`, which a

@@ -45,6 +45,18 @@ sys.argv = [tool] + sys.argv[3:]
 loader = importlib.machinery.SourceFileLoader("fleet_repo", tool)
 mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_repo", loader))
 loader.exec_module(mod)
+def where(fd):
+    # The path of the folder open at FD.
+    if sys.platform == "darwin":
+        import fcntl
+        return os.fsdecode(fcntl.fcntl(fd, 50, bytes(1024)).split(b"\\0")[0])       # F_GETPATH
+    return os.readlink("/proc/self/fd/%d" % fd)
+def swap():
+    # SWAP_PATH, if anything is there, moved away, and a link to SWAP_TO in its place.
+    path = os.environ["SWAP_PATH"]
+    if os.path.lexists(path):
+        os.rename(path, path + ".away")
+    os.symlink(os.environ["SWAP_TO"], path)
 if "swap" in how:
     # A worktree's folder replaced by a link just after update has checked it.
     checked = mod.worktree_git_folder
@@ -57,15 +69,75 @@ if "swap" in how:
 if "gitswap" in how:
     # SWAP_PATH replaced by a link to SWAP_TO just after update opened SWAP_AFTER for the SWAP_AT-th time.
     opener, seen = mod.open_folder, []
-    def swapping(path):
-        fd = opener(path)
-        if path == os.environ["SWAP_AFTER"]:
-            seen.append(path)
+    def swapping(*a):
+        fd = opener(*a)
+        if where(fd) == os.environ["SWAP_AFTER"]:
+            seen.append(a)
             if len(seen) == int(os.environ["SWAP_AT"]):
-                os.rename(os.environ["SWAP_PATH"], os.environ["SWAP_PATH"] + ".away")
-                os.symlink(os.environ["SWAP_TO"], os.environ["SWAP_PATH"])
+                swap()
         return fd
     mod.open_folder = swapping
+if "setupswap" in how:
+    # The swap lasts while update sets up the work tree SWAP_TREE, no longer: no git runs in between.
+    set_up = mod.Private.__init__
+    def swapped_set_up(self, tree, *a):
+        if tree != os.environ["SWAP_TREE"]:
+            return set_up(self, tree, *a)
+        swap()
+        print("swapped")
+        try:
+            return set_up(self, tree, *a)
+        finally:
+            path = os.environ["SWAP_PATH"]
+            os.unlink(path)
+            if os.path.lexists(path + ".away"):
+                os.rename(path + ".away", path)
+    mod.Private.__init__ = swapped_set_up
+if "mergeswap" in how:
+    # The swap comes after git has merged in SWAP_TREE: what is written then is update's own.
+    run_git = mod.git
+    def swapping_git(args, *a, **k):
+        got = run_git(args, *a, **k)
+        if "merge" in args and os.environ["SWAP_TREE"] in args:
+            swap()
+            print("swapped")
+        return got
+    mod.git = swapping_git
+if "naive" in how:
+    # Update's own writes by path, through any link: only the containment is left to refuse them.
+    mod.WRITER = ("import os, sys\\nroot, way, _, verb, name = sys.argv[1:]\\npath = os.path.join(root, way, name)\\n"
+                  "if verb == 'folders':\\n    os.makedirs(path, exist_ok=True)\\nelse:\\n"
+                  "    open(path, 'w').write(sys.stdin.read())\\n")
+if "audit" in how:
+    # Each change that this very process makes in AUDIT_IN goes to AUDIT_LOG. A name that is opened for writing
+    # below a descriptor counts too: Python does not say which folder that is.
+    inside = os.environ["AUDIT_IN"]
+    log = os.open(os.environ["AUDIT_LOG"], os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+    # The event: for each path it changes, where its arguments hold the path and the folder's descriptor.
+    changes = {"os.mkdir": ((0, 2),), "os.rmdir": ((0, 1),), "os.remove": ((0, 1),), "os.rename": ((0, 2), (1, 3)),
+               "os.symlink": ((1, 2),), "os.link": ((1, 3),), "os.chmod": ((0, 2),), "os.chown": ((0, 3),),
+               "os.utime": ((0, 3),), "os.truncate": ((0, None),), "os.setxattr": ((0, None),),
+               "os.removexattr": ((0, None),)}
+    writes = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+    def note(event, args):
+        if event == "open" and not isinstance(args[0], int) and args[2] & writes:
+            found = [(os.fsdecode(args[0]), None)]
+        elif event in changes:
+            found = [(args[p] if isinstance(args[p], int) else os.fsdecode(args[p]), None if d is None else args[d])
+                     for p, d in changes[event]]
+        else:
+            return
+        for path, fd in found:
+            if isinstance(path, int):
+                path = where(path)
+            elif not os.path.isabs(path) and fd not in (None, -1):
+                path = os.path.join(where(fd), path)
+            elif not os.path.isabs(path):
+                path = os.path.join(inside, "<unknown>", path)
+            path = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+            if path == inside or path.startswith(inside + os.sep):
+                os.write(log, os.fsencode("%s %s\\n" % (event, path)))
+    sys.addaudithook(note)
 if "switch" in how:
     # HEAD turned to branch `other` after update has read it and counted: just before it judges the tree.
     judged = mod.hold_reason
@@ -91,11 +163,11 @@ if "setupfails" in how:
     def private_folder():
         made.append(new_folder())
         return made[-1]
-    def failing_open(path):
-        opened.append(path)
+    def failing_open(*a):
+        opened.append(a)
         if fails == "open:%d" % len(opened):
             raise OSError(24, "planted failure")
-        return open_folder(path)
+        return open_folder(*a)
     def failing_contain(*a):
         if not fails.startswith("open:") and not done:
             done.append(1)
@@ -120,6 +192,9 @@ if "noruntime" in how and hasattr(mod, "reader"):
         return got
     mod.reader = reader
 rc = mod.main(sys.argv[1:])
+if "audit" in how:
+    os.mkdir(inside + "/control")       # what the log must hold, and nothing else
+    os.rmdir(inside + "/control")
 if left is not None:
     print("made %d folders, left %d, and %d descriptors"
           % (len(made), len([p for p in made if os.path.exists(p)]), len(os.listdir("/dev/fd")) - left))
@@ -198,6 +273,25 @@ class Fixture(unittest.TestCase):
         self.git(self.pusher, "remote", "add", "origin", "file://" + self.origin)
         self.git(self.top, "clone", "-q", *clone, "file://" + self.origin, self.c)
         self.manifest(url or "file://" + self.origin, extra)
+
+    def with_worktree(self):
+        """repos(), and the declared worktree .worktrees/develop on the branch develop: its folder."""
+        self.repos("    worktrees:\n      - name: develop\n        path: .worktrees/develop\n")
+        self.git(self.pusher, "branch", "develop")
+        self.git(self.pusher, "push", "-q", "origin", "develop")
+        w = os.path.join(self.c, ".worktrees", "develop")
+        self.git(self.c, "fetch", "-q")
+        self.git(self.c, "worktree", "add", "-q", "--track", "-b", "develop", w, "origin/develop")
+        return w
+
+    def snapshot(self, folder):
+        got = {}
+        for base, dirs, files in os.walk(folder):
+            for name in dirs + files:
+                path = os.path.join(base, name)
+                st = os.lstat(path)
+                got[path] = (st.st_mtime_ns, st.st_size) if stat.S_ISREG(st.st_mode) else stat.S_IFMT(st.st_mode)
+        return got
 
     def manifest(self, url, extra=""):
         self.write(os.path.join(self.ws, "mani.yaml"),
@@ -947,6 +1041,273 @@ class ProgramPath(Fixture):
             self.assertEqual(mod.clean_path([inside]), "/usr/bin:/bin")
 
 
+    def test_the_shim_folder_that_mise_is_told_of_is_dropped(self):
+        mod = load_tool()
+        told = os.path.join(self.top, "told")
+        os.mkdir(told)
+        env = {"HOME": self.home, "PATH": told + os.pathsep + "/usr/bin", "MISE_SHIMS_DIR": told}
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(mod.clean_path([]), "/usr/bin")
+
+    def test_no_path_entry_that_leads_through_the_checkout_is_kept(self):
+        """A link inside the checkout can be turned, so where it leads now says nothing."""
+        mod = load_tool()
+        inside, out = os.path.join(self.top, "checkout"), os.path.join(self.top, "outside")
+        for folder in (inside, os.path.join(out, "bin")):
+            os.makedirs(folder)
+
+        def link(folder, name, to):
+            os.symlink(to, os.path.join(folder, name))
+            return os.path.join(folder, name)
+        leads_out = link(inside, "leads-out", os.path.join(out, "bin"))
+        parent = link(inside, "parent", out)
+        dropped = {"a link in it that leads out": leads_out,
+                   "a link outside, through that link": link(out, "through", leads_out),
+                   "the same, by a relative link": link(out, "relative", "../checkout/leads-out"),
+                   "a folder on the way": link(out, "folder", os.path.join(parent, "bin")),
+                   "up again from a link in it": os.path.join(parent, "..", "outside", "bin"),
+                   "a loop": link(out, "loop", "loop")}
+        kept = [link(out, "beside", "bin"), os.path.join(out, "bin")]
+        for what, entry in dropped.items():
+            with self.subTest(what):
+                with unittest.mock.patch.dict(os.environ, {"HOME": self.home,
+                                                           "PATH": os.pathsep.join([kept[0], entry, kept[1]])}, clear=True):
+                    self.assertEqual(mod.clean_path([inside]), os.pathsep.join(kept))
+
+    def test_ssh_finds_no_shim_through_the_users_shell(self):
+        """A real ssh client with a `Match exec` line, which it runs through $SHELL. The shell here puts the
+        shims first, as zsh does when ~/.zshenv says so. `ssh -G` reads the config and connects to nothing."""
+        client = shutil.which("ssh")
+        self.assertTrue(client, "no ssh client here")
+        self.repos()
+        tip = self.push()
+        self.shim(then="exit 0")
+        shims, others = self.env["PATH"].split(os.pathsep, 1)
+        shell = self.script("a-shell", "PATH='%s':\"$PATH\"\nexport PATH\nexec /bin/sh \"$@\"\n" % shims)
+        asked, startup = os.path.join(self.top, "asked"), os.path.join(self.top, "startup.log")
+        conf = self.write(os.path.join(self.top, "ssh_config"),
+                          "Match exec \"echo asked >> '%s'; shim-only\"\n\tPort 2222\n" % asked, 0o600)
+        stand = os.path.join(self.top, "bin", "ssh")
+        self.write(stand, "#!/bin/sh\n'%s' -F '%s' -G forge.invalid >/dev/null || exit 1\n"
+                   "for name in ZDOTDIR ENV BASH_ENV; do eval \"[ -z \\\"\\${$name+x}\\\" ]\" || echo $name >> '%s'; done\n"
+                   "for last; do :; done\neval \"git upload-pack ${last#git-upload-pack }\"\n" % (client, conf, startup),
+                   0o755)
+        with open(self.globalconfig, "a") as fh:
+            fh.write("[core]\n\tsshCommand = %s\n" % stand)
+        self.manifest("ssh://forge.invalid" + self.origin)
+        env = {"SHELL": shell, "ZDOTDIR": self.home, "ENV": "/dev/null", "BASH_ENV": "/dev/null"}
+        p = subprocess.run([client, "-F", conf, "-G", "forge.invalid"], env=dict(self.env, PATH=others, **env),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(os.path.exists(self.shim_read), "the control: ssh started no shim")
+        os.unlink(self.shim_read)
+        os.unlink(asked)
+        self.moved(tip, self.update(how="noruntime", env=env))
+        self.assertTrue(os.path.exists(asked), "ssh never ran the line")
+        self.assertFalse(os.path.exists(self.shim_read), "ssh started a shim through $SHELL")
+        self.assertFalse(os.path.exists(startup), "a variable is set that names a file for a shell to read")
+
+    def test_the_command_for_unfiltered_files_filters_them(self):
+        """With a clean that gives back what is unfiltered, git calls the files unchanged. With one that does
+        not, it calls them changed. The command must work for both."""
+        turned = str.maketrans("abcdefghijklmnopqrstuvwxyz", "nopqrstuvwxyzabcdefghijklm")
+        odd = "n 'q' *.x"
+        cases = (("tr a-z A-Z", "tr A-Z a-z", str.upper, str),
+                 ("tr a-z n-za-m", "tr a-z n-za-m", str, lambda text: text.translate(turned)))
+        config = self.read(self.globalconfig)
+        for smudge, clean, filtered, stored in cases:
+            with self.subTest(smudge):
+                for name in ("origin.git", "pusher", "ws/c"):
+                    shutil.rmtree(os.path.join(self.top, name), True)
+                self.write(self.globalconfig, config + "[filter \"planted\"]\n\tsmudge = shim-only\n\tclean = %s\n" % clean)
+                self.shim(then="exec " + smudge)
+                self.repos(files={"b": "first\n", "mine": "one\n",
+                                  ".gitattributes": "* filter=planted\n.gitattributes -filter\na -filter\nmine -filter\n"})
+                tip = self.push({"b": "second\n", odd: "added\n", "a": "two\n"})
+                out = self.update(how="noruntime", rc=1)
+                wrote = {"b": "second\n", odd: "added\n"}
+                for name, text in wrote.items():
+                    self.assertEqual(self.read(os.path.join(self.c, name)), stored(text))
+                [line] = [ln for ln in out.splitlines() if "a filter did not run" in ln]
+                self.assertIn("stay unfiltered, and the next update says `already up to date`", line)
+                command = line.partition("since is lost): ")[2]
+                self.assertTrue(command, line)
+                self.write(os.path.join(self.c, "mine"), "my change\n")
+                p = subprocess.run(["/bin/sh", "-c", command], env=self.env, cwd="/", capture_output=True, text=True,
+                                   timeout=60)
+                self.assertEqual(p.returncode, 0, command + "\n" + p.stderr)
+                for name, text in wrote.items():
+                    self.assertEqual(self.read(os.path.join(self.c, name)), filtered(text), command)
+                self.assertEqual(self.read(os.path.join(self.c, "mine")), "my change\n")
+                self.assertEqual((self.head(), self.git(self.c, "status", "--porcelain")), (tip, "M mine"))
+
+
+class OwnWrites(Fixture):
+    """fleet-repo writes nothing in a checkout itself: what git does not write there, a contained command does."""
+    def test_its_own_code_writes_nothing_in_the_checkout(self):
+        w = self.with_worktree()
+        common = os.path.join(self.c, ".git")
+        own = os.path.join(common, "worktrees", "develop")
+        for folder in (common, own):
+            shutil.rmtree(os.path.join(folder, "logs"))
+        self.git(self.c, "config", "branch.develop.fleetrepounpushed", "true")
+        config = self.read(os.path.join(common, "config"))
+        os.chmod(os.path.join(common, "config"), 0o640)
+        before = self.head(), self.head(w)
+        self.push(), self.push(branch="develop")
+        log = os.path.join(self.top, "audit.log")
+        out = self.update(how="noruntime,audit", env={"AUDIT_IN": self.c, "AUDIT_LOG": log})
+        # Each write was made.
+        self.assertEqual(out.count("fast-forwarded"), 2, out)
+        self.assertEqual((self.read(os.path.join(common, "ORIG_HEAD")), self.read(os.path.join(own, "ORIG_HEAD"))),
+                         (before[0] + "\n", before[1] + "\n"))
+        self.assertTrue(os.path.isfile(os.path.join(common, "logs", "refs", "heads", "main")))
+        self.assertTrue(os.path.isfile(os.path.join(own, "logs", "HEAD")))
+        self.assertEqual(self.read(os.path.join(common, "config")),
+                         "".join(ln for ln in config.splitlines(True) if "fleetrepounpushed" not in ln))
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(common, "config")).st_mode), 0o640)
+        # None by this process: the log holds the wrapper's own control alone.
+        control = os.path.join(self.c, "control")
+        self.assertEqual(self.read(log), "os.mkdir %s\nos.rmdir %s\n" % (control, control))
+
+    def levels(self, w):
+        common = os.path.join(self.c, ".git")
+        own = os.path.join(common, "worktrees", "develop")
+        return (("checkout's .git", self.c, common), ("checkout's logs", self.c, common + "/logs"),
+                (".git", w, common), ("worktrees", w, common + "/worktrees"), ("its own folder", w, own),
+                ("logs", w, own + "/logs"))
+
+    def away(self, path):
+        """A copy of PATH outside, with no folder for reflogs in it: what a link at PATH would make update write."""
+        to = os.path.join(self.top, "outside", os.path.basename(path))
+        shutil.rmtree(os.path.dirname(to), True)
+        shutil.copytree(path, to, symlinks=True)
+        for base, dirs, _ in os.walk(to):
+            if "logs" in dirs:
+                shutil.rmtree(os.path.join(base, "logs"))
+                dirs.remove("logs")
+        if os.path.basename(path) == "logs":
+            shutil.rmtree(to)
+            os.mkdir(to)
+        return to
+
+    def test_a_link_at_any_level_during_the_set_up_is_not_written_through(self):
+        w = self.with_worktree()
+        self.push(), self.push(branch="develop")
+        keep = self.saved()
+        for what, tree, path in self.levels(w):
+            with self.subTest(what):
+                self.restore(keep)
+                to = self.away(path)
+                before = self.snapshot(os.path.dirname(to))
+                out = self.update(how="noruntime,setupswap", rc=1 if not path.endswith("logs") else 0,
+                                  env={"SWAP_TREE": tree, "SWAP_PATH": path, "SWAP_TO": to})
+                self.assertIn("swapped", out)
+                self.assertEqual(self.snapshot(os.path.dirname(to)), before, "written outside:\n" + out)
+                if path.endswith("logs"):       # not opened in the set-up, and back when update needs it
+                    self.assertEqual(out.count("fast-forwarded"), 2, out)
+                else:
+                    self.assertRegex(out, r"not updated: .*was changed while update set up")
+
+    def test_a_link_at_any_level_after_the_merge_is_not_written_through(self):
+        w = self.with_worktree()
+        self.push(), self.push(branch="develop")
+        keep = self.saved()
+        for what, tree, path in self.levels(w):
+            if path.endswith("logs") or tree == self.c:     # git runs again after the checkout's own merge
+                continue
+            with self.subTest(what):
+                self.restore(keep)
+                to = self.away(path)
+                before = self.snapshot(os.path.dirname(to))
+                out = self.update(how="noruntime,mergeswap", rc=1,
+                                  env={"SWAP_TREE": tree, "SWAP_PATH": path, "SWAP_TO": to})
+                self.assertIn("swapped", out)
+                self.assertEqual(self.snapshot(os.path.dirname(to)), before, "written outside:\n" + out)
+                self.assertIn("ORIG_HEAD was not written", out)
+
+    def test_a_logs_link_that_stays_is_not_written_through(self):
+        """`logs` is missing when update looks, and a link when it makes the folder."""
+        w = self.with_worktree()
+        self.push(), self.push(branch="develop")
+        own = os.path.join(self.c, ".git", "worktrees", "develop")
+        keep = self.saved()
+        for what, folder in (("checkout", os.path.join(self.c, ".git")), ("worktree", own)):
+            with self.subTest(what):
+                self.restore(keep)
+                path = os.path.join(folder, "logs")
+                shutil.rmtree(path)
+                to = os.path.join(self.top, "outside-" + what)
+                os.mkdir(to)
+                # After the last look at the worktree: its .git file is opened once, when all is set up.
+                out = self.update(how="noruntime,gitswap", rc=1,
+                                  env={"SWAP_PATH": path, "SWAP_TO": to, "SWAP_AFTER": w, "SWAP_AT": "1"})
+                self.assertTrue(os.path.islink(path), "the swap never happened:\n" + out)
+                self.assertEqual(os.listdir(to), [], out)
+                self.assertRegex(out, r"not updated: .*logs.* could not be made")
+
+    def writer(self, way, verb, name, text="", folder=None, root=None):
+        st = os.stat(folder or os.path.join(self.root, way))
+        p = subprocess.run([sys.executable, "-I", "-c", load_tool().WRITER, root or self.root, way,
+                            "%d:%d" % (st.st_dev, st.st_ino), verb, name], input=text, capture_output=True, text=True,
+                           timeout=60)
+        return p.returncode, p.stderr
+
+    def tree(self):
+        self.root = os.path.join(self.top, "root")
+        shutil.rmtree(self.root, True)
+        self.way = "g/worktrees/w"
+        os.makedirs(os.path.join(self.root, self.way))
+        return os.path.join(self.root, self.way)
+
+    def test_the_writer_follows_no_link_even_to_the_right_folder(self):
+        for level in ("g", "g/worktrees", "g/worktrees/w"):
+            with self.subTest(level):
+                self.tree()
+                path = os.path.join(self.root, level)
+                os.rename(path, path + ".away")
+                os.symlink(path + ".away", path)
+                rc, said = self.writer(self.way, "file", "ORIG_HEAD", "x\n")
+                self.assertEqual(rc, 1, said)
+                self.assertFalse(os.path.exists(os.path.join(self.root, self.way, "ORIG_HEAD")))
+        self.tree()
+        link = os.path.join(self.top, "link-to-root")
+        os.symlink(self.root, link)
+        self.assertEqual(self.writer(self.way, "file", "ORIG_HEAD", "x\n", root=link)[0], 1)
+        away = os.path.join(self.top, "away")
+        os.mkdir(away)
+        os.symlink(away, os.path.join(self.root, self.way, "logs"))
+        self.assertEqual(self.writer(self.way, "folders", "logs/refs")[0], 1)
+        self.assertEqual(os.listdir(away), [])
+
+    def test_the_writer_writes_only_in_the_folder_that_update_opened(self):
+        own = self.tree()
+        os.rename(own, own + ".away")
+        os.mkdir(own)
+        rc, said = self.writer(self.way, "file", "ORIG_HEAD", "x\n", folder=own + ".away")
+        self.assertEqual((rc, os.listdir(own), os.listdir(own + ".away")), (1, [], []))
+        self.assertIn("no longer the folder that update opened", said)
+
+    def test_the_writer_replaces_a_file_and_never_writes_into_one(self):
+        own = self.tree()
+        kept = self.write(os.path.join(self.top, "kept"), "kept\n")
+        path = os.path.join(own, "ORIG_HEAD")
+        for make in (os.symlink, os.link):
+            with self.subTest(make.__name__):
+                make(kept, path)
+                self.assertEqual(self.writer(self.way, "file", "ORIG_HEAD", "x\n"), (0, ""))
+                self.assertEqual((self.read(kept), self.read(path), os.path.islink(path)), ("kept\n", "x\n", False))
+                os.unlink(path)
+        # Another writer's lock stays, and so does a file that changed since it was read.
+        self.write(path + ".lock", "")
+        self.assertEqual(self.writer(self.way, "file", "ORIG_HEAD", "x\n")[0], 1)
+        self.assertEqual(os.listdir(own), ["ORIG_HEAD.lock"])
+        os.unlink(path + ".lock")
+        self.write(os.path.join(own, "config"), "theirs\n")
+        self.assertEqual(self.writer(self.way, "change", "config", "3\noldnew")[0], 1)
+        self.assertEqual((os.listdir(own), self.read(os.path.join(own, "config"))), (["config"], "theirs\n"))
+
+
 class Refused(Fixture):
     def setUp(self):
         super().setUp()
@@ -954,15 +1315,6 @@ class Refused(Fixture):
         self.push()
         self.outside = os.path.join(self.top, "outside")
         os.mkdir(self.outside)
-
-    def snapshot(self, folder):
-        got = {}
-        for base, dirs, files in os.walk(folder):
-            for name in dirs + files:
-                path = os.path.join(base, name)
-                st = os.lstat(path)
-                got[path] = (st.st_mtime_ns, st.st_size) if stat.S_ISREG(st.st_mode) else stat.S_IFMT(st.st_mode)
-        return got
 
     def refused(self, what):
         before = self.snapshot(self.outside), self.snapshot(self.c)
@@ -1032,6 +1384,16 @@ class Refused(Fixture):
         shutil.rmtree(os.path.join(self.c, ".git"))
         shutil.copy(os.path.join(self.outside, "wt", ".git"), os.path.join(self.c, ".git"))
         self.refused("p: not updated: ")
+
+    def test_a_link_on_the_way_to_a_worktree(self):
+        away = os.path.join(self.outside, "trees")
+        w = os.path.join(away, "w")
+        self.git(self.c, "worktree", "add", "-q", "-b", "w", w)
+        os.symlink(away, os.path.join(self.c, ".worktrees"))
+        self.manifest("file://" + self.origin, "    worktrees:\n      - name: w\n        path: .worktrees/w\n")
+        before = self.snapshot(self.outside)
+        self.assertRegex(self.update(rc=1), r"\.worktrees/w: not updated: .*\.worktrees is a symbolic link")
+        self.assertEqual(self.snapshot(self.outside), before)
 
     def test_worktree_file_of_another_repository(self):
         other = os.path.join(self.outside, "other")

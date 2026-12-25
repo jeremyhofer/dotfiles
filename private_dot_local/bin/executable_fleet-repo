@@ -34,8 +34,10 @@
 #
 # Must load on Python 3.9 (the interpreter a hook may meet first on macOS): no `match`, no `X | Y`
 # type unions, no parenthesized context managers.
+import errno
 import os
 import re
+import stat
 import sys
 
 # Importing fleet-decl would otherwise write a __pycache__ directory beside it in the source tree.
@@ -190,17 +192,29 @@ settings on how files are written are copied (never pruneTags). No submodule is 
 and no automatic gc or maintenance runs. No hook of the checkout's runs, and none from a hooks folder,
 the user's core.hooksPath included. A hook that the user's global or the system's config sets by name
 (hook.<name>.command) does run.
-WHERE UPDATE'S GIT CAN WRITE: the work tree it moves, the main checkout's .git for a linked worktree,
-and the private folder. It runs in bwrap (Linux) or sandbox-exec (macOS), with the programs it starts:
-ssh, Git LFS, a filter, a hook. So a link in .git that leads elsewhere makes the write fail, whenever it
-was made. Such a program also cannot write its own files elsewhere: ssh is run with ControlMaster=no and
+WHERE UPDATE CAN WRITE: the work tree it moves, the main checkout's .git for a linked worktree, and the
+private folder. Its git runs in bwrap (Linux) or sandbox-exec (macOS), with the programs it starts: ssh, Git
+LFS, a filter, a hook. So a link in .git that leads elsewhere makes the write fail, whenever it was made.
+fleet-repo itself writes nothing in a checkout. What git doesn't write there (ORIG_HEAD, a missing folder for
+reflogs, and `clone`'s mark in the config) a small command writes, contained in the same way.
+  Each folder from the checkout's root down is opened from the one above it, and no link is followed: a link
+on the way to a declared worktree inside the checkout is refused. bwrap is given those open folders.
+sandbox-exec can only be given names: the resolved root, and below it the names that were opened. macOS
+compares them with where a write really goes, so a link put there later makes the write fail. Limit: another
+real folder moved to such a name is written.
+  A program that git starts also cannot write its own files elsewhere: ssh is run with ControlMaster=no and
 only warns when it cannot add to known_hosts. Its TMPDIR is in the private folder. On Linux it sees
 /etc/ssh/ssh_config.d as copies of the user's own.
   Its PATH is the caller's without mise's shim folder, without an entry that is empty or relative, and
 without one inside the checkout or a declared worktree. So a shim reads no mise config of the checkout's,
 and a program that exists only as a shim is not found: a fetch or merge that needs it fails, with git's
-error, and exit 1. A program named by its full path into the shim folder still runs.
-  A filter that does not run, and a `git status` that fails, are exit 1 too, with git's error. What a
+error, and exit 1. A program named by its full path into the shim folder still runs. An entry also goes when
+a link on its way lies inside the checkout. SHELL is /bin/sh, and ZDOTDIR, ENV and BASH_ENV are unset: ssh
+runs a `Match exec` or a ProxyCommand through SHELL, and zsh would first read ~/.zshenv, which may put the
+shims back. Limit: a program that is itself a zsh script still reads ~/.zshenv.
+  A filter that does not run, and a `git status` that fails, are exit 1 too, with git's error. After such a
+filter (one that is not `required`) the branch has moved and its files stay unfiltered. The next update says
+`already up to date`, so the line names the command that filters them again. What a
 fast-forward that succeeds writes, such as a configured hook's warning, goes to stderr.
   Where the tool is missing or cannot start, the checkout is held, and update exits 1. It cannot start
 inside a session's sandbox, so update there holds every checkout: with exit 0 where SANDBOX_RUNTIME is
@@ -406,7 +420,6 @@ def run(argv, check=True, capture=False, merge_err=False, quiet=False, stdin_tex
     try:
         p = sp.Popen(argv, **kw)
     except OSError as e:
-        import errno
         if e.errno == errno.ENOEXEC and argv:
             p = sp.Popen(["/bin/sh"] + list(argv), **kw)
         else:
@@ -1262,10 +1275,8 @@ def ensure_worktrees_subvolume(root, prefix=(), pass_fds=(), env=None):
     path = abs_dir(root)
     if not tool or not path:
         return
-    prefix = list(prefix)
-    if "--chdir" in prefix:     # bwrap's, which names the checkout for git
-        prefix[prefix.index("--chdir") + 1] = "/"
-    rc, _ = run(prefix + [sys.executable, os.path.abspath(tool), path], check=False, pass_fds=pass_fds, cwd="/", env=env)
+    rc, _ = run(from_slash(prefix) + [sys.executable, os.path.abspath(tool), path], check=False, pass_fds=pass_fds,
+                cwd="/", env=env)
     if rc != 0:
         say("NOTE: %s/.claude/worktrees is not a subvolume (worktrees-subvolume exit %d, above); the worktrees "
             "work without it" % (path, rc))
@@ -1923,6 +1934,8 @@ CARRIED_ORIGIN = (("tagopt", r"--(no-)?tags\Z"), ("prune", BOOL))
 # GIT_ variables of the caller's that would turn git to another repository.
 TURNS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
          "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE")
+# Variables that name a file, or a folder of files, which a shell reads when it starts.
+SHELL_FILES = ("ZDOTDIR", "ENV", "BASH_ENV")
 # Git LFS's hook as `git lfs install` writes it: the guard for a missing git-lfs, then the one command.
 LFS_GUARD = r'command -v git-lfs >/dev/null 2>&1 \|\| \{ (echo|printf) >&2 [^`$]*; exit 2; \}\Z'
 LOCKABLE = r"^[^#]*[[:space:]]lockable([[:space:]]|=|$)"
@@ -1980,17 +1993,34 @@ def main_git_folder(d0):
         check_folder(dot, dot)
         return dot, dot
     if S.P_LAYOUT != "standard":
-        common = S.P_TARGET + "/.git"
+        container = os.path.realpath(S.P_TARGET)
+        common = container + "/.git"
         if os.path.isfile(common) and first_line(common) == "gitdir: ./.bare":
-            common = S.P_TARGET + "/.bare"
+            common = container + "/.bare"
         no_link(common)
         if os.path.isdir(common):
             return worktree_git_folder(d0, common), common
     raise Refuse("%s is not the git folder of the declared checkout" % dot)
 
 
+def names_below(folder, path):
+    """The names that lead from FOLDER down to PATH, both without links; None when PATH is not below it."""
+    return path[len(folder) + 1:].split("/") if path.startswith(folder + "/") else None
+
+
+def placed(d, target, root):
+    """Where the declared worktree D is. Below the checkout, TARGET as declared and ROOT as resolved, no link is
+    followed: opening it refuses one. Elsewhere the path is resolved, once."""
+    names = names_below(target, d)
+    return root + "/" + "/".join(names) if names else os.path.realpath(d)
+
+
 def worktree_git_folder(d, common):
     """The git folder of the linked worktree at d, when it is a worktree of the declared checkout."""
+    at = os.path.dirname(common)
+    for name in names_below(at, d) or []:
+        at += "/" + name
+        no_link(at)
     dot = d + "/.git"
     no_link(dot)
     line = first_line(dot) if os.path.isfile(dot) else ""
@@ -1998,6 +2028,7 @@ def worktree_git_folder(d, common):
     wrong = Refuse("%s is not a worktree of %s" % (d, common))
     if not own or os.path.realpath(os.path.dirname(own)) != os.path.realpath(common + "/worktrees"):
         raise wrong
+    own = common + "/worktrees/" + os.path.basename(own)
     no_link(own)
     back = first_line(own + "/gitdir")
     shared = first_line(own + "/commondir")
@@ -2102,9 +2133,95 @@ def sandbox_exec_argv(tool, folders):
     return [tool] + params + ["-p", PROFILE % rules]
 
 
-def open_folder(path):
-    """A descriptor on the folder at PATH itself, never on what a link there leads to."""
-    return os.open(path, getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW | os.O_DIRECTORY)
+def open_folder(name, above=None):
+    """A descriptor on the folder NAME itself, never on what a link there leads to. ABOVE: the open folder
+    that holds it; without one, NAME is a path."""
+    return os.open(name, getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=above)
+
+
+def changed(path):
+    return Refuse("%s was changed while update set up, and is no longer the folder that it checked" % path)
+
+
+def open_way(above, folder, names):
+    """A descriptor on the folder that NAMES lead to from FOLDER, which is open at ABOVE. Each is opened from
+    the one above it, so a link at any step is refused and not followed. No names: FOLDER again."""
+    fd = None
+    for name in names or ["."]:
+        folder = os.path.normpath(folder + "/" + name)
+        try:
+            below = open_folder(name, above if fd is None else fd)
+        except OSError as e:
+            if e.errno in (errno.ENOTDIR, errno.ELOOP, errno.ENOENT):
+                raise changed(folder)
+            raise
+        finally:
+            if fd is not None:
+                os.close(fd)
+        fd = below
+    return fd
+
+
+# What update changes in a checkout beside git's own work, as a command that runs contained. This program
+# itself writes nothing there. The command opens its folder from the checkout's root down, follows no link,
+# and stops unless that is the folder update opened. Then it writes through the descriptor.
+#   folders A/B  makes the folders A and A/B
+#   file NAME    NAME gets the text on stdin
+#   change NAME  the same, if NAME still holds the old text: stdin is the old text's length, a newline, both
+WRITER = r"""
+import os, sys
+FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+root, way, want, verb, name = sys.argv[1:]
+
+def write():
+    at = os.open(root, FOLDER)
+    for part in way.split("/"):
+        at = os.open(part, FOLDER, dir_fd=at)
+    st = os.fstat(at)
+    if "%d:%d" % (st.st_dev, st.st_ino) != want:
+        return way + " is no longer the folder that update opened"
+    if verb == "folders":
+        for part in name.split("/"):
+            try:
+                os.mkdir(part, dir_fd=at)
+            except FileExistsError:
+                pass
+            at = os.open(part, FOLDER, dir_fd=at)
+        return None
+    data = sys.stdin.buffer.read()
+    lock = name + ".lock"
+    fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=at)
+    mine = True
+    try:
+        with os.fdopen(fd, "wb") as new:
+            if verb == "change":
+                size, _, data = data.partition(b"\n")
+                old, data = data[:int(size)], data[int(size):]
+                with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=at), "rb") as now:
+                    if now.read() != old:
+                        return name + " was changed meanwhile"
+                    os.fchmod(new.fileno(), os.fstat(now.fileno()).st_mode & 0o777)
+            new.write(data)
+        os.rename(lock, name, src_dir_fd=at, dst_dir_fd=at)     # never into a file that has a second name
+        mine = False
+    finally:
+        if mine:
+            os.unlink(lock, dir_fd=at)
+    return None
+
+try:
+    sys.exit(write())
+except OSError as e:
+    sys.exit("%s: %s" % (e.filename, e.strerror))
+"""
+
+
+def from_slash(prefix):
+    """PREFIX, for a program that needs no work tree: it starts in `/`, which no session can write."""
+    prefix = list(prefix)
+    if "--chdir" in prefix:     # bwrap's, which names the checkout for git
+        prefix[prefix.index("--chdir") + 1] = "/"
+    return prefix
 
 
 def check_opened_worktree(fd, folder, own):
@@ -2142,8 +2259,36 @@ def shim_folders():
     share = os.environ.get("XDG_DATA_HOME") or home + "/.local/share"
     # mise's data folder: as it is told, and where it is by default.
     data = (os.environ.get("MISE_DATA_DIR"), os.path.join(share, "mise"), os.path.join(home, ".local", "share", "mise"))
-    named = [os.environ.get("DOTFILES_MISE_SHIMS")] + [os.path.join(folder, "shims") for folder in data if folder]
+    named = [os.environ.get("DOTFILES_MISE_SHIMS"), os.environ.get("MISE_SHIMS_DIR")]
+    named += [os.path.join(folder, "shims") for folder in data if folder]
     return set(os.path.realpath(folder) for folder in named if folder)
+
+
+def way_to(path):
+    """(each place looked up on the way to PATH, where it ends). Links are followed one at a time, so every
+    place is named without a link above it. (None, "") for a loop."""
+    todo, at, seen, links = path.split("/")[::-1], "/", [], 0
+    while todo:
+        name = todo.pop()
+        if name in ("", "."):
+            continue
+        if name == "..":
+            at = os.path.dirname(at)
+            continue
+        here = os.path.join(at, name)
+        seen.append(here)
+        try:
+            to = os.readlink(here)
+        except OSError:         # no link, or nothing there
+            at = here
+            continue
+        links += 1
+        if links > 40:
+            return None, ""
+        if to.startswith("/"):
+            at = "/"
+        todo.extend(to.split("/")[::-1])
+    return seen, at
 
 
 def clean_path(inside):
@@ -2155,12 +2300,21 @@ def clean_path(inside):
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if not os.path.isabs(entry):
             continue
-        # As written too: a link inside the checkout can be turned after this.
-        places = (os.path.normpath(entry), os.path.realpath(entry))
-        if places[1] in shims or any(p == d or p.startswith(d + os.sep) for p in places for d in inside):
+        # The whole way, not only its end: a link inside the checkout can be turned after this.
+        places, end = way_to(entry)
+        if places is None or end in shims or any(p == d or p.startswith(d + os.sep) for p in places for d in inside):
             continue
         kept.append(entry)
     return os.pathsep.join(kept) or "/usr/bin:/bin"     # an empty PATH would mean the current folder
+
+
+def clean_env(path):
+    """The environment for update's git and all it starts. ssh runs a `Match exec` or a `ProxyCommand` through
+    $SHELL, and zsh and bash first read files that may put mise's shims back on PATH: so $SHELL is /bin/sh, and
+    no variable names a file for a shell to read."""
+    env = dict((k, v) for k, v in os.environ.items() if k not in TURNS + SHELL_FILES)
+    env.update(PATH=path, SHELL="/bin/sh")
+    return env
 
 
 def containment(tree, fds, hold, path):
@@ -2206,8 +2360,10 @@ def cannot_contain(private):
 class Private(object):
     """The private git folder of one work tree, for the length of one project's update."""
 
-    def __init__(self, tree, own, common):
-        self.tree, self.own, self.common = tree, own, common
+    def __init__(self, tree, own, common, main=None):
+        """MAIN: the checkout's own Private, for a linked worktree, which goes on from the same open root."""
+        self.tree, self.own, self.common, self.main = tree, own, common, main
+        self.root = os.path.dirname(common)
         self.rows = own_rows(own, common)
         text = config_text(self.rows, common)
         head = first_line(own + "/HEAD")
@@ -2217,7 +2373,7 @@ class Private(object):
         except (OSError, rr.Problem) as e:
             raise Refuse("no private folder: %s" % e)
         # From here the folder exists: whatever fails, it and each descriptor opened so far go again.
-        self.fd = self.own_fd = self.common_fd = None
+        self.fd = self.root_fd = self.own_fd = self.common_fd = None
         self.fds = {}
         try:
             self.fd = rr.lock(self.hold)
@@ -2243,8 +2399,6 @@ class Private(object):
         if os.path.exists(common + "/shallow"):
             os.symlink(common + "/shallow", here + "/shallow")
         # A work tree's HEAD has its reflog in its own git folder, the branches' are in the common one.
-        os.makedirs(common + "/logs/refs", exist_ok=True)
-        os.makedirs(own + "/logs", exist_ok=True)
         os.mkdir(here + "/logs")
         os.symlink(common + "/logs/refs", here + "/logs/refs")
         os.symlink(own + "/logs/HEAD", here + "/logs/HEAD")
@@ -2257,39 +2411,67 @@ class Private(object):
             if os.path.isfile(path) and not os.path.islink(path):
                 with open(path, "rb") as src, open(here + "/info/" + name, "wb") as dst:
                     dst.write(src.read())
-        self.env = dict((k, v) for k, v in os.environ.items() if k not in TURNS)
+        checkout = [tree, self.root] + S.WT_DIRS
+        self.path = clean_path([os.path.realpath(folder) for folder in checkout])
+        self.env = clean_env(self.path)
         self.env.update(GIT_DIR=here, GIT_WORK_TREE=tree, GIT_INDEX_FILE=own + "/index", GIT_NO_LAZY_FETCH="1")
         os.mkdir(self.hold + "/tmp")
         self.env["TMPDIR"] = self.hold + "/tmp"
-        checkout = [tree, os.path.dirname(common)] + S.WT_DIRS
-        self.path = self.env["PATH"] = clean_path([os.path.realpath(folder) for folder in checkout])
         # The one branch this run works on: git here moves the branch that HEAD named now.
         self.head = head
-        # What update writes by itself goes through these, so a later link in the path is not followed.
-        self.own_fd = open_folder(own)
-        self.common_fd = open_folder(common)
-        real, shared = os.path.realpath(tree), os.path.realpath(common)
-        writable = [real, os.path.realpath(self.hold)]
-        if not shared.startswith(real + os.sep):
-            writable.append(shared)         # a linked worktree's: the main checkout's .git
-        for path in writable:
-            self.fds[path] = open_folder(path)
-        # The paths above were resolved after the git folder was checked and opened. A link put on the way
-        # in between would make another folder writable, so what is writable must be what was opened.
-        opened = [os.fstat(self.fds[shared])] if shared in self.fds else []
-        if own == common:
-            opened.append(os.stat(".git", dir_fd=self.fds[real], follow_symlinks=False))
-        held = os.fstat(self.common_fd)
-        if (own == common and real != tree) or not all(os.path.samestat(st, held) for st in opened):
-            raise Refuse("%s was changed while update set up, and is no longer the folder that it checked" % common)
-        if own != common:
-            # The folder is writable from here on, so it must still be the worktree that was checked: a
-            # link put at its path in between would make what it leads to writable.
+        # From the checkout's root down, each folder opened from the one above it. What may be written is what
+        # was opened here: a link on the way is refused, and one put there later leads nowhere.
+        self.root_fd = os.dup(self.main.root_fd) if self.main else open_folder(self.root)
+        self.common_fd = open_way(self.root_fd, self.root, names_below(self.root, common))
+        self.own_fd = open_way(self.common_fd, common, names_below(common, own))
+        below = names_below(self.root, tree)
+        if tree == self.root:
+            self.fds[tree] = self.root_fd
+        else:       # a worktree declared outside the checkout has no root above it here
+            self.fds[tree] = open_way(self.root_fd, self.root, below) if below else open_folder(tree)
+        hold = os.path.realpath(self.hold)
+        self.fds[hold] = open_folder(hold)
+        if names_below(tree, common) is None:
+            self.fds[common] = self.common_fd       # a linked worktree's: the main checkout's .git
+        # git is given paths, so each must still name what was opened. This only refuses: it opens nothing.
+        opened = [(self.root, self.root_fd), (common, self.common_fd), (own, self.own_fd)] + list(self.fds.items())
+        for path, fd in opened:
             try:
-                check_opened_worktree(self.fds[real], real, own)
+                same = os.path.samestat(os.stat(path, follow_symlinks=False), os.fstat(fd))
+            except FileNotFoundError:
+                same = False
+            if not same:
+                raise changed(path)
+        if own != common:
+            try:
+                check_opened_worktree(self.fds[tree], tree, own)
             except Refuse:
                 raise Refuse("%s is not a worktree of %s" % (tree, common))
-        self.prefix, self.binds, self.why_not = containment(real, self.fds, self.hold, self.path)
+        self.prefix, self.binds, self.why_not = containment(tree, self.fds, self.hold, self.path)
+
+    def write(self, folder, fd, verb, name, text=""):
+        """Have WRITER, contained, change NAME in FOLDER, a folder of the checkout's that is open at FD. Why it
+        was not done, or ""."""
+        st = os.fstat(fd)
+        rc, said = run(from_slash(self.prefix) + [sys.executable, "-I", "-S", "-B", "-c", WRITER, self.root,
+                                                  "/".join(names_below(self.root, folder)),
+                                                  "%d:%d" % (st.st_dev, st.st_ino), verb, name],
+                       check=False, capture=True, merge_err=True, stdin_text=text, env=self.env, pass_fds=self.binds,
+                       cwd="/")
+        return "" if rc == 0 else said.strip().split("\n")[-1] or "exit %d" % rc
+
+    def make_logs(self):
+        """The folders for the reflogs, where one is missing: git makes none through the private folder's
+        links."""
+        for folder, fd, names in ((self.common, self.common_fd, "logs/refs"), (self.own, self.own_fd, "logs")):
+            try:
+                if stat.S_ISDIR(os.stat(names, dir_fd=fd, follow_symlinks=False).st_mode):
+                    continue
+            except OSError:
+                pass
+            why = self.write(folder, fd, "folders", names)
+            if why:
+                raise Refuse("%s/%s could not be made: %s" % (folder, names, why))
 
     def use(self):
         S.GIT = self
@@ -2297,7 +2479,7 @@ class Private(object):
     def close(self):
         import shutil
         shutil.rmtree(self.hold, ignore_errors=True)
-        for fd in [self.fd, self.own_fd, self.common_fd] + list(self.fds.values()):
+        for fd in set([self.fd, self.root_fd, self.own_fd, self.common_fd] + list(self.fds.values())):
             if fd is None:
                 continue
             try:
@@ -2426,36 +2608,29 @@ def cannot_work(private):
     return ""
 
 
-def unmark_file(common, common_fd, branch):
-    """Take `clone`'s unpushed mark for BRANCH out of the config file, as text: update gives git no write to
-    the checkout's config."""
-    path = common + "/config"
-    if config_get(common, "branch", branch, UNPUSHED) != "true" or os.path.islink(path):
+def unmark_file(private, branch):
+    """Take `clone`'s unpushed mark for BRANCH out of the config file, as text: git's own config here is the
+    private folder's. Where another writer is at it, a later run takes the mark away."""
+    if config_get(private.common, "branch", branch, UNPUSHED) != "true":
         return
     try:
-        fd = os.open("config.lock", os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                     os.stat("config", dir_fd=common_fd).st_mode & 0o777, dir_fd=common_fd)
+        with os.fdopen(os.open("config", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=private.common_fd), "rb") as fh:
+            old = fh.read()
     except OSError:
-        return          # another writer; a later run takes the mark away
-    try:
-        with open(path, "rb") as fh:
-            lines = fh.read().decode("utf-8", "surrogateescape").split("\n")
-        inside, keep = False, []
-        for line in lines:
-            if line.lstrip().startswith("["):
-                head = parse_config(line + "\n\tx\n")
-                inside = bool(head) and head[0][:2] == ("branch", branch)
-            elif inside and re.match(r"(?i)\s*%s\s*=\s*true\s*\Z" % UNPUSHED, line):
-                continue
-            keep.append(line)
-        os.write(fd, "\n".join(keep).encode("utf-8", "surrogateescape"))
-        os.replace("config.lock", "config", src_dir_fd=common_fd, dst_dir_fd=common_fd)
-    finally:
-        os.close(fd)
-        try:
-            os.unlink("config.lock", dir_fd=common_fd)
-        except FileNotFoundError:
-            pass
+        return
+    inside, keep = False, []
+    for line in old.decode("utf-8", "surrogateescape").split("\n"):
+        if line.lstrip().startswith("["):
+            head = parse_config(line + "\n\tx\n")
+            inside = bool(head) and head[0][:2] == ("branch", branch)
+        elif inside and re.match(r"(?i)\s*%s\s*=\s*true\s*\Z" % UNPUSHED, line):
+            continue
+        keep.append(line)
+    new = "\n".join(keep)
+    if new == old.decode("utf-8", "surrogateescape"):
+        return
+    private.write(private.common, private.common_fd, "change", "config",
+                  "%d\n" % len(old) + old.decode("utf-8", "surrogateescape") + new)
 
 
 def upstream_ref(common, branch):
@@ -2479,6 +2654,27 @@ def ahead_behind(d, upstream):
     if rc != 0 or len(f) != 2 or not (f[0].isdigit() and f[1].isdigit()):
         return None
     return int(f[0]), int(f[1])
+
+
+def filter_again(d, before, after):
+    """The command that filters again the files that the move from BEFORE to AFTER wrote. git takes a file that
+    it has just written for unchanged, so a plain `git checkout` leaves it: it must go from the index first."""
+    rc, o = git(["-C", d, "diff-tree", "-r", "-z", "--no-renames", "--diff-filter=AMT", before, after], check=False,
+                capture=True)
+    parts = o.split("\0") if rc == 0 else []
+    # A regular file that is in the work tree: a submodule has no filter, and a sparse one is not there.
+    wrote = [name for how, name in zip(parts[0::2], parts[1::2])
+             if how.split(" ")[1].startswith("100") and os.path.lexists(d + "/" + name)]
+    rc, o = git(["-C", d, "check-attr", "-z", "--stdin", "filter"], check=False, capture=True,
+                stdin_text="".join(name + "\0" for name in wrote))
+    parts = o.split("\0") if rc == 0 else []
+    files = [name for name, value in zip(parts[0::3], parts[2::3]) if value not in ("unspecified", "unset", "set")]
+    if not files:
+        return ""
+    import shlex
+    tool = "git --literal-pathspecs -C %s" % shlex.quote(d)
+    names = " ".join(shlex.quote(name) for name in files)
+    return "%s rm -q -f -- %s && %s checkout HEAD -- %s" % (tool, names, tool, names)
 
 
 def update_tree(private, declared, outside):
@@ -2505,7 +2701,7 @@ def update_tree(private, declared, outside):
         out("%s: %s has no upstream, skipped (fleet-repo clone %s repairs it)\n" % (d, branch, S.PROJECT))
         return 1
     # It has an upstream now, so losing it later is a fault and not the unpushed state.
-    unmark_file(common, private.common_fd, branch)
+    unmark_file(private, branch)
     ab = ahead_behind(d, upstream)
     if ab is None:
         out("%s: %s: git cannot count it against its upstream\n" % (d, branch))
@@ -2541,17 +2737,19 @@ def update_tree(private, declared, outside):
         out("%s: CANNOT fast-forward %s: %s\n" % (d, branch, why))
         return 1
     # git writes ORIG_HEAD into the folder it runs from, which is not the checkout's.
-    fd = os.open("ORIG_HEAD", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o666, dir_fd=private.own_fd)
-    with os.fdopen(fd, "w") as fh:
-        fh.write(before + "\n")
+    why = private.write(private.own, private.own_fd, "file", "ORIG_HEAD", before + "\n")
     out("%s: %s fast-forwarded %s..%s\n" % (d, branch, before[:7], head_sha(d)[:7]))
     if o:
         err(o)      # what a merge that succeeds still writes, such as a configured hook's warning
     broken = [line for line in o.split("\n") if re.match(FILTER_BROKE, line)]
     if broken:
-        out("%s: %s: a filter did not run, so files are unfiltered: %s\n" % (d, branch, "; ".join(broken)))
-        return 1
-    return 0
+        again = filter_again(d, before, target)
+        out("%s: %s: a filter did not run: %s. Its files stay unfiltered, and the next update says `already up to "
+            "date`.%s\n" % (d, branch, "; ".join(broken), " To filter them again, in a shell that finds the filter's "
+                            "program (a change made to these files since is lost): " + again if again else ""))
+    if why:
+        out("%s: %s: ORIG_HEAD was not written: %s\n" % (d, branch, why))
+    return 1 if broken or why else 0
 
 
 def lacks_url(project):
@@ -2622,7 +2820,8 @@ def update_private(project, d0, opened):
         private, why = None, ""
         if os.path.isdir(d):
             try:
-                private = Private(d, worktree_git_folder(d, common), common)
+                at = placed(d, S.P_TARGET, main.root)
+                private = Private(at, worktree_git_folder(at, common), common, main)
                 opened.append(private)
             except Refuse as e:
                 why = str(e)
@@ -2634,12 +2833,19 @@ def update_private(project, d0, opened):
             out("%s: held: %s%s; update does not touch it\n" % (project, why, where))
             return 0
     if S.P_LAYOUT == "standard":
-        ensure_worktrees_subvolume(d0, main.prefix, main.binds, dict(os.environ, PATH=main.path))
+        ensure_worktrees_subvolume(d0, main.prefix, main.binds, clean_env(main.path))
     main.use()
     command = ssh_command()
     if command:
         for private in opened:
             private.env["GIT_SSH_COMMAND"] = command
+    main.make_logs()
+    for i, (d, private, declared, why) in enumerate(trees):
+        if private is not None:
+            try:
+                private.make_logs()
+            except Refuse as e:
+                trees[i] = (d, None, declared, str(e))
     # No submodule is fetched: that would start git in it, with its config.
     rc, _ = git(["-C", d0, "fetch", "--quiet", "--no-recurse-submodules", "--no-auto-maintenance", "origin"],
                 check=False)

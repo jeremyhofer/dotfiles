@@ -92,7 +92,7 @@ class Logic(U.Fixture):
         away = os.path.join(self.top, "outside")
         os.mkdir(away)
         out = self.update(how="noruntime,swap", env={"SWAP_TO": away}, rc=1)
-        self.assertRegex(out, r"not updated: .*develop is not a worktree of")
+        self.assertRegex(out, r"not updated: .*develop was changed while update set up")
         for call in self.calls() if os.path.exists(self.log) else []:
             self.assertNotIn(away, [d for d, _ in call["binds"]])
 
@@ -149,6 +149,33 @@ class Logic(U.Fixture):
                    ' (regex #"^/dev/(ttys[0-9]+|fd/[0-9]+)$")'
                    ' (subpath (param "W0")) (subpath (param "W1")))')
         self.assertEqual(argv, ["sandbox-exec", "-D", "W0=/w/one", "-D", "W1=/w/two", "-p", profile])
+
+    def test_every_contained_command_has_a_plain_shell(self):
+        """ssh, git, update's own writes and the helper alike."""
+        self.repos()
+        shutil.rmtree(os.path.join(self.c, ".git", "logs"))
+        self.push()
+        self.update(how="noruntime", env={"SHELL": "/nonexistent/zsh", "ZDOTDIR": self.home, "ENV": "/dev/null",
+                                          "BASH_ENV": "/dev/null"})
+        for call in self.calls():
+            self.assertEqual((call["shell"], call["startup"]), ("/bin/sh", []), call["command"][:2])
+
+    @unittest.skipIf(sys.platform == "darwin", "the Linux arguments")
+    def test_updates_own_writes_are_contained(self):
+        """The folder for reflogs and ORIG_HEAD, of the checkout and of a linked worktree."""
+        w = self.with_worktree()
+        common = os.path.join(self.c, ".git")
+        for folder in (common, os.path.join(common, "worktrees", "develop")):
+            shutil.rmtree(os.path.join(folder, "logs"))
+        self.push(), self.push(branch="develop")
+        self.update(how="noruntime")
+        writes = [c for c in self.calls() if c["command"][-2:] in (["folders", "logs/refs"], ["folders", "logs"],
+                                                                  ["file", "ORIG_HEAD"])]
+        self.assertEqual(len(writes), 4, [c["command"][-2:] for c in self.calls()])
+        state = os.path.join(self.home, ".local", "state", "repo-read") + os.sep
+        for call in writes:
+            self.assertEqual((call["command"][0], call["cwd"]), (sys.executable, "/"))
+            self.assertIn([d for d, _ in call["binds"] if not d.startswith(state)], ([self.c], [w, common]))
 
     def helper_calls(self):
         return [c for c in self.calls() if any(os.path.basename(w) == "worktrees-subvolume"
@@ -309,6 +336,31 @@ class Real(U.Fixture):
     def test_an_update_works_contained(self):
         self.moved(self.tip, self.update())
 
+    def test_a_link_at_any_level_is_refused_by_the_containment_alone(self):
+        """update's own write as a program that follows every link: `naive`."""
+        shutil.rmtree(self.c)
+        shutil.rmtree(self.pusher)
+        shutil.rmtree(self.origin)
+        w = self.with_worktree()
+        self.push(), self.push(branch="develop")
+        keep = self.saved()
+        common = os.path.join(self.c, ".git")
+        own = os.path.join(common, "worktrees", "develop")
+        for path in (common, os.path.dirname(own), own):
+            with self.subTest(os.path.relpath(path, self.c)):
+                self.restore(keep)
+                shutil.rmtree(self.outside)
+                to = os.path.join(self.outside, "copy")
+                shutil.copytree(path, to, symlinks=True)
+                env = {"SWAP_TREE": w, "SWAP_PATH": path, "SWAP_TO": to}
+                before = self.snapshot(self.outside)
+                p = self.tool(how="noruntime,naive,mergeswap", env=env)
+                self.assertIn("swapped", p.stdout, p.stderr)
+                self.assertEqual(self.snapshot(self.outside), before, "written outside:\n" + p.stdout + p.stderr)
+                self.restore(keep)
+                p = self.tool(how="noruntime,naive,mergeswap,uncontained", env=env)
+                self.assertNotEqual(self.snapshot(self.outside), before, "the control wrote nothing outside:\n" + p.stdout)
+
     def test_a_linked_worktree_is_updated_contained(self):
         self.manifest("file://" + self.origin,
                       "    worktrees:\n      - name: develop\n        path: .worktrees/develop\n")
@@ -317,10 +369,15 @@ class Real(U.Fixture):
         w = os.path.join(self.c, ".worktrees", "develop")
         self.git(self.c, "fetch", "-q")
         self.git(self.c, "worktree", "add", "-q", "--track", "-b", "develop", w, "origin/develop")
+        for folder in (self.c + "/.git", self.c + "/.git/worktrees/develop"):
+            shutil.rmtree(folder + "/logs")
+        before = self.head(w)
         main, dev = self.push(), self.push(branch="develop")
         out = self.update()
         self.assertEqual(out.count("fast-forwarded"), 2, out)
         self.assertEqual((self.head(), self.head(w)), (main, dev))
+        self.assertEqual(self.git(w, "rev-parse", "ORIG_HEAD"), before)
+        self.assertTrue(os.path.isfile(self.c + "/.git/worktrees/develop/logs/HEAD"))
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS: a file system that ignores letter case")
     def test_a_checkout_named_in_another_letter_case(self):
