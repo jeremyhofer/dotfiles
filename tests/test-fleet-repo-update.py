@@ -1143,7 +1143,7 @@ class ProgramPath(Fixture):
 
 
 class OwnWrites(Fixture):
-    """fleet-repo writes nothing in a checkout itself: what git does not write there, a contained command does."""
+    """update writes nothing in a checkout itself: what git does not write there, a contained command does."""
     def test_its_own_code_writes_nothing_in_the_checkout(self):
         w = self.with_worktree()
         common = os.path.join(self.c, ".git")

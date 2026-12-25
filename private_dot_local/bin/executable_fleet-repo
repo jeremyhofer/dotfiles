@@ -209,9 +209,11 @@ only warns when it cannot add to known_hosts. Its TMPDIR is in the private folde
 without one inside the checkout or a declared worktree. So a shim reads no mise config of the checkout's,
 and a program that exists only as a shim is not found: a fetch or merge that needs it fails, with git's
 error, and exit 1. A program named by its full path into the shim folder still runs. An entry also goes when
-a link on its way lies inside the checkout. SHELL is /bin/sh, and ZDOTDIR, ENV and BASH_ENV are unset: ssh
+a link on its way lies inside the checkout. Limit: a link inside a kept PATH folder that leads into the
+checkout still counts, so its program runs. SHELL is /bin/sh, and ZDOTDIR, ENV and BASH_ENV are unset: ssh
 runs a `Match exec` or a ProxyCommand through SHELL, and zsh would first read ~/.zshenv, which may put the
-shims back. Limit: a program that is itself a zsh script still reads ~/.zshenv.
+shims back. Limit: a zsh script, or a line that calls zsh, still reads ~/.zshenv. Limit: ssh starts in the
+checkout, so a relative program in an ssh line (`Match exec`, ProxyCommand) runs from there.
   A filter that does not run, and a `git status` that fails, are exit 1 too, with git's error. After such a
 filter (one that is not `required`) the branch has moved and its files stay unfiltered. The next update says
 `already up to date`, so the line names the command that filters them again. What a
