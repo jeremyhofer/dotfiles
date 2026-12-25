@@ -30,6 +30,22 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (`worktree-removable` prints no removal command, and runs nothing that a repository names; nothing to do)
+
+Nothing to do. An apply deploys `worktree-removable` and `repo-read` together, and the first needs the second.
+
+- **No removal command is printed.** `git worktree remove` and `wt remove` first read the worktree's status
+  with the repository's config, and can start a filter that it names. No option turns filters off. The list
+  still says which worktrees the rules would allow to go, each with a line that says why it has no command.
+- The tool asks through `repo-read`, which reads no config, hook or filter of the repository. Where
+  `repo-read` can't answer, the worktree is kept with the reason. That is so for a bare-container layout and
+  for a reftable repository, which it listed before.
+- A worktree whose index holds a submodule is now kept.
+- A file now reads as changed where only a setting or filter of the repository made it unchanged.
+  Examples are `core.autocrlf` and Git LFS.
+- `repo-read` has new questions: `changed --flags`, `changed --ignored` and `reflog DIR REF`.
+  `changed --each-file` also says on stderr when the index holds a submodule.
+
 ## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
 
 - A commit or a landing in the base now fails when a `SKILL.md` is over 14,000 bytes. The long pages

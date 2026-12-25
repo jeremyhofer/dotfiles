@@ -23,8 +23,8 @@ from where the layout says to stand.
 
    A squash of two or more commits shows `+` lines though its work landed:
    - `worktree-removable` keeps such a branch, so its list never names it.
-   - Check the merged pull request. Then, when a list is due, hand over
-     `wt remove --no-hooks --foreground <branch>` itself, to the same seat or person.
+   - Check the merged pull request. Then, when a list is due, name the branch and the pull request
+     to the same seat or person.
 2. **Prove nothing in it exists only there**, gitignored files included:
 
    ```sh
@@ -56,23 +56,23 @@ from where the layout says to stand.
 
    - A sandbox hides processes. There it prints NO REMOVAL COMMANDS, names what it could not check,
      and gives `worktree-removable <repo>`.
-   - Outside a sandbox, it lists each removable worktree with its command.
-   - Under a command, "its reflog alone holds N commits" names what the branch's removal loses. Read
+   - Outside a sandbox, it lists each removable worktree. It prints no removal command.
+   - Under a removable worktree, "its reflog alone holds N commits" names what the branch's removal loses. Read
      those commits (`git show <id>`), and send the line with `worktree-removable <repo>`.
 
-   The commands it prints in the person's terminal:
+   It prints no command because no form of removal is safe there.
+   `git worktree remove` and
+   `wt remove` first read the worktree's status with the repository's config. A session can name a
+   filter in that config at any time, and the removal starts it as the person. No option turns
+   filters off. A form that skips that reading forces the removal, and is never used.
 
-   ```sh
-   wt remove --no-hooks --foreground <branch> --format=json
-   ```
-
-   `<branch>` is the worktree's branch, which is usually also its directory's name; for a detached
-   worktree, which has none, the command is a plain `git worktree remove <path>`. After the person
-   runs it, `branch_outcome` says what happened: `deleted` means done, and a `retained_*` value says
-   why the branch was kept. Without `--foreground` the removal runs in the background and its result
-   goes to a log. `--no-hooks` is part of the form on purpose: the repository's removal hooks must
-   not run. Never `-y`, `-D`, `-f`/`--force`, `--reap` or `rm -rf`: a refusal means something is
-   still there, and forcing it loses it.
+   The forms a person can type are `wt remove --no-hooks --foreground <branch>`, or a plain
+   `git worktree remove <path>` for a detached worktree. Both carry that risk, so whether to run one
+   is the person's decision. After `wt remove --format=json`, `branch_outcome` says what happened:
+   `deleted` means done, and a `retained_*` value says why the branch was kept. Without
+   `--foreground` the removal runs in the background and its result goes to a log. `--no-hooks`
+   stops the repository's removal hooks in worktrunk. Never `-y`, `-D`, `-f`/`--force`, `--reap` or
+   `rm -rf`: a refusal means something is still there, and forcing it loses it.
 
    **History: a session's own removal, before the exemption was withdrawn.** Measured on Linux, Claude Code
    2.1.346, 2026-12-11, when the base still exempted the standard form: after ExitWorktree `keep`,

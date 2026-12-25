@@ -28,7 +28,7 @@
 # WHY REFUSE EVERY REMOVAL. A session can't remove a worktree: the base grants no sandbox exclusion
 # for `git worktree remove` or `wt remove`, so a removal runs sandboxed and stops halfway, since
 # `.git/worktrees` is read-only there. A removal is the user's, run in their own terminal;
-# `worktree-removable` lists the commands. The refusal is a guard against habit, not a security boundary: it reads only the
+# `worktree-removable` lists the worktrees. The refusal is a guard against habit, not a security boundary: it reads only the
 # command line the session typed, so a script, an alias or a heredoc fed to a shell is not seen, and
 # tooling that manages worktrees itself keeps calling git.
 # Where worktrunk is not installed there is no `wt` command to name, so the add and move guard stands
@@ -274,7 +274,7 @@ guard_bash() {
   # A removal is refused even where worktrunk is absent: the refusal names no wt command.
   case "$sub" in
     relocate) deny 'Refused: a session cannot move a worktree. wt step relocate is the user'"'"'s, run in their own terminal. Do not retry in another form.' ;;
-    remove) deny 'Refused: a session cannot remove a worktree. The removal is the user'"'"'s, run in their own terminal. When a removal list is due (skill working-in-worktrees, Removing it), hand the seat you report to the one command worktree-removable <repo> for the user to run: in a sandbox it prints no removal commands. Do not retry in another form.' ;;
+    remove) deny 'Refused: a session cannot remove a worktree. The removal is the user'"'"'s, run in their own terminal. When a removal list is due (skill working-in-worktrees, Removing it), hand the seat you report to the one command worktree-removable <repo> for the user to run: it lists what may go and prints no removal command. Do not retry in another form.' ;;
   esac
   command -v wt >/dev/null 2>&1 || exit 0
   case "$sub" in

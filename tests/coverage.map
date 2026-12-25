@@ -276,7 +276,7 @@ test-install-claude-plugins.sh      private_dot_local/bin/executable_install-cla
 test-install-test-gate.sh           private_dot_local/bin/executable_install-test-gate
 test-pre-commit-trigger.sh          private_dot_local/bin/executable_install-test-gate run_onchange_install-git-hooks.sh.tmpl
 test-land.py                        private_dot_local/bin/executable_land private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
-test-worktree-removable.py          private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_land
+test-worktree-removable.py          private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_land private_dot_local/bin/executable_repo-read
 # The text of the changelog's entries, in the root file and every monthly archive: only these two lines
 # name the changelog, so an edit to it re-runs none of the tools' other suites.
 test-changelog-rehearsal.py         CHANGELOG*.md private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_repo-read

@@ -227,12 +227,11 @@ free a worktree whose branch holds work that isn't on the target. Stand where th
      one of them. What is left then goes on the next list.
    - Not at each land, because seats land many times a day. "An earlier one" too, because a worktree
      often lands after the session that made it has ended.
-   - A sandbox prints no removal. Outside one, run the tool (read-only) first, and send its "reflog
-     alone holds" lines with the command (`references/removing.md`).
+   - A sandbox cannot check use. Outside one, run the tool first, and send its "reflog alone
+     holds" lines with the command.
 
-   The command is `wt remove --no-hooks --foreground <branch>`,
-   or `git worktree remove <path>` for a worktree with no branch. Never `-y`, `-D`,
-   `-f`/`--force` or `--reap`. `rm -rf` is only for scratch under `$TMPDIR` (skill `scratch-copies`).
+   The tool prints no removal command: a removal can start a filter that the repository names
+   (`references/removing.md`). Never `-y`, `-D`, `-f`/`--force` or `--reap`. `rm -rf` is only for scratch under `$TMPDIR` (skill `scratch-copies`).
 5. **Delete the branch on every remote it reached.** Do it only with the human's yes, or once Git
    reads it as merged: `git-branch-gone <branch> --delete`. It deletes only a tip that it finds
    integrated, and confirms with `git ls-remote`. Where it isn't installed, or it refuses, the deletion

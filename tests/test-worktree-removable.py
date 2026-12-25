@@ -154,13 +154,21 @@ def lines(r: subprocess.CompletedProcess) -> list:
     return [l.strip() for l in r.stdout.splitlines()]
 
 
+NO_COMMAND = "no command: a removal here would start a filter that this repository can name"
+
+
+def commands(r: subprocess.CompletedProcess) -> list:
+    """The lines of the answer that a person could run to remove a worktree or a branch."""
+    return [l for l in lines(r) if l.startswith(("git ", "wt ", "rm "))]
+
+
 def entry(r: subprocess.CompletedProcess, kind: str, name: str) -> str:
     hits = [l for l in lines(r) if l.startswith(kind) and f"/worktrees/{name}  " in l]
     assert len(hits) == 1, r.stdout
     return hits[0]
 
 
-def test_a_landed_clean_worktree_is_listed_with_its_removal_command(repo: Path) -> None:
+def test_a_landed_clean_worktree_is_listed_and_no_removal_command_is_printed(repo: Path) -> None:
     wt = add(repo, "landed")
     commit(wt, "a")
     git("merge", "-q", "--ff-only", "landed", cwd=repo)
@@ -168,16 +176,9 @@ def test_a_landed_clean_worktree_is_listed_with_its_removal_command(repo: Path) 
     assert r.returncode == 0, r.stderr
     assert "landed: in main" in entry(r, "removable", "landed")
     out = lines(r)
-    assert out[out.index(entry(r, "removable", "landed")) + 1] == "wt remove --no-hooks --foreground landed"
-
-
-def test_the_commands_are_marked_as_the_users_to_run_in_their_terminal(repo: Path) -> None:
-    wt = add(repo, "landed2")
-    commit(wt, "a2")
-    git("merge", "-q", "--ff-only", "landed2", cwd=repo)
-    head = lines(lister(repo))[1]
-    assert "for the user's terminal" in head and "a session does not run them" in head, head
-    assert "the seat you report to" in head, head
+    assert out[out.index(entry(r, "removable", "landed")) + 1] == NO_COMMAND
+    assert "NO REMOVAL COMMANDS" in out[1] and "filter" in out[1], r.stdout
+    assert not commands(r), r.stdout
 
 
 def test_a_branch_that_is_only_pushed_is_kept(repo: Path) -> None:
@@ -204,11 +205,12 @@ def detached_landed(repo: Path, name: str) -> Path:
     return wt
 
 
-def test_a_detached_landed_worktree_gets_the_git_removal(repo: Path) -> None:
-    path = detached_landed(repo, "detached")
+def test_a_detached_landed_worktree_gets_no_removal_command_either(repo: Path) -> None:
+    detached_landed(repo, "detached")
     r = lister(repo)
     out = lines(r)
-    assert out[out.index(entry(r, "removable", "detached")) + 1] == f"git worktree remove {path}"
+    assert out[out.index(entry(r, "removable", "detached")) + 1] == NO_COMMAND
+    assert not commands(r), r.stdout
 
 
 @pytest.mark.parametrize("where", ["info", "variable"])
@@ -449,7 +451,7 @@ def test_where_processes_are_hidden_nothing_is_listed(repo: Path) -> None:
     landed(repo, "unseen")
     r = lister(repo, WORKTREE_REMOVABLE_VIEW="partial")
     assert "could not check whether it is in use" in entry(r, "kept", "unseen")
-    assert not [l for l in lines(r) if l.startswith(("removable", "wt remove", "git worktree remove"))], r.stdout
+    assert not [l for l in lines(r) if l.startswith("removable")] and not commands(r), r.stdout
     assert "run this in your own terminal" in r.stdout
 
 
@@ -617,6 +619,144 @@ def test_run_from_inside_a_worktree_it_reports_the_main_checkout(repo: Path) -> 
     r = lister(wt)
     assert lines(r)[1].startswith(f"{repo}:"), r.stdout
     entry(r, "removable", "inside")
+
+
+# -- planted programs -----------------------------------------------------------------------------
+# A repository's config, attributes, hooks and .config/wt.toml can name a program. Every plant here
+# writes a marker inside the fixture and does no more.
+
+class Plants:
+    def __init__(self, repo: Path, top: Path) -> None:
+        self.repo, self.top = repo, top
+
+    def program(self, name: str, then: str = "exit 0") -> str:
+        path = self.top / f"plant-{name}"
+        path.write_text(f"#!/bin/sh\necho ran >> '{self.top}/ran-{name}'\n{then}\n")
+        path.chmod(0o755)
+        return str(path)
+
+    def ran(self) -> list:
+        return sorted(p.name[len("ran-"):] for p in self.top.glob("ran-*"))
+
+    def clear(self) -> None:
+        for p in self.top.glob("ran-*"):
+            p.unlink()
+
+    def signed(self) -> None:
+        """Give main's tip a signature header, so that log.showSignature starts gpg.program for it."""
+        head = git("rev-parse", "HEAD", cwd=self.repo)
+        raw = subprocess.run(["git", "cat-file", "commit", head], cwd=self.repo, check=True, env=ENV,
+                             capture_output=True).stdout
+        top, body = raw.split(b"\n\n", 1)
+        sig = b"\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----"
+        new = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=self.repo, check=True,
+                             env=ENV, input=top + sig + b"\n\n" + body, capture_output=True).stdout.decode().strip()
+        git("update-ref", "refs/heads/main", new, head, cwd=self.repo)
+
+    def plant(self) -> None:
+        repo = self.repo
+        git("config", "core.fsmonitor", self.program("fsmonitor"), cwd=repo)
+        git("config", "filter.p.clean", self.program("filter", "cat"), cwd=repo)
+        (repo / ".git" / "info" / "attributes").write_text("* filter=p\n")
+        hook = self.program("hook")
+        for event in ("reference-transaction", "post-index-change", "post-checkout"):
+            path = repo / ".git" / "hooks" / event
+            path.write_text(Path(hook).read_text())
+            path.chmod(0o755)
+        git("config", "gpg.program", self.program("signature"), cwd=repo)
+        git("config", "log.showSignature", "true", cwd=repo)
+        git("config", "remote.origin.promisor", "true", cwd=repo)
+        git("config", "remote.origin.uploadpack", self.program("fetch"), cwd=repo)
+        git("config", "hook.h.command", self.program("confighook"), cwd=repo)
+        for event in ("reference-transaction", "post-index-change"):
+            git("config", "--add", "hook.h.event", event, cwd=repo)
+
+
+@pytest.fixture
+def plants(repo: Path, tmp_path: Path) -> Plants:
+    return Plants(repo, tmp_path)
+
+
+def planted_pair(repo: Path, plants: Plants) -> list:
+    """A landed branch worktree and a landed detached one, then every plant. Each has a file whose time
+    changed, so that a status must read its contents, and a reflog that names a commit no object holds."""
+    (repo / ".config").mkdir()
+    (repo / ".config" / "wt.toml").write_text(f'pre-remove = "{plants.program("wttoml")}"\n')
+    git("add", ".config/wt.toml", cwd=repo)
+    git("commit", "-q", "-m", "hooks of the worktree tool", cwd=repo)
+    paths = [landed(repo, "on-branch"), detached_landed(repo, "off-branch")]
+    commit(repo, "signed")
+    plants.signed()
+    plants.plant()
+    for path, name in zip(paths, ("on-branch", "off-branch")):
+        os.utime(path / f"own-{name}", (1, 1))
+    log = repo / ".git" / "logs" / "refs" / "heads" / "on-branch"
+    last = log.read_text().splitlines()[-1].split()[1]
+    with log.open("a") as fh:  # the old entry is kept, so the newest one is one of a lost commit
+        fh.write(f"{last} {'1' * 40} t <t@t> {int(time.time())} +0000\tcommit: lost\n")
+        fh.write(f"{'1' * 40} {last} t <t@t> {int(time.time())} +0000\tcheckout: back\n")
+    plants.clear()
+    return paths
+
+
+def test_the_tools_questions_and_printed_commands_start_no_planted_program(repo: Path, plants: Plants) -> None:
+    planted_pair(repo, plants)
+    r = lister(repo)
+    assert r.returncode == 0, r.stderr
+    assert plants.ran() == [], f"the tool started them:\n{r.stdout}"
+    for command in commands(r):  # none is printed; one that were printed must start nothing
+        subprocess.run(command, shell=True, cwd=repo, env=ENV, capture_output=True, timeout=60)
+    assert plants.ran() == [], f"a printed command started them:\n{r.stdout}"
+    assert "removable" in r.stdout, r.stdout
+    out = lines(r)
+    assert out[out.index(entry(r, "removable", "off-branch")) + 1] == NO_COMMAND, r.stdout
+    git("status", "--porcelain", cwd=repo / ".claude" / "worktrees" / "on-branch")
+    assert {"fsmonitor", "filter"} <= set(plants.ran()), "control: the plants are not live"
+
+
+@pytest.mark.parametrize("name", ["on-branch", "off-branch"])
+def test_why_no_command_is_printed_the_least_open_removal_still_starts_a_filter(
+        repo: Path, plants: Plants, name: str) -> None:
+    """A control on git, not on the tool. Every setting that can be turned off for one command is off, and
+    a filter still runs: no option turns filters off. If this fails after a git upgrade, a command may be
+    printable again."""
+    path = dict(zip(("on-branch", "off-branch"), planted_pair(repo, plants)))[name]
+    off = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+    for event in ("reference-transaction", "post-index-change", "post-checkout"):
+        off += ["-c", f"hook.{event}.enabled=false"]
+    subprocess.run(["git", *off, "worktree", "remove", str(path)], cwd=repo, check=True, capture_output=True,
+                   env=Env({**ENV, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}), timeout=60)
+    assert plants.ran() == ["filter"] and not path.exists()
+
+
+def test_a_worktree_repointed_at_a_planted_repository_is_kept_and_starts_nothing(
+        repo: Path, plants: Plants, tmp_path: Path) -> None:
+    wt = landed(repo, "repointed")
+    other = tmp_path / "evil"
+    git("clone", "-q", "--shared", str(repo), str(other), cwd=tmp_path)
+    git("config", "core.fsmonitor", plants.program("fsmonitor"), cwd=other)
+    (wt / ".git").write_text(f"gitdir: {other}/.git\n")
+    plants.clear()
+    r = lister(repo)
+    assert plants.ran() == [], r.stdout
+    assert not [l for l in lines(r) if l.startswith("removable")], r.stdout
+
+
+def test_a_worktree_that_repo_read_cannot_answer_for_is_kept_with_the_reason(repo: Path) -> None:
+    wt = landed(repo, "no-answer")
+    Path(git("rev-parse", "--absolute-git-dir", cwd=wt), "index").write_bytes(b"not an index")
+    got = entry(lister(repo), "kept", "no-answer")
+    assert "repo-read cannot answer" in got, got
+
+
+def test_a_worktree_whose_index_holds_a_submodule_is_kept(repo: Path) -> None:
+    wt = add(repo, "with-sub")
+    git("update-index", "--add", "--cacheinfo", f"160000,{git('rev-parse', 'HEAD', cwd=repo)},sub", cwd=wt)
+    (wt / "sub").mkdir()
+    git("commit", "-q", "-m", "submodule", cwd=wt)
+    git("merge", "-q", "--ff-only", "with-sub", cwd=repo)
+    got = entry(lister(repo), "kept", "with-sub")
+    assert "submodule" in got, got
 
 
 # -- detached worktrees ---------------------------------------------------------------------------
@@ -788,14 +928,6 @@ def test_a_name_no_command_can_hold_is_kept_and_the_rest_judged(repo: Path, tmp_
     entry(r, "removable", "plain")
 
 
-def test_a_command_is_quoted_for_the_shell(repo: Path) -> None:
-    path = repo / ".claude" / "worktrees" / "semi"
-    git("worktree", "add", "-q", str(path), "-b", "x;true", cwd=repo)
-    commit(path, "own-semi")
-    git("merge", "-q", "--ff-only", "x;true", cwd=repo)
-    assert "wt remove --no-hooks --foreground 'x;true'" in lines(lister(repo))
-
-
 def test_an_error_on_one_worktree_keeps_it_and_judges_the_others(repo: Path, monkeypatch) -> None:
     mod = load(TOOL, "worktree_removable_errors")
     monkeypatch.setenv("WORKTREE_REMOVABLE_VIEW", "whole")
@@ -803,10 +935,10 @@ def test_an_error_on_one_worktree_keeps_it_and_judges_the_others(repo: Path, mon
     landed(repo, "fine")
     real = mod.dirty
 
-    def dirty(path):
+    def dirty(path, reader):
         if path.endswith("broken"):
             raise OSError("planted")
-        return real(path)
+        return real(path, reader)
 
     monkeypatch.setattr(mod, "dirty", dirty)
     removable, kept = mod.assess(str(repo), str(repo / ".git"))[:2]
