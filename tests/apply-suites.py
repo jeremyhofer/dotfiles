@@ -2709,6 +2709,70 @@ def machine_slow_check() -> tuple:
     return on is not False, path
 
 
+# THE LAYER'S SETTINGS. ~/.claude/settings.json merges the private layer's settings-declared, and
+# several things leave it without: a first install whose early deploy of the fragment failed
+# (run_once_before_deploy-layer-fragment.sh), a value the merge refuses, no jq. Each of those ends the
+# apply with exit 0, so it is checked here. Nothing is merged here: chezmoi still holds its lock.
+
+
+def not_in_settings(have, want, at: str = "") -> list:
+    """The keys, by name, under which WANT holds a value or a list entry that HAVE lacks."""
+    if isinstance(want, dict):
+        have = have if isinstance(have, dict) else {}
+        return [name for key, value in want.items()
+                for name in not_in_settings(have.get(key), value, at + "." + key if at else key)]
+    if isinstance(want, list):
+        return [at] if [x for x in want if not isinstance(have, list) or x not in have] else []
+    return [] if have == want else [at]
+
+
+def declared_settings(fragment: Path):
+    """What of the fragment must be in the file: its sandbox and permissions blocks, and its
+    ensureAllow rules as allow rules. The rest (a hook the machine switches off, an env value the
+    merge refuses) can be left out by design. None where the fragment cannot be read, as
+    modify_settings.json.tmpl reads it."""
+    try:
+        done = subprocess.run(["bash", str(fragment)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=120)
+        said = json.loads(done.stdout)
+        declared = said.get("declared") or {}
+        must = {k: declared[k] for k in ("sandbox", "permissions") if k in declared}
+        ensured = [x for x in said.get("ensureAllow") or [] if isinstance(x, str)]
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError, TypeError):
+        return None
+    return (must, {"permissions": {"allow": ensured}}) if done.returncode == 0 else None
+
+
+def check_layer_settings() -> int:
+    """1, said on stderr, where the live settings lack what the layer declares."""
+    env = os.environ
+    args = env.get("CHEZMOI_ARGS", "").split()[1:]
+    dry_run = any(a == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", a) for a in args)
+    home = Path.home()
+    fragment = home / ".dotlocal" / "claude" / "settings-declared"
+    # A fragment named by CLAUDE_SETTINGS_FRAGMENT is the caller's own arrangement. `init` is
+    # `init --apply`, whose apply chezmoi runs as a command of its own.
+    if (env.get("CHEZMOI_COMMAND") != "apply" or dry_run or env.get("CLAUDE_SETTINGS_FRAGMENT")
+            or Path(env.get("CHEZMOI_DEST_DIR") or home) != home or not fragment.is_file()):
+        return 0
+    wanted = declared_settings(fragment)
+    if wanted is None:
+        why = "~/.dotlocal/claude/settings-declared failed or did not print exactly one JSON object"
+    else:
+        try:
+            live = json.loads((home / ".claude" / "settings.json").read_text())
+        except (OSError, ValueError):
+            live = {}
+        lacking = [name for want in wanted for name in not_in_settings(live, want)]
+        if not lacking:
+            return 0
+        why = "it lacks entries of " + ", ".join(lacking)
+    say("settings", "the private layer's settings are NOT MERGED into ~/.claude/settings.json, so its"
+        f" sandbox grants and denies may be absent: {why}. Run `chezmoi apply ~/.claude/settings.json`"
+        " and read its messages (the merge needs jq).")
+    return 1
+
+
 def post_detach() -> int:
     ledger("deployed", pre_counts(hook_env()))
     if os.environ.get("DOTFILES_SKIP_POST_APPLY") == "1":
@@ -2809,7 +2873,8 @@ def main(argv: list) -> int:
     if argv == ["pre"]:
         return pre()
     if argv == ["post"]:
-        return post_detach()
+        merged = check_layer_settings()
+        return post_detach() or merged
     if argv == ["post", "--run"]:
         return post_run()
     if argv == ["check"]:

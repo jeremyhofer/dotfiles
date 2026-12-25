@@ -73,8 +73,9 @@
 {{- $startFileImport := true -}}{{- if hasKey . "startFileImport" -}}{{- $startFileImport = .startFileImport -}}{{- end -}}
 {{- /* dpi is an X11/.Xresources concern (Linux only); with Wayland primary + X break-glass,
        macOS should never be prompted for it. .Xresources is darwin-ignored, so no consumer. */ -}}
+{{- $dpi := "" -}}
 {{- if eq .chezmoi.os "linux" -}}
-{{- $dpi := promptStringOnce . "dpi" "Display DPI" "120" -}}
+{{- $dpi = promptStringOnce . "dpi" "Display DPI" "120" -}}
 {{- end -}}
 [data]
     domain = {{ $domain | quote }}
@@ -102,7 +103,7 @@
     startFileMemoryOff = {{ $startFileMemoryOff }}
     startFileImport = {{ $startFileImport }}
 {{- if eq .chezmoi.os "linux" }}
-    dpi = {{ .dpi | quote }}
+    dpi = {{ $dpi | quote }}
 {{- end }}
 
 {{- /* Before an apply, every suite runs through Nx, replayed from its cache where the suite's

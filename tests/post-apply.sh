@@ -3,6 +3,8 @@
 # the slow suites that tests/coverage.map does not declare `critical` through Nx, uncached, in the
 # background, and alert on a failure. The work, and its rules, are in tests/apply-suites.py; this
 # file keeps the path already-generated configs name.
+# Before that, as a hook, it checks that the live Claude settings hold what the private layer
+# declares, and exits non-zero where they do not.
 # Also runnable by hand: `sh tests/post-apply.sh` (detaches), `sh tests/post-apply.sh --run`
 # (in the foreground).
 #

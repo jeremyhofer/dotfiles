@@ -79,7 +79,8 @@ means picking one of these four, so a domain's layer always knows where to look.
    apply if a tool marked REQUIRED in the `Brewfile` is missing. Then `setup/preserve-claude-md`
    copies a hand-kept `~/.claude/CLAUDE.md` aside to `CLAUDE.md.before-base` before the base first
    replaces it, and, where `miseActive` is set and mise is installed, mise's state directory is
-   created at mode 700.
+   created at mode 700. The private layer's `~/.dotlocal` is also deployed here, so that the merge
+   below finds its settings fragment. That needs `overlayRepo` set and no fragment deployed yet.
 2. **The files**: plain files are copied, `.tmpl` files rendered with chezmoi data, and
    `dot_claude/modify_settings.json.tmpl` merges into `~/.claude/settings.json` rather than replacing it
    (below). Third-party content (oh-my-zsh, tmux's plugin manager, a pinned agent skill) comes from
@@ -107,7 +108,7 @@ the pre-push hook is a floor against pushing a private key or the private layer'
 suites run around an apply through Nx too. Every one of these starts each suite in a small environment
 that `tests/small_env.py` builds: a named list of the caller's variables and a `HOME` of its own. The
 generated chezmoi config carries a `hooks.apply.pre` that runs `tests/pre-apply.sh` (the fast tier and the slow suites declared `critical`, replayed from Nx's cache where their inputs did not change; a failure aborts the apply) and a
-`hooks.apply.post` that runs `tests/post-apply.sh` (the other slow suites, uncached, in the background; it alerts on a failure). So an apply needs the Node version the repository pins: `[tools] node` in
+`hooks.apply.post` that runs `tests/post-apply.sh` (the other slow suites, uncached, in the background; it alerts on a failure). The same hook first exits non-zero where `~/.claude/settings.json` lacks what the layer's fragment declares. So an apply needs the Node version the repository pins: `[tools] node` in
 `mise.toml` (a `.nvmrc` beside it, if one is ever added back, must agree). It runs through
 `mise exec` where mise is active (`DOTFILES_MISE_SHIMS` set) and `mise` is on `PATH`, else through
 `fnm exec`, else a `node` on `PATH` of the pin's major; nothing is installed on the apply path.

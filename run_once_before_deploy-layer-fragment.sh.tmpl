@@ -1,0 +1,40 @@
+#!/bin/sh
+# Deploys the private layer's ~/.dotlocal BEFORE the base writes its files, where the layer's Claude
+# settings fragment is not there yet: a first install, or a layer named on an applied base.
+# ~/.claude/settings.json merges that fragment, and run_once_after_setup-overlay.sh, which applies the
+# whole layer, runs after the file is written. chezmoi holds its lock for the whole apply, post hook
+# included, so nothing inside this apply can write the file a second time.
+# Only ~/.dotlocal is applied, and no script of the layer runs: those may need the base's tools.
+# Never fails the apply: tests/post-apply.sh reports a settings file that lacks what the layer declares.
+set -u
+OVERLAY_REPO="{{ .overlayRepo | default "" }}"
+SRC="$HOME/.local/share/chezmoi-overlay"
+CFGDIR="$HOME/.config/chezmoi/overlay"
+CACHE="$HOME/.cache/chezmoi/overlay"
+FRAGMENT="$HOME/.dotlocal/claude/settings-declared"
+
+[ -n "$OVERLAY_REPO" ] || exit 0
+[ -z "${CLAUDE_SETTINGS_FRAGMENT:-}" ] || exit 0
+[ ! -e "$FRAGMENT" ] || exit 0
+
+overlay() {
+  chezmoi --config "$CFGDIR/chezmoi.toml" --source "$SRC" \
+    --persistent-state "$CFGDIR/chezmoistate.boltdb" --cache "$CACHE" "$@"
+}
+
+deploy() {
+  [ -d "$SRC/.git" ] || git clone "$OVERLAY_REPO" "$SRC" || return 1
+  mkdir -p "$CFGDIR" "$CACHE" || return 1
+  if [ -f "$SRC/.chezmoi.toml.tmpl" ]; then
+    overlay init || return 1
+  else
+    [ -f "$CFGDIR/chezmoi.toml" ] || printf 'sourceDir = "%s"\ndestDir = "%s"\n[data]\n' "$SRC" "$HOME" > "$CFGDIR/chezmoi.toml"
+  fi
+  # A layer with no settings fragment has nothing this apply needs.
+  overlay source-path "$FRAGMENT" >/dev/null 2>&1 || return 0
+  overlay apply "$HOME/.dotlocal" || return 1
+  echo "overlay: deployed ~/.dotlocal first, so this apply merges the layer's Claude settings. A later line that says merge-claude-settings could not re-apply them is expected."
+}
+
+deploy || echo "overlay: could not deploy ~/.dotlocal before the base's files" >&2
+exit 0

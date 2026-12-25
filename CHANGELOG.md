@@ -30,6 +30,18 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (a first install merges the private layer's Claude settings, and renders on a new Linux machine)
+
+- `chezmoi init` on a Linux machine with no config stopped at `map has no entry for key "dpi"`. It no
+  longer does.
+- A first install left the layer's sandbox settings, grants and denies out of
+  `~/.claude/settings.json`, and exited 0. The layer's `~/.dotlocal` is now deployed before the base's
+  files, by `run_once_before_deploy-layer-fragment.sh`. That script runs once on an adopted machine,
+  and does nothing where the fragment is deployed.
+- **`chezmoi apply` now exits non-zero**, with `the private layer's settings are NOT MERGED`, where
+  the live settings lack part of the fragment's `sandbox`, `permissions` or `ensureAllow`, or the
+  fragment fails. Run `chezmoi apply ~/.claude/settings.json` and read what it says.
+
 ## 2026-12-25 (`overlay-doctor` reports a trigger that includes a missing file, and `fleet-canonicals up` words four lines anew; ACTION only where the doctor says so)
 
 - **`overlay-doctor` has a new `MISSING` line:** `<trigger> includes <file>, which this layer does not

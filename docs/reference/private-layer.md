@@ -30,7 +30,12 @@ overwrites it.
 
 `chezmoi-overlay` runs chezmoi with the private source and a config of its own,
 `~/.config/chezmoi/overlay/chezmoi.toml`. You don't write that file. The base's apply does, in
-`run_once_after_setup-overlay.sh`, when `overlayRepo` is set. That script:
+`run_once_after_setup-overlay.sh`, when `overlayRepo` is set. On a first install,
+`run_once_before_deploy-layer-fragment.sh` runs before the base writes a file. It does steps 1 and 2
+and deploys the layer's `~/.dotlocal`. So the base's Claude settings merge the layer's fragment at
+once. Expect one line that says `merge-claude-settings` could not re-apply them.
+
+The script that does all three steps:
 
 1. clones `overlayRepo` to `~/.local/share/chezmoi-overlay`, unless a Git repository is there already.
    So commit and push the layer before the base's apply, or create it at that path;

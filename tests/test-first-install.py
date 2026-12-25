@@ -1,0 +1,237 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = ["pytest==8.4.2"]
+# ///
+"""Tests for what a first install needs: a config that renders on a machine with none, and the private
+layer's settings in ~/.claude/settings.json when the apply ends.
+
+Run: python3 tests/apply-suites.py run suite-first-install
+ or: uv run --script tests/test-first-install.py [-k <pattern>]
+
+No case here runs a real `apply`, `init` or `update`: templates are rendered with `execute-template`,
+and each script runs by itself in a scratch HOME with a stand-in for chezmoi. The hook after an apply
+runs from a fixture repository, so that it can never start the suites of the checkout under test.
+
+What is held:
+
+* `.chezmoi.toml.tmpl` renders for a Linux machine with no config, and keeps an existing `dpi`.
+* Where a layer is named and its settings fragment is not deployed, the script before the base's files
+  deploys the layer's ~/.dotlocal and runs no script of the layer; its failure does not fail the apply.
+* Settings that lack a sandbox key, a deny or an ensured rule of the fragment, or a fragment that
+  fails, are said on stderr after the apply, and the hook does not exit 0.
+* No layer, no fragment, complete settings, another fragment named by CLAUDE_SETTINGS_FRAGMENT, a dry
+  run and a run by hand: no new message.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+
+ROOT = Path(__file__).resolve().parent.parent
+CHEZMOI = shutil.which("chezmoi")
+
+DECLARED = {"sandbox": {"enabled": True, "filesystem": {"allowWrite": ["~/.local/state/example"]}},
+            "permissions": {"deny": ["Edit(~/.local/state/example/keys/**)"]},
+            "editorMode": "vim"}
+ENSURED = ["Bash(example *)"]
+COMPLETE = {"sandbox": {"enabled": True,
+                        "filesystem": {"allowWrite": ["~/.cache", "~/.local/state/example"]}},
+            "permissions": {"deny": ["Edit(~/.cache/yay)", "Edit(~/.local/state/example/keys/**)"],
+                            "allow": ["Read", "Bash(example *)"]},
+            "editorMode": "vim", "model": "kept"}
+
+
+# --- the config template ----------------------------------------------------------------------------
+
+def render(tmp: Path, config: str) -> dict:
+    cfg = tmp / "chezmoi.toml"
+    cfg.write_text(config)
+    with open(ROOT / ".chezmoi.toml.tmpl") as template:
+        done = subprocess.run(
+            [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT, __file__)),
+             "--persistent-state", str(tmp / "state.db"), "--cache", str(tmp / "cache"),
+             "execute-template", "--init", "--no-tty", "--promptString",
+             "Domain (personal|work)=personal,Overlay repo git URL=none,Display DPI=120"],
+            stdin=template, capture_output=True, text=True, timeout=60,
+            env={"HOME": str(tmp), "PATH": os.environ["PATH"]})
+    assert done.returncode == 0, done.stderr
+    return tomllib.loads(done.stdout)["data"]
+
+
+needs_linux_chezmoi = pytest.mark.skipif(CHEZMOI is None or sys.platform != "linux",
+                                         reason="needs chezmoi on Linux: the template asks dpi there only")
+
+
+@needs_linux_chezmoi
+def test_the_config_renders_on_a_machine_with_none(tmp_path):
+    assert render(tmp_path, "")["dpi"] == "120"
+
+
+@needs_linux_chezmoi
+def test_the_config_keeps_an_existing_dpi(tmp_path):
+    assert render(tmp_path, '[data]\n    dpi = "96"\n')["dpi"] == "96"
+
+
+# --- the script before the base's files -------------------------------------------------------------
+
+# Records each call; `source-path` fails where the layer manages no fragment.
+LAYER_CHEZMOI = """#!/usr/bin/env python3
+import json, os, sys
+home = os.environ["HOME"]
+command = [a for a in sys.argv[1:] if a in ("init", "source-path", "apply")]
+with open(home + "/calls.jsonl", "a") as log:
+    log.write(json.dumps(sys.argv[sys.argv.index(command[0]):]) + "\\n")
+if command[0] == "source-path" and os.environ.get("FAKE") == "no fragment":
+    sys.exit(1)
+if command[0] == "apply" and os.environ.get("FAKE") == "fail":
+    sys.exit(1)
+"""
+
+
+def before_script(tmp_path: Path, overlay="https://host.invalid/layer.git", deployed=False,
+                  template=True, **extra):
+    home = tmp_path / "home"
+    layer = home / ".local" / "share" / "chezmoi-overlay"
+    (layer / ".git").mkdir(parents=True)
+    if template:
+        (layer / ".chezmoi.toml.tmpl").write_text("")
+    if deployed:
+        (home / ".dotlocal" / "claude").mkdir(parents=True)
+        (home / ".dotlocal" / "claude" / "settings-declared").write_text("")
+    cfg = tmp_path / "chezmoi.toml"
+    cfg.write_text(f'[data]\n    overlayRepo = "{overlay}"\n')
+    with open(ROOT / "run_once_before_deploy-layer-fragment.sh.tmpl") as source:
+        script = subprocess.run(
+            [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT, __file__)),
+             "--persistent-state", str(tmp_path / "state.db"), "--cache", str(tmp_path / "cache"),
+             "execute-template"], stdin=source, capture_output=True, text=True, timeout=60, check=True,
+            env={"HOME": str(home), "PATH": os.environ["PATH"]}).stdout
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "chezmoi").write_text(LAYER_CHEZMOI)
+    (bin_ / "chezmoi").chmod(0o755)
+    done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=60,
+                          env={"HOME": str(home), "PATH": f"{bin_}:{os.environ['PATH']}"} | extra)
+    log = home / "calls.jsonl"
+    calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    return done, calls, home
+
+
+needs_chezmoi = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi is not installed")
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("template", [True, False])
+def test_the_layers_dotlocal_is_deployed_before_the_bases_files(tmp_path, template):
+    done, calls, home = before_script(tmp_path, template=template)
+    assert done.returncode == 0, done.stderr
+    fragment = str(home / ".dotlocal" / "claude" / "settings-declared")
+    assert calls == ([["init"]] if template else []) + [["source-path", fragment],
+                                                          ["apply", str(home / ".dotlocal")]]
+    assert "is expected" in done.stdout
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("how", [{"overlay": ""}, {"deployed": True},
+                                 {"CLAUDE_SETTINGS_FRAGMENT": "/elsewhere"}])
+def test_the_script_does_nothing_and_says_nothing(tmp_path, how):
+    done, calls, _ = before_script(tmp_path, **how)
+    assert (done.returncode, done.stdout, done.stderr, calls) == (0, "", "", [])
+
+
+@needs_chezmoi
+def test_a_layer_with_no_fragment_is_left_to_its_own_apply(tmp_path):
+    done, calls, _ = before_script(tmp_path, FAKE="no fragment")
+    assert done.returncode == 0 and done.stdout == ""
+    assert [c[0] for c in calls] == ["init", "source-path"]
+
+
+@needs_chezmoi
+def test_a_deploy_that_fails_is_said_and_does_not_fail_the_apply(tmp_path):
+    done, _, _ = before_script(tmp_path, FAKE="fail")
+    assert done.returncode == 0
+    assert "could not deploy" in done.stderr
+
+
+# --- the check after an apply -------------------------------------------------------------------------
+
+def fixture_repository(root: Path) -> Path:
+    """A repository of its own that holds the hooks, so that a hook which starts the suites, or takes
+    their lock, does so here and never in the checkout under test."""
+    src = root / "src"
+    for name in ("tests/apply-suites.py", "tests/pre-apply.sh", "tests/post-apply.sh", "tests/small_env.py",
+                 "tests/seed-uv-cache.py", "private_dot_local/bin/executable_apply-status",
+                 "private_dot_local/bin/executable_repo-read"):
+        (src / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / name, src / name)
+    subprocess.run(["git", "init", "-q", str(src)], check=True, env={"HOME": str(root), "PATH": os.environ["PATH"]})
+    return src
+
+
+class Home:
+    def __init__(self, root: Path, live=None, fragment=True):
+        self.home = root / "home"
+        self.src = fixture_repository(root)
+        (self.home / ".claude").mkdir(parents=True)
+        self.fragment = self.home / ".dotlocal" / "claude" / "settings-declared"
+        if fragment:
+            self.fragment.parent.mkdir(parents=True)
+            said = json.dumps({"declared": DECLARED, "ensureAllow": ENSURED})
+            self.fragment.write_text("cat <<'EOF'\n" + said + "\nEOF\n")
+        if live is not None:
+            (self.home / ".claude" / "settings.json").write_text(json.dumps(live))
+
+    def hook(self, args="chezmoi apply", command="apply", **extra):
+        env = {"HOME": str(self.home), "PATH": os.environ["PATH"], "CHEZMOI": "1",
+               "CHEZMOI_ARGS": args, "DOTFILES_SKIP_POST_APPLY": "1"} | extra
+        if command:
+            env["CHEZMOI_COMMAND"] = command
+        return subprocess.run(["/bin/sh", str(self.src / "tests" / "post-apply.sh")], env=env,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+
+
+def settings_lines(done):
+    return [line for line in done.stderr.splitlines() if "settings" in line]
+
+
+@pytest.mark.parametrize("live", [None, {"model": "kept"},
+                                  {**COMPLETE, "permissions": {"deny": [], "allow": ["Bash(example *)"]}},
+                                  {**COMPLETE, "permissions": {"deny": COMPLETE["permissions"]["deny"]}},
+                                  {**COMPLETE, "sandbox": {"enabled": False}}])
+def test_settings_that_lack_a_declaration_are_loud_and_not_exit_0(tmp_path, live):
+    done = Home(tmp_path, live=live).hook()
+    assert done.returncode != 0
+    assert "NOT MERGED" in done.stderr and "chezmoi apply ~/.claude/settings.json" in done.stderr
+    assert "example/keys" not in done.stderr, "a declared value can be private"
+
+
+def test_a_fragment_that_fails_is_loud_and_not_exit_0(tmp_path):
+    rig = Home(tmp_path, live=COMPLETE)
+    rig.fragment.write_text("exit 3\n")
+    done = rig.hook()
+    assert done.returncode != 0 and "NOT MERGED" in done.stderr
+
+
+@pytest.mark.parametrize("case", ["no layer", "complete", "another fragment", "dry run", "-n",
+                                  "by hand"])
+def test_no_new_message(tmp_path, case):
+    rig = Home(tmp_path, fragment=case != "no layer", live=COMPLETE if case == "complete" else {})
+    how = {"another fragment": {"CLAUDE_SETTINGS_FRAGMENT": str(rig.fragment)},
+           "dry run": {"args": "chezmoi apply --dry-run"}, "-n": {"args": "chezmoi apply -nv"},
+           "by hand": {"command": ""}}.get(case, {})
+    done = rig.hook(**how)
+    assert done.returncode == 0, done.stderr
+    assert settings_lines(done) == []
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))
