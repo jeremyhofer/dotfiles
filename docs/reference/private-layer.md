@@ -35,10 +35,22 @@ looks. Edit the private source and apply; never edit `~/.dotlocal/` directly, or
 overwrites it.
 
 The gate of `setup/chezmoi-safe-apply`, `setup/adopt-audit`, refuses to overwrite a deployed file that
-no source produces. Under `~/.dotlocal` it passes one more: a regular file whose bytes are what the
-layer's chezmoi last wrote there. That lets a repaired fragment replace the broken one. It still
-refuses a changed byte, a link, a file reached through a linked folder, and a file with no readable
-record. It compares contents, not modes.
+no source produces. It passes one more, `~/.dotlocal/claude/settings-declared`. That must be a regular
+file whose bytes are what the layer's chezmoi records it had after the layer's last apply. That lets a
+repaired fragment replace the broken one.
+
+The gate still refuses a changed byte, a link, a file reached
+through a linked folder, and a file with no readable record. It refuses a fragment whose source is a
+`create_` or `modify_` file, where chezmoi records a hand edit as its own. It compares contents, not
+modes.
+
+Where `chezmoi status` or `chezmoi managed` fails for the base or the layer, the gate and
+`setup/chezmoi-safe-apply` refuse and say which.
+
+**On a machine in use** the gate often refuses `~/.claude/settings.json`, since a session writes to it
+and nothing sorts that write into a layer. Run `chezmoi apply ~/.claude/settings.json`. It rewrites the
+file and keeps what neither layer declares. While a broken fragment is deployed it ends with exit 1,
+as expected. Then run `setup/chezmoi-safe-apply` again.
 
 ### The second instance's config
 
@@ -55,8 +67,12 @@ Before the base writes a file, `run_once_before_deploy-layer-fragment.sh` deploy
 `~/.dotlocal`, so that the base's Claude settings merge the layer's fragment at once. It acts where
 the layer's source holds a fragment that isn't deployed. It does step 1, and step 2 only where the
 layer has no config yet: a config that exists is used as it is. It deploys with `--exclude=scripts`,
-so no `run_` script of the layer runs there. A template or a `modify_` script under `dot_dotlocal/` is
+so no `run_` script of the layer runs there.
+
+A template or a `modify_` script under `dot_dotlocal/` is
 still evaluated. Where the layer holds no fragment, it writes no config and applies nothing.
+The layer's `hooks.apply.pre` and `.post` apply hooks run in that early step, before the base's tools
+exist. So a hook of the layer must pass where a tool of the base is missing.
 
 A first install prints one line that is expected, from the layer's trigger:
 `merge-claude-settings: re-applying ~/.claude/settings.json failed`. The script says so before it.
@@ -66,11 +82,13 @@ what the fragment declares. The message says the settings are `NOT MERGED` and n
 `chezmoi apply ~/.claude/settings.json` mends it.
 
 Where that command alone can't, the message says what to repair first. It can be a fragment that
-fails or prints no object. It can be a value that the merge refuses, or one that isn't a list where
-the merge writes a list. It can be a missing `jq`.
+fails or prints no object. It can be a key of the wrong type, which the message names, or a value that
+the merge refuses. It can be a missing `jq`.
 
 A repair in the layer takes `chezmoi-overlay apply` and then the settings apply. A dry run is not
-checked. With no `python3` the settings aren't checked. The apply then says so in one line, and exits
+checked.
+
+With no `python3` the settings aren't checked. The apply then says so in one line, and exits
 as it would have.
 
 The base's apply therefore fails while a broken fragment is deployed, even once the layer's source is
@@ -537,7 +555,11 @@ Rules the merge imposes:
   apply prints the step (the env-change lines, above).
 - Managed settings (`/etc/claude-code/managed-settings.json`, or the macOS equivalent) outrank this
   file; a key they enforce cannot be changed from here.
-- A fragment that fails or prints anything but exactly one JSON object is skipped with a warning; the base's
+- **No fragment stops the merge.** A fragment can't be used where it fails, or prints anything but
+  exactly one JSON object. Nor can it where a key has a type that the merge can't use, or where the
+  merge fails with it. The types are listed at `SHAPES` in `dot_claude/modify_settings.json.tmpl`: the
+  hooks, the lists of allow rules and sandbox grants, `ensureAllow`, `retiredHooks` and `retiredEnv`.
+  Such a fragment is skipped with a warning that names the key, never a value; the base's
   block still applies. The live grant arrays, denies and hooks stay, joined with the base's. One kind
   of live hook gives way: one that runs a program that the base hooks in the same event. The base's
   own hooks stand there, and stderr names the event and program of a removed hook that differs. While

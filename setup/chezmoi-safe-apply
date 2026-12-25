@@ -14,7 +14,7 @@ overlay() {
   chezmoi --config "$OCFG/chezmoi.toml" --source "$OSRC" \
     --persistent-state "$OCFG/chezmoistate.boltdb" --cache "$HOME/.cache/chezmoi/overlay" "$@"
 }
-have_overlay() { [ -f "$OCFG/chezmoi.toml" ] && [ -d "$OSRC" ] && overlay managed >/dev/null 2>&1; }
+have_overlay() { [ -f "$OCFG/chezmoi.toml" ] && [ -d "$OSRC" ]; }
 
 # 1. Gate — refuse if any uncaptured content would be clobbered.
 if ! sh "$HERE/adopt-audit"; then
@@ -23,14 +23,22 @@ if ! sh "$HERE/adopt-audit"; then
 fi
 
 # 2. Backup — snapshot every would-change target (dereferencing symlinks) before touching anything.
-changed_targets() {
-  chezmoi status 2>/dev/null | sed 's/^...//'
-  have_overlay && overlay status 2>/dev/null | sed 's/^...//'
+# A list that cannot be made is a refusal: a file left out of it would be overwritten with no backup.
+look() { # <name for the message> <command...>
+  what=$1; shift
+  said=$("$@") && return 0
+  echo "chezmoi-safe-apply: \`$what\` failed, so the files to back up are unknown. Nothing was applied." >&2
+  exit 1
 }
+look 'chezmoi status' chezmoi status; changed=$said
+if have_overlay; then
+  look 'chezmoi-overlay managed' overlay managed
+  look 'chezmoi-overlay status' overlay status; changed=$(printf '%s\n%s' "$changed" "$said")
+fi
 ts=$(date +%Y%m%d-%H%M%S)
 bkp="$HOME/.bootstrap-backups/$ts"
 backed=0
-changed_targets | sort -u | while IFS= read -r rel; do
+printf '%s\n' "$changed" | sed 's/^...//' | sort -u | while IFS= read -r rel; do
   [ -n "$rel" ] || continue
   src="$HOME/$rel"; [ -e "$src" ] || continue
   dst="$bkp/$rel"; mkdir -p "$(dirname "$dst")"

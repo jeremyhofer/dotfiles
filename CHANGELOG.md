@@ -43,22 +43,31 @@ Entries are newest first.
   the layer.
 - **Every `chezmoi apply`, even of one other file, now exits non-zero** while the live settings lack
   what the fragment declares. That is part of its `sandbox`, `permissions` or `ensureAllow`, or all of
-  it where the fragment fails or prints no object. The message says
+  it where the merge can't use the fragment. The message says
   `the private layer's settings are NOT MERGED`.
 
 - Run `chezmoi apply ~/.claude/settings.json` and read what it says. Where that command alone can't
-  mend it, the message says what to repair first. It can be a fragment that fails, or a value that the
-  merge refuses. It can be a value that isn't a list where the merge writes one, or a missing `jq`.
+  mend it, the message says what to repair first. It can be a fragment that fails, a key of the wrong
+  type, a value that the merge refuses, or a missing `jq`.
   After a repair in the layer, run `chezmoi-overlay apply` and then the settings apply.
+- **No fragment stops the settings merge any more.** One that the merge can't use is skipped as a
+  failing one is. The live grants, denies and hooks stay, and the line names the key. That covers a
+  string at `ensureAllow` or `hooks`, and a value that would have replaced live grants without an error.
+  A deny value that can't be checked no longer refuses the merge.
+- `setup/adopt-audit` and `setup/chezmoi-safe-apply` refuse where `chezmoi status` or `managed` fails,
+  for either layer. On a machine in use, where the gate refuses `~/.claude/settings.json`, run
+  `chezmoi apply ~/.claude/settings.json` (exit 1 is expected while a broken fragment is deployed), then
+  `setup/chezmoi-safe-apply` again.
+- The layer's apply hooks run in the early deploy, before the base's tools exist.
 
 - With no `python3` nothing is checked. The apply says so in one line, and its exit status stays as
   it was.
 - The routes that apply both layers now end with `chezmoi apply ~/.claude/settings.json`.
   `setup/chezmoi-safe-apply` carries a repaired fragment through in one run.
-- So that it can, the gate `setup/adopt-audit` now passes a regular file under `~/.dotlocal` whose
-  bytes are what the layer's chezmoi last wrote there. It still refuses a changed byte, a link, a file
-  reached through a linked folder, and a file with no readable record. It compares contents, not
-  modes, as before.
+- So that it can, the gate `setup/adopt-audit` now passes `~/.dotlocal/claude/settings-declared` where
+  its bytes are what was there after the layer's last apply. It still refuses a changed byte, a link, a
+  file reached through a linked folder, and a file with no readable record. It refuses a fragment whose
+  source is a `create_` or `modify_` file. It compares contents, not modes, as before.
 - ACTION if a command of your own runs both applies. A broken fragment fails the base's apply before
   the layer's apply can bring the repair. Do what `setup/chezmoi-safe-apply` does. Run the
   base's apply as `DOTFILES_LAYER_FOLLOWS=1 chezmoi apply`, then the layer's. Then run

@@ -4,7 +4,9 @@
 # NEITHER instance's source — i.e. foreign content (a stow symlink, a hand-placed or managed file)
 # that an apply would silently overwrite and lose. Capture those into the right layer first.
 #
-# Exit 0 = safe to apply; 1 = uncaptured content found; 2 = precondition error. Standalone-runnable
+# Exit 0 = safe to apply; 1 = uncaptured content found; 2 = precondition error, and it says which. A
+# `chezmoi status` or `managed` that fails, for the base or the layer, is one: what an apply would change
+# is then unknown, and silence must not read as nothing. Standalone-runnable
 # from the checkout before any apply; also the gate inside chezmoi-safe-apply. No OS assumptions.
 #
 # Note on scope: this is the ADOPTION gate. A file whose content already matches base or overlay
@@ -13,11 +15,13 @@
 # already-adopted machine — resolve by `chezmoi apply <path>` (sync it) or capture custom content.
 #
 # One file that no source produces passes too, so that the layer's repair of a broken fragment can be
-# applied: a file under ~/.dotlocal (the layer's fragments, which nobody edits there) whose bytes are
-# what the layer's chezmoi records it last wrote there. It is an earlier version of the source. It must
-# be a regular file, reached through no link between ~/.dotlocal and it. Still refused there: a changed
-# byte, a link, a file with no record or with a record that can't be read, and whatever only the base's
-# chezmoi wrote. Modes are not compared, here or above: only contents.
+# applied: ~/.dotlocal/claude/settings-declared, where its bytes are what the layer's chezmoi records it
+# had after the layer's last apply. It must be a regular file, reached through no link between ~/.dotlocal
+# and it, and the layer's source for it neither a create_ nor a modify_ file: there chezmoi records what
+# was in the file, a hand edit included. The record means only that: what was there after the layer's
+# last apply, so a `re-add` of a hand edit passes too. Still refused: a changed byte, a link, a file with
+# no record or with a record that can't be read, whatever only the base's chezmoi wrote, and every other
+# file under ~/.dotlocal that no source produces. Modes are not compared, here or above: only contents.
 set -eu
 
 # macOS sets TMPDIR WITH a trailing slash, so a naive "$_TMP/x.XXXXXX" yields a
@@ -31,7 +35,7 @@ overlay() {
   chezmoi --config "$OCFG/chezmoi.toml" --source "$OSRC" \
     --persistent-state "$OCFG/chezmoistate.boltdb" --cache "$HOME/.cache/chezmoi/overlay" "$@"
 }
-have_overlay() { [ -f "$OCFG/chezmoi.toml" ] && [ -d "$OSRC" ] && overlay managed >/dev/null 2>&1; }
+have_overlay() { [ -f "$OCFG/chezmoi.toml" ] && [ -d "$OSRC" ]; }
 
 # Portable sha256 of stdin -> bare hex.
 sha() {
@@ -57,15 +61,27 @@ plain_file() {
   [ -f "$HOME/$1" ]
 }
 
-# Rel-paths of every target either instance would change (strip the 2-col status prefix).
-changed_targets() {
-  chezmoi status 2>/dev/null | sed 's/^...//'
-  have_overlay && overlay status 2>/dev/null | sed 's/^...//'
+marker=$(mktemp "$_TMP/adopt-audit.XXXXXX"); errors=$(mktemp "$_TMP/adopt-audit.XXXXXX")
+trap 'rm -f "$marker" "$errors"' EXIT
+
+# Runs a chezmoi command into `said`, so that its exit status is not lost in a pipe.
+look() { # <name for the message> <command...>
+  what=$1; shift
+  said=$("$@" 2>"$errors") && return 0
+  cat "$errors" >&2
+  printf 'adopt-audit: `%s` failed, so what an apply would change is unknown. Repair that first.\n' "$what" >&2
+  exit 2
 }
 
-marker=$(mktemp "$_TMP/adopt-audit.XXXXXX"); trap 'rm -f "$marker"' EXIT
+look 'chezmoi status' chezmoi status; changed=$said
+look 'chezmoi managed' chezmoi managed; managed=$said
+if have_overlay; then
+  look 'chezmoi-overlay managed' overlay managed; managed=$(printf '%s\n%s' "$managed" "$said")
+  look 'chezmoi-overlay status' overlay status; changed=$(printf '%s\n%s' "$changed" "$said")
+fi
 
-changed_targets | sort -u | while IFS= read -r rel; do
+# Rel-paths of every target either instance would change (strip the 2-col status prefix).
+printf '%s\n' "$changed" | sed 's/^...//' | sort -u | while IFS= read -r rel; do
   [ -n "$rel" ] || continue
   tgt="$HOME/$rel"
   # A regular file (or symlink to one) that exists is the clobber risk; absent target = create,
@@ -76,15 +92,20 @@ changed_targets | sort -u | while IFS= read -r rel; do
   bsrc=$(chezmoi cat "$tgt" 2>/dev/null | sha || true)
   osrc=""; have_overlay && osrc=$(overlay cat "$tgt" 2>/dev/null | sha || true)
   wrote=""
-  case $rel in
-    .dotlocal/*)
-      if have_overlay && plain_file "$rel"; then wrote=$(last_written "$tgt"); fi ;;
-  esac
+  if [ "$rel" = .dotlocal/claude/settings-declared ] && have_overlay && plain_file "$rel"; then
+    if source=$(overlay source-path "$tgt" 2>/dev/null); then
+      case ${source##*/} in
+        create_*|modify_*) : ;;
+        *) wrote=$(last_written "$tgt") ;;
+      esac
+    fi
+  fi
   if [ "$cur" = "$bsrc" ] || { [ -n "$osrc" ] && [ "$cur" = "$osrc" ]; } || [ "$cur" = "$wrote" ]; then
     :   # captured / safe (a source produces it, or did when chezmoi wrote it)
   else
     printf '  UNCAPTURED  %s\n' "$rel"
     printf 'x\n' >> "$marker"
+    [ "$rel" != .claude/settings.json ] || printf 'settings\n' >> "$marker"
   fi
 done
 
@@ -92,8 +113,7 @@ done
 # ANCESTOR path is currently a symlink (e.g. a stow-folded ~/.local/bin) gets remove-and-recreated on
 # apply — silently destroying whatever the link pointed at. Flag every such directory. (This is the
 # gap the content check above cannot catch: it skips non-regular-file targets like a symlinked dir.)
-managed_all() { chezmoi managed 2>/dev/null; have_overlay && overlay managed 2>/dev/null; }
-managed_all | while IFS= read -r rel; do
+printf '%s\n' "$managed" | while IFS= read -r rel; do
   [ -n "$rel" ] || continue
   d=$(dirname "$rel")
   while [ "$d" != "." ] && [ "$d" != "/" ] && [ -n "$d" ]; do
@@ -107,11 +127,19 @@ done | sort -u | while IFS= read -r sd; do
 done
 
 if [ -s "$marker" ]; then
+  if grep -q '^settings$' "$marker"; then
+    cat >&2 <<'MSG'
+
+adopt-audit: for ~/.claude/settings.json on a machine in use, where a session has written to it, run
+  `chezmoi apply ~/.claude/settings.json`. It rewrites the file and keeps what neither layer declares.
+  While a broken fragment is deployed it ends with exit 1, as expected. Then run chezmoi-safe-apply again.
+MSG
+  fi
   cat >&2 <<'MSG'
 
 adopt-audit: an apply would DESTROY or OVERWRITE the items above.
-  - UNCAPTURED <file> : deployed content matches NEITHER base nor overlay source (nor, for a regular
-      file under ~/.dotlocal, what the overlay last wrote there). Capture it into the
+  - UNCAPTURED <file> : deployed content matches NEITHER base nor overlay source (nor, for
+      ~/.dotlocal/claude/settings-declared, what was there after the overlay's last apply). Capture it into the
       right layer first (OVERLAY for machine/private, BASE for generic), then re-run. (If it is only a
       managed file with a pending upstream update, `chezmoi apply <path>` to sync it, then re-run.)
   - SYMLINK-DIR <dir> : chezmoi will REPLACE this symlink with a real directory and lose whatever it

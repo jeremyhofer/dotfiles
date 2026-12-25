@@ -6,7 +6,7 @@
 # included, so nothing inside this apply can write the file a second time.
 # Only ~/.dotlocal is applied, and no run_ script of the layer runs here: those may need the base's
 # tools, and the layer's full apply runs them later. A template or a modify_ script under dot_dotlocal
-# is evaluated.
+# is evaluated, and the layer's apply hooks run here, before the base's tools exist.
 # A layer whose source holds no fragment is left alone, and so is its config. Where the config exists
 # it is used as it is: `chezmoi init` would rewrite it, and drop what was added by hand.
 # Never fails the apply: tests/post-apply.sh reports a settings file that lacks what the layer declares.

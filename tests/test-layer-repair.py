@@ -22,10 +22,14 @@ What is held:
   the settings apply. Once it is repaired, one `chezmoi-safe-apply` deploys and merges it and exits 0,
   and so does the README's route. A base apply that fails for another reason still stops before the
   layer.
-* The gate passes a fragment that is as the layer's chezmoi last wrote it, and refuses it with a byte
+* The gate passes a fragment that is as it was after the layer's last apply, and refuses it with a byte
   changed, as a link, through a linked folder, or with no readable record. It does not look at modes.
 * An installed machine whose layer has no fragment keeps the overlay's config, byte for byte.
 * The early script runs no `run_` script of the layer.
+* A fragment with a wrong shape is repaired by the same two routes, and each run before the repair
+  names its key.
+* The gate and the backup list refuse where `status` or `managed` fails. The gate's one exception is
+  the fragment, and only from a plain source file.
 """
 import json
 import os
@@ -377,16 +381,161 @@ def test_the_early_step_runs_no_script_of_the_layer(tmp_path):
     assert (machine.home / "marks").read_text().splitlines() == ["ran"], "once, in the layer's full apply"
 
 
-# --- the messages and the preview -----------------------------------------------------------------
+# --- a fragment that runs, with a shape that the merge cannot use ----------------------------------
 
-def test_a_plain_string_where_the_merge_writes_a_list_is_named(tmp_path):
-    machine = Machine(tmp_path, fragment=saying({"sandbox": {"filesystem": {"allowWrite": GRANT}}}))
+def shaped(**said) -> str:
+    return "#!/bin/sh\ncat <<'EOF'\n" + json.dumps(said) + "\nEOF\n"
+
+
+SHAPED = [pytest.param(shaped(declared=json.loads(GOOD.split("\n")[2])["declared"], ensureAllow="Bash(ls)"),
+                       "ensureAllow", id="ensureAllow"),
+          pytest.param(shaped(declared={"hooks": "x"}), "hooks", id="hooks"),
+          pytest.param(shaped(declared={"hooks": {"Stop": {"hooks": []}}}), "hooks.Stop", id="event")]
+
+
+def names_it(done, named):
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert "NOT MERGED" in done.stderr and "wrong type at " + named in done.stderr, done.stderr
+    assert "jq: error" not in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize("fragment,named", SHAPED)
+def test_a_wrong_shape_is_repaired_by_one_safe_apply(tmp_path, fragment, named):
+    machine = Machine(tmp_path, fragment=fragment)
+    names_it(machine.apply(), named)
+    names_it(machine.safe_apply(), named)
+    machine.write(machine.layer / FRAGMENT, GOOD)
+    done = machine.safe_apply()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert machine.deployed.read_text() == GOOD and machine.granted()
+
+
+@pytest.mark.parametrize("fragment,named", SHAPED)
+def test_a_wrong_shape_is_repaired_by_the_readmes_route_on_a_first_install(tmp_path, fragment, named):
+    machine = Machine(tmp_path, fragment=fragment)
+    names_it(machine.apply(), named)
+    route = commands_under("README.md", "## Keeping a machine current")
+    names_it(machine.run("sh", "-c", route), named)
+    machine.write(machine.layer / FRAGMENT, GOOD)
+    done = machine.run("sh", "-c", route)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert machine.granted()
+
+
+# --- the gate when it cannot look ------------------------------------------------------------------
+
+def test_with_a_wrong_shape_deployed_the_gate_flags_an_uncaptured_file(tmp_path):
+    machine = Machine(tmp_path, fragment=shaped(declared={"hooks": "x"}))
+    machine.apply()
+    assert machine.deployed.exists()
+    machine.write(machine.base / "dot_aaa", "from the base\n")
+    machine.write(machine.home / ".aaa", "by hand\n")
+    done = machine.safe_apply()
+    assert done.returncode != 0 and "UNCAPTURED  .aaa" in done.stdout, done.stdout + done.stderr
+    assert (machine.home / ".aaa").read_text() == "by hand\n"
+
+
+FAILS = '{{ fail "a template that fails" }}\n'
+
+
+def installed(tmp_path) -> Machine:
+    machine = Machine(tmp_path, extra=[("dot_aaa", "from the layer\n")])
     done = machine.apply()
-    assert done.returncode != 0, done.stderr
-    again = machine.apply("~/.claude/settings.json")
-    in_order(again.stderr, "writes a list at sandbox.filesystem.allowWrite", "`chezmoi-overlay apply`",
-             SETTINGS_APPLY)
+    assert done.returncode == 0, done.stderr
+    machine.write(machine.home / ".aaa", "by hand\n")
+    return machine
 
+
+@pytest.mark.parametrize("where,file,said", [
+    ("base", "dot_broken.tmpl", "`chezmoi status` failed"),
+    ("layer", "dot_broken.tmpl", "`chezmoi-overlay status` failed"),
+    ("layer", ".chezmoiignore", "`chezmoi-overlay managed` failed"),
+])
+def test_the_gate_refuses_when_it_cannot_look(tmp_path, where, file, said):
+    machine = installed(tmp_path)
+    machine.write(getattr(machine, where) / file, FAILS)
+    done = audit(machine)
+    assert done.returncode != 0 and said in done.stderr, done.stdout + done.stderr
+    assert "clean" not in done.stdout
+
+
+@pytest.mark.parametrize("where,file,said", [
+    ("base", "dot_broken.tmpl", "`chezmoi status` failed"),
+    ("layer", "dot_broken.tmpl", "`chezmoi-overlay status` failed"),
+    ("layer", ".chezmoiignore", "`chezmoi-overlay managed` failed"),
+])
+def test_the_safe_apply_refuses_when_its_backup_list_cannot_be_made(tmp_path, where, file, said):
+    machine = installed(tmp_path)
+    machine.write(getattr(machine, where) / file, FAILS)
+    machine.write(machine.base / "setup" / "adopt-audit", "exit 0\n")
+    done = machine.safe_apply()
+    assert done.returncode != 0 and said in done.stderr, done.stdout + done.stderr
+    assert "Apply the above" not in done.stdout
+    assert (machine.home / ".aaa").read_text() == "by hand\n"
+
+
+# --- the one file that the gate's exception covers -------------------------------------------------
+
+def test_an_earlier_version_of_another_file_under_dotlocal_is_refused(tmp_path):
+    machine = Machine(tmp_path)
+    assert machine.apply().returncode == 0
+    machine.write(machine.layer / "dot_dotlocal" / "zshenv", "# a newer one\n")
+    done = audit(machine)
+    assert done.returncode != 0 and "UNCAPTURED  .dotlocal/zshenv" in done.stdout, done.stdout + done.stderr
+
+
+def hand_edited(tmp_path, prefix, source) -> tuple:
+    """A fragment with that source attribute, edited by hand, and an apply that records what it holds."""
+    name = f"dot_dotlocal/claude/{prefix}executable_settings-declared"
+    machine = Machine(tmp_path, fragment=None, extra=[(name, source)])
+    assert machine.apply().returncode == 0
+    machine.deployed.write_text(GOOD + "# by hand\n")
+    done = machine.run(str(machine.home / ".local" / "bin" / "chezmoi-overlay"), "apply", "--force")
+    assert done.returncode == 0, done.stderr
+    assert machine.deployed.read_text().endswith("# by hand\n")
+    return machine, name
+
+
+def test_a_hand_edit_under_a_modify_file_is_refused(tmp_path):
+    machine, name = hand_edited(tmp_path, "modify_", "#!/bin/sh\ncat\n")
+    # A source that would now write something else.
+    machine.write(machine.layer / name, "#!/bin/sh\necho other\n")
+    refused(audit(machine))
+
+
+def test_a_hand_edit_under_a_create_file_is_not_overwritten(tmp_path):
+    """chezmoi's `cat` of a create_ file is what the file holds, so no apply takes a byte of it."""
+    machine, name = hand_edited(tmp_path, "create_", GOOD)
+    machine.write(machine.layer / name, BROKEN)
+    done = machine.safe_apply()
+    assert machine.deployed.read_text().endswith("# by hand\n"), done.stdout + done.stderr
+
+
+# --- a refused settings file on a machine in use ---------------------------------------------------
+
+REFUSED_SETTINGS = ("`chezmoi apply ~/.claude/settings.json`", "exit 1", "chezmoi-safe-apply")
+
+
+def test_the_gate_says_what_to_do_about_a_refused_settings_file(tmp_path):
+    machine = installed(tmp_path)
+    machine.write(machine.settings, '{"model": "picked in a session"}\n')
+    done = audit(machine)
+    assert "UNCAPTURED  .claude/settings.json" in done.stdout, done.stdout + done.stderr
+    in_order(done.stderr[done.stderr.index("adopt-audit: for ~/.claude/settings.json"):], *REFUSED_SETTINGS)
+
+
+@pytest.mark.parametrize("page", ["docs/reference/private-layer.md", "setup/README.md"])
+def test_each_page_about_the_gate_says_it_too(page):
+    text = (ROOT / page).read_text()
+    in_order(text[text.index("On a machine in use"):], *REFUSED_SETTINGS)
+
+
+def test_the_page_says_that_the_layers_apply_hooks_run_early():
+    text = " ".join((ROOT / "docs/reference/private-layer.md").read_text().split())
+    assert "apply hooks run in that early step, before the base's tools exist" in text
+
+
+# --- the messages and the preview -----------------------------------------------------------------
 
 @pytest.mark.parametrize("flag,preview", [("--dry-run=true", True), ("--dry-run=false", False)])
 def test_a_dry_run_with_a_value(tmp_path, flag, preview):

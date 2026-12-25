@@ -215,7 +215,7 @@ def fixture_repository(root: Path) -> Path:
     """A repository of its own that holds the hooks, so that a hook which starts the suites, or takes
     their lock, does so here and never in the checkout under test."""
     src = root / "src"
-    for name in ("tests/apply-suites.py", "tests/pre-apply.sh", "tests/post-apply.sh", "tests/small_env.py",
+    for name in ("dot_claude/modify_settings.json.tmpl", "tests/apply-suites.py", "tests/pre-apply.sh", "tests/post-apply.sh", "tests/small_env.py",
                  "tests/seed-uv-cache.py", "private_dot_local/bin/executable_apply-status",
                  "private_dot_local/bin/executable_repo-read"):
         (src / name).parent.mkdir(parents=True, exist_ok=True)
@@ -319,7 +319,7 @@ def test_no_list_where_the_merge_writes_one_is_named_as_the_thing_to_repair(tmp_
     declare(rig, declared)
     done = rig.hook()
     assert done.returncode != 0 and "NOT MERGED" in done.stderr, done.stderr
-    assert "The merge writes a list at " + key + ", where the fragment holds no list" in done.stderr, done.stderr
+    assert "holds the wrong type at " + key in done.stderr, done.stderr
     in_order(done.stderr, "first, in the private layer", "`chezmoi-overlay apply`",
              "`chezmoi apply ~/.claude/settings.json`")
     assert "~/x" not in done.stderr, "a declared value can be private"

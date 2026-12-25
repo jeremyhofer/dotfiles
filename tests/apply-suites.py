@@ -2721,12 +2721,6 @@ def machine_slow_check() -> tuple:
 # the repair may be what that apply carries, so the hook says what it found and passes, and the caller
 # checks again afterwards.
 LAYER_FOLLOWS_VAR = "DOTFILES_LAYER_FOLLOWS"
-# The keys that modify_settings.json.tmpl writes a list at, whatever the fragment holds there. The deny
-# lists are not here: merge_refuses names them.
-MERGED_LISTS = ("permissions.allow", "sandbox.excludedCommands", "sandbox.filesystem.allowWrite",
-                "sandbox.network.allowedDomains")
-
-
 def not_in_settings(have, want, at: str = "") -> list:
     """The keys, by name, under which WANT holds a value or a list entry that HAVE lacks."""
     if isinstance(want, dict):
@@ -2761,24 +2755,35 @@ def merge_refuses(declared: dict) -> list:
     return bad
 
 
-def not_lists(declared: dict) -> list:
-    """The keys of MERGED_LISTS at which the fragment's declared block holds something else. The merge
-    writes its list there, so what is declared is never in the file, however often it runs."""
-    bad = []
-    for name in MERGED_LISTS:
-        node, keys = declared, name.split(".")
-        for key in keys[:-1]:
-            node = node.get(key) if isinstance(node, dict) else None
-        if isinstance(node, dict) and keys[-1] in node and not isinstance(node[keys[-1]], list):
-            bad.append(name)
-    return bad
+def wrong_types(said: dict) -> str:
+    """The keys of a fragment that hold a type the merge cannot use, by name: SHAPES, in
+    modify_settings.json.tmpl, where the header says what each entry means. "" where none does."""
+    template = Path(__file__).resolve().parent.parent / "dot_claude" / "modify_settings.json.tmpl"
+    shapes = json.loads(re.search(r"<<'SHAPES'\n(.*?)\nSHAPES\n", template.read_text(), re.S).group(1))
+    kinds = {dict: "object", list: "array", str: "string", bool: "boolean", type(None): "null"}
+    bad = set()
+    for path, types in shapes:
+        found = [([], said)]
+        for part in path.split("."):
+            if part == "[]":
+                found = [(at, x) for at, node in found if isinstance(node, list) for x in node]
+            elif part == "*":
+                found = [(at + [k], x) for at, node in found if isinstance(node, dict) for k, x in node.items()]
+            else:
+                found = [(at + [part], node[part]) for at, node in found if isinstance(node, dict) and part in node]
+        for at, value in found:
+            nothing = value is None or value is False
+            kind = "none" if nothing and "none" in types else kinds.get(type(value), "number")
+            if kind not in types.split("|"):
+                bad.add(".".join(k for k in at if k != "declared"))
+    return ", ".join(sorted("".join(c if c.isprintable() else "?" for c in name) for name in bad))
 
 
 def declared_settings(fragment: Path):
     """What of the fragment must be in the file: its sandbox and permissions blocks, and its
     ensureAllow rules as allow rules. The rest (a hook the machine switches off, an env value the
     merge refuses) can be left out by design. None where the fragment cannot be read, as
-    modify_settings.json.tmpl reads it."""
+    modify_settings.json.tmpl reads it, and the names of the keys, a string, where one holds a wrong type."""
     try:
         done = subprocess.run(["bash", str(fragment)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=120)
@@ -2786,13 +2791,16 @@ def declared_settings(fragment: Path):
         declared = said.get("declared")
         # As the merge reads it: nothing, null and false declare nothing; any other non-object fails.
         declared = {} if declared is None or declared is False else declared
-        if not isinstance(declared, dict):
+        if done.returncode != 0 or not isinstance(declared, dict):
             return None
+        wrong = wrong_types(said)
+        if wrong:
+            return wrong
         must = {k: declared[k] for k in ("sandbox", "permissions") if k in declared}
         ensured = [x for x in said.get("ensureAllow") or [] if isinstance(x, str)]
     except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError, TypeError):
         return None
-    return (must, {"permissions": {"allow": ensured}}) if done.returncode == 0 else None
+    return must, {"permissions": {"allow": ensured}}
 
 
 def is_preview(args: list) -> bool:
@@ -2829,6 +2837,9 @@ def check_layer_settings(hook: bool = True) -> int:
                " an object or nothing at `declared`")
         first = ("Repair the fragment first, in the private layer: `bash ~/.dotlocal/claude/settings-declared`"
                  " must exit 0 and print that.")
+    elif isinstance(wanted, str):
+        why = "~/.dotlocal/claude/settings-declared holds the wrong type at " + wanted
+        first = f"Repair the fragment first, in the private layer: correct {wanted}."
     else:
         try:
             live = json.loads((home / ".claude" / "settings.json").read_text())
@@ -2838,14 +2849,11 @@ def check_layer_settings(hook: bool = True) -> int:
         if not lacking:
             return 0
         why = "it lacks entries of " + ", ".join(lacking)
-        refused, unlisted = merge_refuses(wanted[0]), not_lists(wanted[0])
+        refused = merge_refuses(wanted[0])
         if not shutil.which("jq"):
             first, in_layer = "Install jq first, which the merge needs.", False
         elif refused:
             first = "The merge refuses the fragment's " + ", ".join(refused) + ": correct that first, in the private layer."
-        elif unlisted:
-            first = ("The merge writes a list at " + ", ".join(unlisted) + ", where the fragment holds no list:"
-                     " declare a list there, or leave the key out, first, in the private layer.")
     start = ("the private layer's settings are NOT MERGED into ~/.claude/settings.json, so its"
              f" sandbox grants and denies may be absent: {why}. ")
     if hook and env.get(LAYER_FOLLOWS_VAR) == "1":
