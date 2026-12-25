@@ -44,9 +44,10 @@ Entries are newest first.
   it where the fragment fails. The message says `the private layer's settings are NOT MERGED`.
   Run `chezmoi apply ~/.claude/settings.json` and read what it says. Where that command can't mend it,
   the message says what to repair first. That is a fragment that fails, a value that the merge
-  refuses, or no `jq`.
+  refuses, or no `jq`. With no `python3` nothing is checked: the apply says so in one line, and its
+  exit status stays as it was.
 
-## 2026-12-25 (`overlay-doctor` reports a trigger that includes a missing file, and `fleet-canonicals up` words four lines anew; ACTION only where the doctor says so)
+## 2026-12-25 (`overlay-doctor` reports a trigger that includes a missing file, and `fleet-canonicals up` words four lines anew; ACTION where the doctor says so, and for a script that reads `up --dry-run`)
 
 - **`overlay-doctor` has a new `MISSING` line:** `<trigger> includes <file>, which this layer does not
   have`. chezmoi can't render such a trigger, so the apply stops there. `--triggers`, and a commit gate
@@ -58,7 +59,7 @@ Entries are newest first.
   `gpgsign = true`. The skeleton now ships a stub, and `docs/reference/private-layer.md` says what the
   script does. One that you wrote yourself still passes. The doctor reads `gitconfig.tmpl` too.
 - **`fleet-canonicals up --dry-run` ends with `would start <n>`,** not `started <n>`. It ends with
-  `started 0` when nothing would start. Change a script of yours that reads that line.
+  `started 0` when nothing would start. ACTION if a script of yours reads that line: change it.
 - A dry run of `up`, `refresh` or `init --up` prints `background isolation <value>` where the record sets
   `canonicalBgIsolation`.
 - The refusal for a missing or old session snapshot names `fleet-canonicals snapshot`, beside the timer.

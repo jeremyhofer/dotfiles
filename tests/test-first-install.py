@@ -268,6 +268,31 @@ def test_with_no_jq_the_message_says_to_install_it_first(tmp_path):
     assert done.returncode != 0 and "Install jq first" in done.stderr, done.stderr
 
 
+def without_python(tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("sh", "bash", "cat", "dirname"):
+        (tools / name).symlink_to(shutil.which(name))
+    return str(tools)
+
+
+def test_with_no_python3_one_line_says_the_settings_were_not_checked(tmp_path):
+    done = Home(tmp_path, live={"model": "kept"}).hook(PATH=without_python(tmp_path))
+    assert done.returncode == 0, done.stderr
+    [line] = settings_lines(done)
+    assert "NOT CHECKED" in line and "python3 is missing" in line
+    assert "chezmoi apply ~/.claude/settings.json" in line
+
+
+@pytest.mark.parametrize("case", ["no layer", "another fragment", "by hand"])
+def test_with_no_python3_nothing_is_said_where_nothing_would_be_checked(tmp_path, case):
+    rig = Home(tmp_path, fragment=case != "no layer", live={})
+    how = {"another fragment": {"CLAUDE_SETTINGS_FRAGMENT": str(rig.fragment)}, "by hand": {"command": ""}}.get(case, {})
+    done = rig.hook(PATH=without_python(tmp_path), **how)
+    assert done.returncode == 0 and "SKIPPED" in done.stderr, done.stderr
+    assert settings_lines(done) == []
+
+
 def test_the_line_before_a_first_installs_failure_quotes_the_line_that_fails():
     trigger = (ROOT / "overlay-skeleton" / "run_onchange_after_merge-claude-settings.sh.tmpl.example").read_text()
     [failed] = [w for w in trigger.split('"') if w.startswith("merge-claude-settings: re-applying")]

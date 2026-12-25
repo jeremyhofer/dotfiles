@@ -51,9 +51,10 @@ projects:
     tags: [external, upstream]
     # sync: false                                  # leave it out of `mani sync`
 
-# Optional: a first organization of four seats, with invented names. Each line down to `# <<< seats` is
-# commented out, so a domain that wants no seats gets none. To take it, delete the first `#` of each of
-# those lines (in vim, select them and run `:s/^#//`), then replace the names, paths and `workstation`
+# Optional: a first organization of four seats, with invented names. Each line between `# >>> seats` and
+# `# <<< seats` is commented out, so a domain that wants no seats gets none. To take it, delete the first `#`
+# of each line between those two (in vim, select them and run `:s/^#//`), and leave the two as they are.
+# Then replace the names, paths and `workstation`
 # with your own. Which seat to start first: the base's docs/reference/starting-an-organization.md.
 # Every key: docs/reference/fleet-manifest.md.
 # >>> seats

@@ -49,7 +49,8 @@ A first install prints one line that is expected, from the layer's trigger:
 Every `chezmoi apply`, even of one other file, exits non-zero while `~/.claude/settings.json` lacks
 what the fragment declares. The message says the settings are `NOT MERGED` and names what is missing.
 `chezmoi apply ~/.claude/settings.json` mends it. Where that command can't, the message says what to
-repair first: a fragment that fails, a value that the merge refuses, or no `jq`.
+repair first: a fragment that fails, a value that the merge refuses, or no `jq`. With no `python3`
+the settings aren't checked. The apply then says so in one line, and exits as it would have.
 
 The script that does all three steps:
 

@@ -13,7 +13,9 @@ does not repeat them.
 
 - The base cloned to `~/.local/share/chezmoi`. On a new machine,
   `git clone https://github.com/jeremyhofer/dotfiles.git ~/.local/share/chezmoi` clones it and applies
-  nothing. [Getting started](../../README.md#getting-started) lists the tools to install.
+  nothing.
+- The tools under [Requirements](../../README.md#requirements), and three more: `jq`, `mani` and
+  Claude Code.
 - A machine that already has configuration: read [`setup/README.md`](../../setup/README.md) before you
   apply anything.
 
@@ -38,6 +40,8 @@ this order:
 
 1. Scaffold the layer at `~/.local/share/chezmoi-overlay`, fill its required stubs. Commit and push
    it: steps 1 to 4 of [Start here](private-layer.md#start-here). Don't apply yet.
+   - Git takes your name and email from this layer, once it is applied. Until then, name them in each
+     commit: `git -c user.name='Your Name' -c user.email=you@example.com commit`.
 2. In `Devel/mani.yaml.tmpl`, uncomment the seats block. Replace the names, paths, URLs and
    `workstation`. Delete the example entries above it that you don't use.
    - If you rename the director, set `hub`, `request-any`, `request-override`, `never-touch` and
@@ -47,13 +51,16 @@ this order:
 3. In each file under `dot_dotlocal/claude/seats/duties/`, replace the lines and delete the
    `FIXME(seat-duties)` line. When you rename a seat, rename its file. In the director's file, list
    each approval that you give it, with the date.
-4. In `dot_config/fleet-canonicals/config`, uncomment `handoffs`, `handoffs-search` and `hub`, and
-   set `person-name`.
+4. In `dot_config/fleet-canonicals/config`, uncomment `handoffs`, `handoffs-search`, `handoffs-repo`
+   and `hub`, and set `person-name`.
 5. An administrator's managed settings may allow only managed hooks. That is the key
    `allowManagedHooksOnly` in `/etc/claude-code/managed-settings.json`, or on macOS in
    `/Library/Application Support/ClaudeCode/managed-settings.json`. If it is `true`, do this before
    you apply:
    - Set `claudeHooks = false` in the [machine data](private-layer.md#machine-data-chezmoi-data).
+     On a new base that file isn't there yet: run `chezmoi init`, without `--apply`. It asks its
+     questions, writes the file and applies nothing. Then edit the file. In step 6, run `chezmoi apply`
+     in place of `chezmoi init --apply`.
      The base then wires no hook, and the start file says what a session does instead
      ([the list](../../dot_claude/tooling-reference.md#without-claude-code-hooks)).
    - Leave your layer's own hooks out of its `settings-declared`. Name any that it declared before in
@@ -69,6 +76,7 @@ this order:
 9. Follow [Setting up a new machine](fleet-sessions.md#setting-up-a-new-machine). Do them in order.
    - Skip its step 3: your file from step 4 is the config. `place-commit` and `stage-check` are
      optional.
+   - Skip its step 10, the first `up`: steps 10 and 11 of this page take its place.
    - Its step 7 starts the timer that takes a session snapshot every 15 seconds. `status` and `up`
      refuse to run without a snapshot from the last 45 seconds. If you can't enable the timer, run
      `fleet-canonicals snapshot` in a plain terminal right before each `status` and each `up`.

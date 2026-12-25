@@ -65,7 +65,7 @@ SEAT_KEYS = {
 DEFAULT_KEYS = {"canonicalLaunchModel", "canonicalMachines"}
 OPEN, CLOSE = "# >>> seats", "# <<< seats"
 DUTIES_MARK = "FIXME(seat-duties)"
-CONFIG_KEYS = ("handoffs", "handoffs-search", "hub")
+CONFIG_KEYS = ("handoffs", "handoffs-search", "handoffs-repo", "hub")
 HOST = subprocess.run(["hostname"], capture_output=True, text=True).stdout.strip()
 
 # Copies the seat's lines file at the moment of the launch, and logs the arguments.
@@ -182,13 +182,24 @@ class World:
     def prepare_seats(self):
         """Each seat's repository folder, and its first handoff: a kickoff that `init --handoff` records, the
         one a seat that never ran passes the handoff check on."""
+        # `handoffs-repo` names this folder, and `mani sync` makes it a checkout before a handoff goes in.
+        coordination = self.devel / "internal" / "coordination"
+        coordination.mkdir(parents=True, exist_ok=True)
+        assert self.run("git", "init", "-q", str(coordination)).returncode == 0
         handoffs = self.devel / "internal" / "coordination" / "handoffs"
         handoffs.mkdir(parents=True)
         for seat, (where, _) in SEATS.items():
             (self.devel / where).mkdir(parents=True, exist_ok=True)
-            note = handoffs / (seat + ".md")
-            note.write_text("The invented starting handoff of %s.\n" % seat)
-            r = self.canonicals("init", "--handoff", str(note), seat)
+            (handoffs / (seat + "-kickoff.md")).write_text("The invented starting handoff of %s.\n" % seat)
+        self.commit_handoffs("kickoffs")
+        for seat in SEATS:
+            r = self.canonicals("init", "--handoff", str(handoffs / (seat + "-kickoff.md")), seat)
+            assert r.returncode == 0, r.stdout
+
+    def commit_handoffs(self, message):
+        top = str(self.devel / "internal" / "coordination")
+        for args in (("add", "handoffs"), ("-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "-qm", message)):
+            r = self.run("git", "-C", top, *args)
             assert r.returncode == 0, r.stdout
 
     def doctor(self):
@@ -255,7 +266,7 @@ def test_a_skeleton_left_as_it_is_declares_no_seat(scaffolded):
 
 
 def test_a_kickoff_recorded_with_handoff_set_alone_is_refused(filled):
-    note = filled.devel / "internal" / "coordination" / "handoffs" / "widget-canonical.md"
+    note = filled.devel / "internal" / "coordination" / "handoffs" / "widget-canonical-kickoff.md"
     r = filled.canonicals("handoff", "widget-canonical", "--set", str(note))
     assert r.returncode == 0, r.stdout
     r = filled.canonicals("up", "--dry-run", "widget-canonical")
@@ -309,7 +320,7 @@ def test_up_names_init_handoff_for_a_seat_with_no_handoff_that_never_ran(filled)
     (filled.home / ".local" / "state" / "fleet-canonicals" / "widget-canonical.handoff").unlink()
     r = filled.canonicals("up", "--dry-run", "widget-canonical")
     assert "fleet-canonicals init --handoff <kickoff> widget-canonical" in r.stdout, r.stdout
-    note = filled.devel / "internal" / "coordination" / "handoffs" / "widget-canonical.md"
+    note = filled.devel / "internal" / "coordination" / "handoffs" / "widget-canonical-kickoff.md"
     r = filled.canonicals("init", "--handoff", str(note), "widget-canonical")
     assert r.returncode == 0, r.stdout
     r = filled.canonicals("up", "--dry-run", "widget-canonical")
@@ -472,7 +483,7 @@ def isolate(world):
 def test_init_up_dry_run_names_the_background_isolation(filled):
     isolate(filled)
     (filled.home / ".local" / "state" / "fleet-canonicals" / "widget-canonical.handoff").unlink()
-    note = filled.devel / "internal" / "coordination" / "handoffs" / "widget-canonical.md"
+    note = filled.devel / "internal" / "coordination" / "handoffs" / "widget-canonical-kickoff.md"
     r = filled.canonicals("init", "--up", "--dry-run", "--handoff", str(note), "widget-canonical")
     assert r.returncode == 0 and "would start widget-canonical" in r.stdout, r.stdout
     assert "\n  background isolation none " in r.stdout.split("would start widget-canonical")[1], r.stdout
@@ -731,7 +742,6 @@ def test_the_pages_start_commands_start_those_seats(filled, first, seats):
         assert filled.run("git", "init", "-q", str(coordination)).returncode == 0
         for seat in seats:
             (filled.home / ".local" / "state" / "fleet-canonicals" / (seat + ".handoff")).unlink()
-            (coordination / "handoffs" / (seat + ".md")).unlink()
             (coordination / "handoffs" / (seat + "-kickoff.md")).write_text("# Kickoff: %s\n" % seat)
         assert filled.run("git", "-C", str(coordination), "add", "handoffs").returncode == 0
         assert filled.run("git", "-C", str(coordination), "commit", "-qm", "kickoffs").returncode == 0

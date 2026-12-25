@@ -1370,7 +1370,7 @@ earlier one.
    the rest of the table, such as the hub's handoffs repository. Don't take exit 0 as the proof: a git hooks
    finding makes the check exit 1 on a correct machine. Check, in a session started after the change:
    `touch ~/.local/state/fleet-canonicals/.probe && rm ~/.local/state/fleet-canonicals/.probe`
-   succeeds. Run it once before the change too, after `mkdir -p ~/.local/state/fleet-canonicals`
+   succeeds. If the base isn't applied yet, run it once before the change too, after `mkdir -p ~/.local/state/fleet-canonicals`
    from a terminal: it should fail there with `Read-only file system` or `Operation not permitted`,
    which is what shows the check can tell the two apart.
 5. **Optionally, add the domain's halves of the skills** at `~/.dotlocal/skills/<skill>.md` for
