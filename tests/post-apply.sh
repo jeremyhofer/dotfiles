@@ -4,7 +4,8 @@
 # background, and alert on a failure. The work, and its rules, are in tests/apply-suites.py; this
 # file keeps the path already-generated configs name.
 # Before that, as a hook, it checks that the live Claude settings hold what the private layer
-# declares, and exits non-zero where they do not.
+# declares, and exits non-zero where they do not. With DOTFILES_LAYER_FOLLOWS=1 it says what they
+# lack and passes, since the layer's apply follows (setup/chezmoi-safe-apply).
 # Also runnable by hand: `sh tests/post-apply.sh` (detaches), `sh tests/post-apply.sh --run`
 # (in the foreground).
 #

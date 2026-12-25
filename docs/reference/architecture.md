@@ -108,7 +108,7 @@ the pre-push hook is a floor against pushing a private key or the private layer'
 suites run around an apply through Nx too. Every one of these starts each suite in a small environment
 that `tests/small_env.py` builds: a named list of the caller's variables and a `HOME` of its own. The
 generated chezmoi config carries a `hooks.apply.pre` that runs `tests/pre-apply.sh` (the fast tier and the slow suites declared `critical`, replayed from Nx's cache where their inputs did not change; a failure aborts the apply) and a
-`hooks.apply.post` that runs `tests/post-apply.sh` (the other slow suites, uncached, in the background; it alerts on a failure). The same hook first exits non-zero where `~/.claude/settings.json` lacks what the layer's fragment declares. So an apply needs the Node version the repository pins: `[tools] node` in
+`hooks.apply.post` that runs `tests/post-apply.sh` (the other slow suites, uncached, in the background; it alerts on a failure). The same hook first exits non-zero where `~/.claude/settings.json` lacks what the layer's fragment declares. It passes where `DOTFILES_LAYER_FOLLOWS=1` says that the layer's apply follows. So an apply needs the Node version the repository pins: `[tools] node` in
 `mise.toml` (a `.nvmrc` beside it, if one is ever added back, must agree). It runs through
 `mise exec` where mise is active (`DOTFILES_MISE_SHIMS` set) and `mise` is on `PATH`, else through
 `fnm exec`, else a `node` on `PATH` of the pin's major; nothing is installed on the apply path.
@@ -121,7 +121,8 @@ how the after-apply run ended; a private layer's own apply hooks may append to t
 then `chezmoi apply`. It runs at every command that reads the source state and acts only on `update`
 (`CHEZMOI_COMMAND`).
 
-The private layer is applied separately, with `chezmoi-overlay apply`. When a change moves a file
+The private layer is applied separately, with `chezmoi-overlay apply`, and `chezmoi apply
+~/.claude/settings.json` then checks the merged settings. When a change moves a file
 from one layer to the other, the `CHANGELOG.md` entry says which to apply first.
 
 ## What lands where
@@ -241,7 +242,7 @@ flowchart LR
   log -- no --> push
   entry --> push["Push"]
   push --> pull["Each machine pulls,<br/>reads the changelog"]
-  pull --> apply["chezmoi-overlay apply<br/>chezmoi apply<br/>(the gate first)"]
+  pull --> apply["chezmoi apply (the gate first)<br/>chezmoi-overlay apply<br/>chezmoi apply ~/.claude/settings.json"]
   apply --> doctor["overlay-doctor<br/>hook-doctor"]
 ```
 

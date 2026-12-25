@@ -63,9 +63,10 @@ Run both commands from the base checkout.
 4. `git init`, commit, add your private remote and push, before the first apply.
 5. Name the remote in `overlayRepo` and apply. On a new base, `chezmoi init --apply` asks for it. On a
    base that is already applied, set it under `[data]` in `~/.config/chezmoi/chezmoi.toml`, then run
-   `chezmoi apply` and `chezmoi-overlay apply`.
+   `chezmoi apply`, `chezmoi-overlay apply` and `chezmoi apply ~/.claude/settings.json`.
 
-After a `MISSING` or `PLACEHOLDER` line: edit the layer, commit, and apply again.
+After a `MISSING` or `PLACEHOLDER` line: edit the layer, commit, and apply again in that order. The
+last command fails while the Claude settings lack what the layer's fragment declares.
 
 ## Optional: the leak-guard
 

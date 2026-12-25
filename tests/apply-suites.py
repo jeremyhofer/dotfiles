@@ -6,6 +6,8 @@
     python3 tests/apply-suites.py post         after it: start an uncached run of the other slow
                                                suites, detached
     python3 tests/apply-suites.py post --run   that run, in the foreground
+    python3 tests/apply-suites.py settings     do the live Claude settings hold what the private
+                                               layer's fragment declares? Exit 1 where they don't
     python3 tests/apply-suites.py check        the fast-tier suites the staged files map to, cached:
                                                the commit gate (the whole fast tier when nothing is staged)
     python3 tests/apply-suites.py check --all  both tiers, cached: publish-check
@@ -2712,7 +2714,17 @@ def machine_slow_check() -> tuple:
 # THE LAYER'S SETTINGS. ~/.claude/settings.json merges the private layer's settings-declared, and
 # several things leave it without: a first install whose early deploy of the fragment failed
 # (run_once_before_deploy-layer-fragment.sh), a value the merge refuses, no jq. Each of those ends the
-# apply with exit 0, so it is checked here. Nothing is merged here: chezmoi still holds its lock.
+# apply with exit 0, so it is checked here. Nothing is merged here: chezmoi still holds its lock. The
+# same check runs by itself as the `settings` verb, after the layer's apply.
+
+# Set by a caller that runs the layer's apply next, for the base's apply alone (setup/chezmoi-safe-apply):
+# the repair may be what that apply carries, so the hook says what it found and passes, and the caller
+# checks again afterwards.
+LAYER_FOLLOWS_VAR = "DOTFILES_LAYER_FOLLOWS"
+# The keys that modify_settings.json.tmpl writes a list at, whatever the fragment holds there. The deny
+# lists are not here: merge_refuses names them.
+MERGED_LISTS = ("permissions.allow", "sandbox.excludedCommands", "sandbox.filesystem.allowWrite",
+                "sandbox.network.allowedDomains")
 
 
 def not_in_settings(have, want, at: str = "") -> list:
@@ -2749,6 +2761,19 @@ def merge_refuses(declared: dict) -> list:
     return bad
 
 
+def not_lists(declared: dict) -> list:
+    """The keys of MERGED_LISTS at which the fragment's declared block holds something else. The merge
+    writes its list there, so what is declared is never in the file, however often it runs."""
+    bad = []
+    for name in MERGED_LISTS:
+        node, keys = declared, name.split(".")
+        for key in keys[:-1]:
+            node = node.get(key) if isinstance(node, dict) else None
+        if isinstance(node, dict) and keys[-1] in node and not isinstance(node[keys[-1]], list):
+            bad.append(name)
+    return bad
+
+
 def declared_settings(fragment: Path):
     """What of the fragment must be in the file: its sandbox and permissions blocks, and its
     ensureAllow rules as allow rules. The rest (a hook the machine switches off, an env value the
@@ -2758,7 +2783,11 @@ def declared_settings(fragment: Path):
         done = subprocess.run(["bash", str(fragment)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=120)
         said = json.loads(done.stdout)
-        declared = said.get("declared") or {}
+        declared = said.get("declared")
+        # As the merge reads it: nothing, null and false declare nothing; any other non-object fails.
+        declared = {} if declared is None or declared is False else declared
+        if not isinstance(declared, dict):
+            return None
         must = {k: declared[k] for k in ("sandbox", "permissions") if k in declared}
         ensured = [x for x in said.get("ensureAllow") or [] if isinstance(x, str)]
     except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError, TypeError):
@@ -2766,25 +2795,40 @@ def declared_settings(fragment: Path):
     return (must, {"permissions": {"allow": ensured}}) if done.returncode == 0 else None
 
 
-def check_layer_settings() -> int:
-    """1, said on stderr, where the live settings lack what the layer declares."""
+def is_preview(args: list) -> bool:
+    """Is the apply with these arguments a dry run? The last --dry-run or -n decides, and each may
+    carry a value (--dry-run=false)."""
+    preview = False
+    for arg in args:
+        name, given, value = arg.partition("=")
+        if name == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", name):
+            # In a cluster a value belongs to the last flag; the others are on.
+            ours = name == "--dry-run" or name.endswith("n")
+            preview = not (given and ours and value in ("0", "f", "F", "false", "FALSE", "False"))
+    return preview
+
+
+def check_layer_settings(hook: bool = True) -> int:
+    """1, said on stderr, where the live settings lack what the layer declares. As the apply's hook it
+    looks only after a real apply into this home, and passes where the layer's apply follows."""
     env = os.environ
-    args = env.get("CHEZMOI_ARGS", "").split()[1:]
-    dry_run = any(a == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", a) for a in args)
     home = Path.home()
     fragment = home / ".dotlocal" / "claude" / "settings-declared"
     # A fragment named by CLAUDE_SETTINGS_FRAGMENT is the caller's own arrangement. `init` is
     # `init --apply`, whose apply chezmoi runs as a command of its own.
-    if (env.get("CHEZMOI_COMMAND") != "apply" or dry_run or env.get("CLAUDE_SETTINGS_FRAGMENT")
-            or Path(env.get("CHEZMOI_DEST_DIR") or home) != home or not fragment.is_file()):
+    if env.get("CLAUDE_SETTINGS_FRAGMENT") or not fragment.is_file():
+        return 0
+    if hook and (env.get("CHEZMOI_COMMAND") != "apply" or is_preview(env.get("CHEZMOI_ARGS", "").split()[1:])
+                 or Path(env.get("CHEZMOI_DEST_DIR") or home) != home):
         return 0
     wanted = declared_settings(fragment)
-    # What has to be repaired before the command below can mend it.
-    first = ""
+    # What has to be repaired before the command below can mend it, and whether that is in the layer.
+    first, in_layer = "", True
     if wanted is None:
-        why = "~/.dotlocal/claude/settings-declared failed or did not print exactly one JSON object"
+        why = ("~/.dotlocal/claude/settings-declared failed, or did not print exactly one JSON object with"
+               " an object or nothing at `declared`")
         first = ("Repair the fragment first, in the private layer: `bash ~/.dotlocal/claude/settings-declared`"
-                 " must exit 0 and print one JSON object. Then ")
+                 " must exit 0 and print that.")
     else:
         try:
             live = json.loads((home / ".claude" / "settings.json").read_text())
@@ -2794,16 +2838,27 @@ def check_layer_settings() -> int:
         if not lacking:
             return 0
         why = "it lacks entries of " + ", ".join(lacking)
-        refused = merge_refuses(wanted[0])
+        refused, unlisted = merge_refuses(wanted[0]), not_lists(wanted[0])
         if not shutil.which("jq"):
-            first = "Install jq first, which the merge needs. Then "
+            first, in_layer = "Install jq first, which the merge needs.", False
         elif refused:
-            first = ("The merge refuses the fragment's " + ", ".join(refused) + ": correct that first, in the"
-                     " private layer, and apply the layer. Then ")
-    run = "Run" if not first else "run"
-    say("settings", "the private layer's settings are NOT MERGED into ~/.claude/settings.json, so its"
-        f" sandbox grants and denies may be absent: {why}. {first}{run} `chezmoi apply ~/.claude/settings.json`"
-        " and read its messages.")
+            first = "The merge refuses the fragment's " + ", ".join(refused) + ": correct that first, in the private layer."
+        elif unlisted:
+            first = ("The merge writes a list at " + ", ".join(unlisted) + ", where the fragment holds no list:"
+                     " declare a list there, or leave the key out, first, in the private layer.")
+    start = ("the private layer's settings are NOT MERGED into ~/.claude/settings.json, so its"
+             f" sandbox grants and denies may be absent: {why}. ")
+    if hook and env.get(LAYER_FOLLOWS_VAR) == "1":
+        say("settings", start + "The layer's apply follows, and they are checked again after it.")
+        return 0
+    mend = "`chezmoi apply ~/.claude/settings.json`"
+    if not first:
+        then = f"Run {mend} and read its messages."
+    elif in_layer:
+        then = f"{first} Then run `chezmoi-overlay apply`, and after it {mend}, and read their messages."
+    else:
+        then = f"{first} Then run {mend} and read its messages."
+    say("settings", start + then)
     return 1
 
 
@@ -2911,6 +2966,8 @@ def main(argv: list) -> int:
         return post_detach() or merged
     if argv == ["post", "--run"]:
         return post_run()
+    if argv == ["settings"]:
+        return check_layer_settings(hook=False)
     if argv == ["check"]:
         return check()
     if argv == ["check", "--all"]:
@@ -2927,7 +2984,7 @@ def main(argv: list) -> int:
         return run_named(argv[1:])
     if argv[:1] == ["nested-data"] and len(argv) <= 2:
         return nested_data(Path(argv[1]) if len(argv) == 2 else SRC)
-    print("usage: apply-suites.py pre | post [--run] | check [--all] | claim COMMAND... | land | nightly | audit"
+    print("usage: apply-suites.py pre | post [--run] | settings | check [--all] | claim COMMAND... | land | nightly | audit"
           " | run SUITE... | nested-data [ROOT]", file=sys.stderr)
     return 2
 

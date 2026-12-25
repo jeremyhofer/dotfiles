@@ -4,7 +4,11 @@
 # ~/.claude/settings.json merges that fragment, and run_once_after_setup-overlay.sh, which applies the
 # whole layer, runs after the file is written. chezmoi holds its lock for the whole apply, post hook
 # included, so nothing inside this apply can write the file a second time.
-# Only ~/.dotlocal is applied, and no script of the layer runs: those may need the base's tools.
+# Only ~/.dotlocal is applied, and no run_ script of the layer runs here: those may need the base's
+# tools, and the layer's full apply runs them later. A template or a modify_ script under dot_dotlocal
+# is evaluated.
+# A layer whose source holds no fragment is left alone, and so is its config. Where the config exists
+# it is used as it is: `chezmoi init` would rewrite it, and drop what was added by hand.
 # Never fails the apply: tests/post-apply.sh reports a settings file that lacks what the layer declares.
 set -u
 OVERLAY_REPO="{{ .overlayRepo | default "" }}"
@@ -24,17 +28,28 @@ overlay() {
 
 deploy() {
   [ -d "$SRC/.git" ] || git clone "$OVERLAY_REPO" "$SRC" || return 1
+  # The fragment's source file, under whatever prefixes and suffix chezmoi reads in its name.
+  root=$SRC
+  [ ! -f "$SRC/.chezmoiroot" ] || root=$SRC/$(cat "$SRC/.chezmoiroot")
+  set -- "$root"/*dot_dotlocal/*claude/*settings-declared*
+  [ -e "$1" ] || [ -L "$1" ] || return 0
   mkdir -p "$CFGDIR" "$CACHE" || return 1
-  if [ -f "$SRC/.chezmoi.toml.tmpl" ]; then
-    overlay init || return 1
-  else
-    [ -f "$CFGDIR/chezmoi.toml" ] || printf 'sourceDir = "%s"\ndestDir = "%s"\n[data]\n' "$SRC" "$HOME" > "$CFGDIR/chezmoi.toml"
+  if [ ! -f "$CFGDIR/chezmoi.toml" ]; then
+    if [ -f "$SRC/.chezmoi.toml.tmpl" ]; then
+      overlay init || return 1
+    else
+      printf 'sourceDir = "%s"\ndestDir = "%s"\n[data]\n' "$SRC" "$HOME" > "$CFGDIR/chezmoi.toml"
+    fi
   fi
-  # A layer with no settings fragment has nothing this apply needs.
-  overlay source-path "$FRAGMENT" >/dev/null 2>&1 || return 0
-  overlay apply "$HOME/.dotlocal" || return 1
+  # A fragment that .chezmoiignore keeps from this machine is not managed, and not a fault.
+  if ! said=$(overlay source-path "$FRAGMENT" 2>&1); then
+    case $said in *"not managed"*) return 0 ;; esac
+    printf '%s\n' "$said" >&2
+    return 1
+  fi
+  overlay apply --exclude=scripts "$HOME/.dotlocal" || return 1
   echo "overlay: deployed ~/.dotlocal first, so this apply merges the layer's Claude settings. A later line, 'merge-claude-settings: re-applying ~/.claude/settings.json failed', is expected."
 }
 
-deploy || echo "overlay: could not deploy ~/.dotlocal before the base's files" >&2
+deploy || echo "overlay: could not deploy ~/.dotlocal before the base's files. Once this apply has ended, run \`chezmoi-overlay apply\`, then \`chezmoi apply ~/.claude/settings.json\`, and read what they say." >&2
 exit 0

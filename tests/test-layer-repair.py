@@ -1,0 +1,399 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = ["pytest==8.4.2"]
+# ///
+"""Tests, with the real chezmoi, for a private layer whose Claude settings fragment is broken, repaired
+or absent: the documented routes deploy the repair, and the early script leaves an installed machine
+alone.
+
+Run: python3 tests/apply-suites.py run suite-layer-repair
+ or: uv run --script tests/test-layer-repair.py [-k <pattern>]
+
+WHY REAL CHEZMOI, AND WHY IT IS SAFE HERE. The faults are in what chezmoi does with a hook's exit
+status, with a second instance and with scripts, which a stand-in can't show. Each case builds a base
+of its own in a scratch HOME from the checkout's real hooks, early script, overlay script and settings
+merge, and nothing that reaches a service, a timer or a desktop. The layer is made up, with the
+skeleton's merge trigger. The environment is built from nothing, and HOME is the scratch folder.
+
+What is held:
+
+* While the deployed fragment is broken an apply is not exit 0, and names the layer's apply and then
+  the settings apply. Once it is repaired, one `chezmoi-safe-apply` deploys and merges it and exits 0,
+  and so does the README's route. A base apply that fails for another reason still stops before the
+  layer.
+* The gate passes a fragment that is as the layer's chezmoi last wrote it, and refuses it with a byte
+  changed, as a link, through a linked folder, or with no readable record. It does not look at modes.
+* An installed machine whose layer has no fragment keeps the overlay's config, byte for byte.
+* The early script runs no `run_` script of the layer.
+"""
+import json
+import os
+import pty
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+CHEZMOI = shutil.which("chezmoi")
+
+# The files of this checkout that the scratch base is made of.
+EARLY = "run_once_before_deploy-layer-fragment.sh.tmpl"
+BASE_FILES = (EARLY, "run_once_after_setup-overlay.sh.tmpl", "dot_claude/modify_settings.json.tmpl",
+              "private_dot_local/bin/executable_chezmoi-overlay", "private_dot_local/bin/executable_apply-status",
+              "private_dot_local/bin/executable_repo-read", "setup/chezmoi-safe-apply", "setup/adopt-audit",
+              "tests/apply-suites.py", "tests/pre-apply.sh", "tests/post-apply.sh", "tests/small_env.py",
+              "tests/seed-uv-cache.py")
+TRIGGER = "overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example"
+
+FRAGMENT = "dot_dotlocal/claude/executable_settings-declared"
+GRANT = "~/.local/state/example"
+BROKEN = "#!/bin/sh\nexit 3\n"
+SETTINGS_APPLY = "`chezmoi apply ~/.claude/settings.json`"
+
+
+def saying(declared) -> str:
+    return "#!/bin/sh\ncat <<'EOF'\n" + json.dumps({"declared": declared}) + "\nEOF\n"
+
+
+GOOD = saying({"sandbox": {"filesystem": {"allowWrite": [GRANT]}}})
+
+pytestmark = pytest.mark.skipif(CHEZMOI is None or shutil.which("jq") is None, reason="needs chezmoi and jq")
+
+
+class Machine:
+    def __init__(self, tmp: Path, fragment=GOOD, trigger=True, early=True, extra=()):
+        self.home = tmp / "home"
+        self.base = self.home / ".local" / "share" / "chezmoi"
+        self.layer = self.home / ".local" / "share" / "chezmoi-overlay"
+        self.settings = self.home / ".claude" / "settings.json"
+        self.config = self.home / ".config" / "chezmoi" / "overlay" / "chezmoi.toml"
+        self.deployed = self.home / ".dotlocal" / "claude" / "settings-declared"
+        tools = tmp / "tools"
+        tools.mkdir()
+        (tools / "python3").symlink_to(sys.executable)
+        # chezmoi writes each script it runs to TMPDIR, and /tmp is read-only in a sandbox.
+        scripts = tmp / "tmp"
+        scripts.mkdir()
+        self.env = {"HOME": str(self.home), "TMPDIR": str(scripts), "PAGER": "cat", "DOTFILES_SKIP_POST_APPLY": "1",
+                    "DOTFILES_SKIP_PRE_APPLY": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+                    "PATH": os.pathsep.join([str(self.home / ".local" / "bin"), str(tools),
+                                             str(Path(CHEZMOI).parent), "/usr/bin", "/bin"])}
+        for name in BASE_FILES:
+            if early or name != EARLY:
+                self.write(self.base / name, (ROOT / name).read_text())
+        for part in (".chezmoidata", ".chezmoitemplates"):
+            shutil.copytree(ROOT / part, self.base / part)
+        for data in ROOT.glob(".chezmoidata.*"):
+            shutil.copy(data, self.base)
+        self.write(self.base / ".chezmoiignore", "setup/\ntests/\n")
+        subprocess.run(["git", "init", "-q", str(self.base)], check=True, env=self.env)
+
+        origin = tmp / "layer-origin"
+        self.write(origin / ".chezmoi.toml.tmpl", '[data]\n    note = "from the template"\n')
+        self.write(origin / "dot_dotlocal" / "zshenv", "# a made-up layer\n")
+        if fragment:
+            self.write(origin / FRAGMENT, fragment)
+        if trigger and fragment:
+            self.write(origin / "run_onchange_after_merge-claude-settings.sh.tmpl", (ROOT / TRIGGER).read_text())
+        for name, text in extra:
+            self.write(origin / name, text)
+        for command in (["init", "-q"], ["add", "-A"], ["-c", "commit.gpgsign=false", "commit", "-qm", "layer"]):
+            subprocess.run(["git", *command], cwd=origin, check=True, env=self.env)
+
+        post = self.base / "tests" / "post-apply.sh"
+        self.write(self.home / ".config" / "chezmoi" / "chezmoi.toml",
+                   f'[data]\n    overlayRepo = "{origin}"\n[hooks.apply.post]\n    command = "sh"\n'
+                   f'    args = ["{post}"]\n')
+
+    def write(self, path: Path, text: str):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def run(self, *argv, stdin=subprocess.DEVNULL, **env):
+        return subprocess.run(argv, env=self.env | env, cwd=self.home, stdin=stdin, capture_output=True,
+                              text=True, timeout=120, start_new_session=True)
+
+    def apply(self, *args, **env):
+        return self.run(CHEZMOI, "apply", *args, **env)
+
+    def safe_apply(self):
+        """The guarded apply, answered at a terminal."""
+        person, terminal = pty.openpty()
+        try:
+            os.write(person, b"y\n")
+            return self.run("sh", str(self.base / "setup" / "chezmoi-safe-apply"), stdin=terminal)
+        finally:
+            os.close(person)
+            os.close(terminal)
+
+    def granted(self) -> bool:
+        live = json.loads(self.settings.read_text())
+        return GRANT in live.get("sandbox", {}).get("filesystem", {}).get("allowWrite", [])
+
+
+def in_order(text, *parts):
+    at = [text.find(part) for part in parts]
+    assert -1 not in at and at == sorted(at), (parts, text)
+
+
+def broken_install(tmp_path, **how) -> Machine:
+    machine = Machine(tmp_path, fragment=BROKEN, **how)
+    done = machine.apply()
+    assert done.returncode != 0 and "NOT MERGED" in done.stderr, done.stderr
+    assert machine.deployed.read_text() == BROKEN
+    return machine
+
+
+def test_a_first_install_with_a_good_fragment_merges_it_and_the_next_apply_is_quiet(tmp_path):
+    machine = Machine(tmp_path)
+    done = machine.apply()
+    assert done.returncode == 0, done.stderr
+    assert machine.granted()
+    again = machine.apply()
+    assert again.returncode == 0 and "NOT MERGED" not in again.stderr, again.stderr
+
+
+def test_a_broken_fragment_names_each_command_of_the_repair_in_order(tmp_path):
+    machine = broken_install(tmp_path)
+    done = machine.apply()
+    assert done.returncode != 0
+    in_order(done.stderr, "Repair the fragment first", "`chezmoi-overlay apply`", SETTINGS_APPLY)
+
+
+def test_chezmoi_hands_its_hook_the_variable_that_says_the_layer_follows(tmp_path):
+    machine = broken_install(tmp_path)
+    done = machine.apply(DOTFILES_LAYER_FOLLOWS="1")
+    assert done.returncode == 0, done.stderr
+    assert "NOT MERGED" in done.stderr and "checked again" in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize("trigger", [True, False])
+def test_one_safe_apply_deploys_and_merges_the_repair(tmp_path, trigger):
+    machine = broken_install(tmp_path, trigger=trigger)
+    machine.write(machine.layer / FRAGMENT, GOOD)
+    done = machine.safe_apply()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "adopt-audit: clean" in done.stdout
+    assert machine.deployed.read_text() == GOOD
+    assert machine.granted()
+    assert "chezmoi-safe-apply: done." in done.stdout
+
+
+def test_a_safe_apply_that_leaves_the_settings_short_is_not_exit_0(tmp_path):
+    machine = broken_install(tmp_path)
+    done = machine.safe_apply()
+    assert done.returncode != 0, done.stdout + done.stderr
+    in_order(done.stderr, "Repair the fragment first", "`chezmoi-overlay apply`", SETTINGS_APPLY)
+    assert "chezmoi-safe-apply: done." not in done.stdout
+
+
+def test_a_base_apply_that_fails_for_another_reason_stops_before_the_layer(tmp_path):
+    machine = broken_install(tmp_path)
+    machine.write(machine.layer / FRAGMENT, GOOD)
+    machine.write(machine.base / "run_before_fail.sh", "#!/bin/sh\nexit 1\n")
+    done = machine.safe_apply()
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert machine.deployed.read_text() == BROKEN
+
+
+# --- the gate before a guarded apply ----------------------------------------------------------------
+
+FLAGGED = "UNCAPTURED  .dotlocal/claude/settings-declared"
+
+
+def repaired_after_a_broken_install(tmp_path) -> Machine:
+    """The layer's source is repaired and the deployed fragment is the broken one that chezmoi wrote."""
+    machine = broken_install(tmp_path)
+    machine.write(machine.layer / FRAGMENT, GOOD)
+    return machine
+
+
+def audit(machine, **env):
+    return machine.run("sh", str(machine.base / "setup" / "adopt-audit"), **env)
+
+
+def refused(done):
+    assert done.returncode != 0 and FLAGGED in done.stdout, done.stdout + done.stderr
+
+
+def record(machine, verb):
+    done = machine.run(str(machine.home / ".local" / "bin" / "chezmoi-overlay"), "state", verb,
+                       "--bucket=entryState", f"--key={machine.deployed}")
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def test_the_gate_passes_a_fragment_as_the_layer_last_wrote_it(tmp_path):
+    machine = repaired_after_a_broken_install(tmp_path)
+    assert "contentsSHA256" in record(machine, "get")
+    done = audit(machine)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_with_no_record_the_gate_refuses(tmp_path):
+    machine = repaired_after_a_broken_install(tmp_path)
+    record(machine, "delete")
+    refused(audit(machine))
+
+
+def test_with_a_record_that_cannot_be_read_the_gate_refuses(tmp_path):
+    """The read fails after printing the right record: the failure counts, not what was printed."""
+    machine = repaired_after_a_broken_install(tmp_path)
+    failing = tmp_path / "failing" / "chezmoi"
+    machine.write(failing, f'#!/bin/sh\nfor a; do [ "$a" != state ] || {{ "{CHEZMOI}" "$@"; exit 1; }}; done\n'
+                           f'exec "{CHEZMOI}" "$@"\n')
+    failing.chmod(0o755)
+    refused(audit(machine, PATH=f"{failing.parent}{os.pathsep}{machine.env['PATH']}"))
+
+
+def test_one_changed_byte_stops_the_gate_and_the_safe_apply(tmp_path):
+    machine = repaired_after_a_broken_install(tmp_path)
+    edited = BROKEN.replace("exit 3", "exit 4")
+    machine.deployed.write_text(edited)
+    refused(audit(machine))
+    done = machine.safe_apply()
+    assert done.returncode != 0 and FLAGGED in done.stdout, done.stdout + done.stderr
+    assert machine.deployed.read_text() == edited
+
+
+def test_a_link_in_place_of_the_fragment_is_refused(tmp_path):
+    machine = repaired_after_a_broken_install(tmp_path)
+    copy = tmp_path / "elsewhere"
+    copy.write_bytes(machine.deployed.read_bytes())
+    machine.deployed.unlink()
+    machine.deployed.symlink_to(copy)
+    refused(audit(machine))
+
+
+@pytest.mark.parametrize("folder", [".dotlocal", ".dotlocal/claude"])
+def test_a_fragment_reached_through_a_linked_folder_is_refused(tmp_path, folder):
+    machine = repaired_after_a_broken_install(tmp_path)
+    moved = tmp_path / "moved"
+    (machine.home / folder).rename(moved)
+    (machine.home / folder).symlink_to(moved)
+    refused(audit(machine))
+
+
+def test_the_gate_still_refuses_an_earlier_version_of_a_file_outside_dotlocal(tmp_path):
+    machine = Machine(tmp_path, extra=[("dot_layerfile", "first\n")])
+    assert machine.apply().returncode == 0
+    machine.write(machine.layer / "dot_layerfile", "second\n")
+    done = audit(machine)
+    assert done.returncode != 0 and "UNCAPTURED  .layerfile" in done.stdout, done.stdout + done.stderr
+
+
+def test_the_gate_does_not_look_at_modes(tmp_path):
+    machine = repaired_after_a_broken_install(tmp_path)
+    machine.deployed.chmod(0o600)
+    done = audit(machine)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def commands_under(page: str, heading: str) -> str:
+    block = re.search(re.escape(heading) + r"\n+```sh\n(.*?)```", (ROOT / page).read_text(), re.S).group(1)
+    # The pulls need a remote, which the scratch machine has none of.
+    return "\n".join(line for line in block.splitlines() if " git -- " not in line)
+
+
+def test_the_readmes_route_deploys_the_repair_and_ends_at_exit_0(tmp_path):
+    machine = broken_install(tmp_path)
+    machine.write(machine.layer / FRAGMENT, GOOD)
+    done = machine.run("sh", "-c", commands_under("README.md", "## Keeping a machine current"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert machine.granted()
+
+
+def test_the_readmes_route_ends_in_a_check_that_can_fail(tmp_path):
+    machine = broken_install(tmp_path)
+    done = machine.run("sh", "-c", commands_under("README.md", "## Keeping a machine current"))
+    assert done.returncode != 0 and "NOT MERGED" in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize("page,route", [
+    ("README.md", r"## Keeping a machine current"),
+    ("docs/reference/private-layer.md", r"On a base that is already applied"),
+    ("docs/reference/private-layer.md", r"After a `MISSING` or `PLACEHOLDER` line"),
+    ("docs/reference/starting-an-organization.md", r"Fix each `MISSING` and `PLACEHOLDER` line"),
+    ("overlay-skeleton/README.md", r"Name the remote in `overlayRepo` and apply"),
+    ("dot_claude/skills/dotfiles-update/SKILL.md", r"# 6\. Apply"),
+    ("dot_claude/skills/dotfiles-update/SKILL.md", r"chezmoi diff        # read it"),
+    ("docs/reference/architecture.md", r"pull --> apply\["),
+])
+def test_each_page_that_goes_from_base_to_layer_ends_with_the_settings_apply(page, route):
+    text = (ROOT / page).read_text()
+    after = text[re.search(route, text).end():][:700]
+    in_order(after, "chezmoi-overlay apply", "chezmoi apply ~/.claude/settings.json")
+    assert not re.search(r"chezmoi apply *&& *chezmoi-overlay", text)
+
+
+# --- an installed machine -------------------------------------------------------------------------
+
+HAND = '\n[diff]\n    exclude = ["scripts"]\n'
+
+
+def installed_without_the_early_script(tmp_path) -> Machine:
+    """A machine whose base predates the early script, with a key added by hand to the overlay's config."""
+    machine = Machine(tmp_path, fragment=None, early=False)
+    done = machine.apply()
+    assert done.returncode == 0, done.stderr
+    machine.config.write_text(machine.config.read_text() + HAND)
+    machine.write(machine.base / EARLY, (ROOT / EARLY).read_text())
+    return machine
+
+
+def test_an_installed_machine_whose_layer_has_no_fragment_is_left_alone(tmp_path):
+    machine = installed_without_the_early_script(tmp_path)
+    before = machine.config.read_bytes()
+    done = machine.apply()
+    assert done.returncode == 0, done.stderr
+    assert machine.config.read_bytes() == before
+    assert "overlay:" not in done.stdout + done.stderr, done.stdout + done.stderr
+
+
+def test_a_fragment_not_deployed_yet_arrives_and_the_config_keeps_its_hand_added_keys(tmp_path):
+    machine = installed_without_the_early_script(tmp_path)
+    machine.write(machine.layer / FRAGMENT, GOOD)
+    before = machine.config.read_bytes()
+    done = machine.apply()
+    assert done.returncode == 0, done.stderr
+    assert machine.config.read_bytes() == before
+    assert machine.deployed.read_text() == GOOD
+    assert machine.granted()
+
+
+def test_the_early_step_runs_no_script_of_the_layer(tmp_path):
+    mark = '#!/bin/sh\necho ran >> "$HOME/marks"\n'
+    machine = Machine(tmp_path, extra=[("dot_dotlocal/run_mark.sh", mark)])
+    done = machine.apply()
+    assert done.returncode == 0, done.stderr
+    assert "deployed ~/.dotlocal first" in done.stdout, done.stdout
+    assert (machine.home / "marks").read_text().splitlines() == ["ran"], "once, in the layer's full apply"
+
+
+# --- the messages and the preview -----------------------------------------------------------------
+
+def test_a_plain_string_where_the_merge_writes_a_list_is_named(tmp_path):
+    machine = Machine(tmp_path, fragment=saying({"sandbox": {"filesystem": {"allowWrite": GRANT}}}))
+    done = machine.apply()
+    assert done.returncode != 0, done.stderr
+    again = machine.apply("~/.claude/settings.json")
+    in_order(again.stderr, "writes a list at sandbox.filesystem.allowWrite", "`chezmoi-overlay apply`",
+             SETTINGS_APPLY)
+
+
+@pytest.mark.parametrize("flag,preview", [("--dry-run=true", True), ("--dry-run=false", False)])
+def test_a_dry_run_with_a_value(tmp_path, flag, preview):
+    machine = broken_install(tmp_path)
+    done = machine.apply(flag)
+    assert (done.returncode == 0) is preview, done.stderr
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))

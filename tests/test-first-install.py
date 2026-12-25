@@ -16,12 +16,15 @@ runs from a fixture repository, so that it can never start the suites of the che
 What is held:
 
 * `.chezmoi.toml.tmpl` renders for a Linux machine with no config, and keeps an existing `dpi`.
-* Where a layer is named and its settings fragment is not deployed, the script before the base's files
-  deploys the layer's ~/.dotlocal and runs no script of the layer; its failure does not fail the apply.
+* Where a layer is named, holds a settings fragment and has not deployed it, the script before the
+  base's files deploys the layer's ~/.dotlocal and excludes its scripts; its failure does not fail the
+  apply. It runs `init` only where the layer has no config yet.
 * Settings that lack a sandbox key, a deny or an ensured rule of the fragment, or a fragment that
   fails, are said on stderr after the apply, and the hook does not exit 0.
 * No layer, no fragment, complete settings, another fragment named by CLAUDE_SETTINGS_FRAGMENT, a dry
   run and a run by hand: no new message.
+
+What real chezmoi has to show is in test-layer-repair.py.
 """
 import json
 import os
@@ -90,7 +93,9 @@ home = os.environ["HOME"]
 command = [a for a in sys.argv[1:] if a in ("init", "source-path", "apply")]
 with open(home + "/calls.jsonl", "a") as log:
     log.write(json.dumps(sys.argv[sys.argv.index(command[0]):]) + "\\n")
-if command[0] == "source-path" and os.environ.get("FAKE") == "no fragment":
+if command[0] == "source-path" and os.environ.get("FAKE") in ("ignored", "broken"):
+    print("chezmoi: x: not managed" if os.environ["FAKE"] == "ignored" else "chezmoi: bad template",
+          file=sys.stderr)
     sys.exit(1)
 if command[0] == "apply" and os.environ.get("FAKE") == "fail":
     sys.exit(1)
@@ -98,12 +103,21 @@ if command[0] == "apply" and os.environ.get("FAKE") == "fail":
 
 
 def before_script(tmp_path: Path, overlay="https://host.invalid/layer.git", deployed=False,
-                  template=True, **extra):
+                  template=True, fragment="dot_dotlocal/claude/executable_settings-declared",
+                  config=False, root="", **extra):
     home = tmp_path / "home"
     layer = home / ".local" / "share" / "chezmoi-overlay"
     (layer / ".git").mkdir(parents=True)
     if template:
         (layer / ".chezmoi.toml.tmpl").write_text("")
+    if root:
+        (layer / ".chezmoiroot").write_text(root + "\n")
+    if fragment:
+        (layer / root / fragment).parent.mkdir(parents=True)
+        (layer / root / fragment).write_text("")
+    if config:
+        (home / ".config" / "chezmoi" / "overlay").mkdir(parents=True)
+        (home / ".config" / "chezmoi" / "overlay" / "chezmoi.toml").write_text("[data]\n")
     if deployed:
         (home / ".dotlocal" / "claude").mkdir(parents=True)
         (home / ".dotlocal" / "claude" / "settings-declared").write_text("")
@@ -135,8 +149,8 @@ def test_the_layers_dotlocal_is_deployed_before_the_bases_files(tmp_path, templa
     done, calls, home = before_script(tmp_path, template=template)
     assert done.returncode == 0, done.stderr
     fragment = str(home / ".dotlocal" / "claude" / "settings-declared")
-    assert calls == ([["init"]] if template else []) + [["source-path", fragment],
-                                                          ["apply", str(home / ".dotlocal")]]
+    assert calls == ([["init"]] if template else []) + [
+        ["source-path", fragment], ["apply", "--exclude=scripts", str(home / ".dotlocal")]]
     assert "is expected" in done.stdout
 
 
@@ -150,16 +164,49 @@ def test_the_script_does_nothing_and_says_nothing(tmp_path, how):
 
 @needs_chezmoi
 def test_a_layer_with_no_fragment_is_left_to_its_own_apply(tmp_path):
-    done, calls, _ = before_script(tmp_path, FAKE="no fragment")
-    assert done.returncode == 0 and done.stdout == ""
+    done, calls, home = before_script(tmp_path, fragment="")
+    assert (done.returncode, done.stdout, done.stderr, calls) == (0, "", "", [])
+    assert not (home / ".config" / "chezmoi").exists()
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("how", [
+    {"fragment": "dot_dotlocal/claude/settings-declared"},
+    {"fragment": "private_dot_dotlocal/private_claude/private_executable_settings-declared.tmpl"},
+    {"fragment": "exact_dot_dotlocal/claude/executable_settings-declared", "root": "home"},
+])
+def test_the_fragment_is_found_under_any_prefix_and_suffix(tmp_path, how):
+    _, calls, _ = before_script(tmp_path, **how)
+    assert [c[0] for c in calls] == ["init", "source-path", "apply"]
+
+
+@needs_chezmoi
+def test_a_config_that_exists_is_used_as_it_is(tmp_path):
+    done, calls, home = before_script(tmp_path, config=True)
+    assert done.returncode == 0, done.stderr
+    assert [c[0] for c in calls] == ["source-path", "apply"]
+    assert (home / ".config" / "chezmoi" / "overlay" / "chezmoi.toml").read_text() == "[data]\n"
+
+
+@needs_chezmoi
+def test_a_fragment_that_chezmoiignore_keeps_out_is_not_a_fault(tmp_path):
+    done, calls, _ = before_script(tmp_path, FAKE="ignored")
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
     assert [c[0] for c in calls] == ["init", "source-path"]
 
 
 @needs_chezmoi
-def test_a_deploy_that_fails_is_said_and_does_not_fail_the_apply(tmp_path):
-    done, _, _ = before_script(tmp_path, FAKE="fail")
+@pytest.mark.parametrize("fake", ["fail", "broken"])
+def test_a_deploy_that_fails_is_said_and_does_not_fail_the_apply(tmp_path, fake):
+    done, _, _ = before_script(tmp_path, FAKE=fake)
     assert done.returncode == 0
     assert "could not deploy" in done.stderr
+    in_order(done.stderr, "`chezmoi-overlay apply`", "`chezmoi apply ~/.claude/settings.json`")
+
+
+def in_order(text, *parts):
+    at = [text.find(part) for part in parts]
+    assert -1 not in at and at == sorted(at), (parts, text)
 
 
 # --- the check after an apply -------------------------------------------------------------------------
@@ -237,8 +284,8 @@ def test_a_fragment_that_fails_is_loud_and_says_to_repair_it_first(tmp_path):
     rig.fragment.write_text("exit 3\n")
     done = rig.hook()
     assert done.returncode != 0 and "NOT MERGED" in done.stderr
-    assert "Repair the fragment first" in done.stderr, done.stderr
-    assert done.stderr.index("Repair the fragment first") < done.stderr.index("chezmoi apply ~/.claude/settings.json")
+    in_order(done.stderr, "Repair the fragment first", "`chezmoi-overlay apply`",
+             "`chezmoi apply ~/.claude/settings.json`")
 
 
 @pytest.mark.parametrize("declared,named", [
@@ -256,6 +303,56 @@ def test_a_value_the_merge_refuses_is_named_to_be_corrected_first(tmp_path, decl
     assert done.returncode != 0 and "NOT MERGED" in done.stderr, done.stderr
     assert "The merge refuses the fragment's " + named + ": correct that first" in done.stderr, done.stderr
     assert "Edit(~/x" not in done.stderr, "a declared value can be private"
+
+
+@pytest.mark.parametrize("key", ["permissions.allow", "sandbox.excludedCommands",
+                                 "sandbox.filesystem.allowWrite", "sandbox.network.allowedDomains"])
+@pytest.mark.parametrize("value", [None, "~/x"])
+def test_no_list_where_the_merge_writes_one_is_named_as_the_thing_to_repair(tmp_path, key, value):
+    declared = value
+    for part in reversed(key.split(".")):
+        declared = {part: declared}
+    merged = ["from the base"]
+    for part in reversed(key.split(".")):
+        merged = {part: merged}
+    rig = Home(tmp_path, live=merged)
+    declare(rig, declared)
+    done = rig.hook()
+    assert done.returncode != 0 and "NOT MERGED" in done.stderr, done.stderr
+    assert "The merge writes a list at " + key + ", where the fragment holds no list" in done.stderr, done.stderr
+    in_order(done.stderr, "first, in the private layer", "`chezmoi-overlay apply`",
+             "`chezmoi apply ~/.claude/settings.json`")
+    assert "~/x" not in done.stderr, "a declared value can be private"
+
+
+@pytest.mark.parametrize("said", [{"declared": []}, {"declared": ["x"]}, {"declared": "x"},
+                                  {"declared": ""}, {"declared": 3}, {"declared": 0}, [], ["x"], "x", 3])
+def test_a_fragment_that_is_not_an_object_fails_the_check(tmp_path, said):
+    rig = Home(tmp_path, live=COMPLETE)
+    rig.fragment.write_text("cat <<'EOF'\n" + json.dumps(said) + "\nEOF\n")
+    done = rig.hook()
+    assert done.returncode != 0 and "Repair the fragment first" in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize("said", [{}, {"declared": None}, {"declared": False}, {"declared": {}}])
+def test_a_fragment_that_declares_nothing_passes(tmp_path, said):
+    rig = Home(tmp_path, live={})
+    rig.fragment.write_text("cat <<'EOF'\n" + json.dumps(said) + "\nEOF\n")
+    done = rig.hook()
+    assert done.returncode == 0 and settings_lines(done) == [], done.stderr
+
+
+def test_where_the_layers_apply_follows_the_hook_says_what_it_found_and_passes(tmp_path):
+    done = Home(tmp_path, live={"model": "kept"}).hook(DOTFILES_LAYER_FOLLOWS="1")
+    assert done.returncode == 0, done.stderr
+    assert "NOT MERGED" in done.stderr and "checked again" in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize("args", ["chezmoi apply --dry-run=false", "chezmoi apply -n=false",
+                                  "chezmoi apply --dry-run --dry-run=false"])
+def test_a_dry_run_that_is_switched_off_is_checked(tmp_path, args):
+    done = Home(tmp_path, live={"model": "kept"}).hook(args=args)
+    assert done.returncode != 0 and "NOT MERGED" in done.stderr, done.stderr
 
 
 def test_with_no_jq_the_message_says_to_install_it_first(tmp_path):
@@ -304,11 +401,12 @@ def test_the_line_before_a_first_installs_failure_quotes_the_line_that_fails():
 
 
 @pytest.mark.parametrize("case", ["no layer", "complete", "another fragment", "dry run", "-n",
-                                  "by hand"])
+                                  "--dry-run=true", "-n=true", "by hand"])
 def test_no_new_message(tmp_path, case):
     rig = Home(tmp_path, fragment=case != "no layer", live=COMPLETE if case == "complete" else {})
     how = {"another fragment": {"CLAUDE_SETTINGS_FRAGMENT": str(rig.fragment)},
            "dry run": {"args": "chezmoi apply --dry-run"}, "-n": {"args": "chezmoi apply -nv"},
+           "--dry-run=true": {"args": "chezmoi apply --dry-run=true"}, "-n=true": {"args": "chezmoi apply -n=true"},
            "by hand": {"command": ""}}.get(case, {})
     done = rig.hook(**how)
     assert done.returncode == 0, done.stderr

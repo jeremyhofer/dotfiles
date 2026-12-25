@@ -24,8 +24,8 @@ overwrites it).
 | `setup/scaffold-overlay <dir>` | Create a brand-new overlay source skeleton (self-documented) to fill in. From a checkout that is not `~/.local/share/chezmoi`, set `SKEL=<checkout>/overlay-skeleton`. |
 | `setup/overlay-doctor` | **Compliance audit**: checks an overlay has every required Tier-B (private-vocab) + Tier-C (domain) piece present and filled; fail-loud, read-only. Runnable from the base checkout alone. For a layer that is not at `~/.local/share/chezmoi-overlay`, set `OVERLAY_SRC=<dir>`. |
 | `setup/skill-page-check [checkout]` | **Skill page limit**: refuses a `SKILL.md` over 14,000 bytes, or over its own figure in the checkout's `.skill-page-limits`, a list that only shrinks. Read-only. |
-| `setup/adopt-audit` | **Pre-apply safety check**: for every path an apply would write, flags any *differing* file already deployed there that isn't yet captured in source (base or overlay). Non-zero exit = capture those first. |
-| `setup/chezmoi-safe-apply` | **Guarded apply**: runs `adopt-audit` as a gate, backs up every would-change file, shows the diff, asks to confirm, then applies base then overlay. |
+| `setup/adopt-audit` | **Pre-apply safety check**: for every path an apply would write, flags any *differing* file already deployed there that isn't yet in source (base or overlay). It also passes a regular file under `~/.dotlocal` as the overlay last wrote it. Non-zero exit = capture those first. |
+| `setup/chezmoi-safe-apply` | **Guarded apply**: runs `adopt-audit` as a gate, backs up every would-change file, shows the diff, asks to confirm, then applies base then overlay. Then it checks that the Claude settings hold what the overlay declares. |
 | `setup/brew-inventory` | Snapshot installed Homebrew formulae/casks (to seed a Brewfile). |
 | `setup/publish-check` | **Pre-publish gate**: before pushing to the publish remote (`--remote`, or `git config dotfiles.publishRemote`), checks a clean `main` already on `origin`, a fast-forward, a `CHANGELOG.md` entry for every commit that adds, deletes or renames a deployed path, the tool inventory, the skill fragment list, `context-lint` and the tests (`--skip-tests`). `--changelog-only` runs the changelog check alone, for the landing gate. It warns, without failing, when `CHANGELOG.md` is over 400 KB. Read-only; prints the push command when all pass. Exit 0 ready, 1 a check failed, 2 could not check. |
 
@@ -92,7 +92,8 @@ overlay skeleton's README shows how. `overlay-doctor` reports it as Tier H, neve
 ## Safety guarantees
 
 - **Nothing uncaptured is silently lost.** The guarded apply hard-stops if a file it would overwrite isn't already
-  captured in source, and backs up everything it does change before changing it.
+  captured in source, and backs up everything it does change before changing it. One exception: a file under
+  `~/.dotlocal` that is as the overlay last wrote it, an earlier version of the source.
 - **You always see the change first.** The diff + confirm step means no surprise overwrites.
 - **It's re-runnable.** Every tool here is idempotent; re-running after fixing what the gate flagged just continues.
 

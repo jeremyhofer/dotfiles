@@ -68,7 +68,8 @@ this order:
 6. Commit and push what you changed. Then apply both layers: step 5 of
    [Start here](private-layer.md#start-here).
 7. Run `sh setup/overlay-doctor` from the base checkout. Fix each `MISSING` and `PLACEHOLDER` line
-   in the layer, commit, and apply again: `chezmoi apply`, then `chezmoi-overlay apply`.
+   in the layer. Commit, and apply again. Run `chezmoi apply`, then `chezmoi-overlay apply`. Then run
+   `chezmoi apply ~/.claude/settings.json`. It fails while the settings lack something.
    If your layer isn't at `~/.local/share/chezmoi-overlay`, put `OVERLAY_SRC=<dir>` before the command.
 8. Create each repository on your Git host. A new, empty one needs a first commit, pushed. Do that
    before its seat starts. A README is enough, since a session's worktrees are cut from a commit. Then run

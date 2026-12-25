@@ -24,40 +24,61 @@ Everything here is optional. A machine with only the base is a working, generic 
    - On a new base, which has no `~/.config/chezmoi/chezmoi.toml`, run `chezmoi init --apply`. It asks
      for the address, applies the base, then applies the layer.
    - On a base that is already applied, set `overlayRepo` under `[data]` in that file. Then run
-     `chezmoi apply`, and after it `chezmoi-overlay apply` (`setup/chezmoi-safe-apply` does both,
-     with a diff and a confirmation).
+     `chezmoi apply`, then `chezmoi-overlay apply`, then `chezmoi apply ~/.claude/settings.json`
+     (`setup/chezmoi-safe-apply` does all three, with a diff and a confirmation).
 
-After a `MISSING` or `PLACEHOLDER` line from the doctor: edit the layer, commit, and apply again, base
-first and the layer last.
+After a `MISSING` or `PLACEHOLDER` line from the doctor: edit the layer, commit, and apply again with
+`chezmoi apply`, then `chezmoi-overlay apply`, then `chezmoi apply ~/.claude/settings.json`.
 
 Files under the private source's `dot_dotlocal/` deploy to `~/.dotlocal/`, which is where the base
 looks. Edit the private source and apply; never edit `~/.dotlocal/` directly, or the next apply
 overwrites it.
 
+The gate of `setup/chezmoi-safe-apply`, `setup/adopt-audit`, refuses to overwrite a deployed file that
+no source produces. Under `~/.dotlocal` it passes one more: a regular file whose bytes are what the
+layer's chezmoi last wrote there. That lets a repaired fragment replace the broken one. It still
+refuses a changed byte, a link, a file reached through a linked folder, and a file with no readable
+record. It compares contents, not modes.
+
 ### The second instance's config
 
 `chezmoi-overlay` runs chezmoi with the private source and a config of its own,
 `~/.config/chezmoi/overlay/chezmoi.toml`. You don't write that file. The base's apply does, in
-`run_once_after_setup-overlay.sh`, when `overlayRepo` is set. On a first install,
-`run_once_before_deploy-layer-fragment.sh` runs before the base writes a file. It does steps 1 and 2
-and deploys the layer's `~/.dotlocal`. So the base's Claude settings merge the layer's fragment at
-once.
+`run_once_after_setup-overlay.sh`, when `overlayRepo` is set. That script does three steps:
+
+1. clones `overlayRepo` to `~/.local/share/chezmoi-overlay`, unless a Git repository is there already.
+   So commit and push the layer before the base's apply, or create it at that path;
+2. writes the config: `chezmoi init` renders the layer's own `.chezmoi.toml.tmpl`;
+3. applies the private layer.
+
+Before the base writes a file, `run_once_before_deploy-layer-fragment.sh` deploys the layer's
+`~/.dotlocal`, so that the base's Claude settings merge the layer's fragment at once. It acts where
+the layer's source holds a fragment that isn't deployed. It does step 1, and step 2 only where the
+layer has no config yet: a config that exists is used as it is. It deploys with `--exclude=scripts`,
+so no `run_` script of the layer runs there. A template or a `modify_` script under `dot_dotlocal/` is
+still evaluated. Where the layer holds no fragment, it writes no config and applies nothing.
 
 A first install prints one line that is expected, from the layer's trigger:
 `merge-claude-settings: re-applying ~/.claude/settings.json failed`. The script says so before it.
 
 Every `chezmoi apply`, even of one other file, exits non-zero while `~/.claude/settings.json` lacks
 what the fragment declares. The message says the settings are `NOT MERGED` and names what is missing.
-`chezmoi apply ~/.claude/settings.json` mends it. Where that command can't, the message says what to
-repair first: a fragment that fails, a value that the merge refuses, or no `jq`. With no `python3`
-the settings aren't checked. The apply then says so in one line, and exits as it would have.
+`chezmoi apply ~/.claude/settings.json` mends it.
 
-The script that does all three steps:
+Where that command alone can't, the message says what to repair first. It can be a fragment that
+fails or prints no object. It can be a value that the merge refuses, or one that isn't a list where
+the merge writes a list. It can be a missing `jq`.
 
-1. clones `overlayRepo` to `~/.local/share/chezmoi-overlay`, unless a Git repository is there already.
-   So commit and push the layer before the base's apply, or create it at that path;
-2. writes the config: `chezmoi init` renders the layer's own `.chezmoi.toml.tmpl`;
-3. applies the private layer.
+A repair in the layer takes `chezmoi-overlay apply` and then the settings apply. A dry run is not
+checked. With no `python3` the settings aren't checked. The apply then says so in one line, and exits
+as it would have.
+
+The base's apply therefore fails while a broken fragment is deployed, even once the layer's source is
+repaired. `setup/chezmoi-safe-apply` handles that. It sets `DOTFILES_LAYER_FOLLOWS=1` for the base's
+apply alone, so the check says what it found and passes. After the layer's apply it runs
+`python3 tests/apply-suites.py settings`, which makes the same check. Where that fails, it runs
+`chezmoi apply ~/.claude/settings.json` once and checks again, and exits with that result. A command
+of your own that runs both applies does the same.
 
 From the skeleton's template the config is this, for a home folder `/home/alex`, with the skeleton's
 hook between the two parts ([Refusing `chezmoi-overlay update`](#refusing-chezmoi-overlay-update)):

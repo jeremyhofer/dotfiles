@@ -121,7 +121,11 @@ chezmoi git -- pull --ff-only
 chezmoi diff && chezmoi apply
 chezmoi-overlay git -- pull --ff-only
 chezmoi-overlay diff && chezmoi-overlay apply
+chezmoi apply ~/.claude/settings.json
 ```
+
+The last command fails while `~/.claude/settings.json` lacks what the private layer declares. Where
+`chezmoi apply` fails for that reason alone, go on: the layer's apply may carry the repair.
 
 Before applying, read [`CHANGELOG.md`](CHANGELOG.md) from the top down to your last update. It
 lists only what an adopted machine has to know, and marks **ACTION** where a private layer has to

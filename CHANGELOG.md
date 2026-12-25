@@ -30,22 +30,40 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-25 (a first install merges the private layer's Claude settings, and renders on a new Linux machine)
+## 2026-12-25 (a first install merges the layer's Claude settings, and each apply checks them; ACTION for your own command that runs both applies)
 
 - `chezmoi init` on a Linux machine with no config stopped at `map has no entry for key "dpi"`. It no
   longer does.
 - A first install left the layer's sandbox settings, grants and denies out of
   `~/.claude/settings.json`, and exited 0. The layer's `~/.dotlocal` is now deployed before the base's
-  files, by `run_once_before_deploy-layer-fragment.sh`. That script runs once on an adopted machine,
-  and does nothing where the fragment is deployed. A first install prints one expected line:
+  files, by `run_once_before_deploy-layer-fragment.sh`. A first install prints one expected line:
   `merge-claude-settings: re-applying ~/.claude/settings.json failed`. The script says so before it.
+- That script runs once on an adopted machine. It does nothing where the fragment is deployed, or
+  where the layer holds none. It keeps an overlay config that exists, and runs no `run_` script of
+  the layer.
 - **Every `chezmoi apply`, even of one other file, now exits non-zero** while the live settings lack
   what the fragment declares. That is part of its `sandbox`, `permissions` or `ensureAllow`, or all of
-  it where the fragment fails. The message says `the private layer's settings are NOT MERGED`.
-  Run `chezmoi apply ~/.claude/settings.json` and read what it says. Where that command can't mend it,
-  the message says what to repair first. That is a fragment that fails, a value that the merge
-  refuses, or no `jq`. With no `python3` nothing is checked: the apply says so in one line, and its
-  exit status stays as it was.
+  it where the fragment fails or prints no object. The message says
+  `the private layer's settings are NOT MERGED`.
+
+- Run `chezmoi apply ~/.claude/settings.json` and read what it says. Where that command alone can't
+  mend it, the message says what to repair first. It can be a fragment that fails, or a value that the
+  merge refuses. It can be a value that isn't a list where the merge writes one, or a missing `jq`.
+  After a repair in the layer, run `chezmoi-overlay apply` and then the settings apply.
+
+- With no `python3` nothing is checked. The apply says so in one line, and its exit status stays as
+  it was.
+- The routes that apply both layers now end with `chezmoi apply ~/.claude/settings.json`.
+  `setup/chezmoi-safe-apply` carries a repaired fragment through in one run.
+- So that it can, the gate `setup/adopt-audit` now passes a regular file under `~/.dotlocal` whose
+  bytes are what the layer's chezmoi last wrote there. It still refuses a changed byte, a link, a file
+  reached through a linked folder, and a file with no readable record. It compares contents, not
+  modes, as before.
+- ACTION if a command of your own runs both applies. A broken fragment fails the base's apply before
+  the layer's apply can bring the repair. Do what `setup/chezmoi-safe-apply` does. Run the
+  base's apply as `DOTFILES_LAYER_FOLLOWS=1 chezmoi apply`, then the layer's. Then run
+  `python3 "$(chezmoi source-path)/tests/apply-suites.py" settings`. Where that fails, run
+  `chezmoi apply ~/.claude/settings.json`, run the check again, and exit with its status.
 
 ## 2026-12-25 (`overlay-doctor` reports a trigger that includes a missing file, and `fleet-canonicals up` words four lines anew; ACTION where the doctor says so, and for a script that reads `up --dry-run`)
 

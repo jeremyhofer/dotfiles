@@ -11,6 +11,13 @@
 # source is "captured" and safe. On a machine already adopted (source applied), targets match source
 # so nothing is flagged. The one case it can over-flag is a pulled-but-unapplied base update on an
 # already-adopted machine — resolve by `chezmoi apply <path>` (sync it) or capture custom content.
+#
+# One file that no source produces passes too, so that the layer's repair of a broken fragment can be
+# applied: a file under ~/.dotlocal (the layer's fragments, which nobody edits there) whose bytes are
+# what the layer's chezmoi records it last wrote there. It is an earlier version of the source. It must
+# be a regular file, reached through no link between ~/.dotlocal and it. Still refused there: a changed
+# byte, a link, a file with no record or with a record that can't be read, and whatever only the base's
+# chezmoi wrote. Modes are not compared, here or above: only contents.
 set -eu
 
 # macOS sets TMPDIR WITH a trailing slash, so a naive "$_TMP/x.XXXXXX" yields a
@@ -33,6 +40,23 @@ sha() {
   else openssl dgst -sha256 | awk '{print $NF}'; fi
 }
 
+# The layer's record of what it last wrote at a path, as a hex sha256. Nothing where it has no record,
+# or where reading the record fails.
+last_written() {
+  record=$(overlay state get --bucket=entryState --key="$1" 2>/dev/null) || return 0
+  printf '%s\n' "$record" | sed -n 's/.*"contentsSHA256": *"\([0-9a-f]*\)".*/\1/p'
+}
+
+# Is $1, a path under the home, a regular file reached through no link?
+plain_file() {
+  part=$1
+  while [ "$part" != . ]; do
+    [ ! -L "$HOME/$part" ] || return 1
+    part=$(dirname "$part")
+  done
+  [ -f "$HOME/$1" ]
+}
+
 # Rel-paths of every target either instance would change (strip the 2-col status prefix).
 changed_targets() {
   chezmoi status 2>/dev/null | sed 's/^...//'
@@ -51,8 +75,13 @@ changed_targets | sort -u | while IFS= read -r rel; do
   [ -n "$cur" ] || continue
   bsrc=$(chezmoi cat "$tgt" 2>/dev/null | sha || true)
   osrc=""; have_overlay && osrc=$(overlay cat "$tgt" 2>/dev/null | sha || true)
-  if [ "$cur" = "$bsrc" ] || { [ -n "$osrc" ] && [ "$cur" = "$osrc" ]; }; then
-    :   # captured / safe (matches a source that would produce it)
+  wrote=""
+  case $rel in
+    .dotlocal/*)
+      if have_overlay && plain_file "$rel"; then wrote=$(last_written "$tgt"); fi ;;
+  esac
+  if [ "$cur" = "$bsrc" ] || { [ -n "$osrc" ] && [ "$cur" = "$osrc" ]; } || [ "$cur" = "$wrote" ]; then
+    :   # captured / safe (a source produces it, or did when chezmoi wrote it)
   else
     printf '  UNCAPTURED  %s\n' "$rel"
     printf 'x\n' >> "$marker"
@@ -81,7 +110,8 @@ if [ -s "$marker" ]; then
   cat >&2 <<'MSG'
 
 adopt-audit: an apply would DESTROY or OVERWRITE the items above.
-  - UNCAPTURED <file> : deployed content matches NEITHER base nor overlay source. Capture it into the
+  - UNCAPTURED <file> : deployed content matches NEITHER base nor overlay source (nor, for a regular
+      file under ~/.dotlocal, what the overlay last wrote there). Capture it into the
       right layer first (OVERLAY for machine/private, BASE for generic), then re-run. (If it is only a
       managed file with a pending upstream update, `chezmoi apply <path>` to sync it, then re-run.)
   - SYMLINK-DIR <dir> : chezmoi will REPLACE this symlink with a real directory and lose whatever it
