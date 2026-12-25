@@ -2589,7 +2589,10 @@ def test_resume_applies_the_launch_fragment_to_every_launch(fx, rs):
 # <project>`, run from the seat's launch directory. It never stops the start: a hold, a failure or a
 # missing tool is said on the tool's own lines and the start goes on, since a stale tree beats no seat.
 STUB_REPO = """#!/bin/sh
-printf 'fleet-repo %s (in %s)\\n' "$*" "$PWD" >> "$LEAKDIR/$REPOLOG"
+# The folder that --from names: the tool itself starts in "/".
+args=$*; from=
+while [ $# -gt 0 ]; do [ "$1" = --from ] && from=$2; shift; done
+printf 'fleet-repo %s (in %s)\\n' "${args% --from *}" "$from" >> "$LEAKDIR/$REPOLOG"
 echo "stub: held: uncommitted changes to tracked files, 1 behind"
 exit ${REPO_STUB_RC:-0}
 """

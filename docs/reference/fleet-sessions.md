@@ -489,9 +489,9 @@ run is placed by whoever can write a clone of the handoffs repository there, usu
 
 Every launch of a seat, wake and fork runs
 `fleet-repo update --batch --project <the seat's project> --skip-no-url`
-once, from the seat's launch directory, so the seat starts on the current tree. It never runs from the
-folder of whoever typed the command. `FLEET_RECORD` names the record that `fleet-canonicals` read, so
-`fleet-repo` takes no other one. When the launch directory does not exist, the update runs from the
+once, so the seat starts on the current tree. It runs from `/`, which no session can write, and names
+the seat's launch directory with `--from`. It never uses the folder of whoever typed the command. `FLEET_RECORD` names the record that `fleet-canonicals` read, so
+`fleet-repo` takes no other one. When the launch directory does not exist, `--from` names the
 deepest folder on the way to it from `FLEET_ROOT`. A declared folder may hold `..` and lie outside
 `FLEET_ROOT`. A `checkout <name>` line says which folder. Nothing is updated in three cases: no
 launch directory is declared, the record cannot be read, or `FLEET_ROOT` is no folder. The line
@@ -533,7 +533,7 @@ mid-operation, locked, detached, on another branch or diverged, and its lines (p
 `checkout <name>`) say why. `--batch` means nothing can prompt: the request queue's service has no
 one to answer one, so a key that is not loaded fails the fetch at once. The update never stops a
 start by itself. A failure, a timeout (180 s) or a missing `fleet-repo` is said, and the start goes
-on. A project whose entry has no `url` is skipped in one line, which is not a failure.
+on. A machine whose `bwrap` or `sandbox-exec` is missing or cannot start is such a failure. A project whose entry has no `url` is skipped in one line, which is not a failure.
 So is a branch that `fleet-repo clone` cut and nobody has pushed yet.
 `FLEET_REPO_CMD` names another program.
 

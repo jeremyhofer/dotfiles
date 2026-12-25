@@ -62,6 +62,8 @@ core run_onchange_install-git-hooks.sh.tmpl
 # 86 s alone and 178 s under other seats' load on 2026-12-21: it builds real hooks in a scratch home.
 slow test-pre-commit-rebuild.py
 slow test-fleet-repo.sh
+# 92 s alone on 2026-12-24: each case builds its own repositories, and two wait out a killed run.
+slow test-fleet-repo-update.py
 # seam-probe, split in two on 2026-12-06 (one suite was 83 to 131 s in the workstation's post runs of
 # 2026-12-05): alone at 8 workers, 70 s and 42 s; run together at 5 workers each, as post runs them,
 # 124 s and 118 s under another seat's load. The lifecycle half is declared slow on the loaded figure,
@@ -115,6 +117,10 @@ slow test-register-clean-start.py
 # sandbox-grants: 255 s alone on the workstation (2026-12-22), nearly every case a run of the tool.
 # Not critical: a failure stops no commit, launch or apply, and it runs in post-apply.
 slow test-sandbox-grants.py
+# local-context-sync: 770 s alone on the workstation under other work's load (2026-12-24), and over its 900 s
+# deadline in a whole run then; 419 s on the Mac. Nearly every case runs the tool, which now asks repo-read.
+# Not critical: a failure stops no commit or launch, and it runs in post-apply.
+slow test-local-context-sync.py
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are
@@ -238,8 +244,10 @@ test-fleet-canonicals-watch.py      private_dot_local/bin/executable_asks privat
 test-fleet-decl.sh                  private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_repo-read
 test-fleet-decl-seats.py            private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_repo-read
 # fleet-repo runs fleet-decl from beside itself, and git-clone-worktree runs fleet-repo the same way.
-test-fleet-repo.sh                  private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
+test-fleet-repo.sh                  private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume private_dot_local/bin/executable_repo-read tests/contain_stand_in.py
 test-fleet-repo-status.py           private_dot_local/bin/executable_fleet-repo
+test-fleet-repo-update.py           private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_worktrees-subvolume private_dot_local/bin/executable_fleet-canonicals tests/contain_stand_in.py
+test-fleet-repo-contain.py          private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_worktrees-subvolume tests/contain_stand_in.py tests/test-fleet-repo-update.py
 test-fleet-readout-unlanded.py       private_dot_local/bin/executable_fleet-readout private_dot_local/bin/executable_git-branch-gone private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_land private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_repo-read
 test-fleet-readout.py                private_dot_local/bin/executable_fleet-readout private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl dot_config/handing-over-work/forms.json tests/fixtures/fleet-readout/*
 test-git-clone-worktree.sh          private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume

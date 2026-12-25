@@ -358,6 +358,7 @@ function parseMap(mapPath, suites, hint) {
 // reason here.
 const UNCACHED = {
   'test-cache-deny-rename.py': "measures what this machine's kernel and bwrap do, which no input names",
+  'test-fleet-repo-contain.py': "shows what this machine's bwrap or sandbox-exec lets git write, or skips in a sandbox",
   'test-mise-installed.py': "checks this machine's mise, its mise configuration and files under $HOME, which no input names",
   'test-mise-strict.py': "checks this machine's mise and the drop-ins its strict setup deploys, which no input names",
 };

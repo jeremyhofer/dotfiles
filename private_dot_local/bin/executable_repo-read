@@ -53,6 +53,8 @@ the file reads as changed. The user's own ignore file is used (not by `name`), a
 Git runs from a private folder, mode 700, made for the call and removed after it: in /run/user/<uid> on
 Linux, else in ~/.local/state/repo-read, which no session is granted. A link, another user's folder or one
 open to others is refused there. Only a caller that cannot write it, as inside a sandbox, gets $TMPDIR.
+A folder's name holds the process that made it. Making one removes, from those two places, the folders whose
+process has ended, such as a killed run's. `fleet-repo update` makes its folders here too.
 
 Exit status: 0 answered, 1 no answer (the reason on stderr), 2 wrong usage, 3 no answer and the reason
 names the step that mends it (the program's own state folder, a linked info/exclude, a worktree moved by
@@ -62,6 +64,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -178,6 +181,52 @@ def find(folder):
     return top, own, common
 
 
+LEFT = re.compile(r"repo-read\.(\d+)\.")
+
+
+def lock(folder):
+    """A descriptor that holds FOLDER against sweep() for as long as any process has it, so a caller whose
+    git can outlive it passes the descriptor on to git."""
+    fd = os.open(folder, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_SH)
+    return fd
+
+
+def sweep(parent):
+    """Remove from PARENT the private folders that a run left: this user's, made by a process that has ended,
+    and held by no other (lock). No link is followed."""
+    try:
+        if not stat.S_ISDIR(os.lstat(parent).st_mode):
+            return
+        names = os.listdir(parent)
+    except OSError:
+        return
+    for name in names:
+        got = LEFT.match(name)
+        if not got:
+            continue
+        try:
+            os.kill(int(got.group(1)), 0)
+            continue
+        except ProcessLookupError:
+            pass
+        except (OSError, OverflowError):
+            continue
+        path = os.path.join(parent, name)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+        except OSError:
+            continue
+        try:
+            if os.fstat(fd).st_uid == os.getuid():
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
 def state_folder():
     """~/.local/state/repo-read, made when it is not there; None when this caller cannot write it. A folder
     that another user or a session could have set up is refused."""
@@ -219,13 +268,16 @@ def private_folder():
         except OSError:
             pass
     parent = parent or state_folder()
+    prefix = "repo-read.%d." % os.getpid()
+    sweep(os.path.join(os.path.expanduser("~"), ".local", "state", "repo-read"))
     if parent is not None:
+        sweep(parent)
         try:
-            return tempfile.mkdtemp(prefix="repo-read.", dir=parent)
+            return tempfile.mkdtemp(prefix=prefix, dir=parent)
         except OSError as e:                    # a macOS sandbox refuses the write only now
             if e.errno not in DENIED:
                 raise
-    return tempfile.mkdtemp(prefix="repo-read.")
+    return tempfile.mkdtemp(prefix=prefix)
 
 
 class Reader:

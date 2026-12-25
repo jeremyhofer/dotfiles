@@ -78,6 +78,52 @@ Entries are newest first.
 - Where git would use another ignore file than your global one, as when the repository's own config sets
   `core.excludesFile`, neither of the two counts. A file that only one of them names is saved.
 
+## 2026-12-24 (`fleet-repo update` runs nothing that a checkout's config or hooks name; some checkouts are now held)
+
+- `update`'s git runs from a private folder, never from the checkout's own config. A session launch
+  runs it. `clone` and `check` are as before.
+- Each git of `update`, with what it starts, can write only the checkout and that folder. A linked
+  worktree's can also write the main checkout's `.git`. It needs a `bwrap` that has `--bind-fd` on Linux, and
+  `sandbox-exec` on macOS. Where neither starts, such as inside a session's sandbox, every checkout is
+  held with a line that says why. Where the tool is missing, or cannot start outside a sandbox, `update`
+  also exits 1. A seat still starts, and says that the update failed.
+- `update`'s git, and all it starts, runs without mise's shim folder on its `PATH`. Empty, relative and
+  in-checkout entries go too. A program that exists only as a shim isn't found: the update that needs
+  it fails with git's error, and exit 1. On any machine, this covers a
+  global or system-wide git config that names such a program: a filter, a credential helper or a hook.
+  The same holds for an entry with a link on its way inside the checkout.
+- `update`'s git gets `/bin/sh` as `SHELL`, and no `ZDOTDIR`, `ENV` or `BASH_ENV`. So the shell that
+  ssh starts for a `Match exec` adds no shim. A zsh script, or a line that calls zsh, still reads
+  `~/.zshenv` and finds the shims.
+- `update` also exits 1 when a filter does not run or `git status` fails, and shows git's error. It shows
+  what a merge that succeeds writes, such as a configured hook's warning.
+- After a filter that isn't `required` did not run, the branch has moved and the files stay unfiltered.
+  The next update says `already up to date`. Run the command that the line names: it filters them again.
+- `update` itself writes nothing in a checkout: git or a small contained command does. A declared
+  worktree inside the checkout with a symbolic link on its way is not updated, with exit 1. Declare its
+  real path.
+- `tests/test-fleet-repo-contain.py` is never cached, and fails where the tool cannot start outside a
+  sandbox. A Linux machine needs `bwrap` installed, or its apply stops at this suite.
+- A program that git starts, such as a global filter, can write nowhere else either. ssh runs with
+  `ControlMaster=no`, and only warns when it cannot add to `known_hosts`.
+- A held or refused tree's line names the files in the way. A tree whose `HEAD` changed during the
+  fetch is held. So is a `.lfsconfig` with a `file://` address or a path. `pruneTags` in a
+  checkout's config no longer counts.
+- `fleet-canonicals` starts `fleet-repo update` from `/` and names the launch folder with `--from`.
+- The remote's address is now the manifest's `url`. A changed `origin` in a checkout, and
+  `core.sshCommand`, `url` rewrites or a credential helper set in it, no longer count for `update`.
+  Set them in your global config or the manifest.
+- A checkout is held if an update needs a hook of its own. So is one with a filter or hook that only
+  its own config sets. It gets one line, and nothing is fetched or merged. Update it with `git pull`.
+  Git LFS's hooks count only where a `.gitattributes` marks a path `lockable`.
+- A partial clone, such as a `container.filter` one, is held too.
+- No hook of a checkout or of a hooks folder runs after an update, a global `core.hooksPath` included.
+  A `hook.<name>.command` in your global config does run. No submodule is fetched, and no automatic
+  gc or maintenance runs.
+- A checkout that uses Git LFS with a `file://` or path remote is held. So is one whose config has
+  `include` or `includeIf`.
+- `fleet-repo` now needs `repo-read` beside it; the base deploys both.
+
 ## 2026-12-24 (a settings fragment that prints two JSON values counts as failed; nothing to do)
 
 - A private settings fragment must print exactly one JSON object. Before, one that printed `[]` and then

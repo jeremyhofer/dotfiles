@@ -69,6 +69,10 @@ chmod +x "$TMP/bin/fleet-repo" "$TMP/bin/fleet-decl"; export PATH="$TMP/bin:$PAT
 # file reads to it as "not Linux", so every case does nothing there whatever filesystem TMPDIR is on;
 # the subvolume arm below gives it a table of its own.
 export WORKTREES_SUBVOLUME_MOUNTINFO="$TMP/no-mount-table"
+# update runs its git inside bwrap / sandbox-exec, which cannot start inside a sandbox, and the cases here
+# log outside the checkout. So a stand-in that contains nothing: tests/test-fleet-repo-contain.py has that.
+python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import contain_stand_in as s; s.install(sys.argv[2])' \
+  "$HERE/tests" "$TMP/bin" || exit 1
 
 WS="$TMP/ws"; mkdir -p "$WS"
 
@@ -544,7 +548,7 @@ gdir=$(git -C gd rev-parse --absolute-git-dir)
 gd_push main dirty; before=$(git -C gd rev-parse HEAD); printf 'two\n' > gd/f
 FR update --project gd > "$TMP/out" 2>&1; rc=$?
 check "guard: an uncommitted change to a tracked file holds the checkout: exit 0, not moved, said why" \
-  '[ "$rc" = 0 ] && [ "$(git -C gd rev-parse HEAD)" = "$before" ] && grep -q "/gd: main held: uncommitted changes to tracked files, 1 behind" "$TMP/out"'
+  '[ "$rc" = 0 ] && [ "$(git -C gd rev-parse HEAD)" = "$before" ] && grep -q "/gd: main held: uncommitted changes to tracked files (f; a stopped update may have written them), 1 behind" "$TMP/out"'
 check "guard: ...and the change is still there" '[ "$(cat gd/f)" = two ]'
 git -C gd add f
 FR update --project gd > "$TMP/out" 2>&1; rc=$?
@@ -627,7 +631,8 @@ cat >> "$GD/mani.yaml" <<EOM
     branch: main
 EOM
 FR clone broken >/dev/null 2>&1
-git -C broken remote set-url origin "file://$TMP/nowhere.git"
+# update takes the remote's address from the record, so the record is what names a place that is not there
+sed -i.bak "s#url: $(url broken)\$#url: file://$TMP/nowhere.git#" "$GD/mani.yaml" && rm "$GD/mani.yaml.bak"
 gd_push main all
 cd "$TMP/nomani" || exit 1
 FLEET_RECORD="$GD/mani.yaml" FR update --all > "$TMP/out" 2>&1; rc=$?
@@ -649,7 +654,8 @@ exit 255
 EOS
 chmod +x "$TMP/sshstub/ssh"
 cd "$GD" || exit 1
-git -C gd remote set-url origin "ssh://git@forge.invalid/gd.git"
+cp mani.yaml "$TMP/gd-mani.yaml"
+sed -i.bak "s#url: $(url gd)\$#url: ssh://git@forge.invalid/gd.git#" mani.yaml && rm mani.yaml.bak
 : > "$TMP/ssh.log"
 SSHLOG="$TMP/ssh.log" PATH="$TMP/sshstub:$PATH" FR update --batch --project gd > "$TMP/out" 2>&1; rc=$?
 check "update --batch: ssh runs with BatchMode=yes, so it never asks for a passphrase" 'grep -q "BatchMode=yes" "$TMP/ssh.log"'
@@ -662,7 +668,7 @@ check "update without --batch: ssh runs as configured, no BatchMode added" '[ -s
 SSHLOG="$TMP/ssh.log" GIT_SSH_COMMAND="$TMP/sshstub/ssh -p 2222" FR update --batch --project gd > "$TMP/out" 2>&1
 check "update --batch: a GIT_SSH_COMMAND already set is kept, with BatchMode added to it" \
   'grep -q -- "-p 2222 -o BatchMode=yes" "$TMP/ssh.log"'
-git -C gd remote set-url origin "$(url gd)"
+cp "$TMP/gd-mani.yaml" mani.yaml
 cd "$WS" || exit 1
 
 # --- check ---------------------------------------------------------------------------------------

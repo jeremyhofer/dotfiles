@@ -58,7 +58,8 @@ class Status(unittest.TestCase):
             # The status is still read: a change to a tracked file holds the tree.
             with open(os.path.join(repo, "a"), "w") as fh:
                 fh.write("two\n")
-            self.assertEqual(tool.hold_reason(repo), "uncommitted changes to tracked files")
+            self.assertEqual(tool.hold_reason(repo),
+                             "uncommitted changes to tracked files (a; a stopped update may have written them)")
             self.assertFalse(os.path.exists(marker), "fleet-repo ran the planted program")
 
 
