@@ -11,9 +11,13 @@ Everything here is optional. A machine with only the base is a working, generic 
 
 1. `setup/scaffold-overlay <dir>` copies the stubs in [`overlay-skeleton/`](../../overlay-skeleton/)
    into a new private chezmoi source, renaming `.example` off. Its
-   [`README.md`](../../overlay-skeleton/README.md) says which stubs are required.
+   [`README.md`](../../overlay-skeleton/README.md) says which stubs are optional. It looks for the stubs
+   in `~/.local/share/chezmoi`. From a base checkout anywhere else, name them:
+   `SKEL=<checkout>/overlay-skeleton sh setup/scaffold-overlay <dir>`.
 2. Fill in each stub. A required one carries a `FIXME(overlay-doctor)` line until it is real.
 3. Run `setup/overlay-doctor` from the base checkout: it fails until every required piece is filled.
+   It reads the layer at `~/.local/share/chezmoi-overlay`. For a layer anywhere else, run
+   `OVERLAY_SRC=<dir> sh setup/overlay-doctor`.
 4. Point the base at the private source with `overlayRepo` (next section), then apply both, base
    first and the private layer last, so its files land last: `chezmoi apply`, then
    `chezmoi-overlay apply` (`setup/chezmoi-safe-apply` does both, with a diff and a confirmation).
@@ -21,6 +25,30 @@ Everything here is optional. A machine with only the base is a working, generic 
 Files under the private source's `dot_dotlocal/` deploy to `~/.dotlocal/`, which is where the base
 looks. Edit the private source and apply; never edit `~/.dotlocal/` directly, or the next apply
 overwrites it.
+
+### The second instance's config
+
+`chezmoi-overlay` runs chezmoi with the private source and a config of its own,
+`~/.config/chezmoi/overlay/chezmoi.toml`. You don't write that file. The base's apply does, in
+`run_once_after_setup-overlay.sh`, when `overlayRepo` is set. That script:
+
+1. clones `overlayRepo` to `~/.local/share/chezmoi-overlay`, unless a Git repository is there already.
+   So commit and push the layer before the base's apply, or create it at that path;
+2. writes the config: `chezmoi init` renders the layer's own `.chezmoi.toml.tmpl`;
+3. applies the private layer.
+
+From the skeleton's template the config is this, for a home folder `/home/alex`, with the skeleton's
+hook between the two parts ([Refusing `chezmoi-overlay update`](#refusing-chezmoi-overlay-update)):
+
+```toml
+sourceDir = "/home/alex/.local/share/chezmoi-overlay"
+destDir   = "/home/alex"
+
+[data]
+```
+
+`[data]` holds only the values that the layer's own templates read, and may be empty. `domain` and
+`overlayRepo` go in the base's config (next section), not in this one.
 
 ## Machine data (chezmoi `[data]`)
 
@@ -193,6 +221,27 @@ needs different.
 `~/.dotlocal/allowed_signers` (stub in the skeleton) lets `git log --show-signature` verify the
 domain's signatures. The commit hooks, and how to switch any of them off from this file, are in
 [`architecture.md`](architecture.md#switching-a-hook-off).
+
+### The signing key: `ensure-keys`
+
+A commit that Git signs with an SSH key needs that key at once. If the key has a passphrase that
+no one is there to type, the commit fails. It works when the ssh agent already holds the key. `ensure-keys` is
+the domain's own script that loads it. The skeleton has a stub,
+`private_dot_local/bin/executable_ensure-keys`, which deploys to `~/.local/bin/ensure-keys`.
+
+- **When it is needed:** `overlay-doctor` requires it, filled, where `dot_dotlocal/gitconfig` has
+  `gpgsign = true`.
+- **On a domain that doesn't sign:** set `gpgsign = false` there, and delete the stub.
+- **What runs it:** nothing in the base. Run it yourself before you commit, or from a login file of
+  the layer. The doctor checks only that the file is there and has no `FIXME` line. So the next three
+  points are what the stub does, and no tool enforces them.
+- **What it does:** it loads the signing key into the agent, and does nothing when the key is loaded.
+- **What it returns:** exit 0 when the key is in the agent, and another status when it is not.
+- **What it prints:** nothing on standard output, so that a program that reads a command's output
+  never reads a line of this script.
+
+The stub uses `ssh-add`, which asks for the passphrase. Replace that where the key comes from a vault
+or a hardware device. To check it, run `~/.local/bin/ensure-keys && ssh-add -l`: the list shows the key.
 
 ## tmux
 
@@ -1168,6 +1217,34 @@ on the machine's last apply, and it exits 1 on a missing or non-hashing trigger.
 layer's repository, runs it on every commit through `run-repo-gates`. Without it nothing runs Tier T
 unasked: until 2026-11-18 the doctor would have reported a missing mise trigger, and nobody ran
 it while a generated mise config went stale on two machines.
+
+**A trigger that includes a missing file stops the apply,** because chezmoi can't render it.
+`overlay-doctor` reports each `run_` template whose `include "<file>"` names a file the layer doesn't
+have. For a file that may be absent, put the include behind `stat`, as the skeleton's worktrunk trigger
+does for `dot_dotlocal/worktrunk.toml`.
+
+## Reasons to stay private: `PRIVATE-REASONS`
+
+A file that the layer deploys either needs to be private, or could move to the base. The optional file
+`PRIVATE-REASONS`, at the root of the private source, records why each one is private. One line for
+each file or group of files: the path, the reason and a note, with a tab between them.
+
+```text
+# path under the home folder	reason	why
+.dotlocal/gitconfig	identity	name and signing key
+.dotlocal/ssh/*	infra	the hosts of this domain
+Devel/mani.yaml	domain-program	the list of projects
+```
+
+- The path is where the file deploys, relative to the home folder, without `.tmpl`. `*` matches any
+  characters, `/` included. The first line that matches a file counts.
+- The reason is one of `secrets`, `identity`, `infra`, `domain-program` and `domain-context`.
+- A line that starts with `#` is a comment. End the last line with a newline, or it is not read.
+- List `PRIVATE-REASONS` in the layer's `.chezmoiignore`, so that it doesn't deploy. The skeleton's
+  has it.
+
+`overlay-doctor` (Tier P) prints `UNREASONED` for a file that no line matches, and `BADREASON` for
+another reason. Both are advice and never fail the run.
 
 ## Sandbox route scan: `~/.dotlocal/sandbox-route-scan/expected`
 

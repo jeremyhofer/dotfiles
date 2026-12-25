@@ -505,7 +505,8 @@ def snapshot_taken() -> str:
 def snapshot_gate(verb: str) -> None:
     if not os.path.exists(SNAPSHOT_FILE):
         die("%s: no session snapshot (%s), so a seat this session cannot see could be reported absent; "
-            "refusing. Is the snapshot timer running? machine-log state "
+            "refusing. To take one now, run `fleet-canonicals snapshot` in a terminal, outside any sandbox. "
+            "Is the snapshot timer running? machine-log state "
             "fleet-canonicals-snapshot.timer (%s; macOS: the local.dotfiles.fleet-canonicals-snapshot "
             "LaunchAgent)" % (verb, SNAPSHOT_FILE, MACHINE_LOG_HINT))
     taken = snapshot_taken()
@@ -520,7 +521,8 @@ def snapshot_gate(verb: str) -> None:
         fresh = False
     if not fresh:
         die("%s: the session snapshot is %ds old (snapshot-max-age %ss), so it may no longer describe "
-            "the sessions; refusing. Is the snapshot timer running? machine-log state "
+            "the sessions; refusing. To take one now, run `fleet-canonicals snapshot` in a terminal, outside any "
+            "sandbox. Is the snapshot timer running? machine-log state "
             "fleet-canonicals-snapshot.timer (%s; macOS: launchctl print "
             "gui/$(id -u)/local.dotfiles.fleet-canonicals-snapshot)" % (verb, age, SNAPSHOT_MAX_AGE, MACHINE_LOG_HINT))
 
@@ -5772,9 +5774,13 @@ def handoff_next_step(name: str) -> str:
             if not n.startswith(".") and fnmatch.fnmatchcase(n, pat) and os.path.isfile(c):
                 count += 1
                 one = c
+    first = ""      # `up` refuses a seat that never ran on what `handoff --set` records; `init` refuses one that did
+    if not transcript_under_launch_dir(name):
+        first = ("  If the seat has never run, write its kickoff and record that instead:\n"
+                 "      fleet-canonicals init --handoff <kickoff> %s\n" % name)
     if count == 1:
         return ("  Next step, if this is the handoff for its last sitting (the only file naming %s):\n"
-                "      fleet-canonicals handoff %s --set %s\n" % (name, name, one))
+                "      fleet-canonicals handoff %s --set %s\n%s" % (name, name, one, first))
     text = ("  Next step: record the handoff it should read, then retry:\n"
             "      fleet-canonicals handoff %s --set <path-to-handoff>\n" % name)
     if count == 0:
@@ -5782,7 +5788,7 @@ def handoff_next_step(name: str) -> str:
     else:
         text += "  (%s handoff files carry %s in their names in:%s; choose the one for its last sitting)\n" % (
             count, name, where)
-    return text
+    return text + first
 
 
 def fnmatch_escape(s: str) -> str:
@@ -6216,6 +6222,15 @@ def record_bg_isolation(name: str):
     if value not in BG_ISOLATION:
         return None, "canonicalBgIsolation %s of %s must be %s" % (value, name, " or ".join(BG_ISOLATION))
     return value, None
+
+
+def say_would_start(name: str, script) -> None:
+    """A dry run's line for a seat it would start, and the background isolation where the record sets one:
+    `access` does not print that, since it is no grant."""
+    out("would start %-20s %s\n" % (name, script))
+    isolation = record_bg_isolation(name)[0]
+    if isolation is not None:
+        out("  background isolation %s (canonicalBgIsolation in the fleet record)\n" % isolation)
 
 
 def with_request_grants(name: str, seat: dict, root: str):
@@ -8508,7 +8523,7 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             refused = 1
             continue
         if dry == 1:
-            out("would start %-20s %s\n" % (name, script))
+            say_would_start(name, script)
             if ctx.text:
                 out("  seat lines %s (%d characters)\n" % (ctx.role, len(ctx.text)))
             fragment = read_launch_env()[0]
@@ -8548,7 +8563,8 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
         err("REFUSED %-24s not started: the sessions list names it or cannot be read, or the fleet record no "
             "longer declares it for this machine\n" % wanted.strip())
         refused = 1
-    out("started %s\n" % started)
+    # A dry run says `would start` only where something would: that phrase is what a reader looks for.
+    out("%s %s\n" % ("would start" if dry and started else "started", started))
     return refused | failed
 
 
@@ -8739,7 +8755,7 @@ def cmd_init(args: list) -> int:
             refuse_unlaunchable_init(name)
         out("would init %-21s first-launch handoff in %s\n" % (name, stub_dir()))
         if up != 0:
-            out("would start %-20s %s\n" % (name, launch_desc(name)))
+            say_would_start(name, launch_desc(name))
         return 0
     # A start's one update, after every refusal above, so a refused `init` moves nothing. The update can
     # change or remove the kickoff, so it is checked again.
@@ -9032,7 +9048,7 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
         handoff_gate(name, everything if everything is not None else [], stub_set, stub_text, "refresh",
                      force_set, force_text, dry)
         if dry == 1:
-            out("would start %-20s %s\n" % (name, script))
+            say_would_start(name, script)
             out("refresh: dry run -- nothing to stop, nothing started\n")
             return 0
         return run_up_gated(name)
@@ -9098,7 +9114,7 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
             return 1
         if stub_set == 1:
             handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
-        out("would start %-20s %s\n" % (name, script))
+        say_would_start(name, script)
         out("refresh: dry run -- nothing stopped, nothing started\n")
         return 0
 

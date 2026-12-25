@@ -998,6 +998,31 @@ def trigger(trig, why, *inputs):
         note("OK          Tier T: %s" % trig)
 
 
+def missing_includes():
+    """A template script whose `include "<file>"` names a file this layer does not have does not render,
+    and chezmoi then stops the apply. An include whose path a `stat` in the same script tests is a guarded
+    one and passes. Only literal paths are read; one built from data is left alone."""
+    for top, dirs, files in os.walk(OSRC):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") or d == ".chezmoiscripts")
+        for n in sorted(files):
+            if not (n.startswith("run_") and n.endswith(".tmpl")):
+                continue
+            text = re.sub(r"\{\{-?\s*/\*.*?\*/\s*-?\}\}", "", read_text(top + "/" + n) or "", flags=re.S)
+            actions = re.findall(r"\{\{(.*?)\}\}", text, re.S)
+            tested, seen = set(), set()
+            for a in actions:
+                if re.search(r"\bstat\b", a):
+                    parts = re.findall(r'"([^"]*)"', a)
+                    tested.update(parts + ["/".join(parts)])
+            for inp in (i for a in actions for i in re.findall(r'\binclude\s+"([^"]+)"', a)):
+                if inp in seen or inp in tested or os.path.exists(os.path.join(OSRC, inp)):
+                    continue
+                seen.add(inp)
+                miss("%s includes %s, which this layer does not have, so chezmoi cannot render it and the apply "
+                     "stops: add the file, or delete the line that includes it"
+                     % (os.path.relpath(top + "/" + n, OSRC), inp))
+
+
 def tier_t():
     """Tier T, a function so --triggers can run it alone: triggers. The base re-runs its generators
     only when ITS inputs change. An input this layer ships (the manifest, a settings fragment, a
@@ -1040,6 +1065,7 @@ def tier_t():
     if has("dot_dotlocal/skill-externals.yaml"):
         trigger("run_onchange_after_sync-skill-externals.sh.tmpl",
                 "the skill list is installed by skill-externals-sync", "dot_dotlocal/skill-externals.yaml")
+    missing_includes()
     # Opt-in and advisory: the gate installs a .git/hooks/pre-commit in this source repo, which some
     # machines may not run custom hooks for.
     if isf(OSRC + "/tests/run-all.sh") and not any(
@@ -1682,7 +1708,8 @@ def run(argv):
     if mode == "triggers":
         tier_t()
         if fail != 0:
-            err("overlay-doctor --triggers: a trigger is missing or does not hash its input (above)\n")
+            err("overlay-doctor --triggers: a trigger is missing, does not hash its input, or includes a "
+                "missing file (above)\n")
             raise Exit(1)
         out("overlay-doctor --triggers: every input the layer ships has its trigger.\n")
         raise Exit(0)
@@ -1709,8 +1736,9 @@ def run(argv):
     require("dot_config/nvim/spell/private.utf-8.add", "private spell tier (may be empty)")
     # ensure-keys required only where this domain actually signs.
     if isf(gitconfig) and file_has(gitconfig, r"gpgsign" + SP + r"*=" + SP + r"*true"):
-        if not isf(OSRC + "/private_dot_local/bin/executable_ensure-keys"):
-            miss("private_dot_local/bin/executable_ensure-keys (gpgsign=true needs the signing-key preload)")
+        require("private_dot_local/bin/executable_ensure-keys",
+                "gpgsign = true needs it to load the signing key; a machine that doesn't sign sets gpgsign = false: "
+                "docs/reference/private-layer.md, \"The signing key: ensure-keys\"")
 
     # --- Tier C: domain-specific ---
     require("dot_dotlocal/Brewfile.role", "role Brewfile (private additions; the base self-includes it)")

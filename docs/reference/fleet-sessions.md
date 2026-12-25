@@ -361,7 +361,8 @@ and every launch read the entry with them.
 
 A seat's `canonicalBgIsolation` (`none` or `worktree`) goes into the same settings as
 `worktree.bgIsolation`, over the launch file's value; the file's other `worktree` keys stay. It is no grant, so
-`access` does not print it, but `access` refuses a value that a launch would refuse.
+`access` does not print it, but `access` refuses a value that a launch would refuse. A dry run prints it:
+`fleet-canonicals up --dry-run <name>` has a line `background isolation` where the record sets one.
 
 `fleet-canonicals access <name>` prints this for any declared seat, from the same function the launch uses:
 the writable folders, what is refused in each way, the commands outside the sandbox, the network hosts and the
@@ -1389,11 +1390,13 @@ earlier one.
 
    Check that `fleet-canonicals handoff <name>` prints a path under `stub-handoffs/`, and that
    `fleet-canonicals up --dry-run <name>` prints `would start`, not `REFUSED`.
-8. **First `status`.** Check: one `<name> MISSING` line per canonical declared for this machine (a
+8. **First `status`.** It needs a session snapshot: do step 11 first. If you can't, run
+   `fleet-canonicals snapshot` from a terminal right before each `status` and `up`.
+   Check: one `<name> MISSING` line per canonical declared for this machine (a
    canonical set not to autostart reads `off (on demand)` and does not count), exit 1. A canonical with no line has a `canonicalMachines` that does not match `hostname`; exit 2
    (`could not run: claude agents --json`) is step 1.
 9. **First `up`,** from a terminal. `fleet-canonicals up --dry-run` prints `would start <name>
-   <dir> (<model>)` for each; a `REFUSED` line is an incomplete declaration or a missing handoff
+   <dir> (<model>)` for each. Its last line is `would start <n>`. A `REFUSED` line is an incomplete declaration or a missing handoff
    (step 7), and says which. Then `fleet-canonicals up` prints `starting` lines and `started <n>`
    and exits 0; a `FAILED <name> launch exited <n>` line is the launch itself failing, often a
    sandboxed `up` (see "Sandbox and permissions"). Check: `fleet-canonicals status`

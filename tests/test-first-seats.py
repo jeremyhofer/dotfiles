@@ -33,6 +33,7 @@ BIN = ROOT / "private_dot_local" / "bin"
 SKELETON = ROOT / "overlay-skeleton"
 PAGE = ROOT / "docs" / "reference" / "starting-an-organization.md"
 DOCTOR = ROOT / "setup" / "overlay-doctor"
+CHEZMOI = shutil.which("chezmoi")       # the real one: a World puts a stand-in that fails first on its PATH
 SEAT_LINES = ROOT / "private_dot_local" / "share" / "fleet-canonicals" / "seat-lines.md"
 SEATS = {  # seat: (its launch directory under ~/Devel, a line only its own role lines hold)
     "director-canonical": ("internal/coordination", "`director-canonical`, the director."),
@@ -207,9 +208,15 @@ class World:
                 text = f.read_text()
                 if "FIXME(overlay-doctor)" in text:
                     f.write_text("".join(l for l in text.splitlines(keepends=True) if "FIXME(overlay-doctor)" not in l))
-        # The stub signs commits, which also needs a key preload that no skeleton ships.
-        gitconfig = self.layer / "dot_dotlocal" / "gitconfig"
-        gitconfig.write_text(gitconfig.read_text().replace("gpgsign = true", "gpgsign = false"))
+
+    def render(self, template):
+        """What the real chezmoi makes of TEMPLATE, a file of the layer: rendered only, nothing is applied."""
+        config = self.top / "chezmoi.toml"
+        config.write_text("[data]\n")
+        init = ["--init"] if template.name == ".chezmoi.toml.tmpl" else []
+        return self.run(CHEZMOI, "--config", str(config), "--source", str(self.layer), "--destination", str(self.home),
+                        "--cache", str(self.top / "cache"), "--persistent-state", str(self.top / "state.boltdb"),
+                        "execute-template", *init, "--file", str(template))
 
     def run(self, program, *args, env=None):
         return subprocess.run([str(program), *args], env=dict(self.env, **(env or {})), stdin=subprocess.DEVNULL,
@@ -276,6 +283,125 @@ def test_up_dry_run_composes_the_seats_launch(filled, seat):
     assert r.returncode == 0, r.stdout
     assert "would start" in r.stdout and seat in r.stdout and "REFUSED" not in r.stdout, r.stdout
     assert "claude-opus-" in r.stdout, r.stdout
+    assert r.stdout.splitlines()[-1] == "would start 1" and "started" not in r.stdout, r.stdout
+    assert "background isolation" not in r.stdout, r.stdout         # the record sets none
+
+
+def test_up_dry_run_names_the_background_isolation_the_record_sets(filled):
+    record = filled.devel / "mani.yaml"
+    line = "    canonical: widget-canonical\n"
+    text = record.read_text()
+    assert line in text
+    record.write_text(text.replace(line, line + "    canonicalBgIsolation: none\n"))
+    r = filled.canonicals("up", "--dry-run", "widget-canonical")
+    assert r.returncode == 0 and "\n  background isolation none " in r.stdout, r.stdout
+    r = filled.canonicals("up", "--dry-run", "director-canonical")
+    assert r.returncode == 0 and "background isolation" not in r.stdout, r.stdout
+
+
+def test_a_dry_run_that_would_start_nothing_does_not_say_would_start(filled):
+    (filled.home / ".local" / "state" / "fleet-canonicals" / "widget-canonical.handoff").unlink()
+    r = filled.canonicals("up", "--dry-run", "widget-canonical")
+    assert r.returncode != 0 and "would start" not in r.stdout and r.stdout.splitlines()[-1] == "started 0", r.stdout
+
+
+def test_up_names_init_handoff_for_a_seat_with_no_handoff_that_never_ran(filled):
+    (filled.home / ".local" / "state" / "fleet-canonicals" / "widget-canonical.handoff").unlink()
+    r = filled.canonicals("up", "--dry-run", "widget-canonical")
+    assert "fleet-canonicals init --handoff <kickoff> widget-canonical" in r.stdout, r.stdout
+    note = filled.devel / "internal" / "coordination" / "handoffs" / "widget-canonical.md"
+    r = filled.canonicals("init", "--handoff", str(note), "widget-canonical")
+    assert r.returncode == 0, r.stdout
+    r = filled.canonicals("up", "--dry-run", "widget-canonical")
+    assert r.returncode == 0, r.stdout
+
+
+def test_a_missing_or_stale_snapshot_names_the_command_that_takes_one(filled):
+    snapshot = filled.top / "sessions.json"
+    for prepare in (lambda: snapshot.write_text('{"version": 1, "takenAt": 1, "seats": {}}\n'), snapshot.unlink):
+        prepare()
+        for verb in (("status",), ("up", "--dry-run", "widget-canonical")):
+            r = filled.canonicals(*verb)
+            assert r.returncode == 2 and "`fleet-canonicals snapshot`" in r.stdout, r.stdout
+            assert "fleet-canonicals-snapshot.timer" in r.stdout, r.stdout
+
+
+def test_the_pages_kickoff_step_records_a_handoff_that_up_takes(filled):
+    (filled.home / ".local" / "state" / "fleet-canonicals" / "widget-canonical.handoff").unlink()
+    filled.env.update({"GIT_%s_%s" % (who, what): "seat@example.com" for who in ("AUTHOR", "COMMITTER")
+                       for what in ("NAME", "EMAIL")})
+    coordination = filled.devel / "internal" / "coordination"
+    assert filled.run("git", "init", "-q", str(coordination)).returncode == 0
+    r = filled.run("/bin/sh", "-ec", page_block("init --handoff"))
+    assert r.returncode == 0, r.stdout
+    r = filled.canonicals("up", "--dry-run", "widget-canonical")
+    assert r.returncode == 0 and r.stdout.splitlines()[-1] == "would start 1", r.stdout
+
+
+ENSURE_KEYS = "private_dot_local/bin/executable_ensure-keys"
+
+
+@pytest.mark.parametrize("loaded,adds,rc", [(True, None, 0), (False, 0, 0), (False, 1, 1)])
+def test_the_ensure_keys_stub_loads_the_key_only_when_it_is_not_loaded(scaffolded, loaded, adds, rc):
+    # Stand-ins only: no key and no agent is touched.
+    w = scaffolded
+    for name, text in (("ssh-keygen", "echo '256 SHA256:abc me (ED25519)'\n"),
+                       ("ssh-add", '[ "$1" = -l ] && { echo "256 SHA256:%s me (ED25519)"; exit 0; }\n'
+                                   'echo "$1" >> "$FIXTURE/added"; echo asked; exit %s\n' % ("abc" if loaded else "abcd", adds))):
+        (w.top / "bin" / name).write_text("#!/bin/sh\n" + text)
+        (w.top / "bin" / name).chmod(0o755)
+    r = subprocess.run(["sh", str(w.layer / ENSURE_KEYS)], env=w.env, capture_output=True, text=True)
+    assert (r.returncode, r.stdout) == (rc, ""), r
+    assert (w.top / "added").exists() == (not loaded)
+
+
+def test_the_ensure_keys_stub_fails_without_the_key(scaffolded):
+    w = scaffolded
+    (w.top / "bin" / "ssh-keygen").write_text("#!/bin/sh\nexit 255\n")
+    (w.top / "bin" / "ssh-keygen").chmod(0o755)
+    r = subprocess.run(["sh", str(w.layer / ENSURE_KEYS)], env=w.env, capture_output=True, text=True)
+    assert r.returncode != 0 and r.stdout == "", r
+
+
+def test_the_stubs_the_readme_calls_optional_can_go(scaffolded):
+    w = scaffolded
+    w.fill_required()
+    gitconfig = w.layer / "dot_dotlocal" / "gitconfig"
+    gitconfig.write_text(gitconfig.read_text().replace("gpgsign = true", "gpgsign = false"))
+    listed = (w.layer / "README.md").read_text().split("These stubs are optional.")[1].split("\n\n")[1]
+    paths = [p for item in listed.split("\n- ") for p in re.findall(r"`([^` ]+)`", item.split(":")[0])]
+    assert len(paths) == 8 and ENSURE_KEYS in paths, paths
+    for p in paths:
+        target = w.layer / p
+        assert target.exists(), p
+        shutil.rmtree(target) if target.is_dir() else target.unlink()
+    r = w.doctor()
+    assert r.returncode == 0, r.stdout
+
+
+def test_the_page_enables_the_snapshot_before_the_first_status_and_up():
+    text = PAGE.read_text()
+    snapshot = text.index("fleet-canonicals snapshot")
+    for later in ("fleet-canonicals up ", "fleet-canonicals status"):
+        assert snapshot < text.index(later), later
+    assert "steps 1 to 7, step 11, step 8" in text
+
+
+@pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
+def test_a_layer_with_each_mark_filled_and_nothing_deleted_renders(scaffolded):
+    w = scaffolded
+    w.fill()
+    w.fill_required()
+    templates = sorted(w.layer.rglob("*.tmpl"))
+    assert len(templates) >= 6, templates
+    for t in templates:
+        r = w.render(t)
+        assert r.returncode == 0, "%s: %s" % (t.name, r.stdout)
+    trigger = w.layer / "run_onchange_after_generate-worktrunk-config.sh.tmpl"
+    before = w.render(trigger).stdout
+    (w.layer / "dot_dotlocal" / "worktrunk.toml").write_text("# a fragment\n")
+    after = w.render(trigger)
+    assert after.returncode == 0 and after.stdout != before, "the trigger does not follow the fragment"
 
 
 @pytest.mark.parametrize("seat", SEATS)
@@ -323,7 +449,8 @@ def test_the_director_and_the_project_seat_stand_alone(filled):
     r = filled.decl("--check")
     assert r.returncode == 0, r.stdout
     r = filled.canonicals("up", "--dry-run")
-    assert r.returncode == 0 and r.stdout.count("would start") == 2, r.stdout
+    assert r.returncode == 0 and r.stdout.count("would start ") == 3, r.stdout
+    assert r.stdout.splitlines()[-1] == "would start 2", r.stdout
 
 
 def test_the_program_manager_is_refused_without_a_builder(filled):

@@ -21,8 +21,8 @@ overwrites it).
 | Tool | What it does |
 |------|--------------|
 | `../bootstrap-mac.sh` | macOS entry point: foundation → `brew bundle` → default Node (fnm, or `mise install` on a machine whose chezmoi config sets `miseActive = true`) → **guarded apply** → overlay bootstrap stages. Re-runnable; `sh bootstrap-mac.sh node` (any of `foundation bundle node chezmoi bootstrapd`) runs only the stages named. |
-| `setup/scaffold-overlay <dir>` | Create a brand-new overlay source skeleton (self-documented) to fill in. |
-| `setup/overlay-doctor` | **Compliance audit**: checks an overlay has every required Tier-B (private-vocab) + Tier-C (domain) piece present and filled; fail-loud, read-only. Runnable from the base checkout alone. |
+| `setup/scaffold-overlay <dir>` | Create a brand-new overlay source skeleton (self-documented) to fill in. From a checkout that is not `~/.local/share/chezmoi`, set `SKEL=<checkout>/overlay-skeleton`. |
+| `setup/overlay-doctor` | **Compliance audit**: checks an overlay has every required Tier-B (private-vocab) + Tier-C (domain) piece present and filled; fail-loud, read-only. Runnable from the base checkout alone. For a layer that is not at `~/.local/share/chezmoi-overlay`, set `OVERLAY_SRC=<dir>`. |
 | `setup/skill-page-check [checkout]` | **Skill page limit**: refuses a `SKILL.md` over 14,000 bytes, or over its own figure in the checkout's `.skill-page-limits`, a list that only shrinks. Read-only. |
 | `setup/adopt-audit` | **Pre-apply safety check**: for every path an apply would write, flags any *differing* file already deployed there that isn't yet captured in source (base or overlay). Non-zero exit = capture those first. |
 | `setup/chezmoi-safe-apply` | **Guarded apply**: runs `adopt-audit` as a gate, backs up every would-change file, shows the diff, asks to confirm, then applies base then overlay. |
@@ -52,8 +52,10 @@ steps 2–3, then re-run and it proceeds. Steps 2–3 need your judgment (and ar
 1. **Foundation** — `sh bootstrap-mac.sh` (installs/verifies CLT + Homebrew, or only verifies them where
    the machine sets `installFoundation = false`; runs `brew bundle`, sets a default Node). No `$HOME` config is touched yet.
 2. **Scaffold the overlay** *(only if this domain has no overlay yet)* —
-   `sh setup/scaffold-overlay ~/.local/share/chezmoi-overlay`, then fill in the skeleton, `git init` it, add
-   **your private overlay remote**, and write its chezmoi config (with the right `domain`). *(If the overlay
+   `sh setup/scaffold-overlay ~/.local/share/chezmoi-overlay`, then fill in the skeleton. `git init` it, add
+   **your private overlay remote**, commit and push. Give the base that remote as `overlayRepo`, with the right
+   `domain`. The base's apply then writes the overlay's own chezmoi config
+   ([where and what](../docs/reference/private-layer.md#the-second-instances-config)). *(If the overlay
    already exists — e.g. cloned from your remote — skip this and just ensure it's present.)*
 3. **Populate the overlay** — capture each piece of pre-existing, machine/domain-specific or private config into
    the overlay source (generic, shareable config belongs in the base instead — but that's upstream, changed rarely).

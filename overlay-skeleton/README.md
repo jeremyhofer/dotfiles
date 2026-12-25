@@ -18,26 +18,47 @@ non-publishable config on top of the public `dotfiles` base.
 `Brewfile.role` holds ONLY this domain's additions — the base Brewfile includes it (never
 `instance_eval` the base from the role file; that inverted shape double-evaluates).
 
-Every seam, with its format and an example: the base's `docs/reference/private-layer.md`. Optional
-stubs: `dot_dotlocal/skill-externals.yaml` with `run_onchange_after_sync-skill-externals.sh.tmpl`
-(skills installed from this domain's own repositories); delete both if the domain has none.
+Every seam, with its format and an example: the base's `docs/reference/private-layer.md`.
+
+These stubs are optional. Keep one, or delete it with everything on its line:
+
+- `dot_dotlocal/skill-externals.yaml` and `run_onchange_after_sync-skill-externals.sh.tmpl`: skills
+  installed from this domain's own repositories.
+- `dot_dotlocal/claude/executable_settings-declared` and
+  `run_onchange_after_merge-claude-settings.sh.tmpl`: this domain's Claude Code settings.
+- `dot_dotlocal/claude/CLAUDE.md`: this domain's own rules for every Claude Code session.
+- `dot_dotlocal/claude/seats/` and `dot_config/fleet-canonicals/`: only for long-running seats.
+- `private_dot_local/bin/executable_ensure-keys`: it loads the commit-signing key. It is required
+  while `dot_dotlocal/gitconfig` has `gpgsign = true`. If this domain doesn't sign, set that to
+  `false` and delete the stub. What it must do: `docs/reference/private-layer.md`, "The signing key:
+  `ensure-keys`".
+
+`dot_dotlocal/bootstrap.d/50-example.sh` is an example, but `overlay-doctor` requires at least one
+stage there. Replace it with a stage of your own, or keep it: it only prints a line.
 
 `Devel/mani.yaml.tmpl` holds a first organization of four long-running seats, commented out, and
 `dot_dotlocal/claude/seats/duties/` a duties stub for each. Both do nothing until you take them: the
 base's `docs/reference/starting-an-organization.md`.
 
 The `run_onchange_` scripts here re-run a base mechanism when an input this layer ships changes;
-keep each one whose input you keep. `opt-in/` holds more, which `scaffold-overlay` does not copy:
+keep each one whose input you keep. The worktrunk trigger also follows `dot_dotlocal/worktrunk.toml`,
+which the skeleton doesn't ship and you may add.
+
+`opt-in/` holds more, which `scaffold-overlay` does not copy. It has
 a plugin installer, a trigger for per-project Claude settings, the mise trust trigger, a test-suite
-gate for this repository, and `dot-githooks-pre-commit.example`, a tracked `.githooks/pre-commit`
-that refuses a commit leaving an input without its trigger (`overlay-doctor --triggers`). Adopt
+gate for this repository, and `dot-githooks-pre-commit.example`. That one is a tracked
+`.githooks/pre-commit` that refuses a commit leaving an input without its trigger (`overlay-doctor --triggers`). Adopt
 them by hand where the machine allows it. Which trigger each input needs: the base's `docs/reference/private-layer.md`, "Triggers".
 
 ## Setting up
 
-1. `setup/scaffold-overlay <dir>` copies these stubs (renaming `.example` off).
+Run both commands from the base checkout.
+
+1. `sh setup/scaffold-overlay <dir>` copies these stubs (renaming `.example` off). If the checkout is
+   not `~/.local/share/chezmoi`, put `SKEL=<checkout>/overlay-skeleton` before the command.
 2. Fill in every stub; each required one carries a `FIXME(overlay-doctor)` line — delete it once real.
-3. Run `setup/overlay-doctor` — it fails loudly until every required Tier-B/C piece is present and filled.
+3. Run `sh setup/overlay-doctor` — it fails loudly until every required Tier-B/C piece is present and
+   filled. If this layer is not at `~/.local/share/chezmoi-overlay`, put `OVERLAY_SRC=<dir>` before it.
 4. `git init`, add your (machine-local) overlay remote, and point `overlayRepo` at it during the base's `chezmoi init`.
 
 ## Optional: the leak-guard

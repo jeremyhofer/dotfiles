@@ -42,11 +42,32 @@ this order:
      `retiredHooks`.
 6. Apply both layers: step 4 of [Start here](private-layer.md#start-here).
 7. Run `sh setup/overlay-doctor` from the base checkout. Fix each `MISSING` and `PLACEHOLDER` line.
+   If your layer isn't at `~/.local/share/chezmoi-overlay`, put `OVERLAY_SRC=<dir>` before the command.
 8. Create each repository on your Git host. Then run `mani sync` in `~/Devel`, and create the
    handoffs folder that `handoffs` names.
-9. Follow steps 1 to 8 of [Setting up a new machine](fleet-sessions.md#setting-up-a-new-machine).
-   Skip its step 3: your file from step 4 is the config. `place-commit` and `stage-check` are
-   optional.
+9. Follow [Setting up a new machine](fleet-sessions.md#setting-up-a-new-machine). Do its steps in
+   this order: steps 1 to 7, step 11, step 8.
+   - Skip its step 3: your file from step 4 is the config. `place-commit` and `stage-check` are
+     optional.
+   - Its step 7 records each seat's first handoff. For the first seat, in a plain terminal, write a
+     kickoff in your own words, commit it and record it:
+
+     ```sh
+     cat > ~/Devel/internal/coordination/handoffs/widget-canonical-kickoff.md <<'EOF'
+     # Kickoff: widget-canonical
+     The project: `widget`, a command-line tool that resizes images.
+     Its tracked work: `docs/register/` in its repository.
+     First: read its `AGENTS.md` and the open work, then propose the next step.
+     EOF
+     git -C ~/Devel/internal/coordination add handoffs/widget-canonical-kickoff.md
+     git -C ~/Devel/internal/coordination commit -m 'docs: the kickoff of widget-canonical'
+     fleet-canonicals init --handoff ~/Devel/internal/coordination/handoffs/widget-canonical-kickoff.md widget-canonical
+     ```
+
+   - Its step 11 starts the timer that takes a session snapshot every 15 seconds. `status` and `up`
+     refuse to run without a snapshot from the last 45 seconds.
+   - If you can't enable the timer, run `fleet-canonicals snapshot` in a plain terminal right before
+     each `status` and each `up`.
 10. In a plain terminal, write the director's standing stops. Without this file, a seat is told
     to ask the director before any work.
 
@@ -62,13 +83,14 @@ this order:
     fleet-canonicals up widget-canonical
     ```
 
-    The first command prints `would start`. The second prints `starting` and `started 1`.
+    The first command ends with `would start 1`. The second prints `starting` and `started 1`.
 12. Check that `fleet-canonicals status` shows `OK` for the seat. Open it with `claude attach <id>`,
     with the id that `status` shows. Its first reply confirms that it took over.
 
 ## Start the other seats
 
-The director comes second, then the program manager and its builder seat. Check each as in step 12.
+The director comes second, then the program manager and its builder seat. Give each its first handoff
+before you start it, as step 9 does for the first seat. Check each as in step 12.
 
 ```sh
 fleet-canonicals up director-canonical

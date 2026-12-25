@@ -7,9 +7,9 @@
 # ~/Devel/mani.yaml on apply and never reaches ~/.config/worktrunk/config.toml, and `wt` keeps
 # putting that container's worktrees in the nested layout.
 #
-# Drop the `.example` suffix. Keep each include below only if this layer ships that file:
+# Drop the `.example` suffix. The fragment is optional: its line reads "none" without it.
 #   the repo manifest:   {{ include "Devel/mani.yaml.tmpl" | sha256sum }}
-#   the guard fragment:  {{ include "dot_dotlocal/worktrunk.toml" | sha256sum }}
+#   the guard fragment:  {{ if stat (joinPath .chezmoi.sourceDir "dot_dotlocal/worktrunk.toml") }}{{ include "dot_dotlocal/worktrunk.toml" | sha256sum }}{{ else }}none{{ end }}
 set -eu
 command -v wt >/dev/null 2>&1 || { echo "generate-worktrunk-config: wt not installed, skipped" >&2; exit 0; }
 command -v wt-config-gen >/dev/null 2>&1 || { echo "generate-worktrunk-config: wt-config-gen not on PATH -- apply the base first" >&2; exit 1; }

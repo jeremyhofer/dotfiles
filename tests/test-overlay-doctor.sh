@@ -77,7 +77,17 @@ mk "$tmp/ov"; printf '[user]\n\tsigningkey = ~/.ssh/x.pub\n[commit]\n\tgpgsign =
 out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(D): gpgsign=true needs ensure-keys, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'ensure-keys' || { echo "FAIL(D): ensure-keys not flagged"; echo "$out"; exit 1; }
-echo "ok:   gpgsign=true requires ensure-keys (exit 1)"
+echo "$out" | grep -q 'ensure-keys.*private-layer.md' || { echo "FAIL(D): the line does not name the page"; echo "$out"; exit 1; }
+echo "ok:   gpgsign=true requires ensure-keys, and the line names the page (exit 1)"
+printf '#!/bin/sh\n# FIXME(overlay-doctor): name the key\n' > "$tmp/ov/private_dot_local/bin/executable_ensure-keys"
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
+[ "${rc:-0}" -eq 1 ] || { echo "FAIL(D2): an unfilled ensure-keys should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
+echo "$out" | grep -q 'PLACEHOLDER .*ensure-keys' || { echo "FAIL(D2): not flagged"; echo "$out"; exit 1; }
+printf '#!/bin/sh\n' > "$tmp/ov/private_dot_local/bin/executable_ensure-keys"
+OVERLAY_SRC="$tmp/ov" python3 "$script" >/dev/null 2>&1 || { echo "FAIL(D3): a filled ensure-keys should pass"; exit 1; }
+mk "$tmp/ov"; printf '#!/bin/sh\n# FIXME(overlay-doctor): name the key\n' > "$tmp/ov/private_dot_local/bin/executable_ensure-keys"
+OVERLAY_SRC="$tmp/ov" python3 "$script" >/dev/null 2>&1 || { echo "FAIL(D4): gpgsign=false needs no ensure-keys"; exit 1; }
+echo "ok:   an unfilled ensure-keys is a placeholder where commits are signed, and nothing where they are not"
 
 # --- Tier T: a layer that ships an input to a base mechanism carries the trigger that re-runs it --
 # The base re-runs its generators only when ITS inputs change; an input the layer ships reaches the
@@ -117,6 +127,16 @@ tcase "T13 a miserc fragment the trigger does not hash is missing" 1 'MISSING .*
 printf '#!/bin/sh\n# {{ include "Devel/mani.yaml.tmpl" | sha256sum }}\n# {{ include "dot_dotlocal/mise/miserc.extra.toml" | sha256sum }}\n' > "$tmp/ov/run_onchange_after_trust-mise-configs.sh.tmpl"
 tcase "T14 ...and hashing both passes" 0 ''
 
+# A trigger whose include names a file the layer does not ship: chezmoi cannot render it, so the apply stops.
+mk "$tmp/ov"; printf '# {{ include "dot_dotlocal/worktrunk.toml" | sha256sum }}\n' >> "$tmp/ov/run_onchange_after_generate-worktrunk-config.sh.tmpl"
+tcase "T15 a trigger that includes a missing file is reported" 1 'MISSING .*generate-worktrunk-config.* includes dot_dotlocal/worktrunk.toml, which this layer does not have'
+echo '[projects."x"]' > "$tmp/ov/dot_dotlocal/worktrunk.toml"
+tcase "T16 ...and with the file passes" 0 ''
+mk "$tmp/ov"; printf '# {{ if stat (joinPath .chezmoi.sourceDir "dot_dotlocal/worktrunk.toml") }}{{ include "dot_dotlocal/worktrunk.toml" | sha256sum }}{{ else }}none{{ end }}\n# {{/* include "gone.toml" */}} and include "prose.toml"\n' >> "$tmp/ov/run_onchange_after_generate-worktrunk-config.sh.tmpl"
+tcase "T17 an include behind a stat, in a template comment or in plain text passes" 0 ''
+mk "$tmp/ov"; mkdir -p "$tmp/ov/.chezmoiscripts"; printf '# {{ include "dot_dotlocal/gone.yaml" | sha256sum }}\n' > "$tmp/ov/.chezmoiscripts/run_onchange_after_own.sh.tmpl"
+tcase "T18 a layer's own trigger is read too" 1 'MISSING .*run_onchange_after_own.sh.tmpl includes dot_dotlocal/gone.yaml'
+
 # --- --triggers: Tier T alone, for the layer's commit gate. It must fail on exactly what Tier T fails
 # on, and on nothing else: a commit is judged by the source, never by a missing Tier B piece or the
 # machine's deployed state, which the full audit also reads.
@@ -137,6 +157,8 @@ mkdir -p "$tmp/ov/dot_dotlocal/mise"; echo 'x = 1' > "$tmp/ov/dot_dotlocal/mise/
 ttcase "TT3 --triggers fails one input its trigger does not hash" 1 'MISSING .*trust-mise-configs.* does not hash dot_dotlocal/mise/miserc.extra.toml'
 mk "$tmp/ov"; rm "$tmp/ov/run_onchange_after_generate-worktrunk-config.sh.tmpl"
 ttcase "TT4 --triggers fails a missing trigger" 1 'MISSING .*generate-worktrunk-config'
+mk "$tmp/ov"; printf '# {{ include "dot_dotlocal/worktrunk.toml" | sha256sum }}\n' >> "$tmp/ov/run_onchange_after_generate-worktrunk-config.sh.tmpl"
+ttcase "TT4b --triggers fails a trigger that includes a missing file" 1 'MISSING .* includes dot_dotlocal/worktrunk.toml'
 out=$(OVERLAY_SRC="$tmp/nope" python3 "$script" --triggers 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 2 ] || { echo "FAIL(TT5): --triggers with no overlay should exit 2, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "ok:   TT5 --triggers with no overlay exits 2"

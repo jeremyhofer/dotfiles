@@ -30,6 +30,24 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (`overlay-doctor` reports a trigger that includes a missing file, and `fleet-canonicals up` words four lines anew; ACTION only where the doctor says so)
+
+- **`overlay-doctor` has a new `MISSING` line:** `<trigger> includes <file>, which this layer does not
+  have`. chezmoi can't render such a trigger, so the apply stops there. `--triggers`, and a commit gate
+  that runs it, fail on it too. An include behind `stat` passes.
+- ACTION if it names one of your triggers: add the file, or delete the line that includes it. The
+  skeleton's worktrunk and mise triggers now read `none` for an optional file that is absent.
+- `overlay-doctor` also reports an `ensure-keys` that still has its `FIXME(overlay-doctor)` line, where
+  `gpgsign = true`. The skeleton now ships a stub, and `docs/reference/private-layer.md` says what the
+  script does. One that you wrote yourself still passes.
+- **`fleet-canonicals up --dry-run` ends with `would start <n>`,** not `started <n>`. It ends with
+  `started 0` when nothing would start. Change a script of yours that reads that line.
+- A dry run of `up`, `refresh` or `init --up` prints `background isolation <value>` where the record sets
+  `canonicalBgIsolation`.
+- The refusal for a missing or old session snapshot names `fleet-canonicals snapshot`, beside the timer.
+- The refusal for a seat with no handoff also names `init --handoff <kickoff> <name>`, unless the seat has
+  a transcript.
+
 ## 2026-12-25
 
 ### Catching up from 2026-12-14 in one pass: every ACTION through 2026-12-25, in order
