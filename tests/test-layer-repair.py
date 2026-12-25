@@ -30,6 +30,8 @@ What is held:
   names its key.
 * The gate and the backup list refuse where `status` or `managed` fails. The gate's one exception is
   the fragment, and only from a plain source file.
+* The advice about a refused settings file, run as written, saves a copy that holds the hand-added
+  entries which its apply removes. The three places that give it give the same commands.
 """
 import json
 import os
@@ -513,7 +515,7 @@ def test_a_hand_edit_under_a_create_file_is_not_overwritten(tmp_path):
 
 # --- a refused settings file on a machine in use ---------------------------------------------------
 
-REFUSED_SETTINGS = ("`chezmoi apply ~/.claude/settings.json`", "exit 1", "chezmoi-safe-apply")
+REFUSED_SETTINGS = ("chezmoi apply ~/.claude/settings.json", "exit 1", "chezmoi-safe-apply")
 
 
 def test_the_gate_says_what_to_do_about_a_refused_settings_file(tmp_path):
@@ -528,6 +530,96 @@ def test_the_gate_says_what_to_do_about_a_refused_settings_file(tmp_path):
 def test_each_page_about_the_gate_says_it_too(page):
     text = (ROOT / page).read_text()
     in_order(text[text.index("On a machine in use"):], *REFUSED_SETTINGS)
+
+
+# The three places that give the advice, and where the advice starts and ends in each.
+ADVICE = {
+    "setup/adopt-audit": ("adopt-audit: for ~/.claude/settings.json", "adopt-audit: an apply would DESTROY"),
+    "docs/reference/private-layer.md": ("**On a machine in use**", "### The second instance"),
+    "setup/README.md": ("**On a machine in use**", "## Notes for a Claude"),
+}
+
+
+def advised(text: str, place: str) -> list:
+    """The commands of the advice, in order: a fenced block's lines, a line indented by seven or more, and a
+    backticked span, each where it starts as a command does."""
+    start, end = ADVICE[place]
+    part = text[text.index(start):text.index(end, text.index(start))]
+    found = []
+    for block, span, line in re.findall(r"```sh\n(.*?)```|`([^`\n]+)`|^ {7,}([^\n]+)$", part, re.S | re.M):
+        found += [one.strip() for one in (block or span or line).splitlines()]
+    return [one for one in found if re.match(r"(chezmoi|copy=|cp|mktemp) ?", one)]
+
+
+def said_by_the_gate(tmp_path) -> str:
+    machine = installed(tmp_path)
+    machine.write(machine.settings, '{"model": "picked in a session"}\n')
+    return audit(machine).stderr
+
+
+def advice_in(tmp_path, place) -> list:
+    text = said_by_the_gate(tmp_path) if place == "setup/adopt-audit" else (ROOT / place).read_text()
+    return advised(text, place)
+
+
+def test_the_three_places_give_the_same_commands(tmp_path):
+    given = {place: advice_in(tmp_path / str(n), place) for n, place in enumerate(ADVICE)
+             if (tmp_path / str(n)).mkdir() is None}
+    first = given["setup/adopt-audit"]
+    assert first and all(commands == first for commands in given.values()), given
+
+
+HAND_HOOK = {"matcher": "Bash", "hooks": [{"type": "command", "command": "/opt/example/guard"}]}
+HAND_GRANT = "~/.local/state/by-hand"
+HAND_DENY = "Read(~/by-hand/**)"
+
+
+def entries(path: Path) -> list:
+    """Which of the three hand-added entries the settings file holds."""
+    live = json.loads(path.read_text())
+    return [name for name, held in (
+        ("hook", HAND_HOOK in live.get("hooks", {}).get("PreToolUse", [])),
+        ("grant", HAND_GRANT in live.get("sandbox", {}).get("filesystem", {}).get("allowWrite", [])),
+        ("deny", HAND_DENY in live.get("permissions", {}).get("deny", [])),
+    ) if held]
+
+
+@pytest.mark.parametrize("place", ADVICE)
+def test_the_advice_as_written_saves_what_the_apply_removes(tmp_path, place):
+    declared = {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "/opt/example/layer"}]}]},
+                "sandbox": {"filesystem": {"allowWrite": [GRANT]}},
+                "permissions": {"deny": ["Read(~/declared/**)"]}}
+    machine = Machine(tmp_path, fragment=saying(declared))
+    assert machine.apply().returncode == 0
+    live = json.loads(machine.settings.read_text())
+    live["hooks"]["PreToolUse"].append(HAND_HOOK)
+    live["sandbox"]["filesystem"]["allowWrite"].append(HAND_GRANT)
+    live["permissions"]["deny"].append(HAND_DENY)
+    machine.settings.write_text(json.dumps(live))
+    machine.settings.chmod(0o640)
+
+    refusal = audit(machine)
+    assert "UNCAPTURED  .claude/settings.json" in refusal.stdout, refusal.stdout + refusal.stderr
+    text = refusal.stderr if place == "setup/adopt-audit" else (ROOT / place).read_text()
+    commands = advised(text, place)
+
+    def follow():
+        done = machine.run("sh", "-e", "-c", "\n".join(commands))
+        assert done.returncode == 0, (commands, done.stdout, done.stderr)
+
+    def copies():
+        return {path: path.read_bytes() for path in machine.settings.parent.glob("settings.json?*")}
+
+    before = machine.settings.read_bytes()
+    follow()
+    assert entries(machine.settings) == [], "the apply removes all three, or this shows nothing"
+    saved = copies()
+    assert [entries(path) for path in saved] == [["hook", "grant", "deny"]], (commands, list(saved))
+    [copy] = saved
+    assert copy.read_bytes() == before and copy.stat().st_mode & 0o777 == 0o640
+    follow()
+    again = copies()
+    assert len(again) == 2 and again[copy] == before, "a second run keeps the first copy"
 
 
 def test_the_page_says_that_the_layers_apply_hooks_run_early():

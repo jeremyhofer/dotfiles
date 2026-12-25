@@ -237,7 +237,7 @@ def test_a_shape_that_nobody_listed_takes_the_same_way_out(rig, tmp_path, path, 
     rig.script.write_text(text)
     bad = with_value(path, value)
     _, said = survives(rig, LIVE, bad)
-    assert "cannot be merged without " + name_of(path).split(".")[0] in said, said
+    assert "can be merged only without " + name_of(path).split(".")[0] in said, said
     assert "jq: error" not in said and "zz" not in said, said
 
 

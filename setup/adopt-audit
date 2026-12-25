@@ -130,9 +130,16 @@ if [ -s "$marker" ]; then
   if grep -q '^settings$' "$marker"; then
     cat >&2 <<'MSG'
 
-adopt-audit: for ~/.claude/settings.json on a machine in use, where a session has written to it, run
-  `chezmoi apply ~/.claude/settings.json`. It rewrites the file and keeps what neither layer declares.
-  While a broken fragment is deployed it ends with exit 1, as expected. Then run chezmoi-safe-apply again.
+adopt-audit: for ~/.claude/settings.json on a machine in use, where a session has written to it:
+  1. Save a copy of the live file. The command prints the copy's name.
+       copy=$(mktemp ~/.claude/settings.json.before-apply.XXXXXX) && cp -p ~/.claude/settings.json "$copy" && echo "$copy"
+  2. Read what the apply changes.
+       chezmoi diff ~/.claude/settings.json
+  3. The apply removes an entry that you added by hand to a list that a layer declares. To keep such
+     an entry, first write it into a layer. A whole key that no layer declares stays.
+  4. Rewrite the file.
+       chezmoi apply ~/.claude/settings.json
+     While a broken fragment is deployed it ends with exit 1, as expected. Then run chezmoi-safe-apply again.
 MSG
   fi
   cat >&2 <<'MSG'

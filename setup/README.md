@@ -96,16 +96,37 @@ overlay skeleton's README shows how. `overlay-doctor` reports it as Tier H, neve
   overlay's Claude settings fragment, `~/.dotlocal/claude/settings-declared`, as it was after the overlay's
   last apply. That doesn't cover a fragment whose source is a `create_` or `modify_` file.
 - **It refuses when it can't look.** A failing `chezmoi status` or `managed`, for either layer, stops the
-  gate and the backup list, and they say which.
+  gate and the backup list, and they say which. A private layer that isn't cloned yet isn't looked at.
 - **You always see the change first.** The diff + confirm step means no surprise overwrites.
 - **It's re-runnable.** Every tool here is idempotent; re-running after fixing what the gate flagged just continues.
 
 ## The gate and Claude's settings file
 
 **On a machine in use** the gate often refuses `~/.claude/settings.json`, since a session writes to it
-and nothing sorts that write into a layer. Run `chezmoi apply ~/.claude/settings.json`. It rewrites the
-file and keeps what neither layer declares. While a broken fragment is deployed it ends with exit 1,
-as expected. Then run `setup/chezmoi-safe-apply` again.
+and nothing sorts that write into a layer.
+
+1. Save a copy of the live file. The command prints the copy's name.
+
+   ```sh
+   copy=$(mktemp ~/.claude/settings.json.before-apply.XXXXXX) && cp -p ~/.claude/settings.json "$copy" && echo "$copy"
+   ```
+
+2. Read what the apply changes.
+
+   ```sh
+   chezmoi diff ~/.claude/settings.json
+   ```
+
+3. The apply removes an entry that you added by hand to a list that a layer declares. To keep such an
+   entry, first write it into a layer. A whole key that no layer declares stays.
+4. Rewrite the file.
+
+   ```sh
+   chezmoi apply ~/.claude/settings.json
+   ```
+
+   While a broken fragment is deployed it ends with exit 1, as expected.
+5. Run `setup/chezmoi-safe-apply` again.
 
 ## Notes for a Claude session helping with this
 

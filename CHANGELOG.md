@@ -55,8 +55,10 @@ Entries are newest first.
   string at `ensureAllow` or `hooks`, and a value that would have replaced live grants without an error.
   A deny value that can't be checked no longer refuses the merge.
 - `setup/adopt-audit` and `setup/chezmoi-safe-apply` refuse where `chezmoi status` or `managed` fails,
-  for either layer. On a machine in use, where the gate refuses `~/.claude/settings.json`, run
-  `chezmoi apply ~/.claude/settings.json` (exit 1 is expected while a broken fragment is deployed), then
+  for either layer. On a machine in use, the gate can refuse `~/.claude/settings.json`. It then says to
+  save a copy of the file, read `chezmoi diff ~/.claude/settings.json`, and run
+  `chezmoi apply ~/.claude/settings.json`. That apply removes an entry added by hand to a list that a
+  layer declares. Exit 1 is expected while a broken fragment is deployed. Then run
   `setup/chezmoi-safe-apply` again.
 - The layer's apply hooks run in the early deploy, before the base's tools exist.
 

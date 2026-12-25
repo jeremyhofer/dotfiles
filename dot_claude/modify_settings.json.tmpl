@@ -637,7 +637,7 @@ if [ -f "$frag_path" ]; then
   fi
   if [ "$why" = 'cannot be merged' ]; then
     named=$(culprits)
-    if [ -n "$named" ]; then why="cannot be merged without $named"; else why='cannot be merged as a whole'; fi
+    if [ -n "$named" ]; then why="can be merged only without $named"; else why='cannot be merged as a whole'; fi
   fi
   if [ -n "$why" ]; then
     say_unread "$why"

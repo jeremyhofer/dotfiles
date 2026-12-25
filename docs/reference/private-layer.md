@@ -55,9 +55,30 @@ Where `chezmoi status` or `chezmoi managed` fails for the base or the layer, the
 `setup/chezmoi-safe-apply` refuse and say which.
 
 **On a machine in use** the gate often refuses `~/.claude/settings.json`, since a session writes to it
-and nothing sorts that write into a layer. Run `chezmoi apply ~/.claude/settings.json`. It rewrites the
-file and keeps what neither layer declares. While a broken fragment is deployed it ends with exit 1,
-as expected. Then run `setup/chezmoi-safe-apply` again.
+and nothing sorts that write into a layer.
+
+1. Save a copy of the live file. The command prints the copy's name.
+
+   ```sh
+   copy=$(mktemp ~/.claude/settings.json.before-apply.XXXXXX) && cp -p ~/.claude/settings.json "$copy" && echo "$copy"
+   ```
+
+2. Read what the apply changes.
+
+   ```sh
+   chezmoi diff ~/.claude/settings.json
+   ```
+
+3. The apply removes an entry that you added by hand to a list that a layer declares. To keep such an
+   entry, first write it into a layer. A whole key that no layer declares stays.
+4. Rewrite the file.
+
+   ```sh
+   chezmoi apply ~/.claude/settings.json
+   ```
+
+   While a broken fragment is deployed it ends with exit 1, as expected.
+5. Run `setup/chezmoi-safe-apply` again.
 
 ### The second instance's config
 
