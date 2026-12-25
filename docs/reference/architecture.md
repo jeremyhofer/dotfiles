@@ -155,9 +155,9 @@ A repository with no `.githooks/<event>` or `.husky/<event>` gets nothing from `
 
 **Known edge:** for a repository that has a `.githooks/<event>` or `.husky/<event>` file not already
 run by husky itself, `run-repo-gates` asks the fleet manifest (`~/Devel/mani.yaml`) whether to run it.
-A repository not listed there is skipped with a one-line note. A machine with no manifest at all is
-treated as an unreadable manifest, and the commit is refused (to be fixed: an absent manifest should
-mean "nothing declared").
+A repository not listed there is skipped with a one-line note, and so is every repository on a machine
+with no manifest. A manifest that is there and cannot be read refuses the commit
+([`fleet-manifest.md`](fleet-manifest.md)).
 
 #### Switching a hook off
 

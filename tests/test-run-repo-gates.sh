@@ -236,6 +236,72 @@ run "$root/work/ours" pre-commit
 { ! ran "$root/work/ours" && [ $rc != 0 ]; } && ok "manifest unreadable: refuses, does not run (rc=$rc)" || bad "unreadable manifest refuses" "rc=$rc out=$(cat "$tmp/out")"
 cp "$tmp/good.yaml" "$FLEET_RECORD"
 
+echo "== no manifest, and a manifest that cannot be read"
+o="$root/work/ours"; otop=$(git -C "$o" rev-parse --show-toplevel)
+# passed_over <label> <path the line must name>: rc 0, the gate not run, and exactly one line that names
+# the repository, the missing path and the gate.
+passed_over() {
+  { [ $rc = 0 ] && ! ran "$o" && [ "$(wc -l < "$tmp/out")" -eq 1 ] && grep -qF "$otop: no fleet manifest at $2; .githooks/pre-commit not run." "$tmp/out"; } \
+    && ok "$1" || bad "$1" "rc=$rc ran=$(ran "$o" && echo y || echo n) out=$(cat "$tmp/out")"
+}
+FLEET_RECORD="$tmp/absent.yaml"; run "$o" pre-commit
+passed_over "nothing at the manifest's path: passes, the gate not run, one line" "$tmp/absent.yaml"
+
+FLEET_RECORD="$tmp/no-folder/deeper/mani.yaml"; run "$o" pre-commit
+passed_over "no folder to hold a manifest: passes" "$FLEET_RECORD"
+
+mkdir -p "$tmp/emptyhome"; rm -f "$o/ran"
+(unset FLEET_RECORD; cd "$o" && HOME="$tmp/emptyhome" sh "$runner" pre-commit </dev/null >"$tmp/out" 2>&1); rc=$?
+passed_over "FLEET_RECORD unset and no ~/Devel/mani.yaml: passes" "$tmp/emptyhome/Devel/mani.yaml"
+
+# Neither a manifest nor fleet-decl: a copy of the runner with none beside it, on the system PATH.
+mkdir -p "$tmp/bare-runner"; cp "$runner" "$tmp/bare-runner/run-repo-gates"; rm -f "$o/ran"
+FLEET_RECORD="$tmp/absent.yaml"
+(cd "$o" && PATH=/usr/bin:/bin sh "$tmp/bare-runner/run-repo-gates" pre-commit </dev/null >"$tmp/out" 2>&1); rc=$?
+passed_over "neither a manifest nor fleet-decl: passes" "$tmp/absent.yaml"
+
+run "$o" post-merge
+{ [ $rc = 0 ] && [ ! -s "$tmp/out" ]; } && ok "no manifest and no gate for the event: silent" || bad "no manifest, no gate" "rc=$rc out=$(cat "$tmp/out")"
+
+# Something at the path that cannot be read: refused, whatever a plain existence test would say.
+refused() { # <label> <record>
+  FLEET_RECORD=$2; run "$o" pre-commit
+  { [ $rc != 0 ] && ! ran "$o" && grep -q 'refusing' "$tmp/out"; } && ok "$1: refuses (rc=$rc)" \
+    || bad "$1 refuses" "rc=$rc ran=$(ran "$o" && echo y || echo n) out=$(cat "$tmp/out")"
+}
+mkdir -p "$tmp/dir.yaml"
+refused "a folder at the manifest's path" "$tmp/dir.yaml"
+ln -s "$tmp/absent.yaml" "$tmp/dangling.yaml"
+refused "a link with no target at the manifest's path" "$tmp/dangling.yaml"
+ln -s "$tmp/absent-folder" "$tmp/dangling-folder"
+refused "a folder on the way that is a link with no target" "$tmp/dangling-folder/mani.yaml"
+
+# Permissions do not stop root, so these two cases say that they were not run there.
+cp "$tmp/good.yaml" "$tmp/noread.yaml"; chmod 000 "$tmp/noread.yaml"
+if [ -r "$tmp/noread.yaml" ]; then echo "  skip  a manifest without read permission (this user reads it anyway)"
+else refused "a manifest without read permission" "$tmp/noread.yaml"; fi
+mkdir -p "$tmp/closed"; cp "$tmp/good.yaml" "$tmp/closed/mani.yaml"; chmod 000 "$tmp/closed"
+if [ -x "$tmp/closed" ]; then echo "  skip  a manifest in a folder that cannot be searched (this user searches it anyway)"
+else refused "a manifest in a folder that cannot be searched" "$tmp/closed/mani.yaml"; fi
+chmod 700 "$tmp/closed"   # or the cleanup cannot remove it
+FLEET_RECORD="$tmp/mani.yaml"
+
+# A present manifest with no yq, or with a yq that is not the one fleet-decl speaks to. yq may sit in a
+# system directory, so PATH here is a folder of links to just what the runner and fleet-decl start. The
+# control, the same PATH plus yq, runs the gate.
+mkdir -p "$tmp/noyq" "$tmp/wrongyq"
+for t in sh git dirname basename head tr; do ln -sf "$(command -v "$t")" "$tmp/noyq/$t"; done
+ln -sf "$(python3 -c 'import sys; print(sys.executable)')" "$tmp/noyq/python3"
+ln -sf "$base/private_dot_local/bin/executable_fleet-decl" "$tmp/noyq/fleet-decl"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "yq 3.4.0"; exit 0; }\nexit 2\n' > "$tmp/wrongyq/yq"; chmod +x "$tmp/wrongyq/yq"
+yqrun() { rm -f "$o/ran"; (cd "$o" && PATH="$1" sh "$runner" commit-msg msg </dev/null >"$tmp/out" 2>&1); rc=$?; }
+yqrun "$tmp/noyq:$tmp/yqonly"
+{ [ $rc = 0 ] && ran "$o"; } && ok "the cut PATH with yq: gate runs (the control)" || bad "yq control" "rc=$rc out=$(cat "$tmp/out")"
+yqrun "$tmp/noyq"
+{ [ $rc != 0 ] && ! ran "$o" && grep -q 'could not be read' "$tmp/out"; } && ok "no yq beside a present manifest: refuses" || bad "no yq refuses" "rc=$rc out=$(cat "$tmp/out")"
+yqrun "$tmp/wrongyq:$tmp/noyq"
+{ [ $rc != 0 ] && ! ran "$o" && grep -q 'could not be read' "$tmp/out"; } && ok "the wrong yq beside a present manifest: refuses" || bad "wrong yq refuses" "rc=$rc out=$(cat "$tmp/out")"
+
 # --- git already runs it: the runner defers to the repository's own hooks directory -------------
 # When core.hooksPath (husky v9 sets .husky/_) is the gate's directory, or its `_` subdirectory, and
 # holds an executable file for the event, git runs the gate natively and the runner must not run it

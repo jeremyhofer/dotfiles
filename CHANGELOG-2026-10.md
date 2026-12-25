@@ -522,6 +522,7 @@ also add `probe-marker=<token>` to `~/.dotlocal/git-leak-policy` (a token its ma
 **Run `fleet-decl --check` before applying.** `run-repo-gates` reads the manifest for any repository
 that tracks its own gates (`.githooks/` or `.husky/`) and refuses a commit there when the manifest is
 missing or unreadable; once the domain supplies patterns, the guard does the same for every commit.
+(Since 2026-12-25 `run-repo-gates` no longer refuses for a missing manifest: see `CHANGELOG.md`.)
 
 `run-repo-gates` no longer runs a gate that git already runs natively: when the repository's hooks
 directory (`core.hooksPath`, as husky sets it) is the gate's own directory or husky's `_` inside it,
