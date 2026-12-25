@@ -46,6 +46,10 @@ Entries are newest first.
   - inside a submodule;
   - in another checkout that `repo-read` refuses, such as a worktree of a bare repository or a linked `.git`;
   - in a folder shaped like a git folder;
+  - with staged files in a repository that has no commit yet, and with a branch that cannot be read. Both
+    ended with exit 0 and no word before;
+  - where a tracked folder is a symbolic link now;
+  - with a link at `info/exclude` or `info/attributes`;
   - with a `core.worktree` or a `GIT_DIR` that names something else;
   - with git 2.54, where there is a ref to write;
   - where the save could leave the repository. Nothing is saved there. That is so for:
@@ -56,14 +60,23 @@ Entries are newest first.
     - a `reftable/tables.list` that cannot be read, or holds a line that is no bare file name;
     - a `HEAD` that names a ref under `refs/git-snapshot/`, directly or through symbolic refs.
   - where the ref's `.lock` file exists, or git does not read the new ref back.
-- With files storage, `git-snapshot` writes the ref's file itself. It ignores `core.sharedRepository` there.
+- One gap is left. These looks come before the write, so a program that runs at the same moment can plant a
+  link after them. New objects can then land behind it, though the save ends in an error. With `reftable`
+  storage, git's write of the ref can follow such a link, or a `tables.list` changed then.
+- With files storage, `git-snapshot` writes the ref's file itself, and syncs it and its folder to the disk. It
+  ignores `core.sharedRepository` there and for the snapshot's objects.
 - `GIT_SNAPSHOT_SKIP=1` runs the guarded command without a snapshot.
 - A file with a clean filter, such as one in Git LFS, is saved with its full content. So a snapshot of it takes
-  the file's size in the repository's object folder.
+  the file's size in the repository's object folder. Where a filter changes what it gets, as an encrypting one
+  does, `checkout <ref> -- <path>` and `stash apply` give back wrong content. `git show <ref>:<path>` gives the
+  right bytes.
+- Two things are not saved. An edit to a file marked `git update-index --assume-unchanged` is lost with exit 0.
+  In a merge conflict, a staged version that differs from the file is not in the snapshot.
 - No copy of untracked files replaces another. No link below `git-snapshot/` in the state folder is
   followed: a link there ends in an error.
-- A snapshot's author is `git-snapshot`. `--untracked` covers the whole checkout from a subfolder too, and a
-  `core.excludesFile` in the repository's own config no longer counts.
+- A snapshot's author is `git-snapshot`. `--untracked` covers the whole checkout from a subfolder too.
+- Where git would use another ignore file than your global one, as when the repository's own config sets
+  `core.excludesFile`, neither of the two counts. A file that only one of them names is saved.
 
 ## 2026-12-24 (a settings fragment that prints two JSON values counts as failed; nothing to do)
 

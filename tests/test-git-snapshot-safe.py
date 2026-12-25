@@ -630,7 +630,26 @@ class OutOfTheRepository(Case):
         self.git(repo, "cat-file", "-e", ref + "^2^{tree}")
 
     def test_the_help_says_what_is_ignored(self):
-        self.assertIn("core.sharedRepository is ignored", self.snapshot(self.tmp, "--help").stdout.decode())
+        said = " ".join(self.snapshot(self.tmp, "--help").stdout.decode().split())
+        for text in ("core.sharedRepository is ignored for the ref's file and folder and for the snapshot's objects",
+                     "show <ref>:<path>", "--assume-unchanged", "a link at info/exclude or info/attributes",
+                     "A staged version that differs from the file is not in it", "A GAP IS LEFT"):
+            with self.subTest(text=text):
+                self.assertIn(text, said)
+
+    def test_the_ref_is_on_the_disk_before_it_counts_as_saved(self):
+        repo = self.dirty()
+        log = self.tmp / "synced"
+        result = subprocess.run([sys.executable, "-c", SYNC_DRIVER, TOOL, str(log), "-C", str(repo)], env=self.env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        self.assertEqual(result.returncode, 0, self.said(result))
+        ref = repo / ".git" / self.saved(result, repo)
+        seen = log.read_text().split()
+        renamed = seen.index("rename")
+        self.assertIn(str(ref.stat().st_ino), seen[:renamed])
+        # refs/ too, since the folder below it is new.
+        for folder in (ref.parent, ref.parent.parent):
+            self.assertIn(str(folder.stat().st_ino), seen[renamed:seen.index("said")])
 
     def test_hooks_in_a_reftable_repository(self):
         repo = self.reftable()
@@ -744,6 +763,31 @@ os.mkdir = mkdir
 loader = importlib.machinery.SourceFileLoader("git_snapshot", tool)
 module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(module)
+sys.exit(module.main(sys.argv[3:]))
+"""
+
+
+# The program as a module, which notes each file or folder that it syncs, its rename, and its word "saved".
+SYNC_DRIVER = """
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+tool, log = sys.argv[1], sys.argv[2]
+def note(text):
+    with open(log, "a") as fh:
+        fh.write(text + "\\n")
+sync, rename = os.fsync, os.rename
+def fsync(fd):
+    sync(fd)
+    note(str(os.fstat(fd).st_ino))
+def renames(*args, **kwargs):
+    rename(*args, **kwargs)
+    note("rename")
+os.fsync, os.rename = fsync, renames
+loader = importlib.machinery.SourceFileLoader("git_snapshot", tool)
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(module)
+say = module.say
+module.say = lambda text: (note("said") if "saved ->" in text else None, say(text))
 sys.exit(module.main(sys.argv[3:]))
 """
 
@@ -922,11 +966,153 @@ class Restores(Case):
         self.write(repo / "staged", "s\n")
         self.git(repo, "add", "staged")
         self.write(repo / "u", "u\n")
+        for args in ((), ("--untracked",)):
+            with self.subTest(args=args):
+                result = self.snapshot(repo, *args)
+                self.refused(result, "NOT saved: no commit yet")
+                self.assertNotIn(" saved -> ", self.said(result))
+        self.git(repo, "rm", "-q", "--cached", "staged")
+        (repo / "staged").unlink()
         result = self.snapshot(repo, "--untracked")
         self.assertEqual(result.returncode, 0, self.said(result))
         self.assertEqual(self.refs(repo), [])
         with tarfile.open(self.archive(repo)) as tar:
             self.assertEqual(tar.getnames(), ["u"])
+
+    def unborn(self, name, branch, *init):
+        """A repository with commits whose HEAD names BRANCH, which does not exist, and with an empty index."""
+        repo = self.tmp / name
+        made = subprocess.run([GIT, "init", "-q", "--initial-branch=main", *init, str(repo)], env=self.env,
+                              capture_output=True)
+        if made.returncode != 0:
+            self.skipTest("this git has no %s" % " ".join(init))
+        self.git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+        self.git(repo, "branch", "feat/below")
+        self.git(repo, "symbolic-ref", "HEAD", branch)
+        return repo
+
+    def test_a_branch_that_does_not_exist_yet(self):
+        # refs/heads/feat is a folder, and refs/heads/main/below would lie in a file: neither is a ref.
+        for init in ((), ("--ref-format=reftable",)):
+            for number, branch in enumerate(("refs/heads/new", "refs/heads/feat", "refs/heads/main/below")):
+                with self.subTest(init=init, branch=branch):
+                    repo = self.unborn("r%d%d" % (len(init), number), branch, *init)
+                    result = self.snapshot(repo, "--untracked")
+                    self.assertEqual(result.returncode, 0, self.said(result))
+                    self.write(repo / "staged", "s\n")
+                    self.git(repo, "add", "staged")
+                    self.refused(self.snapshot(repo), "NOT saved: no commit yet")
+
+    def test_a_branch_that_cannot_be_read(self):
+        def packed(repo):
+            self.git(repo, "pack-refs", "--all")
+            path = repo / ".git/packed-refs"
+            path.write_text(path.read_text().replace(self.git(repo, "rev-parse", "HEAD").strip(), "junk"))
+
+        def text(content):
+            return lambda repo: self.write(repo / ".git/refs/heads/main", content)
+
+        cases = {"junk": text("junk\n"), "empty": text(""), "zeros": text("0" * 40 + "\n"), "packed": packed,
+                 "unreadable": lambda repo: (repo / ".git/refs/heads/main").chmod(0),
+                 "folder": lambda repo: (repo / ".git/refs/heads").chmod(0)}
+        for name, spoil in cases.items():
+            with self.subTest(name=name):
+                repo = self.repo(name)
+                self.write(repo / "a", "PRECIOUS\n")
+                self.write(repo / "u", "untracked\n")
+                spoil(repo)
+                try:
+                    result = self.snapshot(repo, "--untracked")
+                finally:
+                    (repo / ".git/refs/heads").chmod(0o755)
+                self.assertEqual(result.returncode, 1, self.said(result))
+                self.assertIn("nothing was saved", self.said(result))
+                self.assertNotIn(" saved -> ", self.said(result))
+
+    def test_a_branch_that_is_there_while_git_gives_no_commit(self):
+        folder = self.tmp / "bin"
+        self.write(folder / "git", "#!/bin/sh\ncase \" $* \" in *' --verify -q HEAD ') exit 128;; esac\n"
+                   "exec '%s' \"$@\"\n" % GIT)
+        (folder / "git").chmod(0o755)
+        env = {"PATH": "%s%s%s" % (folder, os.pathsep, self.env["PATH"])}
+        for name, init in (("loose", ()), ("packed", ()), ("reftable", ("--ref-format=reftable",))):
+            with self.subTest(name=name):
+                repo = self.unborn(name, "refs/heads/main", *init)      # with nothing staged
+                if name == "packed":
+                    self.git(repo, "pack-refs", "--all")
+                self.write(repo / "u", "untracked\n")
+                result = self.snapshot(repo, "--untracked", env=env)
+                self.refused(result, "NOT saved: refs/heads/main cannot be read")
+                self.assertNotIn(" saved -> ", self.said(result))
+
+    def test_a_tracked_folder_that_is_a_link_now(self):
+        repo = self.repo()
+        (repo / "d").rename(self.tmp / "moved")
+        (repo / "d").symlink_to(self.tmp / "moved")
+        self.refused(self.snapshot(repo), "d/b cannot be saved: the tracked folder d is a symbolic link now")
+
+    def ignore_fixture(self, name="repo"):
+        """Files that only the global ignore file, and only another ignore file, names."""
+        repo = self.repo(name)
+        self.write(self.tmp / "other-ignore", "*.other\n")
+        for rel in ("x.global", "x.other", "x.kept"):
+            self.write(repo / rel, "x\n")
+        return repo
+
+    def saves_all(self, repo, env=None):
+        result = self.snapshot(repo, "--untracked", env=env)
+        self.assertEqual(result.returncode, 0, self.said(result))
+        with tarfile.open(self.archive(repo)) as tar:
+            self.assertEqual(sorted(tar.getnames()), ["x.global", "x.kept", "x.other"])
+
+    def test_an_ignore_file_of_the_repositorys_own(self):
+        other = str(self.tmp / "other-ignore")
+
+        def included(repo):
+            self.git(repo, "config", "--file", str(repo / ".git/extra"), "core.excludesFile", other)
+            self.git(repo, "config", "include.path", "extra")
+
+        def of_the_worktree(repo):
+            self.git(repo, "config", "extensions.worktreeConfig", "true")
+            self.git(repo, "config", "--worktree", "core.excludesFile", other)
+
+        cases = {"own": lambda repo: self.git(repo, "config", "core.excludesFile", other),
+                 "empty": lambda repo: self.git(repo, "config", "core.excludesFile", ""),
+                 "included": included, "worktree": of_the_worktree}
+        for name, change in cases.items():
+            with self.subTest(name=name):
+                repo = self.ignore_fixture(name)
+                change(repo)
+                self.saves_all(repo)
+
+    def test_an_ignore_file_that_the_environment_names(self):
+        repo = self.ignore_fixture()
+        self.saves_all(repo, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.excludesFile",
+                              "GIT_CONFIG_VALUE_0": str(self.tmp / "other-ignore")})
+
+    def test_an_empty_ignore_file_setting_is_not_the_default(self):
+        repo = self.ignore_fixture()
+        self.write(self.home / ".config/git/ignore", "*.global\n")
+        self.git(repo, "config", "--global", "core.excludesFile", "")
+        self.saves_all(repo)
+
+    def test_the_default_ignore_file_counts_where_nothing_is_set(self):
+        repo = self.ignore_fixture()
+        self.write(self.home / ".config/git/ignore", "*.global\n")
+        self.git(repo, "config", "--global", "--unset", "core.excludesFile")
+        result = self.snapshot(repo, "--untracked")
+        self.assertEqual(result.returncode, 0, self.said(result))
+        with tarfile.open(self.archive(repo)) as tar:
+            self.assertEqual(sorted(tar.getnames()), ["x.kept", "x.other"])
+
+    def test_the_bytes_come_back_where_a_filter_changes_them(self):
+        repo = self.repo()
+        with open(self.home / ".gitconfig", "a") as fh:
+            fh.write('[filter "shift"]\n\tclean = tr a-y b-z\n\tsmudge = tr b-z a-y\n')
+        self.write(repo / ".gitattributes", "a filter=shift\n")
+        self.write(repo / "a", "precious\n")
+        ref = self.saved(self.snapshot(repo), repo)
+        self.assertEqual(self.git(repo, "show", ref + ":a"), "precious\n")
 
     def test_the_three_ignore_files(self):
         repo = self.repo()

@@ -21,24 +21,36 @@ TO RESTORE:
   git -C <repo> show <ref>                             what one holds
   git -C <repo> checkout <ref> -- <path>               one file
   git -C <repo> stash apply <ref>                      everything
+  git -C <repo> show <ref>:<path>                      a file's saved bytes, as they were on disk
+Where a filter changes what it gets, as an encrypting one does, `checkout` and `stash apply` give back wrong
+content with no error: git runs the filter on bytes that were never cleaned. There, write the output of
+`show <ref>:<path>` to the file. With Git LFS both give the right file, but `checkout <ref> -- <path>` leaves
+the full file in the index in place of the pointer.
 A snapshot taken during a merge conflict, or of anything unmerged, is a plain commit and not a stash:
-restore it with `checkout <ref> -- <path>`.
+restore it with `checkout <ref> -- <path>`. It holds the files on disk. A staged version that differs from
+the file is not in it.
 
 NOTHING A REPOSITORY NAMES RUNS. It is read as repo-read reads one, from a git folder of the program's own
 that borrows only the objects, so no filter, hook or fsmonitor of the repository or of a submodule runs.
 On the repository itself the program adds only the snapshot's objects and its ref. It writes the ref's file
 itself, as git does: to a new <ref>.lock that it then renames, so git writes no log, follows no symbolic ref
 and runs no hook there. Where that lock exists, or git does not read the ref back, nothing counts as saved.
-core.sharedRepository is ignored for the ref's file and folder: they get the modes that your umask gives.
+core.sharedRepository is ignored for the ref's file and folder and for the snapshot's objects: they get the
+modes that your umask gives, so another member of the group may be unable to add objects there.
 With reftable storage, git has to write the ref: with hooks off and no fetch. So a file with a clean
 filter, such as one in Git LFS, is saved with its full content and not as a pointer. The snapshot's author
-is git-snapshot. Of the ignore files, the repository's .gitignore files, its info/exclude and your global
-one count; a core.excludesFile in the repository's own config does not.
+is git-snapshot.
 
-WHERE IT REFUSES, naming the reason: a submodule or another checkout that repo-read refuses, a folder
-shaped like a git folder with no checkout, a core.worktree that names another folder, a GIT_DIR or a like
-variable that names something else, a partial clone that lacks an object, and git 2.54 where there is a
-ref to write (it cannot turn a configured hook off). It never falls back to plain git.
+IGNORED FILES. The repository's .gitignore files, its info/exclude and your global ignore file count. Where
+git would use another file than your global one in this repository, as when its own config sets
+core.excludesFile, neither of the two counts, so more is saved and not less.
+
+WHERE IT REFUSES, naming the reason: staged files in a repository with no commit yet; a branch that cannot be
+read; a tracked folder that is a symbolic link now; a link at info/exclude or info/attributes; a submodule or
+another checkout that repo-read refuses, a folder shaped like a git folder with no checkout, a core.worktree
+that names another folder, a GIT_DIR or a like variable that names something else, a partial clone that lacks
+an object, and git 2.54 where there is a ref to write (it cannot turn a configured hook off). It never falls
+back to plain git.
 It also refuses a repository where the save could change something outside its git folder: a link at
 objects, objects/info, objects/pack or a two-letter folder in objects; an
 extensions.refStorage other than files or reftable; a link at refs, packed-refs, logs, logs/HEAD, reftable,
@@ -46,10 +58,15 @@ reftable/tables.list, or anywhere at or below refs/git-snapshot or its log; a re
 cannot be read or holds a line that is no bare file name (git takes such a line as a path, and deletes the
 files that it merges); and a HEAD that names, directly or through symbolic refs, a ref under
 refs/git-snapshot/, since git then logs the write to logs/HEAD.
+A GAP IS LEFT. These looks come before the write. A program that runs at the same moment can plant a link
+after them: new objects then land in the folder behind it, and the save ends in an error. With reftable
+storage, git's write of the ref can follow such a link, or a tables.list changed then, and that counts as saved.
 
 Exit 0: a snapshot exists, or none was needed (a clean tree, or no repository). Exit 1: no snapshot could
-be taken. A caller must then not run the command that discards. GIT_SNAPSHOT_SKIP=1 makes it do nothing
-and exit 0: a variable, so that it holds for one call.
+be taken, or not everything was saved. A caller must then not run the command that discards.
+GIT_SNAPSHOT_SKIP=1 makes it do nothing and exit 0: a variable, so that it holds for one call.
+One change is lost with exit 0 and no word: that of a file marked `git update-index --assume-unchanged`. git
+does not tell of it, and yet discards it.
 
 It runs in folders that a session can write, so it names /usr/bin/python3: a python3 found through PATH can be
 a version manager's, which reads the folder's files. Standard library only, and Python 3.9 syntax: macOS's
@@ -58,6 +75,8 @@ command-line tools ship that python3.
 from __future__ import annotations
 
 import argparse
+import errno
+import fcntl
 import importlib.machinery
 import importlib.util
 import os
@@ -134,6 +153,22 @@ def checkout_of(folder):
 def refuse_link(path):
     if os.path.islink(path):
         raise Refused("%s is a symbolic link, which git would write through" % path)
+
+
+def sync(fd, folder=False):
+    """Put on the disk what was written to FD, as git does for a ref. A file system that cannot do it for a
+    folder says EINVAL."""
+    try:
+        os.fsync(fd)
+    except OSError as e:
+        if not folder or e.errno != errno.EINVAL:
+            raise
+    full = getattr(fcntl, "F_FULLFSYNC", None)          # macOS: fsync alone stops at the disk's own cache
+    if full is not None:
+        try:
+            fcntl.fcntl(fd, full)
+        except OSError:                                 # not every file system there has it
+            pass
 
 
 def reader_class(rr):
@@ -245,7 +280,31 @@ def reader_class(rr):
             if os.path.islink(attributes):
                 raise Refused("%s is a symbolic link, which is not followed" % attributes)
             self.copy(attributes, "info/attributes")
-            self.excludes = self.ignore_file()
+            self.excludes = self.global_ignore_file()
+
+        def global_ignore_file(self):
+            """The user's global ignore file, where git would use it in this repository too; None for git's
+            default. Where git would use another one or none, no such file counts: a file that only one of the
+            two names is then saved."""
+            mine = self.ignore_file()
+            # GIT_CONFIG alone is left out: only `git config` reads it.
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith("GIT_CONFIG_")}
+            code, out = self.run(["config", "--includes", "--type=path", "--get", "core.excludesFile"],
+                                 dict(env, GIT_DIR=self.dir), self.hold, (0, 1, 128))
+            used = os.fsdecode(out).rstrip("\n") if code == 0 else None
+            # An empty value means no file, and not the default.
+            return mine if code != 128 and used == mine != "" else os.devnull
+
+        def check_unborn(self):
+            """HEAD gives no commit. Refuse, unless its branch does not exist yet."""
+            # git names no branch where it cannot read the branch's file, and lists one that it can. It ends with
+            # an error where it cannot read packed-refs or a table.
+            name = self.real("symbolic-ref", "-q", "HEAD", codes=(0, 1, 128)).strip()
+            if not name or name in self.real("for-each-ref", "--format=%(refname)", name).split("\n"):
+                raise Refused("the tracked changes are NOT saved: %s cannot be read as a commit"
+                              % (name or "HEAD of %s" % self.dir))
+            if self.names("ls-files", "-z"):
+                raise Refused("the staged files are NOT saved: no commit yet")
 
         def work(self, *args, codes=(0,), data=None, index="index"):
             """git in the program's own folder, on the checkout's files and a copy of the index."""
@@ -274,6 +333,12 @@ def reader_class(rr):
             return [path for path, value in zip(fields[0::3], fields[2::3])
                     if value not in (b"unspecified", b"unset") and os.path.isfile(os.path.join(top, path))]
 
+        def linked_folder(self, path):
+            """The first folder on the way to the tracked PATH that is a symbolic link; None where none is."""
+            parts = path.split("/")
+            folders = ("/".join(parts[:n]) for n in range(1, len(parts)))
+            return next((f for f in folders if os.path.islink(os.path.join(self.top, f))), None)
+
         def snapshot(self, commit, message):
             """The id of a commit that holds the tracked changes, None when there are none."""
             self.copy(os.path.join(self.own, "index"), "worktree-index")
@@ -292,8 +357,16 @@ def reader_class(rr):
                 self.work("update-index", "-z", "--index-info", data=b"".join(e + b"\0" for e in entries),
                           index="worktree-index")
             paths = list(dict.fromkeys(changed + filtered))
-            self.work("update-index", "--add", "--remove", "--ignore-skip-worktree-entries", "-z", "--stdin",
-                      data=b"".join(p + b"\0" for p in paths), index="worktree-index")
+            try:
+                self.work("update-index", "--add", "--remove", "--ignore-skip-worktree-entries", "-z", "--stdin",
+                          data=b"".join(p + b"\0" for p in paths), index="worktree-index")
+            except rr.Problem:
+                for path in paths:
+                    link = self.linked_folder(os.fsdecode(path))
+                    if link:
+                        raise Refused("%s cannot be saved: the tracked folder %s is a symbolic link now"
+                                      % (os.fsdecode(path), link))
+                raise
             tree = self.one("write-tree", index="worktree-index")
             if unmerged:
                 return self.one("commit-tree", tree, "-p", commit, "-m", message + " (plain commit, not a stash)")
@@ -364,8 +437,12 @@ def reader_class(rr):
                         if self.resolve(ref):
                             return False
                         fh.write(sha.encode("ascii") + b"\n")
+                        fh.flush()
+                        sync(fh.fileno())
                     os.rename(lock, name, src_dir_fd=held[-1], dst_dir_fd=held[-1])
                     renamed = True
+                    for fd in held[::-1]:       # the new names: the ref's, and those of folders made for it
+                        sync(fd, folder=True)
                 finally:
                     if not renamed:
                         os.unlink(lock, dir_fd=held[-1])
@@ -477,6 +554,8 @@ def take(args):
                     ref = repo.anchor(sha, stamp)
                     args.saved = True
                     say("tracked changes saved -> %s  (git show %s)" % (ref, ref))
+            else:
+                repo.check_unborn()
             if args.untracked:
                 archive(repo, now)
     except rr.Problem as e:
