@@ -30,6 +30,34 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (`git-snapshot` runs nothing that a repository names, and refuses where it cannot do that; nothing to do)
+
+- `git-snapshot` no longer runs a filter, hook, fsmonitor, pager or fetch that a repository or a submodule names.
+  It reads a checkout as `repo-read` does. It is now Python and needs `repo-read` beside it and `/usr/bin/python3`.
+- It now ends with an error in some places where it saved, or said nothing, before. The command that it guards
+  then does not run. The places are these:
+  - inside a submodule;
+  - in another checkout that `repo-read` refuses, such as a worktree of a bare repository or a linked `.git`;
+  - in a folder shaped like a git folder;
+  - with a `core.worktree` or a `GIT_DIR` that names something else;
+  - with git 2.54, where there is a ref to write;
+  - where the save could leave the repository. Nothing is saved there. That is so for:
+    - a link at `objects`, `objects/info`, `objects/pack` or a two-letter folder in `objects`;
+    - an `extensions.refStorage` other than `files` or `reftable`;
+    - a link at `refs`, `packed-refs`, `logs`, `logs/HEAD`, `reftable`, `reftable/tables.list` or below
+      `refs/git-snapshot`;
+    - a `reftable/tables.list` that cannot be read, or holds a line that is no bare file name;
+    - a `HEAD` that names a ref under `refs/git-snapshot/`, directly or through symbolic refs.
+  - where the ref's `.lock` file exists, or git does not read the new ref back.
+- With files storage, `git-snapshot` writes the ref's file itself. It ignores `core.sharedRepository` there.
+- `GIT_SNAPSHOT_SKIP=1` runs the guarded command without a snapshot.
+- A file with a clean filter, such as one in Git LFS, is saved with its full content. So a snapshot of it takes
+  the file's size in the repository's object folder.
+- No copy of untracked files replaces another. No link below `git-snapshot/` in the state folder is
+  followed: a link there ends in an error.
+- A snapshot's author is `git-snapshot`. `--untracked` covers the whole checkout from a subfolder too, and a
+  `core.excludesFile` in the repository's own config no longer counts.
+
 ## 2026-12-24 (a settings fragment that prints two JSON values counts as failed; nothing to do)
 
 - A private settings fragment must print exactly one JSON object. Before, one that printed `[]` and then

@@ -13,7 +13,6 @@ private_dot_local/bin/executable_claude-worktree-hook
 private_dot_local/bin/executable_git-clone-worktree
 private_dot_local/bin/executable_git-merge-diff
 private_dot_local/bin/executable_git-secret-scan  # kept: 4 launches (sh, git twice, gitleaks); a port starts env and python3 first
-private_dot_local/bin/executable_git-snapshot  # kept: 7 of a call's 9 launches are git, which a port keeps
 # hook-launcher stays shell: its job is to run a Python tool when python3 itself will not start,
 # which a Python launcher cannot do.
 private_dot_local/bin/executable_hook-launcher  # bootstrap

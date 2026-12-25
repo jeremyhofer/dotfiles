@@ -1,128 +1,513 @@
-#!/bin/sh
-# git-snapshot — capture uncommitted work before a command that would discard it.
-#
-# WHY. `git checkout -- <path>`, `git restore`, `git reset --hard` and `git clean -fd`
-# discard uncommitted changes silently, instantly, and with exit 0. For content that was
-# never `git add`ed there is no object and no reflog entry, so the loss is total: unlike a
-# bad `reset --hard` after a commit (recoverable from the reflog) or staged-then-discarded
-# content (survives as a dangling blob), there is nothing to recover from. This script is
-# the safety net that makes those commands non-destructive: it runs FIRST, records the
-# current state, and gets out of the way.
-#
-# DESIGN: snapshot, do not prompt. A guard that asks for confirmation on every `checkout --`
-# is muscle-memoried through within a week and then protects nothing. This adds no prompt and
-# no approval step -- it costs one ref write, and only when the tree is actually dirty.
-#
-# HOW IT STORES THINGS.
-#   Tracked changes -> `git stash create`, which builds a commit object WITHOUT touching the
-#     worktree or the index (unlike `git stash push`, which would itself mutate the tree this
-#     is trying to protect). The resulting commit is anchored under refs/git-snapshot/ so it
-#     survives gc; a bare dangling commit would not.
-#   Untracked files -> `git stash create` does not include them and has no -u equivalent, so
-#     they are copied into a snapshot directory. Only done when asked (--untracked), because
-#     only `git clean` destroys untracked files and copying a big untracked tree on every
-#     `checkout --` would be a real cost for no benefit.
-#
-# RECOVERY:
-#   git -C <repo> log --oneline refs/git-snapshot/            # what was captured, newest first
-#   git -C <repo> show <ref>                                  # what it contained
-#   git -C <repo> checkout <ref> -- <path>                    # restore one file
-#   git -C <repo> stash apply <ref>                           # restore everything
-#
-# USAGE: git-snapshot [--untracked] [--label <text>] [-C <repo>]
-# Exit 0 = a snapshot exists or none was needed (clean tree). Exit 1 = could NOT snapshot.
-# Callers must treat exit 1 as "do not proceed with the destructive command": proceeding
-# without a snapshot is exactly the unprotected case this exists to remove.
-#
-# ESCAPE HATCH: GIT_SNAPSHOT_SKIP=1 makes this a silent no-op returning 0. For the case where
-# discarding is genuinely the point and the tree is huge; deliberately an env var, so it is
-# per-invocation and cannot be set once and forgotten in a config file.
+#!/usr/bin/python3
+"""git-snapshot: save uncommitted work before a command that would discard it.
 
-set -eu
+Usage: git-snapshot [--untracked] [--label TEXT] [-C DIR]
 
-repo="."
-want_untracked=0
-label="git-snapshot"
+`git checkout -- <path>`, `git restore`, `git reset --hard` and `git clean -fd` discard uncommitted work
+at once and with exit 0. Run this first. It asks nothing, and it costs one ref only when there is
+something to save.
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --untracked) want_untracked=1; shift ;;
-    --label) label="${2:-git-snapshot}"; shift 2 ;;
-    -C) repo="${2:-.}"; shift 2 ;;
-    -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) printf 'git-snapshot: unknown argument: %s\n' "$1" >&2; exit 1 ;;
-  esac
-done
+WHAT IT SAVES. Tracked changes, staged and unstaged, become a commit of the shape that `git stash create`
+makes, under refs/git-snapshot/. The work tree and the index are not touched. With --untracked, for a
+command that removes them, the untracked files that are not ignored are copied to
+~/.local/state/git-snapshot/<folder>/<time>/untracked.tar. It covers the whole checkout from any folder in
+it.
+No copy replaces another: where the folder of this second exists, the next free second names the new one.
+No link is followed from git-snapshot/ downward. A link there, or a tar that exists, is an error. After an
+error the tar that was being written is incomplete, and is named as that.
 
-[ "${GIT_SNAPSHOT_SKIP:-}" = "1" ] && exit 0
+TO RESTORE:
+  git -C <repo> log --oneline refs/git-snapshot/       what was saved
+  git -C <repo> show <ref>                             what one holds
+  git -C <repo> checkout <ref> -- <path>               one file
+  git -C <repo> stash apply <ref>                      everything
+A snapshot taken during a merge conflict, or of anything unmerged, is a plain commit and not a stash:
+restore it with `checkout <ref> -- <path>`.
 
-git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || exit 0   # not a repo: nothing to protect
+NOTHING A REPOSITORY NAMES RUNS. It is read as repo-read reads one, from a git folder of the program's own
+that borrows only the objects, so no filter, hook or fsmonitor of the repository or of a submodule runs.
+On the repository itself the program adds only the snapshot's objects and its ref. It writes the ref's file
+itself, as git does: to a new <ref>.lock that it then renames, so git writes no log, follows no symbolic ref
+and runs no hook there. Where that lock exists, or git does not read the ref back, nothing counts as saved.
+core.sharedRepository is ignored for the ref's file and folder: they get the modes that your umask gives.
+With reftable storage, git has to write the ref: with hooks off and no fetch. So a file with a clean
+filter, such as one in Git LFS, is saved with its full content and not as a pointer. The snapshot's author
+is git-snapshot. Of the ignore files, the repository's .gitignore files, its info/exclude and your global
+one count; a core.excludesFile in the repository's own config does not.
 
-# A repo with no commits has no HEAD for `stash create` to base a snapshot on. Untracked
-# files there are still worth copying, so fall through rather than bailing.
-has_head=0
-git -C "$repo" rev-parse --verify -q HEAD >/dev/null 2>&1 && has_head=1
+WHERE IT REFUSES, naming the reason: a submodule or another checkout that repo-read refuses, a folder
+shaped like a git folder with no checkout, a core.worktree that names another folder, a GIT_DIR or a like
+variable that names something else, a partial clone that lacks an object, and git 2.54 where there is a
+ref to write (it cannot turn a configured hook off). It never falls back to plain git.
+It also refuses a repository where the save could change something outside its git folder: a link at
+objects, objects/info, objects/pack or a two-letter folder in objects; an
+extensions.refStorage other than files or reftable; a link at refs, packed-refs, logs, logs/HEAD, reftable,
+reftable/tables.list, or anywhere at or below refs/git-snapshot or its log; a reftable/tables.list that
+cannot be read or holds a line that is no bare file name (git takes such a line as a path, and deletes the
+files that it merges); and a HEAD that names, directly or through symbolic refs, a ref under
+refs/git-snapshot/, since git then logs the write to logs/HEAD.
 
-stamp=$(date -u +%Y%m%dT%H%M%SZ)
-made_any=0
+Exit 0: a snapshot exists, or none was needed (a clean tree, or no repository). Exit 1: no snapshot could
+be taken. A caller must then not run the command that discards. GIT_SNAPSHOT_SKIP=1 makes it do nothing
+and exit 0: a variable, so that it holds for one call.
 
-# --- tracked changes ---------------------------------------------------------------
-if [ "$has_head" = 1 ] && ! git -C "$repo" diff --quiet HEAD 2>/dev/null; then
-  sha=$(git -C "$repo" stash create "$label $stamp" 2>/dev/null || true)
-  if [ -z "$sha" ]; then
-    # `stash create` refuses an index holding an intent-to-add entry (`git add -N`): "Entry
-    # '<path>' not uptodate. Cannot merge." Fall back to a plain commit on HEAD built in a COPY
-    # of the index, so the real index keeps its entries. Not stash-shaped: restore it with
-    # `git checkout <ref> -- <path>`, not `git stash apply`.
-    sha=$(
-      t=${TMPDIR:-/tmp}; t=${t%/}
-      idx=$(mktemp "$t/git-snapshot-index.XXXXXX") || exit 1
-      trap 'rm -f "$idx"' EXIT
-      cp "$(git -C "$repo" rev-parse --path-format=absolute --git-path index)" "$idx" &&
-        GIT_INDEX_FILE=$idx git -C "$repo" add -u 2>/dev/null &&
-        tree=$(GIT_INDEX_FILE=$idx git -C "$repo" write-tree) &&
-        git -C "$repo" commit-tree "$tree" -p HEAD -m "$label $stamp (plain commit, not a stash)"
-    ) || sha=""
-  fi
-  if [ -z "$sha" ]; then
-    printf 'git-snapshot: FAILED to create a snapshot of tracked changes\n' >&2
-    exit 1
-  fi
-  ref="refs/git-snapshot/$stamp"
-  # Collision-proof: two destructive ops in the same second must not overwrite each other,
-  # and losing the first would defeat the entire point.
-  n=0
-  while git -C "$repo" rev-parse --verify -q "$ref" >/dev/null 2>&1; do
-    n=$((n + 1)); ref="refs/git-snapshot/$stamp-$n"
-  done
-  if ! git -C "$repo" update-ref "$ref" "$sha"; then
-    printf 'git-snapshot: FAILED to anchor snapshot %s\n' "$sha" >&2
-    exit 1
-  fi
-  printf 'git-snapshot: tracked changes saved -> %s  (git show %s)\n' "$ref" "$ref" >&2
-  made_any=1
-fi
+It runs in folders that a session can write, so it names /usr/bin/python3: a python3 found through PATH can be
+a version manager's, which reads the folder's files. Standard library only, and Python 3.9 syntax: macOS's
+command-line tools ship that python3.
+"""
+from __future__ import annotations
 
-# --- untracked files, only when the caller says the command destroys them -----------
-if [ "$want_untracked" = 1 ]; then
-  files=$(git -C "$repo" ls-files --others --exclude-standard 2>/dev/null || true)
-  if [ -n "$files" ]; then
-    top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null || echo "$repo")
-    dest="${XDG_STATE_HOME:-$HOME/.local/state}/git-snapshot/$(basename "$top")/$stamp"
-    if ! mkdir -p "$dest"; then
-      printf 'git-snapshot: FAILED to create %s\n' "$dest" >&2
-      exit 1
-    fi
-    # -T reads the list from stdin so filenames with spaces survive; a `for` loop over
-    # unquoted output would split them and silently save the wrong thing.
-    if ! printf '%s\n' "$files" | tar -C "$top" -cf "$dest/untracked.tar" -T - 2>/dev/null; then
-      printf 'git-snapshot: FAILED to archive untracked files\n' >&2
-      exit 1
-    fi
-    printf 'git-snapshot: untracked files saved -> %s/untracked.tar\n' "$dest" >&2
-    made_any=1
-  fi
-fi
+import argparse
+import importlib.machinery
+import importlib.util
+import os
+import re
+import stat
+import sys
+import tarfile
+import time
 
-[ "$made_any" = 0 ] && exit 0   # clean tree: silent no-op, which is the common case
-exit 0
+NAME = "git-snapshot"
+# Settings that say how to read a checkout's files. Each is a boolean, which can name no program.
+COPIED = ("core.filemode", "core.symlinks", "core.ignorecase", "core.precomposeunicode", "core.sparsecheckout")
+# Without these, a configured hook of another name runs at the ref write.
+NO_HOOKS = ["-c", "core.hooksPath=/dev/null", "-c", "hook.reference-transaction.enabled=false"]
+# git 2.54 runs configured hooks and does not yet know the switch that turns an event off.
+UNSAFE_GIT = (2, 54)
+NAMED_BY = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+NEW_FILE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+REF_STORAGE = ("files", "reftable")     # both keep the refs in the repository's own git folder
+HOPS = 10                       # of symbolic refs from HEAD; git itself gives up sooner
+OWN_REFS = ("refs/worktree/", "refs/bisect/", "refs/rewritten/")     # each worktree has its own
+SECONDS_TRIED = 3600            # for a time folder that does not exist yet
+
+
+class Refused(Exception):
+    """No snapshot can be taken; the text says why."""
+
+
+def say(text):
+    sys.stderr.write("%s: %s\n" % (NAME, text))
+
+
+def load(name):
+    """The program NAME that is deployed beside this one, as a module."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for path in (os.path.join(here, name), os.path.join(here, "executable_" + name)):
+        if os.path.isfile(path):
+            loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), path)
+            module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(module)
+            return module
+    raise Refused("%s is not beside this program" % name)
+
+
+def shaped_like_a_git_folder(path):
+    """git takes such a folder for a repository, and its config can name any folder as the work tree."""
+    return os.path.isfile(os.path.join(path, "HEAD")) and (
+        os.path.isfile(os.path.join(path, "commondir"))
+        or all(os.path.isdir(os.path.join(path, n)) for n in ("objects", "refs")))
+
+
+def checkout_of(folder):
+    """The nearest folder upward from FOLDER that holds a .git, None when there is none. git is not asked."""
+    path = os.path.realpath(folder)
+    while True:
+        dot = os.path.join(path, ".git")
+        try:
+            os.lstat(dot)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        else:
+            # git passes a .git folder without a HEAD by, and so does this.
+            if os.path.islink(dot) or not os.path.isdir(dot) or os.path.lexists(os.path.join(dot, "HEAD")):
+                return path
+        if shaped_like_a_git_folder(path):
+            raise Refused("%s is a git folder with no checkout of its own" % path)
+        parent = os.path.dirname(path)
+        if parent == path:
+            return None
+        path = parent
+
+
+def refuse_link(path):
+    if os.path.islink(path):
+        raise Refused("%s is a symbolic link, which git would write through" % path)
+
+
+def reader_class(rr):
+    class Repository(rr.Reader):
+        """repo-read's reader, with no pager on any git and the two commits' plumbing."""
+        identity = None             # of the common git folder, at the first look
+
+        def run(self, args, env, cwd, codes=(0,), data=None):
+            verb = next((a for i, a in enumerate(args) if not a.startswith("-") and (i == 0 or args[i - 1] != "-c")),
+                        "")
+            try:
+                return super().run(["--no-pager"] + args, env, cwd, codes, data)
+            except rr.Problem as e:
+                raise rr.Problem(str(e).replace("git --no-pager", "git " + verb))
+
+        def reftable(self, env):
+            """Whether the refs are in reftable storage. An older git, which has none, answers with the flag."""
+            return self.run(["rev-parse", "--show-ref-format"], env, "/")[1].strip() == b"reftable"
+
+        def next_hop(self, env, folder, name, reftable):
+            """The ref that the symbolic ref NAME of the git folder FOLDER names; "" where it names none."""
+            if reftable:                        # only git reads these, and each git with reftable has the option
+                out = self.run(["symbolic-ref", "-q", "--no-recurse", name], dict(env, GIT_DIR=folder), "/",
+                               (0, 1, 128))[1]
+                return os.fsdecode(out).strip()
+            # A symbolic ref is a file of its own, never a line of packed-refs. An older git cannot name one hop.
+            path = os.path.join(folder if name == "HEAD" or name.startswith(OWN_REFS) else self.common, name)
+            if not os.path.islink(path) and not os.path.isfile(path):
+                return ""
+            line = os.fsdecode(rr.read_plain(path)[0])
+            return line[len("ref:"):].strip() if line.startswith("ref:") else ""
+
+        def check_refs(self):
+            """Refuse a repository where the save could change something outside its git folder; return whether
+            its refs are in reftable storage."""
+            found = os.stat(self.common)
+            self.identity = self.identity or (found.st_dev, found.st_ino)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_DIR=self.dir, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", LC_ALL="C")
+            # Every file that git reads for this repository, included ones too. With `files://<folder>`, git
+            # keeps the refs in that folder. git itself ends with an error on a value that it does not know.
+            out = self.run(["config", "--includes", "-z", "--get-regexp", r"^extensions\.refstorage$"], env, "/",
+                           (0, 1))[1]
+            for entry in os.fsdecode(out).split("\0"):
+                value = entry.partition("\n")[2]
+                if entry and value not in REF_STORAGE:
+                    raise Refused("its config sets extensions.refStorage to %r, so git may keep its refs in "
+                                  "another folder" % value)
+
+            def failed(error):
+                if not isinstance(error, FileNotFoundError):
+                    raise Refused("%s cannot be read: %s" % (error.filename, error.strerror))
+
+            # git writes the snapshot's objects through a link at any of these. A fixed number of names, so a
+            # large repository takes no longer.
+            for name in ("", "info", "pack") + tuple("%02x" % n for n in range(256)):
+                refuse_link(os.path.normpath(os.path.join(self.common, "objects", name)))
+            for name in ("refs", "packed-refs", "logs", "logs/refs"):
+                refuse_link(os.path.join(self.common, name))
+            for name in ("refs/git-snapshot", "logs/refs/git-snapshot"):
+                top = os.path.join(self.common, name)
+                refuse_link(top)
+                for folder, folders, files in os.walk(top, onerror=failed):
+                    for entry in folders + files:
+                        refuse_link(os.path.join(folder, entry))
+            for folder in dict.fromkeys((self.common, self.dir)):
+                for name in ("logs", "logs/HEAD"):
+                    refuse_link(os.path.join(folder, name))
+            # git joins each line of the list to the reftable folder, and unlinks the tables that it merges.
+            # A linked worktree has a reftable folder of its own beside the shared one.
+            for folder in dict.fromkeys((self.common, self.dir)):
+                tables = os.path.join(folder, "reftable")
+                listed = os.path.join(tables, "tables.list")
+                refuse_link(tables)
+                refuse_link(listed)
+                got = rr.read_plain(listed)
+                if got is None:
+                    continue
+                lines = got[0].split(b"\n")
+                if lines[-1] == b"":
+                    lines.pop()
+                if any(line in (b"", b".", b"..") or b"/" in line for line in lines):
+                    raise Refused("%s holds a line that is no bare file name" % listed)
+            # Where HEAD leads to the ref that is written, git logs the write to logs/HEAD too. Which name is
+            # written depends on the second, so none under the prefix may be named. An unborn HEAD of this kind
+            # still resolves, through a tag or branch that is itself called HEAD.
+            reftable = self.reftable(env)
+            for folder in dict.fromkeys((self.dir, self.common)):
+                name = "HEAD"
+                for _hop in range(HOPS):
+                    name = self.next_hop(env, folder, name, reftable)
+                    if not name:
+                        break
+                    if name.lower().startswith("refs/git-snapshot/"):
+                        raise Refused("HEAD of %s names %s, so git would log the snapshot's ref to logs/HEAD"
+                                      % (folder, name))
+            return reftable
+
+        def start(self):
+            """Copy the index and what goes with it into the program's own git folder."""
+            self.own_env.update(GIT_AUTHOR_NAME=NAME, GIT_AUTHOR_EMAIL=NAME + "@localhost",
+                                GIT_COMMITTER_NAME=NAME, GIT_COMMITTER_EMAIL=NAME + "@localhost")
+            for key in COPIED:
+                code, out = self.run(["config", "--type=bool", "--get", key], self.real_env, self.hold, (0, 1))
+                if code == 0:
+                    self.git("config", key, out.decode().strip())
+            self.tree("rev-parse", "--git-dir")         # repo-read copies the index, info/exclude and HEAD
+            attributes = os.path.join(self.common, "info", "attributes")
+            if os.path.islink(attributes):
+                raise Refused("%s is a symbolic link, which is not followed" % attributes)
+            self.copy(attributes, "info/attributes")
+            self.excludes = self.ignore_file()
+
+        def work(self, *args, codes=(0,), data=None, index="index"):
+            """git in the program's own folder, on the checkout's files and a copy of the index."""
+            own = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"]
+            if self.excludes:
+                own += ["-c", "core.excludesFile=" + self.excludes]
+            env = dict(self.own_env, GIT_WORK_TREE=self.top, GIT_INDEX_FILE=os.path.join(self.own, index))
+            return self.run(own + list(args), env, self.top, codes, data)
+
+        def names(self, *args, index="index"):
+            return [p for p in self.work(*args, index=index)[1].split(b"\0") if p]
+
+        def one(self, *args, index="index"):
+            return self.work(*args, index=index)[1].decode("ascii").strip()
+
+        def filtered_staged(self, commit):
+            """The staged files with a filter attribute that are on disk. Their index entry holds what the
+            filter made, so the work tree's commit reads each from disk again."""
+            staged = self.names("diff-index", "--cached", "--name-only", "-z", "--diff-filter=AMT",
+                                "--ignore-submodules=dirty", commit, "--")
+            if not staged:
+                return []
+            out = self.work("check-attr", "-z", "--stdin", "filter", data=b"".join(p + b"\0" for p in staged))[1]
+            fields = out.split(b"\0")
+            top = os.fsencode(self.top)
+            return [path for path, value in zip(fields[0::3], fields[2::3])
+                    if value not in (b"unspecified", b"unset") and os.path.isfile(os.path.join(top, path))]
+
+        def snapshot(self, commit, message):
+            """The id of a commit that holds the tracked changes, None when there are none."""
+            self.copy(os.path.join(self.own, "index"), "worktree-index")
+            # A submodule's own state is never asked for: git would run there, on its config.
+            if self.work("diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", commit,
+                         "--", codes=(0, 1))[0] == 0:
+                return None
+            unmerged = self.names("ls-files", "-u", "-z")
+            # Not `stash create` or `add -u`: both run git inside each submodule.
+            changed = self.names("diff-index", "--name-only", "-z", "--ignore-submodules=dirty", commit, "--",
+                                 index="worktree-index")
+            filtered = self.filtered_staged(commit)
+            if filtered:
+                wanted = set(filtered)
+                entries = [e for e in self.names("ls-files", "-s", "-z") if e.partition(b"\t")[2] in wanted]
+                self.work("update-index", "-z", "--index-info", data=b"".join(e + b"\0" for e in entries),
+                          index="worktree-index")
+            paths = list(dict.fromkeys(changed + filtered))
+            self.work("update-index", "--add", "--remove", "--ignore-skip-worktree-entries", "-z", "--stdin",
+                      data=b"".join(p + b"\0" for p in paths), index="worktree-index")
+            tree = self.one("write-tree", index="worktree-index")
+            if unmerged:
+                return self.one("commit-tree", tree, "-p", commit, "-m", message + " (plain commit, not a stash)")
+            branch = self.real("symbolic-ref", "-q", "HEAD", codes=(0, 1)).strip()
+            branch = branch[len("refs/heads/"):] if branch.startswith("refs/heads/") else "(no branch)"
+            staged = self.one("commit-tree", self.one("write-tree"), "-p", commit, "-m",
+                              "index on %s: %s" % (branch, message))
+            return self.one("commit-tree", tree, "-p", commit, "-p", staged, "-m", "On %s: %s" % (branch, message))
+
+        def anchor(self, sha, stamp):
+            """Write the ref on the repository itself, and give its name."""
+            version = re.search(rb"(\d+)\.(\d+)", self.run(["version"], self.real_env, self.hold)[1])
+            if version and (int(version.group(1)), int(version.group(2))) == UNSAFE_GIT:
+                raise Refused("git %d.%d runs a configured hook at the ref write and cannot turn it off: use a "
+                              "newer or an older git" % UNSAFE_GIT)
+            ref, n = "refs/git-snapshot/" + stamp, 0
+            while self.resolve(ref):            # a second snapshot in one second must not replace the first
+                n += 1
+                ref = "refs/git-snapshot/%s-%d" % (stamp, n)
+            if self.check_refs():           # again, as late as can be before the write
+                # The last argument, an id of zeros, makes git refuse a name that exists.
+                self.run(NO_HOOKS + ["update-ref", "--no-deref", ref, sha, "0" * len(sha)], self.real_env,
+                         self.hold)
+            else:
+                while not self.write_ref(ref, sha):
+                    n += 1
+                    if n > SECONDS_TRIED:
+                        raise Refused("no free name for the snapshot's ref under refs/git-snapshot/")
+                    ref = "refs/git-snapshot/%s-%d" % (stamp, n)
+            if self.resolve(ref + "^{commit}") != sha:
+                raise Refused("the snapshot is NOT saved: git does not read %s back as %s" % (ref, sha))
+            return ref
+
+        def write_ref(self, ref, sha):
+            """Make the ref's own file, as git does, through a lock; False where the name is taken.
+
+            git's update-ref would also append to logs/HEAD and to a log of the ref where one exists, whatever
+            core.logAllRefUpdates says. Each folder is opened in the one above it, and no link is followed."""
+            _, folder, name = ref.split("/")
+            path = self.common
+            held = [os.open(path, DIRECTORY)]
+            try:
+                found = os.fstat(held[0])
+                if (found.st_dev, found.st_ino) != self.identity:
+                    raise Refused("the snapshot is NOT saved: %s was replaced during the save" % path)
+                path = os.path.join(path, "refs")
+                held.append(open_folder(held[-1], "refs", path))
+                path = os.path.join(path, folder)
+                try:
+                    os.mkdir(folder, dir_fd=held[-1])
+                except FileExistsError:
+                    pass
+                held.append(open_folder(held[-1], folder, path))
+                lock = name + ".lock"
+                try:
+                    out = os.open(lock, NEW_FILE, 0o666, dir_fd=held[-1])
+                except FileExistsError:
+                    raise Refused("the snapshot is NOT saved: %s exists" % os.path.join(path, lock))
+                renamed = False
+                try:
+                    with os.fdopen(out, "wb") as fh:
+                        # Under the lock: the rename would replace a ref, and a packed one would be hidden.
+                        try:
+                            os.stat(name, dir_fd=held[-1], follow_symlinks=False)
+                            return False
+                        except FileNotFoundError:
+                            pass
+                        if self.resolve(ref):
+                            return False
+                        fh.write(sha.encode("ascii") + b"\n")
+                    os.rename(lock, name, src_dir_fd=held[-1], dst_dir_fd=held[-1])
+                    renamed = True
+                finally:
+                    if not renamed:
+                        os.unlink(lock, dir_fd=held[-1])
+            finally:
+                for fd in held:
+                    os.close(fd)
+            return True
+
+    return Repository
+
+
+def check_environment(folder, found):
+    """git honors these variables. Where one names something else than FOUND, the command that discards
+    would act there, so no snapshot of this checkout would guard it."""
+    for name in NAMED_BY:
+        value = os.environ.get(name)
+        if value is not None and (name not in found or
+                                  os.path.realpath(os.path.join(folder, value)) != os.path.realpath(found[name])):
+            raise Refused("%s is set and names something else than the checkout here" % name)
+
+
+def open_folder(parent, name, path):
+    """A descriptor of the folder NAME in the folder held as PARENT. A link there is not followed."""
+    try:
+        return os.open(name, DIRECTORY, dir_fd=parent)
+    except OSError as e:
+        raise Refused("%s is not opened, since it is a link or no folder: %s" % (path, e.strerror))
+
+
+def time_folder(parent, path, now):
+    """Make the folder of the first second from NOW that has none; its name."""
+    for second in range(now, now + SECONDS_TRIED):
+        name = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(second))
+        try:
+            os.mkdir(name, dir_fd=parent)
+            return name
+        except FileExistsError:
+            if not stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
+                raise Refused("%s is a link or no folder" % os.path.join(path, name))
+    raise Refused("%s has a folder for every second tried" % path)
+
+
+def archive(repo, now):
+    """Copy the untracked files that are not ignored into the state folder; False when there are none.
+
+    Sessions can write below git-snapshot/, so each folder from there down is opened in the one before it,
+    and no link is followed. What lies above it may be a link."""
+    files = repo.names("ls-files", "--others", "--exclude-standard", "-z")
+    if not files:
+        return False
+    path = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    os.makedirs(path, exist_ok=True)
+    held = [os.open(path, os.O_RDONLY | os.O_DIRECTORY)]
+    try:
+        for name in (NAME, os.path.basename(repo.top)):
+            path = os.path.join(path, name)
+            try:
+                os.mkdir(name, dir_fd=held[-1])
+            except FileExistsError:
+                pass
+            held.append(open_folder(held[-1], name, path))
+        name = time_folder(held[-1], path, now)
+        path = os.path.join(path, name)
+        held.append(open_folder(held[-1], name, path))
+        path = os.path.join(path, "untracked.tar")
+        out = os.open("untracked.tar", NEW_FILE, 0o666, dir_fd=held[-1])
+        try:
+            with os.fdopen(out, "wb") as fh, tarfile.open(fileobj=fh, mode="w") as tar:
+                for entry in files:
+                    rel = os.fsdecode(entry).rstrip("/")        # a nested repository is listed as a folder
+                    tar.add(os.path.join(repo.top, rel), arcname=rel)
+        except (OSError, tarfile.TarError) as e:
+            raise Refused("the untracked files are NOT saved, and %s is incomplete: %s" % (path, e))
+    finally:
+        for fd in held:
+            os.close(fd)
+    say("untracked files saved -> %s" % path)
+    return True
+
+
+def take(args):
+    folder = args.repo
+    if not os.path.isdir(folder):
+        return                                          # nothing there to protect
+    top = checkout_of(folder)
+    if top is None:
+        check_environment(folder, {})
+        return                                          # not a repository
+    rr = load("repo-read")
+    try:
+        reader = reader_class(rr)(top, None)
+        reader.check_refs()                             # before anything is written
+        with reader as repo:
+            check_environment(folder, {"GIT_DIR": repo.dir, "GIT_WORK_TREE": repo.top,
+                                       "GIT_INDEX_FILE": os.path.join(repo.dir, "index"),
+                                       "GIT_COMMON_DIR": repo.common,
+                                       "GIT_OBJECT_DIRECTORY": os.path.join(repo.common, "objects")})
+            # core.worktree can point the discarding command at another folder. rev-parse runs no program.
+            named = os.fsdecode(repo.run(["rev-parse", "--show-toplevel"], repo.real_env, repo.top)[1]).rstrip("\n")
+            if os.path.realpath(named) != repo.top:
+                raise Refused("core.worktree of %s names another folder: %s" % (repo.top, named))
+            repo.start()
+            now = int(time.time())
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+            commit = repo.commit()
+            if commit:                                  # without one, only untracked files can be saved
+                sha = repo.snapshot(commit, "%s %s" % (args.label, stamp))
+                if sha:
+                    ref = repo.anchor(sha, stamp)
+                    args.saved = True
+                    say("tracked changes saved -> %s  (git show %s)" % (ref, ref))
+            if args.untracked:
+                archive(repo, now)
+    except rr.Problem as e:
+        raise Refused(str(e))
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        say(message)
+        raise SystemExit(1)
+
+
+def main(argv):
+    parser = Parser(prog=NAME, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                    allow_abbrev=False)
+    parser.add_argument("--untracked", action="store_true", help="save the untracked files too")
+    parser.add_argument("--label", default=NAME, help="text for the snapshot's message")
+    parser.add_argument("-C", dest="repo", default=".", metavar="DIR", help="the folder to look from")
+    args = parser.parse_args(argv)
+    if os.environ.get("GIT_SNAPSHOT_SKIP") == "1":
+        return 0
+    args.saved = False
+    try:
+        take(args)
+    except (Refused, OSError, tarfile.TarError) as e:
+        done = "not everything was saved" if args.saved else "nothing was saved"
+        say("FAILED, %s, so nothing may be discarded: %s" % (done, e))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True      # no __pycache__ beside the deployed tools
+    sys.exit(main(sys.argv[1:]))

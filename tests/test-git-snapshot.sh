@@ -44,7 +44,7 @@ nrefs() { refs "$1" | wc -l | tr -d "[:space:]"; }
 echo "== tracked changes survive a real discard =="
 r=$(newrepo)
 printf 'PRECIOUS\n' > "$r/a.txt"
-bash "$SNAP" -C "$r" >/dev/null 2>&1
+python3 "$SNAP" -C "$r" >/dev/null 2>&1
 git -C "$r" checkout -- a.txt                       # the destructive command, for real
 eq "file was actually discarded" "$(cat "$r/a.txt")" "v1"
 ref=$(refs "$r" | head -1)
@@ -57,14 +57,14 @@ echo "== the worktree and index are NOT disturbed by taking a snapshot =="
 r=$(newrepo)
 printf 'STILL HERE\n' > "$r/a.txt"
 printf 'staged\n' > "$r/b.txt"; git -C "$r" add b.txt
-bash "$SNAP" -C "$r" >/dev/null 2>&1
+python3 "$SNAP" -C "$r" >/dev/null 2>&1
 eq "worktree unchanged" "$(cat "$r/a.txt")" "STILL HERE"
 eq "index unchanged" "$(git -C "$r" diff --cached --name-only)" "b.txt"
 rm -rf "$r"
 
 echo "== clean tree is a silent no-op =="
 r=$(newrepo)
-out=$(bash "$SNAP" -C "$r" --untracked 2>&1); rc=$?
+out=$(python3 "$SNAP" -C "$r" --untracked 2>&1); rc=$?
 eq "exit 0" "$rc" "0"
 eq "no output" "$out" ""
 eq "no ref created" "$(nrefs "$r")" "0"
@@ -73,7 +73,7 @@ rm -rf "$r"
 echo "== untracked files survive git clean -fd =="
 r=$(newrepo)
 printf 'untracked precious\n' > "$r/u.txt"
-bash "$SNAP" -C "$r" --untracked >/dev/null 2>&1
+python3 "$SNAP" -C "$r" --untracked >/dev/null 2>&1
 git -C "$r" clean -fdq
 eq "untracked file was actually removed" "$([ -e "$r/u.txt" ] && echo present || echo gone)" "gone"
 arc=$(ls -d "${XDG_STATE_HOME:-$HOME/.local/state}"/git-snapshot/"$(basename "$r")"/*/ 2>/dev/null | tail -1)
@@ -83,14 +83,14 @@ rm -rf "$r" "${XDG_STATE_HOME:-$HOME/.local/state}/git-snapshot/$(basename "$r")
 echo "== untracked files are NOT archived unless asked =="
 r=$(newrepo)
 printf 'x\n' > "$r/u.txt"
-bash "$SNAP" -C "$r" >/dev/null 2>&1
+python3 "$SNAP" -C "$r" >/dev/null 2>&1
 eq "no archive dir" "$([ -d "${XDG_STATE_HOME:-$HOME/.local/state}/git-snapshot/$(basename "$r")" ] && echo yes || echo no)" "no"
 rm -rf "$r"
 
 echo "== two snapshots in the same second do not overwrite each other =="
 r=$(newrepo)
-printf 'first\n' > "$r/a.txt";  bash "$SNAP" -C "$r" >/dev/null 2>&1
-printf 'second\n' > "$r/a.txt"; bash "$SNAP" -C "$r" >/dev/null 2>&1
+printf 'first\n' > "$r/a.txt";  python3 "$SNAP" -C "$r" >/dev/null 2>&1
+printf 'second\n' > "$r/a.txt"; python3 "$SNAP" -C "$r" >/dev/null 2>&1
 eq "two distinct refs" "$(nrefs "$r")" "2"
 rm -rf "$r"
 
@@ -100,7 +100,7 @@ echo "== an intent-to-add entry does not stop the snapshot =="
 r=$(newrepo)
 printf 'EDITED\n' > "$r/a.txt"
 printf 'NEW\n' > "$r/n.txt"; git -C "$r" add -N n.txt
-bash "$SNAP" -C "$r" >/dev/null 2>&1
+python3 "$SNAP" -C "$r" >/dev/null 2>&1
 eq "exit 0" "$?" "0"
 ref=$(refs "$r" | head -1)
 eq "the tracked edit is in it" "$(git -C "$r" show "$ref":a.txt 2>/dev/null)" "EDITED"
@@ -111,11 +111,11 @@ rm -rf "$r"
 echo "== escape hatch and non-repo =="
 r=$(newrepo)
 printf 'dirty\n' > "$r/a.txt"
-GIT_SNAPSHOT_SKIP=1 bash "$SNAP" -C "$r" >/dev/null 2>&1
+GIT_SNAPSHOT_SKIP=1 python3 "$SNAP" -C "$r" >/dev/null 2>&1
 eq "GIT_SNAPSHOT_SKIP=1 makes no ref" "$(nrefs "$r")" "0"
 rm -rf "$r"
 d=$(mktemp -d "$_TMP/test-git-snapshot.XXXXXX")
-bash "$SNAP" -C "$d" >/dev/null 2>&1
+python3 "$SNAP" -C "$d" >/dev/null 2>&1
 eq "outside a repo exits 0" "$?" "0"
 rm -rf "$d"
 

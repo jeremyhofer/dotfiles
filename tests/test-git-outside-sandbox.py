@@ -39,6 +39,7 @@ OUTSIDE = {
     "apply-status": "the apply's hooks, and a person",
     "claude-project-settings": "an apply, where a private layer wires it, and a person",
     "claude-trust-check": "the request runner",
+    "git-snapshot": "a hook, before a command that discards work, and a person",
     "fleet-slot": "the commit hook and the nightly run, through the suites' claim on the cores, and a person",
 }
 WRAPPERS = ("git_capture", "git_locked_retry")
@@ -55,6 +56,10 @@ STAYS = {
     ("fleet-canonicals", "git_exe", "git"): "finds the program for the two wrappers, whose calls are judged here",
     ("fleet-canonicals", "git_capture", "?"): "the wrapper: each call of it is judged here",
     ("fleet-canonicals", "git_locked_retry", "?"): "the wrapper: each call of it is judged here",
+    ("git-snapshot", "run", "git"):
+        "names git only to word a failure; its calls go through repo-read's runner, from a folder of the "
+        "program's own, but for reads that run nothing and, in reftable storage, one `update-ref` with every "
+        "hook off",
     ("claude-trust-check", "git_common_dir", "rev-parse"): ASKS,
     ("claude-trust-check", "run", "git"): "looks for git on PATH, and starts nothing",
     ("fleet-slot", "repo_root", "rev-parse"): ASKS,
