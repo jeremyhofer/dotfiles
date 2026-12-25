@@ -223,7 +223,7 @@ def test_every_tool_the_repository_deploys_is_clean():
     files = [str(f) for f in sorted((ROOT / "private_dot_local/bin").glob("executable_*"))
              if f.read_bytes()[:40].startswith((b"#!/usr/bin/env python3", b"#!/usr/bin/python3"))]
     files += [str(ROOT / "tests/apply-suites.py"), str(ROOT / "tests/seed-uv-cache.py"),
-              str(ROOT / "setup/overlay-doctor")]
+              str(ROOT / "setup/overlay-doctor"), str(ROOT / "setup/skill-page-check")]
     r = lint(*files)
     assert r.returncode == 0, r.stdout + r.stderr
 

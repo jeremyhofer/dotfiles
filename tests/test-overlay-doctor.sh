@@ -467,21 +467,25 @@ echo "$out" | grep -q 'WARN.*demo.md' || { echo "FAIL(K): missing fragment not w
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(K): missing fragment must warn, not gate (exit ${rc:-0})"; echo "$out"; exit 1; }
 echo "ok:   a missing hybrid fragment warns without gating"
 
-# Case K2 — a skill's page: 14,000 bytes pass, 14,001 are REPORTED, neither gates.
-for n in 14000 14001; do
-  mk "$tmp/ovk$n"; bk2="$tmp/basek$n"; mkskills "$bk2" "$tmp/ovk$n"
-  echo 'domain half' > "$tmp/ovk$n/dot_dotlocal/skills/demo.md"
+# Case K2 — a skill's page: 14,000 bytes pass; 14,001 are reported, saying whether the commit check
+# refuses the page or the base's list holds its figure. Neither gates this audit.
+for k in 14000: 14001: 14001:14001; do
+  n=${k%:*}; figure=${k#*:}
+  ovk2="$tmp/ovk$n-$figure"; bk2="$tmp/basek$n-$figure"; mk "$ovk2"; mkskills "$bk2" "$ovk2"
+  echo 'domain half' > "$ovk2/dot_dotlocal/skills/demo.md"
+  [ -z "$figure" ] || printf 'dot_claude/skills/demo/SKILL.md %s\n' "$figure" > "$bk2/.skill-page-limits"
   have=$(wc -c < "$bk2/dot_claude/skills/demo/SKILL.md")
   head -c $((n - have)) /dev/zero | tr '\0' 'x' >> "$bk2/dot_claude/skills/demo/SKILL.md"
-  out=$(OVERLAY_SRC="$tmp/ovk$n" BASE_SRC="$bk2" python3 "$script" 2>&1) && rc=0 || rc=$?
+  out=$(OVERLAY_SRC="$ovk2" BASE_SRC="$bk2" python3 "$script" 2>&1) && rc=0 || rc=$?
   [ "${rc:-0}" -eq 0 ] || { echo "FAIL(K2): a skill page of $n bytes must not gate (exit ${rc:-0})"; echo "$out"; exit 1; }
-  if [ "$n" -eq 14001 ]; then
-    echo "$out" | grep -q "WARN.*skill 'demo' page is 14001 bytes, 1 over the 14000-byte limit" || { echo "FAIL(K2): 14001 bytes not reported"; echo "$out"; exit 1; }
-  else
-    echo "$out" | grep -q "page is" && { echo "FAIL(K2): 14000 bytes reported"; echo "$out"; exit 1; }
-  fi
+  report="WARN.*skill 'demo' page is 14001 bytes, 1 over the 14000-byte limit;"
+  case $k in
+    14000:) echo "$out" | grep -q "page is" && { echo "FAIL(K2): 14000 bytes reported"; echo "$out"; exit 1; } ;;
+    14001:) echo "$out" | grep -q "$report over its limit of 14000, so the commit check refuses it" || { echo "FAIL(K2): 14001 bytes not reported as refused"; echo "$out"; exit 1; } ;;
+    *) echo "$out" | grep -q "$report a known long page, listed at 14001 bytes" || { echo "FAIL(K2): a listed page not reported as listed"; echo "$out"; exit 1; } ;;
+  esac
 done
-echo "ok:   a skill page one byte over 14,000 is reported, one at 14,000 is not, neither gates"
+echo "ok:   a long skill page is reported with its standing, one at 14,000 is not, neither gates"
 
 # Case L — a PUBLIC base skill carrying this domain's private vocabulary is a hard failure.
 # The vocabulary is read from the overlay at runtime, so the public base never embeds it.

@@ -30,6 +30,13 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
+
+- A commit or a landing in the base now fails when a `SKILL.md` is over 14,000 bytes. The long pages
+  there have their own figure in `.skill-page-limits`, which only shrinks.
+- Nothing checks a private layer's pages yet. It can run the same rule on its own checkout
+  (`docs/reference/private-layer.md`, "Skill pages have a limit").
+
 ## 2026-12-25 (`git-snapshot` runs nothing that a repository names, and refuses where it cannot do that; nothing to do)
 
 - `git-snapshot` no longer runs a filter, hook, fsmonitor, pager or fetch that a repository or a submodule names.

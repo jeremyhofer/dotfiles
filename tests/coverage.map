@@ -145,7 +145,7 @@ env test-zshrc-omz-cache.py     ZSHRC_SUITE_OMZ_FILE
 
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/**
-tree test-python39-syntax.sh    private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor
+tree test-python39-syntax.sh    private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check
 tree test-portability-lint.sh   private_dot_local/bin/** setup/** tests/*.sh tests/coverage.map tests/fixtures/leak-guard/grep-skips-invalid-utf8 tests/fixtures/fleet-readout/*.svg
 tree test-tooling-inventory.sh  private_dot_local/bin/**
 tree test-repo-hygiene.sh       **
@@ -160,9 +160,12 @@ tree test-sops-key-loader.py    **
 tree test-mise-base.py          **
 # Its search for the two literals reads every file, and it holds that there is one ignore file.
 tree test-mise-literals.py      **
+# It refuses a skill page over its limit, and a skill page can be added anywhere in the tree.
+tree test-skill-page-check.py   **
 
 # --- the map, and the runs of the suites ---------------------------------------------------------
 test-coverage-map.py   tests/coverage.map tools/nx/suites.js
+test-skill-page-check.py  setup/skill-page-check .skill-page-limits
 test-small-env.py      tests/small_env.py tests/seed-uv-cache.py tests/coverage.map tests/test-zshrc-omz-cache.py tests/test-worktrees-subvolume.py tests/test-mise-installed.py tests/test-mise-strict.py tests/test-wt-fetch-base.sh
 test-apply-suites.py   tests/apply-suites.py tests/test-chezmoi-skips-worktrees.py tests/seed-uv-cache.py tests/pre-apply.sh tests/post-apply.sh .chezmoi.toml.tmpl private_dot_local/bin/executable_apply-status private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl private_Library/LaunchAgents/local.dotfiles.nightly-audit.plist.tmpl .chezmoiignore tests/source_copy.py setup/publish-check tools/nx/suites.js private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_install-test-gate private_dot_local/bin/executable_git-staged-run private_dot_local/bin/executable_repo-read
 test-apply-status.py   private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_land private_dot_local/bin/executable_repo-read
@@ -328,7 +331,7 @@ test-spell-capture.sh               private_dot_local/bin/executable_spell-captu
 test-ui-shot.sh                     private_dot_local/bin/executable_ui-shot private_dot_local/share/ui-shot/capture.cjs package.json
 test-typo-lint.py                   private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
 test-git-toolchain-floor.py         private_dot_local/bin/executable_git-toolchain-floor private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
-test-python39-lint.py               private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor
+test-python39-lint.py               private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check
 test-us-spelling-lint.sh            private_dot_local/bin/executable_us-spelling-lint private_dot_local/bin/executable_fleet-decl
 test-bootstrap-mac.py               bootstrap-mac.sh
 test-wt-bootstrap.sh                private_dot_local/bin/executable_wt-bootstrap
@@ -353,7 +356,7 @@ test-agent-context-keys.py          dot_claude/agents/*
 test-adopt-audit.sh                 setup/adopt-audit
 test-brew-inventory.sh              setup/brew-inventory
 test-check-required-brew-tools.sh   setup/check-required-brew-tools
-test-overlay-doctor.sh              setup/overlay-doctor overlay-skeleton/dot_gitignore_global.example private_dot_local/bin/executable_fleet-decl
+test-overlay-doctor.sh              setup/overlay-doctor setup/skill-page-check overlay-skeleton/dot_gitignore_global.example private_dot_local/bin/executable_fleet-decl
 test-preserve-claude-md.sh          setup/preserve-claude-md
 test-publish-check.sh               setup/publish-check .chezmoiignore
 test-publish-pre-push.sh           .githooks/pre-push setup/publish-check

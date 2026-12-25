@@ -960,7 +960,16 @@ def check_gitignore():
             note("OK          gitignore: every base default is in dot_gitignore_global")
 
 
-SKILL_PAGE_LIMIT = 14000    # bytes of a SKILL.md
+def skill_page_rule():
+    """skill-page-check, the one place the limit and the list of long pages are read. It is loaded
+    from beside this file, not from BSRC: the rule is this checkout's, whatever base is audited."""
+    import importlib.machinery
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skill-page-check")
+    loader = importlib.machinery.SourceFileLoader("skill_page_check", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("skill_page_check", loader))
+    loader.exec_module(mod)
+    return mod
 
 
 def check_skills():
@@ -974,6 +983,12 @@ def check_skills():
         names = sorted(os.listdir(skdir))
     except OSError:
         names = []
+    rule = skill_page_rule()
+    try:
+        listed = rule.read_list(BSRC)[0]
+    except rule.CannotCheck as e:
+        note("WARN        Tier S: %s" % e)
+        listed = {}
     for name in names:
         if name.startswith("."):
             continue
@@ -981,12 +996,18 @@ def check_skills():
         if not isf(sk):
             continue
         text = read_text(sk) or ""
-        # The page's size: reported, never refused, because pages over the limit exist. It becomes
-        # a refusal once none is over.
-        size = len(text.encode("utf-8"))
-        if size > SKILL_PAGE_LIMIT:
-            note("WARN        Tier S: skill '%s' page is %d bytes, %d over the %d-byte limit"
-                 % (name, size, size - SKILL_PAGE_LIMIT, SKILL_PAGE_LIMIT))
+        # The page's size: reported here, without gating this audit. The refusal is
+        # setup/skill-page-check's, which the base's commit hook and `land` run through its suite.
+        size = rule.page_size(sk)
+        if size > rule.LIMIT:
+            figure = listed.get("dot_claude/skills/%s/SKILL.md" % name, (rule.LIMIT,))[0]
+            figure = max(figure, rule.LIMIT)
+            if size > figure:
+                status = "over its limit of %d, so the commit check refuses it" % figure
+            else:
+                status = "a known long page, listed at %d bytes" % figure
+            note("WARN        Tier S: skill '%s' page is %d bytes, %d over the %d-byte limit; %s"
+                 % (name, size, size - rule.LIMIT, rule.LIMIT, status))
         # Pointer resolution: a public skill that defers to a fragment must have that fragment
         # supplied by THIS overlay, or its deferral is a dead end for the reader.
         for ref in sorted(set(re.findall(r"\.dotlocal/skills/[A-Za-z0-9._-]*\.md", text))):
