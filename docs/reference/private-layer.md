@@ -1581,6 +1581,8 @@ echo '## launch.env'
 fleet-canonicals up --dry-run
 ```
 
+The last command stands here without a seat's name, so it covers only the seats that start by themselves.
+
 The output of this block is private.
 
 ```sh
@@ -1694,7 +1696,7 @@ sandbox-grants check | grep '^NOT CHECKED'
 - **Shows nothing:**
   - for a seat that is running, which gives `started 0` and no `would start` line. Where every seat
     runs, the check can't show it now. Don't stop one for it: run it when a seat is down;
-  - for a seat whose `autostart` is `false`, unless you name it;
+  - without a name, for a seat whose `canonicalAutostart` is `false`;
   - for a seat it refuses, such as one with no handoff, or with a session newer than its handoff;
   - inside the sandbox, or over SSH, where the file is not read.
 
@@ -1714,9 +1716,10 @@ sandbox-grants check | grep '^NOT CHECKED'
 - **Works:** one line for each skill installed from your list: name, ref, commit and URL. It lists no
   skill of the base.
 - **Empty:** `skill-externals: nothing installed`.
-- **Shows nothing:** about the list itself, since it prints the record of installs. To sync, run
-  `skill-externals-sync`, or `chezmoi apply`, which runs it. An entry that you added then appears,
-  unless its install failed.
+- **Shows nothing:** about the list itself, since it prints the record of installs. `nothing installed`
+  can also mean that the list was never synced, or that each install failed. `skill-externals-sync`
+  syncs the deployed list, as every apply does: it installs what the list names, removes what the list
+  dropped, and names each failure.
 
 #### `~/.dotlocal/context-budget`
 
@@ -1736,7 +1739,7 @@ The four entries below are small tries, and share these conditions:
 - At your own commits, a commit can pass whatever the files hold. That is so with `mode=warn` in
   `git-leak-policy`, and where the [manifest](fleet-manifest.md) says `leakPolicy: notes` or `internal`,
   or `leakDisable`.
-- With `leakPolicy: private`, an empty `git-leak-sensitive` refuses nothing at a commit.
+- Where the manifest says `leakPolicy: private`, a commit is not checked for sensitive terms.
 - So each try uses a new repository that no manifest lists, which gets the strictest treatment.
 - With `mode=warn`, a try still names what it found, prints `WARNED` and ends with `exit 0`.
 - The guard refuses every try where the manifest is unreadable.
@@ -1792,7 +1795,8 @@ it after the tries.
 
 - **Without it:** every push destination counts as public, and the guard refuses what it finds.
 - **Check (a small try).** Use a sensitive term, then a URL that your `private-url` does not match and
-  one that it does. It makes one unsigned commit in the temporary repository, and contacts no server:
+  one that it does. `private-url` is an extended regex. The try makes one unsigned commit in the
+  temporary repository, and contacts no server:
 
   ```sh
   t=$(mktemp -d)
@@ -1808,7 +1812,7 @@ it after the tries.
 
 - **Works:** under the first URL, `sensitive: build.internal.example.com`, `BLOCKED` and `exit 1`.
   Under the second, `exit 0` alone: that URL is private, so the term may go there.
-- **Empty:** both URLs are refused.
+- **Empty:** both URLs are refused, as they are when `private-url` matches neither.
 - **Shows nothing:** where the first URL gets no `sensitive:` line, so the second `exit 0` proves
   nothing. That is so where your pattern doesn't match the term, where `git-leak-sensitive` is missing,
   and where `private-url` matches both URLs. Where `git-leak-markers` is missing and
@@ -1818,8 +1822,9 @@ it after the tries.
 #### `~/.dotlocal/git-leak-allow`
 
 - **Without it:** a sensitive term is refused in every file.
-- **Check (a small try).** Use a whole line that your rule allows, a second path where it allows it, and
-  a first path where it doesn't. The line must hold a sensitive term and no marker:
+- **Check (a small try).** A rule is an extended regex that must match the whole of `<path>:<line>`. Use a
+  line that your rule allows, a second path where it allows it, and a first path where it doesn't. The
+  line must hold a sensitive term and no marker:
 
   ```sh
   t=$(mktemp -d)
@@ -1838,7 +1843,7 @@ it after the tries.
 
 - **Works:** under the first path, `sensitive: build.internal.example.com`, `BLOCKED` and `exit 1`.
   Under the second, `exit 0` alone.
-- **Empty:** both paths are refused.
+- **Empty:** both paths are refused, as they are when no rule matches.
 - **Shows nothing:** where the first path gets no `sensitive:` line, so the second `exit 0` proves
   nothing. A path under `node_modules`, `vendor` or `third_party` is never read, whatever the rule
   says. Where `git-leak-markers` or `git-leak-sensitive` is missing and the other exists, the second
@@ -1873,7 +1878,8 @@ it after the tries.
 - **Empty:** nothing. A manifest with no seat at all prints `the fleet record declares no canonicals`,
   which still shows, since `grep` reads only the standard output.
 - **Shows nothing:** where the manifest is missing or unreadable, which prints an error. A host name
-  that is part of another one matches that one too.
+  that is part of another one matches that one too. A misspelled name in `canonicalMachines` prints
+  nothing here.
 
 ## What a private layer cannot change
 
