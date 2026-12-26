@@ -11,7 +11,8 @@
 #   packages      linked worktrees holding installed packages (a real, non-empty node_modules, .venv
 #                 or venv directly in the worktree), and every linked worktree made less than 10
 #                 minutes ago, whose packages may still be on the way. The default branch's worktree
-#                 does not count, and the main checkout is no linked worktree
+#                 does not count (one at most), and the main checkout is no linked worktree. A worktree
+#                 whose creation time is ahead of the clock counts as old, not as just made
 #   new-per-day   linked worktrees made since local midnight
 #   free-gib      free space, in GiB, on the filesystem that would hold the new worktree
 # A limit refuses once its number is reached (free-gib: once less than that is free). Blank lines and
@@ -101,8 +102,13 @@ def read_limits(path):
 
 
 def first_line(path):
+    """The first line of a regular file, "" for anything else. Opened without waiting, so that a FIFO in
+    a record cannot hang the tool while it holds the lock."""
     try:
-        with open(path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "r", encoding="utf-8", errors="surrogateescape") as fh:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return ""
             return fh.readline().rstrip("\n")
     except OSError:
         return ""
@@ -268,10 +274,12 @@ def check(branch, default_branch):
         if claims:  # a claim already stands for a record that Git is still writing
             trees = [t for t in trees if t[2] is not None]
         young = now - SETUP_SECONDS
-        full = [t for t in trees if (not default_branch or t[2] != default_branch)
-                and (t[0] > young or has_packages(t[1]))]
+        ahead = now + 1  # `now` is in whole seconds; from here on a time is ahead of the clock
+        default = next((t for t in trees if default_branch and t[2] == default_branch), None)
+        full = [t for t in trees if t is not default
+                and (young < t[0] < ahead or has_packages(t[1]))]
         since = midnight(now)
-        today = sum(1 for t in trees if t[0] >= since)
+        today = sum(1 for t in trees if since <= t[0] < ahead)
 
         def counted(what, there, claimed):
             note = " (%d being made now)" % claimed if claimed else ""
@@ -305,7 +313,7 @@ def check(branch, default_branch):
     if full:
         text.append("Worktrees counted against packages, oldest first:")
         text += ["  %s  %s%s" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(t[0])), t[1],
-                                 "  (still being set up)" if t[0] > young else "") for t in full]
+                                 "  (still being set up)" if young < t[0] < ahead else "") for t in full]
     text.append("Go on in an existing worktree (`wt switch <branch>`), or delete the ignored, rebuildable "
                 "folders (node_modules, .venv, venv) of a finished one. One still being set up counts "
                 "until it is 10 minutes old.")

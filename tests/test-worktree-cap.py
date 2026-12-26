@@ -421,6 +421,34 @@ def test_a_record_git_is_still_writing_is_not_counted_beside_its_claim(w, head):
     assert done.returncode == 1 and "worktrees made since midnight: 1" in done.stderr, done.stderr
 
 
+def test_a_creation_time_ahead_of_the_clock_is_old(w):
+    w.made("later")
+    seconds_old(w, "later", -3600)
+    w.limits("packages=1 new-per-day=1")
+    done = w.create("next")
+    assert done.returncode == 0, done.stderr
+
+
+def test_only_one_worktree_is_left_out_for_the_default_branch(w):
+    for name in ("a", "b"):
+        packages(w.made(name))
+        (w.admin(name) / "HEAD").write_text("ref: refs/heads/main\n")
+    set_up(w, "a", "b")
+    w.limits("packages=1")
+    done = run_tool(w, "next")
+    assert done.returncode == 1 and "installed packages or still being set up: 1" in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize("name", ["HEAD", "gitdir"])
+def test_a_fifo_in_a_record_does_not_hang_the_tool(w, name):
+    record(w, "pipe", "ref: refs/heads/pipe")
+    (w.admin("pipe") / name).unlink()
+    os.mkfifo(w.admin("pipe") / name)
+    w.limits("new-per-day=5")
+    done = run_tool(w, "next")  # times out where the tool waits for a writer
+    assert done.returncode == 0, done.stderr
+
+
 # ---- where the state is -------------------------------------------------------------------------
 
 def test_the_state_is_in_a_private_folder_of_its_own_and_not_in_the_git_folder(w):
