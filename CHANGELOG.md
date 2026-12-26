@@ -53,6 +53,26 @@ Nothing to do after the apply. `fleet-canonicals` reads the file at each start.
 - A missing, empty, unreadable or non-plain file, and one that is not UTF-8 or holds a NUL byte, is said
   in the prompt as before.
 
+## 2026-12-25 (a seat's MCP server file may come from the private layer; nothing to do without the key)
+
+- `canonicalMcpConfig` also takes `claude/seats/<name>.json`, relative to `~/.dotlocal`, such as
+  `claude/seats/example-mcp.json`. An apply can write that file, so it needs no root step. `up`, `refresh` and
+  `resume --fork` pass it as before. The file must be readable JSON with an `mcpServers` object, with no symbolic
+  link on it below `~/.dotlocal`. Its owner and mode are not checked. A path under `/usr/local/lib/` keeps its
+  rule.
+- **Apply the base before a private layer's record uses the new form.** An older `fleet-decl` refuses the line.
+- A server file is now looked at again right before `claude` starts. A refusal there leaves a `refresh` with its
+  old session stopped.
+- A server with no program is now named. Its `command` is a full path to no file that can run. Or that file
+  starts with `#!` and a full path that names none. For `/usr/bin/env NAME`, only `env` is checked. A link
+  that loops and a name too long name no file.
+- `refresh` refuses such a server before it stops a running session. It names two ways on: repair the install,
+  or `down`, a wait until `status` no longer shows the seat running, and then `up`. It also names each server
+  that was not checked. Every start says a server with no program in one line and starts the seat.
+- A server whose `type` is there and isn't `stdio` is not checked. A `url` changes nothing.
+- A `command` is also not checked when it holds `${` or can't be read. The same holds when a look at it or at
+  its interpreter is not allowed. `refresh` and every start say so and go on.
+
 ## 2026-12-25 (nine tools start with the system's Python, not through `uv`; ACTION before the apply)
 
 `bing-webmaster`, `fleet-slot`, `fleet-wait`, `git-branch-gone`, `land`, `loop-time`, `prose-lint`,
@@ -532,6 +552,20 @@ To try again on another day: `git switch main` in both sources, give `~/dotfiles
 - A snapshot's author is `git-snapshot`. `--untracked` covers the whole checkout from a subfolder too.
 - Where git would use another ignore file than your global one, as when the repository's own config sets
   `core.excludesFile`, neither of the two counts. A file that only one of them names is saved.
+
+## 2026-12-24 (a seat may start with an MCP server file of its own; nothing to do without the key)
+
+- The fleet record takes `canonicalMcpConfig` on a seat's project: one server file, under `/usr/local/lib/`,
+  such as `/usr/local/lib/example-server/server.json`. The entry of 2026-12-25 above adds a second place.
+  `up`, `refresh` and `resume --fork` pass it as `--mcp-config`, right before `--settings`. A seat
+  without the key starts as before.
+- **A seat's line may land only when its file is installed.** A file under `/usr/local/lib/`, and every folder
+  above it, must be root's, not writable by group or others, and no symbolic link. The file must be readable
+  JSON with an `mcpServers` object. Else the start is refused, and `refresh` refuses before it stops the seat.
+- **The first start with the key is an `up`** (or a `refresh`, which closes the old session first). A wake
+  keeps the old session's options.
+- `resume` never wakes a seat with the key in place. It refuses and names the command to run.
+- `resume`, the wake in place included, now reads the record. While the record can't be read, it wakes no seat.
 
 ## 2026-12-24 (`fleet-repo update` runs nothing that a checkout's config or hooks name; some checkouts are now held)
 
