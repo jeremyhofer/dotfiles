@@ -1189,5 +1189,53 @@ def test_control_characters_do_not_reach_the_terminal(fx, leak, seatroot, args):
     assert not [c for c in r.out if not (c.isprintable() or c == "\n")], ascii(r.out)
 
 
+def while_it_runs(fx, listing, proc):
+    """A sessions list command that shows LISTING's rows for as long as PROC runs."""
+    cmd = fx.T / "while-it-runs.sh"
+    cmd.write_text("#!/bin/sh\nif kill -0 %d 2>/dev/null; then %s; else echo '[]'; fi\n" % (proc.pid, fx.cat(listing)))
+    cmd.chmod(0o755)
+    return {"FLEET_AGENTS_JSON_CMD": str(cmd)}
+
+
+def unchecked_lines(r, command):
+    return [l for l in r.out.split("\n") if "example" in l and command in l and "so it is not checked" in l]
+
+
+@pytest.mark.parametrize("command", ["/no/such/${EXAMPLE_HOME}/program", "${EXAMPLE_HOME}/program"])
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_a_command_with_a_variable_stops_no_refresh_and_a_plain_missing_one_does(fx, gate, running, form, dry,
+                                                                                 command):
+    value, write = form
+    listing, proc = running
+    gate.set_ptr(gate.now)
+    give(fx.T / "rec.yaml", "zeta-canonical", value)
+
+    def refresh():
+        return gate.zfc("refresh", "zeta-canonical", "--force", "why", *dry, env=while_it_runs(fx, listing, proc))
+    missing = program(fx.T, "a missing file")
+    write(server_doc(missing))
+    r = refresh()
+    assert r.rc != 0 and "Refusing to stop" in r.out and no_program_lines(r, missing) and proc.poll() is None, r
+    write(server_doc(command))
+    r = refresh()
+    assert r.rc == 0 and len(unchecked_lines(r, command)) == 1 and "can run" not in r.out, r
+    assert "planted" not in r.out, r
+    if dry:
+        assert "would start" in r.out and proc.poll() is None, r
+    else:
+        proc.wait(timeout=10)
+        assert "--mcp-config" in fx.launches(), r
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_up_says_that_a_command_with_a_variable_is_not_checked(fx, leak, form, dry):
+    value, write = form
+    command = "/no/such/${EXAMPLE_HOME}/program"
+    write(server_doc(command))
+    give(leak.rec, "one-canonical", value)
+    r = up(leak, "up", *dry, "one-canonical")
+    assert r.rc == 0 and len(unchecked_lines(r, command)) == 1 and "can run" not in r.out, r
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))

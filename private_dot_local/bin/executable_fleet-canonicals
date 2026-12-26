@@ -6424,10 +6424,12 @@ def mcp_moved(name: str, path: str):
     return why
 
 
-def mcp_no_program(path: str) -> list:
-    """One line for each server of the MCP server file PATH whose `command` is a full path that names no
-    file that can run. It quotes the server's name and that `command` only, escaped where either holds a
-    character that does not print. [] for a file that cannot be read now: the launch's checks say that."""
+def mcp_programs(path: str) -> list:
+    """(missing, line) for each server of the MCP server file PATH whose `command` is a full path that names
+    no file that can run (missing True), or holds `${` (False): such a command is not checked, since it is not
+    the path that is run, and only a file shown to be missing may refuse. A line quotes the server's name and
+    that `command` only, escaped where either holds a character that does not print. [] for a file that
+    cannot be read now: the launch's checks say that."""
     try:
         servers = list(json.loads(mcp_read(path).decode("utf-8"))["mcpServers"].items())
     except (OSError, ValueError, RecursionError, LookupError, TypeError, AttributeError):
@@ -6438,18 +6440,22 @@ def mcp_no_program(path: str) -> list:
     lines = []
     for server, spec in servers:
         command = spec.get("command") if isinstance(spec, dict) else None
-        if (isinstance(command, str) and command.startswith("/")
-                and not (os.path.isfile(command) and os.access(command, os.X_OK))):
-            lines.append("MCP server %s has no program: its command %s names no file that can run"
-                         % (shown(server), shown(command)))
+        if not isinstance(command, str):
+            continue
+        if "${" in command:
+            lines.append((False, "MCP server %s: its command %s holds ${, so it is not checked"
+                          % (shown(server), shown(command))))
+        elif command.startswith("/") and not (os.path.isfile(command) and os.access(command, os.X_OK)):
+            lines.append((True, "MCP server %s has no program: its command %s names no file that can run"
+                          % (shown(server), shown(command))))
     return lines
 
 
 def mcp_warn(name: str, path: str) -> None:
-    """A start of NAME goes on with a server that has no program, and says so. `refresh` refuses such a
-    server where it would have to stop a running session first."""
-    for line in mcp_no_program(path) if path else []:
-        out("warning  %-24s %s\n" % (name, line))
+    """A start of NAME goes on with a server that has no program, or one that is not checked, and says so.
+    `refresh` refuses the first where it would have to stop a running session."""
+    for missing, line in mcp_programs(path) if path else []:
+        out("%-8s %-24s %s\n" % ("warning" if missing else "note", name, line))
 
 
 def never_woken(name: str):
@@ -9091,7 +9097,7 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
 
     # A server with no program refuses only where a session runs, whose tools may work: a row with no process
     # has none to lose. A sandbox hides other sessions' processes, so a dry run there takes a row as running.
-    lacking = mcp_no_program(mcp_config) if mcp_config else []
+    lacking = [line for missing, line in mcp_programs(mcp_config) if missing] if mcp_config else []
     if lacking and (in_sandbox() or any(pid and not has_ended(pid, SEEN_STARTS.get(pid, ""))
                                         for pid, _ident in map(pid_id, rows_text.split("\n")))):
         die("refresh: %s\n  Refusing to stop a running session, whose tools may work, for one without that server."

@@ -131,7 +131,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     full path to no file that can run is named, with that path and nothing else of the
                     file. `refresh` refuses it before it stops a running session, a dry run included;
                     `up`, `init --up`, `resume-at` and `resume --fork` say so in one line and start
-                    the seat all the same. The first start with the key is an `up`. A canonical autostarts
+                    the seat all the same. A `command` that holds `${` is not checked: `refresh`
+                    and each start say so in one line and go on. The first start with the key is
+                    an `up`. A canonical autostarts
                     unless its `canonicalAutostart` in the fleet record, or else the config's
                     `autostart-default`, is false. Nothing that acts on seats without naming
                     them (a bare `up`, `resume-at`) starts one that does not. An unknown name

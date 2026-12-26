@@ -528,6 +528,10 @@ The message names the file and the fault, and quotes none of its content, since 
 server's `command` that is a full path must name a file that can run: not missing, not a folder, with execute
 permission. A `command` that is a bare name, a relative path or absent is left alone.
 
+A `command` that holds `${` is not checked. The text in the file is not the path that is run, and a refusal
+needs proof that the file is missing. `refresh`, its dry run and every start say so in one line and go on.
+That line names the server and its `command`.
+
 - `refresh` refuses before it stops a running session, whose tools may work. A dry run says the same. A dry run
   inside a sandbox cannot see other sessions' processes, so it takes a listed session as running.
 - Every start goes on, with one line for each such server: `up`, `init --up`, `resume-at`, `resume --fork`, and a
