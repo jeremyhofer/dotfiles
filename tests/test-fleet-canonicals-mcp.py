@@ -482,7 +482,8 @@ def test_the_unwrapped_tool_refuses_a_file_that_is_not_there(fx, leak):
     give(leak.rec, "one-canonical", missing)
     r = up(leak, "up", "one-canonical")
     # The real `/` is looked at here. In a sandbox root's folders show another owner, and that refuses first.
-    other = any(os.lstat(at).st_uid != 0 for at in ("/", "/usr", "/usr/local", "/usr/local/lib"))
+    # A Mac may have no /usr/local/lib.
+    other = any(os.lstat(at).st_uid != 0 for at in ("/", "/usr", "/usr/local", "/usr/local/lib") if os.path.lexists(at))
     words = "not by root" if other else "is missing"
     assert r.rc != 0 and leak.args_log() == "" and missing in r.out and words in r.out, r
 
