@@ -22,7 +22,9 @@
 # see the same count. Under a lock, each one that goes through leaves a claim (the time and the
 # branch) in the repository's state file. A claim counts as a worktree until its worktree
 # exists (the pre-start hook ends it, and so does the next check that finds a worktree on the branch),
-# or for 10 minutes, so a creation that fails after this hook counts no longer than that.
+# or for 10 minutes, so a creation that fails after this hook counts no longer than that. While a
+# claim is live, a record whose HEAD is missing or names .invalid is not counted: Git has not finished
+# writing it, and the claim stands for it.
 # A claim never counts against its own branch name, so trying again is not refused by itself.
 #
 # THE STATE FILE is one for each repository, in ~/.local/state/worktree-cap/ (mode 0700), named by a
@@ -127,7 +129,8 @@ def common_folder():
 
 
 def linked_worktrees(common):
-    """[(time made, folder, branch or "")] for each linked worktree whose folder is still there."""
+    """[(time made, folder, branch)] for each linked worktree whose folder is still there. The branch is
+    "" for a detached HEAD, and None where Git has not written HEAD yet."""
     admin_root = os.path.join(common, "worktrees")
     try:
         names = os.listdir(admin_root)
@@ -150,8 +153,11 @@ def linked_worktrees(common):
             continue
         head = first_line(os.path.join(admin, "HEAD"))
         prefix = "ref: refs/heads/"
-        found.append((made, os.path.dirname(gitfile), head[len(prefix):] if head.startswith(prefix) else ""))
-    return sorted(found)
+        branch = head[len(prefix):] if head.startswith(prefix) else ""
+        if not head or branch == ".invalid":
+            branch = None
+        found.append((made, os.path.dirname(gitfile), branch))
+    return sorted(found, key=lambda t: t[:2])
 
 
 def has_packages(folder):
@@ -257,6 +263,8 @@ def check(branch, default_branch):
         trees = linked_worktrees(common)
         taken = {t[2] for t in trees}
         claims = [c for c in read_claims(state, now) if c[1] not in taken and c[1] != branch]
+        if claims:  # a claim already stands for a record that Git is still writing
+            trees = [t for t in trees if t[2] is not None]
         young = now - SETUP_SECONDS
         full = [t for t in trees if (not default_branch or t[2] != default_branch)
                 and (t[0] > young or has_packages(t[1]))]

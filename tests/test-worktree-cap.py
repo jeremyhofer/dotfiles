@@ -390,6 +390,37 @@ def test_a_live_claim_counts_against_packages(w):
     assert "(1 being made now)" in done.stderr
 
 
+def run_tool(w, branch):
+    return subprocess.run([str(w.bin / "worktree-cap"), branch, "main"], cwd=w.repo, env=w.env,
+                          capture_output=True, text=True, timeout=60)
+
+
+def record(w, name, head):
+    """Git's record of a linked worktree, written by hand in the fixture, without HEAD when head is None."""
+    tree = w.top / name
+    tree.mkdir()
+    admin = w.admin(name)
+    admin.mkdir(parents=True)
+    (tree / ".git").write_text("gitdir: %s\n" % admin)
+    (admin / "gitdir").write_text("%s\n" % (tree / ".git"))
+    (admin / "commondir").write_text("../..\n")
+    if head is not None:
+        (admin / "HEAD").write_text(head + "\n")
+
+
+@pytest.mark.parametrize("head", [None, "ref: refs/heads/.invalid"])
+def test_a_record_git_is_still_writing_is_not_counted_beside_its_claim(w, head):
+    w.limits("new-per-day=2")
+    assert run_tool(w, "ghost").returncode == 0  # leaves its claim
+    record(w, "half", head)
+    done = run_tool(w, "next")
+    assert done.returncode == 0, done.stderr
+    claims(w).write_text("")  # with no claim live, the record counts
+    w.limits("new-per-day=1")
+    done = run_tool(w, "last")
+    assert done.returncode == 1 and "worktrees made since midnight: 1" in done.stderr, done.stderr
+
+
 # ---- where the state is -------------------------------------------------------------------------
 
 def test_the_state_is_in_a_private_folder_of_its_own_and_not_in_the_git_folder(w):
