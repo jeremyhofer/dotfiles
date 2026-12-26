@@ -1081,7 +1081,6 @@ def test_refresh_refuses_a_server_with_no_program_before_it_stops_the_seat(fx, g
 
 
 def test_refresh_names_every_server_with_no_program(fx, gate, running, form):
-    """The names, `alpha` and `second`, stand in neither command, so each line is found by its own server."""
     value, write = form
     command = program(fx.T, "a missing file")
     write(server_doc(command, second={"command": command + "-2"}))
