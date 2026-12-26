@@ -177,6 +177,34 @@ def test_a_planted_mise_file_does_not_choose_the_program(fx):
     fx.assert_clean(fx.help(PATH=str(shims) + os.pathsep + "/usr/bin:/bin"))
 
 
+# Reports where this Python looks for its code and packages.
+WHERE = "import json, sys; print(json.dumps([sys.executable, sys.prefix, sys.exec_prefix, *sys.path]))"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="__PYVENV_LAUNCHER__ is read by macOS's Python only")
+def test_on_macos_a_planted_launcher_variable_does_not_steer_the_fixed_python(tmp_path):
+    # A Python may take the path in __PYVENV_LAUNCHER__ for its own, whatever `-I` says. Planted: an
+    # interpreter there, and around it what a virtual environment would load.
+    fx = Fixture(tmp_path, "fleet-slot")
+    planted = tmp_path / "planted-venv"
+    launcher = script(planted / "bin" / "python3", f"#!/bin/sh\necho ran >> '{fx.marker}'\n")
+    (planted / "pyvenv.cfg").write_text("home = /usr/bin\ninclude-system-site-packages = false\n")
+    version = subprocess.run([SYSTEM_PYTHON, "-I", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+                             env=fx.env, cwd=fx.work, capture_output=True, text=True, check=True).stdout.strip()
+    site = planted / "lib" / f"python{version}" / "site-packages"
+    site.mkdir(parents=True)
+    (site / "zz_planted.pth").write_text(f"import builtins; builtins.open({str(fx.marker)!r}, 'a').write('ran\\n')\n")
+    (site / "sitecustomize.py").write_text(fx.payload())
+
+    run = subprocess.run([SYSTEM_PYTHON, "-I", "-c", WHERE], cwd=fx.work, capture_output=True, text=True,
+                         timeout=60, env={**fx.env, "__PYVENV_LAUNCHER__": str(launcher)})
+    assert run.returncode == 0, run.stderr
+    inside = os.path.realpath(planted) + os.sep
+    steered = [p for p in json.loads(run.stdout) if (os.path.realpath(p) + os.sep).startswith(inside)]
+    assert steered == [], "the fixed Python took these from the planted folder"
+    fx.assert_clean(fx.help(__PYVENV_LAUNCHER__=str(launcher)))
+
+
 # --- the first line, and a start through uv -------------------------------------------------
 
 @pytest.mark.parametrize("tool", TOOLS)
