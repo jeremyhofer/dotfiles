@@ -336,7 +336,8 @@ def test_a_refusal_stops_the_creation_while_fetch_base_succeeds(w):
     w.git(w.repo, "config", "fetch-base.enabled", "true")
     w.limits("new-per-day=0")
     w.nothing_made(w.create("x"), "x", "new-per-day=0")
-    assert (w.repo / ".git" / "wt-fetch-base.last").exists(), "fetch-base did not succeed beside it"
+    state = w.home / ".local" / "state" / "wt-fetch-base"
+    assert list(state.iterdir()), "fetch-base did not succeed beside it"
 
 
 def test_worktrees_subvolume_beside_it_does_no_harm(w):

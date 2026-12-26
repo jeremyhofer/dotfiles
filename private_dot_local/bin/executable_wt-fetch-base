@@ -37,6 +37,14 @@
 # them in order (a repository's mirror, say). With none configured only `origin` is tried. A
 # repository with neither has nothing to fetch, and creation proceeds as before.
 #
+# THE MARKER, the record of which remote answered pre-switch, is one file for each repository in
+# ~/.local/state/wt-fetch-base/ (mode 0700), named by a hash of the common Git folder's real path.
+# It is not in the Git folder: a sandboxed session can write there, and a link planted there would
+# send this hook's write, made outside the sandbox, into any file of the person. The folder must be a
+# real folder that the user owns, and no link in it is followed. Where that fails, or the folder cannot
+# be written (as inside a sandbox), there is no marker: the hooks go on, and pre-start tries the
+# remotes in their usual order.
+#
 # A BASE THAT IS NOT ON THE REMOTE (a local-only branch, a tag, a commit) cannot be stale against
 # it, so it is used as given, with a note. A local base AHEAD of the remote is replaced by the
 # remote's commit, and the note says how many local commits the new branch does not have: the
@@ -51,7 +59,7 @@
 #   - one `git config --get-regexp` reads the opt-in, the fallback list and every remote's name
 #     (a remote exists as `git remote` counts it: any `remote.<name>.<key>` line);
 #   - pre-switch: one `git rev-parse --git-common-dir --verify --quiet refs/heads/<branch>` gives the
-#     directory the marker lives in and whether the branch exists (status 0: it does, 1: it does not);
+#     directory the marker is named for and whether the branch exists (status 0: it does, 1: it does not);
 #   - pre-start: one `git rev-parse` gives the common and git directories and the base's commit; the
 #     new branch's name is read from the worktree's HEAD file and the local-branch test from the ref
 #     files; one `git log --no-walk` gives HEAD, the fetched commit and both abbreviations;
@@ -62,8 +70,10 @@
 # `show-ref` where the ref store is not files (reftable) or the name is odd.
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -76,6 +86,33 @@ FETCH = ("fetch", "--quiet")
 # git, found once by looking at PATH (stat calls), so each launch is one exec and not one failed exec
 # per directory ahead of it that Python's own PATH search would try.
 GIT = shutil.which("git") or "git"
+
+
+def open_marker(common: str, create: bool = False):
+    """The repository's marker file, opened to read, or with create to write anew. OSError where the
+    folder is not a real folder of the user's, a link is in the way, or it cannot be made or written."""
+    folder = os.path.join(os.path.expanduser("~"), ".local", "state", ME)
+    if create:
+        os.makedirs(os.path.dirname(folder), exist_ok=True)
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:
+            pass
+    at = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.fstat(at).st_uid != os.getuid():
+            raise PermissionError("%s belongs to another user" % folder)
+        name = hashlib.sha256(os.fsencode(os.path.realpath(common))).hexdigest()
+        flags = os.O_WRONLY | os.O_CREAT if create else os.O_RDONLY
+        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=at)
+    finally:
+        os.close(at)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError("%s holds something that is no file" % folder)
+    if create:
+        os.ftruncate(fd, 0)
+    return os.fdopen(fd, "w" if create else "r", encoding="utf-8", errors="surrogateescape")
 
 
 def say(msg: str) -> None:
@@ -197,7 +234,6 @@ def pre_switch(branch: str) -> None:
     if rc != 1 or len(lines) != 1:
         return
     common = lines[0]
-    marker = os.path.join(common, "wt-fetch-base.last")
     order = candidates(fallbacks, remotes)
     if not order:
         return
@@ -206,7 +242,7 @@ def pre_switch(branch: str) -> None:
         rc, out = git(*FETCH, r, merge=True)
         if rc == 0:
             try:
-                with open(marker, "w") as fh:
+                with open_marker(common, create=True) as fh:
                     fh.write("%s %d\n" % (r, int(time.time())))
             except OSError:
                 pass
@@ -259,21 +295,19 @@ def pre_start(base: str) -> None:
     order = candidates(fallbacks, remotes)
     if not order:
         return
-    marker = os.path.join(common, "wt-fetch-base.last")
-    if os.path.isfile(marker):
+    try:
+        with open_marker(common) as fh:
+            first = fh.readline().rstrip("\n")
+    except OSError:
+        first = ""
+    mr, _, mt = first.strip().partition(" ")
+    if mr and mr in order:
         try:
-            with open(marker, "r", encoding="utf-8", errors="surrogateescape") as fh:
-                first = fh.readline().rstrip("\n")
-        except OSError:
-            first = ""
-        mr, _, mt = first.strip().partition(" ")
-        if mr and mr in order:
-            try:
-                fresh = int(time.time()) - int(mt.strip() or "0") <= FRESH_SECS
-            except ValueError:
-                fresh = False
-            if fresh:
-                order = [mr] + [r for r in order if r != mr]
+            fresh = int(time.time()) - int(mt.strip() or "0") <= FRESH_SECS
+        except ValueError:
+            fresh = False
+        if fresh:
+            order = [mr] + [r for r in order if r != mr]
 
     got = ""
     for r in order:

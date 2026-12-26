@@ -27,7 +27,7 @@ command -v chezmoi >/dev/null 2>&1 || { echo "SKIP: chezmoi not installed, so th
 
 TD=${TMPDIR:-/tmp}; TD=${TD%/}
 T=$(mktemp -d "$TD/test-fetch-base.XXXXXX") || exit 1
-trap 'rm -rf "$T"' EXIT
+trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 
 # The installed plugin, found under the caller's HOME before HOME moves.
 plugin_hooks=""
@@ -283,6 +283,56 @@ fixture "$T/k"; C="$T/k/clone"; git -C "$C" pack-refs --all --prune
 create "$C" w-packed --base rel && [ "$(at "$C" w-packed)" = "$(tip "$T/k/forge.git" rel)" ] \
   && ok "a base that is a packed local branch: starts at the forge's rel" || no "packed base mishandled: $(cat "$T/err")"
 # ---- end of the added block ----
+
+echo "== the marker is in a folder of its own under the home, and no link is followed =="
+STATE="$HOME/.local/state/wt-fetch-base"
+# The file for one repository: the hash of its common Git folder's real path.
+state_of() {
+  python3 -c 'import hashlib, os, sys; print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "$1/.git"
+}
+outside="$T/precious"
+kept() { [ "$(cat "$outside")" = "keep me" ] && ok "$1: the outside file keeps its content" || no "$1: the outside file was written: $(cat "$outside")"; }
+fresh_at_forge() { [ "$(at "$C" "$2")" = "$(tip "$1/forge.git" main)" ] && ok "$3: the base is still fetched" || no "$3: $(cat "$T/err")"; }
+
+fixture "$T/s"; C="$T/s/clone"; printf 'keep me\n' > "$outside"
+ln -s "$outside" "$C/.git/wt-fetch-base.last"
+create "$C" w-oldlink; fresh_at_forge "$T/s" w-oldlink "a link at the old place"
+kept "a link at the old place"
+f="$STATE/$(state_of "$C")"
+case $(cat "$f" 2>/dev/null) in "origin "*) ok "the marker is written there" ;; *) no "no marker at its place" ;; esac
+python3 -c 'import os, sys; sys.exit(os.stat(sys.argv[1]).st_mode & 0o777 != 0o700)' "$STATE" \
+  && ok "the folder has mode 0700" || no "the folder's mode is not 0700"
+
+rm -f "$f"; ln -s "$outside" "$f"
+create "$C" w-filelink; fresh_at_forge "$T/s" w-filelink "a link as the marker"
+kept "a link as the marker"
+rm -f "$f"; ln -s "$T/dangling" "$f"
+create "$C" w-dangling; [ ! -e "$T/dangling" ] && ok "a dangling link as the marker: nothing is made at its end" || no "a file was made through a dangling link"
+
+mv "$STATE" "$STATE.real"; mkdir "$T/elsewhere"; printf 'keep me\n' > "$T/elsewhere/$(state_of "$C")"
+ln -s "$T/elsewhere" "$STATE"
+create "$C" w-folderlink; fresh_at_forge "$T/s" w-folderlink "a link as the folder"
+outside="$T/elsewhere/$(state_of "$C")"; kept "a link as the folder"
+rm -f "$STATE"; mv "$STATE.real" "$STATE"
+
+# Where the folder cannot be written, as inside a sandbox: no marker, and none in the Git folder. The old
+# marker is no longer read either: one that names the mirror, which has a commit of its own, is ignored.
+fixture "$T/u"; C="$T/u/clone"
+git -C "$T/u/pusher" checkout -q main; commit "$T/u/pusher" mirror-only; git -C "$T/u/pusher" push -q mirror main 2>/dev/null
+[ "$(tip "$T/u/mirror.git" main)" != "$(tip "$T/u/forge.git" main)" ] && ok "fixture: the mirror differs from the forge" || no "fixture: the mirror does not differ"
+printf 'mirror %s\n' "$(date +%s)" > "$C/.git/wt-fetch-base.last"; cp "$C/.git/wt-fetch-base.last" "$T/oldmarker"
+chmod 500 "$STATE"
+if [ "$(id -u)" = 0 ]; then
+  echo "  SKIP  root writes through the mode"
+else
+  create "$C" w-ro; fresh_at_forge "$T/u" w-ro "a folder that cannot be written"
+  [ ! -e "$STATE/$(state_of "$C")" ] && ok "and no marker is written" || no "a marker was written"
+  cmp -s "$T/oldmarker" "$C/.git/wt-fetch-base.last" && ok "and the Git folder's old file is left as it was" \
+    || no "the Git folder was written"
+  rm -f "$C/.git/wt-fetch-base.last"
+  create "$C" w-ro2; [ ! -e "$C/.git/wt-fetch-base.last" ] && ok "nor is one made there" || no "fell back to the Git folder"
+fi
+chmod 700 "$STATE"
 
 printf '\npassed %s, failed %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && echo PASS

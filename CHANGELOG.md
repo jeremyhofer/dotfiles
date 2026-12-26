@@ -30,6 +30,13 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (`wt-fetch-base` keeps its record outside the repository; nothing to do)
+
+- A repair: `wt-fetch-base`, worktrunk's hooks that fetch a new worktree's base, wrote a small file in
+  the repository's Git folder. A link planted there could send that write into another file. The
+  record is now in `~/.local/state/wt-fetch-base/`, a folder that no sandboxed session is granted, and
+  no link there is followed. An old `.git/wt-fetch-base.last` is no longer read; you can leave it.
+
 ## 2026-12-25 (a cap on new worktrees, off until you write `~/.dotlocal/worktree-cap`)
 
 - A new tool, `worktree-cap`, runs in worktrunk's `pre-switch` hook. It refuses a new worktree, with
