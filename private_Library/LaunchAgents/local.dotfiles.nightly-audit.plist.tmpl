@@ -7,6 +7,8 @@
   launchd counterpart of the Linux user timer dotfiles-nightly-audit, without its second step: the
   input audit (verify-task-io) traces with inotify, so it runs on Linux only, and the run says so.
   A failure calls ~/.config/dotfiles/alert; the result is in ~/.local/state/dotfiles/nightly-audit.last.
+  launchd runs nothing after a job: a run that is stopped or killed leaves that line at `started` with
+  no alert, and no time limit stops a hung one.
   What starts it is an INSTALLED copy, ~/.local/libexec/dotfiles/apply-suites.py, written by
   `chezmoi apply` and outside the checkout a session writes, so a session cannot change what the
   agent runs. DOTFILES_NIGHTLY_SOURCE names the checkout to clone; the suites it runs are the

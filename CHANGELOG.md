@@ -74,6 +74,18 @@ Nothing to do after the apply. The request runner reads the new code on its next
   removed today is no longer counted.
 - A switch to a worktree with a detached HEAD no longer fails in the `fetch-base` hook.
 
+## 2026-12-26 (the nightly run of the suites never ends silently; nothing to do)
+
+Nothing to do after the apply, which reloads the user manager.
+
+- The limit of `dotfiles-nightly-audit.service` is now 4 h 30 min, from 3 h.
+- The unit's `ExecStopPost=` reports a run that was stopped, killed or crashed: a `FAIL` line in
+  `~/.local/state/dotfiles/nightly-audit.last`, and an alert. The line reads `started` until then.
+- On Linux, when the alert hook exits non-zero in the nightly run, the unit calls it a second time.
+- The suites' own result is in `nightly-audit.suites`, beside that file.
+- A Mac has nothing that runs after the job: a stopped or killed run there leaves `started`, with no
+  alert. So does a run by hand that Ctrl-C ends.
+
 ## 2026-12-26 (no size of the standing stops file stops a start; nothing to do)
 
 Nothing to do after the apply. `fleet-canonicals` reads the file at each start.

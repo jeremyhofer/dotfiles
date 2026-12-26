@@ -19,6 +19,9 @@
                                                input audit of every suite (Linux only), in a fresh
                                                clone of main (the user timer dotfiles-nightly-audit,
                                                or the LaunchAgent local.dotfiles.nightly-audit)
+    python3 tests/apply-suites.py nightly-ended
+                                               the alert for a nightly run that did not report
+                                               itself (the unit's ExecStopPost= runs it)
     python3 tests/apply-suites.py audit        those two runs in this tree; what `nightly` runs in its clone
     python3 tests/apply-suites.py claim COMMAND...
                                                COMMAND inside the claim a full `check` takes (THE
@@ -304,7 +307,26 @@ clone or install) calls the alert
 hook, waiting for it, since systemd stops a service's every process when its main one exits; the
 alert names where the run's output is (the unit's journal, or the agent's log on a Mac). The result
 is one line in ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nightly-audit.last (time, `pass` or
-`FAIL`, the commit or the cause). On Linux the user timer dotfiles-nightly-audit runs it at 03:30 on
+`FAIL`, the commit or the cause).
+NO SILENT END. The line reads `started` with the commit from before the first work until the run has
+a result. Beside it, nightly-audit.suites holds the suites' own result (time, `pass` or `FAIL`, the
+commit), written as soon as the uncached run ends: it is the exit of that run alone, without the
+`slow` declaration or the input audit, and keeps its last value until the next such end, so read its
+commit and time.
+  The unit's ExecStopPost= runs `nightly-ended` after every end: a pass, a failure, the limit at
+  TimeoutStartSec (4 h 30 min), a kill, a crash, a failed start. systemd ends the processes itself.
+  nightly-audit.mark holds the unit's INVOCATION_ID and how far that run got in reporting. After a
+  pass, or a failure whose alert hook exited 0, the verb does nothing. Otherwise it sends one alert
+  and writes `FAIL <cause from $SERVICE_RESULT>; no result at <commit>`; a FAIL line the run itself
+  wrote stays as it is. A hook that exits non-zero or takes over 5 minutes did not deliver, so the
+  verb sends again, once. Without systemd's variables it alerts where it cannot tell. Its own time is
+  bounded by the unit's TimeoutStopSec (6 min).
+  Not covered, each leaving `started` or an unsent alert with nothing to follow: a power loss; a
+  user manager that is itself ending; an installed copy that cannot run; an alert that fails in
+  `nightly-ended` too; a run by hand ended by Ctrl-C or a signal. A Mac's launchd runs nothing after
+  a job: a stopped or killed run there leaves `started` with no alert, and no time limit stops a
+  hung one.
+On Linux the user timer dotfiles-nightly-audit runs it at 03:30 on
 a machine whose owner enabled it (the unit's header says how). On a Mac the LaunchAgent
 local.dotfiles.nightly-audit runs it at 05:30, deployed and loaded only where the machine's config
 sets nightlyAudit = true (docs/reference/private-layer.md, the machine-data table).
@@ -356,7 +378,8 @@ with one argument naming the failing suites and the log (the same hook, with its
 `pre` refusal). This base knows no notification service; a private layer supplies the file. A
 failing alert hook is ignored: the status file and the ledger hold the result.
 
-Exit: `nightly` and `audit` 0 every suite passed uncached and every suite's inputs are declared; 1 anything else. `pre` 0 the suites passed, or skipped; 1 a suite failed or the suites could not be run (the
+Exit: `nightly` and `audit` 0 every suite passed uncached and every suite's inputs are declared; 1 anything else.
+`nightly-ended` 0. `pre` 0 the suites passed, or skipped; 1 a suite failed or the suites could not be run (the
 apply is aborted; the ledger and alert never change this). `post` 0 always. `post --run` 0 a pass
 (or another run holds the lock), 1 a failure. `check` and `land` 0 a pass; 1 a failure, or the suites
 could not be run.
@@ -406,6 +429,7 @@ SUITE_BUDGET = 120   # seconds; a post suite longer than this is named in its le
 NIGHTLY_BUSY_WAIT = 3600   # seconds `nightly` waits for the busy hook to answer idle (DOTFILES_NIGHTLY_BUSY_WAIT)
 NIGHTLY_BUSY_POLL = 60     # seconds between its asks, before and during the run (DOTFILES_NIGHTLY_BUSY_POLL)
 NIGHTLY_BUSY_TIMEOUT = 60  # seconds one ask may take (DOTFILES_NIGHTLY_BUSY_TIMEOUT)
+ALERT_WAIT = 300      # seconds a waited-for alert hook may take; the unit's TimeoutStopSec is above it
 LEDGER_TOOL = SRC / "private_dot_local" / "bin" / "executable_apply-status"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # The line below is read by the commit hook (install-test-gate).
@@ -482,12 +506,14 @@ def config_dir() -> Path:
     return Path(base) / "dotfiles"
 
 
-def alert_hook(message: str, wait: bool = False) -> None:
+def alert_hook(message: str, wait: bool = False) -> bool:
     """Start the machine's alert hook with one message, when it is an executable file, and do not
     wait for it: a slow notifier (fleet-notify's retries on a degraded link take about 90 s) must not
     hold up a refused apply or the chain behind it. Detached, no descriptors, its failure ignored.
-    `wait` waits for it (up to 5 minutes) instead: `nightly` runs as a systemd service, and systemd
-    stops every process a service started when its main process exits, a detached one included."""
+    `wait` waits for it (up to ALERT_WAIT, 5 minutes) instead: `nightly` runs as a systemd service, and systemd
+    stops every process a service started when its main process exits, a detached one included.
+    False when the hook did not start, or was waited for and did not end with exit 0: the alert may
+    not have gone out. True otherwise, with no hook too: there is nothing to send again."""
     alert = config_dir() / "alert"
     if alert.is_file() and os.access(alert, os.X_OK):
         try:
@@ -495,9 +521,10 @@ def alert_hook(message: str, wait: bool = False) -> None:
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     start_new_session=True, close_fds=True)
             if wait:
-                proc.wait(timeout=300)
+                return proc.wait(timeout=ALERT_WAIT) == 0
         except (OSError, subprocess.TimeoutExpired):
-            pass
+            return False
+    return True
 
 
 def missing_tools(env: dict) -> list:
@@ -2329,17 +2356,44 @@ def remove_cache_clone() -> None:
         shutil.rmtree(str(old), ignore_errors=True)
 
 
-def nightly_status(result: str, detail: str) -> None:
-    """One line in <state dir>/nightly-audit.last: time, result, detail. Never raises."""
+def write_state(name: str, text: str) -> None:
+    """Replace <state dir>/<name> with one line. Never raises."""
     try:
         sd = state_dir()
         sd.mkdir(parents=True, exist_ok=True)
-        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        tmp = sd / f"nightly-audit.last.{os.getpid()}"
-        tmp.write_text(f"{now} {result} {detail}{contention_note()}\n")
-        os.replace(tmp, sd / "nightly-audit.last")
+        tmp = sd / f"{name}.{os.getpid()}"
+        tmp.write_text(text + "\n")
+        os.replace(tmp, sd / name)
     except OSError as e:
-        say("nightly", f"the status file was not written ({e})")
+        say("nightly", f"{name} was not written ({e})")
+
+
+def read_state(name: str) -> str:
+    try:
+        return (state_dir() / name).read_text().strip()
+    except OSError:
+        return ""
+
+
+def result_line(result: str, detail: str) -> str:
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return f"{now} {result} {detail}{contention_note()}"
+
+
+def mark_run(state: str) -> None:
+    """How far the run systemd calls INVOCATION_ID got: `started`, its first line is written; `unsent`,
+    a FAIL line is written and its alert is not confirmed; `done`, nothing is left to say.
+    `nightly-ended` reads it. Outside a unit there is no such name and nothing is written."""
+    run = os.environ.get("INVOCATION_ID", "")
+    if run:
+        write_state("nightly-audit.mark", f"{run} {state}")
+
+
+def nightly_status(result: str, detail: str) -> None:
+    """One line in <state dir>/nightly-audit.last: time, result (`started`, `pass` or `FAIL`), detail.
+    Never raises."""
+    write_state("nightly-audit.last", result_line(result, detail))
+    mark_run({"started": "started", "pass": "done"}.get(result, "unsent"))
 
 
 def traces() -> bool:
@@ -2357,8 +2411,53 @@ def nightly_log() -> str:
 def nightly_fail(what: str) -> int:
     say("nightly", what)
     nightly_status("FAIL", what)
-    alert_hook(f"dotfiles nightly audit: {what}{contention_note()}; {nightly_log()}", wait=True)
+    if alert_hook(f"dotfiles nightly audit: {what}{contention_note()}; {nightly_log()}", wait=True):
+        mark_run("done")
     return 1
+
+
+# $SERVICE_RESULT (systemd.exec) in words; {} takes $EXIT_STATUS, an exit status or a signal's name.
+ENDS = {"timeout": "stopped at the time limit", "oom-kill": "killed: out of memory",
+        "signal": "killed by signal {}", "core-dump": "crashed with signal {}, core dumped",
+        "exit-code": "ended with exit status {}", "resources": "could not be started",
+        "success": "ended as a success to systemd"}
+
+
+def nightly_ended() -> int:
+    """The unit's ExecStopPost=, which systemd runs after every end of the service. Nothing for a run
+    that passed, or that failed and confirmed its alert. After any other end, or where it cannot
+    tell, it sends one alert, and writes a FAIL line unless this run already wrote one."""
+    run = os.environ.get("INVOCATION_ID", "")
+    result = os.environ.get("SERVICE_RESULT", "")
+    status = os.environ.get("EXIT_STATUS", "")
+    line = read_state("nightly-audit.last")
+    words = line.split()
+    said = words[1] if len(words) > 1 else ""
+    mark = read_state("nightly-audit.mark").split()
+    # "" where the mark is another run's, or there is no telling which run this is.
+    state = mark[1] if run and len(mark) == 2 and mark[0] == run else ""
+    if state == "done" or (state and said == "pass"):
+        return 0
+    cause = ENDS.get(result, f"ended ({result or 'cause not told'})").format(status or "not told")
+    if state and said == "FAIL":
+        # `started` under a FAIL line: the clone's `audit` is older than this copy and writes no
+        # mark. It exits 1 once its alert hook has returned.
+        if state == "started" and (result, status) == ("exit-code", "1"):
+            return 0
+        what = f"{cause}, and its alert is not confirmed sent; its line: {line}"
+    else:
+        head = words[2].rstrip(";") if state and said == "started" and len(words) > 2 else ""
+        note_file = state_dir() / "nightly-audit.contention"
+        if state and os.access(config_dir() / "nightly-busy", os.X_OK):
+            os.environ[CONTENTION_VAR] = str(note_file)   # this run's: `nightly` empties it first
+        what = f"{cause}; no result at {head or 'an unknown commit'}"
+        nightly_status("FAIL", what)
+    say("nightly", what)
+    if alert_hook(f"dotfiles nightly audit: {what}{contention_note()}; {nightly_log()}", wait=True):
+        mark_run("done")
+    else:
+        say("nightly", "the alert hook did not confirm the alert")
+    return 0
 
 
 # The note's file: `nightly` names it in its own environment and so in the clone's `audit`, which
@@ -2506,8 +2605,12 @@ def nightly() -> int:
     """Clone the integration branch into a fresh scratch directory and run `audit` there, from that
     clone's own copy of this script: what is audited is the branch as landed, untouched by any
     session, worktree or apply. The timer starts an INSTALLED copy of this script, which sits outside
-    any checkout, so the checkout is named by NIGHTLY_SOURCE_VAR; started from a checkout, that is SRC."""
+    any checkout, so the checkout is named by NIGHTLY_SOURCE_VAR; started from a checkout, that is SRC.
+    It writes `started` before any work."""
     source = Path(os.environ.get(NIGHTLY_SOURCE_VAR) or SRC)
+    env = hook_env()
+    branch = git_out(env, "config", "land.branch", root=source) or "main"
+    head = git_out(env, "rev-parse", "--short", branch, root=source) or "unknown"
     hook = config_dir() / "nightly-busy"
     contention = None
     if hook.is_file() and os.access(hook, os.X_OK):
@@ -2521,9 +2624,10 @@ def nightly() -> int:
             say("nightly", f"the contention note cannot be kept ({e})")
         os.environ[CONTENTION_VAR] = str(note_file)
         contention = Contention(hook, hook_env(), note_file)
+    nightly_status("started", head)
+    if contention is not None:
         contention.wait(env_seconds("DOTFILES_NIGHTLY_BUSY_WAIT", NIGHTLY_BUSY_WAIT))
     env = hook_env()
-    branch = git_out(env, "config", "land.branch", root=source) or "main"
     remove_cache_clone()
     scratch = nightly_dir()
     shutil.rmtree(str(scratch), ignore_errors=True)
@@ -2537,6 +2641,9 @@ def nightly() -> int:
                         env=env, stdin=subprocess.DEVNULL).returncode
     if rc != 0:
         return nightly_fail(f"git clone of {branch} from {source} failed (exit {rc})")
+    cloned = git_out(env, "rev-parse", "--short", "HEAD", root=scratch)
+    if cloned and cloned != head:   # the branch moved during the wait
+        nightly_status("started", cloned)
     if contention is not None:
         contention.watch()
     env.pop(NIGHTLY_SOURCE_VAR, None)   # the clone's `audit` works on the clone, never on the source
@@ -2592,6 +2699,8 @@ def audit() -> int:
     failed = []
     say("nightly", f"every suite uncached, with the mutant tests, at {head} ({node}; {installed})")
     rc = run_suites(prefix, env, "nightly", cached=False, mutants=True, profile="nightly")
+    write_state("nightly-audit.suites", result_line("pass", head) if rc == 0
+                else result_line("FAIL", f"{head} (nx exit {rc})"))
     if rc != 0:
         failed.append(f"the suites failed uncached with the mutant tests (nx exit {rc})")
     bad, notes = declaration_findings(prefix, env, "nightly")
@@ -3011,13 +3120,15 @@ def main(argv: list) -> int:
         return nightly()
     if argv == ["audit"]:
         return audit()
+    if argv == ["nightly-ended"]:
+        return nightly_ended()
     if argv[:1] == ["claim"] and len(argv) > 1:
         return claimed_run(argv[1:])
     if argv[:1] == ["run"] and len(argv) > 1:
         return run_named(argv[1:])
     if argv[:1] == ["nested-data"] and len(argv) <= 2:
         return nested_data(Path(argv[1]) if len(argv) == 2 else SRC)
-    print("usage: apply-suites.py pre | post [--run] | settings | check [--all] | claim COMMAND... | land | nightly | audit"
+    print("usage: apply-suites.py pre | post [--run] | settings | check [--all] | claim COMMAND... | land | nightly | nightly-ended | audit"
           " | run SUITE... | nested-data [ROOT]", file=sys.stderr)
     return 2
 
