@@ -964,8 +964,8 @@ Of two live processes of one seat the busiest counts: `working`, `blocked`, `tas
 some pid record cannot be read. An unread source never reads as idle. The activity passes over such a record
 when no process has its number, or none can have it (ten digits or more). It also does so when the number
 was reused: its process started after the file was last written. A record nested too deep to parse counts as
-unreadable in the snapshot. A queued request's check that reads it ends the runner's pass, so it stops
-nothing. Two record files that give one `pid` count as two processes, so the busier shows.
+unreadable in the snapshot. A queued request whose check reads it is refused, so it stops nothing. Two
+record files that give one `pid` count as two processes, so the busier shows.
 
 A `down` or `refresh` typed in a terminal first prints a `tasks` line for each seat whose process record
 says `shell`, whatever its turn does. It does the same for each seat whose activity is `tasks`. It then goes on.
@@ -1306,8 +1306,23 @@ terminal with `fleet-canonicals down <name>`. `presence show` names each such se
 
 Two shapes of line may be a prompt and cannot be read. One is a `user` line whose `message` is no object.
 The other is a line with the word `user` that is nested too deep to parse. Such a line in any seat's
-transcript, with no later typed prompt, ends the runner's pass: no queued request is served, and nothing is
-stopped. That holds until someone types to that seat, or its session is replaced from a terminal.
+transcript, with no later typed prompt, refuses every queued `down` and `refresh`, whichever seat it is
+for. The result names the transcript. The other requests are served. That holds until someone types to that
+seat, or its session is replaced from a terminal.
+
+An error in the check or the serving of one request ends that request only. The runner serves the rest.
+
+- Before the claim, the request is refused. Its result gives the error, which names a file where one is the
+  cause.
+- When the verb itself raises, the request is `failed`, and it is never run a second time. Its
+  `<id>.running.json` stays, so requests for the same name are refused. Look at `fleet-canonicals status`,
+  then remove that file by hand.
+- Where a result or a rename fails, the audit still has the true outcome. The pass serves the rest and then
+  ends with an error that names each such request.
+
+An error that no single request caused ends the pass, and the requests not served yet stay queued. These are
+the queue folder, the sessions list, the audit, a program that cannot be started, and a machine with no files
+or room left.
 
 While a seat holds a live mark, `follow`, `request refresh` and `request down` for it are refused, with
 nothing queued. The runner refuses the same at take-up, whenever the request was queued. None is held to

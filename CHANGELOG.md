@@ -30,6 +30,18 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-26 (one request that cannot be judged holds only itself; nothing to do)
+
+Nothing to do after the apply. The request runner reads the new code on its next pass.
+
+- An error in the check or the serving of one request ended the runner's whole pass, so every seat's
+  requests behind it waited. Now that request alone is refused, and its result gives the error.
+- A request whose verb raises is `failed` and keeps its `<id>.running.json`. As before, other requests for
+  that name are refused until a person has looked and removed the file.
+- The runner's pass ends with an error, after it has served the queue, where a result could not be written.
+- A `down` or `refresh` that such an error stopped before is still stopped, and it is now refused at once.
+  A transcript line that may be a prompt and cannot be read still refuses these two for every seat.
+
 ## 2026-12-26 (no size of the standing stops file stops a start; nothing to do)
 
 Nothing to do after the apply. `fleet-canonicals` reads the file at each start.
