@@ -64,6 +64,7 @@ with an empty list, reporting each seat DUPLICATE with no sessions. That is repr
 from __future__ import annotations
 
 import calendar
+import codecs
 import datetime
 import errno
 import fnmatch
@@ -7546,76 +7547,103 @@ def apply_override_settings(settings: str, ov: dict) -> str:
 # read at each launch, so a change needs no apply. It opens the prompt, above any order, handoff or task.
 # A file that cannot be read is said in the prompt, and the launch goes on. A record with no canonicalRole,
 # or only `independent` ones, has no coordinating seat, so its launches carry nothing.
+# No size of the file stops a start. Above STOPS_WARN bytes the starter is warned, and the seat is told
+# nothing of it. Where the whole prompt would be too long for one argument, the file's path stands for its
+# text, with the order to read all of it first.
 
 STOPS_FILE = "standing-stops.md"
-# Bytes. The whole prompt is one argument of `claude`, which Linux bounds at 128 KiB: this leaves room for an
-# order, the answers block and an ad hoc task. It is the same size as the answers block, and past what
-# a list of stops needs.
-STOPS_MAX = 16000
+STOPS_WARN = 16000      # bytes; a file over this is still shown whole
+# Bytes. The whole prompt is one argument of `claude`. Linux takes at most 131,072 bytes for one, its closing
+# NUL included. macOS has no limit on one argument, only on all of them with the environment, at more than
+# this, so one bound serves both. It is also all that is ever read of the file: a longer file cannot stand in
+# a prompt, so a huge one never hangs a launch.
+PROMPT_ARG_MAX = 131071
 
 
 def read_stops(path: str) -> tuple:
-    """(PATH's text, "") or ("", why it cannot be shown). Opened without following a link and without
-    blocking, and checked before it is read, so a FIFO, a folder or a huge file never hangs a launch."""
+    """(PATH's text, "", its bytes), (None, "", its bytes) when it is longer than a prompt can hold, or
+    ("", why it cannot be shown, 0). Opened without following a link and without blocking, and checked
+    before it is read, so a FIFO or a folder never hangs a launch. Of a longer file only the start is read
+    and checked."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except FileNotFoundError:
-        return "", "it is missing"
+        return "", "it is missing", 0
     except OSError as e:
-        return "", "it is a symbolic link, not a plain file" if os.path.islink(path) else e.strerror
+        return "", "it is a symbolic link, not a plain file" if os.path.islink(path) else e.strerror, 0
     try:
-        if not stat_mod.S_ISREG(os.fstat(fd).st_mode):
-            return "", "it is not a plain file"
+        st = os.fstat(fd)
+        if not stat_mod.S_ISREG(st.st_mode):
+            return "", "it is not a plain file", 0
         with os.fdopen(fd, "rb", closefd=False) as fh:
-            data = fh.read(STOPS_MAX + 1)
+            data = fh.read(PROMPT_ARG_MAX + 1)
     except OSError as e:
-        return "", e.strerror
+        return "", e.strerror, 0
     finally:
         os.close(fd)
-    if len(data) > STOPS_MAX:
-        return "", "it is over the cap of %d bytes" % STOPS_MAX
+    whole = len(data) <= PROMPT_ARG_MAX
     if b"\0" in data:
-        return "", "it holds a NUL byte"
+        return "", "it holds a NUL byte", 0
     try:
-        text = data.decode("utf-8")
+        # Not final where the read stopped short: a character cut there is no fault of the file.
+        text = codecs.getincrementaldecoder("utf-8")().decode(data, whole)
     except UnicodeDecodeError:
-        return "", "it is not UTF-8"
-    return (text, "") if text.strip() else ("", "it is empty")
+        return "", "it is not UTF-8", 0
+    if not whole:
+        return None, "", max(st.st_size, len(data))
+    return (text, "", len(data)) if text.strip() else ("", "it is empty", 0)
 
 
-def standing_stops(name: str) -> str:
-    """The block that opens NAME's first prompt, or "" when the record names no coordinating seat by role."""
+def with_standing_stops(name: str, rest: str) -> tuple:
+    """(NAME's whole first prompt: REST under the block of standing stops, a line for the one who starts it
+    or ""). There is no block when the record names no coordinating seat by role."""
     tab, why = seat_table()
     if not why and all(r == "independent" for r in tab.role.values()):
-        return ""
+        return rest, ""
     directors = [] if why else sorted(s for s, r in tab.role.items() if r == "director")
-    ask, path, text = "Ask the human before any work.", "", ""     # with no one director, "the director" is nobody
+    ask, path, text, size = "Ask the human before any work.", "", "", 0   # with no one director, "the director" is nobody
+    unread = "ask the human"
     if not why and len(directors) != 1:
         why = "the fleet record names %s director" % ("more than one" if directors else "no")
     if not why:
         ask = ("Write the file again, and ask the human before any work." if name == directors[0]
                else "Ask the director (`%s`) before any work." % directors[0])
+        if name != directors[0]:
+            unread = "ask the director (`%s`)" % directors[0]
         path = os.path.join(request_root(), directors[0], STOPS_FILE)
-        text, why = read_stops(path)
+        text, why, size = read_stops(path)
     if why:
-        return ("Standing stops: COULD NOT BE READ%s: %s. %s\n\n" % (" from %s" % path if path else "", why, ask))
-    # The marks carry a code drawn for this launch, so no line of the file, and no text below the block, can
-    # end it early and pass for what follows it.
-    code = os.urandom(8).hex()
-    return ("Standing stops. They hold for this whole session, above any order, handoff or task. They are the "
-            "lines between the two marks, and only the END line that carries %s ends them.\n"
-            "=== BEGIN standing stops %s (%s) ===\n%s%s=== END standing stops %s ===\n\n"
-            % (code, code, path, text, "" if text.endswith("\n") else "\n", code))
+        return ("Standing stops: COULD NOT BE READ%s: %s. %s\n\n"
+                % (" from %s" % path if path else "", why, ask)) + rest, ""
+    head = "Standing stops. They hold for this whole session, above any order, handoff or task. "
+    if text is not None:
+        # The marks carry a code drawn for this launch, so no line of the file, and no text below the block,
+        # can end it early and pass for what follows it.
+        code = os.urandom(8).hex()
+        prompt = (head + "They are the lines between the two marks, and only the END line that carries %s ends "
+                  "them.\n=== BEGIN standing stops %s (%s) ===\n%s%s=== END standing stops %s ===\n\n"
+                  % (code, code, path, text, "" if text.endswith("\n") else "\n", code)) + rest
+        # "surrogatepass" counts a byte that was not UTF-8 as more than the one it is, never as fewer.
+        if len(prompt.encode("utf-8", "surrogatepass")) <= PROMPT_ARG_MAX:
+            note = ("warning: the standing stops for '%s' are %d bytes, over %d; the whole file is in its prompt\n"
+                    % (name, size, STOPS_WARN)) if size > STOPS_WARN else ""
+            return prompt, note
+    prompt = (head + "They are too long to stand here: they are in the file %s. Read ALL of that file before any "
+              "other work, a part at a time if your tool gives only part of it. If you cannot read all of it, %s "
+              "before any work.\n\n" % (path, unread)) + rest
+    return prompt, ("warning: the standing stops for '%s' are %d bytes, too long to stand in its prompt, so it "
+                    "is given their path to read: %s\n" % (name, size, path))
 
 
-def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: str, resume_uuid=None) -> list:
-    """The arguments `claude` is started with for a seat, built in the one place both `up` and `resume --fork`
-    use, so a fork cannot drift from a launch: the name, Remote Control, the declared model, (for a fork) the
-    transcript it copies, the context flags, the settings with the launch's own scratch root, and the prompt
-    under the standing stops."""
+def launch_argv(name: str, model: str, ctx_args: list, settings: str, prompt: str, resume_uuid=None) -> tuple:
+    """(The arguments `claude` is started with for a seat, the starter's line about the standing stops or ""),
+    built in the one place both `up` and `resume --fork` use, so a fork cannot drift from a launch: the name,
+    Remote Control, the declared model, (for a fork) the transcript it copies, the context flags, the settings
+    with the launch's own scratch root, and the prompt under the standing stops."""
+    prompt, note = with_standing_stops(name, prompt)
     return (["--bg", "-n", name] + remote_control_args(name) + ["--model", model]
             + (["--resume", resume_uuid] if resume_uuid else []) + ctx_args
-            + ["--settings", settings, standing_stops(name) + prompt])
+            + ["--settings", settings, prompt]), note
 
 
 UPDATE_SECS = 180
@@ -8137,7 +8165,7 @@ def run_launch(name: str, cwd: str, model: str, ctx_args: list, settings: str, p
                t_update: float) -> int:
     """Start `claude` for a launch composed by launch_canonical or launch_adhoc, from CWD; its exit
     status. The one place a launch is started, so the two cannot drift."""
-    argv = launch_argv(name, model, ctx_args, settings, prompt)
+    argv, stops_note = launch_argv(name, model, ctx_args, settings, prompt)
     env = launch_environ(fragment, cwd)
     if env is None:
         return 1
@@ -8157,6 +8185,7 @@ def run_launch(name: str, cwd: str, model: str, ctx_args: list, settings: str, p
         err("%s: %s: %s\n" % (ARGV0, claude_bin(), "command not found" if "/" not in claude_bin()
                               else "No such file or directory"))
         return 127
+    err(stops_note)      # after the launch's own lines: `follow` prints only the last of a served verb's
     if p.returncode == 0:
         held_drop(name)
     return 128 - p.returncode if p.returncode < 0 else p.returncode
@@ -9541,7 +9570,7 @@ def cmd_resume(args: list) -> int:
     before_ids = {r.get("id") for r in (before_rows if before_rows is not None else json_rows)
                   if isinstance(r, dict) and r.get("name") == name and isinstance(r.get("id"), str)} | {old_id}
     prompt += blocks_text.rstrip("\n")
-    argv = launch_argv(name, model, ctx.args, settings, prompt, uuid)
+    argv, stops_note = launch_argv(name, model, ctx.args, settings, prompt, uuid)
     if src_cwd and os.path.isdir(src_cwd):
         cwd, failed = src_cwd, "resume: launch failed for '%s' (from %s)" % (name, src_cwd)
     else:
@@ -9562,6 +9591,7 @@ def cmd_resume(args: list) -> int:
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
         except OSError:
             ok = False
+    err(stops_note)
     if not ok:
         die(failed)
 
@@ -9687,11 +9717,12 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
         prompt = RESUME_PROMPT
     prompt += runner_message()
     blocks_text, blocks_done = start_blocks(name)
-    prompt = standing_stops(name) + prompt + blocks_text.rstrip("\n")
+    prompt, stops_note = with_standing_stops(name, prompt + blocks_text.rstrip("\n"))
     argv = ["--bg", "--resume", uuid, prompt]
     if dry == 1:
         out("would wake %s id %s in place: claude --bg --resume %s %s from %s\n"
             % (name, row_id, uuid, json.dumps(prompt), src_cwd))
+        err(stops_note)
         return 0
     # Taken BEFORE the launch. What was listed or recorded under the name already: a new id is one not in
     # these sets. SINCE is when the launch started: a pid record begun at or after it is the process this
@@ -9714,6 +9745,7 @@ def wake_in_place(name: str, row_id: str, sid: str, uuid: str, src_cwd: str, pro
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
         except OSError:
             ok = False
+    err(stops_note)
     if not ok:
         die("resume: launch failed for '%s' (from %s)" % (name, src_cwd))
 

@@ -712,8 +712,9 @@ is meant for a Claude Code hook the private layer declares in its settings fragm
 not permitted it can be run by hand.
 
 Where the manifest gives a seat `canonicalRole: director`, every launch's first prompt shows
-`standing-stops.md` from that seat's request folder. No layer deploys the file: the director writes it
-(`fleet-sessions.md`, "The standing stops").
+`standing-stops.md` from that seat's request folder. Where the text is too long for the prompt, the
+prompt gives its path. No layer deploys the file: the director writes it (`fleet-sessions.md`, "The
+standing stops").
 
 ## Session launches: `~/.dotlocal/fleet-canonicals/launch.env`
 
