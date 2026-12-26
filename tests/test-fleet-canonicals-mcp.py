@@ -1092,6 +1092,18 @@ def test_refresh_names_every_server_with_no_program(fx, gate, running, form):
     assert r.rc != 0 and no_program_lines(r, command) and no_program_lines(r, command + "-2", "second"), r
 
 
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_a_refusal_names_the_servers_that_were_not_checked(fx, gate, running, form, dry):
+    """The same `note` line a start prints for each, so the reader of a refusal sees every server in doubt."""
+    missing, unknown = program(fx.T, "a missing file"), "/no/such/${EXAMPLE_HOME}/program"
+    r = refresh_zeta(fx, gate, form, None, *dry, listing=running[0],
+                     servers={"example": {"command": missing}, "other": {"command": unknown}})
+    refused_running(r, running[1])
+    assert len(no_program_lines(r, missing)) == 1, r
+    notes = [l.split() for l in r.out.split("\n") if unknown in l]
+    assert len(notes) == 1 and notes[0][:2] == ["note", "zeta-canonical"] and "checked" in notes[0], r
+
+
 def script(folder, first_line, mode=0o755):
     """A `command` under FOLDER that can run, whose first line is FIRST_LINE."""
     p = folder / "example-program"

@@ -533,6 +533,7 @@ isn't `stdio` is not checked, and nothing is said of it. A `url` changes nothing
   A `command` that is a bare name, a relative path or absent is left alone.
 - Where that file starts with `#!` and a full path, that path must name a file that can run too. So for
   `#!/usr/bin/env <name>` only `env` is checked, and `<name>` is not looked for.
+- Only that first `#!` path is looked at. So a script whose interpreter is itself a broken script still passes.
 - A path that exists only on another machine is missing here, and `refresh` refuses it as missing.
 
 Some servers are not checked, since a refusal needs proof that a file cannot run:
@@ -549,7 +550,8 @@ file that it hides as missing, so a dry run there can refuse where the real run 
   A dry run inside a sandbox cannot see other sessions' processes. It takes a listed session as running, unless
   the session snapshot reads the seat stopped.
 - The refusal names two ways on: repair the install, or start the seat without that server with `down` and then
-  `up`. `--force` does not pass it.
+  `up`. `--force` does not pass it. The refusal also names each server that was not checked, with the same
+  line as a start prints.
 - Between the two, wait until `fleet-canonicals status` no longer shows the seat running: its line reads
   `MISSING` or `off (on demand)`. Until the session snapshot is taken again it still says that the seat runs,
   and `up` refuses.

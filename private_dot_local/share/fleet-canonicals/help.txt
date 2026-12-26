@@ -135,7 +135,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     `refresh` refuses it before it stops a running session, a dry run included, and
                     names the two ways on: repair the install, or `down`, a wait until `status` no
                     longer shows the seat running, and then `up`, each command with the refused
-                    call's `--force` or `--stub`. `up`,
+                    call's `--force` or `--stub`. The refusal also names each server that was not
+                    checked. `up`,
                     `init --up`, `resume-at`, `resume --fork` and a `refresh` of a seat that isn't
                     running say so in one line and start the seat all the same. A `command` that
                     holds `${`, that can't be read, or whose look or whose interpreter's look is not

@@ -9153,6 +9153,9 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
                     or any(pid and any(not has_ended(p, SEEN_STARTS.get(p, ""))
                                        for p in [pid] + pids_for_session(SESSION_OF.get(ident)))
                            for pid, ident in map(pid_id, rows_text.split("\n")))):
+        for missing, line in mcp_programs(mcp_config):
+            if not missing:
+                out("%-8s %-24s %s\n" % ("note", name, line))
         # The caller's own hatch goes on both commands: without it `down` or `up` may refuse at the handoff.
         hatch = ["--stub", stub_text] if stub_set == 1 else ["--force", force_text] if force_set == 1 else []
         words = " ".join(map(shlex.quote, [name] + [w for w in hatch if w]))
