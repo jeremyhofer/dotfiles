@@ -960,7 +960,8 @@ packages=5 new-per-day=5 free-gib=150
 ```
 
 `worktree-cap`, in worktrunk's `pre-switch` hook, refuses to create a worktree once a number is
-reached. Nothing is made: no folder and no branch.
+reached. Nothing is made: no folder and no branch. The cap guards against accidents: it counts what
+Git's own records say, and a session that alters them can make the count untrue.
 
 - `packages`: the repository's linked worktrees that hold installed packages, which is a real,
   non-empty `node_modules`, `.venv` or `venv` directly in the worktree. A symbolic link does not

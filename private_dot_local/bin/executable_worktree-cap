@@ -6,6 +6,9 @@
 # branch behind. The hook calls this only when the target has no worktree yet (worktrunk defines
 # `target_worktree_path` for one that has), so a switch to an existing worktree starts no process.
 #
+# The cap guards against accidents. It counts what Git's records under the common Git folder say, so a
+# session that alters its own records can make the count untrue.
+#
 # THE LIMITS come from one line of ~/.dotlocal/worktree-cap, such as
 #     packages=5 new-per-day=5 free-gib=150
 #   packages      linked worktrees holding installed packages (a real, non-empty node_modules, .venv

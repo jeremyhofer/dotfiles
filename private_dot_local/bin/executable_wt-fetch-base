@@ -39,7 +39,8 @@
 #
 # THE MARKER, the record of which remote answered pre-switch, is one file for each repository in
 # ~/.local/state/wt-fetch-base/ (mode 0700), named by a hash of the common Git folder's real path.
-# It is not in the Git folder: a sandboxed session can write there, and a link planted there would
+# The tool writes no file of its own in the Git folder; what Git writes there for the commands this
+# tool runs (logs, refs, objects) is not covered. The marker is not there: a sandboxed session can write there, and a link planted there would
 # send this hook's write, made outside the sandbox, into any file of the person. The folder must be a
 # real folder that the user owns, and no link in it is followed. Where that fails, or the folder cannot
 # be written (as inside a sandbox), there is no marker: the hooks go on, and pre-start tries the

@@ -36,6 +36,8 @@ Entries are newest first.
   the repository's Git folder. A link planted there could send that write into another file. The
   record is now in `~/.local/state/wt-fetch-base/`, a folder that no sandboxed session is granted, and
   no link there is followed. An old `.git/wt-fetch-base.last` is no longer read; you can leave it.
+- The hooks write no file of their own in the Git folder, and their fetches no longer write
+  `.git/FETCH_HEAD`. What Git itself writes there (logs, refs, objects) is not covered.
 
 ## 2026-12-25 (a cap on new worktrees, off until you write `~/.dotlocal/worktree-cap`)
 
@@ -49,6 +51,8 @@ Entries are newest first.
   private layer, on each machine where you want the cap. The apply regenerates worktrunk's config.
 - Its claims are in `~/.local/state/worktree-cap/`, which no sandboxed session is granted, so a
   creation inside a sandbox is refused.
+- The cap guards against accidents. A session that alters its own Git records can make its count
+  untrue.
 - Not covered: `wt switch --no-hooks`, a plain `git worktree add`, and `fleet-repo`. A worktree
   removed today is no longer counted.
 - A switch to a worktree with a detached HEAD no longer fails in the `fetch-base` hook.
