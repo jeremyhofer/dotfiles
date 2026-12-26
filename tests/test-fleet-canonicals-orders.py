@@ -22,6 +22,7 @@ module. What an order must do, each with a case that was seen to fail against a 
 The standing stops, above the order, are here too: every launch's first prompt opens with the director's
 file between marks, or says that it could not be read, and the launch goes on.
 """
+import errno
 import importlib.util
 import hashlib
 import json
@@ -313,7 +314,7 @@ def test_the_order_is_in_the_request_result_and_audit_line(fleet):
 # ================================================================= the standing stops
 # The coordinating seat keeps one file of the precautions and of the stops no tool can check, and every first prompt the
 # launcher makes shows it, read at that launch, above everything else (executable_fleet-canonicals,
-# standing_stops).
+# with_standing_stops).
 
 HOST = fcq.HOST
 STOPS_TEXT = "No worktree removal.\nNo push to the publish remote.\n"
@@ -454,7 +455,9 @@ def _by_path(fleet, prompt):
                              + TOO_LONG % fleet.stops), prompt[:600]
     first = prompt.split("\n\n")[0]
     assert "COULD NOT BE READ" not in prompt and "BEGIN standing stops" not in prompt, prompt[:600]
-    assert "before any work." in first, "what to do when it cannot be read: %s" % first
+    assert "a part at a time if your tool gives only part of it." in first, "a tool may cut the file: %s" % first
+    assert ("If you cannot read all of it, ask the director (`%s`) before any work." % DIRECTOR
+            in first), "whom a seat asks when it cannot read it: %s" % first
     assert "warning" not in prompt, prompt[:600]
 
 
@@ -515,6 +518,29 @@ def _wake_at_bound(fleet):
     return len(dry.encode()) - 2, wake
 
 
+def _fork_at_bound(fleet):
+    """The same for `resume --fork`, which has no dry run that shows its prompt: fork once, measure, and put
+    the listing back as it was."""
+    fleet.stopped_row("st000008", "beta-canonical"); fleet.transcript("st000008", "ended")
+    (fleet.Q / "PAUSED").write_text("")
+    rows = fleet.agents.read_text()
+
+    def fork(fleet):
+        r = fleet.fc("resume", "beta-canonical", "--fork", timeout=60,
+                     env={"FORK_NEW_ID": "st000009", "FORK_NEW_NAME": "beta-canonical"})
+        assert r.status == 0, r
+        fleet.said = r.out
+        return _prompt(fleet)
+    fleet.stops.write_text("a\n")
+    first = fork(fleet)
+    assert "Stops and holds that are on" in first.split("=== END standing stops")[1], "blocks follow: %s" % first
+    fleet.agents.write_text(rows)
+    return len(first.encode()) - 2, fork
+
+
+AT_BOUND = {"up": _up_at_bound, "resume-wake": _wake_at_bound, "resume-fork": _fork_at_bound}
+
+
 def _text_of(size, multibyte):
     """A text of exactly SIZE bytes that ends in a newline."""
     if not multibyte:
@@ -524,7 +550,7 @@ def _text_of(size, multibyte):
 
 
 @pytest.mark.parametrize("multibyte", [False, True], ids=["ascii", "multibyte"])
-@pytest.mark.parametrize("at_bound", [_up_at_bound, _wake_at_bound], ids=["up", "resume-wake"])
+@pytest.mark.parametrize("at_bound", AT_BOUND.values(), ids=AT_BOUND)
 def test_a_prompt_of_exactly_one_arguments_bound_is_passed_with_the_text(roles, at_bound, multibyte):
     around, launch = at_bound(roles)
     text = _text_of(BOUND - around, multibyte)
@@ -539,7 +565,7 @@ def test_a_prompt_of_exactly_one_arguments_bound_is_passed_with_the_text(roles, 
 
 
 @pytest.mark.parametrize("multibyte", [False, True], ids=["ascii", "multibyte"])
-@pytest.mark.parametrize("at_bound", [_up_at_bound, _wake_at_bound], ids=["up", "resume-wake"])
+@pytest.mark.parametrize("at_bound", AT_BOUND.values(), ids=AT_BOUND)
 def test_a_prompt_one_byte_over_the_bound_gives_the_path(roles, at_bound, multibyte):
     around, launch = at_bound(roles)
     roles.stops.write_text(_text_of(BOUND - around + 1, multibyte))
@@ -655,6 +681,42 @@ def test_the_directors_own_launch_is_told_to_write_the_file_and_ask_the_human(ro
     first = launch(roles).split("\n\n")[0]
     assert first == ("%s from %s: it is missing. Write the file again, and ask the human before any work."
                      % (NOT_READ, roles.stops)), first
+
+
+@pytest.mark.parametrize("launch", [_director_up, _director_wake], ids=["up", "resume-wake"])
+def test_the_directors_own_launch_by_path_asks_the_human(roles, launch):
+    roles.stops.write_text("z" * (BOUND + 1))
+    first = launch(roles).split("\n\n")[0]
+    assert first.startswith("Standing stops.") and TOO_LONG % roles.stops in first, first
+    assert first.endswith("If you cannot read all of it, ask the human before any work."), first
+    assert "ask the director" not in first, "it is the director: %s" % first
+
+
+def test_a_wakes_dry_run_says_the_warning_about_the_stops(roles):
+    roles.stopped_row("st000010", "beta-canonical"); roles.transcript("st000010", "ended")
+    roles.stops.write_text("y" * 16335)
+    r = roles.fc("resume", "beta-canonical", "--dry-run", timeout=60)
+    assert r.status == 0, r
+    lines = _warnings("\n".join(x for x in r.out.splitlines() if not x.startswith("would wake")))
+    assert len(lines) == 1 and "16335 bytes" in lines[0], r.out
+
+
+# ---- a start whose program cannot be run says which fault it is
+
+def test_a_start_too_long_for_the_system_names_that_error(roles):
+    rec = roles.T / "rec.yaml"
+    old = "the canonical session for gamma"
+    text = rec.read_text()
+    assert old in text
+    rec.write_text(text.replace(old, "g" * (2 << 20)))      # past what Linux or macOS takes for an argument
+    r = roles.fc("up", "gamma-canonical", timeout=60)
+    assert r.status != 0 and os.strerror(errno.E2BIG) in r.out, r.out[-600:]
+    assert "command not found" not in r.out, r.out[-600:]
+
+
+def test_a_start_whose_program_is_missing_says_it_was_not_found(roles):
+    r = roles.fc("up", "gamma-canonical", env={"FLEET_CLAUDE_CMD": "no-such-claude"}, timeout=60)
+    assert r.status != 0 and "no-such-claude: command not found" in r.out and "launch exited 127" in r.out, r
 
 
 def test_a_record_with_no_roles_has_no_coordinating_seat_and_no_stops(fleet):

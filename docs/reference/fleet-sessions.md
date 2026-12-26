@@ -157,7 +157,8 @@ The size of the file stops no start:
   Where the prompt would be longer, the file's path stands for its text. The seat is told to read all of
   the file before any other work, and the stops hold as before. The warning line says so.
 - Only the first 131,072 bytes of the file are read, so a huge file does not hang a start. A longer file
-  goes by its path. A NUL byte or a byte that is not UTF-8 past that point is not found.
+  goes by its path, a blank one too: it isn't called empty. A NUL byte or a byte that is not UTF-8 past
+  that point is not found.
 
 With nothing to hold, the file says so. The prompt says that the stops could not be read when the file is:
 

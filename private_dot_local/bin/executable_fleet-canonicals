@@ -8181,9 +8181,12 @@ def run_launch(name: str, cwd: str, model: str, ctx_args: list, settings: str, p
     except PermissionError:
         err("%s: %s: Permission denied\n" % (ARGV0, claude_bin()))
         return 126
-    except OSError:
+    except FileNotFoundError:
         err("%s: %s: %s\n" % (ARGV0, claude_bin(), "command not found" if "/" not in claude_bin()
                               else "No such file or directory"))
+        return 127
+    except OSError as e:     # an argument too long for the system, among others
+        err("%s: %s: %s\n" % (ARGV0, claude_bin(), e.strerror))
         return 127
     err(stops_note)      # after the launch's own lines: `follow` prints only the last of a served verb's
     if p.returncode == 0:
