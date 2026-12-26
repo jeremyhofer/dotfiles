@@ -524,6 +524,18 @@ that key follows a link.
 
 The message names the file and the fault, and quotes none of its content, since such a file can hold a token.
 
+**A server with no program.** A failed install can leave the file in place with no program behind it. So each
+server's `command` that is a full path must name a file that can run: not missing, not a folder, with execute
+permission. A `command` that is a bare name, a relative path or absent is left alone.
+
+- `refresh` refuses before it stops a running session, whose tools may work. A dry run says the same. A dry run
+  inside a sandbox cannot see other sessions' processes, so it takes a listed session as running.
+- Every start goes on, with one line for each such server: `up`, `init --up`, `resume-at`, `resume --fork`, and a
+  `refresh` of a seat with no running session.
+
+The line names the server and its `command`, and nothing else of the file. A name or path that holds a
+character that does not print is written escaped.
+
 The first look comes before anything is stopped or started. `refresh` leaves the running seat as it is, and
 `init --up` writes no handoff. A record that can't be read, or a bad value of the key, refuses the start too.
 The file is looked at again right before `claude` starts, after the checkout's update. A refusal there starts

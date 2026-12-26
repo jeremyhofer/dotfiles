@@ -6424,6 +6424,34 @@ def mcp_moved(name: str, path: str):
     return why
 
 
+def mcp_no_program(path: str) -> list:
+    """One line for each server of the MCP server file PATH whose `command` is a full path that names no
+    file that can run. It quotes the server's name and that `command` only, escaped where either holds a
+    character that does not print. [] for a file that cannot be read now: the launch's checks say that."""
+    try:
+        servers = list(json.loads(mcp_read(path).decode("utf-8"))["mcpServers"].items())
+    except (OSError, ValueError, RecursionError, LookupError, TypeError, AttributeError):
+        return []
+
+    def shown(text: str) -> str:
+        return text if text.isprintable() else ascii(text)
+    lines = []
+    for server, spec in servers:
+        command = spec.get("command") if isinstance(spec, dict) else None
+        if (isinstance(command, str) and command.startswith("/")
+                and not (os.path.isfile(command) and os.access(command, os.X_OK))):
+            lines.append("MCP server %s has no program: its command %s names no file that can run"
+                         % (shown(server), shown(command)))
+    return lines
+
+
+def mcp_warn(name: str, path: str) -> None:
+    """A start of NAME goes on with a server that has no program, and says so. `refresh` refuses such a
+    server where it would have to stop a running session first."""
+    for line in mcp_no_program(path) if path else []:
+        out("warning  %-24s %s\n" % (name, line))
+
+
 def never_woken(name: str):
     """THE one rule for which seats `resume` never wakes in place: why, for such a seat, else None. A seat
     with canonicalMcpConfig: a wake passes no flag, so only a start, or a fork, passes its server. A record
@@ -8027,6 +8055,7 @@ def launch_canonical(name: str) -> int:
     if why is not None:
         err("%s: %s\n" % (ARGV0, why))
         return 1
+    mcp_warn(name, mcp_config)
     rc = run_launch(name, "%s/%s" % (FLEET_ROOT, d), model, ctx.args, settings, prompt, fragment, t_update,
                     mcp_config)
     # `claude --bg` returns once it has started the session, so success is known here: an answer is marked
@@ -8489,9 +8518,10 @@ def cmd_up(args: list, gate_done: bool = False, hold=None) -> int:
             continue
         if dry == 1:
             # The server file was judged by launch_problem above, and launch_canonical judges it again.
-            mcp_note = seat_mcp(name, dry)[1]
+            mcp_config, mcp_note, _why = seat_mcp(name, dry)
             if mcp_note:
                 out(mcp_note)
+            mcp_warn(name, mcp_config)
             out("would start %-20s %s\n" % (name, script))
             if ctx.text:
                 out("  seat lines %s (%d characters)\n" % (ctx.role, len(ctx.text)))
@@ -8634,9 +8664,10 @@ def refuse_unlaunchable_init(name: str, dry: int = 0) -> None:
     if why is not None:
         die("init: %s\n  No handoff was written and nothing was started." % why)
     if dry:
-        note = seat_mcp(name, dry)[1]
+        mcp_config, note, _why = seat_mcp(name, dry)
         if note:
             out(note)
+        mcp_warn(name, mcp_config)
 
 
 def cmd_init(args: list) -> int:
@@ -8965,7 +8996,7 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
     why = launch_preflight()
     if why is not None:
         die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why.rstrip("\n"))
-    _mcp, mcp_note, why = seat_mcp(name, dry)
+    mcp_config, mcp_note, why = seat_mcp(name, dry)
     if why is not None:
         die("refresh: %s\n  Refusing to stop a session whose successor cannot be launched." % why)
     if mcp_note:
@@ -9025,6 +9056,7 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
         handoff_gate(name, everything if everything is not None else [], stub_set, stub_text, "refresh",
                      force_set, force_text, dry)
         if dry == 1:
+            mcp_warn(name, mcp_config)
             out("would start %-20s %s\n" % (name, script))
             out("refresh: dry run -- nothing to stop, nothing started\n")
             return 0
@@ -9056,6 +9088,14 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
             % (name, "\n  ".join(doubts)))
 
     refuse_where_the_row_would_stay(name, [pid_id(line) for line in rows_text.split("\n")])
+
+    # A server with no program refuses only where a session runs, whose tools may work: a row with no process
+    # has none to lose. A sandbox hides other sessions' processes, so a dry run there takes a row as running.
+    lacking = mcp_no_program(mcp_config) if mcp_config else []
+    if lacking and (in_sandbox() or any(pid and not has_ended(pid, SEEN_STARTS.get(pid, ""))
+                                        for pid, _ident in map(pid_id, rows_text.split("\n")))):
+        die("refresh: %s\n  Refusing to stop a running session, whose tools may work, for one without that server."
+            % "\n  ".join(lacking))
 
     # Every row is looked at BEFORE any is closed: deleting one and then refusing over the next leaves half a seat.
     for pid, ident in map(pid_id, rows_text.split("\n")):
@@ -9091,6 +9131,7 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
             return 1
         if stub_set == 1:
             handoff_gate(name, gate_rows, stub_set, stub_text, "refresh", force_set, force_text, dry)
+        mcp_warn(name, mcp_config)
         out("would start %-20s %s\n" % (name, script))
         out("refresh: dry run -- nothing stopped, nothing started\n")
         return 0
@@ -9462,6 +9503,7 @@ def cmd_resume(args: list) -> int:
     if dry == 1:
         if mcp_note:
             out(mcp_note)
+        mcp_warn(name, mcp_config)
         out("would resume %-20s from %s\n" % (name, uuid))
         # Enumerate EVERY row that would be closed, not just the one being forked from. A canonical that has
         # already been resumed by hand carries more than one stale row, and a dry run that names one of them
@@ -9521,6 +9563,7 @@ def cmd_resume(args: list) -> int:
     why = mcp_moved(name, mcp_config) if mcp_config else None
     if why is not None:
         die("resume: %s" % why)
+    mcp_warn(name, mcp_config)
     argv = launch_argv(name, model, ctx.args, settings, prompt, uuid, mcp_config)
     if src_cwd and os.path.isdir(src_cwd):
         cwd, failed = src_cwd, "resume: launch failed for '%s' (from %s)" % (name, src_cwd)

@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -394,6 +395,8 @@ def read(at):
 
 
 fc.mcp_file_problem = lambda path, owner: real(path, None if owner is None else os.getuid(), lstat, read)
+read_as_it_is = fc.mcp_read
+fc.mcp_read = lambda path: read(path) if path.startswith("/usr/local/lib/") else read_as_it_is(path)
 if mode == "sandbox":
     seat_mcp = fc.seat_mcp
 
@@ -1012,6 +1015,178 @@ def test_a_seat_with_a_seat_file_is_refused_a_wake(fx, rs, seatroot):
     give(rs.leak.rec, "one-canonical", SEAT_REL)
     r = rs.run()
     assert r.rc == 1 and rs.calls() == [] and "never woken in place" in r.out, (r, rs.calls())
+
+
+# ---- a server with no program behind it ------------------------------------------------------------------
+# `refresh` refuses before it stops a running session; every start says it in one line and goes on.
+
+def program(folder, fault=None):
+    """A `command` under FOLDER: a program that can run, or one with FAULT."""
+    p = folder / "example-program"
+    if fault == "a folder":
+        p.mkdir()
+    elif fault != "a missing file":
+        p.write_text("#!/bin/sh\n")
+        p.chmod(0o644 if fault == "no execute bit" else 0o755)
+    return str(p)
+
+
+NO_PROGRAM = ["a folder", "no execute bit", "a missing file"]
+
+
+@pytest.fixture
+def running(fx, gate):
+    """(the listing, the process) of a zeta session that runs: a real `sleep`, listed as started after it."""
+    with fx.sleeper() as (proc,):
+        row = {"pid": proc.pid, "id": "ddd4", "name": "zeta-canonical", "sessionId": "sz",
+               "startedAt": (int(time.time()) + 5) * 1000}
+        yield fx.agents("running.json", [row]), proc
+
+
+def server_doc(command, **more):
+    """A server file of one server, `example`, with things no message may print."""
+    server = {"command": command, "args": ["planted-argument"], "env": {"TOKEN": "planted-value"}}
+    return json.dumps({"mcpServers": {"example": server, **more}, "note": "planted-note"}).encode()
+
+
+def no_program_lines(r, command, name="example"):
+    return [l for l in r.out.split("\n") if name in l and command in l and "names no file that can run" in l]
+
+
+@pytest.fixture(params=["root's file", "the private layer's file"])
+def form(request, fx):
+    """(the record's value, a function that writes the server file, the base fixture's stand-in `/`)."""
+    if request.param == "root's file":
+        root = request.getfixturevalue("base")
+        return SERVER, lambda data: under(root, SERVER).write_bytes(data)
+    root = request.getfixturevalue("seatroot")
+    request.getfixturevalue("base")         # the wrapper, so both forms run the same tool
+    return SEAT_REL, lambda data: (root / SEAT_REL).write_bytes(data)
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+@pytest.mark.parametrize("fault", NO_PROGRAM)
+def test_refresh_refuses_a_server_with_no_program_before_it_stops_the_seat(fx, gate, running, form, fault, dry):
+    listing, proc = running
+    value, write = form
+    command = program(fx.T, fault)
+    write(server_doc(command))
+    gate.set_ptr(gate.now)
+    give(fx.T / "rec.yaml", "zeta-canonical", value)
+    r = gate.zfc("refresh", "zeta-canonical", "--force", "why", *dry, listing=listing)
+    assert r.rc != 0 and "Refusing to stop" in r.out and len(no_program_lines(r, command)) == 1, r
+    assert proc.poll() is None, "the running session was stopped"
+    assert "stopping" not in r.out and "would start" not in r.out and fx.launches() == "", r
+    assert "planted" not in r.out, r
+
+
+def test_refresh_names_every_server_with_no_program(fx, gate, running, form):
+    value, write = form
+    command = program(fx.T, "a missing file")
+    write(server_doc(command, second={"command": command + "-2"}))
+    gate.set_ptr(gate.now)
+    give(fx.T / "rec.yaml", "zeta-canonical", value)
+    r = gate.zfc("refresh", "zeta-canonical", "--force", "why", "--dry-run", listing=running[0])
+    assert r.rc != 0 and no_program_lines(r, command) and no_program_lines(r, command + "-2", "second"), r
+
+
+@pytest.mark.parametrize("env,refused", [({}, False), ({"SANDBOX_RUNTIME": "1"}, True)])
+def test_a_listed_row_with_no_process_refuses_only_where_a_sandbox_may_hide_it(fx, gate, form, env, refused):
+    value, write = form
+    command = program(fx.T, "a missing file")
+    write(server_doc(command))
+    gate.set_ptr(gate.now)
+    give(fx.T / "rec.yaml", "zeta-canonical", value)
+    r = gate.zfc("refresh", "zeta-canonical", "--force", "why", "--dry-run", env=env)     # its pid is no process
+    assert len(no_program_lines(r, command)) == 1, r
+    assert (r.rc != 0 and "Refusing to stop" in r.out) if refused else (r.rc == 0 and "would start" in r.out), r
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_refresh_of_a_seat_that_is_not_running_says_it_and_starts(fx, gate, form, dry):
+    value, write = form
+    command = program(fx.T, "a missing file")
+    write(server_doc(command))
+    gate.set_ptr(gate.now)
+    give(fx.T / "rec.yaml", "zeta-canonical", value)
+    r = gate.zfc("refresh", "zeta-canonical", "--force", "why", *dry, listing=gate.empty)
+    assert r.rc == 0 and len(no_program_lines(r, command)) == 1, r
+    assert ("would start" in r.out) if dry else ("--mcp-config" in fx.launches()), r
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+@pytest.mark.parametrize("fault", NO_PROGRAM)
+def test_up_starts_the_seat_all_the_same_and_says_it(fx, leak, form, fault, dry):
+    value, write = form
+    command = program(fx.T, fault)
+    write(server_doc(command))
+    give(leak.rec, "one-canonical", value)
+    r = up(leak, "up", *dry, "one-canonical")
+    assert r.rc == 0 and len(no_program_lines(r, command)) == 1 and "planted" not in r.out, r
+    if dry:
+        assert "would start" in r.out and leak.args_log() == "", r
+    else:
+        assert "--mcp-config" in one_start(leak), r
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_init_up_says_it_and_starts(fx, leak, base, dry):
+    add_new_seat(leak)
+    command = program(fx.T, "a missing file")
+    under(base, SERVER).write_bytes(server_doc(command))
+    r = up(leak, "init", "--up", *dry, "four-canonical")
+    assert r.rc == 0 and len(no_program_lines(r, command)) == 1, r
+    assert ("would start" in r.out) if dry else ("--mcp-config" in leak.args_log()), r
+
+
+def test_resume_at_says_it_and_starts(fx, leak, base):
+    give(leak.rec, "one-canonical")
+    command = program(fx.T, "a missing file")
+    under(base, SERVER).write_bytes(server_doc(command))
+    r = up(leak, "resume-at", "--at", T.at_wall_clock(fx.now - 3600))
+    assert r.rc == 0 and len(no_program_lines(r, command)) == 1 and "--mcp-config" in one_start(leak), r
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_a_fork_says_it_and_starts(fx, rs, base, dry):
+    give(rs.leak.rec, "one-canonical")
+    command = program(fx.T, "a missing file")
+    under(base, SERVER).write_bytes(server_doc(command))
+    rs.arm(rs.after_fork())
+    r = rs.run("--fork", *dry)
+    assert r.rc == 0 and len(no_program_lines(r, command)) == 1, (r, rs.calls())
+    assert ("would resume" in r.out) if dry else (len(forks(rs)) == 1), (r, rs.calls())
+
+
+@pytest.mark.parametrize("kind", ["a good program", "a link to a good program", "a bare name", "a relative path",
+                                  "a home path", "a url", "a command that is no string", "a server that is no object"])
+def test_nothing_is_said_of_a_command_that_can_run_or_is_no_full_path(fx, gate, running, form, kind):
+    value, write = form
+    good = program(fx.T)
+    link = fx.T / "example-link"
+    link.symlink_to(good)
+    servers = {"a good program": {"command": good}, "a link to a good program": {"command": str(link)},
+               "a bare name": {"command": "example-not-installed"},
+               "a relative path": {"command": "./example-not-installed"},
+               "a home path": {"command": "~/example-not-installed"}, "a url": {"url": "https://example.invalid/mcp"},
+               "a command that is no string": {"command": ["/example-not-installed"]},
+               "a server that is no object": "/example-not-installed"}
+    write(json.dumps({"mcpServers": {"example": servers[kind]}}).encode())
+    gate.set_ptr(gate.now)
+    give(fx.T / "rec.yaml", "zeta-canonical", value)
+    r = gate.zfc("refresh", "zeta-canonical", "--force", "why", "--dry-run", listing=running[0])
+    assert r.rc == 0 and "would start" in r.out and "can run" not in r.out, r
+
+
+@pytest.mark.parametrize("args", [("up", "--dry-run", "one-canonical"), ("up", "one-canonical")])
+def test_control_characters_do_not_reach_the_terminal(fx, leak, seatroot, args):
+    write = json.dumps({"mcpServers": {"ex\x1b[31m\nample\x9b\x7f": {"command": "/no/such\r\x1b]0;x\x07\x00"}}})
+    (seatroot / SEAT_REL).write_text(write)
+    give(leak.rec, "one-canonical", SEAT_REL)
+    r = up(leak, *args)
+    said = [l for l in r.out.split("\n") if "names no file that can run" in l]
+    assert r.rc == 0 and len(said) == 1 and "/no/such" in said[0] and "[31m" in said[0], r
+    assert not [c for c in r.out if not (c.isprintable() or c == "\n")], ascii(r.out)
 
 
 if __name__ == "__main__":

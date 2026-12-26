@@ -40,6 +40,8 @@ Entries are newest first.
 - **Apply the base before a private layer's record uses the new form.** An older `fleet-decl` refuses the line.
 - A server file is now looked at again right before `claude` starts. A refusal there leaves a `refresh` with its
   old session stopped.
+- A server whose `command` is a full path to no file that can run is now named, with that path. `refresh` refuses
+  before it stops a running session. Every start says it in one line and starts the seat.
 
 ## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
 
