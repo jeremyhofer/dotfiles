@@ -8,9 +8,10 @@
 #
 # THE LIMITS come from one line of ~/.dotlocal/worktree-cap, such as
 #     packages=5 new-per-day=5 free-gib=150
-#   packages      linked worktrees holding installed packages: a real, non-empty node_modules, .venv
-#                 or venv directly in the worktree. The default branch's worktree does not count, and
-#                 the main checkout is no linked worktree
+#   packages      linked worktrees holding installed packages (a real, non-empty node_modules, .venv
+#                 or venv directly in the worktree), and every linked worktree made less than 10
+#                 minutes ago, whose packages may still be on the way. The default branch's worktree
+#                 does not count, and the main checkout is no linked worktree
 #   new-per-day   linked worktrees made since local midnight
 #   free-gib      free space, in GiB, on the filesystem that would hold the new worktree
 # A limit refuses once its number is reached (free-gib: once less than that is free). Blank lines and
@@ -38,8 +39,8 @@
 #
 # NOT COVERED: `wt switch --no-hooks`, a plain `git worktree add` (and a tool that runs it, such as
 # fleet-repo), and a repository whose worktrunk path or `--path` puts the worktree on another
-# filesystem than the one checked. A worktree removed today is no longer counted. A worktree counts
-# against `packages` only once its packages are there.
+# filesystem than the one checked. A worktree removed today is no longer counted. An install that
+# first puts packages into a worktree more than 10 minutes old is seen only from then on.
 #
 # Usage (worktrunk's hooks), run in a worktree of the repository:
 #   worktree-cap <branch> <default branch>   pre-switch: exit 0 go on, exit 1 refused (why on stderr)
@@ -58,6 +59,7 @@ import time
 KEYS = ("packages", "new-per-day", "free-gib")
 PACKAGE_FOLDERS = ("node_modules", ".venv", "venv")
 CLAIM_SECONDS = 600
+SETUP_SECONDS = 600  # how long a new worktree counts against `packages` without having any
 LOCK_SECONDS = 10
 GIB = 1024 ** 3
 
@@ -253,7 +255,9 @@ def check(branch, default_branch):
         trees = linked_worktrees(common)
         taken = {t[2] for t in trees}
         claims = [c for c in read_claims(state, now) if c[1] not in taken and c[1] != branch]
-        full = [t for t in trees if (not default_branch or t[2] != default_branch) and has_packages(t[1])]
+        young = now - SETUP_SECONDS
+        full = [t for t in trees if (not default_branch or t[2] != default_branch)
+                and (t[0] > young or has_packages(t[1]))]
         since = midnight(now)
         today = sum(1 for t in trees if t[0] >= since)
 
@@ -265,7 +269,8 @@ def check(branch, default_branch):
         limit = limits.get("packages")
         if limit is not None and len(full) + len(claims) >= limit:
             reached.append("%s, limit packages=%d"
-                           % (counted("worktrees with installed packages", len(full), len(claims)), limit))
+                           % (counted("worktrees with installed packages or still being set up", len(full),
+                                      len(claims)), limit))
         limit = limits.get("new-per-day")
         claimed_today = sum(1 for c in claims if c[0] >= since)
         if limit is not None and today + claimed_today >= limit:
@@ -286,10 +291,12 @@ def check(branch, default_branch):
     text = ["refusing to create a worktree for '%s' (limits: %s)" % (branch, path)]
     text += ["  " + r for r in reached]
     if full:
-        text.append("Worktrees with installed packages, oldest first:")
-        text += ["  %s  %s" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(t[0])), t[1]) for t in full]
+        text.append("Worktrees counted against packages, oldest first:")
+        text += ["  %s  %s%s" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(t[0])), t[1],
+                                 "  (still being set up)" if t[0] > young else "") for t in full]
     text.append("Go on in an existing worktree (`wt switch <branch>`), or delete the ignored, rebuildable "
-                "folders (node_modules, .venv, venv) of a finished one.")
+                "folders (node_modules, .venv, venv) of a finished one. One still being set up counts "
+                "until it is 10 minutes old.")
     raise Refuse("\n".join(text))
 
 

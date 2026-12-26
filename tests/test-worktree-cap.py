@@ -35,6 +35,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 BIN = ROOT / "private_dot_local" / "bin"
 TEMPLATE = ROOT / "dot_config" / "worktrunk" / "base.toml.tmpl"
+STILL = "  (still being set up)"
 
 os.environ["GIT_CONFIG_GLOBAL"] = str(HERE / "git-isolated.gitconfig")
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -162,7 +163,7 @@ def test_the_sixth_worktree_with_packages_is_refused_and_the_list_is_oldest_firs
         days_old(w, "p%d" % i, 10 - i if i != 3 else 20)
     w.limits("packages=5")
     done = w.create("six")
-    w.nothing_made(done, "six", "worktrees with installed packages: 5")
+    w.nothing_made(done, "six", "installed packages or still being set up: 5")
     assert "packages=5" in done.stderr
     order = [done.stderr.index(str(w.tree("p%d" % i))) for i in (3, 0, 1, 2, 4)]
     assert order == sorted(order), done.stderr
@@ -191,7 +192,7 @@ def test_what_does_not_count_as_installed_packages(w):
     done = w.create("goes")
     assert done.returncode == 0, done.stderr
     packages(w.tree("goes"))
-    w.nothing_made(w.create("stops"), "stops", "worktrees with installed packages: 1")
+    w.nothing_made(w.create("stops"), "stops", "installed packages or still being set up: 1")
 
 
 def test_the_sixth_new_worktree_of_the_day_is_refused(w):
@@ -353,6 +354,40 @@ def test_the_lock_has_a_time_limit(w):
             running.communicate()
             pytest.fail("the wait for the lock did not end")
     w.nothing_made(subprocess.CompletedProcess(running.args, running.returncode, out, err), "waits", "lock")
+
+
+# ---- set up: the packages arrive after the worktree ------------------------------------------------
+
+def test_a_new_worktree_counts_against_packages_before_its_packages_are_there(w):
+    w.limits("packages=2")
+    w.made("one")
+    w.made("two")
+    done = w.create("three")
+    w.nothing_made(done, "three", "installed packages or still being set up: 2")
+    for name in ("one", "two"):
+        assert any(ln.endswith(str(w.tree(name)) + STILL) for ln in done.stderr.splitlines()), done.stderr
+    set_up(w, "one")
+    done = w.create("three")
+    assert done.returncode == 0, done.stderr
+
+
+def test_after_ten_minutes_only_a_worktree_with_packages_counts(w):
+    packages(w.made("full"))
+    w.made("bare")
+    set_up(w, "full", "bare")
+    w.limits("packages=1")
+    done = w.create("more")
+    w.nothing_made(done, "more", "installed packages or still being set up: 1")
+    assert str(w.tree("full")) in done.stderr and str(w.tree("bare")) not in done.stderr
+    assert STILL not in done.stderr
+
+
+def test_a_live_claim_counts_against_packages(w):
+    w.limits("packages=1")
+    assert w.wt("ghost").returncode != 0  # no such branch: the hook ran, left its claim, and made nothing
+    done = w.create("next")
+    w.nothing_made(done, "next", "installed packages or still being set up: 1")
+    assert "(1 being made now)" in done.stderr
 
 
 # ---- where the state is -------------------------------------------------------------------------

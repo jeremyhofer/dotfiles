@@ -41,11 +41,14 @@ Entries are newest first.
 
 - A new tool, `worktree-cap`, runs in worktrunk's `pre-switch` hook. It refuses a new worktree, with
   nothing made, once a limit is reached. The limits are worktrees with installed packages, worktrees
-  made since midnight and free space. A switch to an existing worktree is never refused.
+  made since midnight and free space. A worktree made less than 10 minutes ago counts as one with
+  packages, since they may still be on the way. A switch to an existing worktree is never refused.
 - It checks nothing until `~/.dotlocal/worktree-cap` holds a line such as
   `packages=5 new-per-day=5 free-gib=150`
   ([the format](docs/reference/private-layer.md#dotlocalworktree-cap)). Write that line, in your
   private layer, on each machine where you want the cap. The apply regenerates worktrunk's config.
+- Its claims are in `~/.local/state/worktree-cap/`, which no sandboxed session is granted, so a
+  creation inside a sandbox is refused.
 - Not covered: `wt switch --no-hooks`, a plain `git worktree add`, and `fleet-repo`. A worktree
   removed today is no longer counted.
 - A switch to a worktree with a detached HEAD no longer fails in the `fetch-base` hook.
