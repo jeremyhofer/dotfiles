@@ -30,6 +30,17 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-26 (no size of the standing stops file stops a start; nothing to do)
+
+Nothing to do after the apply. `fleet-canonicals` reads the file at each start.
+
+- A `standing-stops.md` over 16,000 bytes was not shown: every first prompt said that the stops could not
+  be read. It is now shown whole, and the output of the start has one warning line with the size.
+- A prompt is one argument of at most 131,071 bytes. Where it would be longer, it names the file's
+  path. It tells the session to read all of the file before any other work.
+- A missing, empty, unreadable or non-plain file, and one that is not UTF-8 or holds a NUL byte, is said
+  in the prompt as before.
+
 ## 2026-12-25 (`adr-lint` counts "Accepted, D1 to D9" as accepted)
 
 - A record with a status such as "Accepted, D1 to D9" or "Living, D1 to D3" was not counted as
