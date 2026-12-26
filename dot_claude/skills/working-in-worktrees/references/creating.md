@@ -35,12 +35,18 @@ This page holds the section 'Creating one' of the skill, whole: the five steps w
    the repository it started in:** the sandbox holds that repository's `.git/worktrees` read-only, so
    `wt switch --create` fails with `could not create directory of '.git/worktrees/<name>': Read-only
    file system` after it has already created the branch (delete the branch with `git branch -d`). In
-   another repository the session was granted whole, it works. Measured on Linux, Claude Code
+   another repository granted whole, it works without `~/.dotlocal/worktree-cap`.
+   Measured without that file on Linux, Claude Code
    2.1.334, 2026-12-01: refused as described, and the repository's `.git/config` is read-only too, so
    the `git branch -d` warned `could not lock config file .git/config` and still deleted the branch.
    On macOS, Claude Code 2.1.319, under an administrator-required sandbox, the same command succeeded
-   in a session's starting repository (2026-12-01). So it may work; when it is refused, fall back as
-   above.
+   in a session's starting repository (2026-12-01). So without the file it may work; when it is
+   refused, fall back as above.
+
+   **With `~/.dotlocal/worktree-cap` there, no sandboxed `wt switch --create` works.**
+   `worktree-cap` cannot write its claim there, so nothing is made. EnterWorktree and
+   `isolation: "worktree"` create only in the session's own repository. So the session has no way of
+   its own to make a worktree in another one. Ask the person, or that repository's session.
 
    ```sh
    wt switch --create <branch> --base <base> --no-cd -y --format=json
@@ -60,8 +66,7 @@ This page holds the section 'Creating one' of the skill, whole: the five steps w
 
    The tool does not check those three. It no longer counts a worktree that was removed today.
 
-   Inside a sandbox, `wt switch --create` is refused too: the tool cannot write its claim there.
-   Claude Code's WorktreeCreate runs as a hook, outside the sandbox.
+   Claude Code's WorktreeCreate runs as a hook, outside the sandbox, so it can write the claim.
 
 4. **Check the base you got**: `git -C <path> log -1 --format='%h %s'` names the commit you expect.
 5. **Install before any gate.** Run the repository's frozen install in the new worktree (`npm ci`,
