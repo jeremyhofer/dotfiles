@@ -30,6 +30,29 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (nine tools start with the system's Python, not through `uv`; ACTION where that Python is older than 3.11)
+
+`bing-webmaster`, `fleet-slot`, `fleet-wait`, `git-branch-gone`, `land`, `loop-time`, `prose-lint`,
+`seam-probe` and `verify-task-io` now start with `#!/usr/bin/python3 -I`. Before, `uv` built their
+Python environment under its cache folder, which a sandboxed session can write, and `PATH` chose
+`uv`. A file planted there ran outside the sandbox. So:
+
+- They need `/usr/bin/python3`, at version 3.9 at least.
+- `loop-time`, `prose-lint`, `seam-probe` and `verify-task-io` read TOML, which takes Python 3.11.
+  On an older `/usr/bin/python3` (macOS ships 3.9) each hands over once to
+  `~/.local/share/mise/installs/python/3.15/bin/python3`. Where that file is missing, it names the
+  path and does nothing.
+- `prose-lint` no longer uses PyYAML. It reads frontmatter with mikefarah's `yq` at `/usr/bin/yq`,
+  else `/opt/homebrew/bin/yq`, else `/usr/local/bin/yq`. A `yq` found only on `PATH` is not used.
+  YAML is now read as `yq` reads it. For example, `yes`, `no`, `on`, `off` and a date stay
+  strings. A block that holds `.nan` or `.inf` is refused.
+- The command that `fleet-slot`, `loop-time`, `land` or `verify-task-io` runs gets the caller's own
+  `PATH`, unchanged.
+
+**ACTION**, on a machine whose `/usr/bin/python3 --version` is older than 3.11: check that
+`~/.local/share/mise/installs/python/3.15/bin/python3` exists. If it does not, run
+`mise install python@3.15` from a terminal.
+
 ## 2026-12-25 (ACTION after the apply: see each configuration point at work)
 
 The reference page for a private layer has a new part,

@@ -1,8 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.15"
-# dependencies = []
-# ///
+#!/usr/bin/python3 -I
 """verify-task-io -- does each cached Nx target declare every file it reads and writes?
 
 WHAT IT PROVES. Nx decides whether to re-run a cached target from a hash of the target's DECLARED
@@ -168,6 +164,9 @@ WHEN TO RUN IT. On demand, never on the commit path and never in a routine lane:
 every cached target once, browser suites included. Run it after changing a target's command, its
 tool's configuration or its inputs, passing the changed targets after `--`; and on a schedule
 (the base's nightly run). Standard library only.
+
+Its first line starts the system's Python in isolated mode. Where that Python is older than 3.11,
+which reading TOML takes, the tool hands over once to the Python 3.15 that mise installed.
 """
 from __future__ import annotations
 
@@ -181,7 +180,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -256,19 +254,9 @@ class Inputs:
 
 
 def caller_env():
-    """The environment this tool was started with, minus what its own interpreter added.
-
-    `uv run --script` runs this tool in a virtual environment and puts that environment's `bin`
-    first on PATH, so a measured task would otherwise run a project's `python3` as this tool's
-    private interpreter. Only that directory is removed, and only inside a virtual environment."""
-    env = dict(os.environ)
-    if sys.prefix != sys.base_prefix:
-        own_bin = os.path.join(sys.prefix, "bin")
-        env["PATH"] = os.pathsep.join(e for e in env.get("PATH", "").split(os.pathsep)
-                                      if e and e != own_bin)
-        if env.get("VIRTUAL_ENV") == sys.prefix:
-            del env["VIRTUAL_ENV"]
-    return env
+    """The environment this tool was started with, unchanged: a measured task gets the caller's own
+    PATH. The tool's Python is the system's, started by path, so it adds nothing to take out again."""
+    return dict(os.environ)
 
 
 def mise_shims(env: dict) -> set[str]:
@@ -468,10 +456,43 @@ class Register:
         return None
 
 
+# Where the newest Python is, under the home folder that the password database names: not HOME, which
+# the caller sets.
+NEWER_PYTHON = ".local/share/mise/installs/python/3.15/bin/python3"
+# Marks the one hand-over, as an interpreter option: no variable that a caller sets can stand for it.
+HANDOVER = "tool-handover"
+
+
+def toml_module():
+    """`tomllib`, which arrived in Python 3.11. Where this Python is older (macOS's /usr/bin/python3 is
+    3.9), the tool hands over once to NEWER_PYTHON, with the same file and arguments, and does not
+    return. Where that file is missing, or the hand-over already happened, it refuses and does nothing."""
+    if sys.version_info >= (3, 11):
+        import tomllib
+        return tomllib
+    import pwd
+    newer = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, NEWER_PYTHON)
+    if HANDOVER in sys._xoptions:
+        why = "the hand-over already happened and this Python is still older"
+    elif not os.path.isfile(newer):
+        why = "that file is missing"
+    else:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        try:
+            os.execv(newer, [newer, "-I", "-X", HANDOVER, os.path.abspath(__file__), *sys.argv[1:]])
+        except OSError as e:
+            why = f"it cannot be started ({e.strerror})"
+    print(f"verify-task-io: reading TOML needs Python 3.11 or later, from {newer}, but {why}. "
+          "Nothing was done.", file=sys.stderr)
+    raise SystemExit(EXIT_USAGE)
+
+
 def load_register(root: Path) -> Register:
     file = Path(root) / REGISTER_FILE
     if not file.exists():
         return Register()
+    tomllib = toml_module()
     try:
         data = tomllib.loads(file.read_text())
     except tomllib.TOMLDecodeError as e:
@@ -1130,6 +1151,8 @@ def main(argv=None):
         print("verify-task-io: needs inotifywait (inotify-tools), which this machine lacks.",
               file=sys.stderr)
         return EXIT_PLATFORM
+    if (root / REGISTER_FILE).exists():
+        toml_module()   # a hand-over, or a refusal, comes before any work
     try:
         env = resolve_mise(root, caller_env())
     except MeasurementError as e:

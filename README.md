@@ -70,8 +70,8 @@ what each one costs, and the choices I reversed.
 | Tools | about seventy: linters for docs, comments, decision records, agent context files and work registers, doctors for a machine's private layer, git hooks and agent memory, and worktree and checkout helpers. The full list is [`dot_claude/tooling.md`](dot_claude/tooling.md) |
 | Tests | a suite per tool and script, run on every commit that touches one and around every apply |
 
-Most tools are Python 3, either standard library only or a `uv run --script` with pinned
-dependencies. The rest, mostly hooks and thin wrappers, are shell scripts on a list that only
+Most tools are Python 3, standard library only, and none starts through `uv`, whose cache a
+sandboxed session can write. The rest, mostly hooks and thin wrappers, are shell scripts on a list that only
 shrinks.
 
 ## Requirements

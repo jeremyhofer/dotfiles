@@ -1100,35 +1100,17 @@ def test_help_explains_modes_and_why_scenarios_plant_a_defect():
 
 
 @pytest.mark.parametrize("with_env", [False, True])
-def test_measured_commands_see_the_callers_path_not_the_tools_interpreter(tmp_path, project, with_env):
-    # `uv run --script` puts the tool's own environment first on PATH. A measured command must not
-    # inherit that: it would run the project's `python3` as the tool's private interpreter.
+def test_measured_commands_see_the_callers_path_unchanged(tmp_path, project, with_env):
     seen = tmp_path / "path"
     body = f'[[loop]]\nid = "p"\ncommand = "printf %s \\"$PATH\\" > {seen}"\n'
     if with_env:
         body += '[loop.env]\nX = "1"\n'
     p = write_decl(tmp_path, project, body)
-    own_bin = str(Path(sys.prefix) / "bin")
-    caller_path = os.pathsep.join(e for e in os.environ["PATH"].split(os.pathsep) if e != own_bin)
-    r = subprocess.run(["uv", "run", "--script", "--quiet", str(TOOL), "run", str(p), "p", "--samples", "1",
-                        "--max-load", "9999", "--results", str(tmp_path / "r.jsonl")],
-                       env={**os.environ, "PATH": caller_path}, capture_output=True, text=True)
+    r = subprocess.run([str(TOOL), "run", str(p), "p", "--samples", "1", "--max-load", "9999",
+                        "--results", str(tmp_path / "r.jsonl")], env=dict(os.environ), capture_output=True,
+                       text=True)
     assert r.returncode == 0, r.stderr
-    assert seen.read_text() == caller_path
-
-
-def test_caller_env_drops_only_the_tools_own_bin_directory(monkeypatch):
-    monkeypatch.setattr(lt.sys, "prefix", "/venv/tool")
-    monkeypatch.setattr(lt.sys, "base_prefix", "/usr")
-    monkeypatch.setenv("PATH", "/venv/tool/bin:/usr/bin:/bin:/venv/tool/bin")
-    monkeypatch.setenv("VIRTUAL_ENV", "/venv/tool")
-    env = lt.caller_env()
-    assert env["PATH"] == "/usr/bin:/bin"
-    assert "VIRTUAL_ENV" not in env
-    # Not in a virtual environment: nothing is removed, /usr/bin least of all.
-    monkeypatch.setattr(lt.sys, "prefix", "/usr")
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    assert lt.caller_env()["PATH"] == "/usr/bin:/bin"
+    assert seen.read_text() == os.environ["PATH"]
 
 
 # ---- the timing slot ---------------------------------------------------------------------
@@ -2939,7 +2921,7 @@ def test_guards_owned_naming_no_guard_of_the_profile_is_refused(
 def test_keep_awake_re_executes_once_under_caffeinate_on_macos_only():
     pr = lt.Profile(keep_awake=True)
     argv = lt.keep_awake_argv(pr, "Darwin", {}, ["curve", "d.toml"])
-    assert argv[:3] == ["/usr/bin/caffeinate", "-i", sys.executable] and argv[-2:] == ["curve", "d.toml"]
+    assert argv[:4] == ["/usr/bin/caffeinate", "-i", sys.executable, "-I"] and argv[-2:] == ["curve", "d.toml"]
     assert lt.keep_awake_argv(pr, "Darwin", {lt.KEEP_AWAKE_MARK: "1"}, ["curve"]) is None   # not a second time
     assert lt.keep_awake_argv(pr, "Linux", {}, ["curve"]) is None
     assert lt.keep_awake_argv(lt.Profile(keep_awake=False), "Darwin", {}, ["curve"]) is None

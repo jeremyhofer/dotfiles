@@ -2162,14 +2162,18 @@ def test_check_refuses_a_missing_pin(rig):
 # --- land: the landing gate --------------------------------------------------------------------------
 
 def land_rig(rig: Rig, audit_rc: int = 0) -> None:
-    """A stand-in inotifywait, a uv that records how verify-task-io was run, and a branch `work`
-    one commit (an edit to test-good.sh) ahead of `main`, which holds a coverage.map."""
+    """A stand-in inotifywait, a stand-in verify-task-io that records how it was run, and a branch
+    `work` one commit (an edit to test-good.sh) ahead of `main`, which holds a coverage.map. The
+    audit is started by path with the system's Python, so the stand-in is the file at that path."""
     stub(rig.bin / "inotifywait", "sys.exit(0)\n")
-    stub(rig.bin / "uv", f"""
-with open(os.path.join({str(rig.rec)!r}, "uv.calls"), "a") as f:
-    f.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ),
+    audit = rig.src / "private_dot_local" / "bin" / "executable_verify-task-io"
+    audit.parent.mkdir(parents=True, exist_ok=True)
+    audit.write_text(f"""import json, os, sys
+with open(os.path.join({str(rig.rec)!r}, "audit.calls"), "a") as f:
+    f.write(json.dumps({{"argv": sys.argv, "isolated": sys.flags.isolated, "python": sys.executable,
+                        "env": dict(os.environ),
                         "nx_ran": os.path.exists(os.path.join({str(rig.rec)!r}, "nx.calls"))}}) + "\\n")
-sys.exit({audit_rc} if "--workspace" in sys.argv else 0)
+sys.exit({audit_rc})
 """)
     (rig.src / "tests" / "coverage.map").write_text("test-good.sh tests/test-good.sh\n")
     rig.git("add", "-A")
@@ -2186,10 +2190,9 @@ def commit_change(rig: Rig, rel: str, text: str) -> None:
 
 
 def audit_calls(rig: Rig) -> list:
-    """verify-task-io's runs (uv's other calls, such as seeding its cache, left out)."""
-    f = rig.rec / "uv.calls"
-    calls = [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
-    return [c for c in calls if "--workspace" in c["argv"]]
+    """verify-task-io's runs."""
+    f = rig.rec / "audit.calls"
+    return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
 
 
 def run_many_calls(rig: Rig) -> list:
@@ -2432,8 +2435,9 @@ def test_nightly_audits_every_suite_in_a_fresh_clone_of_main(rig):
     [audit] = audit_calls(rig)
     assert audit["nx_ran"], "the uncached run comes before the audit"
     assert "RUN_MUTANTS" not in audit["env"]
-    assert audit["argv"] == ["run", "--script",
-                             str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"),
+    assert audit["isolated"] == 1
+    assert os.path.dirname(audit["python"]) == "/usr/bin", "the system's Python, not one from PATH"
+    assert audit["argv"] == [str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"),
                              "--workspace", str(clone)]
     assert not (clone / "stale").exists(), "the clone is fresh"
     head = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True,
@@ -2515,7 +2519,7 @@ def test_nightly_starts_from_an_installed_path_and_ignores_what_a_session_writes
     [uncached] = run_many_calls(rig)
     assert uncached["argv"] == ["run-many", "-t", "test", "--skip-nx-cache", "--outputStyle=static"]
     [audit] = audit_calls(rig)
-    assert audit["argv"][2] == str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"), \
+    assert audit["argv"][0] == str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"), \
         "the audit is the clone's, committed as landed"
     assert "DOTFILES_NIGHTLY_SOURCE" not in audit["env"], "the clone's run works on the clone"
     assert (clone / "tests" / "apply-suites.py").read_text() != "raise SystemExit(99)\n"

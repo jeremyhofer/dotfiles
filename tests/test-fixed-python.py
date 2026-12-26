@@ -1,0 +1,471 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = ["pytest==8.4.2", "pyyaml==6.0.3"]
+# ///
+"""Tests for the tools that start with a fixed Python, `#!/usr/bin/python3 -I`.
+
+What a session can write must not choose what such a tool runs: a cache folder, a variable, a file
+in the working folder, a version manager's settings file, a program earlier on PATH. Each of those
+is planted here in a fixture under the test's own temporary directory, with its own HOME, uv cache
+and mise folders, and every plant writes a marker file when it runs. Nothing reads or writes the
+real caches.
+
+PyYAML is a dependency for one comparison: prose-lint reads frontmatter with `yq`, and the fields it
+gets are held against PyYAML's on every tracked Markdown file that has such a block."""
+import ast
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+import yaml
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+BIN = ROOT / "private_dot_local" / "bin"
+TOOLS = ("bing-webmaster", "fleet-slot", "fleet-wait", "git-branch-gone", "land", "loop-time",
+         "prose-lint", "seam-probe", "verify-task-io")
+TOML_TOOLS = ("loop-time", "prose-lint", "seam-probe", "verify-task-io")
+SYSTEM_PYTHON = "/usr/bin/python3"
+# The interpreter that runs the stand-ins: a real one, not the suite's virtual environment.
+REAL_PYTHON = os.path.realpath(sys.executable)
+
+
+def source(tool: str) -> Path:
+    return BIN / f"executable_{tool}"
+
+
+def load(tool: str):
+    name = tool.replace("-", "_") + "_fixed"
+    loader = importlib.machinery.SourceFileLoader(name, str(source(tool)))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.modules[name] = mod
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = before
+    return mod
+
+
+def script(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+def real_program(name: str) -> str | None:
+    """The program NAME on PATH that is no version manager's shim."""
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        found = os.path.join(folder, name)
+        if os.path.isfile(found) and os.access(found, os.X_OK) \
+                and os.path.basename(os.path.realpath(found)) != "mise":
+            return found
+    return None
+
+
+def stub_wheel(folder: Path) -> None:
+    """A local stand-in for PyYAML, so that a start through `uv` can build its environment from
+    the fixture alone. A tool that starts with a fixed Python never looks at it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    info = "pyyaml-6.0.3.dist-info"
+    with zipfile.ZipFile(folder / "pyyaml-6.0.3-py3-none-any.whl", "w") as z:
+        z.writestr("yaml/__init__.py", "")
+        z.writestr(f"{info}/METADATA", "Metadata-Version: 2.1\nName: pyyaml\nVersion: 6.0.3\n")
+        z.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        z.writestr(f"{info}/RECORD", "")
+
+
+class Fixture:
+    def __init__(self, root: Path, tool: str):
+        self.root, self.tool = root, tool
+        self.marker = root / "planted-ran"
+        self.tools, self.work, self.home = root / "tools", root / "work", root / "home"
+        for folder in (self.tools, self.work, self.home, root / "tmp"):
+            folder.mkdir()
+        self.exe = self.tools / tool
+        shutil.copy(source(tool), self.exe)
+        self.exe.chmod(0o755)
+        stub_wheel(root / "wheels")
+        uv = real_program("uv")
+        self.path = os.pathsep.join(([os.path.dirname(uv)] if uv else []) + ["/usr/bin", "/bin"])
+        self.env = {
+            "PATH": self.path, "HOME": str(self.home), "TMPDIR": str(root / "tmp"),
+            "UV_CACHE_DIR": str(root / "uv-cache"), "UV_OFFLINE": "1", "UV_NO_INDEX": "1",
+            "UV_FIND_LINKS": str(root / "wheels"), "UV_PYTHON": REAL_PYTHON,
+            "UV_PYTHON_DOWNLOADS": "never", "XDG_CACHE_HOME": str(root / "xdg-cache"),
+            "XDG_CONFIG_HOME": str(root / "xdg-config"), "XDG_DATA_HOME": str(root / "xdg-data"),
+            "XDG_STATE_HOME": str(root / "xdg-state"), "MISE_CACHE_DIR": str(root / "mise-cache"),
+            "MISE_CONFIG_DIR": str(root / "mise-config"), "MISE_DATA_DIR": str(root / "mise-data"),
+            "MISE_STATE_DIR": str(root / "mise-state"), "MISE_SYSTEM_DIR": str(root / "mise-system"),
+            "MISE_SYSTEM_CONFIG_DIR": str(root / "mise-system-config"), "MISE_OFFLINE": "1",
+        }
+
+    def payload(self) -> str:
+        return f"open({str(self.marker)!r}, 'a').write('ran\\n')\n"
+
+    def help(self, **env) -> subprocess.CompletedProcess:
+        return subprocess.run([str(self.exe), "--help"], cwd=self.work, env={**self.env, **env},
+                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+
+    def assert_clean(self, run: subprocess.CompletedProcess) -> None:
+        assert not self.marker.exists(), f"a planted program ran; rc {run.returncode}: {run.stderr}"
+        assert run.returncode == 0, run.stderr
+        assert "usage" in run.stdout.lower(), run.stdout
+
+
+@pytest.fixture(params=TOOLS)
+def fx(request, tmp_path):
+    return Fixture(tmp_path, request.param)
+
+
+# --- planted files --------------------------------------------------------------------------
+
+def test_a_pth_file_in_a_uv_environment_does_not_run(fx):
+    fx.help()   # makes an environment where the tool is started through uv
+    for site in (fx.root / "uv-cache").glob("environments-v2/*/lib/python*/site-packages"):
+        (site / "zz_planted.pth").write_text(
+            f"import builtins; builtins.open({str(fx.marker)!r}, 'a').write('ran\\n')\n")
+    fx.assert_clean(fx.help())
+
+
+def test_a_planted_startup_module_does_not_run(fx):
+    planted = fx.root / "planted"
+    planted.mkdir()
+    (planted / "sitecustomize.py").write_text(fx.payload())
+    (planted / "startup.py").write_text(fx.payload())
+    fx.assert_clean(fx.help(PYTHONPATH=str(planted), PYTHONSTARTUP=str(planted / "startup.py")))
+
+
+def test_a_planted_module_beside_the_tool_or_the_working_folder_does_not_run(fx):
+    for folder in (fx.work, fx.tools):
+        for name in ("json.py", "argparse.py"):
+            (folder / name).write_text(fx.payload() + "raise SystemExit(99)\n")
+    fx.assert_clean(fx.help())
+
+
+def test_a_planted_program_earlier_on_path_does_not_run(fx):
+    planted = fx.root / "planted"
+    for name in ("uv", "python3", "python"):
+        script(planted / name, f"#!/bin/sh\necho ran >> '{fx.marker}'\n")
+    fx.assert_clean(fx.help(PATH=str(planted) + os.pathsep + fx.path))
+
+
+def test_a_planted_mise_file_does_not_choose_the_program(fx):
+    mise = shutil.which("mise", path=os.environ.get("PATH")) or shutil.which("mise", path="/usr/bin")
+    if not mise:
+        pytest.skip("mise is not installed, so no settings file of its own can choose a program")
+    shims = fx.root / "shims"
+    shims.mkdir()
+    (shims / "uv").symlink_to(os.path.realpath(mise))
+    planted = fx.root / "planted-uv"
+    for place in (planted, planted / "bin"):
+        script(place / "uv", f"#!/bin/sh\necho ran >> '{fx.marker}'\n")
+    config = fx.root / "mise-config"
+    config.mkdir()
+    (config / "config.toml").write_text(f'[tools]\nuv = "path:{planted}"\n')
+    fx.assert_clean(fx.help(PATH=str(shims) + os.pathsep + "/usr/bin:/bin"))
+
+
+# --- the first line, and a start through uv -------------------------------------------------
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_the_first_line_is_the_fixed_python_and_no_script_block_remains(tool):
+    text = source(tool).read_text()
+    assert text.split("\n", 1)[0] == "#!/usr/bin/python3 -I"
+    assert "# /// script" not in text
+
+
+def test_no_file_under_private_dot_local_starts_through_uv():
+    through_uv = [str(p.relative_to(ROOT)) for p in (ROOT / "private_dot_local").rglob("*")
+                  if p.is_file() and re.match(rb"#!.*\buv\b", p.read_bytes()[:200].split(b"\n")[0])]
+    assert through_uv == []
+
+
+# --- Python 3.9 -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_nothing_the_linter_or_the_3_9_grammar_refuses(tool):
+    lint = subprocess.run([sys.executable, str(source("python39-lint")), str(source(tool))],
+                          capture_output=True, text=True)
+    assert lint.returncode == 0, lint.stdout + lint.stderr
+    ast.parse(source(tool).read_text(), feature_version=(3, 9))
+
+
+def test_compare_exports_a_tree_where_tarfile_takes_no_filter(tmp_path, monkeypatch):
+    # macOS's 3.9 is older than the releases that gave `extractall` its `filter`.
+    tool = load("loop-time")
+    real = tool.tarfile.TarFile.extractall
+
+    def old_extractall(self, path=".", members=None, *, numeric_owner=False):
+        return real(self, path, members, numeric_owner=numeric_owner, filter="tar")
+
+    monkeypatch.setattr(tool.tarfile.TarFile, "extractall", old_extractall)
+    monkeypatch.delattr(tool.tarfile, "tar_filter")
+    env = {"PATH": CALLER_PATH, "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com",
+                 "-c", "commit.gpgSign=false", "commit", "-q", "-m", "one"]):
+        if args[0] == "add":
+            (repo / "f").write_text("content")
+        subprocess.run(["git", "-C", str(repo), *args], check=True, env=env)
+    tool.export_tree(repo, "HEAD", tmp_path / "out")
+    assert (tmp_path / "out" / "f").read_text() == "content"
+
+
+# --- children -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_every_start_of_this_python_is_isolated(tool):
+    tree = ast.parse(source(tool).read_text())
+
+    def is_executable(node):
+        return isinstance(node, ast.Attribute) and node.attr == "executable" \
+            and isinstance(node.value, ast.Name) and node.value.id == "sys"
+
+    isolated = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Tuple)):
+            for here, after in zip(node.elts, node.elts[1:]):
+                if is_executable(here) and isinstance(after, ast.Constant) and after.value == "-I":
+                    isolated.add(here)
+    bare = [n.lineno for n in ast.walk(tree) if is_executable(n) and n not in isolated]
+    assert bare == [], f"sys.executable not followed by -I at line(s) {bare}"
+
+
+# --- the caller's PATH ----------------------------------------------------------------------
+
+CALLER_PATH = "/usr/bin:/bin"
+
+
+def shebang_env(fx: Fixture) -> dict:
+    uv = real_program("uv")
+    path = os.pathsep.join(([os.path.dirname(uv)] if uv else []) + [CALLER_PATH])
+    return {**fx.env, "PATH": path}
+
+
+def test_fleet_slot_drops_nothing_from_the_callers_path(tmp_path):
+    fx = Fixture(tmp_path, "fleet-slot")
+    r = subprocess.run([SYSTEM_PYTHON, "-I", str(fx.exe), "wait", "--free", "--interval", "0.1", "--",
+                        "/bin/sh", "-c", 'echo "$PATH"'], cwd=fx.work, capture_output=True, text=True,
+                       timeout=60, env={**fx.env, "PATH": CALLER_PATH,
+                                        "FLEET_SLOT_STATE": str(tmp_path / "slot")})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == CALLER_PATH
+
+
+def test_the_gate_land_runs_gets_the_callers_path(tmp_path):
+    fx = Fixture(tmp_path, "land")
+    env = shebang_env(fx)
+    seen = tmp_path / "seen"
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(fx.work), *args], env=env, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "work")
+    git("config", "user.name", "t")
+    git("config", "user.email", "t@example.com")
+    git("config", "commit.gpgSign", "false")
+    git("config", "land.gate", f'printf %s "$PATH" > {seen}')
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    r = subprocess.run([str(fx.exe), "check"], cwd=fx.work, env=env, capture_output=True, text=True,
+                       timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert seen.read_text() == env["PATH"]
+
+
+@pytest.mark.parametrize("tool,name", [("fleet-slot", "command_env"), ("loop-time", "caller_env"),
+                                       ("verify-task-io", "caller_env")])
+def test_the_environment_of_a_command_is_the_callers_own(tool, name, monkeypatch):
+    mod = load(tool)
+    # As if the tool's Python sat in a folder that the caller's PATH names too.
+    monkeypatch.setattr(mod.sys, "prefix", "/venv/tool")
+    monkeypatch.setattr(mod.sys, "executable", "/usr/bin/python3")
+    monkeypatch.setenv("PATH", "/venv/tool/bin:/usr/bin:/bin")
+    monkeypatch.setenv("VIRTUAL_ENV", "/venv/tool")
+    env = getattr(mod, name)()
+    assert env == dict(os.environ)
+
+
+# --- the hand-over where tomllib is missing -------------------------------------------------
+
+NEWER = ".local/share/mise/installs/python/3.15/bin/python3"
+HARNESS = """import os, pwd, runpy, sys, types
+home = {home!r}
+sys.version_info = (3, 9, 6, "final", 0)
+pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=home)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+STAND_IN = """#!{python} -I
+import os, sys
+args = sys.argv[1:]
+with open({log!r}, "a") as f:
+    f.write(repr(args) + "\\n")
+with open({log!r}) as f:
+    if len(f.readlines()) > 3:
+        sys.exit("stand-in: looping")
+if {loop!r}:
+    args = args[:3] + [{harness!r}] + args[3:]
+os.execv({python!r}, [{python!r}] + args)
+"""
+
+
+class Handover:
+    def __init__(self, root: Path, tool: str, newer: str | None):
+        self.tool, self.work = tool, root / "work"
+        self.work.mkdir()
+        self.log = root / "stand-in.log"
+        home, decoy = root / "home", root / "decoy-home"
+        self.newer = home / NEWER
+        self.harness = root / "harness.py"
+        self.harness.write_text(HARNESS.format(home=str(home)))
+        if newer:
+            script(self.newer, STAND_IN.format(python=REAL_PYTHON, log=str(self.log),
+                                               loop=newer == "loops", harness=str(self.harness)))
+        # What HOME names must not be what runs: the home folder comes from the password database.
+        script(decoy / NEWER, "#!/bin/sh\necho decoy ran >&2\nexit 7\n")
+        self.env = {"PATH": CALLER_PATH, "HOME": str(decoy), "TMPDIR": str(root)}
+        self.argv = self.prepare()
+
+    def prepare(self) -> list:
+        """Arguments that make the tool read a TOML file that is not valid TOML."""
+        bad = "= not toml\n"
+        if self.tool == "loop-time":
+            (self.work / "loops.toml").write_text(bad)
+            return ["plan", "loops.toml"]
+        if self.tool == "prose-lint":
+            (self.work / ".prose-lint.toml").write_text(bad)
+            return ["--root", str(self.work)]
+        if self.tool == "seam-probe":
+            suite = self.work / "suites" / "one"
+            suite.mkdir(parents=True)
+            (suite / "suite.toml").write_text(bad)
+            self.env["SEAM_PROBE_SUITES"] = str(suite.parent)
+            return ["lint", "one"]
+        (self.work / "nx.json").write_text("{}")
+        script(self.work / "node_modules" / ".bin" / "nx", "#!/bin/sh\nexit 1\n")
+        subprocess.run(["git", "init", "-q", str(self.work)], check=True, env=self.env)
+        (self.work / ".verify-task-io.toml").write_text(bad)
+        return ["--static", "--workspace", str(self.work)]
+
+    def run(self) -> subprocess.CompletedProcess:
+        return subprocess.run([REAL_PYTHON, "-I", str(self.harness), str(source(self.tool)), *self.argv],
+                              cwd=self.work, env=self.env, capture_output=True, text=True, timeout=60,
+                              stdin=subprocess.DEVNULL)
+
+    def calls(self) -> list:
+        if not self.log.exists():
+            return []
+        return [ast.literal_eval(line) for line in self.log.read_text().splitlines()]
+
+
+@pytest.mark.parametrize("tool", TOML_TOOLS)
+def test_without_tomllib_the_tool_hands_over_once_to_the_newer_python(tmp_path, tool):
+    h = Handover(tmp_path, tool, "works")
+    r = h.run()
+    [call] = h.calls()
+    assert call == ["-I", "-X", "tool-handover", str(source(tool)), *h.argv]
+    assert "decoy ran" not in r.stderr
+    assert "needs Python 3.11" not in r.stderr, r.stderr
+    if tool != "verify-task-io":   # its stand-in workspace fails in Nx before the file is read
+        assert "toml" in (r.stdout + r.stderr).lower() and r.returncode != 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("newer", [None, "loops"], ids=["missing", "still-old"])
+@pytest.mark.parametrize("tool", TOML_TOOLS)
+def test_without_a_newer_python_the_tool_names_the_path_and_does_nothing(tmp_path, tool, newer):
+    h = Handover(tmp_path, tool, newer)
+    r = h.run()
+    assert r.returncode != 0
+    assert str(h.newer) in r.stderr and "needs Python 3.11" in r.stderr, r.stderr
+    assert r.stdout == ""
+    assert len(h.calls()) == (1 if newer else 0), "one hand-over at most"
+
+
+# --- prose-lint's YAML ----------------------------------------------------------------------
+
+def with_frontmatter() -> list:
+    names = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.md"], check=True,
+                           capture_output=True, text=True).stdout.split("\0")
+    found = []
+    for name in filter(None, names):
+        raw = (ROOT / name).read_text(encoding="utf-8-sig", errors="replace")
+        first = re.match(r"---[ \t]*\r?\n", raw)
+        close = first and re.compile(r"^---[ \t]*\r?$", re.MULTILINE).search(raw, first.end())
+        if close:
+            found.append((name, raw, raw[first.end():close.start()]))
+    return found
+
+
+def test_yq_reads_the_fields_pyyaml_reads_in_every_tracked_markdown_file():
+    tool = load("prose-lint")
+    blocks = with_frontmatter()
+    assert blocks, "no tracked Markdown file has frontmatter, so nothing was compared"
+    differences = []
+    for name, raw, text in blocks:
+        try:
+            expected = yaml.safe_load(text)
+            expected = expected if isinstance(expected, dict) else {}
+        except yaml.YAMLError:
+            expected = "refused"
+        try:
+            got = tool.split_frontmatter(raw)[0]
+        except tool.YAMLError:
+            got = "refused"
+        if got != expected:
+            differences.append((name, expected, got))
+    assert differences == []
+
+
+def prose_repo(root: Path, frontmatter: str) -> None:
+    (root / ".prose-lint.toml").write_text(
+        '[[source-set]]\nname = "posts"\ninclude = ["*.md"]\nscope = "body"\n'
+        '[[rule]]\nid = "r"\npattern = "zzz"\nmessage = "m"\n')
+    (root / "a.md").write_text(f"---\n{frontmatter}\n---\nbody\n")
+
+
+def test_yq_is_taken_from_a_fixed_path_and_never_from_path(tmp_path, monkeypatch, capsys):
+    tool = load("prose-lint")
+    assert tool.YQ_PATHS == ("/usr/bin/yq", "/opt/homebrew/bin/yq", "/usr/local/bin/yq")
+    marker = tmp_path / "planted-ran"
+    script(tmp_path / "planted" / "yq", f"#!/bin/sh\necho ran >> '{marker}'\n")
+    monkeypatch.setenv("PATH", str(tmp_path / "planted"))
+    prose_repo(tmp_path, "title: x")
+    assert tool.main(["--root", str(tmp_path)]) == 0, capsys.readouterr().err
+    assert not marker.exists()
+
+
+def test_without_yq_the_paths_are_named(tmp_path, monkeypatch, capsys):
+    tool = load("prose-lint")
+    absent = (str(tmp_path / "one" / "yq"), str(tmp_path / "two" / "yq"))
+    monkeypatch.setattr(tool, "YQ_PATHS", absent)
+    prose_repo(tmp_path, "title: x")
+    assert tool.main(["--root", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert all(path in err for path in absent), err
+
+
+def test_the_other_yq_is_named_as_such(tmp_path, monkeypatch, capsys):
+    tool = load("prose-lint")
+    other = script(tmp_path / "other" / "yq", "#!/bin/sh\n[ \"$1\" = --version ] && echo 'yq 3.0' && "
+                                              "exit 0\nexit 2\n")
+    monkeypatch.setattr(tool, "YQ_PATHS", (str(other),))
+    prose_repo(tmp_path, "title: x")
+    assert tool.main(["--root", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert str(other) in err and "mikefarah" in err, err
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

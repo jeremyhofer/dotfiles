@@ -2303,7 +2303,8 @@ def run_audit(prefix: list, env: dict, targets) -> int:
     audit_env = nx_env(env)
     audit_env.pop("RUN_MUTANTS", None)
     audit_env[NO_SANDBOX_VAR] = NO_SANDBOX_VALUE
-    cmd = prefix + ["uv", "run", "--script", str(AUDIT), "--workspace", str(SRC)]
+    # Its own first line, spelled out: a source file need not be executable.
+    cmd = prefix + ["/usr/bin/python3", "-I", str(AUDIT), "--workspace", str(SRC)]
     if targets:
         cmd += ["--"] + targets
     return subprocess.run(cmd, env=audit_env, cwd=str(SRC), stdin=subprocess.DEVNULL).returncode
