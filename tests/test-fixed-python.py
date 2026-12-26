@@ -446,6 +446,22 @@ def test_without_a_newer_python_the_tool_names_the_path_and_does_nothing(tmp_pat
     assert len(h.calls()) == (1 if newer else 0), "one hand-over at most"
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="verify-task-io is Linux only and refuses before this")
+@pytest.mark.parametrize("newer,starts", [(None, 0), ("works", 1)], ids=["refused", "handed-over"])
+def test_verify_task_io_hands_over_before_any_work(tmp_path, newer, starts):
+    # Its first work is `mise env`, where mise's shims are on PATH: a refusal comes before it, and a
+    # hand-over before it too, so that it runs once.
+    h = Handover(tmp_path, "verify-task-io", newer)
+    log, shims = tmp_path / "mise.log", tmp_path / "mise-data" / "shims"
+    shims.mkdir(parents=True)
+    script(tmp_path / "bin" / "mise", f"#!/bin/sh\necho ran >> '{log}'\necho '{{}}'\n")
+    h.env.update({"PATH": os.pathsep.join([str(tmp_path / "bin"), str(shims), CALLER_PATH]),
+                  "MISE_DATA_DIR": str(tmp_path / "mise-data")})
+    r = h.run()
+    ran = log.read_text().splitlines() if log.exists() else []
+    assert len(ran) == starts, r.stderr
+
+
 # --- prose-lint's YAML ----------------------------------------------------------------------
 
 def with_frontmatter() -> list:
@@ -497,6 +513,27 @@ def test_yq_is_taken_from_a_fixed_path_and_never_from_path(tmp_path, monkeypatch
     prose_repo(tmp_path, "title: x")
     assert tool.main(["--root", str(tmp_path)]) == 0, capsys.readouterr().err
     assert not marker.exists()
+
+
+def test_yq_is_asked_to_explode_anchors_and_merge_keys(tmp_path, monkeypatch):
+    # The expression itself is held: some releases of `yq` write the same JSON without it, so no
+    # ordinary block shows the difference there.
+    tool = load("prose-lint")
+    real = next(p for p in tool.YQ_PATHS if os.path.isfile(p))
+    log = tmp_path / "yq.args"
+    recorder = script(tmp_path / "recorder" / "yq",
+                      f"#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{log}'\nexec '{real}' \"$@\"\n")
+    monkeypatch.setattr(tool, "YQ_PATHS", (str(recorder),))
+    assert tool.read_yaml("base: &b {ported: true}\n<<: *b\n")["ported"] is True
+    assert "explode(.)" in log.read_text().splitlines()
+
+
+def test_a_block_that_holds_two_documents_is_refused(tmp_path, capsys):
+    tool = load("prose-lint")
+    prose_repo(tmp_path, "title: x\n--- {y: 1}")   # no `---` line of its own, so one block
+    assert tool.main(["--root", str(tmp_path)]) != 0
+    out = capsys.readouterr()
+    assert "not valid YAML: more than one document" in out.out + out.err, out
 
 
 def test_without_yq_the_paths_are_named(tmp_path, monkeypatch, capsys):
