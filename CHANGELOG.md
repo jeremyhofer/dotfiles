@@ -61,7 +61,8 @@ Python environment under its cache folder, which a sandboxed session can write, 
 
 A machine that has no `mise`, and whose `/usr/bin/python3` is older than 3.11, can't do step 1. No
 variable or option names another Python, and a `MISE_DATA_DIR` that puts mise's installs elsewhere
-does not count. There, these refuse with exit status 2 and do nothing:
+does not count. There, these refuse and do nothing, `verify-task-io` with exit status 3 and the others
+with 2:
 
 - `loop-time`: `plan`, `run`, `run-group`, `compare` and `curve`. `report` still works.
 - `seam-probe`: `list`, `show`, `lint`, `trust`, `run`, `red`, `verify` and `prompt`, each of which
