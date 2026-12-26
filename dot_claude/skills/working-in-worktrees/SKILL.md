@@ -141,8 +141,8 @@ on by its branch:
    wt switch --create <branch> --base <base> --no-cd -y --format=json
    ```
 
-   A sandboxed session does not run this in the repository it started in: it fails after creating
-   the branch (`references/creating.md`).
+   In a sandbox it fails where it started, after making the branch; under
+   `worktree-cap`, everywhere (`references/creating.md`).
 4. **Check the base you got**: `git -C <path> log -1 --format='%h %s'` names the commit you expect.
 5. **Install before any gate.** Run the repository's frozen install in the new worktree (`npm ci`,
    `uv sync`, once per package root), or Node resolves the parent's `node_modules` and gates test

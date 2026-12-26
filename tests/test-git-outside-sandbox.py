@@ -166,7 +166,7 @@ HELD = {
     "writing-lint": "? diff rev-parse rev-parse show",
     "wt-fetch-base":
         "+refs/heads/%s:refs/remotes/%s/%s ? ? ? config git git log ls-remote reset rev-list rev-parse "
-        "rev-parse rev-parse show-ref status",
+        "rev-parse rev-parse show-ref status symbolic-ref",
 }
 # What stays outside and is no Python file of bin, so no call of it is read here.
 ELSEWHERE = {

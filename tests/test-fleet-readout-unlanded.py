@@ -13,11 +13,13 @@ The fleet is a fixture: a made-up record, repositories whose `refs/remotes/origi
 (nothing is fetched), a request folder of its own and a clock of its own (--now, FLEET_IDLE_NOW).
 FLEET_READOUT_TOOL, FLEET_QUEUE_TOOL and FLEET_BRANCH_GONE_TOOL point the suite at modified copies."""
 import datetime
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,7 @@ BIN = HERE.parent / "private_dot_local" / "bin"
 TOOL = Path(os.environ.get("FLEET_READOUT_TOOL") or BIN / "executable_fleet-readout")
 QUEUE_TOOL = Path(os.environ.get("FLEET_QUEUE_TOOL") or BIN / "executable_fleet-canonicals-queue")
 GONE_TOOL = Path(os.environ.get("FLEET_BRANCH_GONE_TOOL") or BIN / "executable_git-branch-gone")
+FETCH_BASE = BIN / "executable_wt-fetch-base"
 NOW = "2026-12-01T10:00:00Z"
 T = int(datetime.datetime(2026, 12, 1, 10, tzinfo=datetime.timezone.utc).timestamp())
 HOUR, DAY = 3600, 86400
@@ -552,6 +555,73 @@ def test_a_seats_count_says_when_a_copy_it_rests_on_is_old(w):
     assert under(out, "alpha-canonical")[-1] == "1 branch"
     assert under(out, "hub-canonical")[-1] == "1 branch; old copy: beta, last fetched 2026-11-30T09:59Z"
     assert under(out, "never-canonical")[-1] == "1 branch; old copy: never, never fetched"
+
+
+def marker(w, repo):
+    """The file `wt-fetch-base` keeps for REPO."""
+    name = hashlib.sha256(os.fsencode(os.path.realpath(repo / ".git"))).hexdigest()
+    return w.tmp / "home" / ".local" / "state" / "wt-fetch-base" / name
+
+
+def test_a_fetch_by_wt_fetch_base_counts_as_the_last_fetch(w):
+    a = w.repo("alpha")
+    w.pushed(a, "topic")
+    (a / ".git" / "FETCH_HEAD").unlink()
+    w.git(w.tmp, "init", "-q", "--bare", str(w.tmp / "forge.git"))
+    w.git(a, "remote", "set-url", "origin", str(w.tmp / "forge.git"))
+    w.git(a, "config", "fetch-base.enabled", "true")
+    before = int(time.time())
+    done = subprocess.run([sys.executable, str(FETCH_BASE), "pre-switch", "new"], cwd=a, env=w.env,
+                          capture_output=True, text=True)
+    assert done.returncode == 0 and marker(w, a).is_file(), done.stderr
+    assert not (a / ".git" / "FETCH_HEAD").exists(), "the fixture"
+    w.git(a, "remote", "set-url", "origin", "https://someone@forge.example.invalid/alpha.git")
+    out = w.out()
+    stamp = out.split("alpha: last fetch ")[1].splitlines()[0]
+    assert stamp != "never", out
+    at = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%MZ").replace(tzinfo=datetime.timezone.utc)
+    assert before - 60 <= at.timestamp() <= time.time(), out
+
+
+@pytest.mark.parametrize("record, head, want", [
+    (HOUR, 2 * DAY, HOUR), (2 * DAY, HOUR, HOUR), (HOUR, None, HOUR)])
+def test_the_last_fetch_is_the_newer_of_fetch_head_and_the_record(w, record, head, want):
+    a = w.repo("alpha")
+    w.pushed(a, "topic")
+    if head is None:
+        (a / ".git" / "FETCH_HEAD").unlink()
+    else:
+        fetched(a, head)
+    marker(w, a).parent.mkdir(parents=True)
+    marker(w, a).write_text("origin %d\n" % (T - record))
+    stamp = datetime.datetime.fromtimestamp(T - want, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+    assert "alpha: last fetch " + stamp in w.out()
+
+
+@pytest.mark.parametrize("plant", ["a link", "a linked folder", "a fifo", "another remote", "no number", "too large"])
+def test_a_record_that_cannot_be_trusted_is_not_read(w, plant):
+    a = w.repo("alpha")
+    w.pushed(a, "topic")
+    (a / ".git" / "FETCH_HEAD").unlink()
+    f = marker(w, a)
+    good = "origin %d\n" % (T - HOUR)
+    other = w.tmp / "elsewhere"
+    other.mkdir()
+    if plant == "a linked folder":
+        f.parent.parent.mkdir(parents=True)
+        f.parent.symlink_to(other)
+        (other / f.name).write_text(good)
+    else:
+        f.parent.mkdir(parents=True)
+    if plant == "a link":
+        (other / "record").write_text(good)
+        f.symlink_to(other / "record")
+    elif plant == "a fifo":
+        os.mkfifo(f)
+    elif plant != "a linked folder":
+        f.write_text({"another remote": "mirror %d\n" % (T - HOUR), "no number": "origin soon\n",
+                      "too large": "origin 999999999999\n"}[plant])
+    assert "alpha: last fetch never" in w.out()
 
 
 def test_a_wait_of_another_repository_or_branch_is_not_this_ones(w):

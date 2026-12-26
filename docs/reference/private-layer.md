@@ -976,6 +976,51 @@ points at another path.
 **This layer must carry the trigger that re-runs `wt-config-gen`** when the manifest or this fragment
 changes: [Triggers](#triggers-re-running-the-bases-mechanisms).
 
+### `~/.dotlocal/worktree-cap`
+
+The limits on new worktrees, in one line:
+
+```text
+packages=5 new-per-day=5 free-gib=150
+```
+
+`worktree-cap`, in worktrunk's `pre-switch` hook, refuses to create a worktree once a number is
+reached. Nothing is made: no folder and no branch. The cap guards against accidents: it counts what
+Git's own records say, and a session that alters them can make the count untrue.
+
+- `packages`: the repository's linked worktrees that hold installed packages, which is a real,
+  non-empty `node_modules`, `.venv` or `venv` directly in the worktree. A symbolic link does not
+  count, and neither does the default branch's worktree. A worktree made less than 10 minutes ago
+  counts whether or not it holds packages yet. So a batch of creations can't pass the limit while
+  earlier installs still run. In a reftable repository Git's records do not say which branch a
+  worktree is on, so the default branch's worktree counts there too.
+- `new-per-day`: the linked worktrees made since local midnight.
+- `free-gib`: the free space the filesystem that would hold the new worktree must still have.
+
+A switch to an existing worktree always goes through. A new worktree for an existing branch counts as
+a new one. A key left out sets no limit. Blank lines and lines that start with `#` are skipped.
+Without the file, nothing is checked and nothing printed. A file that can't be read this way, or is
+over 4096 characters long, refuses every creation and names itself.
+
+Creations started at the same time are counted too. Each one leaves a claim until its worktree
+exists, for 10 minutes at most. So a creation which then fails, such as `wt switch` to a branch that
+does not exist, can count against the limits for that long. It never refuses a second try under the
+same name. A claim dated ahead of the clock has ended. In a reftable repository a claim ends only when
+the new worktree's `pre-start` hook runs, or after 10 minutes. Until then one creation counts twice.
+
+A refusal gives the number of claims it counted. It lists the counted worktrees and the folders to delete
+only where `packages` or `free-gib` is reached. `new-per-day` resets at midnight.
+
+The claims are in `~/.local/state/worktree-cap/`, one file for each repository. The base lists the
+folder for no sandboxed session to write. Do not add it to such a list. So a `wt` that creates a
+worktree inside a sandbox is refused. It is also refused where the folder is a link or belongs to
+another user.
+
+The tool does not cover `wt switch --no-hooks`, a plain `git worktree add` or `fleet-repo`. It no
+longer counts a worktree that was removed today. An install that first puts packages into a worktree
+more than 10 minutes old is counted only from then on. It checks the free space of the repository's
+own worktree folder, so a `worktree-path` or `--path` on another filesystem is not looked at.
+
 ### `~/.dotlocal/hooks/post-worktree-create`
 
 `fleet-repo clone` (and so its old name `git-clone-worktree`) runs it, if it is executable, with the new worktree's absolute path. Advisory

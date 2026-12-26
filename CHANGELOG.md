@@ -42,6 +42,38 @@ Nothing to do after the apply. The request runner reads the new code on its next
 - A `down` or `refresh` that such an error stopped before is still stopped, and it is now refused at once.
   A transcript line that may be a prompt and cannot be read still refuses these two for every seat.
 
+## 2026-12-26 (`wt-fetch-base` keeps its record outside the repository; nothing to do)
+
+- A repair: `wt-fetch-base`, worktrunk's hooks that fetch a new worktree's base, wrote a small file in
+  the repository's Git folder. A link planted there could send that write into another file. The
+  record is now in `~/.local/state/wt-fetch-base/`, a folder that no sandboxed session is granted, and
+  no link there is followed. An old `.git/wt-fetch-base.last` is no longer read; you can leave it.
+- The hooks write no file of their own in the Git folder, and their fetches no longer write
+  `.git/FETCH_HEAD`. What Git itself writes there (logs, refs, objects) is not covered.
+- `fleet-readout` took a copy's last fetch from that file alone. It now also reads the record the
+  hooks keep of a fetch from `origin`, and takes the newer time. A hook run inside a sandbox keeps no
+  record.
+
+## 2026-12-26 (a cap on new worktrees, off until you write `~/.dotlocal/worktree-cap`)
+
+- A new tool, `worktree-cap`, runs in worktrunk's `pre-switch` hook. It refuses a new worktree, with
+  nothing made, once a limit is reached. The limits are worktrees with installed packages, worktrees
+  made since midnight and free space. A worktree made less than 10 minutes ago counts as one with
+  packages, since they may still be on the way. A switch to an existing worktree is never refused.
+- In a reftable repository Git's records do not say which branch a worktree is on. So the default
+  branch's worktree counts too, and one creation counts twice until its `pre-start` hook runs.
+- It checks nothing until `~/.dotlocal/worktree-cap` holds a line such as
+  `packages=5 new-per-day=5 free-gib=150`
+  ([the format](docs/reference/private-layer.md#dotlocalworktree-cap)). Write that line, in your
+  private layer, on each machine where you want the cap. The apply regenerates worktrunk's config.
+- Its claims are in `~/.local/state/worktree-cap/`, which no sandboxed session is granted, so a
+  creation inside a sandbox is refused.
+- The cap guards against accidents. A session that alters its own Git records can make its count
+  untrue.
+- Not covered: `wt switch --no-hooks`, a plain `git worktree add`, and `fleet-repo`. A worktree
+  removed today is no longer counted.
+- A switch to a worktree with a detached HEAD no longer fails in the `fetch-base` hook.
+
 ## 2026-12-26 (no size of the standing stops file stops a start; nothing to do)
 
 Nothing to do after the apply. `fleet-canonicals` reads the file at each start.

@@ -43,7 +43,8 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   mise configurations the manifest opts in; writes mise's miserc) · `wt-bootstrap` (a fresh
   worktree's frozen install; asks for a private registry's token where a domain says so) · `wt-fetch-base` (a new worktree starts from a fetched base) ·
   `wt-config-gen` (worktrunk's user config) · `worktrees-subvolume` (a clone's `.claude/worktrees` as
-  a btrfs subvolume, so snapshots skip worktrees).
+  a btrfs subvolume, so snapshots skip worktrees) · `worktree-cap` (refuses a new worktree once a limit
+  in `~/.dotlocal/worktree-cap` is reached).
 - The fleet. `fleet-canonicals`: the long-running named sessions (status, up/down, refresh,
   handoffs, the request queue, `leave` for a seat that isn't running, the presence mark: `presence set|clear|show`, `--human-ok`; every first
   prompt shows the director's standing stops file); skills

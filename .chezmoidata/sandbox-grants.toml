@@ -344,3 +344,19 @@ value = "~/.local/state/sandbox-lock"
 reason = "The way back from the sandbox lock keeps its state file and its log here. Only the person's terminal runs it, and no session is granted the folder (nor ~/.claude/settings.json, which the tool edits), so no session can take the lock out or change what the command leaves behind; the base also denies the file tools (Edit, Write) both."
 inSession = false
 keptOut = true
+
+[[sandboxGrants]]
+tool = "wt-fetch-base"
+kind = "write"
+value = "~/.local/state/wt-fetch-base"
+reason = "Its record of the remote that answered, written by worktrunk's hooks outside the sandbox. A session that could write it could plant a link there; the tool does without it where it cannot be written. No session is granted it."
+inSession = false
+keptOut = true
+
+[[sandboxGrants]]
+tool = "worktree-cap"
+kind = "write"
+value = "~/.local/state/worktree-cap"
+reason = "Its claims on worktrees being made, written by worktrunk's hooks outside the sandbox. A session that could write them could plant a link there, or drop claims to pass a limit, so inside a sandbox a creation is refused. No session is granted it."
+inSession = false
+keptOut = true

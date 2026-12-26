@@ -238,10 +238,10 @@ add_reason "$b" "$T/inplace" | grep -q 'In a session, create one with the EnterW
 # the session started in fails at `.git/worktrees` (read-only there) after creating the branch, and
 # an entered worktree can be moved onto an existing branch with `git switch`.
 echo "== Bash guard: the add refusal says why wt switch --create fails in a session, and how to reach an existing branch =="
-add_reason "$HOOK" "$T/inplace" | grep -qF '.git/worktrees read-only, so it fails after it creates the branch' \
+add_reason "$HOOK" "$T/inplace" | grep -qF '.git/worktrees is read-only, so it fails after it creates the branch' \
   && ok "the add refusal says wt switch --create fails in the session's own repository" || no "the add refusal does not say why wt switch --create fails in a session: $(add_reason "$HOOK" "$T/inplace")"
-broken 's/read-only, so it fails after it creates the branch/writable/' 'read-only, so it fails after it creates the branch'
-add_reason "$b" "$T/inplace" | grep -qF '.git/worktrees read-only, so it fails after it creates the branch' \
+broken 's/is read-only, so it fails after it creates the branch/is writable/' 'is read-only, so it fails after it creates the branch'
+add_reason "$b" "$T/inplace" | grep -qF '.git/worktrees is read-only, so it fails after it creates the branch' \
   && no "broken copy (sandbox sentence weakened) still passes" || ok "RED: a copy without the sandbox sentence fails that assertion"
 add_reason "$HOOK" "$T/inplace" | grep -qF 'enter by name, then run git switch <branch> in the new worktree' \
   && ok "the add refusal says how a session reaches an existing branch" || no "the add refusal does not say how to reach an existing branch: $(add_reason "$HOOK" "$T/inplace")"
@@ -258,9 +258,9 @@ text_is() { # <label> <want> <got>
 }
 reason_of() { run "$HOOK" bash "$(bash_payload "$1")" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
 text_is "removal" "Refused: the worktree stays, because a removal can start a program that the repository's config names. Do not retry in another form." "$(reason_of 'cd /r && wt remove --no-hooks --foreground x')"
-text_is "raw add" 'Refused: raw git worktree add. worktrunk (the wt command) creates worktrees here.
+text_is "raw add" 'Refused: raw git worktree add. worktrunk (wt) creates worktrees here.
 
-In a session, create one with the EnterWorktree tool and a name, or start a subagent with isolation "worktree". For an existing branch, enter by name, then run git switch <branch> in the new worktree. Do not run wt switch --create from a sandboxed session in the repository where it started: the sandbox holds .git/worktrees read-only, so it fails after it creates the branch. A person runs wt switch --create <branch> --base <base> --no-cd. Never clone the repository a second time. git worktree list stays allowed.' "$(reason_of 'git worktree add x')"
+In a session, create one with the EnterWorktree tool and a name, or start a subagent with isolation "worktree". For an existing branch, enter by name, then run git switch <branch> in the new worktree. Do not run wt switch --create in a sandbox where the session started: .git/worktrees is read-only, so it fails after it creates the branch. With ~/.dotlocal/worktree-cap it is refused in every repository; a person runs wt switch --create <branch> --base <base> --no-cd. Never clone twice. git worktree list stays allowed.' "$(reason_of 'git worktree add x')"
 text_is "relocate" "Refused: a session cannot move a worktree. wt step relocate is the user's, run in their own terminal. Do not retry in another form." "$(reason_of 'wt step relocate')"
 text_is "raw move" 'Refused: raw git worktree move. worktrunk (the wt command) has no move command. Create the new worktree: use the EnterWorktree tool in a session, or wt switch --create <branch> outside the sandbox. Carry the work across by committing it. The old worktree stays, because a removal can start a program that the repository'"'"'s config names. git worktree list stays allowed.' "$(reason_of 'git worktree move x y')"
 echo "== SubagentStart warns about commits not on any remote =="

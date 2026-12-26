@@ -9,7 +9,8 @@ machine where Claude Code's hooks are not available, has none of them.
   *path* enters an existing worktree; with a *name* it creates a new one (Creating one, step 3). Without worktrunk's plugin, EnterWorktree by
   name still works and makes a plain git worktree; `wt switch --create` then entering by path works
   only where the session can write `.git/worktrees`, which is never in the repository it started
-  in. ExitWorktree with `keep` returns the session to where
+  in. With `~/.dotlocal/worktree-cap` there, it is refused in every repository. So the session has no
+  way of its own to make a worktree in another one. ExitWorktree with `keep` returns the session to where
   it entered from; its `remove` is never used (Removing it, step 4).
 - **A session writes the directory it stands in, plus the repository's `.git`**, except `config`,
   `hooks/` and `worktrees/` there, which stay read-only (inside `worktrees/`, only the entries of

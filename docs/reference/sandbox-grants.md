@@ -65,13 +65,14 @@ classified in the commit that adds it.
 
 A write row with `inSession = false` may also carry `keptOut = true`.
 It marks a path that no session may hold a write entry over, such as a tool's record of itself.
-Six rows carry it:
+Eight rows carry it:
 
 - the record of `local-context-sync`;
 - the call log of `machine-log`;
 - the clone of the nightly run (`~/.local/state/dotfiles/nightly-audit`), whose code runs outside every sandbox;
 - the state folders of `pre-commit-rebuild` and of `sandbox-lock`;
-- the folder where `repo-read` makes its private git folder.
+- the folder where `repo-read` makes its private git folder;
+- the state folders of `wt-fetch-base` and of `worktree-cap`, which their hooks write outside the sandbox.
 
 `sandbox-grants check` reports only rows with `keptOut` (`EXPOSED`, below); a row without the field
 is never reported, whatever its `inSession`. The field is optional and is carried into the JSON copy.
