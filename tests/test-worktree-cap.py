@@ -567,6 +567,12 @@ def test_where_the_state_cannot_be_written_a_creation_is_refused_and_a_switch_go
 # the launcher takes from the record, managed settings, a repository's own settings, or what Claude
 # Code itself lets a session write (the folder it was started in, its temporary folder).
 
+def bash_json(script, env):
+    done = subprocess.run(["bash", str(script)], input="{}", env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
 def written_by_the_base(tmp_path, grants_text):
     """[(where it is listed, entry)] for each list."""
     home = tmp_path / "lists-home"
@@ -584,10 +590,9 @@ def written_by_the_base(tmp_path, grants_text):
         capture_output=True, text=True, check=True).stdout
     (tmp_path / "merge.sh").write_text(script)
     example = ROOT / "overlay-skeleton" / "dot_dotlocal" / "claude" / "executable_settings-declared.example"
-    merged = json.loads(subprocess.run(["sh", str(tmp_path / "merge.sh")], input="{}", env=env,
-                                       capture_output=True, text=True, check=True).stdout)
-    declared = json.loads(subprocess.run(["sh", str(example)], env=env, capture_output=True, text=True,
-                                         check=True).stdout)["declared"]
+    # Both are bash scripts, and `sh` on macOS is not the bash that their first line starts.
+    merged = bash_json(tmp_path / "merge.sh", env)
+    declared = bash_json(example, env)["declared"]
     for where, settings in (("the merged settings", merged), ("the skeleton's example", declared)):
         found += [(where, v) for v in settings.get("sandbox", {}).get("filesystem", {}).get("allowWrite", [])]
         permissions = settings.get("permissions", {})
@@ -822,6 +827,7 @@ def test_a_refusal_stops_the_creation_while_fetch_base_succeeds(w):
     assert w.state("wt-fetch-base").exists(), "fetch-base did not succeed beside it"
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the hook runs the tool only on Linux")
 def test_worktrees_subvolume_beside_it_does_no_harm(w):
     # The tool told that this is btrfs, with a stand-in for `btrfs` that makes a plain folder, which the
     # tool sees is no subvolume, warns about and takes back.
