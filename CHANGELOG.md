@@ -38,6 +38,9 @@ Entries are newest first.
   no link there is followed. An old `.git/wt-fetch-base.last` is no longer read; you can leave it.
 - The hooks write no file of their own in the Git folder, and their fetches no longer write
   `.git/FETCH_HEAD`. What Git itself writes there (logs, refs, objects) is not covered.
+- `fleet-readout` took a copy's last fetch from that file alone. It now also reads the record the
+  hooks keep of a fetch from `origin`, and takes the newer time. A hook run inside a sandbox keeps no
+  record.
 
 ## 2026-12-25 (a cap on new worktrees, off until you write `~/.dotlocal/worktree-cap`)
 
@@ -45,6 +48,8 @@ Entries are newest first.
   nothing made, once a limit is reached. The limits are worktrees with installed packages, worktrees
   made since midnight and free space. A worktree made less than 10 minutes ago counts as one with
   packages, since they may still be on the way. A switch to an existing worktree is never refused.
+- In a reftable repository Git's records do not say which branch a worktree is on. So the default
+  branch's worktree counts too, and one creation counts twice until its `pre-start` hook runs.
 - It checks nothing until `~/.dotlocal/worktree-cap` holds a line such as
   `packages=5 new-per-day=5 free-gib=150`
   ([the format](docs/reference/private-layer.md#dotlocalworktree-cap)). Write that line, in your

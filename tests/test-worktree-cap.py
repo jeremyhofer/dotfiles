@@ -19,6 +19,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -37,6 +38,7 @@ ROOT = HERE.parent
 BIN = ROOT / "private_dot_local" / "bin"
 TEMPLATE = ROOT / "dot_config" / "worktrunk" / "base.toml.tmpl"
 STILL = "  (still being set up)"
+CLAIMED = "(claims of creations still running or failed: %d; each ends within 10 minutes)"
 
 os.environ["GIT_CONFIG_GLOBAL"] = str(HERE / "git-isolated.gitconfig")
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -314,7 +316,7 @@ def claims(world):
 def test_a_claim_counts_until_it_is_ten_minutes_old(w):
     w.limits("new-per-day=1")
     assert w.wt("ghost").returncode != 0  # no such branch: the hook ran, and nothing was made
-    w.nothing_made(w.create("next"), "next", "1 being made now")
+    w.nothing_made(w.create("next"), "next", CLAIMED % 1)
     text = claims(w).read_text()
     when = text.split("\t")[0]
     claims(w).write_text(text.replace(when, str(int(when) - 601)))
@@ -334,7 +336,7 @@ def test_a_claim_ends_when_its_worktree_exists(w):
     assert w.create("c").returncode == 0
     assert claims(w).read_text() == ""
     w.nothing_made(w.create("d"), "d", "worktrees made since midnight: 3")
-    assert "being made now" not in w.create("e").stderr
+    assert "still running or failed" not in w.create("e").stderr
 
 
 def test_the_lock_has_a_time_limit(w):
@@ -388,11 +390,11 @@ def test_a_live_claim_counts_against_packages(w):
     assert w.wt("ghost").returncode != 0  # no such branch: the hook ran, left its claim, and made nothing
     done = w.create("next")
     w.nothing_made(done, "next", "installed packages or still being set up: 1")
-    assert "(1 being made now)" in done.stderr
+    assert CLAIMED % 1 in done.stderr
 
 
-def run_tool(w, branch):
-    return subprocess.run([str(w.bin / "worktree-cap"), branch, "main"], cwd=w.repo, env=w.env,
+def run_tool(w, branch, default="main"):
+    return subprocess.run([str(w.bin / "worktree-cap"), branch, default], cwd=w.repo, env=w.env,
                           capture_output=True, text=True, timeout=60)
 
 
@@ -514,13 +516,19 @@ def test_a_state_file_that_is_no_file_refuses(w, make):
     w.nothing_made(w.create("a"), "a", str(w.state_folder()))
 
 
-def test_a_state_folder_of_another_user_is_refused(w, monkeypatch):
+def load_tool(monkeypatch, w):
+    """The tool as a module, for what only a clock or a call of its own can show."""
     spec = importlib.util.spec_from_loader(
         "worktree_cap", importlib.machinery.SourceFileLoader("worktree_cap", str(BIN / "executable_worktree-cap")))
     tool = importlib.util.module_from_spec(spec)
     monkeypatch.setattr(sys, "dont_write_bytecode", True)  # no cache folder in the source tree
     spec.loader.exec_module(tool)
     monkeypatch.setenv("HOME", str(w.home))
+    return tool
+
+
+def test_a_state_folder_of_another_user_is_refused(w, monkeypatch):
+    tool = load_tool(monkeypatch, w)
     w.state_folder().mkdir(parents=True, mode=0o700)
     owner = os.getuid()
     monkeypatch.setattr(tool.os, "getuid", lambda: owner + 1)
@@ -663,6 +671,143 @@ def test_an_empty_value_that_is_not_passed_at_all_is_no_usage_error(w, args):
     done = subprocess.run([str(w.bin / "worktree-cap"), *args], cwd=w.repo, env=w.env, capture_output=True,
                           text=True)
     assert done.returncode == 0 and "usage" not in done.stderr, done.stderr
+
+
+# ---- a reftable repository -----------------------------------------------------------------------
+
+def test_in_a_reftable_repository_a_live_claim_drops_no_worktree_from_the_count(w):
+    shutil.rmtree(w.repo)
+    w.git(w.top, "init", "-q", "-b", "main", "--ref-format=reftable", str(w.repo))
+    w.git(w.repo, "commit", "-q", "--allow-empty", "-m", "c1")
+    for name in ("one", "two"):
+        w.git(w.repo, "worktree", "add", "-q", "-b", name, str(w.top / name))
+        packages(w.top / name)
+        set_up(w, name)
+        assert (w.admin(name) / "HEAD").read_text() == "ref: refs/heads/.invalid\n", "the fixture"
+    w.limits("packages=3")
+    assert run_tool(w, "ghost").returncode == 0  # leaves its claim
+    done = run_tool(w, "next")
+    assert done.returncode == 1 and "installed packages or still being set up: 3" in done.stderr, done.stderr
+
+
+# ---- claims and the clock ------------------------------------------------------------------------
+
+def write_state(w, text):
+    w.state_folder().mkdir(parents=True, mode=0o700, exist_ok=True)
+    w.state().write_text(text)
+
+
+def test_a_claim_dated_ahead_of_the_clock_has_ended(w):
+    write_state(w, "%d\tghost\n" % (time.time() + 3600))
+    w.limits("new-per-day=1")
+    done = run_tool(w, "next")
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_claim_from_before_midnight_does_not_count_for_the_new_day(w, monkeypatch):
+    tool = load_tool(monkeypatch, w)
+    midnight = tool.midnight(int(time.time()))
+    monkeypatch.setattr(tool.time, "time", lambda: midnight + 60)
+    monkeypatch.chdir(w.repo)
+    write_state(w, "%d\tghost\n" % (midnight - 60))
+    w.limits("new-per-day=1")
+    tool.check("next", "main")
+    assert w.state().read_text().endswith("\tnext\n")
+
+
+def test_a_claim_whose_branch_has_a_worktree_is_not_counted_beside_it(w):
+    w.limits("new-per-day=2")
+    assert run_tool(w, "half").returncode == 0  # leaves its claim
+    record(w, "half", "ref: refs/heads/half")  # and pre-start has not ended it
+    done = run_tool(w, "next")
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_worktree_finished_while_the_records_are_read_is_counted(w, monkeypatch):
+    tool = load_tool(monkeypatch, w)
+    monkeypatch.chdir(w.repo)
+    clock = [time.time()]
+    monkeypatch.setattr(tool.time, "time", lambda: clock[0])
+    read = tool.linked_worktrees
+
+    def slow(common):
+        clock[0] += 5
+        record(w, "late", "ref: refs/heads/late")
+        os.utime(w.admin("late") / "commondir", (clock[0], clock[0]))
+        return read(common)
+
+    monkeypatch.setattr(tool, "linked_worktrees", slow)
+    w.limits("new-per-day=1")
+    with pytest.raises(tool.Refuse, match="made since midnight: 1"):
+        tool.check("next", "main")
+
+
+def test_a_write_that_fails_loses_no_claim(w):
+    text = "".join("%d\t%s\n" % (time.time(), name) for name in ("a", "b"))
+    write_state(w, text)
+    w.limits("new-per-day=5")
+
+    def full():  # every write to a file fails
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
+
+    done = subprocess.run([str(w.bin / "worktree-cap"), "c", "main"], cwd=w.repo, env=w.env,
+                          capture_output=True, text=True, timeout=60, preexec_fn=full)
+    assert done.returncode == 1 and "worktree-cap: " in done.stderr, done.stderr
+    assert w.state().read_text() == text
+
+
+# ---- what a refusal says -------------------------------------------------------------------------
+
+def test_a_refusal_for_the_day_names_midnight_and_no_folders_to_delete(w):
+    packages(w.made("one"))
+    w.limits("new-per-day=2 packages=9")
+    assert run_tool(w, "ghost").returncode == 0
+    said = run_tool(w, "next").stderr
+    assert CLAIMED % 1 in said and "new-per-day resets at midnight." in said, said
+    assert "existing worktree" in said, said
+    for word in ("rebuildable", "node_modules", "counted against packages", str(w.tree("one")),
+                 "still being set up counts"):
+        assert word not in said, said
+
+
+@pytest.mark.parametrize("line", ["packages=1", "free-gib=1000000000"])
+def test_a_refusal_for_packages_or_space_lists_them_and_says_what_to_delete(w, line):
+    packages(w.made("one"))
+    set_up(w, "one")
+    w.limits(line)
+    said = run_tool(w, "next").stderr
+    assert str(w.tree("one")) in said and "rebuildable" in said, said
+    assert "resets at midnight" not in said and "still running or failed" not in said, said
+
+
+# ---- what holds a guard --------------------------------------------------------------------------
+
+def test_a_detached_worktree_counts_where_the_default_branch_is_unknown(w):
+    record(w, "loose", "0" * 40)
+    packages(w.top / "loose")
+    set_up(w, "loose")
+    w.limits("packages=1")
+    done = run_tool(w, "next", default="")
+    assert done.returncode == 1 and "installed packages or still being set up: 1" in done.stderr, done.stderr
+
+
+def test_a_worktree_dated_ahead_of_the_clock_is_not_listed_as_being_set_up(w):
+    packages(w.made("later"))
+    seconds_old(w, "later", -3600)
+    w.limits("packages=1")
+    said = run_tool(w, "next").stderr
+    assert str(w.tree("later")) in said and STILL not in said, said
+
+
+def test_a_dangling_link_as_the_limits_file_refuses(w):
+    path = w.home / ".dotlocal" / "worktree-cap"
+    path.symlink_to(w.top / "nowhere")
+    w.nothing_made(w.create("bad"), "bad", str(path))
+
+
+def test_a_limits_file_that_is_too_long_refuses(w):
+    w.limits("#" * 5000 + "\npackages=0")
+    w.nothing_made(w.create("bad"), "bad", "longer than 4096 characters")
 
 
 # ---- beside the other entries of the table -------------------------------------------------------

@@ -59,9 +59,11 @@ This page holds the section 'Creating one' of the skill, whole: the five steps w
 
    **A creation can be refused at a limit.** This applies where `~/.dotlocal/worktree-cap` is there.
    `worktree-cap` then checks `wt` and Claude Code's WorktreeCreate alike. The message names the limit.
+   It also counts claims: creations still running or failed, each for 10 minutes at most.
 
    - Go on in an existing worktree.
-   - Or delete the ignored, rebuildable folders of a finished one.
+   - At `packages` or `free-gib`, you may delete the ignored, rebuildable folders of a finished one.
+   - At `new-per-day`, deleting folders does not help. The count resets at midnight.
    - Don't get past it with `--no-hooks`, a plain `git worktree add` or `fleet-repo`.
 
    The tool does not check those three. It no longer counts a worktree that was removed today.

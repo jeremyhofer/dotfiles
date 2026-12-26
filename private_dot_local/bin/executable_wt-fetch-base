@@ -37,18 +37,20 @@
 # them in order (a repository's mirror, say). With none configured only `origin` is tried. A
 # repository with neither has nothing to fetch, and creation proceeds as before.
 #
-# THE MARKER, the record of which remote answered pre-switch, is one file for each repository in
-# ~/.local/state/wt-fetch-base/ (mode 0700), named by a hash of the common Git folder's real path.
-# The tool writes no file of its own in the Git folder; what Git writes there for the commands this
-# tool runs (logs, refs, objects) is not covered. The marker is not there: a sandboxed session can write there, and a link planted there would
-# send this hook's write, made outside the sandbox, into any file of the person. The folder must be a
-# real folder that the user owns, and no link in it is followed. Where that fails, or the folder cannot
-# be written (as inside a sandbox), there is no marker: the hooks go on, and pre-start tries the
-# remotes in their usual order.
+# THE MARKER records which remote answered pre-switch, and when. It is one file for each repository
+# in ~/.local/state/wt-fetch-base/ (mode 0700), named by a hash of the common Git folder's real path.
+# It is kept out of the Git folder because a sandboxed session can write in that folder, and a link
+# planted in it would send this hook's write, made outside the sandbox, into any file of the person.
+# The state folder must be a real folder that the user owns, and no link in it is followed. Where that
+# fails, or the folder cannot be written (as inside a sandbox), there is no marker: the hooks go on,
+# and pre-start tries the remotes in their usual order. This tool writes no file of its own in the Git
+# folder; what Git writes in it for the commands this tool runs (logs, refs, objects) is not covered.
+# `fleet-readout` reads a marker that names origin, as the time of a fetch that left no FETCH_HEAD.
 #
 # THE FETCHES write no .git/FETCH_HEAD, where git follows a link, enter no submodule and start no
 # maintenance. Every git of this tool runs with core.fsmonitor=false. The person's hooks path is left
-# as it is.
+# as it is. Git may still start filters, a remote's upload-pack and hooks that the repository's config
+# names.
 #
 # A BASE THAT IS NOT ON THE REMOTE (a local-only branch, a tag, a commit) cannot be stale against
 # it, so it is used as given, with a note. A local base AHEAD of the remote is replaced by the

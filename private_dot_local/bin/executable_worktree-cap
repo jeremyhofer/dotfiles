@@ -20,22 +20,30 @@
 #   free-gib      free space, in GiB, on the filesystem that would hold the new worktree
 # A limit refuses once its number is reached (free-gib: once less than that is free). Blank lines and
 # lines starting with # are skipped. A key left out sets no limit; without the file nothing is checked
-# and nothing printed; a file that cannot be read as above refuses the creation and names itself.
+# and nothing printed; a file that cannot be read as above, or is over 4096 characters long, refuses the
+# creation and names itself.
 #
 # CLAIMS. pre-switch runs before the worktree exists, so several creations started together would all
 # see the same count. Under a lock, each one that goes through leaves a claim (the time and the
 # branch) in the repository's state file. A claim counts as a worktree until its worktree
 # exists (the pre-start hook ends it, and so does the next check that finds a worktree on the branch),
-# or for 10 minutes, so a creation that fails after this hook counts no longer than that. While a
-# claim is live, a record whose HEAD is missing or names .invalid is not counted: Git has not finished
-# writing it, and the claim stands for it.
+# or for 10 minutes, so a creation that fails after this hook counts no longer than that. A claim
+# dated ahead of the clock has ended. While a claim is live, a record whose HEAD is missing or names
+# .invalid is not counted: Git has not finished writing it, and the claim stands for it.
 # A claim never counts against its own branch name, so trying again is not refused by itself.
 #
+# A REFTABLE REPOSITORY keeps `ref: refs/heads/.invalid` in every linked worktree's HEAD file, so the
+# branch of a worktree is not known there. Every record with a HEAD file counts, live claim or not; the
+# default branch's worktree cannot be left out; and a claim ends only at pre-start or after 10 minutes,
+# so until pre-start one creation counts twice.
+#
 # THE STATE FILE is one for each repository, in ~/.local/state/worktree-cap/ (mode 0700), named by a
-# hash of the common Git folder's real path; the lock is on it. Nothing is written in the repository
-# or its Git folder: a sandboxed session can write there, and a link planted there would send this
-# hook's write, made outside the sandbox, into any file of the person. No session is granted the
-# state folder. The folder must be a real folder that the user owns, and no link in it is followed.
+# hash of the common Git folder's real path; the lock is on it. It is written over from the start and
+# only then cut to length, so the old claims are not cleared away before the new ones are there.
+# Nothing is written in the repository or its Git folder: a sandboxed session can write there, and a
+# link planted there would send this hook's write, made outside the sandbox, into any file of the
+# person. No session is granted the state folder. The folder must be a real folder that the user owns,
+# and no link in it is followed.
 # Where that fails, or the file cannot be written (as when wt runs inside a sandbox), a creation is
 # refused, since a claim that is not written makes the next count too low. A switch to an existing
 # worktree does not reach this tool.
@@ -84,11 +92,13 @@ def read_limits(path):
     """{key: number}; {} without the file."""
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            text = fh.read(4096)
+            text = fh.read(4097)
     except (OSError, UnicodeError) as e:
         if getattr(e, "errno", None) == errno.ENOENT and not os.path.islink(path):
             return {}
         raise Refuse("cannot read %s (%s)" % (path, e))
+    if len(text) > 4096:
+        raise Refuse("cannot read %s: it is longer than 4096 characters" % path)
     lines = [ln.strip() for ln in text.split("\n")]
     lines = [ln for ln in lines if ln and not ln.startswith("#")]
     wrong = Refuse("cannot read %s: it takes one line such as 'packages=5 new-per-day=5 free-gib=150'"
@@ -139,7 +149,9 @@ def common_folder():
 
 def linked_worktrees(common):
     """[(time made, folder, branch)] for each linked worktree whose folder is still there. The branch is
-    "" for a detached HEAD, and None where Git has not written HEAD yet."""
+    "" for a detached HEAD, and None where Git has not written HEAD yet. In a reftable repository HEAD
+    is always a stub, and the branch is "" too."""
+    reftable = os.path.isdir(os.path.join(common, "reftable"))
     admin_root = os.path.join(common, "worktrees")
     try:
         names = os.listdir(admin_root)
@@ -163,7 +175,9 @@ def linked_worktrees(common):
         head = first_line(os.path.join(admin, "HEAD"))
         prefix = "ref: refs/heads/"
         branch = head[len(prefix):] if head.startswith(prefix) else ""
-        if not head or branch == ".invalid":
+        if reftable and branch == ".invalid":
+            branch = ""
+        elif not head or branch == ".invalid":
             branch = None
         found.append((made, os.path.dirname(gitfile), branch))
     return sorted(found, key=lambda t: t[:2])
@@ -231,16 +245,19 @@ def read_claims(fh, now):
     fh.seek(0)
     for line in fh.read().split("\n"):
         when, tab, branch = line.partition("\t")
-        if tab and when.isdigit() and now - int(when) <= CLAIM_SECONDS:
+        if tab and when.isdigit() and 0 <= now - int(when) <= CLAIM_SECONDS:
             claims.append((int(when), branch))
     return claims
 
 
 def write_claims(fh, claims):
-    fh.seek(0)
-    fh.truncate()
-    fh.write("".join("%d\t%s\n" % c for c in claims))
-    fh.flush()
+    """Write over the old claims from the start, then cut the file to length. Cutting first would lose
+    other creations' claims where the write then fails or the process is killed."""
+    data = "".join("%d\t%s\n" % c for c in claims).encode("utf-8", "surrogateescape")
+    done = 0
+    while done < len(data):
+        done += os.pwrite(fh.fileno(), data[done:], done)
+    os.ftruncate(fh.fileno(), len(data))
 
 
 def lock(fh):
@@ -270,8 +287,8 @@ def check(branch, default_branch):
     common = common_folder()
     with open_state(common, create=True) as state:
         lock(state)
-        now = int(time.time())
         trees = linked_worktrees(common)
+        now = int(time.time())  # after the records, so one made while they are read is not ahead of it
         taken = {t[2] for t in trees}
         claims = [c for c in read_claims(state, now) if c[1] not in taken and c[1] != branch]
         if claims:  # a claim already stands for a record that Git is still writing
@@ -285,26 +302,31 @@ def check(branch, default_branch):
         today = sum(1 for t in trees if since <= t[0] < ahead)
 
         def counted(what, there, claimed):
-            note = " (%d being made now)" % claimed if claimed else ""
+            note = (" (claims of creations still running or failed: %d; each ends within %d minutes)"
+                    % (claimed, CLAIM_SECONDS // 60)) if claimed else ""
             return "%s: %d%s" % (what, there + claimed, note)
 
         reached = []
         limit = limits.get("packages")
-        if limit is not None and len(full) + len(claims) >= limit:
+        packages_reached = limit is not None and len(full) + len(claims) >= limit
+        if packages_reached:
             reached.append("%s, limit packages=%d"
                            % (counted("worktrees with installed packages or still being set up", len(full),
                                       len(claims)), limit))
         limit = limits.get("new-per-day")
         claimed_today = sum(1 for c in claims if c[0] >= since)
-        if limit is not None and today + claimed_today >= limit:
+        day_reached = limit is not None and today + claimed_today >= limit
+        if day_reached:
             reached.append("%s, limit new-per-day=%d"
                            % (counted("worktrees made since midnight", today, claimed_today), limit))
         limit = limits.get("free-gib")
+        space_reached = False
         if limit is not None:
             where = destination(common)
             fs = os.statvfs(where)
             free = fs.f_bavail * fs.f_frsize
-            if free < limit * GIB:
+            space_reached = free < limit * GIB
+            if space_reached:
                 reached.append("%.1f GiB free on the filesystem of %s, limit free-gib=%d"
                                % (free / GIB, where, limit))
         if not reached:
@@ -313,13 +335,20 @@ def check(branch, default_branch):
 
     text = ["refusing to create a worktree for '%s' (limits: %s)" % (branch, path)]
     text += ["  " + r for r in reached]
-    if full:
+    room = packages_reached or space_reached  # deleting installed packages helps only then
+    if room and full:
         text.append("Worktrees counted against packages, oldest first:")
         text += ["  %s  %s%s" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(t[0])), t[1],
                                  "  (still being set up)" if young < t[0] < ahead else "") for t in full]
-    text.append("Go on in an existing worktree (`wt switch <branch>`), or delete the ignored, rebuildable "
-                "folders (node_modules, .venv, venv) of a finished one. One still being set up counts "
-                "until it is 10 minutes old.")
+    advice = "Go on in an existing worktree (`wt switch <branch>`)"
+    if room:
+        advice += (", or delete the ignored, rebuildable folders (node_modules, .venv, venv) of a "
+                   "finished one")
+    text.append(advice + ".")
+    if packages_reached:
+        text.append("One still being set up counts until it is 10 minutes old.")
+    if day_reached:
+        text.append("new-per-day resets at midnight.")
     raise Refuse("\n".join(text))
 
 

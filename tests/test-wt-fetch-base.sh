@@ -187,7 +187,7 @@ fixture "$T/m"; C="$T/m/clone"
 rm -f "$T/bin/wt-fetch-base"
 # Drop every PATH directory that holds a deployed copy, so "missing" is true on an applied machine too.
 saved_path=$PATH
-PATH=$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r d; do
+PATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r d; do
   [ -n "$d" ] && [ ! -e "$d/wt-fetch-base" ] && printf '%s:' "$d"; done); PATH=${PATH%:}
 create "$C" w-missing && no "opted in, script missing: creation went ahead from the local base" \
   || { grep -q 'not installed' "$T/err" && ok "opted in, script missing: creation refused, saying why" || no "refused without the reason: $(cat "$T/err")"; }
@@ -340,12 +340,46 @@ rm -f "$C/.git/FETCH_HEAD"; ln -s "$outside" "$C/.git/FETCH_HEAD"
 create "$C" w-fetchhead; fresh_at_forge "$T/h" w-fetchhead "a link at .git/FETCH_HEAD"
 kept "a link at .git/FETCH_HEAD"
 
+echo "== no git of this tool runs the repository's fsmonitor program =="
+fixture "$T/n"; C="$T/n/clone"; N="$T/n/linked"
+printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\nexit 1\n' "$T" > "$T/fsmonitor"; chmod +x "$T/fsmonitor"
+git -C "$C" worktree add -q -b w-fsm "$N" main
+git -C "$C" config core.fsmonitor "$T/fsmonitor"
+git -C "$N" status --porcelain >/dev/null 2>&1
+[ -e "$T/fsmonitor-ran" ] && ok "fixture: a plain git status runs the program" || no "fixture: the program is not run"
+rm -f "$T/fsmonitor-ran"
+fsm_hooks() { (cd "$C" && "$1" pre-switch w-fsm-new) 2>"$T/err" && (cd "$N" && "$1" pre-start main) 2>>"$T/err"; }
+fsm_hooks "$SCRIPT" && [ "$(at "$C" w-fsm)" = "$(tip "$T/n/forge.git" main)" ] \
+  && ok "both hooks run, and the branch is moved" || no "the hooks did not do their work: $(cat "$T/err")"
+[ ! -e "$T/fsmonitor-ran" ] && ok "and the program did not run" || no "the repository's fsmonitor program ran"
+git -C "$N" -c core.fsmonitor=false reset -q --hard main
+sed 's/^SAFE = .*/SAFE = ()/' "$SCRIPT" > "$T/broken-fsm"; chmod +x "$T/broken-fsm"
+cmp -s "$SCRIPT" "$T/broken-fsm" && no "broken copy is identical to the script (sed matched nothing): SAFE"
+fsm_hooks "$T/broken-fsm"
+[ -e "$T/fsmonitor-ran" ] && ok "RED: without core.fsmonitor=false the program runs" || no "broken copy did not run the program"
+
 echo "== a marker that is no file, and a folder of another user's =="
 fixture "$T/f"; C="$T/f/clone"; f="$STATE/$(state_of "$C")"
 mkfifo "$f"; create "$C" w-fifo; fresh_at_forge "$T/f" w-fifo "a FIFO as the marker"
 [ -p "$f" ] && ok "and it is left as it is" || no "the FIFO was replaced"
 rm -f "$f"; mkdir "$f"; create "$C" w-dir; fresh_at_forge "$T/f" w-dir "a folder as the marker"
 rmdir "$f"
+# A FIFO that holds a line reads like the marker, so only the check for a regular file refuses it.
+python3 -B -c '
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("tool", sys.argv[1])
+tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("tool", loader))
+loader.exec_module(tool)
+os.mkfifo(sys.argv[3])
+held = os.open(sys.argv[3], os.O_RDWR | os.O_NONBLOCK)
+os.write(held, b"mirror 1\n")
+try:
+    tool.open_marker(sys.argv[2])
+except OSError:
+    sys.exit(0)
+sys.exit(1)
+' "$SCRIPT" "$C/.git" "$f" && ok "a FIFO that holds a line is not read as the marker" || no "a FIFO was read as the marker"
+rm -f "$f"
 # Without root: the tool is loaded and told that it runs as another user.
 python3 -B -c '
 import importlib.machinery, importlib.util, os, sys
