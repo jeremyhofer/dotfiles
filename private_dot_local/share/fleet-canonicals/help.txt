@@ -133,7 +133,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     none (for `/usr/bin/env NAME`, only env is checked). The line names the server,
                     the `command` and the interpreter at fault, nothing else of either file.
                     `refresh` refuses it before it stops a running session, a dry run included, and
-                    names the two ways on: repair the install, or `down` and then `up`. `up`,
+                    names the two ways on: repair the install, or `down`, a wait until `status` no
+                    longer shows the seat running, and then `up`, each command with the refused
+                    call's `--force` or `--stub`. `up`,
                     `init --up`, `resume-at`, `resume --fork` and a `refresh` of a seat that isn't
                     running say so in one line and start the seat all the same. A `command` that
                     holds `${`, that can't be read, or whose look or whose interpreter's look is not
@@ -232,8 +234,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     Where the folder exists, it checks the handoff, stops the session, and only then
                     updates the checkout, just before the launch, with no second check. So the update
                     can bring in handoff text that nobody checked, where that checkout holds the handoffs. For a seat that
-                    is running, `down` and then `up` checks after the update. For a seat that is not,
-                    `up` does.
+                    is running, `down`, a wait until `status` no longer shows it running, and then `up`
+                    checks after the update. For a seat that is not, `up` does.
 
   THE TWO ESCAPE HATCHES ARE OPPOSITES. Give at most one, and pick by asking which is wrong:
     --stub [reason]   the HANDOFF is wrong -- nothing was written for this sitting. REPLACES

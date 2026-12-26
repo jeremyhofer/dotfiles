@@ -19,6 +19,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import time
@@ -1148,12 +1149,60 @@ def test_a_script_whose_interpreter_can_run_or_is_no_full_path_passes(fx, gate, 
     assert r.rc == 0 and "would start" in r.out and "can run" not in r.out and "not checked" not in r.out, r
 
 
+def commands_shown(r):
+    """The arguments of each `fleet-canonicals` command a refusal puts on a line of its own."""
+    lines = [l.strip() for l in r.out.split("\n")]
+    return [shlex.split(l)[1:] for l in lines if l.startswith("fleet-canonicals ")]
+
+
 def test_the_refusal_names_both_ways_on(fx, gate, running, form):
     r = refresh_zeta(fx, gate, form, program(fx.T, "a missing file"), "--dry-run", listing=running[0])
     refused_running(r, running[1])
     said = " ".join(r.out.split())
-    down, up_ = "`fleet-canonicals down zeta-canonical`", "`fleet-canonicals up zeta-canonical`"
-    assert "Repair the install" in said and down in said and up_ in said and said.index(down) < said.index(up_), r
+    wait = "Wait until `fleet-canonicals status` no longer shows the seat running"
+    assert "Repair the install" in said and wait in said and "`MISSING` or `off (on demand)`" in said, r
+    assert [c[:2] for c in commands_shown(r)] == [["down", "zeta-canonical"], ["up", "zeta-canonical"]], r
+
+
+@pytest.mark.parametrize("flags", [("--force", "why it's $HOME `here`"), ("--stub", "nothing to inherit; really"),
+                                   ("--stub",), ()], ids=["force", "stub with a reason", "bare stub", "no flag"])
+def test_the_commands_shown_stop_the_seat_and_start_it_once_the_snapshot_is_new(fx, gate, running, form, flags):
+    """`up` right after `down` reads the old snapshot, which still says "live": hence the wait."""
+    listing, proc = running
+    value, write = form
+    write(server_doc(program(fx.T, "a missing file")))
+    gate.set_ptr(gate.now + 10)
+    give(fx.T / "rec.yaml", "zeta-canonical", value)
+    # The seat's transcript under its launch folder, which the gate reads once the row is gone.
+    past = fx.ftd / re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(fx.T / "zeta"))
+    past.mkdir()
+    (past / "sz.jsonl").write_text('{"type":"user","timestamp":"%s","agentName":"zeta-canonical"}\n'
+                                   % T.iso(gate.start))
+    r = gate.zfc("refresh", "zeta-canonical", *flags, listing=listing)
+    refused_running(r, proc)
+    shown = commands_shown(r)
+    assert shown == [["down", "zeta-canonical", *flags], ["up", "zeta-canonical", *flags]], r
+    down, up_ = shown
+
+    def snapshot(seats):
+        (fx.T / "sessions.json").write_text(json.dumps({"version": 1, "takenAt": int(time.time()),
+                                                        "seats": seats}) + "\n")
+
+    def status():
+        out = gate.zfc("status", listing=gate.empty).out
+        return [l for l in out.split("\n") if l.startswith("zeta-canonical ")][0]
+
+    snapshot({"zeta-canonical": {"state": "live", "why": "running"}})
+    r = gate.zfc(*down, listing=listing)
+    proc.wait(timeout=30)
+    assert r.rc == 0 and "rm ddd4" in fx.launches(), r
+    r = gate.zfc(*up_, listing=gate.empty)
+    assert r.rc != 0 and "snapshot shows it running" in r.out and "-n zeta-canonical" not in fx.launches(), r
+    assert "LIVE-UNLISTED" in status()
+    snapshot({})
+    assert "MISSING" in status()
+    r = gate.zfc(*up_, listing=gate.empty)
+    assert r.rc == 0 and "-n zeta-canonical" in fx.launches(), r
 
 
 @pytest.mark.parametrize("error", [PermissionError(13, "Permission denied"), PermissionError(1, "not permitted")])

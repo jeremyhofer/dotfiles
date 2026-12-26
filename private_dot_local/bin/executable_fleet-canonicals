@@ -9152,9 +9152,15 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
                     or any(pid and any(not has_ended(p, SEEN_STARTS.get(p, ""))
                                        for p in [pid] + pids_for_session(SESSION_OF.get(ident)))
                            for pid, ident in map(pid_id, rows_text.split("\n")))):
+        # The caller's own hatch goes on both commands: without it `down` or `up` may refuse at the handoff.
+        hatch = ["--stub", stub_text] if stub_set == 1 else ["--force", force_text] if force_set == 1 else []
+        words = " ".join(map(shlex.quote, [name] + [w for w in hatch if w]))
+        # `up` reads the session snapshot, which lists the stopped session until it is next taken.
         die("refresh: %s\n  Refusing to stop a running session, whose tools may work, for one without that server."
-            "\n  Repair the install and run this again. Or, from a terminal, `fleet-canonicals down %s` and then "
-            "`fleet-canonicals up %s` start the seat without that server." % ("\n  ".join(lacking), name, name))
+            "\n  Repair the install and run this again. Or start the seat without that server. From a terminal, run:"
+            "\n      fleet-canonicals down %s\n  Wait until `fleet-canonicals status` no longer shows the seat running: "
+            "its line reads `MISSING` or `off (on demand)`. Then run:\n      fleet-canonicals up %s"
+            % ("\n  ".join(lacking), words, words))
 
     # Every row is looked at BEFORE any is closed: deleting one and then refusing over the next leaves half a seat.
     for pid, ident in map(pid_id, rows_text.split("\n")):

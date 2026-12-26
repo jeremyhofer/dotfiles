@@ -548,8 +548,12 @@ file that it hides as missing, so a dry run there can refuse where the real run 
   process, or another live process of that session, is one that the stop would signal. A dry run says the same.
   A dry run inside a sandbox cannot see other sessions' processes. It takes a listed session as running, unless
   the session snapshot reads the seat stopped.
-- The refusal names two ways on: repair the install, or `down` and then `up` to start the seat without that
-  server. `--force` does not pass it.
+- The refusal names two ways on: repair the install, or start the seat without that server with `down` and then
+  `up`. `--force` does not pass it.
+- Between the two, wait until `fleet-canonicals status` no longer shows the seat running: its line reads
+  `MISSING` or `off (on demand)`. Until the session snapshot is taken again it still says that the seat runs,
+  and `up` refuses.
+- The two commands that the refusal shows repeat the caller's `--force` or `--stub`, quoted for a shell.
 - Every start goes on, with one line for each such server: `up`, `init --up`, `resume-at`, `resume --fork`, and a
   `refresh` of a seat with no running session.
 
@@ -598,8 +602,8 @@ check and the moment the session reads it. So a seat does not always start from 
 
 `refresh` is different, and has a hole. It checks the handoff, stops the old session, and only then
 updates, before the launch, with no second check. So its update can bring in handoff text that
-nobody checked. For a seat that is running, `down` and then `up` checks after the update. For a seat
-that is not, `up` does.
+nobody checked. For a seat that is running, `down`, a wait until `status` no longer shows it running, and then
+`up` checks after the update. For a seat that is not, `up` does.
 
 One case differs. Where the declared launch folder is missing, `refresh` runs the update first: before
 it reads the sessions, checks the handoff or stops anything. It does not update again at the launch. It then
