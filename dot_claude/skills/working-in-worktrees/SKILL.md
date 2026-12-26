@@ -1,6 +1,6 @@
 ---
 name: working-in-worktrees
-description: Use when deciding whether to work in a git worktree, and whenever creating, entering, landing, cleaning up or removing one — `wt switch --create`, `git worktree add`, the EnterWorktree or ExitWorktree tools, giving a subagent worktree isolation, merging, cherry-picking or opening a pull request for a finished branch, deleting it on the remotes, or a worktree left behind. Also fires on the failure signatures — "is already used by worktree", "contains modified or untracked files", "Read-only file system" after leaving a worktree, a new worktree that starts weeks behind, tests that pass in one worktree and fail in another, a port already in use by another worktree, a cherry-picked branch that still reads as unmerged, a hook refusing a raw `git worktree` command, and a commit refused with "Read-only file system" on `index.lock` in a worktree the session did not create. Covers when a worktree is warranted, one per stream of work, going on with a stream in a new session, a named fresh base, a frozen install before any gate, landing into the branch it was cut from, by a local merge or a pull request as the repository, the domain or the host of `origin` decides, removing only what is provably elsewhere, and how this differs inside a sandboxed Claude Code session from a plain shell with no hooks.
+description: Use when deciding whether to work in a git worktree, and whenever creating, entering, landing, cleaning up or removing one — `wt switch --create`, `git worktree add`, the EnterWorktree or ExitWorktree tools, giving a subagent worktree isolation, merging, cherry-picking or opening a pull request for a finished branch, deleting it on the remotes, or a worktree left behind. Also fires on the failure signatures — "is already used by worktree", "contains modified or untracked files", "Read-only file system" after leaving a worktree, a new worktree that starts weeks behind, tests that pass in one worktree and fail in another, a port already in use by another worktree, a cherry-picked branch that still reads as unmerged, a hook refusing a raw `git worktree` command, and a commit refused with "Read-only file system" on `index.lock` in a worktree the session did not create. Covers when a worktree is warranted, one per stream of work, going on with a stream in a new session, a named fresh base, a frozen install before any gate, landing into the branch it was cut from, by a local merge or a pull request as the repository, the domain or the host of `origin` decides, finishing one only when its work is provably elsewhere, and how this differs inside a sandboxed Claude Code session from a plain shell with no hooks.
 ---
 
 # Working in worktrees
@@ -9,10 +9,10 @@ A git *worktree* is a second working directory attached to the same repository, 
 checked out. Several branches can then be open at once without stashing, and two writers (an agent
 and a person, or two agents) do not edit the same files under each other. This skill is the
 procedure for the whole life of one: whether to make it, making it, working in it, landing it and
-removing it.
+finishing with it.
 
 **Every worktree operation goes through worktrunk (`wt`)**: `wt switch --create` to create,
-`wt switch` to move between them. Removal is the person's, in their own terminal (Removing it). Worktrunk places a worktree where the
+`wt switch` to move between them. No session removes one (Removing it). Worktrunk places a worktree where the
 repository's layout says, and runs the creation hooks (among them, where enabled, the fetch of the base). Read state with `wt list`, or `git worktree list` where a tool needs its
 porcelain output. Where this setup's Claude Code hooks are installed, a session's raw
 `git worktree add` or `move` is refused with the `wt` command to use instead, and every removal
@@ -38,7 +38,7 @@ The **standard clone is the default**: `<repo>/` is an ordinary checkout and wor
 `claudeWorktrees` flag. The **bare container** is older but still supported: `<repo>/.git/` is a
 bare repository and every branch, `main` included, is a sibling worktree (`<repo>/main/`). Tell them
 apart with `git rev-parse --is-bare-repository` at `<repo>/` (`false`: standard; `true`: bare). Stand
-in the main checkout (standard) or the default branch's worktree (bare) to create and remove,
+in the main checkout (standard) or the default branch's worktree (bare) to create and land,
 never at a bare container's root, which has no working tree. Side by side: `references/layouts.md`.
 
 ## Who works where
@@ -84,18 +84,16 @@ Work in a worktree when **either** holds:
 Otherwise work in the checkout directly (background or interactive is not the test).
 
 **One worktree per stream of work, not one per change.** A stream is one tracked item or one thing
-asked for. Land from it as often as the work needs. Many short-lived worktrees each leave a removal
-behind, often a person's job. A new session does not write in an earlier session's worktree (A stream
-across sessions).
+asked for. Land from it as often as the work needs. Each one stays: none is removed.
 
 A stream that never ends, such as a daily log, has no standing worktree in a sandboxed session. Each
 session makes its own: from the stream's branch when that holds work that hasn't landed, and otherwise
-from the target branch, freshly fetched. The old one goes on the removal list once its work is on the
-target (Removing it, step 4). A person, or a session with no sandbox, may keep a standing one.
+from the target branch, freshly fetched. The old one stays; finish it once its work is on the
+target (Removing it, step 4). Finishing deletes its rebuilt folders and writes nothing else.
+A person, or a session with no sandbox, may keep a standing one.
 
 **Reading or comparing code is not a stream.** Review a branch with `git diff <base>...<branch>`,
-`git log -p` or `git show`. A worktree made only to run an older commit goes on the removal list
-(Removing it, step 4).
+`git log -p` or `git show`. A worktree made only to run an older commit stays too.
 
 ## A stream across sessions
 
@@ -122,7 +120,7 @@ on by its branch:
 5. One builder does all the rounds of one stream in one session. Continue it by message.
 6. Where the repository has a `land` gate, a builder runs `land check` in its own worktree before it
    hands back. The next session runs it again only when the target branch has moved.
-7. An old worktree goes on the removal list only when its work is on the target branch.
+7. An old worktree is finished only when its work is on the target branch.
    `worktree-removable` has the other conditions (Removing it).
 
 ## Creating one
@@ -182,8 +180,8 @@ which target, and stop (`references/landing.md`). A direct merge and push to suc
 or bypasses review (`protected branch`, `GH006`, `pre-receive hook declined`).
 
 **Then land by the repository's own route** (fast-forward, merge commit, cherry-pick, integration
-branch). `wt merge` squashes, rebases and removes the worktree: only where that is the route. In a
-session, `wt merge` takes `--no-remove`, since the removal is the person's.
+branch). `wt merge` removes the worktree unless it has `--no-remove`: always give that flag. It also
+squashes and rebases: use it only where that is the route.
 
 - **Land in a checkout of the branch you cut from**, after leaving your worktree.
 - **Never push your work branch to the remote's main**, or move main's ref. Push the landed target.
@@ -199,9 +197,8 @@ To go on in the same session, re-enter the worktree. If its branch is an ancesto
 ## Removing it
 
 Only when its work is on the target, you are not inside it, and no session will write in it again.
-No session will once its stream is finished (under a pull request route, when it merges). None will
-after you park. A park does not
-free a worktree whose branch holds work that isn't on the target. Stand where the layout says.
+No session will once its stream is finished (under a pull request route, when it merges), or after you
+park. A park frees no worktree whose branch holds work that isn't on the target. Stand where the layout says.
 
 1. **Prove the work landed**: `git branch --merged <target>`; for cherry-picked work
    `git cherry -v <target> <branch>` (`-` already on the target, `+` not). Ancestry reports every
@@ -211,40 +208,27 @@ free a worktree whose branch holds work that isn't on the target. Stand where th
    `references/removing.md`); move what it prints somewhere durable.
 3. **Prove it is clean**: `git -C <path> status --porcelain` prints nothing but sandbox placeholders.
    Resolve every line in a worktree you made; in another session's, revert nothing you did not write.
-4. **Leave it (ExitWorktree `keep`, never its `remove`), then hand the removal over.** A session
-   never removes a worktree; a hook refuses it where one runs (why: `references/removing.md`).
-   A domain may also deny ExitWorktree's `remove` with the permission rule
-   `ExitWorktree(action:remove)`.
-   The removal is the person's, run in their own terminal.
-
-   **A removal list is due at a park, when a worktree that the seat made, in this session or an
-   earlier one, has its work on the target branch.**
-   - The seat then hands the one command, `worktree-removable <repo>`, to the seat (long-running
-     session) it reports to. Its launch lines name it; with none, it hands the command to the person.
-   - It does so once for each repository, and doesn't send it again while the last one hasn't been run.
-     Its register entry says that it sent the command, and for which worktrees; a successor reads it there.
-     The command counts as run when the person says so, or when `git worktree list` no longer shows
-     one of them. What is left then goes on the next list.
-   - Not at each land, because seats land many times a day. "An earlier one" too, because a worktree
-     often lands after the session that made it has ended.
-   - A sandbox prints no removal. Outside one, run the tool (read-only) first, and send its "reflog
-     alone holds" lines with the command (`references/removing.md`).
-
-   The command is `wt remove --no-hooks --foreground <branch>`,
-   or `git worktree remove <path>` for a worktree with no branch. Never `-y`, `-D`,
-   `-f`/`--force` or `--reap`. `rm -rf` is only for scratch under `$TMPDIR` (skill `scratch-copies`).
+4. **Delete the rebuilt folders, and keep the worktree in place.** A session removes no worktree, and
+   hands no one a removal. No removal is safe yet: each can start a program that the repository's
+   config names (`references/removing.md`).
+   - Exit an entered worktree with ExitWorktree `keep`, never its `remove`.
+   - Delete only ignored folders that a tool rebuilds. Check each: if
+     `git -C <path> check-ignore -q <folder>` exits 1, delete nothing there.
+   - A link (`[ -L <path>/<folder> ]`): `rm <path>/<folder>`, no trailing slash, never its target.
+     A real folder, named in full: `rm -rf <path>/node_modules`.
+   - If the sandbox refuses, force nothing: name the worktree in the handoff.
+   - Never delete the worktree's directory by hand. `rm -rf` of a whole checkout or worktree is for
+     scratch only (skill `scratch-copies`).
+   - `worktree-removable <repo>` lists the finished ones.
 5. **Delete the branch on every remote it reached.** Do it only with the human's yes, or once Git
    reads it as merged: `git-branch-gone <branch> --delete`. It deletes only a tip that it finds
    integrated, and confirms with `git ls-remote`. Where it isn't installed, or it refuses, the deletion
    is the person's call.
-
-If the person's removal is refused, or a leftover must be forced, read `references/removing.md`
-first: the forced removal is the person's too, after `git-snapshot --untracked -C <path>`.
 
 ## Subagents and the sandbox
 
 A subagent's `isolation: worktree` base is whatever the remote has: push first and name the expected
 base commit in its prompt. It installs before any gate. A builder that cannot commit stages its work
 and keeps everything else outside its worktree. The dispatching session owns the cleanup: review,
-land, then hand the removal over (Removing it, step 4). Stage by name; leave placeholders untracked.
+land, then finish each worktree (Removing it, step 4). Stage by name; leave placeholders untracked.
 See `references/subagents.md` and `references/sandbox-session.md`.

@@ -712,8 +712,9 @@ is meant for a Claude Code hook the private layer declares in its settings fragm
 not permitted it can be run by hand.
 
 Where the manifest gives a seat `canonicalRole: director`, every launch's first prompt shows
-`standing-stops.md` from that seat's request folder. No layer deploys the file: the director writes it
-(`fleet-sessions.md`, "The standing stops").
+`standing-stops.md` from that seat's request folder. Where the text is too long for the prompt, the
+prompt gives its path. No layer deploys the file: the director writes it (`fleet-sessions.md`, "The
+standing stops").
 
 ## Session launches: `~/.dotlocal/fleet-canonicals/launch.env`
 
@@ -746,6 +747,30 @@ that carries no `SSH_CONNECTION` (`FLEET_MANAGERNAME_CMD=`, set empty, turns tha
 run). `FLEET_LAUNCH_ENV` names another
 file for one run. Without the file nothing is exported and launches are unchanged. The base never
 writes it. `fleet-canonicals up --dry-run` names the file and how many variables it would export.
+
+## A seat's MCP server file: `canonicalMcpConfig`
+
+A domain may give one seat a tool server of its own. It names the server's file in that seat's entry of the fleet
+record. The base writes neither. The file has one of two places:
+
+```yaml
+canonicalMcpConfig: claude/seats/example-mcp.json               # ~/.dotlocal/claude/seats/example-mcp.json
+canonicalMcpConfig: /usr/local/lib/example-server/server.json   # installed as root
+```
+
+- **`claude/seats/<name>.json`** is the private layer's own file, under `~/.dotlocal`
+  (`FLEET_SEAT_SETTINGS_ROOT` names another root), so an apply puts it there. It must be a regular file, with no
+  symbolic link on it below that root. Whoever can write it chooses what the seat runs, as with the seat's launch
+  settings in the same folder.
+- **A path under `/usr/local/lib/`** is for a file only root may change, such as a server that reads a secret of
+  its own. The file and every folder above it must be root's, not writable by group or others, and no symbolic
+  link. The domain installs it as root.
+
+Either file must be readable JSON with an `mcpServers` object. Install the file first, then add the line: a start
+without the file is refused. A `fleet-decl` older than the first form refuses it, so apply the base before a
+record uses it. Start the seat with `up` or `refresh` the first time. `fleet-sessions.md` ("A seat's own MCP
+server") has the rules. The file is what Claude Code's `--mcp-config` reads. It must hold no secret, since the
+seat can read it.
 
 ## Context budget: `~/.dotlocal/context-budget`
 

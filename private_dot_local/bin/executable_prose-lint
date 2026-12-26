@@ -1,8 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.15"
-# dependencies = ["pyyaml==6.0.3"]
-# ///
+#!/usr/bin/python3 -I
 """prose-lint — mechanical voice and markdown-hazard rules for a repository's prose, from its own config.
 
 WHY THIS EXISTS
@@ -113,22 +109,29 @@ USAGE
     narrow that; one no source set selects is skipped, and says so on stderr.
     Exit 0 clean (advisory findings never fail), 1 findings, 2 a config or usage error.
     Output: `path:line: [rule] "match"` then the message, grouped by file.
+
+NEEDS
+    The system's Python (`/usr/bin/python3 -I`, the first line). Where that is older than 3.11, which
+    reading the TOML config takes, the tool hands over once to the Python 3.15 that mise installed.
+    Frontmatter is read with mikefarah's `yq` at /usr/bin/yq, else /opt/homebrew/bin/yq, else
+    /usr/local/bin/yq: never one found on PATH.
 """
 from __future__ import annotations  # PEP 604 unions in annotations, on older Python
 
 import argparse
+import json
 import os
 import re
 import subprocess
 import sys
-import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml
-
 TOOL = "prose-lint"
 DEFAULT_SKIP_DIRS = (".git", "node_modules")
+# The mikefarah `yq`, which reads a file's frontmatter: the first of these that is there, and never
+# one found on PATH, which the caller's environment chooses.
+YQ_PATHS = ("/usr/bin/yq", "/opt/homebrew/bin/yq", "/usr/local/bin/yq")
 
 
 class ConfigError(Exception):
@@ -396,7 +399,40 @@ def find_config(explicit: str | None, root: Path) -> Path | None:
     return p if p.is_file() else None
 
 
+# Where the newest Python is, under the home folder that the password database names: not HOME, which
+# the caller sets.
+NEWER_PYTHON = ".local/share/mise/installs/python/3.15/bin/python3"
+# Marks the one hand-over, as an interpreter option: no variable that a caller sets can stand for it.
+HANDOVER = "tool-handover"
+
+
+def toml_module():
+    """`tomllib`, which arrived in Python 3.11. Where this Python is older (macOS's /usr/bin/python3 is
+    3.9), the tool hands over once to NEWER_PYTHON, with the same file and arguments, and does not
+    return. Where that file is missing, or the hand-over already happened, it refuses and does nothing."""
+    if sys.version_info >= (3, 11):
+        import tomllib
+        return tomllib
+    import pwd
+    newer = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, NEWER_PYTHON)
+    if HANDOVER in sys._xoptions:
+        why = "the hand-over already happened and this Python is still older"
+    elif not os.path.isfile(newer):
+        why = "that file is missing"
+    else:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        try:
+            os.execv(newer, [newer, "-I", "-X", HANDOVER, os.path.abspath(__file__), *sys.argv[1:]])
+        except OSError as e:
+            why = f"it cannot be started ({e.strerror})"
+    print(f"prose-lint: reading TOML needs Python 3.11 or later, from {newer}, but {why}. "
+          "Nothing was done.", file=sys.stderr)
+    raise SystemExit(2)
+
+
 def load_config(path: Path) -> Config:
+    tomllib = toml_module()
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except tomllib.TOMLDecodeError as e:
@@ -459,6 +495,34 @@ class Finding:
     match: str
 
 
+class YAMLError(Exception):
+    """`yq` refused a block; the message is its own."""
+
+
+def read_yaml(text: str):
+    """TEXT, a YAML block, as `yq` reads it: the text goes in on stdin and comes out as JSON. A program
+    that does not run mikefarah's expression is told from a bad block by its `--version`, as fleet-decl
+    does: two programs are called `yq`, and their query syntaxes differ."""
+    yq = next((p for p in YQ_PATHS if os.path.isfile(p) and os.access(p, os.X_OK)), None)
+    if yq is None:
+        raise ConfigError(f"reading frontmatter needs the mikefarah `yq`, and none is at {', '.join(YQ_PATHS)}")
+    try:
+        done = subprocess.run([yq, "-o=json", "-I=0", "explode(.)", "-"], input=text.encode("utf-8"),
+                              capture_output=True)
+        if done.returncode == 0:
+            out = done.stdout.decode("utf-8").strip()
+            try:
+                return json.loads(out) if out else None
+            except ValueError:
+                pass
+        version = subprocess.run([yq, "--version"], capture_output=True, stdin=subprocess.DEVNULL)
+    except OSError as e:
+        raise ConfigError(f"cannot run {yq}: {e.strerror or one_line(e)}")
+    if b"mikefarah" not in version.stdout + version.stderr:
+        raise ConfigError(f"{yq} is not the mikefarah `yq`; its query syntax differs")
+    raise YAMLError(done.stderr.decode("utf-8", errors="replace").strip() or "more than one document")
+
+
 def split_frontmatter(raw: str) -> tuple[dict, str, int]:
     """(frontmatter mapping, body, file line of body line 1). No `---` first line, or no closing
     `---` line: no frontmatter, the whole text is the body."""
@@ -471,7 +535,7 @@ def split_frontmatter(raw: str) -> tuple[dict, str, int]:
     text = raw[first.end():close.start()]
     nl = raw.find("\n", close.end())
     start = len(raw) if nl == -1 else nl + 1
-    data = yaml.safe_load(text)
+    data = read_yaml(text)
     return (data if isinstance(data, dict) else {}), raw[start:], raw.count("\n", 0, start) + 1
 
 
@@ -486,7 +550,7 @@ def read_source(root: Path, rel: str, sset: SourceSet) -> Source | None:
     if sset.skip_field or sset.corpus_field or sset.scope == "body":
         try:
             data, fm_body, fm_offset = split_frontmatter(raw)
-        except yaml.YAMLError as e:
+        except YAMLError as e:
             raise ContentError(f"{rel}: content error: the frontmatter is not valid YAML: {one_line(e)}")
         if sset.scope == "body":
             body, offset = fm_body, fm_offset

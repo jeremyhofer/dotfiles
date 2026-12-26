@@ -71,6 +71,8 @@ val "$out" '.sandbox.filesystem.allowWrite[]' | grep -qx '~/.local/state/disk-au
 # refuses every socket directory inside a sandbox (skill working-with-nx)
 [ "$(val "$out" '.env.NX_DAEMON')" = "false" ] && [ "$(val "$out" '.env.NX_ISOLATE_PLUGINS')" = "false" ] \
   || { echo "FAIL: base must set env.NX_DAEMON and env.NX_ISOLATE_PLUGINS to false"; fail=1; }
+[ "$(val "$out" '.env.NX_SKIP_NATIVE_FILE_CACHE')" = "true" ] \
+  || { echo "FAIL: base must set env.NX_SKIP_NATIVE_FILE_CACHE to true"; fail=1; }
 [ "$(val "$out" '.env.NX_SOCKET_DIR')" = "null" ] || { echo "FAIL: base must not set env.NX_SOCKET_DIR"; fail=1; }
 # ...merged into the live env, never replacing it; and a RETIRED key that an earlier apply wrote is
 # removed, since the merge alone only adds and the stale value would stay on every applied machine
@@ -80,7 +82,7 @@ out=$(run '{"env":{"KEEP_ME":"1","NX_SOCKET_DIR":"/old/s"}}' "$TMP/absent")
 [ "$(val "$out" '.env.NX_SOCKET_DIR')" = "null" ] || { echo "FAIL: a live env.NX_SOCKET_DIR must be retired"; fail=1; }
 # A live file with no env at all still gets the base's, and a retired key never appears.
 out=$(run '{"editorMode":"vim"}' "$TMP/absent")
-[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,NX_DAEMON,NX_ISOLATE_PLUGINS" ] \
+[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,NX_DAEMON,NX_ISOLATE_PLUGINS,NX_SKIP_NATIVE_FILE_CACHE" ] \
   || { echo "FAIL: a live file without env gets exactly the base env: $(val "$out" '.env')"; fail=1; }
 
 # B) the fragment's declared block wins over the base; live-only keys survive; model is untouched
@@ -387,7 +389,7 @@ JSON
 EOF
 live='{"env":{"OLD_A":"1","OLD_B":"x","KEEP_ME":"1","NX_DAEMON":"true"}}'
 out=$(run "$live" "$renv_frag")
-[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,KEEP_ME,NX_DAEMON,NX_ISOLATE_PLUGINS,STILL_DECLARED" ] \
+[ "$(val "$out" '.env | keys | join(",")')" = "CLAUDE_CODE_AUTO_COMPACT_WINDOW,KEEP_ME,NX_DAEMON,NX_ISOLATE_PLUGINS,NX_SKIP_NATIVE_FILE_CACHE,STILL_DECLARED" ] \
   || { echo "FAIL: retiredEnv must remove exactly the stale keys no layer declares: $(val "$out" '.env')"; fail=1; }
 [ "$(val "$out" '.env.NX_DAEMON')" = "false" ] && [ "$(val "$out" '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW')" = "400000" ] \
   || { echo "FAIL: a retired key that a layer declares keeps its declared value: $(val "$out" '.env')"; fail=1; }

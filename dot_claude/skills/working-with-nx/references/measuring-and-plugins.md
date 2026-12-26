@@ -21,8 +21,9 @@ hits against 12). Give a relative path inside an ignored directory.
 
 ## Nested Nx in a profile
 
-That the outer process overwrites the inner run's per-task profile is how the single-invocation rule
-shows up when you measure.
+**Under nested Nx the outer process writes the profile last** (Nx 24 reads the variable in
+`run-command.js`) and overwrites the inner run's per-task profile. This is how the single-invocation
+rule shows up when you measure.
 
 ## Splitting a cached test target
 

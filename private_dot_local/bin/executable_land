@@ -1,8 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.15"
-# dependencies = []
-# ///
+#!/usr/bin/python3 -I
 """land -- move finished work onto a repository's integration branch only after its gate passed.
 
 The gate (a project's full check) must have passed on exactly the tree being landed. A pass is
@@ -286,8 +282,8 @@ LEAK_TIMEOUT_S = 300
 
 def leak_cmd():
     """The leak-guard command as an argument list: $LAND_LEAK_CMD (split on whitespace, for tests),
-    else leak-guard on PATH, else the one beside land's own real path (land runs under `uv run
-    --script`, whose PATH may lack ~/.local/bin). Refuses, naming it, when none is found."""
+    else leak-guard on PATH, else the one beside land's own real path (a caller's PATH may lack
+    ~/.local/bin). Refuses, naming it, when none is found."""
     cmd = os.environ.get("LAND_LEAK_CMD", "").split()
     if cmd:
         return cmd

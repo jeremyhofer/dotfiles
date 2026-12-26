@@ -46,6 +46,8 @@ bad() { fail=$((fail + 1)); printf '  FAIL  %s\n        %s\n' "$1" "$2"; }
 
 # No daemon, so no process outlives this run, and plugins in process, so Nx opens no socket.
 NX_DAEMON=false; NX_ISOLATE_PLUGINS=false; export NX_DAEMON NX_ISOLATE_PLUGINS
+# Nx loads its compiled file from the checkout, and leaves no copy of it in /tmp/.nx.
+NX_SKIP_NATIVE_FILE_CACHE=true; export NX_SKIP_NATIVE_FILE_CACHE
 # The outer run's cache switches are not this suite's: run under `nx --skip-nx-cache` (the nightly
 # run), Nx hands every task NX_SKIP_NX_CACHE=true, and the inner runs below then wrote no cache entry,
 # so the mise-input check counted none. Its runs use their own cache directory, so nothing reaches
@@ -53,16 +55,19 @@ NX_DAEMON=false; NX_ISOLATE_PLUGINS=false; export NX_DAEMON NX_ISOLATE_PLUGINS
 unset NX_SKIP_NX_CACHE NX_DISABLE_NX_CACHE
 
 # nxin <dir> <args>: run nx in a workspace; nxq <args>: in this checkout. Both send stdout to $tmp/out, stderr to $tmp/err, return its status.
-# The "native module to cache" warning is the sandbox's read-only cache, not a finding.
 nxin() { d=$1; shift; (cd "$d" && "$root/node_modules/.bin/nx" "$@") > "$tmp/out" 2> "$tmp/err"; }
 nxq() { nxin "$root" "$@"; }
-errs() { grep -v '^Warning: Failed to copy native module' "$tmp/err" | head -8; }
+errs() { head -8 "$tmp/err"; }
 # names: the JSON array of project names on stdin, one per line, sorted.
 names() { tr -d '[]" ' | tr ',' '\n' | sed '/^$/d' | sort; }
 proj() { printf 'suite-%s\n' "$(basename "$1" | sed 's|^test-||; s|\.sh$||; s|\.py$||')"; }
 
 want=$(ls "$here"/test-*.sh "$here"/test-*.py | sed 's|.*/test-||; s|\.sh$||; s|\.py$||; s|^|suite-|' | sort)
 nwant=$(printf '%s\n' "$want" | wc -l | tr -d ' ')
+
+# Run by its file, this suite gets no environment from tests/small_env.py, and its Nx needs this too.
+if [ "$(sh -c 'printf %s "${NX_SKIP_NATIVE_FILE_CACHE-}"')" = true ]; then ok "this suite's Nx keeps no copy of its compiled file"
+else bad "this suite's Nx keeps no copy of its compiled file" "NX_SKIP_NATIVE_FILE_CACHE is not true for its child processes"; fi
 
 echo "== the graph"
 nxq graph --file="$tmp/graph.json" || { bad "nx graph" "$(errs)"; echo "FAILED: the graph could not be read"; exit 1; }

@@ -348,6 +348,23 @@ new_case; : > "$WD/package-lock.json"; stub npm
 run
 eq "output is exactly the one action line" "$out" "wt-bootstrap: npm ci --no-audit"
 
+# --- every install is told to leave no copy of Nx's compiled file in /tmp -----------------------
+# Without the variable, Nx's post-install script copies that file there, once for each worktree.
+for row in package-lock.json:npm pnpm-lock.yaml:pnpm yarn.lock:yarn bun.lock:bun uv.lock:uv; do
+  lock=${row%:*}; manager=${row#*:}
+  echo "== $manager gets NX_SKIP_NATIVE_FILE_CACHE=true (no mise environment), over the caller's value =="
+  new_case; : > "$WD/$lock"
+  cat > "$STUBS/$manager" <<STUBEOF
+#!/bin/sh
+printf '%s\n' "\${NX_SKIP_NATIVE_FILE_CACHE-unset}" >> "$LOG"
+STUBEOF
+  chmod +x "$STUBS/$manager"
+  NX_SKIP_NATIVE_FILE_CACHE=false; export NX_SKIP_NATIVE_FILE_CACHE
+  run
+  unset NX_SKIP_NATIVE_FILE_CACHE
+  eq "the $manager install got the variable" "$(calls)" "true"
+done
+
 echo
 echo "passed: $pass   failed: $fail"
 [ "$fail" -eq 0 ]

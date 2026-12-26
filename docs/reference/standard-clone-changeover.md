@@ -296,12 +296,14 @@ script, use `command wt switch <branch> --no-cd` and `cd` yourself. For a branch
 than one remote, create the local branch first (`git branch --track feature-x origin/feature-x`),
 since git will not guess between remotes.
 
-**Removing a worktree.** From a terminal, with the branch landed:
-`wt remove --no-hooks --foreground <name>`. From inside a Claude Code session that entered the
-worktree with its `EnterWorktree` tool, leave with `ExitWorktree` set to `keep`, never `remove`, and
-then run that `wt remove` command from a terminal. The `remove` action deletes the directory without
-the checks `wt remove` makes, and the base does not exempt the `wt remove` command from the sandbox,
-so a session cannot run it for you.
+**A finished worktree stays where it is.** No removal is safe yet: each form can start a program
+that the repository's config names. Never delete its directory by hand. Once its work is elsewhere,
+you may delete the ignored folders that a tool rebuilds, such as `node_modules`. Check each with
+`git check-ignore` first. Where one is a link, delete the link, never its target.
+
+A Claude Code
+session that entered the worktree leaves with `ExitWorktree` set to `keep`, never `remove`: that
+action deletes the directory without checks.
 
 **Android Studio** (Unverified: confirm on your installed version):
 
@@ -318,7 +320,7 @@ so a session cannot run it for you.
   one under `.worktrees/<name>`, as a separate window.
 - Xcode keys DerivedData (its build folder, under `~/Library/Developer/Xcode/DerivedData/`) by the
   project's path, so each worktree builds from scratch the first time and keeps its own copy. Delete
-  a worktree's DerivedData folder when you remove the worktree.
+  a worktree's DerivedData folder when you finish with the worktree.
 - Pods and other installed dependencies are per worktree: run `pod install` (or the equivalent) in
   each.
 - Check that no folder reference or synchronized group points at the repository root; one that did

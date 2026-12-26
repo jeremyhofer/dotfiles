@@ -159,6 +159,59 @@ class Answers(Fixture):
         self.assertEqual(set(self.ask("changed", "--only", "untracked", repo).split(b"\0")),
                          {b"new\nline", b"folder/", b""})
 
+    def test_each_file_says_when_the_index_holds_a_submodule(self):
+        repo = self.repo()
+        self.write(repo, "new")
+        before = self.ask("changed", "--each-file", repo)
+        self.assertNotIn("submodule", self.said)
+        self.git(repo, "update-index", "--add", "--cacheinfo",
+                 "160000,%s,m" % self.git(repo, "rev-parse", "HEAD").strip())
+        os.mkdir(os.path.join(repo, "m"))
+        after = self.ask("changed", "--each-file", repo)
+        self.assertIn("the index holds a submodule: m", self.said)
+        self.assertEqual(after, before)                       # a submodule is still not looked at
+        self.ask("changed", repo)
+        self.assertEqual(self.said, "")
+
+    def test_flags(self):
+        repo = self.repo()
+        self.assertEqual(self.ask("changed", "--flags", repo), b"")
+        self.git(repo, "update-index", "--assume-unchanged", "a.md")
+        self.git(repo, "update-index", "--skip-worktree", "sub/b.md")
+        self.assertEqual(self.ask("changed", "--flags", repo), b"a.md\0sub/b.md\0")
+        os.unlink(os.path.join(repo, "sub", "b.md"))          # as a sparse checkout leaves it
+        self.assertEqual(self.ask("changed", "--flags", repo), b"a.md\0")
+        self.assertEqual(self.ask("changed", "--flags", "--count", repo), b"1\n")
+
+    def test_ignored(self):
+        repo = self.repo()
+        self.write(repo, ".gitignore", text="build/\n*.log\n")
+        self.write(repo, "build", "deep", "x")
+        self.write(repo, "new\n.log")
+        self.write(repo, "seen")
+        self.assertEqual(sorted(self.ask("changed", "--ignored", repo).split(b"\0")), [b"", b"build/", b"new\n.log"])
+        self.ask("changed", "--ignored", "--flags", repo, code=2)
+        self.ask("changed", "--ignored", "--only", "tracked", repo, code=2)
+
+    def test_reflog(self):
+        repo = self.repo()
+        self.git(repo, "checkout", "-q", "-b", "side")
+        self.commit(repo, "third: with\ttab", 1700200000)
+        self.git(repo, "reset", "-q", "--hard", "HEAD~1")
+        for ref in ("HEAD", "refs/heads/side", "refs/heads/main"):
+            old = self.git(repo, "log", "-g", "-z", "--date=unix", "--format=%H%x00%gs%x00%gd", ref, "--")
+            fields = old.rstrip("\n").split("\0")
+            want = [[sha, subject, int(when.rsplit("@{", 1)[1].rstrip("}"))]
+                    for sha, subject, when in zip(fields[0::3], fields[1::3], fields[2::3])]
+            self.assertEqual(self.json("reflog", repo, ref)["entries"], want, ref)
+        self.assertEqual(self.json("reflog", repo, "refs/heads/none")["entries"], [])
+        for ref in ("refs/heads/../../HEAD", "config", "refs/heads/.x"):
+            self.ask("reflog", repo, ref, code=1)
+        log = os.path.join(repo, ".git", "logs", "refs", "heads", "side")
+        os.rename(log, log + ".real")
+        os.symlink(log + ".real", log)
+        self.ask("reflog", repo, "refs/heads/side", code=1)
+
     def test_changed_same_size_soon_after_the_index(self):
         """A copy of the index with a new time would call a racy change clean."""
         repo = self.repo()
@@ -502,6 +555,17 @@ class Planted(Fixture):
         self.sign(repo)
         self.control(repo, "log", "-1", "--format=%H", "--", "a.md")
         self.questions(repo)
+
+    def test_the_new_questions(self):
+        repo = self.planted("core.fsmonitor", "gpg.program", "filter.p.clean")
+        self.sign(repo)
+        self.write(repo, ".git", "info", "attributes", text="* filter=p\n")
+        self.ran()
+        self.control(repo, *STATUS)
+        for args in (["changed", "--flags", repo], ["changed", "--ignored", repo], ["changed", "--each-file", repo],
+                     ["reflog", repo, "HEAD"]):
+            self.ask(*args)
+            self.assertFalse(self.ran(), "%s ran the planted program" % args[:2])
 
     def test_missing_object(self):
         repo = self.planted("remote.origin.uploadpack")

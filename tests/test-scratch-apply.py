@@ -1231,6 +1231,7 @@ def test_the_steps_together_stay_under_the_runners_deadline(scratch, monkeypatch
 # A run of its own that this test signals: the test file is loaded, and nothing in it runs but this.
 DRIVER = """
 import importlib.util, sys
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("under_signal", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -1245,8 +1246,11 @@ with module.scratch_root() as root:
 @pytest.mark.parametrize("number", ENDING)
 def test_a_signal_ends_the_group_and_removes_the_folder(tmp_path, number):
     fake = fake_programs(tmp_path / "fake", chezmoi=LINGERS + "sleep 10") + "/chezmoi"
+    # PYTHONPYCACHEPREFIX goes with it: without it the driver looks for this file's bytecode beside it
+    env = {"PATH": os.defpath, "TMPDIR": str(tmp_path),
+           **{k: os.environ[k] for k in ("PYTHONPYCACHEPREFIX",) if k in os.environ}}
     run = subprocess.Popen([sys.executable, "-c", DRIVER, __file__, fake], stdout=subprocess.PIPE, text=True,
-                           stderr=subprocess.DEVNULL, env={"PATH": os.defpath, "TMPDIR": str(tmp_path)})
+                           stderr=subprocess.DEVNULL, env=env)
     child = None
     try:
         home = Path(run.stdout.readline().strip())

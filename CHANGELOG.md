@@ -30,7 +30,7 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-25 (`wt-fetch-base` keeps its record outside the repository; nothing to do)
+## 2026-12-26 (`wt-fetch-base` keeps its record outside the repository; nothing to do)
 
 - A repair: `wt-fetch-base`, worktrunk's hooks that fetch a new worktree's base, wrote a small file in
   the repository's Git folder. A link planted there could send that write into another file. The
@@ -42,7 +42,7 @@ Entries are newest first.
   hooks keep of a fetch from `origin`, and takes the newer time. A hook run inside a sandbox keeps no
   record.
 
-## 2026-12-25 (a cap on new worktrees, off until you write `~/.dotlocal/worktree-cap`)
+## 2026-12-26 (a cap on new worktrees, off until you write `~/.dotlocal/worktree-cap`)
 
 - A new tool, `worktree-cap`, runs in worktrunk's `pre-switch` hook. It refuses a new worktree, with
   nothing made, once a limit is reached. The limits are worktrees with installed packages, worktrees
@@ -61,6 +61,134 @@ Entries are newest first.
 - Not covered: `wt switch --no-hooks`, a plain `git worktree add`, and `fleet-repo`. A worktree
   removed today is no longer counted.
 - A switch to a worktree with a detached HEAD no longer fails in the `fetch-base` hook.
+
+## 2026-12-26 (no size of the standing stops file stops a start; nothing to do)
+
+Nothing to do after the apply. `fleet-canonicals` reads the file at each start.
+
+- A `standing-stops.md` over 16,000 bytes was not shown: every first prompt said that the stops could not
+  be read. It is now shown whole, and the output of the start has one warning line with the size.
+- A prompt is one argument of at most 131,071 bytes. Where it would be longer, it names the file's
+  path. It tells the session to read all of the file before any other work.
+- A missing, empty, unreadable or non-plain file, and one that is not UTF-8 or holds a NUL byte, is said
+  in the prompt as before.
+
+## 2026-12-25 (a seat's MCP server file may come from the private layer; nothing to do without the key)
+
+- `canonicalMcpConfig` also takes `claude/seats/<name>.json`, relative to `~/.dotlocal`, such as
+  `claude/seats/example-mcp.json`. An apply can write that file, so it needs no root step. `up`, `refresh` and
+  `resume --fork` pass it as before. The file must be readable JSON with an `mcpServers` object, with no symbolic
+  link on it below `~/.dotlocal`. Its owner and mode are not checked. A path under `/usr/local/lib/` keeps its
+  rule.
+- **Apply the base before a private layer's record uses the new form.** An older `fleet-decl` refuses the line.
+- A server file is now looked at again right before `claude` starts. A refusal there leaves a `refresh` with its
+  old session stopped.
+- A server with no program is now named. Its `command` is a full path to no file that can run. Or that file
+  starts with `#!` and a full path that names none. For `/usr/bin/env NAME`, only `env` is checked. A link
+  that loops and a name too long name no file.
+- `refresh` refuses such a server before it stops a running session. It names two ways on: repair the install,
+  or `down`, a wait until `status` no longer shows the seat running, and then `up`. It also names each server
+  that was not checked. Every start says a server with no program in one line and starts the seat.
+- A server whose `type` is there and isn't `stdio` is not checked. A `url` changes nothing.
+- A `command` is also not checked when it holds `${` or can't be read. The same holds when a look at it or at
+  its interpreter is not allowed. `refresh` and every start say so and go on.
+
+## 2026-12-25 (nine tools start with the system's Python, not through `uv`; ACTION before the apply)
+
+`bing-webmaster`, `fleet-slot`, `fleet-wait`, `git-branch-gone`, `land`, `loop-time`, `prose-lint`,
+`seam-probe` and `verify-task-io` now start with `#!/usr/bin/python3 -I`. Before, `uv` built their
+Python environment under its cache folder, which a sandboxed session can write, and `PATH` chose
+`uv`. A file planted there ran outside the sandbox. So:
+
+- They need `/usr/bin/python3`, at version 3.9 at least.
+- `loop-time`, `prose-lint`, `seam-probe` and `verify-task-io` read TOML, which takes Python 3.11.
+  On an older `/usr/bin/python3` (macOS ships 3.9) each hands over once to
+  `~/.local/share/mise/installs/python/3.15/bin/python3`. Where that file is missing, it names the
+  path and does nothing.
+- `prose-lint` no longer uses PyYAML. It reads frontmatter with mikefarah's `yq` at `/usr/bin/yq`,
+  else `/opt/homebrew/bin/yq`, else `/usr/local/bin/yq`. A `yq` found only on `PATH` is not used.
+  YAML is now read as `yq` reads it. For example, `yes`, `no`, `on`, `off` and a date stay
+  strings. A block that holds `.nan` or `.inf` is refused.
+- The command that `fleet-slot`, `loop-time`, `land` or `verify-task-io` runs gets the caller's own
+  `PATH`, unchanged.
+
+**ACTION**, before the apply, so that no tool stops working between the apply and the step.
+
+1. Run `/usr/bin/python3 --version`. Where it is older than 3.11, check that
+   `~/.local/share/mise/installs/python/3.15/bin/python3` exists. If it does not, run
+   `mise install python@3.15` from a terminal.
+2. Where you run `prose-lint`, check that one of the three `yq` paths above exists. Run the first
+   one there with `--version`. The answer must name mikefarah. `prose-lint` uses the first one
+   only. Another program called `yq` there is refused, even with mikefarah's at another of the paths.
+   Where none exists, install mikefarah's `yq` (`yq` in Homebrew, `go-yq` on Arch).
+
+A machine that has no `mise`, and whose `/usr/bin/python3` is older than 3.11, can't do step 1. No
+variable or option names another Python, and a `MISE_DATA_DIR` that puts mise's installs elsewhere
+does not count. There, these refuse and do nothing, `verify-task-io` with exit status 3 and the others
+with 2:
+
+- `loop-time`: `plan`, `run`, `run-group`, `compare` and `curve`. `report` still works.
+- `seam-probe`: `list`, `show`, `lint`, `trust`, `run`, `red`, `verify` and `prompt`, each of which
+  reads a suite file.
+- `prose-lint`: every run that finds a config file. With none, it still says that nothing was checked.
+- `verify-task-io`: a Linux workspace that has a `.verify-task-io.toml`. On macOS it refuses in any
+  case, because it is Linux only.
+
+`bing-webmaster`, `fleet-slot`, `fleet-wait`, `git-branch-gone` and `land` read no TOML and do not
+need Python 3.15.
+
+## 2026-12-25 (`adr-lint` counts "Accepted, D1 to D9" as accepted)
+
+- A record with a status such as "Accepted, D1 to D9" or "Living, D1 to D3" was not counted as
+  decided. `adr-lint` asked it for no review and no tracking entry.
+- It now does. A run with `--review-floor` or `--floor` can refuse a record that passed before. Add
+  what the finding names to that record.
+- A "Living, D1 to D3" record now also gets the advisory Living contract findings.
+
+## 2026-12-25 (Nx keeps no copy of its compiled file in /tmp for each worktree)
+
+- A package install in a new worktree left a copy of Nx's compiled file, about 27 MiB, in
+  `/tmp/.nx`. Each new worktree added one, so `/tmp` could reach its limit.
+- `wt-bootstrap` now gives each install `NX_SKIP_NATIVE_FILE_CACHE=true`, and the base's Claude
+  settings declare it in each session's `env`. Nx then loads the file from the checkout.
+- An ordinary running session takes the added `env` key without a restart. What a background session
+  does with an added key is not measured.
+- This entry asks for no deletion. How long an existing copy stays depends on how that system
+  cleans `/tmp`.
+
+## 2026-12-25 (no skill or message hands over a worktree removal; a finished worktree stays)
+
+Nothing to do after the apply. Leave a finished worktree where it is. Don't run a removal command for it, and
+don't delete its directory by hand.
+
+- A removal can start a program that the repository's config names, with your access. No safe route exists yet.
+- To free space, delete the ignored folders that a tool rebuilds, such as `node_modules`. Check each with
+  `git check-ignore` first. Where one is a link, delete the link, never its target.
+- A session no longer builds a removal list. The skills `working-in-worktrees`, `scratch-copies` and
+  `parking-and-handoff` say what it does instead.
+- `wt-fetch-base` no longer prints a removal command when it cannot fetch the base of a new worktree. The
+  worktree stays, and you create one under a new branch name once a remote can be reached.
+- `claude-worktree-hook` refuses the same commands. Its refusal of a removal now says that the worktree
+  stays, and why, and hands the removal to nobody.
+- `worktree-removable` says of a missing worktree that its folder is gone or was moved, and no longer names
+  `git worktree prune`. Pruning can lose the work of a worktree that was only moved.
+- The alias `wt done` is unchanged.
+
+## 2026-12-25 (`worktree-removable` prints no removal command, and runs nothing that a repository names; nothing to do)
+
+Nothing to do. An apply deploys `worktree-removable` and `repo-read` together, and the first needs the second.
+
+- **No removal command is printed.** `git worktree remove` and `wt remove` first read the worktree's status
+  with the repository's config, and can start a filter that it names. No option turns filters off. The list
+  still says which worktrees the rules would allow to go, each with a line that says why it has no command.
+- The tool asks through `repo-read`, which reads no config, hook or filter of the repository. Where
+  `repo-read` can't answer, the worktree is kept with the reason. That is so for a bare-container layout and
+  for a reftable repository, which it listed before.
+- A worktree whose index holds a submodule is now kept.
+- A file now reads as changed where only a setting or filter of the repository made it unchanged.
+  Examples are `core.autocrlf` and Git LFS.
+- `repo-read` has new questions: `changed --flags`, `changed --ignored` and `reflog DIR REF`.
+  `changed --each-file` also says on stderr when the index holds a submodule.
 
 ## 2026-12-25 (ACTION after the apply: see each configuration point at work)
 
@@ -444,6 +572,20 @@ To try again on another day: `git switch main` in both sources, give `~/dotfiles
 - A snapshot's author is `git-snapshot`. `--untracked` covers the whole checkout from a subfolder too.
 - Where git would use another ignore file than your global one, as when the repository's own config sets
   `core.excludesFile`, neither of the two counts. A file that only one of them names is saved.
+
+## 2026-12-24 (a seat may start with an MCP server file of its own; nothing to do without the key)
+
+- The fleet record takes `canonicalMcpConfig` on a seat's project: one server file, under `/usr/local/lib/`,
+  such as `/usr/local/lib/example-server/server.json`. The entry of 2026-12-25 above adds a second place.
+  `up`, `refresh` and `resume --fork` pass it as `--mcp-config`, right before `--settings`. A seat
+  without the key starts as before.
+- **A seat's line may land only when its file is installed.** A file under `/usr/local/lib/`, and every folder
+  above it, must be root's, not writable by group or others, and no symbolic link. The file must be readable
+  JSON with an `mcpServers` object. Else the start is refused, and `refresh` refuses before it stops the seat.
+- **The first start with the key is an `up`** (or a `refresh`, which closes the old session first). A wake
+  keeps the old session's options.
+- `resume` never wakes a seat with the key in place. It refuses and names the command to run.
+- `resume`, the wake in place included, now reads the record. While the record can't be read, it wakes no seat.
 
 ## 2026-12-24 (`fleet-repo update` runs nothing that a checkout's config or hooks name; some checkouts are now held)
 

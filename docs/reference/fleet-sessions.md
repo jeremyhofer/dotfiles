@@ -86,7 +86,8 @@ that should start only when someone asks sets `canonicalAutostart: false` in its
 - For a stopped seat, `status` and `up` say what to run. They run the handoff gate that `refresh`
   runs, which writes nothing.
   - It passes: `refresh`.
-  - It refuses: `resume`, where there is a transcript to resume.
+  - It refuses: `resume`, where there is a transcript to resume. For a seat with `canonicalMcpConfig` the
+    line names `resume --fork` instead.
   - The pointer is wrong (its file is gone, or a newer handoff exists): the line names the `handoff
     --set` that records the right one.
   - It cannot make its comparison (no session start, document date or transcript): `resume`,
@@ -149,11 +150,22 @@ between a BEGIN and an END line. Both carry a random code drawn for that start. 
 the file nor a text below the block can end it early. A running session does not reread it: send it a
 new stop by message.
 
+The size of the file stops no start:
+
+- Over 16,000 bytes, the output of the start has one warning line with the size. The seat is told
+  nothing of it.
+- The whole prompt is one argument of `claude`, of at most 131,071 bytes, the most Linux takes for one.
+  Where the prompt would be longer, the file's path stands for its text. The seat is told to read all of
+  the file before any other work, and the stops hold as before. The warning line says so.
+- Only the first 131,072 bytes of the file are read, so a huge file does not hang a start. A longer file
+  goes by its path, a blank one too: it isn't called empty. A NUL byte or a byte that is not UTF-8 past
+  that point is not found.
+
 With nothing to hold, the file says so. The prompt says that the stops could not be read when the file is:
 
 - missing, empty or unreadable;
 - not a plain file (a symbolic link, a FIFO, a folder);
-- over 16,000 bytes, not UTF-8, or holding a NUL byte.
+- not UTF-8, or holding a NUL byte.
 
 The notice then says what to do before any work. A seat is told to ask the director. The director's
 own launch says to write the file again, and to ask the human. The launch goes on in each case.
@@ -162,7 +174,6 @@ The same notice appears, and says to ask the human, when the record names no one
 other roles but no director, it has two, or it cannot be read. A record with no `canonicalRole`, or
 only `independent` ones, has no director, and its launches carry nothing.
 
-The cap keeps the whole prompt, one argument of `claude`, well under Linux's 128 KiB limit for one.
 Another seat cannot write the file. Its sandbox may write only its own request folder, and its
 settings deny its file tools the director's ("Requesting a lifecycle action"). A command that the
 sandbox excludes runs outside that bound.
@@ -511,6 +522,103 @@ than the launch directory and its repository root.
 `place` reads only this machine's `$FLEET_STATE`. A canonical on a machine where the hub does not
 run is placed by whoever can write a clone of the handoffs repository there, usually the human.
 
+### A seat's own MCP server
+
+A seat's `canonicalMcpConfig` names one MCP server file. `up`, `refresh` and `resume --fork` pass it to that
+seat alone as `--mcp-config <path>`, right before `--settings`. `--mcp-config` takes more than one value, and the
+next option ends its list. A seat without the key starts as before.
+
+The value has one of two forms:
+
+- **A file of root's**, such as `/usr/local/lib/example-server/server.json`. Only root can change it. So it
+  suits a server that reads a secret of its own.
+- **A file of the private layer's**, `claude/seats/<name>.json`, relative to the seat-settings root
+  (`${FLEET_SEAT_SETTINGS_ROOT:-~/.dotlocal}`), such as `claude/seats/example-mcp.json`. An apply can write it.
+  It is the user's own file, so whoever can write that folder chooses what the seat runs. The seat's launch
+  settings come from there under the same condition.
+
+A launch refuses either file, naming it and the reason, when:
+
+- the file is missing or is not a regular file;
+- the file can't be read, is not valid JSON, or has no `mcpServers` that is an object.
+
+It refuses root's file also when:
+
+- the file, or a folder above it up to `/`, is not root's;
+- one of them can be written by group or others;
+- one of them is a symbolic link.
+
+It refuses the private layer's file also when:
+
+- the value has any other shape, or a `..`;
+- the file, or a folder above it below the seat-settings root, is a symbolic link. The root itself may be one;
+- the seat-settings root is not an absolute path;
+- a string in the file holds half a surrogate pair, as for `canonicalLaunchSettings`.
+
+Its owner and mode are not looked at. `canonicalLaunchSettings` has the same checks without the one for links:
+that key follows a link.
+
+The message names the file and the fault, and quotes none of its content, since such a file can hold a token.
+
+**A server with no program.** A failed install can leave the file in place with no program behind it. So each
+server that runs a `command` is looked at. `type` alone decides which: a server whose `type` is there and
+isn't `stdio` is not checked, and nothing is said of it. A `url` changes nothing.
+
+- A `command` that is a full path must name a file that can run: not missing, not a folder, with execute
+  permission. A link that points at itself and a name too long for the system are no such file.
+  A `command` that is a bare name, a relative path or absent is left alone.
+- Where that file starts with `#!` and a full path, that path must name a file that can run too. So for
+  `#!/usr/bin/env <name>` only `env` is checked, and `<name>` is not looked for.
+- Only that first `#!` path is looked at. So a script whose interpreter is itself a broken script still passes.
+- A path that exists only on another machine is missing here, and `refresh` refuses it as missing.
+
+Some servers are not checked, since a refusal needs proof that a file cannot run:
+
+- the `command` holds `${`: the text in the file is not the path that is run;
+- the look at the `command` or at the interpreter is not allowed, or fails in a way that proves nothing;
+- the `command` file can't be read, so its first line is unknown.
+
+`refresh`, its dry run and every start say so in one line for each such server, and go on. A sandbox can show a
+file that it hides as missing, so a dry run there can refuse where the real run goes on.
+
+- `refresh` refuses before it stops a running session, whose tools may work. A session runs when its row's
+  process, or another live process of that session, is one that the stop would signal. A dry run says the same.
+  A dry run inside a sandbox cannot see other sessions' processes. It takes a listed session as running, unless
+  the session snapshot reads the seat stopped.
+- The refusal names two ways on: repair the install, or start the seat without that server with `down` and then
+  `up`. `--force` does not pass it. The refusal also names each server that was not checked, with the same
+  line as a start prints.
+- Between the two, wait until `fleet-canonicals status` no longer shows the seat running: its line reads
+  `MISSING` or `off (on demand)`. Until the session snapshot is taken again it still says that the seat runs,
+  and `up` refuses.
+- The two commands that the refusal shows repeat the caller's `--force` or `--stub`, quoted for a shell.
+- Every start goes on, with one line for each such server: `up`, `init --up`, `resume-at`, `resume --fork`, and a
+  `refresh` of a seat with no running session.
+
+The line names the server, its `command` and, where that is at fault, the interpreter. It quotes nothing else of
+either file. A name or path that holds a character that does not print is written escaped.
+
+The first look comes before anything is stopped or started. `refresh` leaves the running seat as it is, and
+`init --up` writes no handoff. A record that can't be read, or a bad value of the key, refuses the start too.
+The file is looked at again right before `claude` starts, after the checkout's update. A refusal there starts
+nothing, though a `refresh` has stopped the old session by then. A dry run inside a sandbox cannot see who owns
+root's files. It says so, checks the rest, and accepts no other owner as root's. `access` does not print the key.
+
+**What stays open.** `claude` gets the path, not the content, and reads the file after the last look. Claude
+Code may read it again when it restarts that session by itself, which was not measured, and no look comes before
+that. Whoever can write the file or its folder in between chooses what the seat runs. For root's file that is
+root. For the private layer's file it is the user and every process that writes as the user.
+
+**Such a seat is never woken in place.** A wake passes no flag, so it would not pass the server. `resume`
+refuses and names the start. That is `up` for a seat that the sessions list does not show, else `refresh`,
+which closes the listed row and runs `up`. Where no handoff covers the last sitting, `resume --fork`, from a
+terminal, copies the session with its server. A queued `resume` ends as failed, with the same lines. This rule
+binds this tool alone. It cannot stop Claude Code from resuming a session itself, as when a stopped row is
+opened in the agents view.
+
+Add the key to a seat only when its file is installed, and start the seat with `up` or `refresh` the first
+time.
+
 ### The checkout a seat starts on
 
 Every launch of a seat, wake and fork runs
@@ -532,8 +640,8 @@ check and the moment the session reads it. So a seat does not always start from 
 
 `refresh` is different, and has a hole. It checks the handoff, stops the old session, and only then
 updates, before the launch, with no second check. So its update can bring in handoff text that
-nobody checked. For a seat that is running, `down` and then `up` checks after the update. For a seat
-that is not, `up` does.
+nobody checked. For a seat that is running, `down`, a wait until `status` no longer shows it running, and then
+`up` checks after the update. For a seat that is not, `up` does.
 
 One case differs. Where the declared launch folder is missing, `refresh` runs the update first: before
 it reads the sessions, checks the handoff or stops anything. It does not update again at the launch. It then
@@ -1043,7 +1151,8 @@ timer (Linux) or a LaunchAgent (macOS), reads the queue and runs the plain verb,
 pre-flight and handoff gate still apply, and a request is served within about two minutes. It reads
 the sessions list from outside the sandbox, where the list is reliable. `resume` runs
 `fleet-canonicals resume` on the canonical's last session: a flagless `claude --bg --resume <uuid>`
-from the session's recorded directory, which continues the same session id.
+from the session's recorded directory, which continues the same session id. It refuses a seat with
+`canonicalMcpConfig` ("A seat's own MCP server").
 
 The runner cannot tell who wrote a file; a request records who it claims to be from (the calling
 session's name, read from `CLAUDE_CODE_SESSION_ID` and the status-line usage file, else `--as`), so

@@ -1,8 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.15"
-# dependencies = []
-# ///
+#!/usr/bin/python3 -I
 """seam-probe -- run declared suites that measure behavior at a seam no unit test reaches.
 
 A seam is a boundary between this setup's own code and a tool it does not control, where behavior
@@ -19,6 +15,9 @@ out otherwise makes the case VOID), and its PLANTS (deliberate defects that must
 VOID for a plant that breaks a control). Running the plants (`red`) is how a case is SEEN RED: a
 check never seen to fail is of unknown value, so a PASS whose plants have no recorded red for the
 current case script, tool versions and regime reports "not seen red" (exit 4), not 0.
+
+Its first line starts the system's Python in isolated mode. Where that Python is older than 3.11,
+which reading TOML takes, the tool hands over once to the Python 3.15 that mise installed.
 
 Standard library only. The case scripts are bash, run from the terminal by this tool; they call
 this tool's primitives (fixture, session, wait, evidence, prompt, manual, verdict) and end with
@@ -320,10 +319,42 @@ def all_suites() -> list[str]:
     return seen
 
 
+# Where the newest Python is, under the home folder that the password database names: not HOME, which
+# the caller sets.
+NEWER_PYTHON = ".local/share/mise/installs/python/3.15/bin/python3"
+# Marks the one hand-over, as an interpreter option: no variable that a caller sets can stand for it.
+HANDOVER = "tool-handover"
+
+
+def toml_module():
+    """`tomllib`, which arrived in Python 3.11. Where this Python is older (macOS's /usr/bin/python3 is
+    3.9), the tool hands over once to NEWER_PYTHON, with the same file and arguments, and does not
+    return. Where that file is missing, or the hand-over already happened, it refuses and does nothing."""
+    if sys.version_info >= (3, 11):
+        import tomllib
+        return tomllib
+    import pwd
+    newer = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, NEWER_PYTHON)
+    if HANDOVER in sys._xoptions:
+        why = "the hand-over already happened and this Python is still older"
+    elif not os.path.isfile(newer):
+        why = "that file is missing"
+    else:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        try:
+            os.execv(newer, [newer, "-I", "-X", HANDOVER, os.path.abspath(__file__), *sys.argv[1:]])
+        except OSError as e:
+            why = f"it cannot be started ({e.strerror})"
+    print(f"seam-probe: reading TOML needs Python 3.11 or later, from {newer}, but {why}. "
+          "Nothing was done.", file=sys.stderr)
+    raise SystemExit(EXIT_USAGE)
+
+
 def load(suite_dir: Path) -> tuple[dict, list[str]]:
     """The parsed suite and its declaration errors (empty when it is valid)."""
     errs: list[str] = []
-    import tomllib
+    tomllib = toml_module()
     try:
         data = tomllib.loads((suite_dir / "suite.toml").read_text())
     except (OSError, tomllib.TOMLDecodeError) as e:
@@ -2852,51 +2883,81 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("verdict"); p.add_argument("--arm"); p.add_argument("verdict"); p.add_argument("reason", nargs="+")
     a = ap.parse_args(argv)
     try:
-        match a.cmd:
-            case "list": return cmd_list(a)
-            case "show": return cmd_show(a)
-            case "lint": return cmd_lint(a)
-            case "run": return cmd_run(a)
-            case "red": return cmd_red(a)
-            case "verify": return cmd_verify(a)
-            case "trust": return cmd_trust(a)
-            case "fixture":
-                match a.what:
-                    case "repo": return prim_fixture_repo(a.name)
-                    case "worktree": return prim_fixture_worktree(a.repo, a.name, a.path)
-                    case "keep": return prim_fixture_keep(a.path)
-                    case "doubt": return prim_fixture_doubt(a.path)
-                    case "drop-git": drop_git(Path(a.path), fixtures_dir()); return 0
-                    case "settings": return prim_fixture_settings(a.path, a.json)
-            case "evidence":
-                match a.what:
-                    case "no-symlink": return prim_no_symlink(a.root, a.rel)
-                    case "path": return prim_path(a.path, a.mode, a.root)
-                    case "committed": return prim_committed(a.worktree, a.before, a.message)
-                    case "refused": return prim_refused(a.mark, a.text)
-                    case "codeword": return prim_codeword(a.source, a.word, a.at)
-                    case "trusted": return prim_trusted(a.repo)
-                    case "worktree": return prim_worktree(a.repo, a.path)
-                    case "listed": return prim_listed(a.name)
-                    case "deny-rule": return prim_deny_rule(a.rule)
-                    case "calls": return prim_calls(a.name, a.tool, a.command, a.subagent)
-                    case "hook": return prim_hook(a.plugin, a.event)
-            case "wait":
-                if bool(a.path) == bool(a.under):
-                    raise Usage("wait mark takes a PATH, or --under DIR NAME")
-                return prim_wait_mark(a.path, *(a.under or (None, None)), a.seconds, a.line, a.nonempty)
-            case "session":
-                match a.what:
-                    case "launch": return prim_session_launch(a)
-                    case "ask": return prim_session_ask(a)
-                    case "stop": return prim_session_stop(a.name)
-                    case "resume": return prim_session_resume(a.name, a.prompt)
-                    case "rm": return prim_session_rm(a.name)
-                    case "process": return prim_session_process(a.name)
-                    case "term": return prim_session_term(a.name)
-            case "prompt": return prim_prompt(a.keys, a.background, a.notified)
-            case "manual": return prim_manual(a.text)
-            case "verdict": return prim_verdict(a.verdict, " ".join(a.reason), a.arm)
+        if a.cmd == "list":
+            return cmd_list(a)
+        elif a.cmd == "show":
+            return cmd_show(a)
+        elif a.cmd == "lint":
+            return cmd_lint(a)
+        elif a.cmd == "run":
+            return cmd_run(a)
+        elif a.cmd == "red":
+            return cmd_red(a)
+        elif a.cmd == "verify":
+            return cmd_verify(a)
+        elif a.cmd == "trust":
+            return cmd_trust(a)
+        elif a.cmd == "fixture":
+            if a.what == "repo":
+                return prim_fixture_repo(a.name)
+            elif a.what == "worktree":
+                return prim_fixture_worktree(a.repo, a.name, a.path)
+            elif a.what == "keep":
+                return prim_fixture_keep(a.path)
+            elif a.what == "doubt":
+                return prim_fixture_doubt(a.path)
+            elif a.what == "drop-git":
+                drop_git(Path(a.path), fixtures_dir()); return 0
+            elif a.what == "settings":
+                return prim_fixture_settings(a.path, a.json)
+        elif a.cmd == "evidence":
+            if a.what == "no-symlink":
+                return prim_no_symlink(a.root, a.rel)
+            elif a.what == "path":
+                return prim_path(a.path, a.mode, a.root)
+            elif a.what == "committed":
+                return prim_committed(a.worktree, a.before, a.message)
+            elif a.what == "refused":
+                return prim_refused(a.mark, a.text)
+            elif a.what == "codeword":
+                return prim_codeword(a.source, a.word, a.at)
+            elif a.what == "trusted":
+                return prim_trusted(a.repo)
+            elif a.what == "worktree":
+                return prim_worktree(a.repo, a.path)
+            elif a.what == "listed":
+                return prim_listed(a.name)
+            elif a.what == "deny-rule":
+                return prim_deny_rule(a.rule)
+            elif a.what == "calls":
+                return prim_calls(a.name, a.tool, a.command, a.subagent)
+            elif a.what == "hook":
+                return prim_hook(a.plugin, a.event)
+        elif a.cmd == "wait":
+            if bool(a.path) == bool(a.under):
+                raise Usage("wait mark takes a PATH, or --under DIR NAME")
+            return prim_wait_mark(a.path, *(a.under or (None, None)), a.seconds, a.line, a.nonempty)
+        elif a.cmd == "session":
+            if a.what == "launch":
+                return prim_session_launch(a)
+            elif a.what == "ask":
+                return prim_session_ask(a)
+            elif a.what == "stop":
+                return prim_session_stop(a.name)
+            elif a.what == "resume":
+                return prim_session_resume(a.name, a.prompt)
+            elif a.what == "rm":
+                return prim_session_rm(a.name)
+            elif a.what == "process":
+                return prim_session_process(a.name)
+            elif a.what == "term":
+                return prim_session_term(a.name)
+        elif a.cmd == "prompt":
+            return prim_prompt(a.keys, a.background, a.notified)
+        elif a.cmd == "manual":
+            return prim_manual(a.text)
+        elif a.cmd == "verdict":
+            return prim_verdict(a.verdict, " ".join(a.reason), a.arm)
     except Usage as e:
         print(f"seam-probe: {e}", file=sys.stderr)
         return EXIT_USAGE

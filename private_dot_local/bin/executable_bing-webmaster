@@ -1,8 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.15"
-# dependencies = []
-# ///
+#!/usr/bin/python3 -I
 """bing-webmaster -- read search statistics from the Bing Webmaster Tools API.
 
 WHY IT EXISTS. Bing's index serves Bing, Yahoo and DuckDuckGo, and feeds answer engines. Microsoft

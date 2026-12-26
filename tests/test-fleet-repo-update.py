@@ -1096,8 +1096,9 @@ class ProgramPath(Fixture):
             fh.write("[core]\n\tsshCommand = %s\n" % stand)
         self.manifest("ssh://forge.invalid" + self.origin)
         env = {"SHELL": shell, "ZDOTDIR": self.home, "ENV": "/dev/null", "BASH_ENV": "/dev/null"}
+        # cwd is the fixture's: the shim prints the mise.toml where it starts, which would be this checkout's
         p = subprocess.run([client, "-F", conf, "-G", "forge.invalid"], env=dict(self.env, PATH=others, **env),
-                           capture_output=True, text=True, timeout=60)
+                           cwd=self.ws, capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(os.path.exists(self.shim_read), "the control: ssh started no shim")
         os.unlink(self.shim_read)
