@@ -30,7 +30,7 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-25 (nine tools start with the system's Python, not through `uv`; ACTION where that Python is older than 3.11)
+## 2026-12-25 (nine tools start with the system's Python, not through `uv`; ACTION before the apply)
 
 `bing-webmaster`, `fleet-slot`, `fleet-wait`, `git-branch-gone`, `land`, `loop-time`, `prose-lint`,
 `seam-probe` and `verify-task-io` now start with `#!/usr/bin/python3 -I`. Before, `uv` built their
@@ -49,9 +49,29 @@ Python environment under its cache folder, which a sandboxed session can write, 
 - The command that `fleet-slot`, `loop-time`, `land` or `verify-task-io` runs gets the caller's own
   `PATH`, unchanged.
 
-**ACTION**, on a machine whose `/usr/bin/python3 --version` is older than 3.11: check that
-`~/.local/share/mise/installs/python/3.15/bin/python3` exists. If it does not, run
-`mise install python@3.15` from a terminal.
+**ACTION**, before the apply, so that no tool stops working between the apply and the step.
+
+1. Run `/usr/bin/python3 --version`. Where it is older than 3.11, check that
+   `~/.local/share/mise/installs/python/3.15/bin/python3` exists. If it does not, run
+   `mise install python@3.15` from a terminal.
+2. Where you run `prose-lint`, check that one of the three `yq` paths above exists. Run the first
+   one there with `--version`. The answer must name mikefarah. `prose-lint` uses the first one
+   only. Another program called `yq` there is refused, even with mikefarah's at another of the paths.
+   Where none exists, install mikefarah's `yq` (`yq` in Homebrew, `go-yq` on Arch).
+
+A machine that has no `mise`, and whose `/usr/bin/python3` is older than 3.11, can't do step 1. No
+variable or option names another Python, and a `MISE_DATA_DIR` that puts mise's installs elsewhere
+does not count. There, these refuse with exit status 2 and do nothing:
+
+- `loop-time`: `plan`, `run`, `run-group`, `compare` and `curve`. `report` still works.
+- `seam-probe`: `list`, `show`, `lint`, `trust`, `run`, `red`, `verify` and `prompt`, each of which
+  reads a suite file.
+- `prose-lint`: every run that finds a config file. With none, it still says that nothing was checked.
+- `verify-task-io`: a Linux workspace that has a `.verify-task-io.toml`. On macOS it refuses in any
+  case, because it is Linux only.
+
+`bing-webmaster`, `fleet-slot`, `fleet-wait`, `git-branch-gone` and `land` read no TOML and do not
+need Python 3.15.
 
 ## 2026-12-25 (ACTION after the apply: see each configuration point at work)
 
