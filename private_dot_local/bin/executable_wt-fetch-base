@@ -45,6 +45,10 @@
 # be written (as inside a sandbox), there is no marker: the hooks go on, and pre-start tries the
 # remotes in their usual order.
 #
+# THE FETCHES write no .git/FETCH_HEAD, where git follows a link, enter no submodule and start no
+# maintenance. Every git of this tool runs with core.fsmonitor=false. The person's hooks path is left
+# as it is.
+#
 # A BASE THAT IS NOT ON THE REMOTE (a local-only branch, a tag, a commit) cannot be stale against
 # it, so it is used as given, with a note. A local base AHEAD of the remote is replaced by the
 # remote's commit, and the note says how many local commits the new branch does not have: the
@@ -82,7 +86,9 @@ ME = "wt-fetch-base"
 # How long the remote recorded by pre-switch is trusted by the pre-start of the same creation.
 FRESH_SECS = 600
 # The fetch both hooks run, named once.
-FETCH = ("fetch", "--quiet")
+FETCH = ("fetch", "--quiet", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance")
+# Given to every git of this tool: the repository's config may name a program as core.fsmonitor.
+SAFE = ("-c", "core.fsmonitor=false")
 # git, found once by looking at PATH (stat calls), so each launch is one exec and not one failed exec
 # per directory ahead of it that Python's own PATH search would try.
 GIT = shutil.which("git") or "git"
@@ -130,14 +136,14 @@ def git(*args: str, merge: bool = False, quiet: bool = False):
     quiet: stderr is discarded; otherwise it passes through."""
     err = subprocess.STDOUT if merge else (subprocess.DEVNULL if quiet else None)
     p = subprocess.run(
-        (GIT,) + args, stdout=subprocess.PIPE, stderr=err,
+        (GIT, *SAFE) + args, stdout=subprocess.PIPE, stderr=err,
         encoding="utf-8", errors="surrogateescape")
     return p.returncode, p.stdout
 
 
 def git_ok_quiet(*args: str) -> int:
     """Status of a git command whose output nobody reads (>/dev/null 2>&1)."""
-    return subprocess.run((GIT,) + args, stdout=subprocess.DEVNULL,
+    return subprocess.run((GIT, *SAFE) + args, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL).returncode
 
 

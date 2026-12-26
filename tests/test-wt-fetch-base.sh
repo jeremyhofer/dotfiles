@@ -253,7 +253,7 @@ broken 's/git("reset", "--hard", "--quiet", fetched)\[0\] != 0/False/' 'git("res
 create "$C" w --base rel; [ "$(at "$C" w)" != "$(tip "$T/r1/forge.git" rel)" ] \
   && ok "move to the fetched commit removed: the rel base is stale" || no "broken copy still fresh"
 fixture "$T/r2"; C="$T/r2/clone"
-broken 's/^FETCH = ("fetch", "--quiet")$/FETCH = ("rev-parse", "--git-dir", "--")/' 'FETCH = ("fetch", "--quiet")'
+broken 's/^FETCH = ("fetch", "--quiet", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance")$/FETCH = ("rev-parse", "--git-dir", "--")/' 'FETCH = ("fetch", "--quiet", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance")'
 create "$C" w --base origin/rel; [ "$(at "$C" w)" != "$(tip "$T/r2/forge.git" rel)" ] \
   && ok "fetches removed: the origin/rel base is stale" || no "broken copy still fresh"
 fixture "$T/r3"; C="$T/r3/clone"; mv "$T/r3/forge.git" "$T/r3/forge.down"
@@ -333,6 +333,12 @@ else
   create "$C" w-ro2; [ ! -e "$C/.git/wt-fetch-base.last" ] && ok "nor is one made there" || no "fell back to the Git folder"
 fi
 chmod 700 "$STATE"
+
+echo "== the fetch writes no .git/FETCH_HEAD, where git would follow a link =="
+fixture "$T/h"; C="$T/h/clone"; outside="$T/precious"; printf 'keep me\n' > "$outside"
+rm -f "$C/.git/FETCH_HEAD"; ln -s "$outside" "$C/.git/FETCH_HEAD"
+create "$C" w-fetchhead; fresh_at_forge "$T/h" w-fetchhead "a link at .git/FETCH_HEAD"
+kept "a link at .git/FETCH_HEAD"
 
 printf '\npassed %s, failed %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && echo PASS
