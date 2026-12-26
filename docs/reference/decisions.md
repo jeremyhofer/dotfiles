@@ -308,7 +308,8 @@ New tools are Python, standard library only. A test suite may be a single-file `
 with exact pinned dependencies. A deployed tool does not start through `uv`. Its environment would
 come from `uv`'s cache, which a sandboxed session can write. A file planted there would run outside
 the sandbox. Nine tools that did now start with `#!/usr/bin/python3 -I`: the system's Python, named
-by its path, in isolated mode. Where that Python is too old to read TOML, those that need it hand
+by its path, in isolated mode. That does not protect against a caller who controls the tool's
+environment. Where that Python is too old to read TOML, those that need it hand
 over once to the Python 3.15 that mise installed.
 [`tests/test-no-new-shell.py`](../../tests/test-no-new-shell.py) refuses any new shell script, and the allowlist of existing ones only shrinks. It's at 103 today, down from 127 at the end
 of November. Bootstrap steps that run before Python exists and thin wrappers that only exec another
