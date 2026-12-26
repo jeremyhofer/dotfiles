@@ -1,11 +1,11 @@
-#!/usr/bin/env python3
-"exec" "python3" "$0" "$@"
+#!/usr/bin/python3 -I
+"exec" "/usr/bin/python3" "-I" "$0" "$@"
 # fleet-repo -- make each repository on disk match its entry in the fleet manifest.
 #
 # The usage text (`fleet-repo --help`) is USAGE below: the whole design of the tool, the two layouts,
 # every verb and the manifest keys it reads. This header says only how the file is built.
 #
-# LINE 2 IS A SHELL LAUNCHER. `sh fleet-repo` and `bash fleet-repo` exec python3 on this file from
+# LINE 2 IS A SHELL LAUNCHER. `sh fleet-repo` and `bash fleet-repo` exec /usr/bin/python3 -I on this file from
 # that line; Python reads the same line as a string and goes on. Run by path, the shebang starts
 # Python directly, one launch fewer. Nothing in either dotfiles repository runs the tool as
 # `sh <file>`; the test suite starts it as `bash <file>`, which is why the line is kept.
@@ -1277,7 +1277,7 @@ def ensure_worktrees_subvolume(root, prefix=(), pass_fds=(), env=None):
     path = abs_dir(root)
     if not tool or not path:
         return
-    rc, _ = run(from_slash(prefix) + [sys.executable, os.path.abspath(tool), path], check=False, pass_fds=pass_fds,
+    rc, _ = run(from_slash(prefix) + [sys.executable, "-I", os.path.abspath(tool), path], check=False, pass_fds=pass_fds,
                 cwd="/", env=env)
     if rc != 0:
         say("NOTE: %s/.claude/worktrees is not a subvolume (worktrees-subvolume exit %d, above); the worktrees "

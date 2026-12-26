@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """repo-read: answer a fixed question about a git repository, and run no program that it names.
 
 Why it exists. A repository's own config can name a program (core.fsmonitor, a filter, gpg.program, a

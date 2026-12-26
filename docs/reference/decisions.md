@@ -334,9 +334,9 @@ a locally built binary paid 55 ms per launch, more than Python's 44, and it need
 build on every machine.
 
 What it costs: an interpreter start per call. Tools have to load on Python 3.9 since a fresh Mac's
-`/usr/bin/python3` is Apple's 3.9, and a test refuses newer syntax. A Python git hook needs
-`python3` on git's PATH, so `hook-launcher` falls back to the machine's Python when mise's won't
-start. The no-new-shell test stopped new scripts, but the old ones weren't ported until the work
+`/usr/bin/python3` is Apple's 3.9, and a test refuses newer syntax. Each installed Python tool
+names that Python, `/usr/bin/python3 -I`, so no `PATH` and no mise file chooses what it runs
+on. The no-new-shell test stopped new scripts, but the old ones weren't ported until the work
 Mac's apply ran for 50 minutes.
 
 ## 9. Tools instead of runbooks

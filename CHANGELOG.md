@@ -30,6 +30,42 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-26 (installed Python tools start with the system's Python; ACTION on Python below 3.11, or with a copied trust script)
+
+The Python tools in `~/.local/bin` and `~/.local/share/git-secret-scan` now start with
+`#!/usr/bin/python3 -I`. Before, each took the first `python3` on `PATH`. Where mise's shims come
+first, that shim reads the mise file of the current folder, and a session can write that file. Five
+keep their old first line for now: `alert-digest`, `claude-message-stamp-hook`,
+`claude-mise-path-hook`, `claude-usage-override` and `claude-writing-hook`.
+
+- A tool run this way no longer gets mise's `[env]` for the folder it starts in, and neither does a
+  program that it starts. A private layer that relied on that sets the variable another way.
+- `-I` also ignores `PYTHONPATH` and the user's own package folder. An `image-bump` descriptor can
+  import the standard library and what is installed for `/usr/bin/python3`.
+- `lint-tasknames` reads TOML, so it hands over to the Python 3.15 that the entry below names, where
+  `/usr/bin/python3` is older than 3.11. Without it, a run that reads TOML is refused.
+- On such a Python, `mise-fleet-trust` cannot check `~/.dotlocal/mise/miserc.extra.toml` for valid
+  TOML, and says so.
+- `comment-lint` finds docstrings with its Python's own parser. Where that is older than 3.15 and
+  the 3.15 above is there, it hands over to it. It names each file that it could not parse.
+- `git-lockfile-lint` runs lockfile-lint with the machine's `node` where mise's shim of `node` does
+  not start, and says so. Where no `node` starts, it refuses and says that the lockfile was not
+  judged.
+- `overlay-doctor --machine` reports the tools' `/usr/bin/python3` apart from the `python3` on
+  `PATH`.
+- `hook-launcher` starts no `python3` for a tool that names its own Python. It still falls back for
+  a tool whose first line is `#!/usr/bin/env python3` and that is given by a full path.
+- The macOS LaunchAgents name `/usr/bin/python3 -I`. `launch-count --cost` times that Python.
+
+**ACTION** where `/usr/bin/python3 --version` is older than 3.11 and you run `lint-tasknames`: check
+that `~/.local/share/mise/installs/python/3.15/bin/python3` exists, else run
+`mise install python@3.15` from a terminal.
+
+**ACTION** where your private layer copied
+`overlay-skeleton/opt-in/run_onchange_after_trust-mise-configs.sh.tmpl.example`: change your copy.
+It takes `python3` from `PATH` where `/usr/bin/python3` is missing. Replace its two `py=` lines and
+`exec "$py" "$tool"` with `exec "$tool"`.
+
 ## 2026-12-25 (nine tools start with the system's Python, not through `uv`; ACTION before the apply)
 
 `bing-webmaster`, `fleet-slot`, `fleet-wait`, `git-branch-gone`, `land`, `loop-time`, `prose-lint`,

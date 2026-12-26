@@ -273,34 +273,68 @@ def test_every_start_of_this_python_is_isolated(tool):
     assert bare == [], f"sys.executable not followed by -I at line(s) {bare}"
 
 
-# A string that starts a Python interpreter: at the start of an argument or of a shell command, by
-# name or by path.
-PYTHON_COMMAND = re.compile(r"(?:^|[;&|(]\s*|\b(?:env|exec)\s+)(?:[^\s;&|()]*/)?python[0-9.]*(?=$|\s)")
+# What may stand before the program of a shell command: a keyword, a wrapper, an assignment.
+PREFIX = (r"(?:(?:if|then|elif|else|do|while|until|!|env|exec|command|nohup|setsid|time|"
+          r"nice(?:\s+-n\s*\S+)?|timeout(?:\s+(?:-\S+|[0-9.]+[smhd]?))+|[A-Za-z_]\w*=[^\s;&|()]*)\s+)*")
+# A string that starts a Python interpreter: at the start of an argument, of a line or of a shell
+# command, by name or by path.
+PYTHON_COMMAND = re.compile(r"(?:^[ \t]*|[;&|(]\s*|\b(?:env|exec)\s+)" + PREFIX
+                            + r"(?:[^\s;&|()]*/)?python[0-9.]*(?=$|\s)", re.MULTILINE)
 
 
-def plain_python_starts(text: str) -> list:
+def is_this_python(node, aliases) -> bool:
+    """Whether the expression NODE is `sys.executable` or a name that holds it or SYSTEM_PYTHON."""
+    if isinstance(node, ast.Attribute):
+        return node.attr == "executable" and getattr(node.value, "id", "") == "sys"
+    if isinstance(node, ast.Name):
+        return node.id in aliases
+    if isinstance(node, ast.IfExp):
+        return is_this_python(node.body, aliases) or is_this_python(node.orelse, aliases)
+    if isinstance(node, ast.BoolOp):
+        return any(is_this_python(v, aliases) for v in node.values)
+    return False
+
+
+def plain_python_starts(text: str, harmless: tuple = (), places: tuple = ()) -> list:
     """The lines where TEXT, a tool's source, names a Python interpreter other than by a full path
-    that `-I` follows. Docstrings are not code. NEWER_PYTHON's own value is exempt (the hand-over tests
-    hold how it is started), and so is a name looked for with `in`, as in a shebang that is read."""
+    that `-I` follows, or puts `sys.executable` or SYSTEM_PYTHON, by itself or through a variable, in a
+    list or a tuple with no `-I` after it. Docstrings are not code. NEWER_PYTHON's own value is exempt
+    (the hand-over tests hold how it is started), and so is a name looked for with `in` or `not in`,
+    as in a shebang that is read. HARMLESS holds strings that are words of the tool's own data and
+    start nothing, and PLACES the names whose assigned value holds such words."""
     tree, exempt = ast.parse(text), set()
     for node in ast.walk(tree):
+        names = [getattr(t, "id", "") for t in node.targets] if isinstance(node, ast.Assign) else []
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and ast.get_docstring(node) is not None:
             exempt.add(node.body[0].value)
-        elif isinstance(node, ast.Assign) and [getattr(t, "id", "") for t in node.targets] == ["NEWER_PYTHON"]:
+        elif names == ["NEWER_PYTHON"]:
             exempt.add(node.value)
-        elif isinstance(node, ast.Compare) and all(isinstance(op, ast.In) for op in node.ops):
+        elif names == ["SYSTEM_PYTHON"] and getattr(node.value, "value", None) == "/usr/bin/python3":
+            exempt.add(node.value)   # the starts that use it are held below
+        elif len(names) == 1 and names[0] in places:
+            exempt.update(ast.walk(node.value))
+        elif isinstance(node, ast.Compare) and all(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):   # codespell:ignore notin
             exempt.add(node.left)
         elif isinstance(node, (ast.List, ast.Tuple)):
             for here, after in zip(node.elts, node.elts[1:]):
                 if isinstance(here, ast.Constant) and str(here.value).startswith("/") \
                         and isinstance(after, ast.Constant) and after.value == "-I":
                     exempt.add(here)
+    aliases, size = {"SYSTEM_PYTHON"}, 0
+    while size != len(aliases):
+        size = len(aliases)
+        aliases.update(t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and is_this_python(n.value, aliases)
+                       for t in n.targets if isinstance(t, ast.Name))
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)) and node not in exempt:
             value = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
-            if PYTHON_COMMAND.search(value):
+            if value not in harmless and PYTHON_COMMAND.search(value):
                 found.append(node.lineno)
+        elif isinstance(node, (ast.List, ast.Tuple)):
+            for here, after in zip(node.elts, [*node.elts[1:], None]):
+                if is_this_python(here, aliases) and getattr(after, "value", None) != "-I":
+                    found.append(here.lineno)
     return sorted(found)
 
 
@@ -321,9 +355,131 @@ def test_no_python_is_started_by_a_plain_name(tool):
     ('subprocess.run(["/usr/bin/python3", "-I", "x"])', False),
     ('if b"python3" in first: pass', False),
     ('print("reading TOML needs Python 3.11")', False),
+    ('subprocess.run("set -e\\npython3 x", shell=True)', True),
+    ('subprocess.run("VAR=1 python3 x", shell=True)', True),
+    ('subprocess.run("timeout 5 python3 x", shell=True)', True),
+    ('subprocess.run("if ! python3 x; then :; fi", shell=True)', True),
+    ('SYSTEM_PYTHON = "/usr/bin/python3"\nsubprocess.run([SYSTEM_PYTHON, "x"])', True),
+    ('SYSTEM_PYTHON = "/usr/bin/python3"\nsubprocess.run([SYSTEM_PYTHON, "-I", "x"])', False),
+    ('subprocess.run([sys.executable, "x"])', True),
+    ('py = sys.executable\nsubprocess.run([py, "x"])', True),
+    ('py = sys.executable if x else None\nother = py\nsubprocess.run([other])', True),
+    ('py = sys.executable\nsubprocess.run([py, "-I", "x"])', False),
 ])
 def test_the_search_for_a_plain_python_finds_each_way_of_writing_one(code, found):
     assert bool(plain_python_starts(code)) is found
+
+
+def test_the_words_of_a_named_place_are_harmless_there_and_nowhere_else():
+    assert plain_python_starts('WORDS = ["python3"]\nrun(["python3"])', places=("WORDS",)) == [2]
+
+
+# --- every installed tool --------------------------------------------------------------------
+
+SHARE = ROOT / "private_dot_local" / "share" / "git-secret-scan"
+FIXED = "#!/usr/bin/python3 -I"
+# The programs that keep another first line, each with the reason.
+EXCEPTIONS = {
+    "claude-message-stamp-hook": "a Claude Code hook: its change is staged apart and waits for approval",
+    "claude-mise-path-hook": "a Claude Code hook: its change is staged apart and waits for approval",
+    "claude-writing-hook": "a Claude Code hook: its change is staged apart and waits for approval",
+    "claude-usage-override": "its change is staged apart with the hooks' and waits for approval",
+    "alert-digest": "its change is staged apart with the hooks' and waits for approval",
+}
+# Strings that name Python and start none: {tool: (string, ...)}.
+HARMLESS = {
+    "git-toolchain-floor": ("python", "python_floor", "requires-python", "poetry python",
+                            "python_requires", "PEP 723 requires-python"),   # the tool it judges
+    "launch-count": ("python3 -I -S -c pass",),          # the label of a row
+    "pre-commit-rebuild": ("bin/python",),               # joined to the folder of its own venv
+}
+# The names whose value holds such words, and only there: {tool: (name, ...)}.
+HARMLESS_PLACES = {"claude-project-settings": ("SHELLISH",)}   # commands a declaration may not allow
+# The shell programs that name a Python: {tool: (reason, the lines that do)}.
+SHELL_EXCEPTIONS = {
+    "hook-launcher": (
+        "it starts the shim's `python3` to see whether mise refuses it, for a tool that takes it from PATH",
+        ["'#!/usr/bin/env python3'*) ;;", '"$shims/python3") ;;',
+         """err=$(python3 -c '' 2>&1 </dev/null >/dev/null) && exec "$@\""""]),
+    "install-test-gate": (
+        "the gate it writes runs a repository's own test runner; its change is a separate part of the work",
+        ["[0-9]*) claim_first='python3 tests/apply-suites.py claim' ;;",
+         'if ! (cd "$root" && $claim_first "$staged_run" python3 tests/apply-suites.py check); then']),
+}
+ISOLATED = re.compile(r"(?<![^\s;&|(])/[^\s;&|()]*python[0-9.]*\s+-I(?=\s)")
+
+
+def shell_python_starts(text: str) -> list:
+    """The lines of TEXT, a shell program, that start a Python other than by a full path with `-I`.
+    Each quoted part is read by itself, as the command of an `sh -c` is one."""
+    return [line.strip() for line in text.split("\n") if not line.lstrip().startswith("#")
+            and any(PYTHON_COMMAND.search(ISOLATED.sub("", part)) for part in re.split("[\"'`]", line))]
+
+
+@pytest.mark.parametrize("code,found", [
+    ("set -e\npython3 x", True),
+    ("VAR=1 python3 x", True),
+    ("timeout 5 python3 x", True),
+    ("if ! python3 x; then", True),
+    ("sh -c 'python3 x'", True),
+    ("/usr/bin/python3 x", True),
+    ("/usr/bin/python3 -I x", False),
+    ("command -v python3 >/dev/null", False),
+    ("# python3 x", False),
+    ('echo "no python3 on PATH"', False),
+])
+def test_the_search_of_a_shell_program_finds_each_way_of_writing_one(code, found):
+    assert bool(shell_python_starts(code)) is found
+
+
+def test_no_installed_shell_program_starts_a_python_by_a_plain_name():
+    found = {}
+    for folder in (BIN, SHARE):
+        for path in sorted(folder.glob("executable_*")):
+            text = path.read_bytes().decode("utf-8", errors="replace")
+            first = text.split("\n", 1)[0]
+            if first.startswith("#!") and "python" not in first and shell_python_starts(text):
+                found[path.name[len("executable_"):]] = shell_python_starts(text)
+    assert all(reason.strip() for reason, _ in SHELL_EXCEPTIONS.values())
+    assert found == {name: lines for name, (_, lines) in SHELL_EXCEPTIONS.items()}
+
+
+def installed_python_tools() -> dict:
+    """{installed name: source} of each Python program the base installs in the two program folders."""
+    found = {}
+    for folder in (BIN, SHARE):
+        for path in sorted(folder.glob("executable_*")):
+            first = path.read_bytes().split(b"\n", 1)[0]
+            if first.startswith(b"#!") and b"python" in first:
+                found[path.name[len("executable_"):]] = path
+    return found
+
+
+def test_every_installed_python_tool_starts_with_the_fixed_python():
+    assert [name for name, reason in EXCEPTIONS.items() if not reason.strip()] == [], "no reason given"
+    tools = installed_python_tools()
+    assert len(tools) > 50, "the folders were not read"
+    other = {name for name, path in tools.items() if path.read_text().split("\n", 1)[0] != FIXED}
+    assert sorted(other - set(EXCEPTIONS)) == [], f"these do not start with {FIXED}"
+    assert sorted(set(EXCEPTIONS) - other) == [], "exceptions that no longer need to be"
+
+
+def test_no_installed_tool_starts_a_python_by_a_plain_name_or_without_isolation():
+    faults = {}
+    for name, path in installed_python_tools().items():
+        if name in EXCEPTIONS:
+            continue
+        lines = plain_python_starts(path.read_text(), HARMLESS.get(name, ()), HARMLESS_PLACES.get(name, ()))
+        if lines:
+            faults[name] = lines
+    assert faults == {}
+
+
+def test_a_line_2_that_hands_a_shell_over_names_the_fixed_python():
+    for name, path in installed_python_tools().items():
+        second = path.read_text().split("\n")[1]
+        if second.startswith('"exec"'):
+            assert second == '"exec" "/usr/bin/python3" "-I" "$0" "$@"', name
 
 
 # --- the caller's PATH ----------------------------------------------------------------------

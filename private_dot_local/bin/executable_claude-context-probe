@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 # claude-context-probe -- measure which context Claude Code actually loads on this machine.
 #
 # WHY. Where instruction files are read from, whether hooks run, whether a hook's injected context
@@ -119,6 +119,9 @@ ASK_SUB = ('Do not read any file yourself. Use the Agent tool exactly once, with
 SUB_AGENTS = ('{"ccprobe-sub":{"description":"Lists the codewords in its own context.","prompt":"You report what '
               'is in your context. Use no tools.","tools":["Read"]}}')
 
+# The Python that the probe's own MCP server runs on, by path and with -I: a `python3` from PATH would
+# be chosen by a mise file in the folder it starts in.
+SYSTEM_PYTHON = "/usr/bin/python3"
 MCP_SERVER_BODY = '''for line in sys.stdin:
     try:
         msg = json.loads(line)
@@ -724,7 +727,7 @@ class Probe:
         inc = "INCONCLUSIVE (needs an earlier check)"
         self.wait = int_or_zero(env_default("CLAUDE_CONTEXT_PROBE_FLEET_WAIT", "30"))
         attach_wait = env_default("CLAUDE_CONTEXT_PROBE_FLEET_ATTACH_WAIT", "15")
-        self.can_parse = which("python3") is not None or which("jq") is not None
+        self.can_parse = os.access(SYSTEM_PYTHON, os.X_OK) or which("jq") is not None
         self.created_names = []
         self.seen_names = []
         self.created_sids = []
@@ -1171,10 +1174,10 @@ class Probe:
 
         # MCP: a minimal stdio server offering one tool whose name carries the codeword. Needs python3.
         mcp_args: "list[str]" = []
-        if which("python3") is not None:
+        if os.access(SYSTEM_PYTHON, os.X_OK):
             write_text(root + "/mcp.py", 'import json, sys\nTOOL = "%s"\n' % cw("MCP") + MCP_SERVER_BODY)
-            write_text(root + "/mcp.json", '{"mcpServers": {"probe": {"command": "python3", "args": ["%s"]}}}\n'
-                       % (root + "/mcp.py"))
+            server = {"command": SYSTEM_PYTHON, "args": ["-I", root + "/mcp.py"]}
+            write_text(root + "/mcp.json", json.dumps({"mcpServers": {"probe": server}}) + "\n")
             mcp_args = ["--mcp-config", root + "/mcp.json"]
         # Under disableSideloadFlags the flag is rejected at startup and would end the whole session,
         # taking every row it feeds down with it. Leave it off so those rows are still measured; the
@@ -1297,7 +1300,7 @@ class Probe:
                   "/Library/Application Support/ClaudeCode/managed-settings.json"):
             if readable(m):
                 keys = ""
-                if which("python3") is not None:
+                if os.access(SYSTEM_PYTHON, os.X_OK):
                     try:
                         with open(m, "rb") as fh:
                             keys = ", ".join(sorted(json.loads(fh.read()).keys()))

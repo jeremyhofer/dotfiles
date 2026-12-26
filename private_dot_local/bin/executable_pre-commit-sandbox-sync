@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """pre-commit-sandbox-sync: give a sandboxed Claude Code session a working copy of the hooks the
 `pre-commit` tool has installed.
 
