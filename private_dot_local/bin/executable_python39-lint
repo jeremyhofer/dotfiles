@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """python39-lint: refuse the constructs Python 3.9 cannot load in a Python tool.
 
 usage: python39-lint FILE...

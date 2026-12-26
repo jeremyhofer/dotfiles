@@ -34,7 +34,7 @@ ROOT = HERE.parent
 BIN = ROOT / "private_dot_local" / "bin"
 TOOLS = ("bing-webmaster", "fleet-slot", "fleet-wait", "git-branch-gone", "land", "loop-time",
          "prose-lint", "seam-probe", "verify-task-io")
-TOML_TOOLS = ("loop-time", "prose-lint", "seam-probe", "verify-task-io")
+TOML_TOOLS = ("lint-tasknames", "loop-time", "prose-lint", "seam-probe", "verify-task-io")
 SYSTEM_PYTHON = "/usr/bin/python3"
 # The interpreter that runs the stand-ins: a real one, not the suite's virtual environment.
 REAL_PYTHON = os.path.realpath(sys.executable)
@@ -424,6 +424,15 @@ class Handover:
     def prepare(self) -> list:
         """Arguments that make the tool read a TOML file that is not valid TOML."""
         bad = "= not toml\n"
+        if self.tool == "comment-lint":
+            subprocess.run(["git", "init", "-q", str(self.work)], check=True, env=self.env)
+            (self.work / "bad.py").write_text("x = = 1\n")
+            subprocess.run(["git", "-C", str(self.work), "add", "bad.py"], check=True, env=self.env)
+            return ["bad.py"]
+        if self.tool == "lint-tasknames":
+            (self.work / "allow.toml").write_text(bad)
+            self.env["LINT_TASKNAMES_ALLOWANCES"] = str(self.work / "allow.toml")
+            return ["."]
         if self.tool == "loop-time":
             (self.work / "loops.toml").write_text(bad)
             return ["plan", "loops.toml"]
@@ -500,7 +509,7 @@ def test_verify_task_io_hands_over_before_any_work(tmp_path, newer, starts):
 
 
 # The status each tool refuses with: its own for a run that it cannot start.
-REFUSAL_STATUS = {"loop-time": 2, "prose-lint": 2, "seam-probe": 2, "verify-task-io": 3}
+REFUSAL_STATUS = {"lint-tasknames": 2, "loop-time": 2, "prose-lint": 2, "seam-probe": 2, "verify-task-io": 3}
 
 
 def handover(tool: str) -> dict:
@@ -527,13 +536,70 @@ def handover(tool: str) -> dict:
 
 
 def test_the_copies_of_the_hand_over_do_the_same_and_name_the_floor():
-    assert TOML_TOOLS == tuple(t for t in TOOLS if "def toml_module(" in source(t).read_text())
+    assert TOML_TOOLS == tuple(sorted(p.name[len("executable_"):] for p in BIN.glob("executable_*")
+                                      if b"\ndef toml_module(" in p.read_bytes()))
     first, *others = TOML_TOOLS
     expected = handover(first)
     for tool in others:
         assert handover(tool) == expected, f"{tool}'s hand-over differs from {first}'s"
+    linter = load("comment-lint")   # hands over too, for the parser and not for TOML
+    assert (linter.NEWER_PYTHON, linter.HANDOVER) == (expected["NEWER_PYTHON"], expected["HANDOVER"])
     floor = tomllib.loads((ROOT / "dot_config" / "fleet" / "toolchain.toml").read_text())["python_floor"]
     assert expected["NEWER_PYTHON"] == f".local/share/mise/installs/python/{floor}/bin/python3"
+
+
+def cannot_start(newer: Path) -> None:
+    """A file at NEWER that no system call starts: it has no execute bit."""
+    newer.parent.mkdir(parents=True)
+    newer.write_text("not a program\n")
+
+
+def lint_tasknames(root: Path, newer: str | None, argv: list) -> Handover:
+    """A lint-tasknames run that names no allowance file, so it starts without reading any TOML."""
+    h = Handover(root, "lint-tasknames", newer)
+    del h.env["LINT_TASKNAMES_ALLOWANCES"]
+    vocabulary_skill(root / "decoy-home")
+    h.argv = argv
+    return h
+
+
+def test_a_fleet_run_prints_each_repository_once_across_the_hand_over(tmp_path):
+    h = lint_tasknames(tmp_path, "works", ["--fleet", "mani.yaml"])
+    # The second repository's mise config is untrusted, so its tasks are read from the TOML itself,
+    # after the first repository is printed.
+    script(tmp_path / "bin" / "mise",
+           "#!/bin/sh\necho 'mise ERROR Config files in ./mise.toml are not trusted.' >&2\nexit 1\n")
+    h.env["PATH"] = os.pathsep.join([str(tmp_path / "bin"), CALLER_PATH])
+    (h.work / "one").mkdir()
+    (h.work / "two").mkdir()
+    (h.work / "two" / "mise.toml").write_text('[tasks]\nbuild = "true"\n')
+    (h.work / "mani.yaml").write_text("projects:\n  one:\n    path: one\n  two:\n    path: two\n")
+    r = h.run()
+    assert len(h.calls()) == 1, r.stderr
+    for name in ("one", "two"):
+        assert r.stdout.count(f"lint-tasknames: {name}  sources:") == 1, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("newer", ["missing", "cannot-start"])
+def test_a_run_that_reads_no_toml_goes_on_without_a_newer_python(tmp_path, newer):
+    h = lint_tasknames(tmp_path, None, ["."])
+    if newer == "cannot-start":
+        cannot_start(h.newer)
+    r = h.run()
+    assert r.returncode == 0, r.stderr
+    assert "clean." in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("newer,starts", [("works", 1), ("missing", 0), ("cannot-start", 0)])
+def test_comment_lint_takes_the_newer_python_where_it_can_and_names_what_it_could_not_parse(
+        tmp_path, newer, starts):
+    h = Handover(tmp_path, "comment-lint", "works" if newer == "works" else None)
+    if newer == "cannot-start":
+        cannot_start(h.newer)
+    r = h.run()
+    assert r.returncode == 0, r.stderr
+    assert h.calls() == [["-I", "-X", "tool-handover", str(source("comment-lint")), "bad.py"]][:starts]
+    assert "note: bad.py: docstrings not read" in r.stderr, r.stderr
 
 
 # --- a planted mise file, against a real run of the tools -------------------------------------
@@ -735,6 +801,34 @@ def test_planted_the_writing_check_of_a_repository_hook_still_runs(pl):
     shutil.copytree(ROOT / "dot_config" / "writing-standard", pl.home / ".config" / "writing-standard")
     pl.stage("a.md", "Text.\n")
     pl.check(pl.run([pl.bin / "writing-lint", "--staged"]), 0)
+
+
+def vocabulary_skill(home: Path) -> None:
+    """The deployed skill that lint-tasknames reads its categories from."""
+    shutil.copytree(ROOT / "dot_claude" / "skills" / "naming-build-tasks",
+                    home / ".claude" / "skills" / "naming-build-tasks")
+
+
+@pytest.mark.parametrize("argv,status,said", [
+    (["adr-lint", "docs"], 0, "nothing checked"),
+    (["comment-lint", "a.py"], 1, "ZED-1"),
+    (["context-lint"], 1, "agents-missing"),
+    (["doc-lint", "a.md"], 0, "no config found"),
+    (["portability-lint", "a.sh"], 1, "a.sh"),
+    (["python39-lint", "bad.py"], 1, "bad.py"),
+    (["lint-tasknames", "."], 0, "lint-tasknames:"),
+], ids=lambda v: v[0] if isinstance(v, list) else "")
+def test_planted_a_linter_of_a_repository_hook_still_runs(pl, argv, status, said):
+    pl.write("docs/.keep", "")
+    pl.write(".comment-lint-markers", "ZED-[0-9]+\n")
+    pl.stage("a.py", "# fixes ZED-1\n")     # comment-lint and doc-lint read tracked files only
+    pl.stage("a.md", "# Title\n")
+    pl.write("a.sh", "#!/bin/sh\ndate -d yesterday\n")
+    pl.write("bad.py", "x: int | None = None\n")
+    vocabulary_skill(pl.home)
+    run = pl.run([pl.bin / argv[0], *argv[1:]])
+    pl.check(run, status, said)
+    assert "SKIPPED" not in run.stderr, run.stderr
 
 
 def test_planted_land_and_its_leak_guard(pl):
