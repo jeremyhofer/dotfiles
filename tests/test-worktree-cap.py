@@ -22,6 +22,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
@@ -505,10 +506,19 @@ def test_a_link_as_the_state_folder_refuses_and_is_not_written_through(w):
     assert (elsewhere / w.state().name).read_text() == "keep me\n"
 
 
+@pytest.mark.parametrize("make", [os.mkfifo, os.mkdir], ids=["fifo", "folder"])
+def test_a_state_file_that_is_no_file_refuses(w, make):
+    w.state_folder().mkdir(parents=True, mode=0o700)
+    make(w.state())
+    w.limits("new-per-day=5")
+    w.nothing_made(w.create("a"), "a", str(w.state_folder()))
+
+
 def test_a_state_folder_of_another_user_is_refused(w, monkeypatch):
     spec = importlib.util.spec_from_loader(
         "worktree_cap", importlib.machinery.SourceFileLoader("worktree_cap", str(BIN / "executable_worktree-cap")))
     tool = importlib.util.module_from_spec(spec)
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)  # no cache folder in the source tree
     spec.loader.exec_module(tool)
     monkeypatch.setenv("HOME", str(w.home))
     w.state_folder().mkdir(parents=True, mode=0o700)

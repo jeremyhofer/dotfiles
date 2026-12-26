@@ -340,6 +340,27 @@ rm -f "$C/.git/FETCH_HEAD"; ln -s "$outside" "$C/.git/FETCH_HEAD"
 create "$C" w-fetchhead; fresh_at_forge "$T/h" w-fetchhead "a link at .git/FETCH_HEAD"
 kept "a link at .git/FETCH_HEAD"
 
+echo "== a marker that is no file, and a folder of another user's =="
+fixture "$T/f"; C="$T/f/clone"; f="$STATE/$(state_of "$C")"
+mkfifo "$f"; create "$C" w-fifo; fresh_at_forge "$T/f" w-fifo "a FIFO as the marker"
+[ -p "$f" ] && ok "and it is left as it is" || no "the FIFO was replaced"
+rm -f "$f"; mkdir "$f"; create "$C" w-dir; fresh_at_forge "$T/f" w-dir "a folder as the marker"
+rmdir "$f"
+# Without root: the tool is loaded and told that it runs as another user.
+python3 -B -c '
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("tool", sys.argv[1])
+tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("tool", loader))
+loader.exec_module(tool)
+owner = os.getuid()
+tool.os.getuid = lambda: owner + 1
+try:
+    tool.open_marker(sys.argv[2], create=True)
+except PermissionError:
+    sys.exit(0)
+sys.exit(1)
+' "$SCRIPT" "$C/.git" && ok "a folder of another user is refused" || no "a folder of another user was used"
+
 printf '\npassed %s, failed %s\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] && echo PASS
 [ "$fail" -eq 0 ]
