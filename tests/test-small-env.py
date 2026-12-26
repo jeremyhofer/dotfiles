@@ -192,7 +192,8 @@ def test_zsh_writes_its_here_documents_under_tmpdir(tmp_path):
 
 def test_every_suite_keeps_no_copy_of_nx_s_compiled_file(tmp_path):
     for env in (caller(tmp_path), caller(tmp_path, NX_SKIP_NATIVE_FILE_CACHE="false")):
-        assert small_env.build(env, tmp_path).get("NX_SKIP_NATIVE_FILE_CACHE") == "true"
+        given = small_env.build(env, tmp_path).get("NX_SKIP_NATIVE_FILE_CACHE")
+        assert given == "true"
 
 
 def test_only_the_known_locale_names_pass(tmp_path):

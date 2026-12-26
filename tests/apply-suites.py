@@ -678,7 +678,9 @@ def ensure_install(prefix: list, env: dict, log) -> str:
         return "node_modules current, npm ci skipped"
     log.write(f"apply-suites: npm ci, because {why}\n")
     log.flush()
-    rc = subprocess.run(prefix + NPM_CI + ["--no-audit", "--no-fund"], env=env, cwd=str(SRC),
+    # Nx's post-install script would otherwise copy its compiled file to /tmp/.nx.
+    rc = subprocess.run(prefix + NPM_CI + ["--no-audit", "--no-fund"],
+                        env=dict(env, NX_SKIP_NATIVE_FILE_CACHE="true"), cwd=str(SRC),
                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode
     if rc != 0:
         raise Refused(f"npm ci failed (exit {rc}), so Nx cannot run; its output is in the log below")

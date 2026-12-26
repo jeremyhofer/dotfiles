@@ -235,10 +235,11 @@ def project(name, target):
 
 
 def test_real_nx_keeps_no_copy_of_its_compiled_file(repo, monkeypatch):
-    seen = {}
-    monkeypatch.setattr(subprocess, "run", lambda *_args, **kwargs: seen.update(kwargs["env"]))
+    seen = []  # the one value only: a failure prints what is held here
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *_args, **kwargs: seen.append(kwargs["env"].get("NX_SKIP_NATIVE_FILE_CACHE")))
     real_nx(repo, a=project("a", "test"))
-    assert seen.get("NX_SKIP_NATIVE_FILE_CACHE") == "true"
+    assert seen == ["true"]
 
 
 def test_real_nx_a_bad_name_in_a_nested_project_json_is_refused(repo):

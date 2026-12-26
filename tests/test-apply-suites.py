@@ -252,6 +252,8 @@ print("v" + os.environ.get("NODE_VERSION", "0.0.0"))
 with open(os.path.join({str(self.rec)!r}, "npm.calls"), "a") as f:
     f.write(" ".join(sys.argv[1:]) + "\\n")
 if sys.argv[1:2] == ["ci"]:
+    with open(os.path.join({str(self.rec)!r}, "npm.nocopy"), "a") as f:
+        f.write(os.environ.get("NX_SKIP_NATIVE_FILE_CACHE", "") + "\\n")
     if os.environ.get("NPM_STUB_RC", "0") != "0":
         print("npm error: the install failed")
         sys.exit(int(os.environ["NPM_STUB_RC"]))
@@ -544,7 +546,8 @@ def test_pre_gives_nx_no_socket_to_open_and_the_runner_s_concurrency(rig):
 
 def test_pre_has_nx_keep_no_copy_of_its_compiled_file(rig):
     rig.run("pre", NX_SKIP_NATIVE_FILE_CACHE="")
-    assert rig.nx_calls()[0]["env"].get("NX_SKIP_NATIVE_FILE_CACHE") == "true"
+    given = rig.nx_calls()[0]["env"].get("NX_SKIP_NATIVE_FILE_CACHE")
+    assert given == "true"
 
 
 def test_pre_keeps_a_concurrency_the_caller_set(rig):
@@ -997,6 +1000,13 @@ def test_npm_ci_runs_when_the_install_is_stale(rig, change):
     assert rig.npm_calls() == ["ci --engine-strict --no-audit --no-fund"]
     assert "npm ci ran" in out.stderr
     assert len(rig.nx_calls()) == 1
+
+
+def test_the_runner_s_npm_ci_keeps_no_copy_of_nx_s_compiled_file(rig):
+    (rig.src / "node_modules" / ".package-lock.json").unlink()
+    rig.run("pre", NX_SKIP_NATIVE_FILE_CACHE="")
+    given = (rig.rec / "npm.nocopy").read_text().splitlines()
+    assert given == ["true"]
 
 
 def test_a_failed_npm_ci_refuses_the_apply(rig):

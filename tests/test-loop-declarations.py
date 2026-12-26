@@ -89,6 +89,8 @@ def test_the_cpu_declaration_runs_the_suites_in_a_cache_inside_the_workspace():
     assert loop.env["NX_CACHE_DIRECTORY"].startswith(".nx/")          # ignored by .gitignore's `.nx/`
     assert loop.cold_prep == [f"rm -rf {loop.env['NX_CACHE_DIRECTORY']}"]
     assert loop.env["NX_DAEMON"] == "false" and loop.env["UV_OFFLINE"] == "1"
+    given = loop.env.get("NX_SKIP_NATIVE_FILE_CACHE")
+    assert given == "true"
 
 
 def test_the_cpu_declaration_names_no_serial_suite_and_no_suite_of_its_own_kind():

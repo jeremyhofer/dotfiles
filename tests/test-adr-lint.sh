@@ -310,6 +310,9 @@ for st in "Accepted: D1 to D9" "Accepted. D1"; do
   index "$r" "| [0079](0079-a-decision.md) | A decision | Proposed |"
   assert_has "an index saying Proposed still disagrees with '$st'" "[index-status]" "$(run "$r")"
 done
+# the index cell may be the one that goes on
+r="$tmp/rv-idxpunct"; bullet "$r" 0079 "Accepted"; index "$r" "| [0079](0079-a-decision.md) | A decision | Accepted: D1 |"
+assert_lacks "an index saying 'Accepted: D1' agrees with Accepted" "[index-status]" "$(run "$r")"
 r="$tmp/rv-qualidx"; bullet "$r" 0079 "Accepted, D1 to D9"; index "$r" "| [0079](0079-a-decision.md) | A decision | Accepted |"
 assert_lacks "an index saying Accepted agrees with 'Accepted, D1 to D9'" "[index-status]" "$(run "$r")"
 index "$r" "| [0079](0079-a-decision.md) | A decision | Proposed |"
