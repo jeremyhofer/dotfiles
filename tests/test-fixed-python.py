@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -460,6 +461,43 @@ def test_verify_task_io_hands_over_before_any_work(tmp_path, newer, starts):
     r = h.run()
     ran = log.read_text().splitlines() if log.exists() else []
     assert len(ran) == starts, r.stderr
+
+
+# The status each tool refuses with: its own for a run that it cannot start.
+REFUSAL_STATUS = {"loop-time": 2, "prose-lint": 2, "seam-probe": 2, "verify-task-io": 3}
+
+
+def handover(tool: str) -> dict:
+    """What TOOL's copy of the hand-over does: its two constants and `toml_module`, without the
+    docstring, with the tool's name in the refusal and its exit status (held against REFUSAL_STATUS)
+    put out of the way."""
+    tree = ast.parse(source(tool).read_text())
+    [function] = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "toml_module"]
+    if ast.get_docstring(function) is not None:
+        function.body = function.body[1:]
+    module = load(tool)
+    [leave] = [n.exc for n in ast.walk(function) if isinstance(n, ast.Raise)]
+    [status] = leave.args
+    assert eval(compile(ast.Expression(status), tool, "eval"), vars(module)) == REFUSAL_STATUS[tool], tool
+    leave.args = [ast.Constant("STATUS")]
+
+    class Same(ast.NodeTransformer):
+        def visit_Constant(self, node):
+            return ast.Constant(node.value.replace(f"{tool}: ", "TOOL: ")) \
+                if isinstance(node.value, str) else node
+
+    return {"NEWER_PYTHON": module.NEWER_PYTHON, "HANDOVER": module.HANDOVER,
+            "toml_module": ast.dump(Same().visit(function))}
+
+
+def test_the_copies_of_the_hand_over_do_the_same_and_name_the_floor():
+    assert TOML_TOOLS == tuple(t for t in TOOLS if "def toml_module(" in source(t).read_text())
+    first, *others = TOML_TOOLS
+    expected = handover(first)
+    for tool in others:
+        assert handover(tool) == expected, f"{tool}'s hand-over differs from {first}'s"
+    floor = tomllib.loads((ROOT / "dot_config" / "fleet" / "toolchain.toml").read_text())["python_floor"]
+    assert expected["NEWER_PYTHON"] == f".local/share/mise/installs/python/{floor}/bin/python3"
 
 
 # --- prose-lint's YAML ----------------------------------------------------------------------
