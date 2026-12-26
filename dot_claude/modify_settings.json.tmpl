@@ -152,7 +152,7 @@
 #
 # RETIRED ENV KEYS. The merge can only add, so a key dropped from this block stays in every live
 # file an earlier apply wrote. `retired_env` below names each such key once, and the merge removes
-# it from the live env: NX_SOCKET_DIR, replaced by the two keys above. The fragment may name its own
+# it from the live env: NX_SOCKET_DIR, replaced by NX_DAEMON and NX_ISOLATE_PLUGINS. The fragment may name its own
 # in "retiredEnv", for a key it once declared and has dropped. A retired key that any layer still
 # declares (the base or the fragment) is kept with its declared value: retiring is
 # cleanup of keys nothing declares, so a fragment cannot strip the base's own env.

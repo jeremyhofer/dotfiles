@@ -32,10 +32,11 @@ Entries are newest first.
 
 ## 2026-12-25 (`adr-lint` counts "Accepted, D1 to D9" as accepted)
 
-- A record whose status goes on after "Accepted", after a comma, a semicolon or a space, was not
-  counted as decided. `adr-lint` asked it for no review and no tracking entry.
-- It now does, so a run with `--review-floor` or `--floor` can refuse a record that passed before. Add
+- A record with a status such as "Accepted, D1 to D9" or "Living, D1 to D3" was not counted as
+  decided. `adr-lint` asked it for no review and no tracking entry.
+- It now does. A run with `--review-floor` or `--floor` can refuse a record that passed before. Add
   what the finding names to that record.
+- A "Living, D1 to D3" record now also gets the advisory Living contract findings.
 
 ## 2026-12-25 (Nx keeps no copy of its compiled file in /tmp for each worktree)
 
@@ -43,8 +44,10 @@ Entries are newest first.
   `/tmp/.nx`. Each new worktree added one, so `/tmp` could reach its limit.
 - `wt-bootstrap` now gives each install `NX_SKIP_NATIVE_FILE_CACHE=true`, and the base's Claude
   settings declare it in each session's `env`. Nx then loads the file from the checkout.
-- A running session keeps its old environment until it restarts.
-- The copies that stand need no deletion: the system's cleanup of `/tmp` removes them.
+- An ordinary running session takes the added `env` key without a restart. What a background session
+  does with an added key is not measured.
+- This entry asks for no deletion. How long an existing copy stays depends on how that system
+  cleans `/tmp`.
 
 ## 2026-12-25 (a first install merges the layer's Claude settings, and each apply checks them; ACTION for your own command that runs both applies)
 

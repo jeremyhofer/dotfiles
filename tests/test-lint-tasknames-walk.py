@@ -225,13 +225,20 @@ def real_nx(repo, **projects):
         (repo / "packages" / name).mkdir(parents=True)
         (repo / "packages" / name / "project.json").write_text(text)
     # Nx's own directories stay inside the workspace they serve, and no outer NX_ variable reaches it.
-    return lint_nx(repo, NX_DAEMON="false", NX_ISOLATE_PLUGINS="false",
+    return lint_nx(repo, NX_DAEMON="false", NX_ISOLATE_PLUGINS="false", NX_SKIP_NATIVE_FILE_CACHE="true",
                    NX_CACHE_DIRECTORY=str(repo / ".nx/cache"),
                    NX_WORKSPACE_DATA_DIRECTORY=str(repo / ".nx/workspace-data"))
 
 
 def project(name, target):
     return json.dumps({"name": name, "targets": {target: {"command": "true"}}})
+
+
+def test_real_nx_keeps_no_copy_of_its_compiled_file(repo, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **kwargs: seen.update(kwargs["env"]))
+    real_nx(repo, a=project("a", "test"))
+    assert seen.get("NX_SKIP_NATIVE_FILE_CACHE") == "true"
 
 
 def test_real_nx_a_bad_name_in_a_nested_project_json_is_refused(repo):

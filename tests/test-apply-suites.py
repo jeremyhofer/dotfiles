@@ -542,6 +542,11 @@ def test_pre_gives_nx_no_socket_to_open_and_the_runner_s_concurrency(rig):
     assert 1 <= int(env["NX_PARALLEL"]) <= 8
 
 
+def test_pre_has_nx_keep_no_copy_of_its_compiled_file(rig):
+    rig.run("pre", NX_SKIP_NATIVE_FILE_CACHE="")
+    assert rig.nx_calls()[0]["env"].get("NX_SKIP_NATIVE_FILE_CACHE") == "true"
+
+
 def test_pre_keeps_a_concurrency_the_caller_set(rig):
     rig.run("pre", NX_PARALLEL="2")
     assert rig.nx_calls()[0]["env"]["NX_PARALLEL"] == "2"

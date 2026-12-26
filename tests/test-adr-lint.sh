@@ -292,6 +292,24 @@ for st in "Accepted, D1 to D9" "Accepted; D2 is deferred" "Accepted in part"; do
   assert_has "'$st' counts as decided for the review" "[review]" "$(rf "$r")"
   assert_has "'$st' counts as decided for the tracker" "[tracking]" "$(run "$r" --floor 0079 --register "$reg")"
 done
+# the same for "Living", and a longer word that starts like it is another status
+for st in "Living, D1 to D3" "Living: D1" "Living in part"; do
+  r="$tmp/rv-qual"; rm -rf "$r"; bullet "$r" 0079 "$st"
+  assert_has "'$st' counts as decided for the review" "[review]" "$(rf "$r")"
+  assert_has "'$st' counts as decided for the tracker" "[tracking]" "$(run "$r" --floor 0079 --register "$reg")"
+  assert_has "'$st' owes the Living contract" "[living-contract]" "$(run "$r")"
+done
+r="$tmp/rv-stone"; bullet "$r" 0079 "Livingstone"
+assert_lacks "'Livingstone' owes no review" "[review]" "$(rf "$r")"
+assert_lacks "'Livingstone' owes no tracker" "[tracking]" "$(run "$r" --floor 0079 --register "$reg")"
+assert_lacks "'Livingstone' owes no Living contract" "[living-contract]" "$(run "$r")"
+assert_has "'Livingstone' is outside the vocabulary" "[status-vocabulary]" "$(run "$r")"
+for st in "Accepted: D1 to D9" "Accepted. D1"; do
+  r="$tmp/rv-punct"; rm -rf "$r"; bullet "$r" 0079 "$st"; index "$r" "| [0079](0079-a-decision.md) | A decision | Accepted |"
+  assert_lacks "an index saying Accepted agrees with '$st'" "[index-status]" "$(run "$r")"
+  index "$r" "| [0079](0079-a-decision.md) | A decision | Proposed |"
+  assert_has "an index saying Proposed still disagrees with '$st'" "[index-status]" "$(run "$r")"
+done
 r="$tmp/rv-qualidx"; bullet "$r" 0079 "Accepted, D1 to D9"; index "$r" "| [0079](0079-a-decision.md) | A decision | Accepted |"
 assert_lacks "an index saying Accepted agrees with 'Accepted, D1 to D9'" "[index-status]" "$(run "$r")"
 index "$r" "| [0079](0079-a-decision.md) | A decision | Proposed |"
