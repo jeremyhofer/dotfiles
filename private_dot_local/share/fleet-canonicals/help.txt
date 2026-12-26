@@ -128,7 +128,7 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     that root, is a symbolic link; its owner and mode are not looked at. The file is
                     looked at again right before `claude` starts. A dry run in a sandbox says it can't
                     check the owner of root's file there. A server in the file that runs a `command` (no
-                    `url`, no `type` other than stdio) has no program when that full path names no
+                    `type` other than stdio, with a `url` or not) has no program when that full path names no
                     file that can run, or when the file starts with `#!` and a full path that names
                     none (for `/usr/bin/env NAME`, only env is checked). The line names the server,
                     the `command` and the interpreter at fault, nothing else of either file.

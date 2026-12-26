@@ -525,8 +525,8 @@ that key follows a link.
 The message names the file and the fault, and quotes none of its content, since such a file can hold a token.
 
 **A server with no program.** A failed install can leave the file in place with no program behind it. So each
-server that runs a `command` is looked at. A server with a `url`, or a `type` other than `stdio`, is not
-checked, and nothing is said of it.
+server that runs a `command` is looked at. `type` alone decides which: a server whose `type` is there and
+isn't `stdio` is not checked, and nothing is said of it. A `url` changes nothing.
 
 - A `command` that is a full path must name a file that can run: not missing, not a folder, with execute
   permission. A `command` that is a bare name, a relative path or absent is left alone.

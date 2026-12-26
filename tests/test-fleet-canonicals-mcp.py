@@ -1291,9 +1291,9 @@ def test_a_live_process_of_a_later_row_refuses_too(fx, gate, form, dry):
         refused_running(r, proc)
 
 
-@pytest.mark.parametrize("more", [{"url": "https://example.invalid/mcp"}, {"type": "http"}, {"type": "sse"},
+@pytest.mark.parametrize("more", [{"type": "http"}, {"type": "sse"},
                                   {"type": "http", "url": "https://example.invalid/mcp"}])
-def test_a_server_that_runs_no_command_is_not_checked(fx, gate, running, form, more):
+def test_a_server_of_another_type_is_not_checked(fx, gate, running, form, more):
     servers = {"example": {"command": program(fx.T, "a missing file"), **more},
                "other": {"command": "/no/such/${EXAMPLE_HOME}/program", **more}}
     r = refresh_zeta(fx, gate, form, None, "--dry-run", listing=running[0], servers=servers)
@@ -1306,6 +1306,16 @@ def test_a_server_of_type_stdio_is_checked(fx, gate, running, form):
                      servers={"example": {"type": "stdio", "command": command}})
     refused_running(r, running[1])
     assert len(no_program_lines(r, command)) == 1, r
+
+
+def test_a_url_does_not_hide_the_command_of_a_server_with_no_type(fx, gate, running, form):
+    """`type` alone says what a server is. One with a `url` and no `command` has nothing to look at."""
+    command = program(fx.T, "a missing file")
+    r = refresh_zeta(fx, gate, form, None, "--dry-run", listing=running[0],
+                     servers={"example": {"command": command, "url": "https://example.invalid/mcp"},
+                              "remote": {"url": "https://example.invalid/mcp"}})
+    refused_running(r, running[1])
+    assert len(no_program_lines(r, command)) == 1 and "remote" not in r.out, r
 
 
 def test_a_dollar_sign_without_a_brace_is_part_of_the_path(fx, gate, running, form):

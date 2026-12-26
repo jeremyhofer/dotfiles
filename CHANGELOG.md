@@ -45,7 +45,7 @@ Entries are newest first.
 - `refresh` refuses such a server before it stops a running session. It names two ways on: repair the install,
   or `down`, a wait until `status` no longer shows the seat running, and then `up`. Every start says it in one
   line and starts the seat.
-- A server with a `url`, or a `type` other than `stdio`, is not checked.
+- A server whose `type` is there and isn't `stdio` is not checked. A `url` changes nothing.
 - A `command` is also not checked when it holds `${` or can't be read. The same holds when a look at it or at
   its interpreter is not allowed. `refresh` and every start say so and go on.
 

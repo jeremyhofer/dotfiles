@@ -6448,8 +6448,8 @@ def mcp_interpreter(command: str) -> str:
 
 
 def mcp_programs(path: str) -> list:
-    """(missing, line) for each server of the MCP server file PATH that runs a `command` (no `url`, and no
-    `type` other than stdio) and either has no program (missing True) or cannot be checked (False): only a
+    """(missing, line) for each server of the MCP server file PATH that runs a `command` (no `type` other
+    than stdio, whatever else it holds) and either has no program (missing True) or cannot be checked (False): only a
     file shown to be unable to run may refuse. No program: the `command` is a full path that names no file
     that can run, or its file starts with `#!` and a full path that names none. Not checked: the `command`
     holds `${`, since it is not the path that is run, or one of the two looks is not allowed. A line quotes
@@ -6464,7 +6464,7 @@ def mcp_programs(path: str) -> list:
         return text if text.isprintable() else ascii(text)
     lines = []
     for server, spec in servers:
-        if not isinstance(spec, dict) or "url" in spec or spec.get("type", "stdio") != "stdio":
+        if not isinstance(spec, dict) or spec.get("type", "stdio") != "stdio":
             continue
         command = spec.get("command")
         if not isinstance(command, str):
