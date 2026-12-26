@@ -30,6 +30,17 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-26 (no size of the standing stops file stops a start; nothing to do)
+
+Nothing to do after the apply. `fleet-canonicals` reads the file at each start.
+
+- A `standing-stops.md` over 16,000 bytes was not shown: every first prompt said that the stops could not
+  be read. It is now shown whole, and the output of the start has one warning line with the size.
+- A prompt is one argument of at most 131,071 bytes. Where it would be longer, it names the file's
+  path. It tells the session to read all of the file before any other work.
+- A missing, empty, unreadable or non-plain file, and one that is not UTF-8 or holds a NUL byte, is said
+  in the prompt as before.
+
 ## 2026-12-25 (nine tools start with the system's Python, not through `uv`; ACTION before the apply)
 
 `bing-webmaster`, `fleet-slot`, `fleet-wait`, `git-branch-gone`, `land`, `loop-time`, `prose-lint`,
@@ -73,6 +84,59 @@ with 2:
 
 `bing-webmaster`, `fleet-slot`, `fleet-wait`, `git-branch-gone` and `land` read no TOML and do not
 need Python 3.15.
+
+## 2026-12-25 (`adr-lint` counts "Accepted, D1 to D9" as accepted)
+
+- A record with a status such as "Accepted, D1 to D9" or "Living, D1 to D3" was not counted as
+  decided. `adr-lint` asked it for no review and no tracking entry.
+- It now does. A run with `--review-floor` or `--floor` can refuse a record that passed before. Add
+  what the finding names to that record.
+- A "Living, D1 to D3" record now also gets the advisory Living contract findings.
+
+## 2026-12-25 (Nx keeps no copy of its compiled file in /tmp for each worktree)
+
+- A package install in a new worktree left a copy of Nx's compiled file, about 27 MiB, in
+  `/tmp/.nx`. Each new worktree added one, so `/tmp` could reach its limit.
+- `wt-bootstrap` now gives each install `NX_SKIP_NATIVE_FILE_CACHE=true`, and the base's Claude
+  settings declare it in each session's `env`. Nx then loads the file from the checkout.
+- An ordinary running session takes the added `env` key without a restart. What a background session
+  does with an added key is not measured.
+- This entry asks for no deletion. How long an existing copy stays depends on how that system
+  cleans `/tmp`.
+
+## 2026-12-25 (no skill or message hands over a worktree removal; a finished worktree stays)
+
+Nothing to do after the apply. Leave a finished worktree where it is. Don't run a removal command for it, and
+don't delete its directory by hand.
+
+- A removal can start a program that the repository's config names, with your access. No safe route exists yet.
+- To free space, delete the ignored folders that a tool rebuilds, such as `node_modules`. Check each with
+  `git check-ignore` first. Where one is a link, delete the link, never its target.
+- A session no longer builds a removal list. The skills `working-in-worktrees`, `scratch-copies` and
+  `parking-and-handoff` say what it does instead.
+- `wt-fetch-base` no longer prints a removal command when it cannot fetch the base of a new worktree. The
+  worktree stays, and you create one under a new branch name once a remote can be reached.
+- `claude-worktree-hook` refuses the same commands. Its refusal of a removal now says that the worktree
+  stays, and why, and hands the removal to nobody.
+- `worktree-removable` says of a missing worktree that its folder is gone or was moved, and no longer names
+  `git worktree prune`. Pruning can lose the work of a worktree that was only moved.
+- The alias `wt done` is unchanged.
+
+## 2026-12-25 (`worktree-removable` prints no removal command, and runs nothing that a repository names; nothing to do)
+
+Nothing to do. An apply deploys `worktree-removable` and `repo-read` together, and the first needs the second.
+
+- **No removal command is printed.** `git worktree remove` and `wt remove` first read the worktree's status
+  with the repository's config, and can start a filter that it names. No option turns filters off. The list
+  still says which worktrees the rules would allow to go, each with a line that says why it has no command.
+- The tool asks through `repo-read`, which reads no config, hook or filter of the repository. Where
+  `repo-read` can't answer, the worktree is kept with the reason. That is so for a bare-container layout and
+  for a reftable repository, which it listed before.
+- A worktree whose index holds a submodule is now kept.
+- A file now reads as changed where only a setting or filter of the repository made it unchanged.
+  Examples are `core.autocrlf` and Git LFS.
+- `repo-read` has new questions: `changed --flags`, `changed --ignored` and `reflog DIR REF`.
+  `changed --each-file` also says on stderr when the index holds a submodule.
 
 ## 2026-12-25 (ACTION after the apply: see each configuration point at work)
 

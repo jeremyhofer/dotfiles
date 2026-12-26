@@ -33,6 +33,10 @@ MADE_UP = "ZZ_SMALL_ENV_MADE_UP"
 ASKED = "ZZ_SMALL_ENV_ASKED"
 FROM_MISE = "ZZ_SMALL_ENV_FROM_MISE"
 
+# For a child that imports from tests/: without it the child looks for bytecode in the checkout, where it may
+# write it, and where it reads what an earlier run left.
+BYTECODE = {k: os.environ[k] for k in ("PYTHONPYCACHEPREFIX",) if k in os.environ}
+
 # Writes what the command it stands for was given: the names, its HOME, and a few values this file
 # made up or the builder sets.
 PROBE = """\
@@ -76,7 +80,8 @@ def test_only_named_variables_reach_the_command(tmp_path):
     want = {"PATH", "TMPDIR", "HOME", "LANG", "LC_ALL", "USER", "SANDBOX_RUNTIME",
             "DOTFILES_SUITE_WORKERS", "SUITE_CPU_DIR", "FORCE_COLOR", "TERM", "UV_CACHE_DIR",
             "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE", "MISE_NO_ENV", "MISE_CEILING_PATHS", "MISE_OFFLINE",
-            "MISE_AUTO_INSTALL", "MISE_EXEC_AUTO_INSTALL", "MISE_NOT_FOUND_AUTO_INSTALL", "TMPPREFIX"}
+            "MISE_AUTO_INSTALL", "MISE_EXEC_AUTO_INSTALL", "MISE_NOT_FOUND_AUTO_INSTALL", "TMPPREFIX",
+            "NX_SKIP_NATIVE_FILE_CACHE"}
     assert sorted(names - want) == []
     assert sorted(want - names) == []
 
@@ -189,6 +194,12 @@ def test_zsh_writes_its_here_documents_under_tmpdir(tmp_path):
     assert "TMPPREFIX" not in small_env.build(env, tmp_path)
 
 
+def test_every_suite_keeps_no_copy_of_nx_s_compiled_file(tmp_path):
+    for env in (caller(tmp_path), caller(tmp_path, NX_SKIP_NATIVE_FILE_CACHE="false")):
+        given = small_env.build(env, tmp_path).get("NX_SKIP_NATIVE_FILE_CACHE")
+        assert given == "true"
+
+
 def test_only_the_known_locale_names_pass(tmp_path):
     locale = ["LC_" + n for n in ("ALL", "ADDRESS", "COLLATE", "CTYPE", "IDENTIFICATION", "MEASUREMENT",
                                   "MESSAGES", "MONETARY", "NAME", "NUMERIC", "PAPER", "TELEPHONE", "TIME")]
@@ -243,7 +254,7 @@ def test_a_suite_that_skips_for_an_asked_path_names_it(suite, case, name, needs)
     if any(shutil.which(t) is None for t in needs) or (needs == ("btrfs",) and sys.platform != "linux"):
         pytest.skip("this machine lacks what the case needs, and it skips for that first")
     env = {k: os.environ[k] for k in ("PATH", "TMPDIR", "HOME", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
-                                      "UV_OFFLINE") if k in os.environ}
+                                      "UV_OFFLINE") if k in os.environ} | BYTECODE
     env[name] = "/nonexistent/for-this-case"
     done = subprocess.run(["uv", "run", "--script", str(HERE / suite), "-k", case], env=env,
                           capture_output=True, text=True, timeout=120)
@@ -254,12 +265,12 @@ def test_a_suite_that_skips_for_an_asked_path_names_it(suite, case, name, needs)
 @pytest.mark.parametrize("command,needs", [
     (["uv", "run", "--script", "test-mise-installed.py"], ()),
     (["uv", "run", "--script", "test-mise-strict.py", "-k", "settings_are_strict"], ()),
-    (["sh", "test-wt-fetch-base.sh"], ("wt", "chezmoi"))])
+    (["sh", "test-wt-fetch-base.sh", "--only-if-plugin"], ("wt", "chezmoi"))])
 def test_a_suite_that_skips_for_want_of_the_home_names_it(tmp_path, command, needs):
     if any(shutil.which(t) is None for t in needs):
         pytest.skip("this machine lacks what the suite needs, and it skips for that first")
     env = {k: os.environ[k] for k in ("PATH", "TMPDIR", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
-                                      "UV_OFFLINE") if k in os.environ}
+                                      "UV_OFFLINE") if k in os.environ} | BYTECODE
     env["HOME"] = str(tmp_path)
     done = subprocess.run(command, cwd=HERE, env=env, capture_output=True, text=True, timeout=300)
     said = [line for line in done.stdout.splitlines() if "SKIP" in line]
@@ -308,7 +319,7 @@ def mirror_caller(tmp_path, **extra):
 
 def seed(tmp_path, env):
     return subprocess.run([sys.executable, str(HERE / "seed-uv-cache.py"), "--root", str(tmp_path / "tree")],
-                          env=env, capture_output=True, text=True, timeout=120)
+                          env=env | BYTECODE, capture_output=True, text=True, timeout=120)
 
 
 def run_offline(script, env):

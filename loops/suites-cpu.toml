@@ -21,4 +21,4 @@ runner = "nx"
 # The cache sits inside the workspace (ignored by the `.nx/` line of .gitignore): Nx 24.0.6 refuses one
 # under ~/.cache or $TMPDIR in a sandbox with UntrustedDataDirectoryError. A cold sample deletes it first.
 cold_prep = ["rm -rf .nx/suites-cpu-cache"]
-env = { NX_CACHE_DIRECTORY = ".nx/suites-cpu-cache", NX_DAEMON = "false", NX_TUI = "false", UV_OFFLINE = "1" }
+env = { NX_CACHE_DIRECTORY = ".nx/suites-cpu-cache", NX_DAEMON = "false", NX_TUI = "false", NX_SKIP_NATIVE_FILE_CACHE = "true", UV_OFFLINE = "1" }

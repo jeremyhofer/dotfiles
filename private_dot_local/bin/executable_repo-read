@@ -17,7 +17,17 @@ Usage:
       and upstream, ahead and behind by the local refs. Nothing is fetched.
   repo-read changed [--count] [--only tracked|untracked] [--each-file] DIR
       The changed and untracked paths, each ended by NUL, or their number. A rename is one entry, the
-      new path. An untracked folder is one entry, unless --each-file. Submodules are not looked at.
+      new path. An untracked folder is one entry, unless --each-file. Submodules are not looked at;
+      with --each-file, stderr says when the index holds one.
+  repo-read changed [--count] --flags DIR
+      The files that git status is told to pass over and that may hold an edit: each one marked
+      assume-unchanged, and each marked skip-worktree that is there.
+  repo-read changed [--count] --ignored DIR
+      The ignored files and folders, a folder that a pattern names as one entry.
+  repo-read reflog DIR REF
+      JSON: entries, the reflog of HEAD or of a ref under refs/, newest first, each [id, message, unix
+      time]; empty when there is no log. The log file is read, and no git command reads it: git would run
+      gpg.program for a signed commit. A repository in the reftable format has no such file: no answer.
   repo-read worktrees DIR
       JSON: default (the default branch) and worktrees, the main checkout first. Each has path, branch,
       bare, commit, date, and merged: whether its branch is in the default branch, null where it can't
@@ -422,10 +432,11 @@ def ask_head(r, _args):
     return got
 
 
-def ask_changed(r, args):
-    mode = "no" if args.only == "tracked" else "all" if args.each_file else "normal"
-    toks = r.tree("status", "--porcelain=v1", "-z", "--ignore-submodules=all", "--untracked-files=" + mode)[1].split(b"\0")
-    paths, i = [], 0
+def status_entries(r, mode, *more):
+    """[(two-letter code, path)] of git status, both as bytes. A rename is one entry, with the new path."""
+    toks = r.tree("status", "--porcelain=v1", "-z", "--ignore-submodules=all", "--untracked-files=" + mode,
+                  *more)[1].split(b"\0")
+    found, i = [], 0
     while i < len(toks):
         entry = toks[i]
         i += 1
@@ -433,9 +444,95 @@ def ask_changed(r, args):
             continue
         if b"R" in entry[:2] or b"C" in entry[:2]:
             i += 1                                          # the old path follows
-        if args.only != "untracked" or entry[:2] == b"??":
-            paths.append(entry[3:])
+        found.append((entry[:2], entry[3:]))
+    return found
+
+
+def ignored_entries(r):
+    """The ignored files and folders, as bytes. A folder that an ignore pattern names is one entry."""
+    return [path for code, path in status_entries(r, "all", "--ignored=matching", "--no-renames") if code == b"!!"]
+
+
+def flagged(r):
+    """The files that git status is told to pass over and that may hold an edit, as bytes: each one marked
+    assume-unchanged, and each marked skip-worktree that is there (a sparse checkout leaves those out)."""
+    found = []
+    for entry in r.tree("ls-files", "-v", "-z")[1].split(b"\0"):
+        tag, path = entry[:1], entry[2:]
+        if tag.islower() or (tag == b"S" and os.path.lexists(os.path.join(os.fsencode(r.top), path))):
+            found.append(path)
+    return found
+
+
+def submodules(r):
+    """The paths of the submodules that the index holds, as bytes."""
+    entries = r.tree("ls-files", "--stage", "-z")[1].split(b"\0")
+    return sorted({e.split(b"\t", 1)[1] for e in entries if e.startswith(b"160000 ")})
+
+
+def ask_changed(r, args):
+    if args.flags:
+        paths = flagged(r)
+    elif args.ignored:
+        paths = ignored_entries(r)
+    else:
+        mode = "no" if args.only == "tracked" else "all" if args.each_file else "normal"
+        paths = [path for code, path in status_entries(r, mode) if args.only != "untracked" or code == b"??"]
+        held = submodules(r) if args.each_file else []
+        if held:                                            # on stderr: the answer stays what it was
+            sys.stderr.buffer.write(b"repo-read: the index holds a submodule: %s\n" % b", ".join(held))
     sys.stdout.buffer.write(b"%d\n" % len(paths) if args.count else b"".join(p + b"\0" for p in paths))
+
+
+LOG_LINE = re.compile(rb"([0-9a-f]{40,64}) ([0-9a-f]{40,64}) .*> ([0-9]+) [+-][0-9]{4}(?:\t(.*))?\Z")
+
+
+def log_file(folder, parts):
+    """The bytes of the file that PARTS names below FOLDER, no link followed at any step; None when there is
+    none."""
+    held = []
+    try:
+        held.append(os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        for part in parts[:-1]:
+            held.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=held[-1]))
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=held[-1])
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise Problem("%s is not a regular file" % os.path.join(folder, *parts))
+            return fh.read()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Problem("cannot read %s: %s" % (os.path.join(folder, *parts), e.strerror))
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+def read_reflog(r, ref):
+    """[(id, message, unix time)] of REF, newest first, as `git log -g` lists it; [] when it has no log."""
+    parts = ref.split("/")
+    if ref != "HEAD" and (parts[0] != "refs" or len(parts) < 2 or any(p in ("", ".", "..") or p[:1] == "."
+                                                                       for p in parts)):
+        raise Problem("%r is not HEAD or a ref under refs/" % ref)
+    if os.path.isdir(os.path.join(r.common, "reftable")):
+        raise Problem("%s keeps its reflogs in the reftable format, which is not read" % r.common)
+    raw = log_file(r.dir if ref == "HEAD" else r.common, ["logs"] + parts)
+    found = []
+    for line in (raw or b"").split(b"\n"):
+        if not line:
+            continue
+        got = LOG_LINE.match(line)
+        if not got:
+            raise Problem("the reflog of %s has a line that is not an entry" % ref)
+        ident = got.group(2).decode()
+        if ident.strip("0"):                                # a deletion names no commit
+            found.append((ident, (got.group(4) or b"").decode("utf-8", "surrogateescape"), int(got.group(3))))
+    return found[::-1]
+
+
+def ask_reflog(r, args):
+    return {"entries": read_reflog(r, args.ref)}
 
 
 def listed_worktrees(r):
@@ -682,7 +779,7 @@ def main(argv):
                                   formatter_class=argparse.RawDescriptionHelpFormatter)
     subs = top.add_subparsers(dest="question", metavar="QUESTION", required=True)
     asks = {"head": ask_head, "changed": ask_changed, "worktrees": ask_worktrees, "commits": ask_commits,
-            "file": ask_file, "name": ask_name}
+            "file": ask_file, "name": ask_name, "reflog": ask_reflog}
     for name in asks:
         p = subs.add_parser(name, allow_abbrev=False)
         p.add_argument("--timeout", type=float, default=120.0, metavar="SECONDS")
@@ -690,6 +787,9 @@ def main(argv):
             p.add_argument("--count", action="store_true")
             p.add_argument("--only", choices=("tracked", "untracked"))
             p.add_argument("--each-file", action="store_true")
+            other = p.add_mutually_exclusive_group()
+            other.add_argument("--flags", action="store_true")
+            other.add_argument("--ignored", action="store_true")
         elif name == "commits":
             p.add_argument("--since", type=int, required=True, metavar="EPOCH")
             p.add_argument("--until", type=int, required=True, metavar="EPOCH")
@@ -698,12 +798,16 @@ def main(argv):
         elif name == "name":
             p.add_argument("--others", action="store_true")
         p.add_argument("dir", metavar="DIR")
+        if name == "reflog":
+            p.add_argument("ref", metavar="REF")
     paths = []
     if argv[:1] in (["file"], ["name"]) and "--" in argv:                 # argparse takes a PATH such as -x for an option
         at = argv.index("--")
         argv, paths = argv[:at], argv[at + 1:]
     args = top.parse_args(argv)
     args.paths = paths
+    if args.question == "changed" and (args.flags or args.ignored) and (args.only or args.each_file):
+        top.error("--flags and --ignored take no --only and no --each-file")
     if args.question == "file" and not paths:
         top.error("file needs -- and a PATH")
     if args.question == "name" and len(paths) != 1:

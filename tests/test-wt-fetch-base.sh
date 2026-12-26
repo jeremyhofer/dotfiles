@@ -12,6 +12,8 @@
 # fallback removed, the refusal removed.
 #
 # Needs worktrunk (`wt`) and chezmoi; SKIPs without either. Run: sh tests/test-wt-fetch-base.sh
+# With `--only-if-plugin`, under a HOME that holds no worktrunk plugin it prints the plugin check's SKIP
+# line and stops before it copies anything of the checkout; tests/test-small-env.py runs it so.
 #
 # It asks the runner for the caller's HOME (`env` line in tests/coverage.map) to find the worktrunk
 # plugin installed under it, whose hook one check runs. It reads that path first, copies the plugin
@@ -31,6 +33,7 @@ trap 'rm -rf "$T"' EXIT
 
 # The installed plugin, found under the caller's HOME before HOME moves.
 plugin_hooks=""
+no_plugin="  SKIP  no worktrunk Claude Code plugin under HOME/.claude/plugins (HOME is what this suite asks for)"
 for h in "${HOME:-/nonexistent}"/.claude/plugins/cache/worktrunk/worktrunk/*/hooks/hooks.json; do
   [ -f "$h" ] && plugin_hooks=$h
 done
@@ -41,6 +44,7 @@ if [ -n "$plugin_hooks" ]; then
     || { echo "FAIL: cannot copy the installed plugin"; exit 1; }
   plugin_hooks="$proot/hooks/hooks.json"
 fi
+if [ "${1:-}" = --only-if-plugin ] && [ -z "$plugin_hooks" ]; then echo "$no_plugin"; exit 0; fi
 mkdir -p "$T/home"
 HOME="$T/home"; export HOME
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
@@ -120,11 +124,6 @@ create "$C" w-mirror && [ "$(at "$C" w-mirror)" = "$(tip "$T/b/mirror.git" main)
   && ok "starts at the mirror's main" || no "fallback not used: $(cat "$T/err")"
 grep -q 'fetched from mirror' "$T/err" && ok "says it fell back" || no "fallback not reported: $(cat "$T/err")"
 
-echo "== a message that names a removal says a session does not run it =="
-grep -n 'remove it with' "$SCRIPT" >/dev/null \
-  && no "a message still tells its reader to run a removal" || ok "no message tells its reader to run a removal"
-grep -q "a session does not run" "$SCRIPT" && ok "the removal message says a session does not run it" || no "the removal message does not say a session does not run it"
-
 echo "== both unreachable: loud refusal, nothing created =="
 mv "$T/b/mirror.git" "$T/b/mirror.down"
 if create "$C" w-none; then no "creation succeeded with no remote reachable"; else ok "wt exits non-zero"; fi
@@ -152,7 +151,7 @@ grep -q "1 commit(s) not on origin" "$T/err" && ok "and names the commits it lac
 echo "== Claude Code's WorktreeCreate, through worktrunk's plugin, takes the same path =="
 # The plugin's own hook command, run verbatim from its installed hooks.json, as Claude Code runs it.
 if [ -z "$plugin_hooks" ]; then
-  echo "  SKIP  no worktrunk Claude Code plugin under HOME/.claude/plugins (HOME is what this suite asks for)"
+  echo "$no_plugin"
 elif ! command -v jq >/dev/null 2>&1; then
   echo "  SKIP  jq is not installed here"
 else
@@ -234,6 +233,16 @@ broken() { # <sed-script> <must-exist-fixed-string>
   cmp -s "$SCRIPT" "$T/broken-$counter" && no "broken copy is identical to the script (sed matched nothing): $1"
   use_script "$T/broken-$counter"
 }
+
+echo "== no remote once the worktree exists: the message hands over no removal =="
+fixture "$T/s"; C="$T/s/clone"
+create "$C" w-kept || no "fixture creation failed: $(cat "$T/err")"
+mv "$T/s/forge.git" "$T/s/forge.down"; mv "$T/s/mirror.git" "$T/s/mirror.down"
+(cd "$C/.worktrees/w-kept" && "$SCRIPT" pre-start main) >/dev/null 2>"$T/err"; rc=$?
+[ "$rc" = 1 ] && grep -q "could not fetch 'main'" "$T/err" && ok "says what is wrong" || no "no refusal (rc=$rc): $(cat "$T/err")"
+grep -q "Its worktree stays" "$T/err" && ok "says the worktree stays" || no "does not say the worktree stays: $(cat "$T/err")"
+grep -q "under a new branch name" "$T/err" && ok "says how to go on" || no "no way to go on: $(cat "$T/err")"
+grep -Eq 'worktree remove|wt remove' "$T/err" && no "hands over a removal command: $(cat "$T/err")" || ok "prints no removal command"
 
 echo "== RED: each guarantee fails when its code is removed =="
 fixture "$T/r1"; C="$T/r1/clone"
