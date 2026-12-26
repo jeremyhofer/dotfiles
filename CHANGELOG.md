@@ -41,7 +41,8 @@ Entries are newest first.
 - A server file is now looked at again right before `claude` starts. A refusal there leaves a `refresh` with its
   old session stopped.
 - A server with no program is now named. Its `command` is a full path to no file that can run. Or that file
-  starts with `#!` and a full path that names none. For `/usr/bin/env NAME`, only `env` is checked.
+  starts with `#!` and a full path that names none. For `/usr/bin/env NAME`, only `env` is checked. A link
+  that loops and a name too long name no file.
 - `refresh` refuses such a server before it stops a running session. It names two ways on: repair the install,
   or `down`, a wait until `status` no longer shows the seat running, and then `up`. Every start says it in one
   line and starts the seat.

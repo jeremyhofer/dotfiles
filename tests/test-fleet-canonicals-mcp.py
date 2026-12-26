@@ -1162,6 +1162,23 @@ def test_a_path_below_a_plain_file_names_no_program(fx, gate, running, form, whi
     assert len(no_program_lines(r, command)) == 1 and "not checked" not in r.out, r
 
 
+@pytest.mark.parametrize("fault", ["a link that points at itself", "a name too long"])
+@pytest.mark.parametrize("which", ["the command", "the interpreter"])
+def test_a_path_that_can_never_be_followed_names_no_program(fx, gate, running, form, which, fault):
+    """The look fails, and no repair of rights could make it succeed."""
+    if fault == "a name too long":
+        never = str(fx.T / ("n" * 300))
+    else:
+        never = str(fx.T / "example-loop")
+        os.symlink("example-loop", never)
+    folder = fx.T / "scripts"
+    folder.mkdir()
+    command = script(folder, "#!%s" % never) if which == "the interpreter" else never
+    r = refresh_zeta(fx, gate, form, command, "--dry-run", listing=running[0])
+    refused_running(r, running[1])
+    assert len(no_program_lines(r, command)) == 1 and "not checked" not in r.out, r
+
+
 @pytest.mark.parametrize("first_line", ["#!{good}", "#!{good} -u /no/such", "#!/usr/bin/env example-not-installed",
                                         "#!example-not-installed", "#!", "# {gone}", ""])
 def test_a_script_whose_interpreter_can_run_or_is_no_full_path_passes(fx, gate, running, form, first_line):

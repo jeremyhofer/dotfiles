@@ -6426,14 +6426,15 @@ def mcp_moved(name: str, path: str):
 
 def mcp_can_run(at: str):
     """True when AT names a file that can run, False when it is shown not to, None when this process is not
-    allowed to look, or the look fails some other way. Only "no such file", or a look that shows another kind
-    of file or no execute permission, is proof."""
+    allowed to look, or the look fails some other way. Only "no such file", a path that can never be followed
+    (links that loop, a name too long), or a look that shows another kind of file or no execute permission,
+    is proof."""
     try:
         st = os.stat(at)
     except (FileNotFoundError, NotADirectoryError, ValueError):     # ValueError: a NUL byte names no file
         return False
-    except OSError:
-        return None
+    except OSError as e:
+        return False if e.errno in (errno.ELOOP, errno.ENAMETOOLONG) else None
     return stat_mod.S_ISREG(st.st_mode) and os.access(at, os.X_OK)
 
 

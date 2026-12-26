@@ -529,7 +529,8 @@ server that runs a `command` is looked at. `type` alone decides which: a server 
 isn't `stdio` is not checked, and nothing is said of it. A `url` changes nothing.
 
 - A `command` that is a full path must name a file that can run: not missing, not a folder, with execute
-  permission. A `command` that is a bare name, a relative path or absent is left alone.
+  permission. A link that points at itself and a name too long for the system are no such file.
+  A `command` that is a bare name, a relative path or absent is left alone.
 - Where that file starts with `#!` and a full path, that path must name a file that can run too. So for
   `#!/usr/bin/env <name>` only `env` is checked, and `<name>` is not looked for.
 - A path that exists only on another machine is missing here, and `refresh` refuses it as missing.
@@ -537,8 +538,7 @@ isn't `stdio` is not checked, and nothing is said of it. A `url` changes nothing
 Some servers are not checked, since a refusal needs proof that a file cannot run:
 
 - the `command` holds `${`: the text in the file is not the path that is run;
-- the look at the `command` or at the interpreter is not allowed, or fails for another reason than "no such
-  file";
+- the look at the `command` or at the interpreter is not allowed, or fails in a way that proves nothing;
 - the `command` file can't be read, so its first line is unknown.
 
 `refresh`, its dry run and every start say so in one line for each such server, and go on. A sandbox can show a
