@@ -31,7 +31,7 @@ mkdir -p "$big" && echo "$big"
 Without that variable the name can differ at each call, so use the printed path.
 
 - **Name it for the session's `/tmp` root** (`$CLAUDE_CODE_TMPDIR`, a `c-*` directory, when a launcher
-  set one): `claude-scratch-hook` removes exactly that folder when the session ends.
+  set one). Where hooks run, `claude-scratch-hook` removes exactly that folder when the session ends.
 - **Delete what you put in it when the result is recorded.** Subagents share it. Deleting under `~/.cache/agent-scratch/` is
   allowed where a guard restricts `rm`; the rest of `~/.cache` is not scratch and stays protected.
 - **Never put it anywhere else under `~/.cache`**: nothing cleans an arbitrary folder there, and an

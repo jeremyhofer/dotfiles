@@ -1,7 +1,8 @@
 #!/bin/sh
 # chezmoi-safe-apply — guarded chezmoi apply for adopting a machine without clobbering uncaptured
 # config. Order: gate (adopt-audit) -> backup every would-change file -> show diff -> confirm ->
-# apply base, then overlay (overlay last so its overrides win on co-owned paths).
+# apply base, then overlay (overlay last so its overrides win on co-owned paths) -> check that the
+# live Claude settings hold what the overlay declares.
 #
 # REFUSES without a TTY: a silent, unattended overwrite is exactly what this guards against. Run it
 # interactively (from the base checkout); bootstrap-mac.sh calls it in place of a raw apply.
@@ -13,7 +14,7 @@ overlay() {
   chezmoi --config "$OCFG/chezmoi.toml" --source "$OSRC" \
     --persistent-state "$OCFG/chezmoistate.boltdb" --cache "$HOME/.cache/chezmoi/overlay" "$@"
 }
-have_overlay() { [ -f "$OCFG/chezmoi.toml" ] && [ -d "$OSRC" ] && overlay managed >/dev/null 2>&1; }
+have_overlay() { [ -f "$OCFG/chezmoi.toml" ] && [ -d "$OSRC" ]; }
 
 # 1. Gate — refuse if any uncaptured content would be clobbered.
 if ! sh "$HERE/adopt-audit"; then
@@ -22,14 +23,22 @@ if ! sh "$HERE/adopt-audit"; then
 fi
 
 # 2. Backup — snapshot every would-change target (dereferencing symlinks) before touching anything.
-changed_targets() {
-  chezmoi status 2>/dev/null | sed 's/^...//'
-  have_overlay && overlay status 2>/dev/null | sed 's/^...//'
+# A list that cannot be made is a refusal: a file left out of it would be overwritten with no backup.
+look() { # <name for the message> <command...>
+  what=$1; shift
+  said=$("$@") && return 0
+  echo "chezmoi-safe-apply: \`$what\` failed, so the files to back up are unknown. Nothing was applied." >&2
+  exit 1
 }
+look 'chezmoi status' chezmoi status; changed=$said
+if have_overlay; then
+  look 'chezmoi-overlay managed' overlay managed
+  look 'chezmoi-overlay status' overlay status; changed=$(printf '%s\n%s' "$changed" "$said")
+fi
 ts=$(date +%Y%m%d-%H%M%S)
 bkp="$HOME/.bootstrap-backups/$ts"
 backed=0
-changed_targets | sort -u | while IFS= read -r rel; do
+printf '%s\n' "$changed" | sed 's/^...//' | sort -u | while IFS= read -r rel; do
   [ -n "$rel" ] || continue
   src="$HOME/$rel"; [ -e "$src" ] || continue
   dst="$bkp/$rel"; mkdir -p "$(dirname "$dst")"
@@ -52,7 +61,27 @@ case "$ans" in
   *) echo "chezmoi-safe-apply: not applying."; exit 1 ;;
 esac
 
-# 4. Apply base, then overlay.
-chezmoi --no-pager apply
-if have_overlay; then overlay --no-pager apply; fi
+# 4. Apply base, then overlay. The base's own check of the Claude settings would stop this run before
+# the overlay's apply, which may carry the repair: DOTFILES_LAYER_FOLLOWS, set for that one command,
+# has it say what it found and pass. A base apply that fails for another reason still stops here.
+if have_overlay; then
+  DOTFILES_LAYER_FOLLOWS=1 chezmoi --no-pager apply
+else
+  chezmoi --no-pager apply
+fi
+
+# 5. Then check the settings. Where they still lack something (a layer with no trigger that merges its
+# fragment), merge once more; the last check decides the exit status. With no python3 there is no check,
+# and the base's apply has said so.
+settings() { python3 "$HERE/../tests/apply-suites.py" settings; }
+if have_overlay; then
+  overlay --no-pager apply
+  if command -v python3 >/dev/null 2>&1 && ! settings 2>/dev/null; then
+    chezmoi --no-pager apply "$HOME/.claude/settings.json" || true    # the check below decides
+    if ! settings; then
+      echo "chezmoi-safe-apply: both layers were applied, but the Claude settings are still short (above). Backups kept at $bkp" >&2
+      exit 1
+    fi
+  fi
+fi
 echo "chezmoi-safe-apply: done. (Backups kept at $bkp — prune once verified.)"

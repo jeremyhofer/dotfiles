@@ -54,22 +54,28 @@ generic machine.
 | `bootstrap-mac.sh` | runs `~/.dotlocal/bootstrap.d/*.sh` in order, after the apply | reports "core only" |
 | `~/.claude/CLAUDE.md` | imports `~/.dotlocal/claude/CLAUDE.md` last, unless the machine sets `startFileImport = false` | Claude Code skips the import; the start file stands alone |
 | `~/.claude/settings.json` | runs `~/.dotlocal/claude/settings-declared` for the domain's keys | the base's keys only |
-| Skills | each reads `~/.dotlocal/skills/<skill>.md` for the domain's specifics | the generic procedure |
+| Skills (`~/.dotlocal/skills/*.md`) | each reads `~/.dotlocal/skills/<skill>.md` for the domain's specifics | the generic procedure |
 | `skill-externals-sync` (after every apply) | `~/.dotlocal/skill-externals.yaml`: the domain's own pinned skills, fetched with git | only the base's skills and its public pinned ones |
 | `context-footprint` | `~/.dotlocal/context-budget`: the domain's token budget for the context every session loads | the default budget, 25000 |
 | `local-context-sync` | `~/.dotlocal/local-context/<path below home>/CLAUDE.local.md`: the whole text of a clone's private `CLAUDE.local.md` | no file is written |
 | `tests/test-mise-installed.py` (every apply, where mise is active) | `~/.dotlocal/mise/required-files`: files the domain's mise setup needs on each machine | nothing is required beyond the base's own checks |
 | `git-secret-scan` (every commit) | `~/.dotlocal/git-secret-scan/<project>/gitleaksignore`: fingerprints of findings allowed in one project, every worktree of it; `rule-allowances.json` beside it: rules switched off in named paths, each with a reason | only the repository's own allowances |
-| `leak-guard`, `hook-doctor` | `~/.dotlocal/git-leak-*`: the terms to keep out, the private push destinations, a probe token | the guard passes every commit; hook-doctor reports `NOT-CONFIGURED` |
+| `leak-guard`, `hook-doctor` | `~/.dotlocal/git-leak-markers` and `~/.dotlocal/git-leak-sensitive`: the terms to keep out; `~/.dotlocal/git-leak-policy`: the private push destinations, the mode, a probe token; `~/.dotlocal/git-leak-allow`: narrow exemptions | the guard passes every commit; hook-doctor reports `NOT-CONFIGURED` |
 | `fleet-canonicals` (every launch) | `~/.dotlocal/fleet-canonicals/launch.env`: variables exported into each session it starts, read only when not over SSH | launches carry only the environment the tool was run with |
+| `fleet-canonicals`, `fleet-slot` | `~/.config/fleet-canonicals/config`: handoff folders, the slot's arbiter, the request queue's keys | each key's default |
+| `sandbox-grants check` | `~/.dotlocal/sandbox-grants/skip`: folders that it does not open | every granted folder is walked |
 | `mise-fleet-trust` (at apply, where `miseActive` is set) | `~/.dotlocal/mise/miserc.extra.toml`: the domain's settings that mise reads only from its miserc, copied after the two lists the tool owns | the miserc holds only the two lists |
 | `fleet-decl` and its callers | the repository manifest, `~/Devel/mani.yaml` (or `$FLEET_RECORD`); schema in [`fleet-manifest.md`](fleet-manifest.md) | callers that need it refuse; the others skip their per-repository step |
-| Templates | chezmoi data: `domain`, `overlayRepo`, `dpi` (Linux), `skipSkills`, `postApplySkip`, and the switches `machineSnapshot`, `devTls`, `miseActive`, `claudeWorktrees`, `toolchainFloor`, `alacrittyConfig`, `imageBump`, `trustCheck`, `installFoundation` | the first three are prompted at `chezmoi init` (no template decides anything by `domain`); the rest are never prompted and are set by editing the generated config: the two lists default to empty, the first five switches to false and the last four to true ([private-layer.md](private-layer.md#machine-data-chezmoi-data)) |
+| `fleet-canonicals` | the manifest's `canonical` entries that name this machine | no seat runs here |
+| Templates | chezmoi data: `domain`, `overlayRepo`, `dpi` (Linux), `skipSkills`, `postApplySkip`, and the switches `machineSnapshot`, `devTls`, `miseActive`, `claudeWorktrees`, `toolchainFloor`, `claudeHooks`, `alacrittyConfig`, `imageBump`, `trustCheck`, `installFoundation`, `sopsSecrets`, `slowSuiteCheck`, `nightlyAudit`, `miseStrict`. For the start file: `startFileGoal`, `startFileDecisionsDir`, `startFileOwnReposDir`, `startFileMemoryOff`, `startFileSkip`, `startFileImport` | `domain`, `overlayRepo` and `dpi` are prompted at `chezmoi init` (no template decides anything by `domain`). The rest are never prompted. Set them in the generated config. Empty by default: `skipSkills`, `postApplySkip`, `startFileSkip`, `startFileGoal`, `startFileDecisionsDir`, `startFileOwnReposDir`. False by default: `machineSnapshot`, `devTls`, `miseActive`, `claudeWorktrees`, `toolchainFloor`, `nightlyAudit`, `miseStrict`, `startFileMemoryOff`. True by default: `claudeHooks`, `alacrittyConfig`, `imageBump`, `trustCheck`, `installFoundation`, `sopsSecrets`, `slowSuiteCheck`, `startFileImport` ([private-layer.md](private-layer.md#machine-data-chezmoi-data)) |
 | Many tools | an environment variable with a documented default (`CLAUDE_SETTINGS_FRAGMENT`, `HOOK_DOCTOR_*`, `MEMORY_DOCTOR_*`, `SOPS_KEY_LOADER_*`, …) | the default |
 
-Four kinds, then: a **fragment file** under `~/.dotlocal/`, **chezmoi data**, the **repository
-manifest** read through `fleet-decl`, and an **environment variable** with a default. Adding a seam
-means picking one of these four, so a domain's layer always knows where to look.
+Five kinds, then. A **fragment file** is under `~/.dotlocal/`. **Chezmoi data** is in the generated
+config. The **repository manifest** is read through `fleet-decl`. An **environment variable** has a
+default. **A tool's own file** is under `~/.config/`.
+
+Adding a seam means picking one of these five, so a domain's layer always
+knows where to look.
 
 ## What an apply does
 
@@ -79,7 +85,8 @@ means picking one of these four, so a domain's layer always knows where to look.
    apply if a tool marked REQUIRED in the `Brewfile` is missing. Then `setup/preserve-claude-md`
    copies a hand-kept `~/.claude/CLAUDE.md` aside to `CLAUDE.md.before-base` before the base first
    replaces it, and, where `miseActive` is set and mise is installed, mise's state directory is
-   created at mode 700.
+   created at mode 700. The private layer's `~/.dotlocal` is also deployed here, so that the merge
+   below finds its settings fragment. That needs `overlayRepo` set and no fragment deployed yet.
 2. **The files**: plain files are copied, `.tmpl` files rendered with chezmoi data, and
    `dot_claude/modify_settings.json.tmpl` merges into `~/.claude/settings.json` rather than replacing it
    (below). Third-party content (oh-my-zsh, tmux's plugin manager, a pinned agent skill) comes from
@@ -107,7 +114,7 @@ the pre-push hook is a floor against pushing a private key or the private layer'
 suites run around an apply through Nx too. Every one of these starts each suite in a small environment
 that `tests/small_env.py` builds: a named list of the caller's variables and a `HOME` of its own. The
 generated chezmoi config carries a `hooks.apply.pre` that runs `tests/pre-apply.sh` (the fast tier and the slow suites declared `critical`, replayed from Nx's cache where their inputs did not change; a failure aborts the apply) and a
-`hooks.apply.post` that runs `tests/post-apply.sh` (the other slow suites, uncached, in the background; it alerts on a failure). So an apply needs the Node version the repository pins: `[tools] node` in
+`hooks.apply.post` that runs `tests/post-apply.sh` (the other slow suites, uncached, in the background; it alerts on a failure). The same hook first exits non-zero where `~/.claude/settings.json` lacks what the layer's fragment declares. It passes where `DOTFILES_LAYER_FOLLOWS=1` says that the layer's apply follows. So an apply needs the Node version the repository pins: `[tools] node` in
 `mise.toml` (a `.nvmrc` beside it, if one is ever added back, must agree). It runs through
 `mise exec` where mise is active (`DOTFILES_MISE_SHIMS` set) and `mise` is on `PATH`, else through
 `fnm exec`, else a `node` on `PATH` of the pin's major; nothing is installed on the apply path.
@@ -120,7 +127,8 @@ how the after-apply run ended; a private layer's own apply hooks may append to t
 then `chezmoi apply`. It runs at every command that reads the source state and acts only on `update`
 (`CHEZMOI_COMMAND`).
 
-The private layer is applied separately, with `chezmoi-overlay apply`. When a change moves a file
+The private layer is applied separately, with `chezmoi-overlay apply`, and `chezmoi apply
+~/.claude/settings.json` then checks the merged settings. When a change moves a file
 from one layer to the other, the `CHANGELOG.md` entry says which to apply first.
 
 ## What lands where
@@ -155,9 +163,9 @@ A repository with no `.githooks/<event>` or `.husky/<event>` gets nothing from `
 
 **Known edge:** for a repository that has a `.githooks/<event>` or `.husky/<event>` file not already
 run by husky itself, `run-repo-gates` asks the fleet manifest (`~/Devel/mani.yaml`) whether to run it.
-A repository not listed there is skipped with a one-line note. A machine with no manifest at all is
-treated as an unreadable manifest, and the commit is refused (to be fixed: an absent manifest should
-mean "nothing declared").
+A repository not listed there is skipped with a one-line note, and so is every repository on a machine
+with no manifest. A manifest that is there and cannot be read refuses the commit
+([`fleet-manifest.md`](fleet-manifest.md)).
 
 #### Switching a hook off
 
@@ -240,7 +248,7 @@ flowchart LR
   log -- no --> push
   entry --> push["Push"]
   push --> pull["Each machine pulls,<br/>reads the changelog"]
-  pull --> apply["chezmoi-overlay apply<br/>chezmoi apply<br/>(the gate first)"]
+  pull --> apply["chezmoi apply (the gate first)<br/>chezmoi-overlay apply<br/>chezmoi apply ~/.claude/settings.json"]
   apply --> doctor["overlay-doctor<br/>hook-doctor"]
 ```
 

@@ -64,6 +64,336 @@ Nothing to do. An apply deploys `worktree-removable` and `repo-read` together, a
 - `repo-read` has new questions: `changed --flags`, `changed --ignored` and `reflog DIR REF`.
   `changed --each-file` also says on stderr when the index holds a submodule.
 
+## 2026-12-25 (ACTION after the apply: see each configuration point at work)
+
+The reference page for a private layer has a new part,
+[Seeing each point at work](docs/reference/private-layer.md#seeing-each-point-at-work). It gives one
+check for each of 21 configuration points of the base. Each says what the check shows when the point
+works and when it is empty.
+
+**ACTION**, after the apply, on each adopted machine: run the four blocks and the small tries of that
+part. Ask a new session its two questions. Compare each result with its entry. Some outputs are
+private, and the part says which.
+
+## 2026-12-25 (a first install merges the layer's Claude settings, and each apply checks them; ACTION for your own command that runs both applies)
+
+- `chezmoi init` on a Linux machine with no config stopped at `map has no entry for key "dpi"`. It no
+  longer does.
+- A first install left the layer's sandbox settings, grants and denies out of
+  `~/.claude/settings.json`, and exited 0. The layer's `~/.dotlocal` is now deployed before the base's
+  files, by `run_once_before_deploy-layer-fragment.sh`. A first install prints one expected line:
+  `merge-claude-settings: re-applying ~/.claude/settings.json failed`. The script says so before it.
+- That script runs once on an adopted machine. It does nothing where the fragment is deployed, or
+  where the layer holds none. It keeps an overlay config that exists, and runs no `run_` script of
+  the layer.
+- **Every `chezmoi apply`, even of one other file, now exits non-zero** while the live settings lack
+  what the fragment declares. That is part of its `sandbox`, `permissions` or `ensureAllow`, or all of
+  it where the merge can't use the fragment. The message says
+  `the private layer's settings are NOT MERGED`.
+
+- Run `chezmoi apply ~/.claude/settings.json` and read what it says. Where that command alone can't
+  mend it, the message says what to repair first. It can be a fragment that fails, a key of the wrong
+  type, a value that the merge refuses, or a missing `jq`.
+  After a repair in the layer, run `chezmoi-overlay apply` and then the settings apply.
+  On a machine in use, that apply removes an entry added by hand to a list that a layer declares.
+  First take the steps at "On a machine in use" in `docs/reference/private-layer.md`.
+- **No fragment stops the settings merge any more.** One that the merge can't use is skipped as a
+  failing one is. The live grants, denies and hooks stay, and the line names the key. That covers a
+  string at `ensureAllow` or `hooks`, and a value that would have replaced live grants without an error.
+  A deny value that can't be checked no longer refuses the merge.
+- `setup/adopt-audit` and `setup/chezmoi-safe-apply` refuse where `chezmoi status` or `managed` fails,
+  for either layer. On a machine in use, the gate can refuse `~/.claude/settings.json`. It then says to
+  save a copy of the file, read `chezmoi diff ~/.claude/settings.json`, and run
+  `chezmoi apply ~/.claude/settings.json`. That apply removes an entry added by hand to a list that a
+  layer declares. Exit 1 is expected while a broken fragment is deployed. Then run
+  `setup/chezmoi-safe-apply` again.
+- The layer's apply hooks run in the early deploy, before the base's tools exist.
+
+- With no `python3` nothing is checked. The apply says so in one line, and its exit status stays as
+  it was.
+- The routes that apply both layers now end with `chezmoi apply ~/.claude/settings.json`.
+  `setup/chezmoi-safe-apply` carries a repaired fragment through in one run.
+- So that it can, the gate `setup/adopt-audit` now passes `~/.dotlocal/claude/settings-declared` where
+  its bytes are what was there after the layer's last apply. It still refuses a changed byte, a link, a
+  file reached through a linked folder, and a file with no readable record. It refuses a fragment whose
+  source is a `create_` or `modify_` file. It compares contents, not modes, as before.
+- ACTION if a command of your own runs both applies. A broken fragment fails the base's apply before
+  the layer's apply can bring the repair. Do what `setup/chezmoi-safe-apply` does. Run the
+  base's apply as `DOTFILES_LAYER_FOLLOWS=1 chezmoi apply`, then the layer's. Then run
+  `python3 "$(chezmoi source-path)/tests/apply-suites.py" settings`. Where that fails, run
+  `chezmoi apply ~/.claude/settings.json`, run the check again, and exit with its status.
+
+## 2026-12-25 (`overlay-doctor` reports a trigger that includes a missing file, and `fleet-canonicals up` words four lines anew; ACTION where the doctor says so, and for a script that reads `up --dry-run`)
+
+- **`overlay-doctor` has a new `MISSING` line:** `<trigger> includes <file>, which this layer does not
+  have`. chezmoi can't render such a trigger, so the apply stops there. `--triggers`, and a commit gate
+  that runs it, fail on it too. It leaves alone an include inside an `if`, `with` or `range` block. It
+  also leaves a path built from data, and a template that `.chezmoiignore` keeps from deploying.
+- ACTION if it names one of your triggers: add the file, or delete the line that includes it. The
+  skeleton's worktrunk and mise triggers now read `none` for an optional file that is absent.
+- `overlay-doctor` also reports an `ensure-keys` that still has its `FIXME(overlay-doctor)` line, where
+  `gpgsign = true`. The skeleton now ships a stub, and `docs/reference/private-layer.md` says what the
+  script does. One that you wrote yourself still passes. The doctor reads `gitconfig.tmpl` too.
+- **`fleet-canonicals up --dry-run` ends with `would start <n>`,** not `started <n>`. It ends with
+  `started 0` when nothing would start. ACTION if a script of yours reads that line: change it.
+- A dry run of `up`, `refresh` or `init --up` prints `background isolation <value>` where the record sets
+  `canonicalBgIsolation`.
+- The refusal for a missing or old session snapshot names `fleet-canonicals snapshot`, beside the timer.
+- The refusal for a seat with no handoff also names `init --handoff <kickoff> <name>`, unless the seat has
+  a transcript.
+
+## 2026-12-25
+
+### Catching up from 2026-12-14 in one pass: every ACTION through 2026-12-25, in order
+
+#### The words used here
+
+- **Seat:** a long-running named Claude session that `fleet-canonicals` starts. **Fleet record:** the file `~/Devel/mani.yaml`, which lists the projects and their seats. A machine may have neither.
+- **Private layer:** this machine's own dotfiles repository, applied by `chezmoi-overlay`. **Settings fragment:** its script `~/.dotlocal/claude/settings-declared`, which adds to the Claude settings.
+- **Handoff:** what a seat writes for its next session. `fleet-canonicals stage` checks it, `place` commits it, and `refresh` starts the next session on it.
+- **`asks`:** the tool that keeps the seats' questions to the user, and the answers.
+
+#### Part 1. Look, and change nothing
+
+The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output can name private paths, so it stays on that machine.
+
+1. **Ask the user first: is there a folder that sessions must not look into?** Step 3 searches the projects, and step 5 the home folder, so wait for the answer. A path under `denyRead` in step 2's output is one too.
+2. Run this block. It reads fixed places only.
+
+   ```sh
+   sh <<'EOF'
+   b="$HOME/.local/share/chezmoi"
+   echo "== 1 the last apply of each layer"; "$HOME/.local/bin/apply-status" | grep -E 'deployed head|^(base|overlay)'
+   echo "== 2 the administrator's rules: files"
+   d="/Library/Application Support/ClaudeCode"; k='{allowManagedHooksOnly, allowManagedPermissionRulesOnly, managedSourcesBehavior, sandbox}'
+   for f in "$d/managed-settings.json" "$d/managed-settings.d"/*.json; do [ -f "$f" ] && { echo "$f"; jq "$k" "$f"; }; done
+   echo "== 2 the administrator's rules: a profile"
+   for x in allowManagedHooksOnly allowManagedPermissionRulesOnly managedSourcesBehavior sandbox; do printf '%s: ' "$x"; defaults read com.anthropic.claudecode "$x" 2>/dev/null || echo "not set"; done
+   echo "== 3 what the private layer deploys"; o=$(chezmoi-overlay source-path 2>/dev/null) && chezmoi-overlay managed || echo "no private layer"
+   echo "== 4 retired names in it"
+   [ -z "$o" ] || grep -rnIE --exclude-dir=.git --exclude-dir=.claude --exclude-dir=node_modules 'kbDomain|canonicalContext|config/kb|KB_ROOT|fleet-repo link|kb-tier0|claude-dispatch-hook|promote--|claude/standards|Supersedes|worktree remove|wt remove|AUTOCOMPACT|context-cap-percent|apply-suites|scheduled_tasks|git-leak-sensitive|commit-gate' "$o"
+   echo "== 5 what its settings fragment declares"; grep -nE 'denyRead|"?deny"?:|excludedCommands|"?sandbox"?:|hooks|park' "$HOME/.dotlocal/claude/settings-declared" 2>/dev/null || echo "none"
+   echo "== 6 the fleet record"; grep -nE 'canonical(Role|Data|Writes|Context|Duties)?:|kbDomain|liveDataPaths' "$HOME/Devel/mani.yaml" 2>/dev/null || echo "no fleet record at ~/Devel/mani.yaml, or no seat in it"
+   echo "== 7 the fleet config"; grep -vE '^[[:space:]]*(#|$)' "$HOME/.config/fleet-canonicals/config" 2>/dev/null || echo "none"
+   echo "== 8 the nested-data guard, from the pulled source"; python3 "$b/tests/apply-suites.py" nested-data; echo "exit $?, and 0 with no line above is clean"
+   echo "== 9 tools"; for t in uv python3 vale jq yq; do printf '%s: ' "$t"; command -v "$t" || echo "missing"; done; python3 --version
+   EOF
+   ```
+
+   - Under 1, "deployed head" is the commit to note, for each layer. The base's checkout is already newer, so its `git log` doesn't show it.
+   - This section fits a base whose deployed head is a commit dated before 2026-12-14. First read any entries between that commit and 2026-12-14. If the commit is dated 2026-12-14 or later, skip this section and read the entries after your commit.
+   - Under 8, a line names a worktree or clone that holds chezmoi data. The apply is refused until it has moved.
+   - Under 9, Python must be 3.11 or newer for the `pre-commit` rebuild. The new Brewfile brings `uv` and Vale.
+3. Search the projects, in the folder that holds them. Set `root` to it. Give each kept-out folder as a full path in `skip1` and `skip2`, or leave them empty. For a third, add one more `-o -path` with its path.
+
+   ```sh
+   sh <<'EOF'
+   root="$HOME/Devel"; skip1=""; skip2=""
+   look() { find "$root" -maxdepth 5 \( -name node_modules -o -name .git -o -name .nx -o -name dist -o -name worktrees -o -name .worktrees -o -path "${skip1:-/none}" -o -path "${skip2:-/none}" \) -prune -o -type f "$@"; }
+   echo "== projects that use pre-commit"; look -name .pre-commit-config.yaml -print
+   echo "== scripts that run the old Nx reset"
+   look \( -name '*.sh' -o -name '*.json' -o -name '*.y*ml' -o -name '*.toml' -o -name justfile -o -name Makefile \) -exec grep -lF 'nx reset --onlyWorkspaceData' {} +
+   echo "end"
+   EOF
+   ```
+
+   It looks five folders deep and only in the file types named. A script in another place isn't found.
+4. Ask the user to type `/status` in a session, and to read out the line "Setting sources". It names the managed source in force: `(remote)`, `(plist)`, `(file)`, `(drop-ins)` or `(file + drop-ins)`. By default only the highest one counts, in that order. Rules that come from a server, `(remote)`, don't show in step 2. For those, ask the user, or the administrator, for the two `allowManaged…Only` keys.
+   - `allowManagedHooksOnly` true: no personal hook runs. Part 2 then sets `claudeHooks` to false.
+   - `allowManagedPermissionRulesOnly` true: the user's own allow, ask and deny rules don't count, the base's deny rules among them. Skip part 3, step 10.
+5. Ask the user to run the `kb` listing of the entry of 2026-12-18, in their own terminal. It searches the home folder and prints private paths. If there is a kept-out folder, add it to that script's `-prune` lists first.
+6. Read `git -C ~/.local/share/chezmoi log --oneline -- CHANGELOG.md`, and each entry that stands above this section in the file. The newest is at the top. Add each ACTION to the list.
+7. Report what the user decides and what blocks. Report which steps of parts 2 to 4 don't apply here, each with its reason.
+
+#### Part 2. Prepare, in the private layer
+
+Where there is no private layer, do step 1 and go to part 3.
+
+1. **Before anything changes, the user saves what Git can't give back,** in a terminal. Right: the last line is "saved".
+
+   ```sh
+   keep=~/dotfiles-before; mkdir -m 700 "$keep" && ( cd ~ && : > "$keep/list" &&
+     for f in .claude/settings.json .claude/agents .config/chezmoi/chezmoi.toml .config/chezmoi/overlay/chezmoi.toml .config/fleet-canonicals/config .config/kb/config.toml Devel/mani.yaml; do
+       if [ -e "$f" ]; then printf '%s\n' "$f" >> "$keep/list"; fi
+     done
+     tar -cf "$keep/files.tar" -T "$keep/list" &&
+     cp -p ~/.local/share/chezmoi/CHANGELOG.md "$keep/" && ~/.local/bin/apply-status > "$keep/apply-status.txt" ) && echo saved
+   ```
+
+   - If the folder exists already and "saved" was printed for it, go on. The first copy is the good one, so don't save again.
+   - If the folder exists and "saved" never printed, give the folder another name and run the block again.
+2. Make a branch in the private layer's checkout, `~/.local/share/chezmoi-overlay`. Make only the changes that part 1's output calls for:
+   - **A folder is kept out:** the skip file for the grants check, one path on a line (2026-12-22, "sandbox-grants check skips the folders a domain lists").
+   - **`kbDomain`, `canonicalContext`, `KB_ROOT` or `fleet-repo link` under 3, 4 or 6:** the seats move off `kb`, and each gets a role and a duties file (2026-12-18). `canonicalDefaults:` may hold the values that all seats share.
+   - **`claude/standards` under 4, or a private `~/.dotlocal/claude/CLAUDE.md`:** take out what the start file, the base's rules for every session, says already (2026-12-17). Note its `startFile*` values for part 3, step 3.
+   - **Always:** the refusal of `chezmoi-overlay update` in the layer's config template (2026-12-22).
+   - **Denies, `worktree remove`, `wt remove` or `AUTOCOMPACT` under 4 or 5:** the fragment keeps only its own denies. It loses each row for removing a worktree, and the old compaction key and `context-cap-percent` file (2026-12-22, 12-19 and 12-20).
+   - **Only managed hooks run (part 1, step 4):** the layer leaves out its own hooks. The switch `claudeHooks` itself is set in part 3, step 3 (2026-12-25, the entry on `claudeHooks`).
+   - **Personal hooks run, and `promote--`, `park` or `claude-dispatch-hook` shows under 4 or 5:** the hook changes of 2026-12-16, 12-17, 12-21 and 12-24.
+   - **`apply-suites` or `scheduled_tasks` under 4:** the layer has its own apply wrapper. Bring its data guard and its list of placeholder names to the base's current text, once (2026-12-20, 12-21 and 12-22).
+   - **Seats keep handoffs (under 7):** `handoffs-repo` and `person-name` in the fleet config (2026-12-23 and 12-24). `Supersedes` leaves the private skill text (2026-12-22).
+   - **Seats are to refresh themselves, with no other seat to do it:** `allow-self-refresh = true` in the fleet config. Leave `never-touch =` empty there if a seat has the director's role. **Only the user decides this, since it lets a session do more than before.** Ask for a typed yes. Without it, the user runs each refresh in a terminal.
+   - **`git-leak-sensitive` under 4:** each person's name that must not be published (2026-12-21).
+   - **`commit-gate` under 4:** the gate's installer runs again (2026-12-22).
+   - **A private package registry needs a token:** the file `registry-env` (2026-12-22).
+3. Show the user the whole diff. When the user says yes, commit it, and fast-forward the layer's `main` to it. Part 3 applies `main`.
+
+#### Part 3. The apply
+
+The user runs each command, in a terminal and not in a session. The session gives one step at a time.
+
+1. Park or close every other session. An apply replaces tools that they use.
+2. Pull the base once more: `git -C ~/.local/share/chezmoi pull --ff-only`. If it brings a changelog entry marked ACTION above this section, read that first.
+3. Make both configs again: `chezmoi init`, then `chezmoi-overlay init`. Put the `startFile*` values, and `claudeHooks = false` where only managed hooks run, under `[data]` in `~/.config/chezmoi/chezmoi.toml`. Then run `chezmoi init` once more. Right: the file keeps the values.
+4. `brew bundle --file ~/.local/share/chezmoi/Brewfile`. Right: it ends with "complete". Then open a new terminal.
+5. Only if a folder is kept out: `chezmoi-overlay apply ~/.dotlocal/sandbox-grants/skip`, for that one file. Until steps 7 and 8 are done, run neither `sandbox-grants check` nor `overlay-doctor` without `--machine`. The tools installed until then would open the folder.
+6. Check from the pulled source:
+
+   ```sh
+   ~/.local/share/chezmoi/private_dot_local/bin/executable_fleet-decl --check
+   sh ~/.local/share/chezmoi/setup/overlay-doctor --machine
+   ```
+
+   Right: the first says "record is clean", or that there is no record. The second prints no `CONFLICT`. Only if no folder is kept out, run this too, with the same right result:
+
+   ```sh
+   sh ~/.local/share/chezmoi/setup/overlay-doctor
+   ```
+
+   Mend each `CONFLICT` in the private layer before the apply.
+7. `chezmoi diff`, then `chezmoi apply`. In the diff, look for a file of the user's own that would be replaced. If there is one, here or in step 8's diff, copy it into `~/dotfiles-before` before the apply. Right: `apply-status` says `deployed` for `base`. The suites that run afterwards end with `post-pass` some minutes after that.
+8. `chezmoi-overlay diff`, then `chezmoi-overlay apply`. Right: `deployed` for `overlay`. Then run `chezmoi apply ~/.claude/settings.json`, and read what it says. Right: it ends with exit 0.
+9. `sh ~/.local/share/chezmoi/setup/overlay-doctor`. Right: exit 0, and no `CONFLICT`.
+10. Only where a project uses `pre-commit`: the rebuild of its hook folder, in the order of the entry of 2026-12-22. It downloads about 0.6 GB. **Skip it where part 1, step 4 showed `allowManagedPermissionRulesOnly` true.** The base's deny rules don't count there, so the tool would report a protection that isn't there.
+11. Restart the Claude daemon, at the machine and not over SSH: `claude daemon stop --any`. Then start a session in `~/.local/share/chezmoi`, and paste:
+
+   ```text
+   Read CHANGELOG.md, the section "Catching up from 2026-12-14 in one pass". Parts 1 to 3 are done. Do part 4.
+   ```
+
+#### Part 4. The check
+
+The session reports each as works, doesn't work, or can't tell.
+
+1. The user runs `claude-context-probe`, and then `claude-context-probe --fleet`, in a terminal. Right: the start file, the skills and the settings load. Where only managed hooks run, a hook that didn't run is right.
+2. `sandbox-grants check`. Right: no finding. A change to a grant is the user's to say.
+3. The `kb` listing once more. Right: no use is left.
+4. One commit in a repository of the user's own. Right: its checks run and it goes through, also where there is no fleet record.
+5. One seat starts, stages a handoff, is placed, and is refreshed. Right: the next session names that handoff, and the commit's message names the seat. Where `allow-self-refresh` is on, the seat asks for this refresh itself. Leave it open in no terminal then: what happens to an open one is not measured. If the old session comes back instead of a new one, turn the setting off.
+6. One seat asks a question with `asks add`. The user answers in that session. Right: `asks show` gives the answer back.
+
+#### Going back
+
+The user runs each command, steps 1 to 6 in one terminal, with every Claude session closed. A session can't: it may not write the settings file. Read this from `~/dotfiles-before/CHANGELOG.md`, since step 3 takes the newer changelog away.
+
+When to go back, and when not:
+
+- If the apply was refused before it wrote anything, there is nothing to take back. Mend what it names.
+- If it stopped at a download, run `chezmoi apply --exclude=externals`. The rest then lands.
+- If one piece is broken, propose to switch it off, and report it.
+- If commits, sessions or the shell don't work, go back.
+
+An apply of the old commit is not enough. It leaves 109 new files on a Mac. In `~/.claude/settings.json` it leaves the base's fixed compaction window of 400,000 tokens, and it can leave the ten new deny rules. Two faults follow: a session can't commit in a project that uses `pre-commit`, and an old `context-cap-percent` makes sessions compact too early.
+
+So the steps are:
+
+1. If `pre-commit-rebuild` ran, undo it first: `pre-commit-rebuild --undo`. The hook folder from before then stands again, with whatever sessions could write in it.
+2. List what the new version manages, in both layers. Right: it prints "listed". If it doesn't, stop. **Where there is no private layer,** leave out each command in these steps that names `overlay`. Give `sort` only the `.base` file.
+
+   ```sh
+   keep=~/dotfiles-before
+   chezmoi managed --include=files,symlinks > "$keep/new.base" &&
+     chezmoi-overlay managed --include=files,symlinks > "$keep/new.overlay" &&
+     LC_ALL=C sort "$keep/new.base" "$keep/new.overlay" > "$keep/new" && echo listed
+   ```
+
+3. Put both sources on the commits that `~/dotfiles-before/apply-status.txt` gives as "deployed head", and the saved configs back. Type each commit in place of the word in capitals.
+
+   ```sh
+   git -C ~/.local/share/chezmoi switch --detach BASE_HEAD
+   git -C ~/.local/share/chezmoi-overlay switch --detach OVERLAY_HEAD
+   tar -C ~ -xpf "$keep/files.tar"
+   ```
+
+   If Git refuses because of uncommitted changes, stop and commit them on a branch first.
+4. Apply the old version, in both layers: `chezmoi apply`, then `chezmoi-overlay apply`. A warning that the config file template has changed is expected.
+5. List what the old version manages, and move aside what only the new one had. Nothing is deleted: each file goes to `~/dotfiles-before/leftover-files`, under its own path. To undo it, move it back.
+
+   ```sh
+   chezmoi managed --include=files,symlinks > "$keep/old.base" &&
+     chezmoi-overlay managed --include=files,symlinks > "$keep/old.overlay" &&
+     LC_ALL=C sort "$keep/old.base" "$keep/old.overlay" > "$keep/old" && echo listed &&
+     LC_ALL=C comm -23 "$keep/new" "$keep/old" > "$keep/leftover" && wc -l "$keep/leftover"
+   ```
+
+   **If it doesn't print "listed", stop here.** A short list would move files that belong. Read `leftover`: it must name no file that the user made. Then:
+
+   ```sh
+   while IFS= read -r f; do
+     if [ -e ~/"$f" ] || [ -L ~/"$f" ]; then
+       mkdir -p "$keep/leftover-files/$(dirname "$f")" && mv ~/"$f" "$keep/leftover-files/$f"
+     fi
+   done < "$keep/leftover"
+   ```
+6. Last, put the saved files back once more, since the apply merged into the settings again. If you repeat step 5, repeat this one after it.
+
+   ```sh
+   tar -C ~ -xpf "$keep/files.tar"
+   ```
+
+   It replaces the files that `~/dotfiles-before/list` names. Those are the Claude settings, the agents, both configs, the fleet config and record, and the `kb` config. Each edit made to one of them since the save is lost, a granted permission included.
+7. Restart the Claude daemon, at the machine and not over SSH: `claude daemon stop --any`. Then open a new terminal.
+8. Start each seat. The old tool may refuse a handoff that the new one placed. It dates that file by its first commit. If it does, record the file again: `fleet-canonicals handoff <seat> --set <its handoff file>`.
+9. Check: one commit in a repository of the user's own, one session, and `apply-status`.
+
+What stays, and does no harm: the packages from the Brewfile, and the new tools' records under `~/.local/state`. The answers in `asks` stay there too, and the old version can't read them.
+
+To try again on another day: `git switch main` in both sources, give `~/dotfiles-before` another name, and start from part 1.
+
+## 2026-12-25 (ACTION on a machine whose managed settings allow only managed hooks: set `claudeHooks = false`)
+
+- Claude Code ignores every personal hook there. A new switch in the chezmoi data, `claudeHooks`,
+  tells the base so. It is true unless a machine sets it false, and nothing changes where it is unset.
+- With it false, the settings merge wires no base hook and takes out those an earlier apply left. The
+  start file gains a short block on what a session does in their place. `overlay-doctor` prints the
+  route for each hook. It names each hook still wired, or counts those whose command shows no program.
+- ACTION there: add `claudeHooks = false` under `[data]` in `~/.config/chezmoi/chezmoi.toml`, then
+  apply. The private layer's fragment declares no hook on that machine, and lists in `retiredHooks`
+  each one it declared before.
+- `overlay-doctor` also says so where the managed settings allow only managed hooks and the switch
+  is not false.
+
+## 2026-12-25 (a first set of seats to copy; nothing to do)
+
+- `overlay-skeleton/` now holds four long-running seats under invented names, commented out, and a
+  duties stub for each. `docs/reference/starting-an-organization.md` takes a new private layer to a
+  first running seat. An existing layer changes nothing.
+- `overlay-doctor` now reports a duties file that a seat declares and that still holds the
+  skeleton's `FIXME(seat-duties)` mark.
+- Step 7 of "Setting up a new machine" was wrong for a seat that has never run: it needs
+  `fleet-canonicals init --handoff`, not `handoff --set`.
+
+## 2026-12-25 (`fleet-canonicals place` moves a pointer that was left on an older handoff; nothing to do)
+
+- `place` now looks at every seat's pointer, also when it places nothing. A pointer at a staged copy that
+  an earlier run committed, or that is marked `SUPERSEDED`, moves to `<name>.md`.
+- `place` can now exit 1 where it exited 0: `BY-HAND`, `OLDER-IN-FORCE` and `NOT-REPOINTED` lines name a
+  seat, and say what to do. `status` shows `handoff BY-HAND` and exits nonzero for it.
+- `follow` queues nothing when `place` prints `OLDER-IN-FORCE` for the seat it follows.
+- Of a park and a checkpoint staged in the same minute, the one staged last now stays in force.
+- `handoff --set` now takes the seat's stage lock. It waits while a `stage` or a `follow` holds it,
+  then writes nothing and exits nonzero.
+
+## 2026-12-25 (`run-repo-gates` lets a commit through where there is no fleet manifest; nothing to do)
+
+- With nothing at the manifest's path (`$FLEET_RECORD`, else `~/Devel/mani.yaml`), a repository's
+  tracked gate is no longer a refusal. The gate does not run, one line says so, and the commit or push
+  goes on. This holds with or without `fleet-decl`.
+- A manifest that is there and cannot be read still refuses. That covers a file that does not parse
+  or may not be read, a folder, and a link with no target. A missing or wrong `yq` refuses too.
+- A machine that relied on the refusal to notice a lost manifest now gets only that line. So does one
+  with a mistyped `FLEET_RECORD`: a path with nothing at it lets the commit through.
+
 ## 2026-12-25 (a skill page over 14,000 bytes is refused in the base; nothing to do)
 
 - A commit or a landing in the base now fails when a `SKILL.md` is over 14,000 bytes. The long pages

@@ -6,6 +6,8 @@
     python3 tests/apply-suites.py post         after it: start an uncached run of the other slow
                                                suites, detached
     python3 tests/apply-suites.py post --run   that run, in the foreground
+    python3 tests/apply-suites.py settings     do the live Claude settings hold what the private
+                                               layer's fragment declares? Exit 1 where they don't
     python3 tests/apply-suites.py check        the fast-tier suites the staged files map to, cached:
                                                the commit gate (the whole fast tier when nothing is staged)
     python3 tests/apply-suites.py check --all  both tiers, cached: publish-check
@@ -212,7 +214,9 @@ name each failing suite, the log, and the command that re-runs one (`npx nx run 
 `check` also prints an excerpt of each failing suite's output: its lines that say FAIL (at most 60,
 the rest counted), or its last 15 lines when none does. `land` prints Nx's output as it goes, since
 `land check` shows it to whoever runs it. On a pass, `check`'s line ends with
-`<n> slow suite(s) left to `land``, or says the count could not be read (the pass stands).
+`<n> slow suite(s) left to `land``, or says the count could not be read (the pass stands). Where
+test-scratch-apply.py passed with its real apply left out, `check` prints its SKIP lines after that
+line, and publish-check shows them.
 
 LAND TRUSTS THE CACHE. `land` runs `nx run-many -t test`: both tiers, each suite replayed
 from Nx's cache when its inputs did not change, without RUN_MUTANTS. A tree whose commit hook
@@ -383,6 +387,11 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
 REQUIRED = ("git", "python3", "uv", "jq", "yq", "gitleaks", "wt")
 TARGET = "test"
+# Set for the run after an apply and the nightly run, which have no sandbox: test-scratch-apply.py,
+# the one suite that is handed it (tests/coverage.map), then leaves its real apply out.
+NO_SANDBOX_VAR = "DOTFILES_SCRATCH_APPLY_LEFT_OUT"
+NO_SANDBOX_VALUE = "runner"    # the suite takes this value in a sandbox too, and a person's in none
+SCRATCH_SUITE = "test-scratch-apply.py"
 KEEP_LOGS = 5
 PROFILE_DIR = ".nx"   # gitignored; each mode's latest Nx profile is kept there
 KEEP_PROFILES = 30   # dated copies of each mode's profile, under the state directory
@@ -2039,6 +2048,13 @@ def own_suites(paths: list) -> list:
     return [m.expand(r"suite-\1") for m in map(OWN_SUITE_FILE.match, paths) if m]
 
 
+def skipped_apply(lines: list) -> list:
+    """What the scratch-apply suite says where it passed and applied nothing, which a passing run's
+    one summary line would hide. Other suites' SKIP lines stay in the log: many suites print them."""
+    block = task_blocks(lines).get("suite-" + SCRATCH_SUITE[len("test-"):-len(".py")], [])
+    return [f"{SCRATCH_SUITE}: {ln}" for ln in block if ln.startswith("SKIP: ")]
+
+
 def check(both_tiers: bool = False) -> int:
     """The commit gate: the fast-tier suites the staged files map to (the whole fast tier with
     nothing staged), each replayed from Nx's cache when its inputs did not change. `both_tiers`
@@ -2111,6 +2127,8 @@ def check(both_tiers: bool = False) -> int:
             text += ("; " + (f"{len(slow)} slow suite(s) left to `land`" if slow is not None
                              else "the slow suites left to `land` could not be counted"))
         say("suites", text)
+        for line in skipped_apply(lines):
+            say("suites", line)
         logpath.unlink()
         return 0
     failed = failures(lines)
@@ -2146,6 +2164,8 @@ def run_suites(prefix: list, env: dict, who: str, cached: bool, mutants: bool,
     is the same whatever the caller's environment held. `profile` names the mode whose Nx profile the
     run writes (deleted first, so a run that writes none reports none). Returns Nx's exit status."""
     run_env = nx_env(env)
+    if not cached:    # the nightly run's
+        run_env[NO_SANDBOX_VAR] = NO_SANDBOX_VALUE
     if profile:
         if not run_env.get("NX_PROFILE"):   # a profile path the caller set is kept, as run_nx keeps it
             run_env["NX_PROFILE"] = f"{PROFILE_DIR}/profile-{profile}.json"
@@ -2282,6 +2302,7 @@ def run_audit(prefix: list, env: dict, targets) -> int:
     Without RUN_MUTANTS: the mutant tests read the tool their suite already declares."""
     audit_env = nx_env(env)
     audit_env.pop("RUN_MUTANTS", None)
+    audit_env[NO_SANDBOX_VAR] = NO_SANDBOX_VALUE
     cmd = prefix + ["uv", "run", "--script", str(AUDIT), "--workspace", str(SRC)]
     if targets:
         cmd += ["--"] + targets
@@ -2709,6 +2730,165 @@ def machine_slow_check() -> tuple:
     return on is not False, path
 
 
+# THE LAYER'S SETTINGS. ~/.claude/settings.json merges the private layer's settings-declared, and
+# several things leave it without: a first install whose early deploy of the fragment failed
+# (run_once_before_deploy-layer-fragment.sh), a value the merge refuses, no jq. Each of those ends the
+# apply with exit 0, so it is checked here. Nothing is merged here: chezmoi still holds its lock. The
+# same check runs by itself as the `settings` verb, after the layer's apply.
+
+# Set by a caller that runs the layer's apply next, for the base's apply alone (setup/chezmoi-safe-apply):
+# the repair may be what that apply carries, so the hook says what it found and passes, and the caller
+# checks again afterwards.
+LAYER_FOLLOWS_VAR = "DOTFILES_LAYER_FOLLOWS"
+def not_in_settings(have, want, at: str = "") -> list:
+    """The keys, by name, under which WANT holds a value or a list entry that HAVE lacks."""
+    if isinstance(want, dict):
+        have = have if isinstance(have, dict) else {}
+        return [name for key, value in want.items()
+                for name in not_in_settings(have.get(key), value, at + "." + key if at else key)]
+    if isinstance(want, list):
+        return [at] if [x for x in want if not isinstance(have, list) or x not in have] else []
+    return [] if have == want else [at]
+
+
+def merge_refuses(declared: dict) -> list:
+    """The keys of the fragment's declared block that modify_settings.json.tmpl drops, so that running
+    the merge again cannot mend them: DENY VALUES THAT CANNOT BE MEANT, in that file's header."""
+    def meant(x):
+        return isinstance(x, str) and x.strip() not in ("", "null") and "<no value>" not in x
+
+    def texts(x):
+        return isinstance(x, list) and all(map(meant, x))
+
+    bad = [k for k in ("permissions", "sandbox") if k in declared and not isinstance(declared[k], dict)]
+    sandbox, permissions = declared.get("sandbox"), declared.get("permissions")
+    if isinstance(sandbox, dict):
+        bad += ["sandbox." + k for k in ("filesystem", "network")
+                if k in sandbox and not isinstance(sandbox[k], dict)]
+        files = sandbox.get("filesystem")
+        if isinstance(files, dict):
+            bad += ["sandbox.filesystem." + k for k in ("denyRead", "denyWrite")
+                    if k in files and not texts(files[k])]
+    if isinstance(permissions, dict) and "deny" in permissions and not texts(permissions["deny"]):
+        bad.append("permissions.deny")
+    return bad
+
+
+def wrong_types(said: dict) -> str:
+    """The keys of a fragment that hold a type the merge cannot use, by name: SHAPES, in
+    modify_settings.json.tmpl, where the header says what each entry means. "" where none does."""
+    template = Path(__file__).resolve().parent.parent / "dot_claude" / "modify_settings.json.tmpl"
+    shapes = json.loads(re.search(r"<<'SHAPES'\n(.*?)\nSHAPES\n", template.read_text(), re.S).group(1))
+    kinds = {dict: "object", list: "array", str: "string", bool: "boolean", type(None): "null"}
+    bad = set()
+    for path, types in shapes:
+        found = [([], said)]
+        for part in path.split("."):
+            if part == "[]":
+                found = [(at, x) for at, node in found if isinstance(node, list) for x in node]
+            elif part == "*":
+                found = [(at + [k], x) for at, node in found if isinstance(node, dict) for k, x in node.items()]
+            else:
+                found = [(at + [part], node[part]) for at, node in found if isinstance(node, dict) and part in node]
+        for at, value in found:
+            nothing = value is None or value is False
+            kind = "none" if nothing and "none" in types else kinds.get(type(value), "number")
+            if kind not in types.split("|"):
+                bad.add(".".join(k for k in at if k != "declared"))
+    return ", ".join(sorted("".join(c if c.isprintable() else "?" for c in name) for name in bad))
+
+
+def declared_settings(fragment: Path):
+    """What of the fragment must be in the file: its sandbox and permissions blocks, and its
+    ensureAllow rules as allow rules. The rest (a hook the machine switches off, an env value the
+    merge refuses) can be left out by design. None where the fragment cannot be read, as
+    modify_settings.json.tmpl reads it, and the names of the keys, a string, where one holds a wrong type."""
+    try:
+        done = subprocess.run(["bash", str(fragment)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=120)
+        said = json.loads(done.stdout)
+        declared = said.get("declared")
+        # As the merge reads it: nothing, null and false declare nothing; any other non-object fails.
+        declared = {} if declared is None or declared is False else declared
+        if done.returncode != 0 or not isinstance(declared, dict):
+            return None
+        wrong = wrong_types(said)
+        if wrong:
+            return wrong
+        must = {k: declared[k] for k in ("sandbox", "permissions") if k in declared}
+        ensured = [x for x in said.get("ensureAllow") or [] if isinstance(x, str)]
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError, TypeError):
+        return None
+    return must, {"permissions": {"allow": ensured}}
+
+
+def is_preview(args: list) -> bool:
+    """Is the apply with these arguments a dry run? The last --dry-run or -n decides, and each may
+    carry a value (--dry-run=false)."""
+    preview = False
+    for arg in args:
+        name, given, value = arg.partition("=")
+        if name == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", name):
+            # In a cluster a value belongs to the last flag; the others are on.
+            ours = name == "--dry-run" or name.endswith("n")
+            preview = not (given and ours and value in ("0", "f", "F", "false", "FALSE", "False"))
+    return preview
+
+
+def check_layer_settings(hook: bool = True) -> int:
+    """1, said on stderr, where the live settings lack what the layer declares. As the apply's hook it
+    looks only after a real apply into this home, and passes where the layer's apply follows."""
+    env = os.environ
+    home = Path.home()
+    fragment = home / ".dotlocal" / "claude" / "settings-declared"
+    # A fragment named by CLAUDE_SETTINGS_FRAGMENT is the caller's own arrangement. `init` is
+    # `init --apply`, whose apply chezmoi runs as a command of its own.
+    if env.get("CLAUDE_SETTINGS_FRAGMENT") or not fragment.is_file():
+        return 0
+    if hook and (env.get("CHEZMOI_COMMAND") != "apply" or is_preview(env.get("CHEZMOI_ARGS", "").split()[1:])
+                 or Path(env.get("CHEZMOI_DEST_DIR") or home) != home):
+        return 0
+    wanted = declared_settings(fragment)
+    # What has to be repaired before the command below can mend it, and whether that is in the layer.
+    first, in_layer = "", True
+    if wanted is None:
+        why = ("~/.dotlocal/claude/settings-declared failed, or did not print exactly one JSON object with"
+               " an object or nothing at `declared`")
+        first = ("Repair the fragment first, in the private layer: `bash ~/.dotlocal/claude/settings-declared`"
+                 " must exit 0 and print that.")
+    elif isinstance(wanted, str):
+        why = "~/.dotlocal/claude/settings-declared holds the wrong type at " + wanted
+        first = f"Repair the fragment first, in the private layer: correct {wanted}."
+    else:
+        try:
+            live = json.loads((home / ".claude" / "settings.json").read_text())
+        except (OSError, ValueError):
+            live = {}
+        lacking = [name for want in wanted for name in not_in_settings(live, want)]
+        if not lacking:
+            return 0
+        why = "it lacks entries of " + ", ".join(lacking)
+        refused = merge_refuses(wanted[0])
+        if not shutil.which("jq"):
+            first, in_layer = "Install jq first, which the merge needs.", False
+        elif refused:
+            first = "The merge refuses the fragment's " + ", ".join(refused) + ": correct that first, in the private layer."
+    start = ("the private layer's settings are NOT MERGED into ~/.claude/settings.json, so its"
+             f" sandbox grants and denies may be absent: {why}. ")
+    if hook and env.get(LAYER_FOLLOWS_VAR) == "1":
+        say("settings", start + "The layer's apply follows, and they are checked again after it.")
+        return 0
+    mend = "`chezmoi apply ~/.claude/settings.json`"
+    if not first:
+        then = f"Run {mend} and read its messages."
+    elif in_layer:
+        then = f"{first} Then run `chezmoi-overlay apply`, and after it {mend}, and read their messages."
+    else:
+        then = f"{first} Then run {mend} and read its messages."
+    say("settings", start + then)
+    return 1
+
+
 def post_detach() -> int:
     ledger("deployed", pre_counts(hook_env()))
     if os.environ.get("DOTFILES_SKIP_POST_APPLY") == "1":
@@ -2729,6 +2909,7 @@ def post_detach() -> int:
 
 def post_run() -> int:
     env = hook_env()
+    env[NO_SANDBOX_VAR] = NO_SANDBOX_VALUE
     sd = state_dir()
     sd.mkdir(parents=True, exist_ok=True)
     lock = lock_path(env)
@@ -2809,9 +2990,12 @@ def main(argv: list) -> int:
     if argv == ["pre"]:
         return pre()
     if argv == ["post"]:
-        return post_detach()
+        merged = check_layer_settings()
+        return post_detach() or merged
     if argv == ["post", "--run"]:
         return post_run()
+    if argv == ["settings"]:
+        return check_layer_settings(hook=False)
     if argv == ["check"]:
         return check()
     if argv == ["check", "--all"]:
@@ -2828,7 +3012,7 @@ def main(argv: list) -> int:
         return run_named(argv[1:])
     if argv[:1] == ["nested-data"] and len(argv) <= 2:
         return nested_data(Path(argv[1]) if len(argv) == 2 else SRC)
-    print("usage: apply-suites.py pre | post [--run] | check [--all] | claim COMMAND... | land | nightly | audit"
+    print("usage: apply-suites.py pre | post [--run] | settings | check [--all] | claim COMMAND... | land | nightly | audit"
           " | run SUITE... | nested-data [ROOT]", file=sys.stderr)
     return 2
 

@@ -68,8 +68,8 @@ Where one long-running session owns a repository, and subagents or a person work
   around it. A worktree that an earlier session made is the exception: never write in it (A stream
   across sessions).
 - **It pushes before it dispatches.** A subagent's worktree starts from the base as fetched from the
-  remote, so commits only in the checkout are not in it. A hook warns at dispatch when the checkout
-  has commits on no remote.
+  remote, so commits only in the checkout are not in it. Check for them; a hook warns
+  only where hooks run.
 - **A person works in a worktree through `wt switch`**, never in a session's checkout.
 
 ## Do you need one?

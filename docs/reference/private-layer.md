@@ -9,18 +9,136 @@ Everything here is optional. A machine with only the base is a working, generic 
 
 ## Start here
 
-1. `setup/scaffold-overlay <dir>` copies the stubs in [`overlay-skeleton/`](../../overlay-skeleton/)
-   into a new private chezmoi source, renaming `.example` off. Its
-   [`README.md`](../../overlay-skeleton/README.md) says which stubs are required.
-2. Fill in each stub. A required one carries a `FIXME(overlay-doctor)` line until it is real.
+1. `sh setup/scaffold-overlay ~/.local/share/chezmoi-overlay` copies the stubs in
+   [`overlay-skeleton/`](../../overlay-skeleton/) into a new private chezmoi source, renaming
+   `.example` off. Its [`README.md`](../../overlay-skeleton/README.md) says which stubs are optional. It
+   looks for the stubs in `~/.local/share/chezmoi`. From a base checkout anywhere else, name them:
+   `SKEL=<checkout>/overlay-skeleton sh setup/scaffold-overlay <dir>`.
+2. Fill in each stub. A required one carries a `FIXME(overlay-doctor)` line until it is real. Where
+   the domain has nothing for `dot_dotlocal/Brewfile.role`, `dot_dotlocal/ssh/config` or
+   `dot_dotlocal/zshenv.tmpl`, a file that holds only a comment is enough.
 3. Run `setup/overlay-doctor` from the base checkout: it fails until every required piece is filled.
-4. Point the base at the private source with `overlayRepo` (next section), then apply both, base
-   first and the private layer last, so its files land last: `chezmoi apply`, then
-   `chezmoi-overlay apply` (`setup/chezmoi-safe-apply` does both, with a diff and a confirmation).
+   It reads the layer at `~/.local/share/chezmoi-overlay`. For a layer anywhere else, run
+   `OVERLAY_SRC=<dir> sh setup/overlay-doctor`.
+   Before the first apply the seats' manifest isn't deployed, so the doctor says that it was not
+   checked. Check the source from the base checkout:
+   `FLEET_RECORD=<layer>/Devel/mani.yaml.tmpl python3 private_dot_local/bin/executable_fleet-decl --check`.
+   Where the file holds a `{{` template action, render it first with `chezmoi execute-template`, and
+   name the rendered copy instead.
+4. Make the layer a Git repository, commit it and push it to a private remote. Do this before the
+   first apply.
+5. Name that remote in `overlayRepo` ([Machine data](#machine-data-chezmoi-data)), and apply:
+   - On a new base, which has no `~/.config/chezmoi/chezmoi.toml`, run `chezmoi init --apply`. It asks
+     for the address, applies the base, then applies the layer.
+   - On a base that is already applied, set `overlayRepo` under `[data]` in that file. Then run
+     `chezmoi apply`, then `chezmoi-overlay apply`, then `chezmoi apply ~/.claude/settings.json`
+     (`setup/chezmoi-safe-apply` does all three, with a diff and a confirmation).
+
+After a `MISSING` or `PLACEHOLDER` line from the doctor: edit the layer, commit, and apply again with
+`chezmoi apply`, then `chezmoi-overlay apply`, then `chezmoi apply ~/.claude/settings.json`.
 
 Files under the private source's `dot_dotlocal/` deploy to `~/.dotlocal/`, which is where the base
 looks. Edit the private source and apply; never edit `~/.dotlocal/` directly, or the next apply
 overwrites it.
+
+The gate of `setup/chezmoi-safe-apply`, `setup/adopt-audit`, refuses to overwrite a deployed file that
+no source produces. It passes one more, `~/.dotlocal/claude/settings-declared`. That must be a regular
+file whose bytes are what the layer's chezmoi records it had after the layer's last apply. That lets a
+repaired fragment replace the broken one.
+
+The gate still refuses a changed byte, a link, a file reached
+through a linked folder, and a file with no readable record. It refuses a fragment whose source is a
+`create_` or `modify_` file, where chezmoi records a hand edit as its own. It compares contents, not
+modes.
+
+Where `chezmoi status` or `chezmoi managed` fails for the base or the layer, the gate and
+`setup/chezmoi-safe-apply` refuse and say which.
+
+**On a machine in use** the gate often refuses `~/.claude/settings.json`, since a session writes to it
+and nothing sorts that write into a layer.
+
+1. Save a copy of the live file. The command prints the copy's name.
+
+   ```sh
+   copy=$(mktemp ~/.claude/settings.json.before-apply.XXXXXX) && cp -p ~/.claude/settings.json "$copy" && echo "$copy"
+   ```
+
+2. Read what the apply changes.
+
+   ```sh
+   chezmoi diff ~/.claude/settings.json
+   ```
+
+3. The apply removes an entry that you added by hand to a list that a layer declares. To keep such an
+   entry, first write it into a layer. A whole key that no layer declares stays.
+4. Rewrite the file.
+
+   ```sh
+   chezmoi apply ~/.claude/settings.json
+   ```
+
+   While a broken fragment is deployed it ends with exit 1, as expected.
+5. Run `setup/chezmoi-safe-apply` again.
+
+### The second instance's config
+
+`chezmoi-overlay` runs chezmoi with the private source and a config of its own,
+`~/.config/chezmoi/overlay/chezmoi.toml`. You don't write that file. The base's apply does, in
+`run_once_after_setup-overlay.sh`, when `overlayRepo` is set. That script does three steps:
+
+1. clones `overlayRepo` to `~/.local/share/chezmoi-overlay`, unless a Git repository is there already.
+   So commit and push the layer before the base's apply, or create it at that path;
+2. writes the config: `chezmoi init` renders the layer's own `.chezmoi.toml.tmpl`;
+3. applies the private layer.
+
+Before the base writes a file, `run_once_before_deploy-layer-fragment.sh` deploys the layer's
+`~/.dotlocal`, so that the base's Claude settings merge the layer's fragment at once. It acts where
+the layer's source holds a fragment that isn't deployed. It does step 1, and step 2 only where the
+layer has no config yet: a config that exists is used as it is. It deploys with `--exclude=scripts`,
+so no `run_` script of the layer runs there.
+
+A template or a `modify_` script under `dot_dotlocal/` is
+still evaluated. Where the layer holds no fragment, it writes no config and applies nothing.
+The layer's `hooks.apply.pre` and `.post` apply hooks run in that early step, before the base's tools
+exist. So a hook of the layer must pass where a tool of the base is missing.
+
+A first install prints one line that is expected, from the layer's trigger:
+`merge-claude-settings: re-applying ~/.claude/settings.json failed`. The script says so before it.
+
+Every `chezmoi apply`, even of one other file, exits non-zero while `~/.claude/settings.json` lacks
+what the fragment declares. The message says the settings are `NOT MERGED` and names what is missing.
+`chezmoi apply ~/.claude/settings.json` mends it. On a machine in use, that apply removes an entry
+added by hand to a list that a layer declares. First take the steps at "On a machine in use", above.
+
+Where that command alone can't, the message says what to repair first. It can be a fragment that
+fails or prints no object. It can be a key of the wrong type, which the message names, or a value that
+the merge refuses. It can be a missing `jq`.
+
+A repair in the layer takes `chezmoi-overlay apply` and then the settings apply. A dry run is not
+checked.
+
+With no `python3` the settings aren't checked. The apply then says so in one line, and exits
+as it would have.
+
+The base's apply therefore fails while a broken fragment is deployed, even once the layer's source is
+repaired. `setup/chezmoi-safe-apply` handles that. It sets `DOTFILES_LAYER_FOLLOWS=1` for the base's
+apply alone, so the check says what it found and passes. After the layer's apply it runs
+`python3 tests/apply-suites.py settings`, which makes the same check. Where that fails, it runs
+`chezmoi apply ~/.claude/settings.json` once and checks again, and exits with that result. A command
+of your own that runs both applies does the same.
+
+From the skeleton's template the config is this, for a home folder `/home/alex`, with the skeleton's
+hook between the two parts ([Refusing `chezmoi-overlay update`](#refusing-chezmoi-overlay-update)):
+
+```toml
+sourceDir = "/home/alex/.local/share/chezmoi-overlay"
+destDir   = "/home/alex"
+
+[data]
+```
+
+`[data]` holds only the values that the layer's own templates read, and may be empty. `domain` and
+`overlayRepo` go in the base's config (next section), not in this one.
 
 ## Machine data (chezmoi `[data]`)
 
@@ -47,6 +165,7 @@ file, then apply.
 | `slowSuiteCheck` | `true` or `false`, never prompted; absent is `true` | the nightly audit (`tests/apply-suites.py nightly`) fails a suite that took over 60 s uncached and that `tests/coverage.map` does not declare `slow`. The list is defined by the workstation's timings, so `false`, for a machine they do not describe, reports each such suite as a line naming this setting and fails nothing |
 | `miseStrict` | `true` or `false`, never prompted; absent is `false`; acts only where `miseActive` is `true` | the base's strict mise setup (`~/.config/mise/conf.d/30-strict.toml`: a missing version fails, no system fallback, three paranoid categories) deploys, and `tests/test-mise-strict.py` checks at every apply that it is on and behaves. The base recommends it and turns it on nowhere; see [mise's strict setup](#mises-strict-setup) |
 | `claudeWorktrees` | `true` or `false`, never prompted; absent is `false` | where worktrunk nests a standard clone's new worktrees: `<repo>/.claude/worktrees/<branch>` when `true`, else `<repo>/.worktrees/<branch>`. It sets the default in `~/.config/worktrunk/base.toml` and the one-line `~/.config/worktrunk/worktree-dir` that `wt-config-gen` and `fleet-repo` read, and a change to it re-runs `wt-config-gen` at the apply. Off by default; what turning it on involves (each repository's `.gitignore`, the machine's own check, moving existing worktrees) is in [repository-layouts.md](repository-layouts.md#where-the-worktrees-go) |
+| `claudeHooks` | `true` or `false`, never prompted; absent is `true` | the settings merge wires the base's Claude Code hooks. `false` is for a machine whose managed settings allow only managed hooks. Claude Code ignores every personal hook there. The merge then wires none, and takes out those an earlier apply left. The start file says what a session does in their place. `overlay-doctor` prints the route for each (`dot_claude/tooling-reference.md`, "Without Claude Code hooks"). A private layer's own hooks are its to leave out. The doctor names each one still wired, or counts those whose command shows no program |
 | `startFileSkip` | list of line numbers, 1 to 33, never prompted; absent is empty | those lines leave the start file on this machine; see [The start file](#the-start-file) |
 | `startFileGoal` | one or two sentences, never prompted; absent is empty | replaces line 4 of the start file, which says how the user wants to be worked with |
 | `startFileDecisionsDir` | a folder, never prompted; absent is empty | line 3 of the start file also sends a session to the decision records there, which cover every project |
@@ -83,6 +202,8 @@ Every machine gets the same text, except for what its own data sets:
   `startFileOwnReposDir` names the folder it covers. Line 33 stays out until `startFileMemoryOff` is `true`.
 - **Two lines change with a value.** Line 3 gains a sentence from `startFileDecisionsDir`. Line 4 is replaced by
   `startFileGoal`.
+- **A machine with no hooks gets a short block.** Where `claudeHooks` is `false`, an unnumbered block
+  before the import says what a session does where a base hook would have refused it.
 - **The machine's own rules load last,** by an import of `~/.dotlocal/claude/CLAUDE.md`. Claude Code skips an import
   whose file is missing. The import stays unless `startFileImport` is `false`, so that an update can't drop a
   machine's rules unseen. Set it to `false` only where no such file is wanted.
@@ -120,7 +241,8 @@ a private `zshenv` must not prepend a directory holding `node` or `python3` ahea
 `~/.zprofile` puts the shims first again after sourcing `~/.dotlocal/zprofile`, so a private
 `eval "$(brew shellenv)"` there cannot put Homebrew's `node` ahead of them; a private `zshenv` gets no
 such correction. A Claude Code session gets the same order from the base's SessionStart hook,
-`claude-mise-path-hook`, whatever `PATH` it inherited.
+`claude-mise-path-hook`, whatever `PATH` it inherited. Where `claudeHooks` is `false`, no hook does
+that or what the next paragraphs say, and a session keeps the `PATH` it inherited.
 
 In such a session, `mise` is a shell function that the same hook defines. It runs
 `mise-fixture-guard`, which refuses a mise run that would write a test fixture into the machine's own
@@ -135,7 +257,7 @@ mise state.
   belongs to the task, and the guard does not read it.
 - The guard sees only a `mise` that the Bash command itself calls. It misses one in a script, behind
   `env` or `timeout`, by absolute path or through a shim.
-- There is no seam and no switch.
+- It has no seam and no switch of its own; `claudeHooks = false` leaves the function undefined.
 
 **Shims first can shadow a binary a privilege tool approves by exact path.** A privilege-management
 tool may approve elevation only for one binary's path, such as `/usr/bin/keytool` under `sudo`. A
@@ -189,6 +311,39 @@ needs different.
 `~/.dotlocal/allowed_signers` (stub in the skeleton) lets `git log --show-signature` verify the
 domain's signatures. The commit hooks, and how to switch any of them off from this file, are in
 [`architecture.md`](architecture.md#switching-a-hook-off).
+
+### The signing key: `ensure-keys`
+
+A commit that Git signs with an SSH key needs that key at once. If the key has a passphrase that
+no one is there to type, the commit fails. It works when the ssh agent already holds the key. `ensure-keys` is
+the domain's own script that loads it. The skeleton has a stub,
+`private_dot_local/bin/executable_ensure-keys`, which deploys to `~/.local/bin/ensure-keys`.
+
+- **When it is needed:** `overlay-doctor` requires it, filled, where `dot_dotlocal/gitconfig` has
+  `gpgsign = true`.
+- **On a domain that doesn't sign:** set `gpgsign = false` there, and delete the stub.
+- **A layer for a signing and a non-signing machine** keeps the stub. That is one with
+  `dot_dotlocal/gitconfig.tmpl`, which the doctor reads too: a literal `gpgsign = true` there requires it.
+- **What runs it:** nothing in the base. Run it yourself before you commit, or from a login file of
+  the layer. The doctor checks only that the file is there and has no `FIXME` line. So the next three
+  points are what the stub does, and no tool enforces them.
+- **What it does:** it loads the signing key into the agent, and does nothing when the key is loaded.
+- **What it returns:** exit 0 when the key is in the agent, and another status when it is not.
+- **What it prints:** nothing on standard output, so that a program that reads a command's output
+  never reads a line of this script.
+
+**Making the key** is a step for you, the person who owns the machine. No session runs it.
+
+1. Run `ssh-keygen -t ed25519 -f ~/.ssh/<name> -C you@example.com`, and give it a passphrase.
+2. In `dot_dotlocal/gitconfig`, set `signingkey = ~/.ssh/<name>.pub`. In the `ensure-keys` stub, set
+   `key` to `$HOME/.ssh/<name>`.
+3. Write `dot_dotlocal/allowed_signers` from the public key. Each line is your Git email, then the first
+   two fields of `~/.ssh/<name>.pub`: `you@example.com ssh-ed25519 AAAA...`.
+
+The stub uses `ssh-add`, which asks for the passphrase. Replace that where the key comes from a vault
+or a hardware device. The key stays usable until the agent ends or the key is removed, and
+`ssh-add -t <seconds>` limits that. To check it, run `~/.local/bin/ensure-keys && ssh-add -l`: the
+list shows the key.
 
 ## tmux
 
@@ -416,16 +571,18 @@ Rules the merge imposes:
   missing from `permissions.allow` is appended; nothing there is removed or reordered, so the
   app's own grants survive. Dropping a rule from the list does not remove it from a live file.
 - **Hook lists are joined, then replace the live list.** For every hook event that the base or the
-  fragment declares (the base declares `PreToolUse` and `SubagentStart`), the two lists are joined,
-  base first with a duplicate entry kept once, and the result REPLACES that event's list in
+  fragment declares, the two lists are joined. The base declares `PreToolUse` and `SubagentStart`,
+  and no event where `claudeHooks` is `false`. The join puts the
+  base first and keeps a duplicate entry once. The result REPLACES that event's list in
   `~/.claude/settings.json`. A hook a machine has only in its live file for such an event, added by
   hand or by other tooling, is removed on the next apply, so a layer must declare in its fragment
   every hook it relies on for those events. An event neither declares is left as the live file has it.
 - **`retiredHooks`** lists hook script names to remove from every event: the merge can only add, so
   a hook dropped from `declared` would otherwise keep firing. It is applied after the base's block,
-  so it also removes the base's own hooks: **a machine that may not run Claude Code hooks** (a
-  managed work machine) lists `claude-worktree-hook`, the base's only hook script, and its
-  `settings.json` then declares none of the base's hooks.
+  so it also removes a base hook that it names. **A machine that may not run Claude Code hooks** (a
+  managed work machine) sets `claudeHooks = false` in its chezmoi data instead. That covers every
+  base hook. Its fragment declares no hook, and lists in `retiredHooks` each one it declared before.
+  That matters because an event that no layer declares is left as the live file has it.
 - **`retiredEnv`** lists `env` keys to remove from the live file, for a key the fragment once
   declared and has dropped: the merge can only add, so a dropped key would otherwise stay set on
   every machine an earlier apply reached. A key that a layer still declares (the base, the
@@ -435,7 +592,11 @@ Rules the merge imposes:
   apply prints the step (the env-change lines, above).
 - Managed settings (`/etc/claude-code/managed-settings.json`, or the macOS equivalent) outrank this
   file; a key they enforce cannot be changed from here.
-- A fragment that fails or prints anything but exactly one JSON object is skipped with a warning; the base's
+- **No fragment stops the merge.** A fragment can't be used where it fails, or prints anything but
+  exactly one JSON object. Nor can it where a key has a type that the merge can't use, or where the
+  merge fails with it. The types are listed at `SHAPES` in `dot_claude/modify_settings.json.tmpl`: the
+  hooks, the lists of allow rules and sandbox grants, `ensureAllow`, `retiredHooks` and `retiredEnv`.
+  Such a fragment is skipped with a warning that names the key, never a value; the base's
   block still applies. The live grant arrays, denies and hooks stay, joined with the base's. One kind
   of live hook gives way: one that runs a program that the base hooks in the same event. The base's
   own hooks stand there, and stderr names the event and program of a removed hook that differs. While
@@ -1163,6 +1324,38 @@ layer's repository, runs it on every commit through `run-repo-gates`. Without it
 unasked: until 2026-11-18 the doctor would have reported a missing mise trigger, and nobody ran
 it while a generated mise config went stale on two machines.
 
+**A trigger that includes a missing file stops the apply,** because chezmoi can't render it.
+`overlay-doctor` reports each `run_` template whose `include` or `includeTemplate` names a file the
+layer doesn't have. It leaves alone an include inside an `if`, `with` or `range` block. It also leaves
+a path built from data, and a template that `.chezmoiignore` keeps from deploying. For a file that may
+be absent, put the include inside an `if stat` block, as the skeleton's worktrunk trigger does for
+`dot_dotlocal/worktrunk.toml`.
+
+## Reasons to stay private: `PRIVATE-REASONS`
+
+A file that the layer deploys either needs to be private, or could move to the base. The optional file
+`PRIVATE-REASONS`, at the root of the private source, records why each one is private. One line for
+each file or group of files: the path, the reason and a note, with a tab between them.
+
+```text
+# path under the home folder	reason	why
+.dotlocal/gitconfig	identity	name and signing key
+.dotlocal/ssh/*	infra	the hosts of this domain
+Devel/mani.yaml	domain-program	the list of projects
+```
+
+- The path is where the file deploys, relative to the home folder, without `.tmpl`. `*` matches any
+  characters, `/` included. The first line that matches a file counts.
+- A `run_` script deploys nowhere. Write its source name without `.tmpl`, such as
+  `run_onchange_after_*`, under the deployed form of its folder.
+- The reason is one of `secrets`, `identity`, `infra`, `domain-program` and `domain-context`.
+- A line that starts with `#` is a comment. End the last line with a newline, or it is not read.
+- List `PRIVATE-REASONS` in the layer's `.chezmoiignore`, so that it doesn't deploy. The skeleton's
+  has it.
+
+`overlay-doctor` (Tier P) prints `UNREASONED` for a file that no line matches, and `BADREASON` for
+another reason. Both are advice and never fail the run.
+
 ## Sandbox route scan: `~/.dotlocal/sandbox-route-scan/expected`
 
 `sandbox-route-scan` looks for symlinks in sandbox-writable folders and for git config keys that name a
@@ -1510,6 +1703,370 @@ applying.
 | `claude-trust-check` | on a new machine, before launching background sessions | which manifest directories still need Claude Code's workspace-trust prompt accepted (exit 3: state unknown) |
 | `hook-doctor check` | after configuring the guard | each configured git hook is live, and the guard refuses a planted marker |
 | `chezmoi diff`, `chezmoi-overlay diff` | before applying | what an apply would change |
+
+### Seeing each point at work
+
+The checks above say whether a layer is complete. These say whether the base reads each of 21
+configuration points on this machine. The 21 are a choice, not every point that the base reads.
+[`architecture.md`](architecture.md#seams-how-a-domain-plugs-in) lists the rest.
+
+Each check is of one kind:
+
+- **A command:** one read-only command.
+- **A small try:** commands that write only in a temporary folder that they make, then delete it.
+- **A session:** a question to a new Claude Code session.
+
+Each check reads what is deployed, so apply both layers first. Run it in a terminal outside the
+sandbox. The examples are invented. Where an entry says **private**, don't paste its output anywhere
+public.
+
+#### The blocks to paste
+
+The 15 commands, in four blocks. A block judges nothing: compare each output with its entry below. A
+name with nothing under it means that the command printed nothing. A block is private when one of
+its entries is.
+
+The output of this block is private.
+
+```sh
+echo '## startFileGoal'
+grep '^4\. ' ~/.claude/CLAUDE.md
+echo '## startFileDecisionsDir'
+grep -A1 'Then search the ones that cover every project' ~/.claude/CLAUDE.md
+echo '## startFileOwnReposDir'
+grep -A3 '^14\. ' ~/.claude/CLAUDE.md
+echo '## startFileMemoryOff'
+grep '^33\. ' ~/.claude/CLAUDE.md
+echo '## startFileSkip'
+echo $(grep -o '^[0-9]*\.' ~/.claude/CLAUDE.md)
+echo '## startFileImport'
+grep -c '^@.*/\.dotlocal/claude/CLAUDE\.md$' ~/.claude/CLAUDE.md
+```
+
+The output of this block is private.
+
+```sh
+echo '## skipSkills'
+chezmoi ignored | grep '^\.claude/skills/'
+echo '## claudeWorktrees'
+cat ~/.config/worktrunk/worktree-dir
+echo
+echo '## settings-declared'
+bash ~/.dotlocal/claude/settings-declared | jq --slurpfile live ~/.claude/settings.json '(.declared // {}) as $d | $live[0] | contains($d)'
+echo '## context-budget'
+context-footprint | grep -E '^ +budget'
+```
+
+The output of this block is private.
+
+```sh
+echo '## fleet-canonicals/config'
+fleet-slot status | grep '^arbiter'
+echo '## canonical entries'
+fleet-canonicals list | grep -E "runs on:[^]]*$(hostname)"
+echo '## launch.env'
+fleet-canonicals up --dry-run
+```
+
+The last command stands here without a seat's name, so it covers only the seats that start by themselves.
+
+The output of this block is private.
+
+```sh
+echo '## skill-externals.yaml'
+skill-externals-sync --status
+echo '## sandbox-grants/skip'
+sandbox-grants check | grep '^NOT CHECKED'
+```
+
+#### `startFileGoal`
+
+- **Without it:** line 4 of the start file is the base's own sentence. Here a line, with its number,
+  is a numbered rule of the start file.
+- **Check (a command):** `grep '^4\. ' ~/.claude/CLAUDE.md`. **Private.**
+- **Works:** line 4 is your sentence, such as `4. Give the result first, then the reason.`
+- **Empty:** line 4 begins the base's sentence, about wanting to understand the decisions.
+- **Shows nothing:** where `startFileSkip` holds 4, with or without a goal.
+
+#### `startFileDecisionsDir`
+
+- **Without it:** line 3 sends a session to the repository's own decision records only.
+- **Check (a command):** `grep -A1 'Then search the ones that cover every project' ~/.claude/CLAUDE.md`.
+  **Private.**
+- **Works:** that sentence, and your folder on the next line.
+- **Empty:** nothing.
+- **Shows nothing:** where `startFileSkip` holds 3.
+
+#### `startFileOwnReposDir`
+
+- **Without it:** line 14, a standing yes to commit and push, is not in the start file.
+- **Check (a command):** `grep -A3 '^14\. ' ~/.claude/CLAUDE.md`. **Private.**
+- **Works:** line 14, with your folder at its end.
+- **Empty:** nothing.
+- **Shows nothing:** where `startFileSkip` holds 14.
+
+#### `startFileMemoryOff`
+
+- **Without it:** line 33 is not in the start file.
+- **Check (a command):** `grep '^33\. ' ~/.claude/CLAUDE.md`.
+- **Works:** the first line of line 33.
+- **Empty** (absent or `false`): nothing.
+- **Shows nothing:** where `startFileSkip` holds 33.
+
+#### `startFileSkip`
+
+- **Without it:** every line that loads by default is there: 1 to 32, without 14.
+- **Check (a command):** `echo $(grep -o '^[0-9]*\.' ~/.claude/CLAUDE.md)`.
+- **Works:** the numbers, without the ones you list. With `[7, 28]`, no `7.` and no `28.`.
+- **Empty:** every number but `14.` and `33.`, which their own keys add.
+- **Shows nothing:** for 14 or 33 where their keys are unset, since both are off already.
+
+#### `startFileImport`
+
+- **Without it:** the start file ends with the import of `~/.dotlocal/claude/CLAUDE.md`.
+- **Check (a command):** `grep -c '^@.*/\.dotlocal/claude/CLAUDE\.md$' ~/.claude/CLAUDE.md`.
+- **Works** (`false`): `0`.
+- **Empty** (absent, or `true`): `1`.
+- **Shows nothing:** where no apply wrote `~/.claude/CLAUDE.md`. Then `grep` reports a missing file.
+
+#### `skipSkills`
+
+- **Without it:** every skill of the base deploys.
+- **Check (a command):** `chezmoi ignored | grep '^\.claude/skills/'`. It reads the config, and needs
+  chezmoi's cache of the base's downloads, or the network.
+- **Works:** a line for each skill that you list, such as `.claude/skills/brew-and-brewfiles`.
+- **Empty:** nothing.
+- **Shows nothing:** about a skill that an earlier apply deployed. It stays until you remove it by
+  hand.
+
+#### `claudeWorktrees`
+
+- **Without it:** worktrunk nests new worktrees under `.worktrees`.
+- **Check (a command):** `cat ~/.config/worktrunk/worktree-dir`.
+- **Works** (`true`): `.claude/worktrees`.
+- **Empty:** `.worktrees`.
+- **Shows nothing:** about worktrees that already exist, or a repository with its own layout.
+
+#### `~/.dotlocal/claude/CLAUDE.md`
+
+- **Without it:** Claude Code skips the import, and the start file stands alone.
+- **Check (a session):** start a new session and ask: "Quote the first heading of the file
+  `~/.dotlocal/claude/CLAUDE.md` as it was loaded into your context. Open no file." **Private.**
+- **Works:** it quotes your heading.
+- **Empty:** it says that no such file was loaded. The empty case is not tried.
+- **Shows nothing:** where `startFileImport` is `false`, in a session that started before the apply,
+  and for a file with no heading.
+
+#### `~/.dotlocal/claude/settings-declared`
+
+- **Without it:** `~/.claude/settings.json` gets the base's keys only.
+- **Check (a command):**
+  `bash ~/.dotlocal/claude/settings-declared | jq --slurpfile live ~/.claude/settings.json '(.declared // {}) as $d | $live[0] | contains($d)'`.
+  It runs your fragment. **Private**, since an error can print what the fragment holds.
+- **Works:** `true`: the live file holds every key and value that the fragment declares. `false` or an
+  error means that the last apply did not merge it, or that something changed the file since.
+- **Empty** (no fragment): `bash` reports a missing file, and no `true` follows.
+- **Shows nothing:** for a fragment with no `declared` key, which answers `true` whatever the file
+  holds. It does not read `CLAUDE_SETTINGS_FRAGMENT`; name that file in the command instead.
+
+#### `~/.dotlocal/fleet-canonicals/launch.env`
+
+- **Without it:** a launch carries only the environment the tool was run with.
+- **Check (a command):** `fleet-canonicals up --dry-run <name>`, for a
+  [seat](fleet-sessions.md#terms) (a named, long-running session) that is not running.
+  `fleet-canonicals list` gives the names. **Private.**
+- **First:** the command needs a fresh session snapshot, the file that records which seats run. A timer
+  writes it. Where the command says that there is none, or that it is old, run
+  `fleet-canonicals snapshot`, which writes that file, then the check again.
+- **Works:** under a `would start` line, `launch env <path> (2 variables)`.
+- **Empty:** the `would start` line has no `launch env` line under it.
+- **Shows nothing:**
+  - for a seat that is running, which gives `started 0` and no `would start` line. Where every seat
+    runs, the check can't show it now. Don't stop one for it: run it when a seat is down;
+  - without a name, for a seat whose `canonicalAutostart` is `false`;
+  - for a seat it refuses, such as one with no handoff, or with a session newer than its handoff;
+  - inside the sandbox, or over SSH, where the file is not read.
+
+#### `~/.dotlocal/sandbox-grants/skip`
+
+- **Without it:** `sandbox-grants check` walks every granted folder.
+- **Check (a command):** `sandbox-grants check | grep '^NOT CHECKED'`. **Private.**
+- **Works:** one `NOT CHECKED` line for each folder that you list.
+- **Empty:** nothing.
+- **Shows nothing:** where the check stops first, with a message and exit 2: a line it refuses, or no
+  `~/.claude/settings.json`. The message still shows, since `grep` reads only the standard output.
+
+#### `~/.dotlocal/skill-externals.yaml`
+
+- **Without it:** only the base's skills and its public pinned ones install.
+- **Check (a command):** `skill-externals-sync --status`. **Private.**
+- **Works:** one line for each skill installed from your list: name, ref, commit and URL. It lists no
+  skill of the base.
+- **Empty:** `skill-externals: nothing installed`.
+- **Shows nothing:** about the list itself, since it prints the record of installs. `nothing installed`
+  can also mean that the list was never synced, or that each install failed. `skill-externals-sync`
+  syncs the deployed list, as every apply does: it installs what the list names, removes what the list
+  dropped, and names each failure.
+
+#### `~/.dotlocal/context-budget`
+
+- **Without it:** the budget is 25000 tokens.
+- **Check (a command):** `context-footprint | grep -E '^ +budget'`.
+- **Works:** your number, such as `budget  18000`.
+- **Empty:** `budget  25000`.
+- **Shows nothing:** where your number is 25000, where `CONTEXT_BUDGET_TOKENS` is set, or where the
+  file holds no positive integer. The last uses 25000 and prints a warning, which still shows, since
+  `grep` reads only the standard output.
+
+#### The four leak files
+
+The four entries below are small tries, and share these conditions:
+
+- With neither `git-leak-markers` nor `git-leak-sensitive`, the guard passes everything.
+- At your own commits, a commit can pass whatever the files hold. That is so with `mode=warn` in
+  `git-leak-policy`, and where the [manifest](fleet-manifest.md) says `leakPolicy: notes` or `internal`,
+  or `leakDisable`.
+- Where the manifest says `leakPolicy: private`, a commit is not checked for sensitive terms.
+- So each try uses a new repository that no manifest lists, which gets the strictest treatment.
+- With `mode=warn`, a try still names what it found, prints `WARNED` and ends with `exit 0`.
+- The guard refuses every try where the manifest is unreadable.
+
+In each block, put your own values in place of the invented ones. A value that your file doesn't match
+gets no `marker:` or `sensitive:` line. The try then ends `exit 0`, or, where the other pattern file is
+missing, refuses with `FAIL-CLOSED` for that file. **The output is private**, since it names the term.
+
+A pasted term stays in your shell's history, so first run `unset HISTFILE` in a new terminal, and close
+it after the tries.
+
+#### `~/.dotlocal/git-leak-markers`
+
+- **Without it:** no marker is refused.
+- **Check (a small try).** Use a marker that your pattern matches:
+
+  ```sh
+  t=$(mktemp -d)
+  git init -q "$t"
+  echo 'see ABC-0012' > "$t/message"
+  (cd "$t" && ~/.local/bin/leak-guard commit-msg message); echo "exit $?"
+  rm -rf "$t"
+  ```
+
+- **Works:** `marker: ABC-0012`, then `BLOCKED` and `exit 1`. With no `git-leak-sensitive`, a
+  `FAIL-CLOSED` line for that file comes first.
+- **Empty** (no file): `exit 0` alone, where there is no `git-leak-sensitive` either. Where there is
+  one, `FAIL-CLOSED`, `git-leak-markers is missing` and `exit 1`.
+- **No pattern** (only comments or blank lines): `FAIL-CLOSED`, `holds no patterns` and `exit 1`, with
+  or without `git-leak-sensitive`.
+
+#### `~/.dotlocal/git-leak-sensitive`
+
+- **Without it:** no sensitive term is refused.
+- **Check (a small try).** Use a term that your pattern matches:
+
+  ```sh
+  t=$(mktemp -d)
+  git init -q "$t"
+  echo 'see build.internal.example.com' > "$t/message"
+  (cd "$t" && ~/.local/bin/leak-guard commit-msg message); echo "exit $?"
+  rm -rf "$t"
+  ```
+
+- **Works:** `sensitive: build.internal.example.com`, then `BLOCKED` and `exit 1`. With no
+  `git-leak-markers`, a `FAIL-CLOSED` line for that file comes first.
+- **Empty** (no file): `exit 0` alone, where there is no `git-leak-markers` either. Where there is one,
+  `FAIL-CLOSED`, `git-leak-sensitive is missing` and `exit 1`.
+- **No pattern** (only comments or blank lines): `FAIL-CLOSED`, `holds no patterns` and `exit 1`, with
+  or without `git-leak-markers`.
+
+#### `~/.dotlocal/git-leak-policy`
+
+- **Without it:** every push destination counts as public, and the guard refuses what it finds.
+- **Check (a small try).** Use a sensitive term, then a URL that your `private-url` does not match and
+  one that it does. `private-url` is an extended regex. The try makes one unsigned commit in the
+  temporary repository, and contacts no server:
+
+  ```sh
+  t=$(mktemp -d)
+  git init -q "$t"
+  tree=$(git -C "$t" mktree < /dev/null)
+  c=$(git -C "$t" -c user.name=try -c user.email=try@example.com commit-tree -m 'see build.internal.example.com' "$tree")
+  for url in 'https://public.example.org/me/notes.git' 'ssh://git@git.example.com/me/notes.git'; do
+    echo "== $url"
+    (cd "$t" && echo "refs/heads/main $c refs/heads/main 0000000000000000000000000000000000000000" | ~/.local/bin/leak-guard pre-push origin "$url"); echo "exit $?"
+  done
+  rm -rf "$t"
+  ```
+
+- **Works:** under the first URL, `sensitive: build.internal.example.com`, `BLOCKED` and `exit 1`.
+  Under the second, `exit 0` alone: that URL is private, so the term may go there.
+- **Empty:** both URLs are refused, as they are when `private-url` matches neither.
+- **Shows nothing:** where the first URL gets no `sensitive:` line, so the second `exit 0` proves
+  nothing. That is so where your pattern doesn't match the term, where `git-leak-sensitive` is missing,
+  and where `private-url` matches both URLs. Where `git-leak-markers` is missing and
+  `git-leak-sensitive` exists, both URLs are refused. With `mode=warn`, the first URL ends `WARNED` and
+  `exit 0`, and the try still works.
+
+#### `~/.dotlocal/git-leak-allow`
+
+- **Without it:** a sensitive term is refused in every file.
+- **Check (a small try).** A rule is an extended regex that must match the whole of `<path>:<line>`. Use a
+  line that your rule allows, a second path where it allows it, and a first path where it doesn't. The
+  line must hold a sensitive term and no marker:
+
+  ```sh
+  t=$(mktemp -d)
+  git init -q "$t"
+  line='"resolved": "https://build.internal.example.com/a.tgz"'
+  for f in 'web/other.json' 'web/package-lock.json'; do
+    echo "== $f"
+    mkdir -p "$t/$(dirname "$f")"
+    printf '%s\n' "$line" > "$t/$f"
+    git -C "$t" add -f "$f"
+    (cd "$t" && ~/.local/bin/leak-guard pre-commit); echo "exit $?"
+    git -C "$t" rm -qf --cached "$f"
+  done
+  rm -rf "$t"
+  ```
+
+- **Works:** under the first path, `sensitive: build.internal.example.com`, `BLOCKED` and `exit 1`.
+  Under the second, `exit 0` alone.
+- **Empty:** both paths are refused, as they are when no rule matches.
+- **Shows nothing:** where the first path gets no `sensitive:` line, so the second `exit 0` proves
+  nothing. A path under `node_modules`, `vendor` or `third_party` is never read, whatever the rule
+  says. Where `git-leak-markers` or `git-leak-sensitive` is missing and the other exists, the second
+  path is refused too.
+
+#### `~/.config/fleet-canonicals/config`
+
+- **Without it:** each key has its default. No handoff is placed, and the slot has its default
+  [arbiter](fleet-sessions.md#before-a-director-runs), the seat that grants it.
+- **Check (a command):** `fleet-slot status | grep '^arbiter'`. **Private.**
+- **Works:** `arbiter` and the names that your `slot-arbiter` lists.
+- **Empty:** `arbiter  none`, with the reason, or `director-canonical` where the manifest declares that
+  seat for this machine.
+- **Shows nothing:** for a file that sets no `slot-arbiter`, and where `slot-arbiter` names what the
+  default would. `FLEET_CANONICALS_CONFIG` points the tool at another file.
+
+#### `~/.dotlocal/skills/*.md`
+
+- **Without it:** each skill's generic text stands alone.
+- **Check (a session):** ask a new session, about one skill that you wrote a file for: "Open the skill
+  `overlay-doctor`, then quote the first heading of this machine's file for it." **Private.**
+- **Works:** it quotes your heading.
+- **Empty:** ask about a skill with no such file. It says that the file does not exist.
+- **Shows nothing:** about your other files, so ask about each one. A skill in `skipSkills` is not
+  there to open.
+
+#### `canonical` entries
+
+- **Without it:** no seat runs on this machine.
+- **Check (a command):** `fleet-canonicals list | grep -E "runs on:[^]]*$(hostname)"`. **Private.**
+- **Works:** one line for each seat whose `canonicalMachines` names this machine.
+- **Empty:** nothing. A manifest with no seat at all prints `the fleet record declares no canonicals`,
+  which still shows, since `grep` reads only the standard output.
+- **Shows nothing:** where the manifest is missing or unreadable, which prints an error. A host name
+  that is part of another one matches that one too. A misspelled name in `canonicalMachines` prints
+  nothing here.
 
 ## What a private layer cannot change
 

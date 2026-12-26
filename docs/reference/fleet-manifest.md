@@ -26,10 +26,13 @@ allowed (other tools may read the file), except near-misses of the `leak*`, `can
 ## What reading it means for a missing or broken file
 
 `fleet-decl` exits 1 for "this repository declares nothing" and 2 for "the manifest cannot be read".
-A tool that enforces something treats 2 as a refusal, never as "nothing declared": `leak-guard`
-refuses the commit, and so does `run-repo-gates` when a repository has a gate it would have to
-classify. An ABSENT file currently counts as unreadable (exit 2); treating absence as "nothing
-declared" is a known improvement still to make.
+A tool that enforces something treats 2 as a refusal, never as "nothing declared". `leak-guard`
+refuses the commit. So does `run-repo-gates`, when a repository has a gate it would have to classify.
+
+`fleet-decl` itself also exits 2 for an ABSENT file, so each tool that must tell the two apart looks
+for the file first. `run-repo-gates` reads nothing at the manifest's path as "nothing declared". It
+does not run the gate, says so in one line, and lets the commit or push through. This holds with or
+without `fleet-decl`. A folder or a link with no target at that path is not absence, and it refuses.
 
 ## Project keys
 
@@ -302,5 +305,5 @@ canonicalDefaults:
 
 ## A starting point
 
-`overlay-skeleton/Devel/mani.yaml.tmpl.example` carries every key above, commented, for a new
-domain to fill in. Run `fleet-decl --check` after writing it.
+`overlay-skeleton/Devel/mani.yaml.tmpl.example` carries the keys that a first set of repositories
+and seats needs, for a new domain to fill in. Run `fleet-decl --check` after writing it.

@@ -42,6 +42,7 @@ SPACE = " \t\n\v\f\r"               # [[:space:]]
 SP = r"[ \t\v\f\r]"                 # [[:space:]] within one line
 HOME = os.environ.get("HOME", "")
 STUB_MARK = "FIXME(overlay-doctor)"  # scaffold stubs carry this until filled in
+DUTIES_MARK = "FIXME(seat-duties)"    # the skeleton's duties stubs carry this one
 EXTERNAL_PREFIXES = ("encrypted_", "private_", "readonly_", "exact_", "executable_", "symlink_",
                      "create_", "modify_", "remove_")
 # Entries of a source tree's top level that a source tree holds but never deploys (the repository's
@@ -98,6 +99,9 @@ def err(s):
 
 def note(s):
     out("  %s\n" % s)
+
+
+UNCHECKED = []     # what a check could not look at, named beside "compliant"
 
 
 def miss(s):
@@ -429,6 +433,147 @@ def shims_over_system():
     return sorted(over)
 
 
+# --- the switch claudeHooks ------------------------------------------------------------------------
+# chezmoi data, true unless a machine sets it false: the base then wires no Claude Code hook. What
+# stands in for each hook is written once, in the section of dot_claude/tooling-reference.md named
+# below, and printed from there.
+
+ROUTES_HEADING = "## Without Claude Code hooks"
+# A hook's program is not named after these: the file it is given says what runs.
+INTERPRETERS = r"(ba|da|fi|k|tc|z)?sh|env|node|(python|perl|ruby)[0-9.]*"
+_DATA = []
+
+
+def chezmoi_data():
+    """`chezmoi data` as a dict, asked once; empty where there is no chezmoi or no readable answer."""
+    if not _DATA:
+        import json
+        rc, text = spawn(["chezmoi", "data", "--format", "json"])
+        try:
+            doc = json.loads(text) if rc == 0 else {}
+        except ValueError:
+            doc = {}
+        _DATA.append(doc if isinstance(doc, dict) else {})
+    return _DATA[0]
+
+
+def read_json_object(path):
+    """The JSON object in `path`; None where it cannot be read as one."""
+    import json
+    try:
+        doc = json.loads(read_text(path) or "")
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def hook_name(hook):
+    """What a settings hook runs, by file name only; None where the command does not show it.
+
+    One rule: a word of the command is named only where the word, with `~`, $HOME or ${HOME} expanded,
+    is the absolute path of a regular file that is there and is not an interpreter or a shell. The first
+    such word counts. So a value is printed only where it is itself the path of a real file."""
+    command = hook.get("command") if isinstance(hook, dict) else None
+    if not isinstance(command, str):
+        return "a hook with no command"
+    import shlex
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        words = list(lexer)
+    except ValueError:
+        return None
+    for word in words:
+        path = re.sub(r"^~(?=/)|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])", lambda _: HOME, word)
+        if os.path.isabs(path) and os.path.isfile(path):
+            if not any(re.fullmatch(INTERPRETERS, basename(p)) for p in (path, os.path.realpath(path))):
+                return basename(path)
+    return None
+
+
+def wired_hooks(settings):
+    """(event, what it runs) for the hooks a settings object holds: each named program once, and the
+    hooks whose command does not show one counted."""
+    found = []
+    events = settings.get("hooks")
+    for event, entries in sorted(events.items()) if isinstance(events, dict) else []:
+        hidden = 0
+        for entry in entries if isinstance(entries, list) else []:
+            hooks = entry.get("hooks") if isinstance(entry, dict) else None
+            for hook in hooks if isinstance(hooks, list) else []:
+                name = hook_name(hook)
+                if name is None:
+                    hidden += 1
+                elif (event, name) not in found:
+                    found.append((event, name))
+        if hidden:
+            found.append((event, "a hook whose command isn't shown" if hidden == 1
+                          else "%d hooks whose command isn't shown" % hidden))
+    return found
+
+
+def hook_routes():
+    routes = []
+    inside = False
+    for line in lines_of(read_text(BSRC + "/dot_claude/tooling-reference.md") or ""):
+        if line.startswith("## "):
+            inside = line == ROUTES_HEADING
+        elif inside and line.startswith("- "):
+            routes.append(line[2:])
+    return routes
+
+
+def only_managed_hooks(managed_dir):
+    """Whether the managed settings allow only managed hooks, read as sandbox-grants reads a managed
+    boolean: managed-settings.json, then each managed-settings.d/*.json by name, the last that sets true
+    or false counting, quoted or not."""
+    import glob
+    only = False
+    for src in [managed_dir + "/managed-settings.json"] + sorted(
+            glob.glob(glob.escape(managed_dir) + "/managed-settings.d/*.json")):
+        value = (read_json_object(src) or {}).get("allowManagedHooksOnly")
+        if value in (True, "true"):
+            only = True
+        elif value in (False, "false"):
+            only = False
+    return only
+
+
+def claude_hooks_report(managed_dir):
+    data = chezmoi_data()
+    value = data.get("claudeHooks", True)
+    # The settings merge tests the value as a template does: false, "", 0 and an empty list are off.
+    on = bool(value)
+    if not isinstance(value, bool):
+        note("advisory              claudeHooks is neither true nor false, so the apply reads it as %s; write "
+             "claudeHooks = true or claudeHooks = false, unquoted, in this machine's chezmoi config, then apply"
+             % ("true" if on else "false"))
+    if on:
+        if only_managed_hooks(managed_dir):
+            note("advisory              managed settings allow only managed hooks, so Claude Code ignores "
+                 "every personal one; set claudeHooks = false in this machine's chezmoi config, then apply")
+        return
+    note("claudeHooks = false   the base wires no Claude Code hook; what stands in for each:")
+    routes = hook_routes()
+    for r in routes:
+        note("route       %s" % r)
+    if not routes:
+        note("route       not readable here; see dot_claude/tooling-reference.md")
+    path = HOME + "/.claude/settings.json"
+    if not os.path.exists(path):
+        return
+    settings = read_json_object(path)
+    if settings is None:
+        note("advisory    ~/.claude/settings.json is not a JSON object, so its hooks were not checked")
+        return
+    wired = wired_hooks(settings)
+    for event, name in wired:
+        note("advisory    claudeHooks = false, but still wired: %s runs %s" % (event, name))
+    if wired:
+        note("            fix: apply the base, which takes out its own; a private layer's hook leaves when "
+             "its settings fragment stops declaring it and lists it in retiredHooks")
+
+
 def assess():
     out("\n")
     out("machine assessment (advisory):\n")
@@ -521,13 +666,27 @@ def assess():
             if isf(c2):
                 ms = c2
                 break
+    override = os.environ.get("ASSESS_MANAGED_SETTINGS", "")
+    for folder in ([os.path.dirname(override)] if override else
+                   ["/Library/Application Support/ClaudeCode", "/etc/claude-code"]):
+        if os.path.exists(folder + "/managed-settings.json") or os.path.isdir(folder + "/managed-settings.d"):
+            break
+    import glob
+    dropins = sorted(glob.glob(glob.escape(folder) + "/managed-settings.d/*.json"))
     if ms and isf(ms):
         if which("jq"):
             note("managed settings keys %s" % managed_keys(ms))
         else:
             note("managed settings      present (install jq to list its key names)")
+    elif dropins:
+        note("managed settings      in managed-settings.d only")
     else:
         note("managed settings      none")
+    for dropin in dropins:
+        if read_json_object(dropin) is None:
+            note("advisory              managed-settings.d/%s is not a JSON object, so it was not read"
+                 % basename(dropin))
+    claude_hooks_report(folder)
     note("next: claude-context-probe (what Claude Code loads here); "
          "claude-context-probe --fleet (background-session features)")
 
@@ -842,6 +1001,151 @@ def trigger(trig, why, *inputs):
         note("OK          Tier T: %s" % trig)
 
 
+# One template action, with the strings and comments in it whole, so that a `}}` inside one does not end it.
+ACTION = re.compile(r'\{\{((?:/\*.*?\*/|"(?:\\.|[^"\\\n])*"|`[^`]*`|\'(?:\\.|[^\'\\\n])*\'|\}(?!\})|/(?!\*)'
+                    r'|[^"\'`}/])*)\}\}', re.S)
+TOKEN = re.compile(r'"((?:\\.|[^"\\\n])*)"|`([^`]*)`|([()|])|([^\s"`()|]+)')
+
+
+def template_actions(text):
+    """(action, inside) for each action of a template: `inside` is true for the line that opens an `if`,
+    `with`, `range` or `define` block and for everything up to its `end`."""
+    stack = []
+    for m in ACTION.finditer(text):
+        action = m.group(1).strip().strip("-").strip()
+        words = action.split(None, 1)
+        word = words[0] if words and not action.startswith("/*") else ""
+        opens = word in ("if", "with", "range", "define")
+        yield ("" if action.startswith("/*") else action), opens or any(stack)
+        if opens or word == "block":
+            stack.append(opens)
+        elif word == "end" and stack:
+            stack.pop()
+
+
+def included(action):
+    """(function, path) for each `include` and `includeTemplate` of an action whose path is written out: a
+    literal, or `joinPath .chezmoi.sourceDir` of literals. A path built from anything else is left alone."""
+    # (kind, value): a string literal is "s", everything else is a word.
+    toks = [("s", m.group(1) if m.group(1) is not None else m.group(2)) if m.group(3) is None and m.group(4) is None
+            else ("w", m.group(3) or m.group(4)) for m in TOKEN.finditer(action)]
+    for i, (kind, fn) in enumerate(toks):
+        if kind != "w" or fn not in ("include", "includeTemplate") or i + 1 >= len(toks):
+            continue
+        rest = toks[i + 1:]
+        if rest[0][0] == "s":
+            yield fn, rest[0][1]
+        elif rest[:3] == [("w", "("), ("w", "joinPath"), ("w", ".chezmoi.sourceDir")]:
+            parts = []
+            for kind, value in rest[3:]:
+                if kind != "s":
+                    break
+                parts.append(value)
+            if parts and rest[3 + len(parts):][:1] == [("w", ")")]:
+                yield fn, "/".join(parts)
+
+
+def ignore_regex(pattern):
+    """A .chezmoiignore pattern as a regular expression over a target path."""
+    out, i, braces = "", 0, 0
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+            continue
+        if pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+            continue
+        if c == "*":
+            out += "[^/]*"
+        elif c == "?":
+            out += "[^/]"
+        elif c == "{":
+            out, braces = out + "(?:", braces + 1
+        elif c == "}" and braces:
+            out, braces = out + ")", braces - 1
+        elif c == "," and braces:
+            out += "|"
+        elif c == "[" and "]" in pattern[i + 2:]:
+            j = pattern.index("]", i + 2)
+            body = pattern[i + 1:j]
+            out += "[" + ("^" + body[1:] if body[:1] in "!^" else body).replace("\\", "\\\\") + "]"
+            i = j
+        else:
+            out += re.escape(c)
+        i += 1
+    return out
+
+
+def ignore_patterns(folder):
+    """(ignored, taken back) from the .chezmoiignore of a source folder. The file is a template, which is not
+    rendered: a pattern inside a block, or holding an expression, counts only where it takes a target back."""
+    ignored_, back = [], []
+    for name in (".chezmoiignore", ".chezmoiignore.tmpl"):
+        depth = 0
+        for line in lines_of(read_text(os.path.join(folder, name)) or ""):
+            found = [m.group(1).strip().strip("-").strip().split(None, 1)[:1] for m in ACTION.finditer(line)]
+            for word in found:
+                if word and word[0] in ("if", "with", "range", "define", "block"):
+                    depth += 1
+                elif word == ["end"]:
+                    depth -= 1
+            pattern = re.sub(r"(^|\s)#.*", "", line).strip()
+            if not pattern or "{{" in pattern:
+                continue
+            if pattern.startswith("!"):
+                back.append(pattern[1:].rstrip("/"))
+            elif depth <= 0:
+                ignored_.append(pattern.rstrip("/"))
+    return ignored_, back
+
+
+def script_target(path):
+    """The target path of a script template's source path, as .chezmoiignore names it."""
+    parts = path.split("/")
+    name = re.sub(r"^run_(once_|onchange_)?(before_|after_)?", "", parts[-1])
+    return totarget("/".join(parts[:-1] + [name]))[0]
+
+
+def kept_from_deploying(rel):
+    """True where a .chezmoiignore keeps the script template at source path REL, or a folder above it."""
+    parts = rel.split("/")
+    for depth in range(len(parts)):
+        ignored_, back = ignore_patterns(os.path.join(OSRC, *parts[:depth]))
+        if not ignored_:
+            continue
+        target = script_target("/".join(parts[depth:])).split("/")
+        heads = ["/".join(target[:n]) for n in range(1, len(target) + 1)]
+        matches = lambda patterns: any(re.fullmatch(ignore_regex(p), h) for p in patterns for h in heads)
+        if matches(ignored_) and not matches(back):
+            return True
+    return False
+
+
+def missing_includes():
+    """A template script that includes a file this layer does not have does not render, and chezmoi then
+    stops the apply. Left alone: an include inside an `if`, `with` or `range` block, one with a path built
+    from data, and a template that .chezmoiignore keeps from deploying. Nothing is rendered: a layer's
+    template may ask a password manager."""
+    for top, dirs, files in os.walk(OSRC):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") or d == ".chezmoiscripts")
+        for n in sorted(files):
+            if not (n.startswith("run_") and n.endswith(".tmpl")):
+                continue
+            rel = os.path.relpath(top + "/" + n, OSRC)
+            seen = set()
+            for action, inside in template_actions(read_text(top + "/" + n) or ""):
+                for fn, path in () if inside else included(action):
+                    places = [os.path.join(OSRC, path)]
+                    if fn == "includeTemplate":
+                        places.insert(0, os.path.join(OSRC, ".chezmoitemplates", path))
+                    if path in seen or any(map(os.path.exists, places)) or kept_from_deploying(rel):
+                        continue
+                    seen.add(path)
+                    miss("%s includes %s, which this layer does not have, so chezmoi cannot render it and the "
+                         "apply stops: add the file, or delete the line that includes it" % (rel, path))
+
+
 def tier_t():
     """Tier T, a function so --triggers can run it alone: triggers. The base re-runs its generators
     only when ITS inputs change. An input this layer ships (the manifest, a settings fragment, a
@@ -884,6 +1188,7 @@ def tier_t():
     if has("dot_dotlocal/skill-externals.yaml"):
         trigger("run_onchange_after_sync-skill-externals.sh.tmpl",
                 "the skill list is installed by skill-externals-sync", "dot_dotlocal/skill-externals.yaml")
+    missing_includes()
     # Opt-in and advisory: the gate installs a .git/hooks/pre-commit in this source repo, which some
     # machines may not run custom hooks for.
     if isf(OSRC + "/tests/run-all.sh") and not any(
@@ -901,8 +1206,10 @@ def check_manifest():
     global fail
     if not isf(REC):
         note("WARN        manifest: %s is not deployed yet; apply the overlay, then re-run" % home_safe(REC))
+        UNCHECKED.append("the manifest's schema (it is not deployed yet)")
     elif not isf(FD_PATH):
         note("WARN        manifest: no fleet-decl in the base checkout, so its schema is not checked")
+        UNCHECKED.append("the manifest's schema (no fleet-decl in the base checkout)")
     else:
         rc, so, se = fleet_decl(["--check"])
         mo = cmd_out(se + so)       # fleet-decl writes a diagnostic as it happens, its answer at exit
@@ -915,6 +1222,31 @@ def check_manifest():
             fail = 1
         else:
             miss("manifest: fleet-decl --check cannot read %s: %s" % (home_safe(REC), mo.split("\n")[0]))
+
+
+def check_seat_duties():
+    """A duties file goes into its seat's prompt as it stands, and neither the launcher nor fleet-decl
+    reads what it says. So a stub left unfilled is refused here, where the record (the source, not yet
+    deployed) declares it for a seat. A stub that no seat declares is inert: a layer that wants no
+    seats passes with the skeleton's stubs in place."""
+    declared = set()
+    for rel in ("Devel/mani.yaml", "Devel/mani.yaml.tmpl"):
+        text = read_text(OSRC + "/" + rel) or ""
+        declared.update(re.findall(r"(?m)^[ \t]+canonicalDuties:[ \t]*[\"']?([^\s\"'#]+)", text))
+    marked = []
+    for parent, dirs, files in os.walk(OSRC + "/dot_dotlocal"):
+        dirs.sort()
+        for name in sorted(files):
+            if DUTIES_MARK in (read_text(parent + "/" + name) or ""):
+                marked.append(os.path.relpath(parent + "/" + name, OSRC))
+    for rel in marked:
+        target = rel[len("dot_dotlocal/"):]
+        if target.endswith(".tmpl"):
+            target = target[:-len(".tmpl")]
+        if target in declared:
+            stub(rel)
+        else:
+            note("advisory    %s still holds %s; no seat declares it" % (rel, DUTIES_MARK))
 
 
 def read_lines_dropping_last_partial(text):
@@ -1374,15 +1706,7 @@ def trust_check_wanted():
     # from did (a machine without jq has always run Tier W). Only an explicit false turns it off.
     if not which("jq"):
         return True
-    import json
-    rc, text = spawn(["chezmoi", "data", "--format", "json"])
-    if rc != 0:
-        return True
-    try:
-        doc = json.loads(text)
-    except ValueError:
-        return True
-    return not (isinstance(doc, dict) and doc.get("trustCheck") is False)
+    return chezmoi_data().get("trustCheck") is not False
 
 
 def tier_w():
@@ -1509,7 +1833,8 @@ def run(argv):
     if mode == "triggers":
         tier_t()
         if fail != 0:
-            err("overlay-doctor --triggers: a trigger is missing or does not hash its input (above)\n")
+            err("overlay-doctor --triggers: a trigger is missing, does not hash its input, or includes a "
+                "missing file (above)\n")
             raise Exit(1)
         out("overlay-doctor --triggers: every input the layer ships has its trigger.\n")
         raise Exit(0)
@@ -1535,15 +1860,18 @@ def run(argv):
     require("dot_dotlocal/zshenv.tmpl", "private env layer")
     require("dot_config/nvim/spell/private.utf-8.add", "private spell tier (may be empty)")
     # ensure-keys required only where this domain actually signs.
-    if isf(gitconfig) and file_has(gitconfig, r"gpgsign" + SP + r"*=" + SP + r"*true"):
-        if not isf(OSRC + "/private_dot_local/bin/executable_ensure-keys"):
-            miss("private_dot_local/bin/executable_ensure-keys (gpgsign=true needs the signing-key preload)")
+    # A templated gitconfig is read as its text: a literal there may hold on some machine of the layer.
+    if any(file_has(f, r"gpgsign" + SP + r"*=" + SP + r"*true") for f in (gitconfig, gitconfig + ".tmpl")):
+        require("private_dot_local/bin/executable_ensure-keys",
+                "gpgsign = true needs it to load the signing key; a machine that doesn't sign sets gpgsign = false: "
+                "docs/reference/private-layer.md, \"The signing key: ensure-keys\"")
 
     # --- Tier C: domain-specific ---
     require("dot_dotlocal/Brewfile.role", "role Brewfile (private additions; the base self-includes it)")
     require("dot_dotlocal/ssh/config", "ssh host config")
     require("Devel/mani.yaml.tmpl", "fleet repo manifest (mani clones/syncs ~/Devel)")
     check_manifest()
+    check_seat_duties()
 
     tier_t()
     check_gitignore()
@@ -1567,7 +1895,8 @@ def run(argv):
     if fail != 0:
         err(INCOMPLETE)
         raise Exit(1)
-    out("overlay-doctor: compliant — every required tier is present and filled.\n")
+    out("overlay-doctor: compliant — every required tier is present and filled.%s\n"
+        % (" NOT CHECKED: " + ", ".join(UNCHECKED) + "." if UNCHECKED else ""))
     raise Exit(0)
 
 

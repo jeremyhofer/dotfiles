@@ -1880,6 +1880,57 @@ def test_check_whose_slow_count_cannot_be_read_still_passes_and_says_so(rig):
     assert "could not be counted" in out.stderr, out.stderr
 
 
+# A pass whose scratch-apply suite applied nothing, beside another suite's own SKIP.
+NX_SKIPPED_APPLY = """
+> nx run suite-scratch-apply:test
+
+> uv run --script tests/test-scratch-apply.py
+
+SKIP: the real apply is left out: writable in the real home
+..s [100%]
+
+> nx run suite-good:test
+
+SKIP: no tmux on this machine
+
+""" + NX_PASS
+SKIPPED_APPLY = "test-scratch-apply.py: SKIP: the real apply is left out: writable in the real home"
+
+
+@pytest.mark.parametrize("argv", [("check",), ("check", "--all")])
+def test_a_passing_check_shows_a_skipped_real_apply_and_no_other_skip(rig, argv):
+    rig.nx_out.write_text(NX_SKIPPED_APPLY)
+    out = rig.run(*argv)
+    assert out.returncode == 0, out.stderr
+    assert "dotfiles suites: " + SKIPPED_APPLY in out.stderr, out.stderr
+    assert "no tmux" not in out.stderr
+
+
+def test_publish_check_shows_a_skipped_real_apply_when_the_suites_pass(rig):
+    publish_rig(rig)
+    # publish-check asks more than land does: main checked out, and held by origin.
+    rig.git("checkout", "-q", "main")
+    for name, text in (("setup/note", "something to publish\n"), ("dot_claude/tooling.md", "# Tools\n"),
+                       ("dot_claude/skills/alpha/SKILL.md", "Read ~/.dotlocal/skills/alpha.md.\n"),
+                       ("docs/reference/private-layer.md",
+                        "### Skills: `~/.dotlocal/skills/`\n\nCurrently: `alpha`.\n")):
+        (rig.src / name).parent.mkdir(parents=True, exist_ok=True)
+        (rig.src / name).write_text(text)
+    (rig.src / "CHANGELOG.md").write_text("# Changelog\n\nalpha, .claude/tooling.md, .claude/skills/alpha/SKILL.md\n")
+    rig.git("add", "-A")
+    rig.git("commit", "-q", "-m", "one to publish")
+    rig.git("remote", "add", "origin", str(rig.root / "origin.git"))
+    subprocess.run(["git", "init", "-q", "--bare", str(rig.root / "origin.git")], env=rig.env(), check=True)
+    rig.git("push", "-q", "origin", "main")
+    rig.nx_out.write_text(NX_SKIPPED_APPLY)
+    done = subprocess.run(["sh", str(rig.src / "setup" / "publish-check")], capture_output=True, text=True,
+                          env=rig.env(PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"),
+                          stdin=subprocess.DEVNULL, timeout=60)
+    assert "the suites pass" in done.stdout, done.stdout + done.stderr
+    assert SKIPPED_APPLY in done.stdout, done.stdout
+    assert "no tmux" not in done.stdout
+
+
 FAST = ["run-many", "-t", "test", "--outputStyle=static"]
 
 

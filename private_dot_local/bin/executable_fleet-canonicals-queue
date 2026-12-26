@@ -334,11 +334,12 @@ def child_env() -> dict[str, str]:
     return env
 
 
-def run(cmd: list[str], timeout: int = 60, extra_env: dict[str, str] | None = None) -> tuple[int, str]:
+def run(cmd: list[str], timeout: int = 60, extra_env: dict[str, str] | None = None,
+        pass_fds: tuple[int, ...] = ()) -> tuple[int, str]:
     try:
         p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=timeout,
-                           env={**child_env(), **(extra_env or {})})
+                           env={**child_env(), **(extra_env or {})}, pass_fds=pass_fds)
         return p.returncode, p.stdout
     except FileNotFoundError:
         return 127, f"not found: {cmd[0]}"
@@ -1023,6 +1024,14 @@ def place_for_refresh(name: str) -> None:
     if os.path.commonpath([staging, os.path.realpath(pointer)]) == staging:
         print(f"NOT PLACED {os.path.basename(pointer)}: the handoff is still in staging (place exited {rc}; its "
               "output above says why). The refresh starts from the staged copy; place it by hand.")
+
+
+def pointer_lines(out: str, name: str) -> list:
+    """(tag, line) for each of `place`'s lines about this seat's pointer: the line's second field is the
+    seat, whole."""
+    split = ((line.split(), line) for line in out.splitlines())
+    return [(f[0], line) for f, line in split
+            if len(f) > 1 and f[1] == name and f[0] in ("OLDER-IN-FORCE", "NOT-REPOINTED", "BY-HAND")]
 
 
 def vet_adhoc_target(name: str, verb: str, claimed: str, who: str) -> str:
@@ -1746,11 +1755,32 @@ def stage_lock(name: str, seconds: float) -> tuple[int, str]:
     try:
         fd = open_seat_lock(path)
     except OSError as exc:
-        return -1, f"the stage lock {path} is refused: {exc.strerror}"
+        return -1, (f"the stage lock {path} is refused: {exc.strerror}. Look at it (`ls -li`) and remove the link, "
+                    "or whatever else is there, if nobody meant it")
     if lock_bounded(fd, seconds):
         return fd, ""
     os.close(fd)
     return -1, f"the stage lock {path} was held by another process for {seconds:g}s"
+
+
+STAGE_LOCK_ENV = "FLEET_STAGE_LOCK_FD"      # "<seat>:<descriptor>", from `follow` to its `place`
+
+
+def inherited_stage_lock(name: str) -> int:
+    """The descriptor of NAME's stage lock that the parent `follow` handed down, -1 when there is none. It
+    is taken only where it is the lock file and flock succeeds on it: on the parent's own open file, or on
+    one that nobody else holds, so a forged value gains nothing. The caller must not close it."""
+    seat, _, number = os.environ.get(STAGE_LOCK_ENV, "").partition(":")
+    if seat != name or not number.isdigit():
+        return -1
+    try:
+        held, there = os.fstat(int(number)), os.lstat(STATE / f"{name}.stage.lock")
+        if (held.st_dev, held.st_ino) != (there.st_dev, there.st_ino):
+            return -1
+        fcntl.flock(int(number), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, OverflowError):
+        return -1
+    return int(number)
 
 
 def open_mark_lock(folder: Path) -> int:
@@ -1966,7 +1996,7 @@ def run_follow(argv: list[str], locked: list[int]) -> int:
     # 3e. The seat's stage lock, from here until the request is queued, so no `stage` lands between the
     # read and the queueing. A held lock is a newer handoff being written: refuse rather than wait it
     # out, since the newer one can change the line, the hold and the override checks above, so all of
-    # them must run again. Writers take no lock in two cases, `handoff --set` and an edit of the staged
+    # them must run again. A writer takes no lock in one case, an edit of the staged
     # file, so the handoff is read again, under the lock, before and after placing. One case is not
     # seen: an edit of the staged file after `place` has copied it. The pointer then names the copy,
     # so the second read passes and the old text is queued.
@@ -1982,9 +2012,19 @@ def run_follow(argv: list[str], locked: list[int]) -> int:
     # exit is not the test: this seat's pointer is.
     if passed_line:
         print(passed_line)
+    # `place` writes this seat's pointer under the lock held here, so it is handed the descriptor.
     rc, out = run(sibling("fleet-canonicals", "FLEET_CANONICALS_BIN") + ["place"] + (["--dry-run"] if dry else []),
-                  timeout=300)
+                  timeout=300, extra_env={STAGE_LOCK_ENV: f"{name}:{lock_fd}"}, pass_fds=(lock_fd,))
     print(out.rstrip("\n"))
+    own = pointer_lines(out, name)
+    older = [line for tag, line in own if tag == "OLDER-IN-FORCE"]
+    if older:
+        die(f"follow: an older handoff of '{name}' {'would be' if dry else 'is'} in force, as place says:\n"
+            f"{older[0]}\nNothing was queued.", 1)
+    tags = " and ".join(tag for tag, _line in own)
+    if tags and dry:
+        print(f"note     place's {tags} line above is this seat's own ('{name}'); a follow goes on only if the "
+              "seat's pointer leaves staging")
     if not dry:
         rc2, now_at = follow_handoff(name)
         staging = os.path.realpath(STATE / "handoff-staging")

@@ -58,6 +58,13 @@ OVERLAY_SRC="$tmp/ov" sh "$script" >/dev/null 2>&1 && rc=0 || rc=$?
 [ "${rc:-0}" -eq 0 ] || { echo "FAIL(A): complete overlay should pass, got ${rc:-0}"; exit 1; }
 echo "ok:   complete overlay passes (exit 0)"
 
+# A manifest that the doctor could not check is named in the last line, and the exit status stays 0.
+out=$(OVERLAY_SRC="$tmp/ov" FLEET_RECORD="$tmp/not-deployed.yaml" python3 "$script" 2>&1) && rc=0 || rc=$?
+[ "$rc" -eq 0 ] || { echo "FAIL(A2): an unchecked manifest must not change the exit status, got $rc"; echo "$out"; exit 1; }
+printf '%s\n' "$out" | grep -q '^overlay-doctor: compliant.*NOT CHECKED: the manifest' \
+  || { echo "FAIL(A2): a bare compliant with the manifest unchecked"; echo "$out"; exit 1; }
+echo "ok:   an unchecked manifest is named beside compliant"
+
 # Case B — missing required (Brewfile.role) -> exit 1, flagged
 mk "$tmp/ov"; rm "$tmp/ov/dot_dotlocal/Brewfile.role"
 out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
@@ -77,7 +84,24 @@ mk "$tmp/ov"; printf '[user]\n\tsigningkey = ~/.ssh/x.pub\n[commit]\n\tgpgsign =
 out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 1 ] || { echo "FAIL(D): gpgsign=true needs ensure-keys, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'ensure-keys' || { echo "FAIL(D): ensure-keys not flagged"; echo "$out"; exit 1; }
-echo "ok:   gpgsign=true requires ensure-keys (exit 1)"
+echo "$out" | grep -q 'ensure-keys.*private-layer.md' || { echo "FAIL(D): the line does not name the page"; echo "$out"; exit 1; }
+echo "ok:   gpgsign=true requires ensure-keys, and the line names the page (exit 1)"
+printf '#!/bin/sh\n# FIXME(overlay-doctor): name the key\n' > "$tmp/ov/private_dot_local/bin/executable_ensure-keys"
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
+[ "${rc:-0}" -eq 1 ] || { echo "FAIL(D2): an unfilled ensure-keys should exit 1, got ${rc:-0}"; echo "$out"; exit 1; }
+echo "$out" | grep -q 'PLACEHOLDER .*ensure-keys' || { echo "FAIL(D2): not flagged"; echo "$out"; exit 1; }
+printf '#!/bin/sh\n' > "$tmp/ov/private_dot_local/bin/executable_ensure-keys"
+OVERLAY_SRC="$tmp/ov" python3 "$script" >/dev/null 2>&1 || { echo "FAIL(D3): a filled ensure-keys should pass"; exit 1; }
+mk "$tmp/ov"; printf '#!/bin/sh\n# FIXME(overlay-doctor): name the key\n' > "$tmp/ov/private_dot_local/bin/executable_ensure-keys"
+OVERLAY_SRC="$tmp/ov" python3 "$script" >/dev/null 2>&1 || { echo "FAIL(D4): gpgsign=false needs no ensure-keys"; exit 1; }
+echo "ok:   an unfilled ensure-keys is a placeholder where commits are signed, and nothing where they are not"
+# A templated gitconfig is read for signing too.
+mk "$tmp/ov"; rm "$tmp/ov/dot_dotlocal/gitconfig"
+printf '[user]\n\tsigningkey = ~/.ssh/x.pub\n[commit]\n{{ if .signs }}\n\tgpgsign = true\n{{ end }}\n' > "$tmp/ov/dot_dotlocal/gitconfig.tmpl"
+out=$(OVERLAY_SRC="$tmp/ov" python3 "$script" 2>&1) && rc=0 || rc=$?
+[ "${rc:-0}" -eq 1 ] || { echo "FAIL(D5): gpgsign = true in gitconfig.tmpl needs ensure-keys, got ${rc:-0}"; echo "$out"; exit 1; }
+echo "$out" | grep -q 'MISSING .*ensure-keys' || { echo "FAIL(D5): not flagged"; echo "$out"; exit 1; }
+echo "ok:   gpgsign = true in a templated gitconfig requires ensure-keys (exit 1)"
 
 # --- Tier T: a layer that ships an input to a base mechanism carries the trigger that re-runs it --
 # The base re-runs its generators only when ITS inputs change; an input the layer ships reaches the
@@ -117,6 +141,63 @@ tcase "T13 a miserc fragment the trigger does not hash is missing" 1 'MISSING .*
 printf '#!/bin/sh\n# {{ include "Devel/mani.yaml.tmpl" | sha256sum }}\n# {{ include "dot_dotlocal/mise/miserc.extra.toml" | sha256sum }}\n' > "$tmp/ov/run_onchange_after_trust-mise-configs.sh.tmpl"
 tcase "T14 ...and hashing both passes" 0 ''
 
+# A trigger whose include names a file the layer does not ship: chezmoi cannot render it, so the apply stops.
+mk "$tmp/ov"; printf '# {{ include "dot_dotlocal/worktrunk.toml" | sha256sum }}\n' >> "$tmp/ov/run_onchange_after_generate-worktrunk-config.sh.tmpl"
+tcase "T15 a trigger that includes a missing file is reported" 1 'MISSING .*generate-worktrunk-config.* includes dot_dotlocal/worktrunk.toml, which this layer does not have'
+echo '[projects."x"]' > "$tmp/ov/dot_dotlocal/worktrunk.toml"
+tcase "T16 ...and with the file passes" 0 ''
+mk "$tmp/ov"; printf '# {{ if stat (joinPath .chezmoi.sourceDir "dot_dotlocal/worktrunk.toml") }}{{ include "dot_dotlocal/worktrunk.toml" | sha256sum }}{{ else }}none{{ end }}\n# {{/* include "gone.toml" */}} and include "prose.toml"\n' >> "$tmp/ov/run_onchange_after_generate-worktrunk-config.sh.tmpl"
+tcase "T17 an include behind a stat, in a template comment or in plain text passes" 0 ''
+mk "$tmp/ov"; mkdir -p "$tmp/ov/.chezmoiscripts"; printf '# {{ include "dot_dotlocal/gone.yaml" | sha256sum }}\n' > "$tmp/ov/.chezmoiscripts/run_onchange_after_own.sh.tmpl"
+tcase "T18 a layer's own trigger is read too" 1 'MISSING .*run_onchange_after_own.sh.tmpl includes dot_dotlocal/gone.yaml'
+
+# Only an include outside every if, with and range block is reported: one inside can be guarded in ways
+# that only chezmoi can evaluate.
+own() { # own <line>...: a complete layer with one trigger of its own that holds these lines
+  mk "$tmp/ov"; printf '%s\n' "$@" > "$tmp/ov/run_onchange_after_own.sh.tmpl"
+}
+passes() { # passes <label> <line>...
+  label=$1; shift; own "$@"
+  tcase "$label" 0 ''
+  echo "$out" | grep -q 'own.sh.tmpl includes' && { echo "FAIL($label): reported"; echo "$out"; exit 1; }
+  :
+}
+passes "T19 a path held in a variable behind stat passes" \
+  '# {{ $p := joinPath .chezmoi.sourceDir "gone.toml" }}{{ if stat $p }}{{ include "gone.toml" }}{{ end }}'
+passes "T20 an include inside an OS test passes" \
+  '{{- if eq .chezmoi.os "darwin" }}' '# {{ include "gone.toml" }}' '{{- end }}'
+passes "T21 an include inside a data switch passes, in every branch" \
+  '{{ if get . "a" }}{{ include "gone.a" }}{{ else if get . "b" }}{{ include "gone.b" }}{{ else }}{{ include "gone.c" }}{{ end }}'
+passes "T22 an include behind glob or lstat, in with or range, passes" \
+  '{{ if glob (joinPath .chezmoi.sourceDir "gone*") }}{{ include "gone.a" }}{{ end }}' \
+  '{{ with lstat (joinPath .chezmoi.sourceDir "gone.b") }}{{ include "gone.b" }}{{ end }}' \
+  '{{ range glob "gone*" }}{{ if true }}x{{ end }}{{ include "gone.c" }}{{ end }}'
+passes "T23 the word include in a string or in plain text passes" \
+  '# {{ "include \"gone\" }}" }} {{ `include "gone"` }} include "gone"'
+own '# {{ if true }}x{{ end }}' '# {{ include "gone.toml" }}'
+tcase "T24 an include after a block has ended is reported" 1 'MISSING .*own.sh.tmpl includes gone.toml'
+own '# {{ include `gone.toml` }}'
+tcase "T25 an include with backticks is reported" 1 'MISSING .*own.sh.tmpl includes gone.toml'
+own '# {{ include (joinPath .chezmoi.sourceDir "dot_dotlocal" "gone.toml") | sha256sum }}'
+tcase "T26 an include of a joinPath under the source is reported" 1 'MISSING .*own.sh.tmpl includes dot_dotlocal/gone.toml'
+own '# {{- includeTemplate "gone" . -}}'
+tcase "T27 an includeTemplate of a missing template is reported" 1 'MISSING .*own.sh.tmpl includes gone,'
+mkdir -p "$tmp/ov/.chezmoitemplates"; echo x > "$tmp/ov/.chezmoitemplates/gone"
+tcase "T28 ...and with the template under .chezmoitemplates passes" 0 ''
+own '# {{ stat (joinPath .chezmoi.sourceDir "gone.toml") }}' '# {{ include "gone.toml" }}'
+tcase "T29 a path that is only in a stat elsewhere is reported" 1 'MISSING .*own.sh.tmpl includes gone.toml'
+own '# {{ .x }}'; mkdir -p "$tmp/ov/tests/fixtures"
+printf '# {{ include "gone.toml" }}\n' > "$tmp/ov/tests/fixtures/run_onchange_after_fixture.sh.tmpl"
+tcase "T30 a fixture template that nothing ignores is reported" 1 'MISSING .*run_onchange_after_fixture.sh.tmpl includes gone.toml'
+printf '# comment\ntests/   # fixtures\n' > "$tmp/ov/.chezmoiignore"
+tcase "T31 ...and one that .chezmoiignore keeps from deploying passes" 0 ''
+printf 'tests/**\n' > "$tmp/ov/.chezmoiignore"
+tcase "T32 ...by a glob too" 0 ''
+printf '{{ if eq .chezmoi.os "darwin" }}\ntests\n{{ end }}\n' > "$tmp/ov/.chezmoiignore"
+tcase "T33 ...but not by a line that only one machine reads" 1 'MISSING .*run_onchange_after_fixture'
+printf 'tests\n!tests/fixtures/**\n' > "$tmp/ov/.chezmoiignore"
+tcase "T34 ...nor where a later line takes it back" 1 'MISSING .*run_onchange_after_fixture'
+
 # --- --triggers: Tier T alone, for the layer's commit gate. It must fail on exactly what Tier T fails
 # on, and on nothing else: a commit is judged by the source, never by a missing Tier B piece or the
 # machine's deployed state, which the full audit also reads.
@@ -137,6 +218,8 @@ mkdir -p "$tmp/ov/dot_dotlocal/mise"; echo 'x = 1' > "$tmp/ov/dot_dotlocal/mise/
 ttcase "TT3 --triggers fails one input its trigger does not hash" 1 'MISSING .*trust-mise-configs.* does not hash dot_dotlocal/mise/miserc.extra.toml'
 mk "$tmp/ov"; rm "$tmp/ov/run_onchange_after_generate-worktrunk-config.sh.tmpl"
 ttcase "TT4 --triggers fails a missing trigger" 1 'MISSING .*generate-worktrunk-config'
+mk "$tmp/ov"; printf '# {{ include "dot_dotlocal/worktrunk.toml" | sha256sum }}\n' >> "$tmp/ov/run_onchange_after_generate-worktrunk-config.sh.tmpl"
+ttcase "TT4b --triggers fails a trigger that includes a missing file" 1 'MISSING .* includes dot_dotlocal/worktrunk.toml'
 out=$(OVERLAY_SRC="$tmp/nope" python3 "$script" --triggers 2>&1) && rc=0 || rc=$?
 [ "${rc:-0}" -eq 2 ] || { echo "FAIL(TT5): --triggers with no overlay should exit 2, got ${rc:-0}"; echo "$out"; exit 1; }
 echo "ok:   TT5 --triggers with no overlay exits 2"

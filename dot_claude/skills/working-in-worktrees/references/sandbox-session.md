@@ -45,14 +45,13 @@ machine where Claude Code's hooks are not available, has none of them.
 - **An ignored placeholder hides from a clean check.** Git counts an ignored path as clean. So a
   removal in the sandbox would pass its clean check, and stop halfway at a placeholder that it can't
   delete. No removal is run anywhere, in the sandbox or outside it. The base grants no exclusion for
-  one, and `claude-worktree-hook` refuses every form, ExitWorktree's `remove` included. The worktree
-  stays (SKILL.md, Removing it, step 4).
+  one. Where hooks run, `claude-worktree-hook` refuses every form, ExitWorktree's `remove` included.
+  The worktree stays (SKILL.md, Removing it, step 4).
 - **`worktree-removable` cannot see processes from a sandbox**, so it cannot say there which
   worktrees are free.
 - **Use the Write tool for a text that names a removal command to tell people not to run it.**
-  `claude-worktree-hook`
-  reads a Bash command's text, so a heredoc or an `echo` that holds `wt remove` or
-  `git worktree remove` is refused, as if it ran the removal. The Write and Edit tools pass no
+  Where hooks run, `claude-worktree-hook` reads a Bash command's text. So it refuses a heredoc or an
+  `echo` that holds `wt remove` or `git worktree remove`, as if that ran the removal. The Write and Edit tools pass no
   command text through the hook.
 - **Do not follow Claude Code's own sandbox note on removal.** Its always-on text says `git worktree
   remove` fails in the sandbox and to give the person the command. Give no one that command: it is

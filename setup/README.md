@@ -21,11 +21,11 @@ overwrites it).
 | Tool | What it does |
 |------|--------------|
 | `../bootstrap-mac.sh` | macOS entry point: foundation → `brew bundle` → default Node (fnm, or `mise install` on a machine whose chezmoi config sets `miseActive = true`) → **guarded apply** → overlay bootstrap stages. Re-runnable; `sh bootstrap-mac.sh node` (any of `foundation bundle node chezmoi bootstrapd`) runs only the stages named. |
-| `setup/scaffold-overlay <dir>` | Create a brand-new overlay source skeleton (self-documented) to fill in. |
-| `setup/overlay-doctor` | **Compliance audit**: checks an overlay has every required Tier-B (private-vocab) + Tier-C (domain) piece present and filled; fail-loud, read-only. Runnable from the base checkout alone. |
+| `setup/scaffold-overlay <dir>` | Create a brand-new overlay source skeleton (self-documented) to fill in. From a checkout that is not `~/.local/share/chezmoi`, set `SKEL=<checkout>/overlay-skeleton`. |
+| `setup/overlay-doctor` | **Compliance audit**: checks an overlay has every required Tier-B (private-vocab) + Tier-C (domain) piece present and filled; fail-loud, read-only. Runnable from the base checkout alone. For a layer that is not at `~/.local/share/chezmoi-overlay`, set `OVERLAY_SRC=<dir>`. |
 | `setup/skill-page-check [checkout]` | **Skill page limit**: refuses a `SKILL.md` over 14,000 bytes, or over its own figure in the checkout's `.skill-page-limits`, a list that only shrinks. Read-only. |
-| `setup/adopt-audit` | **Pre-apply safety check**: for every path an apply would write, flags any *differing* file already deployed there that isn't yet captured in source (base or overlay). Non-zero exit = capture those first. |
-| `setup/chezmoi-safe-apply` | **Guarded apply**: runs `adopt-audit` as a gate, backs up every would-change file, shows the diff, asks to confirm, then applies base then overlay. |
+| `setup/adopt-audit` | **Pre-apply safety check**: for every path an apply would write, flags any *differing* file already deployed there that isn't yet in source (base or overlay). It also passes `~/.dotlocal/claude/settings-declared` as it was after the overlay's last apply. It refuses where `chezmoi status` or `managed` fails. Non-zero exit = capture or repair first. |
+| `setup/chezmoi-safe-apply` | **Guarded apply**: runs `adopt-audit` as a gate, backs up every would-change file, shows the diff, asks to confirm, then applies base then overlay. Then it checks that the Claude settings hold what the overlay declares. |
 | `setup/brew-inventory` | Snapshot installed Homebrew formulae/casks (to seed a Brewfile). |
 | `setup/publish-check` | **Pre-publish gate**: before pushing to the publish remote (`--remote`, or `git config dotfiles.publishRemote`), checks a clean `main` already on `origin`, a fast-forward, a `CHANGELOG.md` entry for every commit that adds, deletes or renames a deployed path, the tool inventory, the skill fragment list, `context-lint` and the tests (`--skip-tests`). `--changelog-only` runs the changelog check alone, for the landing gate. It warns, without failing, when `CHANGELOG.md` is over 400 KB. Read-only; prints the push command when all pass. Exit 0 ready, 1 a check failed, 2 could not check. |
 
@@ -52,8 +52,10 @@ steps 2–3, then re-run and it proceeds. Steps 2–3 need your judgment (and ar
 1. **Foundation** — `sh bootstrap-mac.sh` (installs/verifies CLT + Homebrew, or only verifies them where
    the machine sets `installFoundation = false`; runs `brew bundle`, sets a default Node). No `$HOME` config is touched yet.
 2. **Scaffold the overlay** *(only if this domain has no overlay yet)* —
-   `sh setup/scaffold-overlay ~/.local/share/chezmoi-overlay`, then fill in the skeleton, `git init` it, add
-   **your private overlay remote**, and write its chezmoi config (with the right `domain`). *(If the overlay
+   `sh setup/scaffold-overlay ~/.local/share/chezmoi-overlay`, then fill in the skeleton. `git init` it, add
+   **your private overlay remote**, commit and push. Give the base that remote as `overlayRepo`, with the right
+   `domain`. The base's apply then writes the overlay's own chezmoi config
+   ([where and what](../docs/reference/private-layer.md#the-second-instances-config)). *(If the overlay
    already exists — e.g. cloned from your remote — skip this and just ensure it's present.)*
 3. **Populate the overlay** — capture each piece of pre-existing, machine/domain-specific or private config into
    the overlay source (generic, shareable config belongs in the base instead — but that's upstream, changed rarely).
@@ -90,9 +92,41 @@ overlay skeleton's README shows how. `overlay-doctor` reports it as Tier H, neve
 ## Safety guarantees
 
 - **Nothing uncaptured is silently lost.** The guarded apply hard-stops if a file it would overwrite isn't already
-  captured in source, and backs up everything it does change before changing it.
+  captured in source, and backs up everything it does change before changing it. One exception: the
+  overlay's Claude settings fragment, `~/.dotlocal/claude/settings-declared`, as it was after the overlay's
+  last apply. That doesn't cover a fragment whose source is a `create_` or `modify_` file.
+- **It refuses when it can't look.** A failing `chezmoi status` or `managed`, for either layer, stops the
+  gate and the backup list, and they say which. A private layer that isn't cloned yet isn't looked at.
 - **You always see the change first.** The diff + confirm step means no surprise overwrites.
 - **It's re-runnable.** Every tool here is idempotent; re-running after fixing what the gate flagged just continues.
+
+## The gate and Claude's settings file
+
+**On a machine in use** the gate often refuses `~/.claude/settings.json`, since a session writes to it
+and nothing sorts that write into a layer.
+
+1. Save a copy of the live file. The command prints the copy's name.
+
+   ```sh
+   copy=$(mktemp ~/.claude/settings.json.before-apply.XXXXXX) && cp -p ~/.claude/settings.json "$copy" && echo "$copy"
+   ```
+
+2. Read what the apply changes.
+
+   ```sh
+   chezmoi diff ~/.claude/settings.json
+   ```
+
+3. The apply removes an entry that you added by hand to a list that a layer declares. To keep such an
+   entry, first write it into a layer. A whole key that no layer declares stays.
+4. Rewrite the file.
+
+   ```sh
+   chezmoi apply ~/.claude/settings.json
+   ```
+
+   While a broken fragment is deployed it ends with exit 1, as expected.
+5. Run `setup/chezmoi-safe-apply` again.
 
 ## Notes for a Claude session helping with this
 

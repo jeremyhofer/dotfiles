@@ -110,7 +110,9 @@ diff and asks before changing anything.
 
 **Starting your own private layer:** `sh setup/scaffold-overlay <dir>` copies
 [`overlay-skeleton/`](overlay-skeleton/) with a stub for every piece, and `sh setup/overlay-doctor`
-reports what is still missing.
+reports what is still missing. From a clone that is not at `~/.local/share/chezmoi`, set
+`SKEL=<clone>/overlay-skeleton` for the first. For a layer that is not at
+`~/.local/share/chezmoi-overlay`, set `OVERLAY_SRC=<dir>` for the second.
 
 ## Keeping a machine current
 
@@ -119,7 +121,11 @@ chezmoi git -- pull --ff-only
 chezmoi diff && chezmoi apply
 chezmoi-overlay git -- pull --ff-only
 chezmoi-overlay diff && chezmoi-overlay apply
+chezmoi apply ~/.claude/settings.json
 ```
+
+The last command fails while `~/.claude/settings.json` lacks what the private layer declares. Where
+`chezmoi apply` fails for that reason alone, go on: the layer's apply may carry the repair.
 
 Before applying, read [`CHANGELOG.md`](CHANGELOG.md) from the top down to your last update. It
 lists only what an adopted machine has to know, and marks **ACTION** where a private layer has to

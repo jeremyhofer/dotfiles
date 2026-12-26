@@ -105,4 +105,4 @@ A finished worktree stays where it is until the base has a safe route.
 - In a trial, both started programs planted in a fixture's repository. With hooks, fetch and the file
   watcher off, a planted filter still ran. Both also removed a worktree that had got a new commit.
 - A session's removal also stops halfway: `.git/worktrees` is read-only in the sandbox, and the base
-  grants no exclusion. `claude-worktree-hook` refuses it in every form.
+  grants no exclusion. Where hooks run, `claude-worktree-hook` refuses it in every form.
