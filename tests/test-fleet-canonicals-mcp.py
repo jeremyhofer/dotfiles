@@ -1132,13 +1132,34 @@ def test_refresh_refuses_a_script_whose_interpreter_cannot_run(fx, gate, running
     assert len(lines) == 1 and "#!%s" % gone in lines[0] and "planted" not in r.out and fx.launches() == "", r
 
 
-@pytest.mark.parametrize("first_line", ["#! %s", "#!\t%s -u", "#!%s\r"])
+@pytest.mark.parametrize("first_line", ["#! %s", "#!\t%s -u"])
 def test_the_interpreter_is_the_first_word_after_the_mark(fx, gate, running, form, first_line):
-    """A carriage return is part of that word, as for the system, which finds no such file."""
     command = script(fx.T, first_line % interpreter(fx.T, "a missing file"))
     r = refresh_zeta(fx, gate, form, command, "--dry-run", listing=running[0])
     refused_running(r, running[1])
     assert len(no_program_lines(r, command)) == 1 and "\r" not in r.out, r
+
+
+def test_a_carriage_return_is_part_of_the_interpreters_path(fx, gate, running, form):
+    """The interpreter before it can run. The system looks for the path with the return, and finds none."""
+    good = interpreter(fx.T)
+    command = script(fx.T, "#!%s\r" % good)
+    r = refresh_zeta(fx, gate, form, command, "--dry-run", listing=running[0])
+    refused_running(r, running[1])
+    lines = no_program_lines(r, command)
+    assert len(lines) == 1 and good + "\\r" in lines[0] and "\r" not in r.out, r
+
+
+@pytest.mark.parametrize("which", ["the command", "the interpreter"])
+def test_a_path_below_a_plain_file_names_no_program(fx, gate, running, form, which):
+    """The look fails with "not a directory", which is proof, as "no such file" is."""
+    below = program(fx.T) + "/program"
+    folder = fx.T / "scripts"
+    folder.mkdir()
+    command = script(folder, "#!%s" % below) if which == "the interpreter" else below
+    r = refresh_zeta(fx, gate, form, command, "--dry-run", listing=running[0])
+    refused_running(r, running[1])
+    assert len(no_program_lines(r, command)) == 1 and "not checked" not in r.out, r
 
 
 @pytest.mark.parametrize("first_line", ["#!{good}", "#!{good} -u /no/such", "#!/usr/bin/env example-not-installed",
