@@ -127,12 +127,18 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     A file under the seat-settings root is refused when it, or a folder above it below
                     that root, is a symbolic link; its owner and mode are not looked at. The file is
                     looked at again right before `claude` starts. A dry run in a sandbox says it can't
-                    check the owner of root's file there. A server in the file whose `command` is a
-                    full path to no file that can run is named, with that path and nothing else of the
-                    file. `refresh` refuses it before it stops a running session, a dry run included;
-                    `up`, `init --up`, `resume-at` and `resume --fork` say so in one line and start
-                    the seat all the same. A `command` that holds `${` is not checked: `refresh`
-                    and each start say so in one line and go on. The first start with the key is
+                    check the owner of root's file there. A server in the file that runs a `command` (no
+                    `url`, no `type` other than stdio) has no program when that full path names no
+                    file that can run, or when the file starts with `#!` and a full path that names
+                    none (for `/usr/bin/env NAME`, only env is checked). The line names the server,
+                    the `command` and the interpreter at fault, nothing else of either file.
+                    `refresh` refuses it before it stops a running session, a dry run included, and
+                    names the two ways on: repair the install, or `down` and then `up`. `up`,
+                    `init --up`, `resume-at`, `resume --fork` and a `refresh` of a seat that isn't
+                    running say so in one line and start the seat all the same. A `command` that
+                    holds `${`, that can't be read, or whose look or whose interpreter's look is not
+                    allowed is not checked: `refresh` and each start say so in one line and go on.
+                    The first start with the key is
                     an `up`. A canonical autostarts
                     unless its `canonicalAutostart` in the fleet record, or else the config's
                     `autostart-default`, is false. Nothing that acts on seats without naming

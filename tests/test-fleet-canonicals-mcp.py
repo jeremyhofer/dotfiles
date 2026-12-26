@@ -1081,6 +1081,7 @@ def test_refresh_refuses_a_server_with_no_program_before_it_stops_the_seat(fx, g
 
 
 def test_refresh_names_every_server_with_no_program(fx, gate, running, form):
+    """The names, `alpha` and `second`, stand in neither command, so each line is found by its own server."""
     value, write = form
     command = program(fx.T, "a missing file")
     write(server_doc(command, second={"command": command + "-2"}))
@@ -1088,6 +1089,215 @@ def test_refresh_names_every_server_with_no_program(fx, gate, running, form):
     give(fx.T / "rec.yaml", "zeta-canonical", value)
     r = gate.zfc("refresh", "zeta-canonical", "--force", "why", "--dry-run", listing=running[0])
     assert r.rc != 0 and no_program_lines(r, command) and no_program_lines(r, command + "-2", "second"), r
+
+
+def script(folder, first_line, mode=0o755):
+    """A `command` under FOLDER that can run, whose first line is FIRST_LINE."""
+    p = folder / "example-program"
+    p.write_bytes(first_line.encode() + b"\n")
+    p.chmod(mode)
+    return str(p)
+
+
+def interpreter(folder, fault=None):
+    at = folder / "interpreters"
+    at.mkdir(exist_ok=True)
+    return program(at, fault)
+
+
+def refresh_zeta(fx, gate, form, command, *args, listing=None, env=None, servers=None):
+    """A forced `refresh` of zeta whose server file holds one server of COMMAND, or SERVERS."""
+    value, write = form
+    write(json.dumps({"mcpServers": servers}).encode() if servers else server_doc(command))
+    gate.set_ptr(gate.now)
+    give(fx.T / "rec.yaml", "zeta-canonical", value)
+    return gate.zfc("refresh", "zeta-canonical", "--force", "why", *args, listing=listing, env=env)
+
+
+def refused_running(r, proc):
+    assert r.rc != 0 and "Refusing to stop" in r.out, r
+    assert proc.poll() is None, "the running session was stopped"
+    assert "stopping" not in r.out and "would start" not in r.out, r
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+@pytest.mark.parametrize("fault", NO_PROGRAM)
+def test_refresh_refuses_a_script_whose_interpreter_cannot_run(fx, gate, running, form, fault, dry):
+    gone = interpreter(fx.T, fault)
+    command = script(fx.T, "#!%s" % gone)
+    r = refresh_zeta(fx, gate, form, command, *dry, listing=running[0])
+    refused_running(r, running[1])
+    lines = no_program_lines(r, command)
+    assert len(lines) == 1 and "#!%s" % gone in lines[0] and "planted" not in r.out and fx.launches() == "", r
+
+
+@pytest.mark.parametrize("first_line", ["#! %s", "#!\t%s -u", "#!%s\r"])
+def test_the_interpreter_is_the_first_word_after_the_mark(fx, gate, running, form, first_line):
+    """A carriage return is part of that word, as for the system, which finds no such file."""
+    command = script(fx.T, first_line % interpreter(fx.T, "a missing file"))
+    r = refresh_zeta(fx, gate, form, command, "--dry-run", listing=running[0])
+    refused_running(r, running[1])
+    assert len(no_program_lines(r, command)) == 1 and "\r" not in r.out, r
+
+
+@pytest.mark.parametrize("first_line", ["#!{good}", "#!{good} -u /no/such", "#!/usr/bin/env example-not-installed",
+                                        "#!example-not-installed", "#!", "# {gone}", ""])
+def test_a_script_whose_interpreter_can_run_or_is_no_full_path_passes(fx, gate, running, form, first_line):
+    command = script(fx.T, first_line.format(good=interpreter(fx.T), gone="/no/such/python"))
+    r = refresh_zeta(fx, gate, form, command, "--dry-run", listing=running[0])
+    assert r.rc == 0 and "would start" in r.out and "can run" not in r.out and "not checked" not in r.out, r
+
+
+def test_the_refusal_names_both_ways_on(fx, gate, running, form):
+    r = refresh_zeta(fx, gate, form, program(fx.T, "a missing file"), "--dry-run", listing=running[0])
+    refused_running(r, running[1])
+    said = " ".join(r.out.split())
+    down, up_ = "`fleet-canonicals down zeta-canonical`", "`fleet-canonicals up zeta-canonical`"
+    assert "Repair the install" in said and down in said and up_ in said and said.index(down) < said.index(up_), r
+
+
+@pytest.mark.parametrize("error", [PermissionError(13, "Permission denied"), PermissionError(1, "not permitted")])
+@pytest.mark.parametrize("which", ["the command", "the interpreter"])
+def test_a_look_that_is_not_allowed_is_no_proof(fc, monkeypatch, tmp_path, which, error):
+    """The same for any user: the look itself is made to fail."""
+    hidden = interpreter(tmp_path) if which == "the interpreter" else str(tmp_path / "hidden-program")
+    command = script(tmp_path, "#!%s" % hidden) if which == "the interpreter" else hidden
+    real = os.stat
+
+    def stat(at, *args, **kw):
+        if str(at) == hidden:
+            raise error
+        return real(at, *args, **kw)
+    monkeypatch.setattr(fc, "mcp_read", lambda path: server_doc(command))
+    monkeypatch.setattr(os, "stat", stat)
+    said = fc.mcp_programs("any")
+    assert len(said) == 1 and said[0][0] is False, said
+    assert "example" in said[0][1] and command in said[0][1] and "so it is not checked" in said[0][1], said
+    assert "planted" not in said[0][1], said
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_a_program_in_a_folder_that_may_not_be_searched_stops_no_refresh(fx, gate, running, form, dry):
+    locked = fx.T / "locked"
+    locked.mkdir()
+    command = program(locked)
+    locked.chmod(0)
+    try:
+        try:
+            os.stat(command)
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("this user may look into a folder of mode 0")
+        r = refresh_zeta(fx, gate, form, command, *dry, env=while_it_runs(fx, *running))
+    finally:
+        locked.chmod(0o755)
+    assert r.rc == 0 and len(unchecked_lines(r, command)) == 1 and "can run" not in r.out, r
+
+
+def test_a_program_that_may_not_be_read_is_said_to_be_unchecked(fx, gate, running, form):
+    command = script(fx.T, "#!/no/such/python", mode=0o111)
+    try:
+        with open(command, "rb"):
+            pytest.skip("this user may read a file of mode 0111")
+    except PermissionError:
+        pass
+    r = refresh_zeta(fx, gate, form, command, "--dry-run", listing=running[0])
+    assert r.rc == 0 and len(unchecked_lines(r, command)) == 1 and "can run" not in r.out, r
+
+
+@pytest.mark.parametrize("state,refused", [("stopped", False), ("live", True)])
+def test_a_sandboxed_dry_run_takes_the_snapshots_word_for_a_stopped_seat(fx, gate, form, state, refused):
+    (fx.T / "sessions.json").write_text(json.dumps(
+        {"version": 1, "takenAt": fx.now, "seats": {"zeta-canonical": {"state": state, "why": "x"}}}))
+    command = program(fx.T, "a missing file")
+    r = refresh_zeta(fx, gate, form, command, "--dry-run", env={"SANDBOX_RUNTIME": "1"})
+    assert len(no_program_lines(r, command)) == 1, r
+    assert (r.rc != 0 and "Refusing to stop" in r.out) if refused else (r.rc == 0 and "would start" in r.out), r
+
+
+GONE_PID = 4999955      # above any system's largest pid
+
+
+def zeta_row(pid, ident="ddd4", session="sz"):
+    return {"pid": pid, "id": ident, "name": "zeta-canonical", "sessionId": session,
+            "startedAt": (int(time.time()) + 5) * 1000}
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_another_live_process_of_the_session_is_a_running_session(fx, gate, form, dry):
+    """The row's own process is gone, and the stop would signal the other one too."""
+    with fx.sleeper() as (proc,):
+        fx.live_holder(proc.pid, "zeta-canonical", "sz")
+        listing = fx.agents("other.json", [zeta_row(GONE_PID)])
+        r = refresh_zeta(fx, gate, form, program(fx.T, "a missing file"), *dry, listing=listing)
+        refused_running(r, proc)
+
+
+@pytest.mark.parametrize("dry", [(), ("--dry-run",)])
+def test_a_live_process_of_a_later_row_refuses_too(fx, gate, form, dry):
+    with fx.sleeper() as (proc,):
+        listing = fx.agents("two.json", [zeta_row(GONE_PID, "aaa1", "sa"), zeta_row(proc.pid)])
+        r = refresh_zeta(fx, gate, form, program(fx.T, "a missing file"), *dry, listing=listing)
+        refused_running(r, proc)
+
+
+@pytest.mark.parametrize("more", [{"url": "https://example.invalid/mcp"}, {"type": "http"}, {"type": "sse"},
+                                  {"type": "http", "url": "https://example.invalid/mcp"}])
+def test_a_server_that_runs_no_command_is_not_checked(fx, gate, running, form, more):
+    servers = {"example": {"command": program(fx.T, "a missing file"), **more},
+               "other": {"command": "/no/such/${EXAMPLE_HOME}/program", **more}}
+    r = refresh_zeta(fx, gate, form, None, "--dry-run", listing=running[0], servers=servers)
+    assert r.rc == 0 and "would start" in r.out and "can run" not in r.out and "not checked" not in r.out, r
+
+
+def test_a_server_of_type_stdio_is_checked(fx, gate, running, form):
+    command = program(fx.T, "a missing file")
+    r = refresh_zeta(fx, gate, form, None, "--dry-run", listing=running[0],
+                     servers={"example": {"type": "stdio", "command": command}})
+    refused_running(r, running[1])
+    assert len(no_program_lines(r, command)) == 1, r
+
+
+def test_a_dollar_sign_without_a_brace_is_part_of_the_path(fx, gate, running, form):
+    command = "/no/such/$EXAMPLE_HOME/program"
+    r = refresh_zeta(fx, gate, form, command, "--dry-run", listing=running[0])
+    refused_running(r, running[1])
+    assert len(no_program_lines(r, command)) == 1, r
+
+
+@pytest.mark.parametrize("data", [b"{", b"[" * 1000000, b"\xff", b"{}", b"[]", b'{"mcpServers": []}', None],
+                         ids=["not JSON", "too deep", "not UTF-8", "no mcpServers", "a list",
+                              "mcpServers a list", "gone"])
+def test_a_file_that_cannot_be_read_now_gives_no_line(fc, monkeypatch, data):
+    def read(path):
+        if data is None:
+            raise FileNotFoundError(2, "gone")
+        return data
+    monkeypatch.setattr(fc, "mcp_read", read)
+    assert fc.mcp_programs("any") == []
+
+
+def test_a_start_names_every_server_with_no_program(fx, leak, form):
+    value, write = form
+    command = program(fx.T, "a missing file")
+    write(server_doc(command, second={"command": command + "-2"}))
+    give(leak.rec, "one-canonical", value)
+    r = up(leak, "up", "--dry-run", "one-canonical")
+    assert r.rc == 0 and len(no_program_lines(r, command)) >= 1, r
+    assert len(no_program_lines(r, command + "-2", "second")) == 1, r
+
+
+@pytest.mark.parametrize("variable_first", [True, False])
+def test_a_variable_in_one_server_does_not_hide_another_that_is_missing(fx, gate, running, form, variable_first):
+    missing = program(fx.T, "a missing file")
+    variable = "/no/such/${EXAMPLE_HOME}/program"
+    pair = [("held", {"command": variable}), ("example", {"command": missing})]
+    servers = dict(pair if variable_first else pair[::-1])
+    r = refresh_zeta(fx, gate, form, None, "--dry-run", listing=running[0], servers=servers)
+    refused_running(r, running[1])
+    refusal = r.out[r.out.index("refresh:"):]
+    assert len(no_program_lines(r, missing)) == 1 and missing in refusal and variable not in refusal, r
 
 
 @pytest.mark.parametrize("env,refused", [({}, False), ({"SANDBOX_RUNTIME": "1"}, True)])

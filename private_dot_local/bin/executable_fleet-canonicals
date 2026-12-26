@@ -6424,12 +6424,37 @@ def mcp_moved(name: str, path: str):
     return why
 
 
+def mcp_can_run(at: str):
+    """True when AT names a file that can run, False when it is shown not to, None when this process is not
+    allowed to look, or the look fails some other way. Only "no such file", or a look that shows another kind
+    of file or no execute permission, is proof."""
+    try:
+        st = os.stat(at)
+    except (FileNotFoundError, NotADirectoryError, ValueError):     # ValueError: a NUL byte names no file
+        return False
+    except OSError:
+        return None
+    return stat_mod.S_ISREG(st.st_mode) and os.access(at, os.X_OK)
+
+
+def mcp_interpreter(command: str) -> str:
+    """The full path after `#!` on the first line of COMMAND, a file that can run: "" where it starts
+    otherwise or the path there is not a full one. A carriage return is part of the path, as for the system.
+    So for `/usr/bin/env NAME` it is env, and NAME is not looked for. OSError where COMMAND cannot be read."""
+    with open(command, "rb") as fh:
+        head = fh.read(4096)
+    m = re.match(rb"#![ \t]*(/[^ \t\n\0]*)", head)
+    return os.fsdecode(m.group(1)) if m else ""
+
+
 def mcp_programs(path: str) -> list:
-    """(missing, line) for each server of the MCP server file PATH whose `command` is a full path that names
-    no file that can run (missing True), or holds `${` (False): such a command is not checked, since it is not
-    the path that is run, and only a file shown to be missing may refuse. A line quotes the server's name and
-    that `command` only, escaped where either holds a character that does not print. [] for a file that
-    cannot be read now: the launch's checks say that."""
+    """(missing, line) for each server of the MCP server file PATH that runs a `command` (no `url`, and no
+    `type` other than stdio) and either has no program (missing True) or cannot be checked (False): only a
+    file shown to be unable to run may refuse. No program: the `command` is a full path that names no file
+    that can run, or its file starts with `#!` and a full path that names none. Not checked: the `command`
+    holds `${`, since it is not the path that is run, or one of the two looks is not allowed. A line quotes
+    the server's name, that `command` and that interpreter only, escaped where one holds a character that
+    does not print. [] for a file that cannot be read now: the launch's checks say that."""
     try:
         servers = list(json.loads(mcp_read(path).decode("utf-8"))["mcpServers"].items())
     except (OSError, ValueError, RecursionError, LookupError, TypeError, AttributeError):
@@ -6439,15 +6464,39 @@ def mcp_programs(path: str) -> list:
         return text if text.isprintable() else ascii(text)
     lines = []
     for server, spec in servers:
-        command = spec.get("command") if isinstance(spec, dict) else None
+        if not isinstance(spec, dict) or "url" in spec or spec.get("type", "stdio") != "stdio":
+            continue
+        command = spec.get("command")
         if not isinstance(command, str):
             continue
+        no_program = "MCP server %s has no program: its command %s" % (shown(server), shown(command))
+        unchecked = "MCP server %s: its command %s" % (shown(server), shown(command))
         if "${" in command:
-            lines.append((False, "MCP server %s: its command %s holds ${, so it is not checked"
-                          % (shown(server), shown(command))))
-        elif command.startswith("/") and not (os.path.isfile(command) and os.access(command, os.X_OK)):
-            lines.append((True, "MCP server %s has no program: its command %s names no file that can run"
-                          % (shown(server), shown(command))))
+            lines.append((False, "%s holds ${, so it is not checked" % unchecked))
+            continue
+        if not command.startswith("/"):
+            continue
+        runs = mcp_can_run(command)
+        if runs is False:
+            lines.append((True, "%s names no file that can run" % no_program))
+            continue
+        if runs is None:
+            lines.append((False, "%s can't be looked at, so it is not checked" % unchecked))
+            continue
+        try:
+            interpreter = mcp_interpreter(command)
+        except OSError:
+            lines.append((False, "%s can't be read, so it is not checked" % unchecked))
+            continue
+        if not interpreter:
+            continue
+        runs = mcp_can_run(interpreter)
+        if runs is False:
+            lines.append((True, "%s starts with #!%s, which names no file that can run"
+                          % (no_program, shown(interpreter))))
+        elif runs is None:
+            lines.append((False, "%s starts with #!%s, which can't be looked at, so it is not checked"
+                          % (unchecked, shown(interpreter))))
     return lines
 
 
@@ -9096,12 +9145,16 @@ def refresh_checked(name: str, dry: int, stub_set: int, stub_text: str, force_se
     refuse_where_the_row_would_stay(name, [pid_id(line) for line in rows_text.split("\n")])
 
     # A server with no program refuses only where a session runs, whose tools may work: a row with no process
-    # has none to lose. A sandbox hides other sessions' processes, so a dry run there takes a row as running.
+    # has none to lose. A row's processes are those close_one would signal. A sandbox hides other sessions'
+    # processes, so a dry run there takes a row as running, unless the snapshot reads the seat stopped.
     lacking = [line for missing, line in mcp_programs(mcp_config) if missing] if mcp_config else []
-    if lacking and (in_sandbox() or any(pid and not has_ended(pid, SEEN_STARTS.get(pid, ""))
-                                        for pid, _ident in map(pid_id, rows_text.split("\n")))):
+    if lacking and ((in_sandbox() and snapshot_seat(name)[0] != "stopped")
+                    or any(pid and any(not has_ended(p, SEEN_STARTS.get(p, ""))
+                                       for p in [pid] + pids_for_session(SESSION_OF.get(ident)))
+                           for pid, ident in map(pid_id, rows_text.split("\n")))):
         die("refresh: %s\n  Refusing to stop a running session, whose tools may work, for one without that server."
-            % "\n  ".join(lacking))
+            "\n  Repair the install and run this again. Or, from a terminal, `fleet-canonicals down %s` and then "
+            "`fleet-canonicals up %s` start the seat without that server." % ("\n  ".join(lacking), name, name))
 
     # Every row is looked at BEFORE any is closed: deleting one and then refusing over the next leaves half a seat.
     for pid, ident in map(pid_id, rows_text.split("\n")):

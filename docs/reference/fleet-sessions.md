@@ -525,20 +525,36 @@ that key follows a link.
 The message names the file and the fault, and quotes none of its content, since such a file can hold a token.
 
 **A server with no program.** A failed install can leave the file in place with no program behind it. So each
-server's `command` that is a full path must name a file that can run: not missing, not a folder, with execute
-permission. A `command` that is a bare name, a relative path or absent is left alone.
+server that runs a `command` is looked at. A server with a `url`, or a `type` other than `stdio`, is not
+checked, and nothing is said of it.
 
-A `command` that holds `${` is not checked. The text in the file is not the path that is run, and a refusal
-needs proof that the file is missing. `refresh`, its dry run and every start say so in one line and go on.
-That line names the server and its `command`.
+- A `command` that is a full path must name a file that can run: not missing, not a folder, with execute
+  permission. A `command` that is a bare name, a relative path or absent is left alone.
+- Where that file starts with `#!` and a full path, that path must name a file that can run too. So for
+  `#!/usr/bin/env <name>` only `env` is checked, and `<name>` is not looked for.
+- A path that exists only on another machine is missing here, and `refresh` refuses it as missing.
 
-- `refresh` refuses before it stops a running session, whose tools may work. A dry run says the same. A dry run
-  inside a sandbox cannot see other sessions' processes, so it takes a listed session as running.
+Some servers are not checked, since a refusal needs proof that a file cannot run:
+
+- the `command` holds `${`: the text in the file is not the path that is run;
+- the look at the `command` or at the interpreter is not allowed, or fails for another reason than "no such
+  file";
+- the `command` file can't be read, so its first line is unknown.
+
+`refresh`, its dry run and every start say so in one line for each such server, and go on. A sandbox can show a
+file that it hides as missing, so a dry run there can refuse where the real run goes on.
+
+- `refresh` refuses before it stops a running session, whose tools may work. A session runs when its row's
+  process, or another live process of that session, is one that the stop would signal. A dry run says the same.
+  A dry run inside a sandbox cannot see other sessions' processes. It takes a listed session as running, unless
+  the session snapshot reads the seat stopped.
+- The refusal names two ways on: repair the install, or `down` and then `up` to start the seat without that
+  server. `--force` does not pass it.
 - Every start goes on, with one line for each such server: `up`, `init --up`, `resume-at`, `resume --fork`, and a
   `refresh` of a seat with no running session.
 
-The line names the server and its `command`, and nothing else of the file. A name or path that holds a
-character that does not print is written escaped.
+The line names the server, its `command` and, where that is at fault, the interpreter. It quotes nothing else of
+either file. A name or path that holds a character that does not print is written escaped.
 
 The first look comes before anything is stopped or started. `refresh` leaves the running seat as it is, and
 `init --up` writes no handoff. A record that can't be read, or a bad value of the key, refuses the start too.
