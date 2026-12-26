@@ -45,6 +45,8 @@
 # Usage (worktrunk's hooks), run in a worktree of the repository:
 #   worktree-cap <branch> <default branch>   pre-switch: exit 0 go on, exit 1 refused (why on stderr)
 #   worktree-cap --made <branch>             pre-start: the branch's worktree exists, end its claim
+# A branch or default branch that is empty, or not passed at all, is taken as unknown: an unknown
+# default branch leaves no worktree out of the count.
 #
 # Standard library only; must load on Python 3.9.
 import errno
@@ -312,10 +314,11 @@ def made(branch):
 
 
 def main(argv):
-    if len(argv) != 3:
+    if len(argv) > 3:
         sys.stderr.write("worktree-cap: usage: worktree-cap <branch> <default branch> | --made <branch>"
                          "  (worktrunk hooks)\n")
         return 2
+    argv = argv + [""] * (3 - len(argv))  # an empty value that did not arrive as a word of its own
     try:
         if argv[1] == "--made":
             made(argv[2])

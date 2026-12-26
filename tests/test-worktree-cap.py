@@ -567,6 +567,33 @@ def test_the_state_folders_are_kept_out_of_every_session():
     assert {"~/.local/state/" + t for t in STATE_TOOLS} <= kept
 
 
+# ---- a repository worktrunk cannot tell much about ------------------------------------------------
+
+def test_a_switch_works_where_the_default_branch_is_unknown_and_nothing_is_excluded(w):
+    w.env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+                 GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+    shutil.rmtree(w.repo)
+    w.git(w.top, "init", "-q", "-b", "aaa", str(w.repo))
+    w.git(w.repo, "commit", "-q", "--allow-empty", "-m", "c1")
+    w.git(w.repo, "branch", "bbb")
+    w.limits("packages=1")
+    done = w.wt("bbb")
+    assert done.returncode == 0 and "usage" not in done.stderr, done.stderr
+    packages(w.tree("bbb"))
+    set_up(w, "bbb")
+    w.nothing_made(w.create("x"), "x", "installed packages or still being set up: 1")
+    w.git(w.repo, "checkout", "-q", "--detach")
+    done = w.wt("@")
+    assert done.returncode == 0 and "usage" not in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize("args", [[], ["a-branch"], ["--made"]])
+def test_an_empty_value_that_is_not_passed_at_all_is_no_usage_error(w, args):
+    done = subprocess.run([str(w.bin / "worktree-cap"), *args], cwd=w.repo, env=w.env, capture_output=True,
+                          text=True)
+    assert done.returncode == 0 and "usage" not in done.stderr, done.stderr
+
+
 # ---- beside the other entries of the table -------------------------------------------------------
 
 def test_a_refusal_stops_the_creation_while_fetch_base_succeeds(w):
