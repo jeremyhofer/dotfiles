@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"exec" "python3" "$0" "$@"
+#!/usr/bin/python3 -I
+"exec" "/usr/bin/python3" "-I" "$0" "$@"
 # worktrees-subvolume -- make a repository's .claude/worktrees a btrfs subvolume of its own.
 #
 # The usage text (`worktrees-subvolume --help`) is USAGE below. This header says why the tool exists

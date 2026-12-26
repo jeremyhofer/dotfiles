@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """apply-status -- the ledger of a machine's dotfiles applies, and a read of it.
 
 WHAT IT IS. The hooks that run around `chezmoi apply` (the base's tests/apply-suites.py and the

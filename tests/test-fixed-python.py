@@ -746,6 +746,38 @@ def test_planted_land_and_its_leak_guard(pl):
     pl.check(pl.run([pl.bin / "land", "check"]), 1, "MARKER-7")
 
 
+@pytest.mark.parametrize("fragment", [None, "[settings]\n"], ids=["no-fragment", "fragment"])
+def test_without_tomllib_the_trust_tool_says_what_it_did_not_check(monkeypatch, capsys, tmp_path, fragment):
+    tool = load("mise-fleet-trust")
+    monkeypatch.setitem(sys.modules, "tomllib", None)   # as macOS's 3.9, which has none
+    monkeypatch.setenv("HOME", str(tmp_path))
+    tool.miserc_text([], fragment or "")
+    assert ("not checked for valid TOML" in capsys.readouterr().err) is bool(fragment)
+
+
+def test_planted_a_tool_of_the_apply(pl):
+    # As run_onchange_after_generate-worktrunk-config.sh starts it: by name, in whatever folder.
+    base = pl.home / ".config" / "worktrunk" / "base.toml"
+    base.parent.mkdir(parents=True)
+    base.write_text("[list]\njson-schema = 2\n")
+    pl.check(pl.run(["wt-config-gen"]), 0)
+    assert "json-schema = 2" in (base.parent / "config.toml").read_text()
+
+
+def test_planted_a_tool_of_a_timer(pl):
+    pl.check(pl.run([pl.bin / "disk-audit", "record"]), 0)
+    assert list((pl.root / "xdg-state" / "disk-audit").glob("*")), "no record was written"
+
+
+def test_planted_a_worktrunk_hook(pl):
+    origin = pl.root / "origin.git"
+    pl.git("clone", "-q", "--bare", str(pl.work), str(origin))
+    pl.git("remote", "add", "origin", str(origin))
+    pl.git("config", "fetch-base.enabled", "true")
+    pl.check(pl.run(["wt-fetch-base", "pre-switch", "new-branch"]), 0)
+    assert pl.git("rev-parse", "origin/main") == pl.git("rev-parse", "main"), "nothing was fetched"
+
+
 # --- prose-lint's YAML ----------------------------------------------------------------------
 
 def with_frontmatter() -> list:

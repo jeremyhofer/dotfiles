@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 # hook-doctor — report whether the leak-guard is actually live, per worktree.
 # It also probes the global secret scan (hook.secret-scan, from the public base) the same way, and
 # the base's two content checks on pre-commit (git-large-files, typo-lint), where they apply.

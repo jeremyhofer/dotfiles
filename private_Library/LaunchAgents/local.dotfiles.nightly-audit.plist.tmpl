@@ -26,8 +26,8 @@
 {{- else }}
   fnm's default Node is on it, which an interactive shell gets from .zshrc and launchd never reads.
 {{- end }}
-  python3 is found on that PATH rather than named, as the apply's own hooks find it: the Command
-  Line Tools' /usr/bin/python3 is the last resort, not the first.
+  The script's own Python is named outright, /usr/bin/python3 -I (the Command Line Tools'): no file in
+  a folder chooses what runs the copy. The suites it starts find their programs on PATH.
 {{- if get . "miseActive" }}
   MISE_SOPS_ROPS is true where mise is active: an agent gets no SOPS key, and without one mise's
   built-in decrypter skips a SOPS file it cannot open without a word, where the base's
@@ -41,8 +41,8 @@
   <key>Label</key><string>local.dotfiles.nightly-audit</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/bin/env</string>
-    <string>python3</string>
+    <string>/usr/bin/python3</string>
+    <string>-I</string>
     <string>{{ .chezmoi.homeDir }}/.local/libexec/dotfiles/apply-suites.py</string>
     <string>nightly</string>
   </array>

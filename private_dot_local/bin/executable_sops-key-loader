@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 """sops-key-loader -- put this machine's SOPS age key where SOPS and mise read it, once per login.
 
 WHY. On Linux the machine's age key, which opens the machine's SOPS files and nothing else, is kept

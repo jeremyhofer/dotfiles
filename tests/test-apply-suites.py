@@ -2494,7 +2494,7 @@ def test_the_timer_and_the_agent_start_the_installed_copy_and_name_the_source_ap
     plist = render(rig, PLIST)
     args = re.search(r"<key>ProgramArguments</key>\s*<array>(.*?)</array>", plist, re.S).group(1)
     assert re.findall(r"<string>(.*?)</string>", args) == [
-        "/usr/bin/env", "python3", f"{Path.home()}/{INSTALLED}", "nightly"]
+        "/usr/bin/python3", "-I", f"{Path.home()}/{INSTALLED}", "nightly"]
     assert f"<key>DOTFILES_NIGHTLY_SOURCE</key><string>{chezmoi_source(SRC, __file__)}</string>" in plist
 
 
