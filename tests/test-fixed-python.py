@@ -243,6 +243,59 @@ def test_every_start_of_this_python_is_isolated(tool):
     assert bare == [], f"sys.executable not followed by -I at line(s) {bare}"
 
 
+# A string that starts a Python interpreter: at the start of an argument or of a shell command, by
+# name or by path.
+PYTHON_COMMAND = re.compile(r"(?:^|[;&|(]\s*|\b(?:env|exec)\s+)(?:[^\s;&|()]*/)?python[0-9.]*(?=$|\s)")
+
+
+def plain_python_starts(text: str) -> list:
+    """The lines where TEXT, a tool's source, names a Python interpreter other than by a full path
+    that `-I` follows. Docstrings are not code. NEWER_PYTHON's own value is exempt (the hand-over tests
+    hold how it is started), and so is a name looked for with `in`, as in a shebang that is read."""
+    tree, exempt = ast.parse(text), set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and ast.get_docstring(node) is not None:
+            exempt.add(node.body[0].value)
+        elif isinstance(node, ast.Assign) and [getattr(t, "id", "") for t in node.targets] == ["NEWER_PYTHON"]:
+            exempt.add(node.value)
+        elif isinstance(node, ast.Compare) and all(isinstance(op, ast.In) for op in node.ops):
+            exempt.add(node.left)
+        elif isinstance(node, (ast.List, ast.Tuple)):
+            for here, after in zip(node.elts, node.elts[1:]):
+                if isinstance(here, ast.Constant) and str(here.value).startswith("/") \
+                        and isinstance(after, ast.Constant) and after.value == "-I":
+                    exempt.add(here)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)) and node not in exempt:
+            value = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
+            if PYTHON_COMMAND.search(value):
+                found.append(node.lineno)
+    return sorted(found)
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_no_python_is_started_by_a_plain_name(tool):
+    lines = plain_python_starts(source(tool).read_text())
+    assert lines == [], f"a Python started without a full path and -I at line(s) {lines}"
+
+
+@pytest.mark.parametrize("code,found", [
+    ('subprocess.run(["python3", "-c", ""])', True),
+    ('subprocess.run(["python3", "-I", "x"])', True),
+    ('subprocess.run(["/usr/bin/python3", "x"])', True),
+    ('subprocess.run(["/usr/bin/env", "python3"])', True),
+    ('subprocess.run("cd x && python3 y", shell=True)', True),
+    ('os.execvp("python3.15", args)', True),
+    ('shutil.which("python")', True),
+    ('subprocess.run(["/usr/bin/python3", "-I", "x"])', False),
+    ('if b"python3" in first: pass', False),
+    ('print("reading TOML needs Python 3.11")', False),
+])
+def test_the_search_for_a_plain_python_finds_each_way_of_writing_one(code, found):
+    assert bool(plain_python_starts(code)) is found
+
+
 # --- the caller's PATH ----------------------------------------------------------------------
 
 CALLER_PATH = "/usr/bin:/bin"
