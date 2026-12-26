@@ -29,9 +29,11 @@ class Env(dict):
 @pytest.fixture(autouse=True)
 def isolated_git(monkeypatch):
     # a small environment of the suite's own: none of the caller's variables or Git configuration reaches a
-    # fixture. HOME stays, so a personal Git attributes file still does
+    # fixture. HOME stays, so a personal Git attributes file still does. PYTHONPYCACHEPREFIX stays: without it
+    # the tool run as a program looks for bytecode beside its source, an ignored file that no cache key holds
     for name in list(os.environ):
-        if name not in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE") and not name.startswith("PYTEST_"):
+        if name not in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
+                        "PYTHONPYCACHEPREFIX") and not name.startswith("PYTEST_"):
             monkeypatch.delenv(name)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")

@@ -40,9 +40,12 @@ class Env(dict):
         return "Env(%s)" % ", ".join(sorted(self))
 
 
+# PYTHONPYCACHEPREFIX stays: without it a child that loads the tool looks for bytecode beside its source, an
+# ignored file that no cache key holds.
 # No automatic maintenance or gc (the GIT_CONFIG_* pairs): a commit starts it in the background, and a
 # process inside a worktree is what the tool under test looks for.
-ENV = Env({**{k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE") if k in os.environ},
+ENV = Env({**{k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
+                               "PYTHONPYCACHEPREFIX") if k in os.environ},
        "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "WORKTREE_REMOVABLE_VIEW": "whole",
        "GIT_CONFIG_COUNT": "2",
        "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
@@ -73,6 +76,7 @@ def commit(where: Path, name: str) -> None:
 # here: the tool itself has no setting that narrows what it reads. macOS asks lsof, which this leaves.
 OWN_PROCESSES = """
 import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("worktree_removable", sys.argv.pop(1))
 tool = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(tool)

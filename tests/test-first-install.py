@@ -212,10 +212,10 @@ def in_order(text, *parts):
 # --- the check after an apply -------------------------------------------------------------------------
 
 def fixture_repository(root: Path) -> Path:
-    """A repository of its own that holds the hooks, so that a hook which starts the suites, or takes
+    """A repository of its own that holds the hook after an apply, so that a hook which starts the suites, or takes
     their lock, does so here and never in the checkout under test."""
     src = root / "src"
-    for name in ("dot_claude/modify_settings.json.tmpl", "tests/apply-suites.py", "tests/pre-apply.sh", "tests/post-apply.sh", "tests/small_env.py",
+    for name in ("dot_claude/modify_settings.json.tmpl", "tests/apply-suites.py", "tests/post-apply.sh", "tests/small_env.py",
                  "tests/seed-uv-cache.py", "private_dot_local/bin/executable_apply-status",
                  "private_dot_local/bin/executable_repo-read"):
         (src / name).parent.mkdir(parents=True, exist_ok=True)

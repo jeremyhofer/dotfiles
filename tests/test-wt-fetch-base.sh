@@ -12,6 +12,8 @@
 # fallback removed, the refusal removed.
 #
 # Needs worktrunk (`wt`) and chezmoi; SKIPs without either. Run: sh tests/test-wt-fetch-base.sh
+# With `--only-if-plugin`, under a HOME that holds no worktrunk plugin it prints the plugin check's SKIP
+# line and stops before it copies anything of the checkout; tests/test-small-env.py runs it so.
 #
 # It asks the runner for the caller's HOME (`env` line in tests/coverage.map) to find the worktrunk
 # plugin installed under it, whose hook one check runs. It reads that path first, copies the plugin
@@ -31,6 +33,7 @@ trap 'rm -rf "$T"' EXIT
 
 # The installed plugin, found under the caller's HOME before HOME moves.
 plugin_hooks=""
+no_plugin="  SKIP  no worktrunk Claude Code plugin under HOME/.claude/plugins (HOME is what this suite asks for)"
 for h in "${HOME:-/nonexistent}"/.claude/plugins/cache/worktrunk/worktrunk/*/hooks/hooks.json; do
   [ -f "$h" ] && plugin_hooks=$h
 done
@@ -41,6 +44,7 @@ if [ -n "$plugin_hooks" ]; then
     || { echo "FAIL: cannot copy the installed plugin"; exit 1; }
   plugin_hooks="$proot/hooks/hooks.json"
 fi
+if [ "${1:-}" = --only-if-plugin ] && [ -z "$plugin_hooks" ]; then echo "$no_plugin"; exit 0; fi
 mkdir -p "$T/home"
 HOME="$T/home"; export HOME
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
@@ -147,7 +151,7 @@ grep -q "1 commit(s) not on origin" "$T/err" && ok "and names the commits it lac
 echo "== Claude Code's WorktreeCreate, through worktrunk's plugin, takes the same path =="
 # The plugin's own hook command, run verbatim from its installed hooks.json, as Claude Code runs it.
 if [ -z "$plugin_hooks" ]; then
-  echo "  SKIP  no worktrunk Claude Code plugin under HOME/.claude/plugins (HOME is what this suite asks for)"
+  echo "$no_plugin"
 elif ! command -v jq >/dev/null 2>&1; then
   echo "  SKIP  jq is not installed here"
 else
