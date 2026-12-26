@@ -40,7 +40,7 @@ No task runner beyond Nx; the commands are plain.
     of every suite with the mutant tests (`RUN_MUTANTS=1`; test-image-bump.py and
     test-fleet-canonicals-requests.py), then the `verify-task-io` input audit of every suite, run
     nightly instead (`apply-suites.py nightly`, the user timer `dotfiles-nightly-audit`, alerting on
-    a failure of either), so a fault only they show surfaces in the next nightly alert. Set the gate once per clone, from a terminal:
+    a failure of either, or a run stopped or killed), so a fault only they show surfaces in the next nightly alert. Set the gate once per clone, from a terminal:
     `git config land.gate 'python3 tests/apply-suites.py land'`; then `land check` runs it and
     `land` merges only a tree that passed. It first runs publish-check's changelog check, so an
     unnamed file is refused before `main` moves; set `dotfiles.publishRemote` and fetch it once. With

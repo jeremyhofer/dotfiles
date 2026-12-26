@@ -48,6 +48,7 @@ runs, and the machine's own mise and fnm are never reached. Each refusal has a c
 it that the same rig passes.
 """
 import contextlib
+import importlib.util
 import json
 import os
 import re
@@ -2183,11 +2184,14 @@ def land_rig(rig: Rig, audit_rc: int = 0) -> None:
     stub(rig.bin / "inotifywait", "sys.exit(0)\n")
     audit = rig.src / "private_dot_local" / "bin" / "executable_verify-task-io"
     audit.parent.mkdir(parents=True, exist_ok=True)
-    audit.write_text(f"""import json, os, sys
+    audit.write_text(f"""import json, os, sys, time
 with open(os.path.join({str(rig.rec)!r}, "audit.calls"), "a") as f:
     f.write(json.dumps({{"argv": sys.argv, "isolated": sys.flags.isolated, "python": sys.executable,
                         "env": dict(os.environ),
                         "nx_ran": os.path.exists(os.path.join({str(rig.rec)!r}, "nx.calls"))}}) + "\\n")
+if os.environ.get("AUDIT_STUB_HOLD"):
+    while not os.path.exists({str(rig.root / "release")!r}):
+        time.sleep(0.05)
 sys.exit({audit_rc})
 """)
     (rig.src / "tests" / "coverage.map").write_text("test-good.sh tests/test-good.sh\n")
@@ -2482,10 +2486,10 @@ def test_nightly_removes_the_clone_it_used_to_keep_in_the_cache(rig, link):
     assert (real / "gate-passed").read_text() == "kept"
 
 
-def render(rig: Rig, template: str) -> str:
+def render(rig: Rig, template: str, data: str = "") -> str:
     """A base template rendered by chezmoi against this checkout, with a scratch config and state."""
     config = rig.root / "chezmoi.toml"
-    config.write_text('[data]\n    domain = "personal"\n')
+    config.write_text(f'[data]\n    domain = "personal"\n{data}')
     done = subprocess.run([shutil.which("chezmoi"), "--config", str(config), "--source", str(chezmoi_source(SRC, __file__)),
                            "--persistent-state", str(rig.root / "chezmoi-state.db"), "execute-template"],
                           input=(SRC / template).read_text(), capture_output=True, text=True)
@@ -2733,6 +2737,280 @@ open(calls, "a").write(("during" if nx_ran else "before") + "\\n")
 
 def nightly_last(rig: Rig) -> str:
     return (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
+
+
+# --- nightly never ends silently: ExecStopPost=, and the suites half's own result -----------------
+
+linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
+RUN_ID_1 = {"INVOCATION_ID": "run-1"}   # systemd's name for one run, the same in its ExecStopPost=
+
+
+def start_nightly(rig: Rig, **extra: str) -> subprocess.Popen:
+    """`nightly` in its own process group, so a test can end all of it as systemd does."""
+    with open(rig.root / "nightly.out", "w") as out:
+        return subprocess.Popen([sys.executable, str(rig.src / "tests" / "apply-suites.py"), "nightly"],
+                                env=rig.env(XDG_CACHE_HOME=str(rig.root / "cache"), **RUN_ID_1, **extra),
+                                stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+
+
+@contextlib.contextmanager
+def running_nightly(rig: Rig, **extra: str):
+    proc = start_nightly(rig, **extra)
+    try:
+        yield proc
+    finally:
+        (rig.root / "release").touch()
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=30)
+
+
+def ended(rig: Rig, result: str = "", status: str = "", run: str = "run-1") -> subprocess.CompletedProcess:
+    """The unit's ExecStopPost=, with what systemd tells it; an empty value is a variable not set."""
+    told = {"SERVICE_RESULT": result, "EXIT_STATUS": status, "INVOCATION_ID": run}
+    out = rig.run("nightly-ended", **{k: v for k, v in told.items() if v})
+    assert out.returncode == 0, out.stdout + out.stderr
+    return out
+
+
+def alerts(rig: Rig) -> list:
+    f = rig.rec / "alert"
+    return f.read_text().splitlines() if f.exists() else []
+
+
+def last_lines(rig: Rig) -> list:
+    return nightly_last(rig).splitlines()
+
+
+def main_head(rig: Rig) -> str:
+    return rig.git("rev-parse", "--short", "main").strip()
+
+
+def suites_result(rig: Rig) -> Path:
+    return rig.root / "state" / "dotfiles" / "nightly-audit.suites"
+
+
+def held_then_ended(rig: Rig, half: str, sig: int) -> None:
+    """A run held in the named half, then every process of it ended by `sig`."""
+    stub_hold, calls = {"suites": ("NX_STUB_HOLD", "nx.calls"), "audit": ("AUDIT_STUB_HOLD", "audit.calls")}[half]
+    with running_nightly(rig, **{stub_hold: "1"}) as proc:
+        assert rig.wait_for(rig.rec / calls), (rig.root / "nightly.out").read_text()
+        os.killpg(proc.pid, sig)
+        proc.wait(timeout=30)
+
+
+@linux_only
+@pytest.mark.parametrize("half", ["suites", "audit"])
+@pytest.mark.parametrize("sig, result, status, cause", [
+    (signal.SIGTERM, "timeout", "TERM", "stopped at the time limit"),
+    (signal.SIGKILL, "signal", "KILL", "killed by signal KILL"),
+    (signal.SIGKILL, "oom-kill", "KILL", "killed: out of memory"),
+])
+def test_a_run_ended_from_outside_gets_one_line_with_its_cause_and_one_alert(rig, half, sig, result,
+                                                                              status, cause):
+    land_rig(rig)
+    rig.alert_stub()
+    held_then_ended(rig, half, sig)
+    [line] = last_lines(rig)
+    assert line.endswith(f" started {main_head(rig)}"), line
+    assert alerts(rig) == [], "the run itself sends nothing: systemd ends it"
+    if half == "audit":   # the suites half ended first: its result is its own
+        assert re.fullmatch(rf"\S+Z pass {main_head(rig)}\n", suites_result(rig).read_text())
+    else:
+        assert not suites_result(rig).exists()
+    ended(rig, result, status)
+    [line] = last_lines(rig)
+    assert line.endswith(f" FAIL {cause}; no result at {main_head(rig)}"), line
+    [alert] = alerts(rig)
+    assert cause in alert and "journalctl --user -u dotfiles-nightly-audit" in alert
+    ended(rig, result, status)
+    assert len(alerts(rig)) == 1 and last_lines(rig) == [line]
+
+
+@linux_only
+def test_a_run_stopped_while_it_waits_for_an_idle_machine_names_what_ran_beside(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    calls = busy_hook(rig, "print('other work')\nsys.exit(0)\n")
+    with running_nightly(rig, **FAST_BUSY) as proc:
+        assert rig.wait_for(calls)
+        assert f" started {main_head(rig)}" in nightly_last(rig), "written before the wait"
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=30)
+    # The note is written when the run has something to say of the machine; plant what it had seen.
+    (rig.root / "state" / "dotfiles" / "nightly-audit.contention").write_text("ran beside: other work\n")
+    ended(rig, "timeout", "TERM")
+    [alert] = alerts(rig)
+    assert "stopped at the time limit" in alert and "ran beside: other work" in alert
+    assert "ran beside: other work" in nightly_last(rig)
+
+
+@pytest.mark.parametrize("result, status, cause", [
+    ("exit-code", "1", "ended with exit status 1"),
+    ("core-dump", "SEGV", "crashed with signal SEGV, core dumped"),
+    ("resources", "", "could not be started"),
+    ("success", "0", "ended as a success to systemd"),
+    ("watchdog", "", "ended (watchdog)"),
+])
+def test_an_end_before_the_run_wrote_anything_is_not_taken_for_the_last_run_s(rig, result, status, cause):
+    rig.alert_stub()
+    state = rig.root / "state" / "dotfiles"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "nightly-audit.last").write_text("2000-01-01T03:30:00Z pass abc1234\n")
+    (state / "nightly-audit.mark").write_text("an-earlier-run done\n")
+    ended(rig, result, status)
+    assert nightly_last(rig).endswith(f" FAIL {cause}; no result at an unknown commit\n")
+    [alert] = alerts(rig)
+    assert cause in alert
+
+
+@linux_only
+@pytest.mark.parametrize("rc, result, status, said, count", [
+    ("0", "success", "0", " pass ", 0), ("1", "exit-code", "1", " FAIL ", 1)])
+def test_after_a_run_that_reported_itself_nothing_is_written_or_sent(rig, rc, result, status, said, count):
+    land_rig(rig)
+    rig.alert_stub()
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC=rc, **RUN_ID_1)
+    assert out.returncode == int(rc), out.stdout + out.stderr
+    [line] = last_lines(rig)
+    assert said in line and len(alerts(rig)) == count
+    for told in ((result, status), ("timeout", "TERM"), ("", "")):   # however systemd saw it end
+        ended(rig, *told)
+        assert len(alerts(rig)) == count and last_lines(rig) == [line], told
+
+
+@linux_only
+def test_without_systemd_s_variables_it_alerts_where_it_cannot_tell(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), **RUN_ID_1)
+    ended(rig)   # this run, which passed: nothing to tell apart
+    assert alerts(rig) == []
+    ended(rig, run="")   # no telling which run this is
+    [alert] = alerts(rig)
+    assert "ended (cause not told)" in alert
+
+
+@linux_only
+def test_a_killed_run_without_a_cause_still_alerts(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    held_then_ended(rig, "suites", signal.SIGKILL)
+    ended(rig)
+    [alert] = alerts(rig)
+    assert f"ended (cause not told); no result at {main_head(rig)}" in alert
+
+
+@linux_only
+def test_a_run_killed_during_its_alert_is_alerted_again_and_keeps_its_line(rig):
+    land_rig(rig)
+    rig.slow_alert()
+    with running_nightly(rig, NX_STUB_RC="1") as proc:
+        assert rig.wait_for(rig.alert_started)
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=30)
+    (rig.root / "release").unlink()
+    rig.alert_stub()
+    [line] = last_lines(rig)
+    ended(rig, "timeout", "TERM")
+    [alert] = alerts(rig)
+    assert "not confirmed sent" in alert and "the suites failed uncached" in alert
+    assert last_lines(rig) == [line]
+
+
+def failing_alert(rig: Rig, failures: int) -> None:
+    """An alert hook that records each call and exits 1 for the first `failures` of them."""
+    rec = str(rig.rec / "alert")
+    stub(rig.root / "cfg" / "dotfiles" / "alert",
+         f"open({rec!r}, 'a').write(sys.argv[1] + '\\n')\n"
+         f"sys.exit(1 if len(open({rec!r}).read().splitlines()) <= {failures} else 0)\n")
+
+
+@linux_only
+def test_an_alert_hook_that_fails_is_called_again_after_the_run(rig):
+    land_rig(rig)
+    failing_alert(rig, 1)
+    rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC="1", **RUN_ID_1)
+    [line] = last_lines(rig)
+    ended(rig, "exit-code", "1")
+    first, again = alerts(rig)
+    assert "the suites failed uncached" in again and "not confirmed sent" in again
+    assert last_lines(rig) == [line]
+    ended(rig, "exit-code", "1")
+    assert len(alerts(rig)) == 2, "delivered now"
+
+
+@pytest.mark.parametrize("body, sent", [
+    ("sys.exit(0)\n", True), ("sys.exit(1)\n", False), ("time.sleep(30)\n", False)])
+def test_only_a_hook_that_exits_0_in_time_has_delivered(rig, monkeypatch, body, sent):
+    spec = importlib.util.spec_from_file_location("apply_suites", rig.src / "tests" / "apply-suites.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    stub(rig.root / "cfg" / "dotfiles" / "alert", body)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(rig.root / "cfg"))
+    monkeypatch.setattr(module, "ALERT_WAIT", 1)
+    assert module.alert_hook("x", wait=True) is sent
+
+
+@linux_only
+@pytest.mark.parametrize("result, status, count", [("exit-code", "1", 1), ("timeout", "TERM", 2)])
+def test_an_older_audit_that_writes_no_mark_is_not_alerted_twice(rig, result, status, count):
+    # The clone's `audit` can be older than the installed copy: here its copy writes no mark.
+    land_rig(rig)
+    rig.alert_stub()
+    script = rig.src / "tests" / "apply-suites.py"
+    new = script.read_text()
+    head = "def mark_run(state: str) -> None:\n"
+    assert head in new
+    rig.git("checkout", "-q", "main")
+    commit_change(rig, "tests/apply-suites.py", new.replace(head, head + "    return\n"))
+    rig.git("checkout", "-q", "work")
+    script.write_text(new)   # the installed copy, which marks `started`
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC="1", **RUN_ID_1)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert (rig.root / "state" / "dotfiles" / "nightly-audit.mark").read_text() == "run-1 started\n", \
+        "the control: the old audit wrote no mark"
+    [line] = last_lines(rig)
+    assert " FAIL the suites failed uncached" in line
+    ended(rig, result, status)
+    assert len(alerts(rig)) == count and last_lines(rig) == [line]
+
+
+@linux_only
+@pytest.mark.parametrize("rc, audit_rc, said", [
+    ("0", 0, "pass {}"), ("0", 1, "pass {}"), ("1", 0, r"FAIL {} \(nx exit 1\)")])
+def test_the_suites_half_writes_a_result_of_its_own(rig, rc, audit_rc, said):
+    land_rig(rig, audit_rc=audit_rc)
+    rig.alert_stub()
+    rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC=rc)
+    assert re.fullmatch(rf"\S+Z {said.format(main_head(rig))}\n", suites_result(rig).read_text())
+
+
+@needs_chezmoi
+def test_the_unit_bounds_a_run_and_reports_every_end(rig):
+    unit = render(rig, UNIT).splitlines()
+    assert "TimeoutStartSec=4h 30min" in unit
+    assert [ln for ln in unit if ln.startswith("ExecStopPost=")] == \
+        [f"ExecStopPost=/usr/bin/python3 %h/{INSTALLED} nightly-ended"]
+    assert not [ln for ln in unit if ln.startswith("OnFailure=")]
+    # The alert's wait fits inside what systemd allows ExecStopPost=.
+    [allowed] = [int(ln.split("=")[1].removesuffix("min")) * 60 for ln in unit
+                 if ln.startswith("TimeoutStopSec=")]
+    script = (SRC / "tests" / "apply-suites.py").read_text()
+    assert int(re.search(r"^ALERT_WAIT = (\d+)", script, re.M).group(1)) < allowed
+
+
+@needs_chezmoi
+def test_a_change_to_the_rendered_unit_reruns_the_reload(rig):
+    script = "run_onchange_after_start-user-timers.sh.tmpl"
+
+    def hash_line(data: str) -> str:
+        [line] = [ln for ln in render(rig, script, data).splitlines() if ln.startswith("#   nightly audit:")]
+        return line
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the script renders on Linux only")
+    assert hash_line("") != hash_line("    miseActive = true\n")
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
