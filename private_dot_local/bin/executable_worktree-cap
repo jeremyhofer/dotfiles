@@ -18,11 +18,20 @@
 # and nothing printed; a file that cannot be read as above refuses the creation and names itself.
 #
 # CLAIMS. pre-switch runs before the worktree exists, so several creations started together would all
-# see the same count. Under a lock in the common Git folder, each one that goes through leaves a claim
-# (worktree-cap.claims: the time and the branch). A claim counts as a worktree until its worktree
+# see the same count. Under a lock, each one that goes through leaves a claim (the time and the
+# branch) in the repository's state file. A claim counts as a worktree until its worktree
 # exists (the pre-start hook ends it, and so does the next check that finds a worktree on the branch),
 # or for 10 minutes, so a creation that fails after this hook counts no longer than that.
 # A claim never counts against its own branch name, so trying again is not refused by itself.
+#
+# THE STATE FILE is one for each repository, in ~/.local/state/worktree-cap/ (mode 0700), named by a
+# hash of the common Git folder's real path; the lock is on it. Nothing is written in the repository
+# or its Git folder: a sandboxed session can write there, and a link planted there would send this
+# hook's write, made outside the sandbox, into any file of the person. No session is granted the
+# state folder. The folder must be a real folder that the user owns, and no link in it is followed.
+# Where that fails, or the file cannot be written (as when wt runs inside a sandbox), a creation is
+# refused, since a claim that is not written makes the next count too low. A switch to an existing
+# worktree does not reach this tool.
 #
 # NO PROCESS IS STARTED. Everything is read from files under the common Git folder, so no setting of
 # the repository can run a program here.
@@ -39,8 +48,10 @@
 # Standard library only; must load on Python 3.9.
 import errno
 import fcntl
+import hashlib
 import os
 import re
+import stat
 import sys
 import time
 
@@ -162,39 +173,66 @@ def destination(common):
     return nested if name and os.path.isdir(nested) else root
 
 
-def read_claims(path, now):
-    claims = []
+def open_state(common, create):
+    """The repository's state file, open to read and write; None where it is absent and not to be
+    created. Refuses where the folder is not a real folder of the user's, a link is in the way, or it
+    cannot be made or written."""
+    folder = os.path.join(os.path.expanduser("~"), ".local", "state", "worktree-cap")
     try:
-        with open(path, "r", encoding="utf-8", errors="surrogateescape") as fh:
-            lines = fh.read().split("\n")
-    except FileNotFoundError:
-        return claims
-    for line in lines:
+        if create:
+            os.makedirs(os.path.dirname(folder), exist_ok=True)
+            try:
+                os.mkdir(folder, 0o700)
+            except FileExistsError:
+                pass
+        at = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if os.fstat(at).st_uid != os.getuid():
+                raise PermissionError("it belongs to another user")
+            name = hashlib.sha256(os.fsencode(os.path.realpath(common))).hexdigest()
+            flags = os.O_RDWR | (os.O_CREAT if create else 0) | os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(name, flags, 0o600, dir_fd=at)
+        finally:
+            os.close(at)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise OSError("it holds something that is no file")
+    except OSError as e:
+        if not create and isinstance(e, FileNotFoundError):
+            return None
+        raise Refuse("cannot write the claim in %s, which must be a real folder that you own and can "
+                     "write, with no link in it (%s)" % (folder, e.strerror or e))
+    return os.fdopen(fd, "r+", encoding="utf-8", errors="surrogateescape")
+
+
+def read_claims(fh, now):
+    claims = []
+    fh.seek(0)
+    for line in fh.read().split("\n"):
         when, tab, branch = line.partition("\t")
         if tab and when.isdigit() and now - int(when) <= CLAIM_SECONDS:
             claims.append((int(when), branch))
     return claims
 
 
-def write_claims(path, claims):
-    new = path + ".new"
-    with open(new, "w", encoding="utf-8", errors="surrogateescape") as fh:
-        fh.write("".join("%d\t%s\n" % c for c in claims))
-    os.replace(new, path)
+def write_claims(fh, claims):
+    fh.seek(0)
+    fh.truncate()
+    fh.write("".join("%d\t%s\n" % c for c in claims))
+    fh.flush()
 
 
-def lock(path):
-    """The lock file, held until this process ends."""
-    fh = open(path, "a")
+def lock(fh):
+    """Lock the state file until it is closed."""
     end = time.monotonic() + LOCK_SECONDS
     while True:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return fh
+            return
         except BlockingIOError:
             if time.monotonic() >= end:
-                raise Refuse("another process has held the lock %s for %d seconds; try again"
-                             % (path, LOCK_SECONDS))
+                raise Refuse("another process has held the lock on the state file in ~/.local/state/"
+                             "worktree-cap for %d seconds; try again" % LOCK_SECONDS)
             time.sleep(0.05)
 
 
@@ -209,13 +247,12 @@ def check(branch, default_branch):
     if not limits:
         return
     common = common_folder()
-    claims_path = os.path.join(common, "worktree-cap.claims")
-    held = lock(os.path.join(common, "worktree-cap.lock"))
-    with held:
+    with open_state(common, create=True) as state:
+        lock(state)
         now = int(time.time())
         trees = linked_worktrees(common)
         taken = {t[2] for t in trees}
-        claims = [c for c in read_claims(claims_path, now) if c[1] not in taken and c[1] != branch]
+        claims = [c for c in read_claims(state, now) if c[1] not in taken and c[1] != branch]
         full = [t for t in trees if (not default_branch or t[2] != default_branch) and has_packages(t[1])]
         since = midnight(now)
         today = sum(1 for t in trees if t[0] >= since)
@@ -243,7 +280,7 @@ def check(branch, default_branch):
                 reached.append("%.1f GiB free on the filesystem of %s, limit free-gib=%d"
                                % (free / GIB, where, limit))
         if not reached:
-            write_claims(claims_path, claims + [(now, branch)])
+            write_claims(state, claims + [(now, branch)])
             return
 
     text = ["refusing to create a worktree for '%s' (limits: %s)" % (branch, path)]
@@ -258,13 +295,13 @@ def check(branch, default_branch):
 
 def made(branch):
     """End the claim of a worktree that now exists."""
-    common = common_folder()
-    path = os.path.join(common, "worktree-cap.claims")
-    if not os.path.exists(path):
+    state = open_state(common_folder(), create=False)
+    if state is None:
         return
-    with lock(os.path.join(common, "worktree-cap.lock")):
-        claims = read_claims(path, int(time.time()))
-        write_claims(path, [c for c in claims if c[1] != branch])
+    with state:
+        lock(state)
+        claims = read_claims(state, int(time.time()))
+        write_claims(state, [c for c in claims if c[1] != branch])
 
 
 def main(argv):

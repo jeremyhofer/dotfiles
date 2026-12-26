@@ -120,8 +120,8 @@ copy-files = "if [ -f {{ primary_worktree_path }}/.worktreeinclude ]; then wt st
 # copy-files beside it is safe: it copies only ignored files and never overwrites one.
 fetch-base = "{% if base is defined %}if command -v wt-fetch-base >/dev/null 2>&1; then wt-fetch-base pre-start {{ base }}; elif [ \"$(git config --bool fetch-base.enabled)\" = true ]; then echo 'fetch-base is enabled but wt-fetch-base is not installed' >&2; exit 1; fi{% endif %}"
 
-# The worktree now exists, so the claim that stood for it since pre-switch (below) ends. It reads only
-# files in the Git folder, and never fails a creation.
+# The worktree now exists, so the claim that stood for it since pre-switch (below) ends. It writes only
+# the tool's own state file, under ~/.local/state, and never fails a creation.
 worktree-cap = "if [ -e \"$HOME/.dotlocal/worktree-cap\" ] && command -v worktree-cap >/dev/null 2>&1; then worktree-cap --made {{ branch | default('') }} || true; fi"
 
 [pre-switch]
@@ -138,7 +138,8 @@ worktree-cap = "if [ -e \"$HOME/.dotlocal/worktree-cap\" ] && command -v worktre
 worktrees-subvolume = "if [ -e /proc/self/mountinfo ] && command -v worktrees-subvolume >/dev/null 2>&1; then worktrees-subvolume {{ primary_worktree_path }} || true; fi"
 fetch-base ="if command -v wt-fetch-base >/dev/null 2>&1; then wt-fetch-base pre-switch {{ branch | default('') }}; elif [ \"$(git config --bool fetch-base.enabled)\" = true ]; then echo 'fetch-base is enabled but wt-fetch-base is not installed' >&2; exit 1; fi"
 # A NEW WORKTREE IS REFUSED ONCE A LIMIT IS REACHED (worktree-cap's header has the limits, the claims
-# that hold them when several creations start at once, and the format of ~/.dotlocal/worktree-cap).
+# that hold them when several creations start at once, the state folder outside the repository, and the
+# format of ~/.dotlocal/worktree-cap).
 # pre-switch, so a refusal leaves no folder and no branch. `target_worktree_path` is defined exactly
 # when the target already has a worktree (measured on 0.85.1 for a name, `-`, `^`, `@` and a path),
 # so a switch to an existing one runs nothing and goes through over every limit. THE OPT-IN IS THE

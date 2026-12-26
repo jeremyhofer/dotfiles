@@ -60,6 +60,9 @@ This page holds the section 'Creating one' of the skill, whole: the five steps w
 
    The tool does not check those three. It no longer counts a worktree that was removed today.
 
+   Inside a sandbox, `wt switch --create` is refused too: the tool cannot write its claim there.
+   Claude Code's WorktreeCreate runs as a hook, outside the sandbox.
+
 4. **Check the base you got**: `git -C <path> log -1 --format='%h %s'` names the commit you expect.
 5. **Install before any gate.** Run the repository's frozen install in the new worktree (`npm ci`,
    `uv sync`, and so on, once per package root). Without it, Node resolves the parent directory's

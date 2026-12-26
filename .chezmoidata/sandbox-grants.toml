@@ -352,3 +352,11 @@ value = "~/.local/state/wt-fetch-base"
 reason = "Its record of the remote that answered, written by worktrunk's hooks outside the sandbox. A session that could write it could plant a link there; the tool does without it where it cannot be written. No session is granted it."
 inSession = false
 keptOut = true
+
+[[sandboxGrants]]
+tool = "worktree-cap"
+kind = "write"
+value = "~/.local/state/worktree-cap"
+reason = "Its claims on worktrees being made, written by worktrunk's hooks outside the sandbox. A session that could write them could plant a link there, or drop claims to pass a limit, so inside a sandbox a creation is refused. No session is granted it."
+inSession = false
+keptOut = true

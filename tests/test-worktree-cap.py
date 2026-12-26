@@ -15,11 +15,15 @@ with the tool. Needs wt and chezmoi; a skip without.
 Claude Code's own way in, through worktrunk's plugin, is held in tests/test-wt-fetch-base.sh.
 """
 import fcntl
+import hashlib
+import importlib.util
+import json
 import os
 import shutil
 import signal
 import subprocess
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -112,6 +116,18 @@ class World:
     def admin(self, name):
         return self.repo / ".git" / "worktrees" / name
 
+    def state_folder(self, tool="worktree-cap"):
+        return self.home / ".local" / "state" / tool
+
+    def state(self, tool="worktree-cap"):
+        name = os.fsencode(os.path.realpath(self.repo / ".git"))
+        return self.state_folder(tool) / hashlib.sha256(name).hexdigest()
+
+    def in_git_folder(self):
+        """What either tool could have left in the Git folder."""
+        return sorted(p.name for p in (self.repo / ".git").iterdir()
+                      if p.name.startswith(("worktree-cap", "wt-fetch-base")))
+
 
 @pytest.fixture
 def w(tmp_path, config):
@@ -123,9 +139,19 @@ def packages(tree, folder="node_modules"):
     (tree / folder / "a").write_text("x")
 
 
-def days_old(world, name, days):
-    then = time.time() - days * 86400
+def seconds_old(world, name, seconds):
+    then = time.time() - seconds
     os.utime(world.admin(name) / "commondir", (then, then))
+
+
+def days_old(world, name, days):
+    seconds_old(world, name, days * 86400)
+
+
+def set_up(world, *names):
+    """Old enough that only their packages count."""
+    for name in names:
+        seconds_old(world, name, 601)
 
 
 # ---- the three limits ----------------------------------------------------------------------------
@@ -160,6 +186,7 @@ def test_what_does_not_count_as_installed_packages(w):
     default = w.made("aside")  # becomes the default branch's own worktree
     w.git(default, "switch", "-q", "main")
     packages(default)
+    set_up(w, "link", "empty", "deep", "file", "aside")
     w.limits("packages=1")
     done = w.create("goes")
     assert done.returncode == 0, done.stderr
@@ -230,7 +257,7 @@ def test_without_the_file_nothing_is_checked_or_printed(w):
         done = w.create("n%d" % i)
         assert done.returncode == 0, done.stderr
         assert "worktree-cap: " not in done.stdout + done.stderr
-    assert not list((w.repo / ".git").glob("worktree-cap*"))
+    assert not w.state_folder().exists()
 
 
 def test_a_key_left_out_sets_no_limit(w):
@@ -279,7 +306,7 @@ def test_creations_at_once_do_not_slip_through_together(w):
 
 
 def claims(world):
-    return world.repo / ".git" / "worktree-cap.claims"
+    return world.state()
 
 
 def test_a_claim_counts_until_it_is_ten_minutes_old(w):
@@ -310,7 +337,8 @@ def test_a_claim_ends_when_its_worktree_exists(w):
 
 def test_the_lock_has_a_time_limit(w):
     w.limits("new-per-day=5")
-    with open(w.repo / ".git" / "worktree-cap.lock", "w") as held:
+    w.state_folder().mkdir(parents=True, mode=0o700)
+    with open(w.state(), "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         # In its own process group, so a tool that waits for ever is killed with wt, and the case
         # fails instead of waiting on the pipes of an orphan.
@@ -327,6 +355,183 @@ def test_the_lock_has_a_time_limit(w):
     w.nothing_made(subprocess.CompletedProcess(running.args, running.returncode, out, err), "waits", "lock")
 
 
+# ---- where the state is -------------------------------------------------------------------------
+
+def test_the_state_is_in_a_private_folder_of_its_own_and_not_in_the_git_folder(w):
+    w.limits("new-per-day=5")
+    w.made("a")
+    assert w.state().is_file()
+    assert w.state_folder().stat().st_mode & 0o777 == 0o700
+    assert [p.name for p in w.state_folder().iterdir()] == [w.state().name]
+    assert not w.in_git_folder()
+    # One file for each repository, whichever of its worktrees the switch starts in.
+    done = w.create("b", cwd=w.tree("a"))
+    assert done.returncode == 0, done.stderr
+    assert [p.name for p in w.state_folder().iterdir()] == [w.state().name]
+
+
+def outside_file(w):
+    path = w.top / "precious"
+    path.write_text("keep me\n")
+    return path
+
+
+def test_a_link_at_an_old_place_is_not_written_through(w):
+    outside = outside_file(w)
+    for name in ("worktree-cap.claims", "worktree-cap.claims.new", "worktree-cap.lock"):
+        (w.repo / ".git" / name).symlink_to(outside)
+    w.limits("new-per-day=5")
+    w.made("a")
+    w.made("b")
+    assert outside.read_text() == "keep me\n"
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_a_link_as_the_state_file_refuses_and_is_not_written_through(w, dangling):
+    outside = w.top / "precious"
+    if not dangling:
+        outside_file(w)
+    w.state_folder().mkdir(parents=True, mode=0o700)
+    w.state().symlink_to(outside)
+    w.limits("new-per-day=5")
+    w.nothing_made(w.create("a"), "a", str(w.state_folder()))
+    assert not outside.exists() if dangling else outside.read_text() == "keep me\n"
+    assert not w.in_git_folder()
+
+
+def test_a_link_as_the_state_folder_refuses_and_is_not_written_through(w):
+    elsewhere = w.top / "elsewhere"
+    elsewhere.mkdir()
+    w.state_folder().parent.mkdir(parents=True)
+    w.state_folder().symlink_to(elsewhere)
+    (elsewhere / w.state().name).write_text("keep me\n")
+    w.limits("new-per-day=5")
+    w.nothing_made(w.create("a"), "a", str(w.state_folder()))
+    assert [p.name for p in elsewhere.iterdir()] == [w.state().name]
+    assert (elsewhere / w.state().name).read_text() == "keep me\n"
+
+
+def test_a_state_folder_of_another_user_is_refused(w, monkeypatch):
+    spec = importlib.util.spec_from_loader(
+        "worktree_cap", importlib.machinery.SourceFileLoader("worktree_cap", str(BIN / "executable_worktree-cap")))
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    monkeypatch.setenv("HOME", str(w.home))
+    w.state_folder().mkdir(parents=True, mode=0o700)
+    owner = os.getuid()
+    monkeypatch.setattr(tool.os, "getuid", lambda: owner + 1)
+    with pytest.raises(tool.Refuse, match=str(w.state_folder())):
+        tool.open_state(str(w.repo / ".git"), create=True)
+    assert not list(w.state_folder().iterdir())
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root writes through the mode")
+@pytest.mark.parametrize("made_before", [False, True])
+def test_where_the_state_cannot_be_written_a_creation_is_refused_and_a_switch_goes_through(w, made_before):
+    w.made("one")  # without the limits file: nothing is checked or written
+    top = w.state_folder().parent
+    top.mkdir(parents=True)
+    locked = top
+    if made_before:
+        locked = w.state_folder()
+        locked.mkdir(mode=0o700)
+    locked.chmod(0o500)
+    try:
+        w.limits("new-per-day=5")
+        w.nothing_made(w.create("two"), "two", "cannot write")
+        assert str(w.state_folder()) in w.create("two").stderr
+        done = w.wt("one")
+        assert done.returncode == 0, done.stderr
+        assert "worktree-cap: " not in done.stderr
+        assert not w.in_git_folder()
+    finally:
+        locked.chmod(0o700)
+
+
+# Folders a sandboxed session may write, as far as this repository says: every list it ships or
+# generates. It cannot see a private layer's settings fragment, a seat's launch file and the folders
+# the launcher takes from the record, managed settings, a repository's own settings, or what Claude
+# Code itself lets a session write (the folder it was started in, its temporary folder).
+
+def written_by_the_base(tmp_path, grants_text):
+    """[(where it is listed, entry)] for each list."""
+    home = tmp_path / "lists-home"
+    home.mkdir(exist_ok=True)
+    env = dict(os.environ, HOME=str(home))
+    # Every write row, in a session or not: a launcher grants some of those itself. Not the rows that
+    # keep a folder out of every session.
+    found = [("sandbox-grants.toml", row["value"]) for row in tomllib.loads(grants_text)["sandboxGrants"]
+             if row["kind"] == "write" and not row.get("keptOut")]
+    (tmp_path / "lists.toml").write_text('sourceDir = "%s"\n[data]\n' % ROOT)
+    script = subprocess.run(
+        ["chezmoi", "--config", str(tmp_path / "lists.toml"), "--source", str(chezmoi_source(ROOT, __file__)),
+         "--persistent-state", str(tmp_path / "lists.db"), "execute-template"],
+        input=(ROOT / "dot_claude" / "modify_settings.json.tmpl").read_text(), env=env,
+        capture_output=True, text=True, check=True).stdout
+    (tmp_path / "merge.sh").write_text(script)
+    example = ROOT / "overlay-skeleton" / "dot_dotlocal" / "claude" / "executable_settings-declared.example"
+    merged = json.loads(subprocess.run(["sh", str(tmp_path / "merge.sh")], input="{}", env=env,
+                                       capture_output=True, text=True, check=True).stdout)
+    declared = json.loads(subprocess.run(["sh", str(example)], env=env, capture_output=True, text=True,
+                                         check=True).stdout)["declared"]
+    for where, settings in (("the merged settings", merged), ("the skeleton's example", declared)):
+        found += [(where, v) for v in settings.get("sandbox", {}).get("filesystem", {}).get("allowWrite", [])]
+        permissions = settings.get("permissions", {})
+        found += [(where, v) for v in permissions.get("additionalDirectories", [])]
+        for rule in permissions.get("allow", []):
+            tool, _, rest = rule.partition("(")
+            if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+                found.append((where, rest.rstrip(")")))
+    return found
+
+
+def reaches(entry, folder, home):
+    """Whether a write entry holds the folder, a folder above it, or something inside it."""
+    path = os.path.expanduser(entry) if not entry.startswith("~") else str(home) + entry[1:]
+    path = path[1:] if path.startswith("//") else path
+    parts = []
+    for part in path.split("/"):
+        if any(c in part for c in "*?[{"):
+            break
+        parts.append(part)
+    prefix = Path("/".join(parts) or "/")
+    return prefix == folder or prefix in folder.parents or folder in prefix.parents
+
+
+STATE_TOOLS = ("worktree-cap", "wt-fetch-base")
+
+
+@pytest.mark.parametrize("entry", ["~", "~/", "~/.local", "~/.local/state", "~/.local/state/**",
+                                   "~/.local/state/w*", "~/.local/state/worktree-cap",
+                                   "~/.local/state/wt-fetch-base/x", "//**"])
+def test_an_entry_over_a_state_folder_is_found(entry):
+    home = Path("/home/someone")
+    assert any(reaches(entry, home / ".local" / "state" / t, home) for t in STATE_TOOLS)
+
+
+def test_no_list_of_writable_folders_reaches_a_state_folder(tmp_path):
+    home = tmp_path / "lists-home"
+    grants = (ROOT / ".chezmoidata" / "sandbox-grants.toml").read_text()
+
+    def over(found):
+        return [(where, entry, tool) for where, entry in found for tool in STATE_TOOLS
+                if reaches(entry, home / ".local" / "state" / tool, home)]
+
+    found = written_by_the_base(tmp_path, grants)
+    assert {where for where, _ in found} == {"sandbox-grants.toml", "the merged settings",
+                                             "the skeleton's example"}
+    assert not over(found)
+    added = grants + ('\n[[sandboxGrants]]\ntool = "x"\nkind = "write"\nvalue = "~/.local/state"\n'
+                      'reason = "x"\ninSession = true\n')
+    assert {w for w, _, _ in over(written_by_the_base(tmp_path, added))} == {"sandbox-grants.toml"}
+
+
+def test_the_state_folders_are_kept_out_of_every_session():
+    rows = tomllib.loads((ROOT / ".chezmoidata" / "sandbox-grants.toml").read_text())["sandboxGrants"]
+    kept = {row["value"] for row in rows if row.get("keptOut") and not row["inSession"]}
+    assert {"~/.local/state/" + t for t in STATE_TOOLS} <= kept
+
+
 # ---- beside the other entries of the table -------------------------------------------------------
 
 def test_a_refusal_stops_the_creation_while_fetch_base_succeeds(w):
@@ -336,8 +541,7 @@ def test_a_refusal_stops_the_creation_while_fetch_base_succeeds(w):
     w.git(w.repo, "config", "fetch-base.enabled", "true")
     w.limits("new-per-day=0")
     w.nothing_made(w.create("x"), "x", "new-per-day=0")
-    state = w.home / ".local" / "state" / "wt-fetch-base"
-    assert list(state.iterdir()), "fetch-base did not succeed beside it"
+    assert w.state("wt-fetch-base").exists(), "fetch-base did not succeed beside it"
 
 
 def test_worktrees_subvolume_beside_it_does_no_harm(w):

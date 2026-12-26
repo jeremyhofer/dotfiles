@@ -973,8 +973,11 @@ a new one. A key left out sets no limit. Blank lines and lines that start with `
 Without the file, nothing is checked and nothing printed. A file that can't be read this way refuses
 every creation and names itself.
 
-Creations started at the same time are counted too. Each one leaves a claim in the repository's common
-Git folder until its worktree exists, for 10 minutes at most. So a creation which then fails,
+Creations started at the same time are counted too. Each one leaves a claim in
+`~/.local/state/worktree-cap/`, one file for each repository, until its worktree exists, for 10 minutes
+at most. The base lists the folder for no sandboxed
+session to write. Do not add it to such a list. So a `wt` that creates a worktree inside a sandbox is refused, as it is where the folder is a
+link or belongs to another user. So a creation which then fails,
 such as `wt switch` to a branch that does not exist, can count against the limits for that long. It
 never refuses a second try under the same name.
 
