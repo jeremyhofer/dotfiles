@@ -57,6 +57,12 @@ WHERE IT APPLIES (with `--hook`), exactly as us-spelling-lint decides
     `node` missing from PATH is exit 2 with a message, for a repository the rule applies to and
     that stages a lockfile (lockfile-lint is a Node program).
 
+    lockfile-lint names `#!/usr/bin/env node`, so before it runs the hook tests that `node` starts in
+    the lockfile's directory. Where that `node` is mise's shim and does not start (a mise config
+    there that is not trusted, say), the shim directory ($DOTFILES_MISE_SHIMS) is taken off
+    lockfile-lint's PATH and one line names the fix. Where no `node` starts, the exit is 2 and the
+    message says that the lockfile was not judged: that is no finding.
+
 USAGE
     git-lockfile-lint --hook pre-commit      the commit gate
     git-lockfile-lint                        the same, in any repository
@@ -232,6 +238,61 @@ def find_engine(root: pathlib.Path, pkg: pathlib.Path) -> pathlib.Path | None:
     return None
 
 
+def mise_fix(said: str) -> str:
+    """What to do about SAID, mise's error text, in hook-launcher's words."""
+    if "not trusted" in said:
+        return ("a mise config here is not trusted: read it, then run `mise trust` (or "
+                "`mise trust --ignore` to leave it unapplied)")
+    if "Tool not installed" in said or "Missing tool version" in said:
+        return "a release mise's config names is not installed: run `mise install`"
+    if "sops command not found" in said:
+        return "a mise config here loads a SOPS file, and `sops` is not installed: install it"
+    if "sops.rops=false" in said:
+        return ("mise's built-in SOPS decrypter cannot read a file (a post-quantum age key): set "
+                "`sops.rops = false`")
+    if any(s in said for s in ("failed to decrypt sops file", "no data key retrieved",
+                               "Failed to get the data key")):
+        return "a SOPS file mise loads could not be decrypted: load the SOPS age key"
+    for line in said.splitlines():
+        if "TOML parse error" in line or "Invalid TOML" in line:
+            return "mise said: " + line.strip()
+    return ("mise's error matched no known case: run `mise trust` for an untrusted config, "
+            "`mise install` for a missing release, or load the SOPS age key")
+
+
+def node_fails(cwd: pathlib.Path, env: dict[str, str] | None) -> str | None:
+    """None where `node` starts in CWD with ENV, else what it said."""
+    try:
+        r = subprocess.run(["node", "-e", ""], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace")
+    except OSError as e:
+        return e.strerror or "it cannot be started"
+    return None if r.returncode == 0 else r.stderr or f"exit {r.returncode}"
+
+
+def engine_env(cwd: pathlib.Path) -> tuple[dict[str, str] | None, str | None]:
+    """-> (the environment for lockfile-lint, the line to print or None). The environment is None
+    where `node` starts as it is. Where mise's shim is that `node` and does not start in CWD, the
+    environment has a PATH without the shim directory. Raises Fail where no `node` starts."""
+    said = node_fails(cwd, None)
+    if said is None:
+        return None, None
+    unjudged = "lockfile-lint did not run and the lockfile was not judged"
+    shims = os.environ.get("DOTFILES_MISE_SHIMS", "").rstrip("/")
+    found = shutil.which("node")
+    if not shims or found is None or os.path.dirname(found).rstrip("/") != shims:
+        first = (said.strip().splitlines() or ["no message"])[0]
+        raise Fail(f"node does not start here, so {unjudged}: {first}")
+    path = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep)
+                           if d.rstrip("/") != shims)
+    env = {**os.environ, "PATH": path}
+    if node_fails(cwd, env) is not None:
+        raise Fail(f"node did not start under mise here, and no other node on PATH starts, so "
+                   f"{unjudged}; {mise_fix(said)}")
+    return env, (f"{SCRIPT}: node did not start under mise here, so lockfile-lint runs on the "
+                 f"machine's node; {mise_fix(said)}")
+
+
 def main(argv: list[str]) -> int:
     hook = False
     it = iter(argv)
@@ -260,6 +321,7 @@ def main(argv: list[str]) -> int:
     if shutil.which("node") is None:
         raise Fail("node is not installed or not on PATH; lockfile-lint cannot run without it")
     refused = False
+    told: set[str] = set()
     with tempfile.TemporaryDirectory(prefix=SCRIPT + ".") as tmp:
         for n, rel in enumerate(lockfiles):
             pkg = (root / rel).parent
@@ -280,10 +342,14 @@ def main(argv: list[str]) -> int:
             if not has_own_config(pkg):
                 cmd += ["--validate-https", "--validate-integrity", "--validate-package-names",
                         "--allowed-hosts", "npm", *allowed_hosts(root, pkg)]
+            env, note = engine_env(pkg)
+            if note and note not in told:
+                told.add(note)
+                print(note, file=sys.stderr)
             sys.stdout.flush()
             sys.stderr.flush()
             try:
-                r = subprocess.run(cmd, cwd=pkg)
+                r = subprocess.run(cmd, cwd=pkg, env=env)
             except OSError as e:
                 raise Fail(f"cannot run {engine}: {e.strerror}")
             if r.returncode != 0:

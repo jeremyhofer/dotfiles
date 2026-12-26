@@ -47,8 +47,8 @@ if [ $# -eq 0 ]; then
   exit 2
 fi
 
-# Without mise active, or without its shim directory on PATH, there is nothing to fall back from:
-# the tool runs at no extra cost. With it, the common case costs one interpreter start first.
+# Only a tool that takes `python3` from PATH has something to fall back from: one given by a full
+# path whose first line is `#!/usr/bin/env python3`. Any other runs as it is, and no `python3` starts.
 case $1 in
   /*) ;;
   *) exec "$@" ;;
@@ -60,6 +60,8 @@ case $first in
   *) exec "$@" ;;
 esac
 
+# Without mise active, or without its shim directory on PATH, there is nothing to fall back from:
+# the tool runs at no extra cost. With it, the common case costs one interpreter start first.
 shims=${DOTFILES_MISE_SHIMS:-}
 shims=${shims%/}
 [ -n "$shims" ] || exec "$@"

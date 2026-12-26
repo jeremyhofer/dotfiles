@@ -375,6 +375,63 @@ def test_node_missing_is_an_error_and_no_fleet_tool_is_silent(env):
     assert records(tmp) == []
 
 
+# lockfile-lint as npm installs it: a program that `node` runs. The stand-in `node` runs it with sh.
+NODE_ENGINE = """#!/usr/bin/env node
+echo "engine ran on the $STAND_IN_NODE node" >&2
+exit "${LOCKLINT_RC:-0}"
+"""
+UNTRUSTED_SHIM = """#!/bin/sh
+echo 'mise ERROR Config files in ./mise.toml are not trusted.' >&2
+exit 1
+"""
+
+
+def node_setup(tmp, e, system_node_starts=True):
+    """A mise shim of `node` that refuses, first on PATH, and a system `node` behind it."""
+    w = repo(tmp, e)
+    engine = w / "node_modules/.bin/lockfile-lint"
+    engine.parent.mkdir(parents=True)
+    engine.write_text(NODE_ENGINE)
+    engine.chmod(0o755)
+    system = '#!/bin/sh\n[ "$1" = -e ] && exit 0\nSTAND_IN_NODE=system exec /bin/sh "$@"\n'
+    for folder, text in (("shims", UNTRUSTED_SHIM),
+                         ("system", system if system_node_starts else UNTRUSTED_SHIM)):
+        (tmp / folder).mkdir()
+        (tmp / folder / "node").write_text(text)
+        (tmp / folder / "node").chmod(0o755)
+    if not system_node_starts:
+        (tmp / "stubs/node").write_text(UNTRUSTED_SHIM)
+    e["DOTFILES_MISE_SHIMS"] = str(tmp / "shims")
+    e["PATH"] = os.pathsep.join([str(tmp / "shims"), str(tmp / "system"), e["PATH"]])
+    stage(e, w, "package-lock.json")
+    return w
+
+
+@pytest.mark.parametrize("rc,passes", [("0", True), ("1", False)], ids=["clean", "finding"])
+def test_where_the_shims_node_refuses_the_machines_node_judges(env, rc, passes):
+    tmp, e = env
+    w = node_setup(tmp, e)
+    e["LOCKLINT_RC"] = rc
+    p = commit(e, w)
+    assert (p.returncode == 0) is passes, p.stderr
+    assert "engine ran on the system node" in p.stderr, p.stderr
+    assert p.stderr.count("node did not start under mise here") == 1 and "mise trust" in p.stderr, p.stderr
+    assert ("refused the staged lockfile" in p.stderr) is not passes, p.stderr
+
+
+@pytest.mark.parametrize("armed", [True, False], ids=["shims", "no-shims"])
+def test_where_no_node_starts_the_lockfile_is_not_judged(env, armed):
+    tmp, e = env
+    w = node_setup(tmp, e, system_node_starts=False)
+    if not armed:
+        del e["DOTFILES_MISE_SHIMS"]
+    before = head(e, w)
+    p = commit(e, w)
+    assert p.returncode != 0 and head(e, w) == before
+    assert "the lockfile was not judged" in p.stderr, p.stderr
+    assert "refused the staged lockfile" not in p.stderr, p.stderr
+
+
 def test_without_the_hook_flag_it_runs_anywhere(env):
     tmp, e = env
     w = repo(tmp, e)
