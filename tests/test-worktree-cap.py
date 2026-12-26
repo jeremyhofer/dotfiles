@@ -505,7 +505,9 @@ def test_where_the_state_cannot_be_written_a_creation_is_refused_and_a_switch_go
     try:
         w.limits("new-per-day=5")
         w.nothing_made(w.create("two"), "two", "cannot write")
-        assert str(w.state_folder()) in w.create("two").stderr
+        said = w.create("two").stderr
+        assert str(w.state_folder()) in said
+        assert "Claude Code's own worktree tool" in said and "do not grant the folder" in said, said
         done = w.wt("one")
         assert done.returncode == 0, done.stderr
         assert "worktree-cap: " not in done.stderr

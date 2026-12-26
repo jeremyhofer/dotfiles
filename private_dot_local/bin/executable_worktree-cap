@@ -211,7 +211,9 @@ def open_state(common, create):
         if not create and isinstance(e, FileNotFoundError):
             return None
         raise Refuse("cannot write the claim in %s, which must be a real folder that you own and can "
-                     "write, with no link in it (%s)" % (folder, e.strerror or e))
+                     "write, with no link in it (%s). Inside a sandbox this is expected: make the worktree "
+                     "with Claude Code's own worktree tool, which works in the repository the session "
+                     "started in, and do not grant the folder." % (folder, e.strerror or e))
     return os.fdopen(fd, "r+", encoding="utf-8", errors="surrogateescape")
 
 
