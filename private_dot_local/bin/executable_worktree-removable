@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""worktree-removable -- which linked worktrees of a repository may be removed, and the command for each.
+"""worktree-removable -- which linked worktrees of a repository may be removed, and why each other one stays.
 
     worktree-removable [REPO...]    each REPO (default: the repository of the current directory)
 
@@ -57,7 +57,7 @@ Never listed, though the work landed: a branch rebased through a conflict and th
 by something other than `land`; a worktree added for a branch after its last commit, unless `land`
 then recorded it; a branch made from commits that already existed, or whose reflog
 expired, unless `land` recorded it and the reflog remains; a branch or path holding characters that
-a command cannot carry. A worktree whose directory is gone is kept, and so is one that holds the
+a command cannot carry. A worktree whose folder is gone or was moved is kept, and so is one that holds the
 default branch, and one the tool cannot judge, with the error.
 
 Processes. On Linux it reads /proc/<pid>/cwd, exe, fd and maps. On macOS it runs `lsof`. It sees
@@ -814,7 +814,7 @@ def age(path):
 def judge(repo, common, wt, target, targets, others, entries):
     """(verdict, reason) for one worktree: "removable", "kept", or "new" (kept: no commit yet)."""
     if wt["prunable"] or not os.path.isdir(wt["path"]):
-        return "kept", "its directory is gone (`git worktree prune` clears the entry)"
+        return "kept", "its folder is gone or was moved"
     if wt["branch"] == target:
         return "kept", "holds the default branch"
     if wt.get("shared"):
@@ -917,7 +917,7 @@ def assess(repo, common):
 
 # Why no removal command is printed. Each form reads the worktree's status with the repository's config,
 # where a filter can be named at any moment after this run; no option turns filters off.
-NO_COMMAND = "no command: a removal here would start a filter that this repository can name"
+NO_COMMAND = "no command: a removal here could start a filter that this repository can name"
 
 
 def top_folder(given):

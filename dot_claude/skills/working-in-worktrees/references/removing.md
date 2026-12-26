@@ -22,9 +22,8 @@ from where the layout says to stand.
      the branch, do not delete it on `git cherry`'s word.
 
    A squash of two or more commits shows `+` lines though its work landed:
-   - `worktree-removable` keeps such a branch, so its list never names it.
-   - Check the merged pull request. Then, when a list is due, name the branch and the pull request
-     to the same seat or person.
+   - `worktree-removable` keeps such a branch.
+   - Check the merged pull request: it shows that the work landed.
 2. **Prove nothing in it exists only there**, gitignored files included:
 
    ```sh
@@ -35,73 +34,67 @@ from where the layout says to stand.
 
    Move anything it prints somewhere durable first.
 3. **Prove it is clean**: `git -C <path> status --porcelain` prints nothing but the sandbox's
-   placeholders (`references/sandbox-session.md`). Staged, unstaged and intent-to-add (`git add -N`) leftovers all make the
-   removal refuse, and they are exactly what that refusal exists to surface. In a worktree you made,
-   resolve every line by committing it to the branch, or by reviewing it and reverting it. In one
-   another session left behind, revert nothing you did not write: report what is there and hand it
+   placeholders (`references/sandbox-session.md`). Staged, unstaged and intent-to-add
+   (`git add -N`) leftovers are all work that may exist only there. In a worktree you made,
+   resolve every line. Commit it to the branch, or review it and revert it. In one
+   another session left behind, revert nothing you did not write. Report what is there and hand it
    to the person.
-4. **Leave it, then hand the removal over.** A session that entered it leaves with ExitWorktree
-   `keep`.
+4. **Delete the rebuilt folders, then leave the worktree.** A session removes no worktree, and
+   hands no one a removal. No removal is safe yet (Why no removal is run, below).
 
-   Never use ExitWorktree's `remove`: it refuses inside the sandbox and does not go through
-   worktrunk. A session can't remove a worktree, because the base grants no sandbox exclusion for a
-   removal. A removal run sandboxed stops halfway, since `.git/worktrees` is read-only there and git
-   counts an ignored placeholder as clean. `claude-worktree-hook` refuses it in every form.
+   A session that entered it leaves with ExitWorktree `keep`. Never use ExitWorktree's `remove`: it
+   refuses inside the sandbox and does not go through worktrunk. A domain may also deny the call with
+   the permission rule `ExitWorktree(action:remove)`. Claude Code then refuses it before anything is
+   removed. `keep` is not affected.
 
-   A domain may also deny the call with the permission rule `ExitWorktree(action:remove)`. Claude
-   Code then refuses it before anything is removed. `keep` is not affected.
+   Delete only ignored folders that a tool rebuilds, such as `node_modules`, a virtual environment or
+   build output. Check each folder first. This exits 0 for an ignored one:
 
-   The removal is the person's, run in their own terminal. SKILL.md, Removing it, step 4, says when a
-   removal list is due, what to hand over and to whom. What `worktree-removable` (read-only) prints:
+   ```sh
+   git -C <path> check-ignore -q <folder>
+   ```
 
-   - A sandbox hides processes. There it prints NO REMOVAL COMMANDS, names what it could not check,
-     and gives `worktree-removable <repo>`.
-   - Outside a sandbox, it lists each removable worktree. It prints no removal command.
-   - Under a removable worktree, "its reflog alone holds N commits" names what the branch's removal loses. Read
-     those commits (`git show <id>`), and send the line with `worktree-removable <repo>`.
+   Where the folder is a link, delete the link itself, never its target. `rm` with no trailing slash
+   deletes only the link:
 
-   It prints no command because no form of removal is safe there.
-   `git worktree remove` and
-   `wt remove` first read the worktree's status with the repository's config. A session can name a
-   filter in that config at any time, and the removal starts it as the person. No option turns
-   filters off. A form that skips that reading forces the removal, and is never used.
+   ```sh
+   rm <path>/<folder>
+   ```
 
-   The forms a person can type are `wt remove --no-hooks --foreground <branch>`, or a plain
-   `git worktree remove <path>` for a detached worktree. Both carry that risk, so whether to run one
-   is the person's decision. After `wt remove --format=json`, `branch_outcome` says what happened:
-   `deleted` means done, and a `retained_*` value says why the branch was kept. Without
-   `--foreground` the removal runs in the background and its result goes to a log. `--no-hooks`
-   stops the repository's removal hooks in worktrunk. Never `-y`, `-D`, `-f`/`--force`, `--reap` or
-   `rm -rf`: a refusal means something is still there, and forcing it loses it.
+   Then leave the worktree where it is. Never delete its directory by hand.
+
+   `worktree-removable` (read-only) helps with steps 1 to 3. It prints no removal command.
+
+   - A sandbox hides processes, so there it names what it could not check.
+   - "its reflog alone holds N commits" names commits that only that branch's reflog holds. Read
+     them (`git show <id>`) as work that may exist only there.
 
    **History: a session's own removal, before the exemption was withdrawn.** Measured on Linux, Claude Code
-   2.1.346, 2026-12-11, when the base still exempted the standard form: after ExitWorktree `keep`,
-   that form, run from the checkout root, removed a worktree the session had made with EnterWorktree
-   by name, branch included. The session's sandbox still listed the removed path as writable
-   afterward, and its next sandboxed command mounted an empty read-only directory there, so
-   `ls .claude/worktrees` inside the session still shows the name; `git worktree list` is the
+   2.1.346, 2026-12-11. The base then still exempted `wt remove` with `--no-hooks --foreground`. After
+   ExitWorktree `keep`, that form ran from the checkout root. It removed a worktree the session had
+   made with EnterWorktree by name, branch included.
+
+   The session's sandbox still listed the removed path as
+   writable afterward. Its next sandboxed command mounted an empty read-only directory there, so
+   `ls .claude/worktrees` inside the session still shows the name. `git worktree list` is the
    reading that counts. A managed machine reported the same removal failing with `EPERM` on the
    entered worktree's `.claude/` (2026-12-11, platform and build not recorded). The base no longer
-   exempts the removal, so a session does not repeat it: the person removes the worktree from their terminal.
+   exempts the removal, so a session does not repeat it.
 5. **Delete the branch on every remote it reached.** Do it only with the human's yes, or once Git
    reads it as merged: `git-branch-gone <branch> --delete`. It deletes only a tip that it finds
    integrated, and confirms with `git ls-remote`. Where it isn't installed, or it refuses, the deletion
    is the person's call.
    A branch only ever local needs nothing.
 
-If a removal is refused and you cannot see why, stop and hand it to the person, with the exact plain
-command to run. Do not look for a way around the refusal.
+## Why no removal is run
 
-**Before handing any removal to a person, run steps 1 to 3 yourself.** Hand over only a command
-those checks say will succeed, or say what is still in the worktree; a command that will be refused
-moves the investigation onto them. If a leftover genuinely has to be forced, snapshot it first
-(`git-snapshot --untracked -C <path>`) and name the ref it prints alongside the command.
+A finished worktree stays where it is until the base has a safe route.
 
-## Why a session cannot remove one, and a refused removal
-
-A session can't remove a worktree: the base grants no sandbox exclusion for a removal, so one runs
-sandboxed and stops halfway (`.git/worktrees` is read-only there), and `claude-worktree-hook`
-refuses it. The removal is the person's, run in their own terminal.
-
-If the person's removal is refused and you cannot see why, repeat steps 1 to 3. Then hand over
-the refusal and the command they ran.
+- `git worktree remove` and `wt remove` first read the worktree's status with the repository's
+  config. A session can name a filter in that config at any time, and the removal starts it with the
+  access of whoever runs it. No option turns filters off. A form that skips that reading forces the
+  removal.
+- In a trial, both started programs planted in a fixture's repository. With hooks, fetch and the file
+  watcher off, a planted filter still ran. Both also removed a worktree that had got a new commit.
+- A session's removal also stops halfway: `.git/worktrees` is read-only in the sandbox, and the base
+  grants no exclusion. `claude-worktree-hook` refuses it in every form.

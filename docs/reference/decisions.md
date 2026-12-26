@@ -486,8 +486,9 @@ given.
 
 What it costs:
 
-1. Deleting a checkout deletes every worktree nested in it, unpushed work included. Worktrees go
-   through `wt remove`, never `rm`.
+1. Deleting a checkout deletes every worktree nested in it, unpushed work included. Never
+   delete a worktree's directory by hand. A finished worktree stays, because a removal can start a
+   program that the repository names.
 2. The worktree directory has to be in the repo's `.gitignore`, or tools that walk the tree meet a
    second copy of the repo. Nx fails to load its plugins.
 3. `chezmoi data` and `chezmoi execute-template` read `.chezmoidata` in every directory under the

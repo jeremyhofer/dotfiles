@@ -44,21 +44,20 @@ machine where Claude Code's hooks are not available, has none of them.
   this rule; the next bullet is what that listing costs.
 - **An ignored placeholder: a removal must never run inside the sandbox.** git counts an ignored path as
   clean, so a removal run sandboxed passes its clean check and stops halfway on placeholders it
-  cannot unlink, leaving a partly deleted worktree for a person to finish. Unlisted, the same
+  cannot unlink, leaving a partly deleted worktree. Unlisted, the same
   command refuses cleanly instead. The base grants no sandbox exclusion for a removal
   (`git worktree remove`, `wt remove`), so a session never runs one, ExitWorktree's `remove`
-  included, and `claude-worktree-hook` refuses every form. The removal is the person's step, in their
-  own terminal.
-- **From a sandbox, hand over the command that lists.** `worktree-removable` cannot see processes
-  there, so it cannot say which worktrees are free. SKILL.md, Removing it, step 4, says when a removal list is due and
-  who gets the command.
+  included, and `claude-worktree-hook` refuses every form. The worktree stays (SKILL.md, Removing
+  it, step 4).
+- **`worktree-removable` cannot see processes from a sandbox**, so it cannot say there which
+  worktrees are free.
 - **Write a document that names a removal command with the Write tool.** `claude-worktree-hook`
   reads a Bash command's text, so a heredoc or an `echo` that holds `wt remove` or
   `git worktree remove` is refused, as if it ran the removal. The Write and Edit tools pass no
   command text through the hook.
-- **Claude Code's own sandbox note is right here.** Its always-on text says `git worktree remove`
-  fails in the sandbox and to give the person the command. The base sets up no exception, so that
-  holds: removing the worktree is never the session's step.
+- **Do not follow Claude Code's own sandbox note on removal.** Its always-on text says `git worktree
+  remove` fails in the sandbox and to give the person the command. Give no one that command: it is
+  not safe outside the sandbox either (`references/removing.md`).
 - **Inside a worktree Claude Code gave the session, its isolation guard refuses compound
   commands**, whatever `worktree.bgIsolation` says: that key decides only whether a session must
   enter a worktree before writing, not what the guard does once it has. It applies to a session

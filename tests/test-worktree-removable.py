@@ -6,8 +6,8 @@
 """Tests for worktree-removable, which lists the linked worktrees that may be removed.
 
 Real git, against a bare origin in a scratch directory. Held: a worktree whose branch has a commit of
-its own that is on main, by commit or by patch id, is listed with its removal command, and so is a
-detached one at a landed commit. Kept, each with its reason: one in use (a live process's working
+its own that is on main, by commit or by patch id, is listed as removable, with no command, and so is
+a detached one at a landed commit. Kept, each with its reason: one in use (a live process's working
 folder or open file, or a lock); one whose branch has no commit of its own; one whose branch is only
 pushed; a dirty one (an untracked sandbox placeholder aside); and every one where the tool cannot
 see the machine's processes. `land`'s record of a landed branch is read. The tool removes nothing; a
@@ -154,7 +154,7 @@ def lines(r: subprocess.CompletedProcess) -> list:
     return [l.strip() for l in r.stdout.splitlines()]
 
 
-NO_COMMAND = "no command: a removal here would start a filter that this repository can name"
+NO_COMMAND = "no command: a removal here could start a filter that this repository can name"
 
 
 def commands(r: subprocess.CompletedProcess) -> list:
@@ -179,6 +179,15 @@ def test_a_landed_clean_worktree_is_listed_and_no_removal_command_is_printed(rep
     assert out[out.index(entry(r, "removable", "landed")) + 1] == NO_COMMAND
     assert "NO REMOVAL COMMANDS" in out[1] and "filter" in out[1], r.stdout
     assert not commands(r), r.stdout
+
+
+def test_a_worktree_whose_folder_was_moved_is_kept_and_no_command_is_given(repo: Path) -> None:
+    wt = add(repo, "moved")
+    commit(wt, "a")
+    wt.rename(wt.with_name("elsewhere"))
+    r = lister(repo)
+    assert entry(r, "kept", "moved").endswith("its folder is gone or was moved"), r.stdout
+    assert "git worktree prune" not in r.stdout, r.stdout
 
 
 def test_a_branch_that_is_only_pushed_is_kept(repo: Path) -> None:

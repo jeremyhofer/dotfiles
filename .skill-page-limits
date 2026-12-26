@@ -3,9 +3,9 @@
 # page is within 14,000 bytes or gone, and a figure comes down when its page gets shorter.
 dot_claude/skills/canonical-takeover/SKILL.md 17187
 dot_claude/skills/claude-config-layers/SKILL.md 14583
-dot_claude/skills/parking-and-handoff/SKILL.md 17201
+dot_claude/skills/parking-and-handoff/SKILL.md 17190
 dot_claude/skills/running-the-fleet/SKILL.md 27282
 dot_claude/skills/sandbox-grants/SKILL.md 17094
-dot_claude/skills/working-in-worktrees/SKILL.md 17730
+dot_claude/skills/working-in-worktrees/SKILL.md 16665
 dot_claude/skills/working-with-nx/SKILL.md 14610
 dot_claude/skills/writing-zsh-commands/SKILL.md 14178

@@ -118,8 +118,8 @@ printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason' | grep
   && ok "add names wt switch --create" || no "add reason does not name wt switch --create: $out"
 
 echo "== Bash guard: every worktree removal is refused, bare forms included =="
-# A session cannot remove a worktree: the base grants no sandbox exclusion for either removal, so the
-# removal is the user's, run in their own terminal. Every spelling is refused with one message.
+# A removal can start a program that the repository's config names, so the worktree stays. Every
+# spelling is refused with one message, which hands the removal to nobody.
 for c in 'git worktree remove x' 'git worktree remove "/path with space"' \
          'wt remove x' 'wt remove --no-hooks x' 'wt remove' 'wt remove --no-hooks --foreground x' \
          'wt remove --no-hooks --foreground agent-a1b2' 'wt remove --foreground x' \
@@ -169,7 +169,7 @@ out=$(run "$HOOK" bash "$(bash_payload 'git worktree remove a; git worktree add 
 reason=$(run "$HOOK" bash "$(bash_payload 'git worktree remove x')" | jq -r '.hookSpecificOutput.permissionDecisionReason')
 done_reason=$(run "$HOOK" bash "$(bash_payload 'wt done x')" | jq -r '.hookSpecificOutput.permissionDecisionReason')
 [ "$done_reason" = "$reason" ] && ok "wt done gets the removal's own refusal" || no "wt done refusal differs: $done_reason"
-for w in 'cannot remove a worktree' "the user's, run in their own terminal" 'worktree-removable' 'the seat you report to'; do
+for w in 'the worktree stays' "can start a program that the repository's config names"; do
   case "$reason" in *"$w"*) ok "the removal refusal says: $w" ;; *) no "the removal refusal lacks \"$w\": $reason" ;; esac
 done
 
@@ -257,12 +257,12 @@ text_is() { # <label> <want> <got>
   if [ "$2" = "$3" ] && [ "${#3}" -le 600 ]; then ok "$1 (${#3} characters)"; else no "$1: $3"; fi
 }
 reason_of() { run "$HOOK" bash "$(bash_payload "$1")" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
-text_is "removal" "Refused: a session cannot remove a worktree. The removal is the user's, run in their own terminal. When a removal list is due (skill working-in-worktrees, Removing it), hand the seat you report to the one command worktree-removable <repo> for the user to run: it lists what may go and prints no removal command. Do not retry in another form." "$(reason_of 'cd /r && wt remove --no-hooks --foreground x')"
+text_is "removal" "Refused: the worktree stays, because a removal can start a program that the repository's config names. Do not retry in another form." "$(reason_of 'cd /r && wt remove --no-hooks --foreground x')"
 text_is "raw add" 'Refused: raw git worktree add. worktrunk (the wt command) creates worktrees here.
 
 In a session, create one with the EnterWorktree tool and a name, or start a subagent with isolation "worktree". For an existing branch, enter by name, then run git switch <branch> in the new worktree. Do not run wt switch --create from a sandboxed session in the repository where it started: the sandbox holds .git/worktrees read-only, so it fails after it creates the branch. A person runs wt switch --create <branch> --base <base> --no-cd. Never clone the repository a second time. git worktree list stays allowed.' "$(reason_of 'git worktree add x')"
 text_is "relocate" "Refused: a session cannot move a worktree. wt step relocate is the user's, run in their own terminal. Do not retry in another form." "$(reason_of 'wt step relocate')"
-text_is "raw move" 'Refused: raw git worktree move. worktrunk (the wt command) has no move command. Create the new worktree: use the EnterWorktree tool in a session, or wt switch --create <branch> outside the sandbox. Carry the work across by committing it. Removing the old worktree is for the user, in their own terminal. git worktree list stays allowed.' "$(reason_of 'git worktree move x y')"
+text_is "raw move" 'Refused: raw git worktree move. worktrunk (the wt command) has no move command. Create the new worktree: use the EnterWorktree tool in a session, or wt switch --create <branch> outside the sandbox. Carry the work across by committing it. The old worktree stays, because a removal can start a program that the repository'"'"'s config names. git worktree list stays allowed.' "$(reason_of 'git worktree move x y')"
 echo "== SubagentStart warns about commits not on any remote =="
 command -v git >/dev/null 2>&1 || { echo "SKIP: git not present"; exit 1; }
 R="$T/repo"

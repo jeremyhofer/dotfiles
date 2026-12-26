@@ -30,6 +30,24 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (no skill or message hands over a worktree removal; a finished worktree stays)
+
+Nothing to do after the apply. Leave a finished worktree where it is. Don't run a removal command for it, and
+don't delete its directory by hand.
+
+- A removal can start a program that the repository's config names, with your access. No safe route exists yet.
+- To free space, delete the ignored folders that a tool rebuilds, such as `node_modules`. Check each with
+  `git check-ignore` first. Where one is a link, delete the link, never its target.
+- A session no longer builds a removal list. The skills `working-in-worktrees`, `scratch-copies` and
+  `parking-and-handoff` say what it does instead.
+- `wt-fetch-base` no longer prints a removal command when it cannot fetch the base of a new worktree. The
+  worktree stays, and you create one under a new branch name once a remote can be reached.
+- `claude-worktree-hook` refuses the same commands. Its refusal of a removal now says that the worktree
+  stays, and why, and hands the removal to nobody.
+- `worktree-removable` says of a missing worktree that its folder is gone or was moved, and no longer names
+  `git worktree prune`. Pruning can lose the work of a worktree that was only moved.
+- The alias `wt done` is unchanged.
+
 ## 2026-12-25 (`worktree-removable` prints no removal command, and runs nothing that a repository names; nothing to do)
 
 Nothing to do. An apply deploys `worktree-removable` and `repo-read` together, and the first needs the second.
