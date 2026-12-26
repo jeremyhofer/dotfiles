@@ -30,6 +30,19 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-25 (a cap on new worktrees, off until you write `~/.dotlocal/worktree-cap`)
+
+- A new tool, `worktree-cap`, runs in worktrunk's `pre-switch` hook. It refuses a new worktree, with
+  nothing made, once a limit is reached. The limits are worktrees with installed packages, worktrees
+  made since midnight and free space. A switch to an existing worktree is never refused.
+- It checks nothing until `~/.dotlocal/worktree-cap` holds a line such as
+  `packages=5 new-per-day=5 free-gib=150`
+  ([the format](docs/reference/private-layer.md#dotlocalworktree-cap)). Write that line, in your
+  private layer, on each machine where you want the cap. The apply regenerates worktrunk's config.
+- Not covered: `wt switch --no-hooks`, a plain `git worktree add`, and `fleet-repo`. A worktree
+  removed today is no longer counted.
+- A switch to a worktree with a detached HEAD no longer fails in the `fetch-base` hook.
+
 ## 2026-12-25 (ACTION after the apply: see each configuration point at work)
 
 The reference page for a private layer has a new part,

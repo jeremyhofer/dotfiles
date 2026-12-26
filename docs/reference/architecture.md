@@ -61,6 +61,7 @@ generic machine.
 | `tests/test-mise-installed.py` (every apply, where mise is active) | `~/.dotlocal/mise/required-files`: files the domain's mise setup needs on each machine | nothing is required beyond the base's own checks |
 | `git-secret-scan` (every commit) | `~/.dotlocal/git-secret-scan/<project>/gitleaksignore`: fingerprints of findings allowed in one project, every worktree of it; `rule-allowances.json` beside it: rules switched off in named paths, each with a reason | only the repository's own allowances |
 | `leak-guard`, `hook-doctor` | `~/.dotlocal/git-leak-markers` and `~/.dotlocal/git-leak-sensitive`: the terms to keep out; `~/.dotlocal/git-leak-policy`: the private push destinations, the mode, a probe token; `~/.dotlocal/git-leak-allow`: narrow exemptions | the guard passes every commit; hook-doctor reports `NOT-CONFIGURED` |
+| `worktree-cap` (worktrunk's `pre-switch` hook) | `~/.dotlocal/worktree-cap`: the limits on new worktrees | nothing is checked |
 | `fleet-canonicals` (every launch) | `~/.dotlocal/fleet-canonicals/launch.env`: variables exported into each session it starts, read only when not over SSH | launches carry only the environment the tool was run with |
 | `fleet-canonicals`, `fleet-slot` | `~/.config/fleet-canonicals/config`: handoff folders, the slot's arbiter, the request queue's keys | each key's default |
 | `sandbox-grants check` | `~/.dotlocal/sandbox-grants/skip`: folders that it does not open | every granted folder is walked |

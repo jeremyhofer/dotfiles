@@ -360,7 +360,8 @@ test-wt-config-gen.sh               private_dot_local/bin/executable_wt-config-g
 test-claude-worktrees-flag-readers.py  .chezmoi.toml.tmpl .chezmoitemplates/worktrunk.worktree-dir
 tree test-claude-worktrees-flag-readers.py  **
 test-worktrees-subvolume.py         private_dot_local/bin/executable_worktrees-subvolume dot_config/worktrunk/base.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/git-isolated.gitconfig tests/source_copy.py
-test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-base private_dot_local/bin/executable_wt-config-gen dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/* .chezmoidata.yaml .chezmoidata/* tests/source_copy.py
+test-wt-fetch-base.sh               private_dot_local/bin/executable_wt-fetch-base private_dot_local/bin/executable_worktree-cap private_dot_local/bin/executable_wt-config-gen dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/* .chezmoidata.yaml .chezmoidata/* tests/source_copy.py
+test-worktree-cap.py                private_dot_local/bin/executable_worktree-cap private_dot_local/bin/executable_wt-fetch-base private_dot_local/bin/executable_worktrees-subvolume dot_config/worktrunk/base.toml.tmpl .chezmoitemplates/** .chezmoidata.yaml .chezmoidata/* tests/git-isolated.gitconfig tests/source_copy.py
 # The Vale rules of the writing standard, and the generator of the American-spelling rule, which
 # loads the us-spelling-lint tool as a module for its word list.
 test-writing-standard-vale.py       dot_config/writing-standard/** tools/vale/gen-us-spelling.py private_dot_local/bin/executable_us-spelling-lint

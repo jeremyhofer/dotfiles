@@ -168,6 +168,18 @@ else
   plugin_create "$C" w-plugin-none >/dev/null && no "plugin path created with no remote reachable" \
     || ok "plugin WorktreeCreate fails with no remote reachable"
   git -C "$C" show-ref --verify --quiet refs/heads/w-plugin-none && no "plugin path left a branch" || ok "and leaves nothing behind"
+
+  # A refusal of worktree-cap, beside a fetch-base that succeeds, reaches the caller with its reason.
+  # Its limits file is in a home of its own, so no later case sees a limit.
+  mv "$T/p/forge.down" "$T/p/forge.git"
+  ln -sf "$here/../private_dot_local/bin/executable_worktree-cap" "$T/bin/worktree-cap"
+  mkdir -p "$T/caphome/.dotlocal"; printf 'new-per-day=0\n' > "$T/caphome/.dotlocal/worktree-cap"
+  (HOME="$T/caphome"; export HOME; plugin_create "$C" w-plugin-capped) >/dev/null \
+    && no "plugin path created over a worktree-cap limit" || ok "plugin WorktreeCreate fails over a worktree-cap limit"
+  grep -q 'worktree-cap: refusing' "$T/err" && grep -q 'new-per-day=0' "$T/err" \
+    && ok "and the reason reaches the caller" || no "no reason from worktree-cap: $(cat "$T/err")"
+  git -C "$C" show-ref --verify --quiet refs/heads/w-plugin-capped && no "the cap left a branch" || ok "and no branch is made"
+  [ -e "$C/.worktrees/w-plugin-capped" ] && no "the cap left a folder" || ok "and no folder"
 fi
 
 echo "== the script missing from PATH =="

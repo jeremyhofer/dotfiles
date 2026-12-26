@@ -1,0 +1,287 @@
+#!/usr/bin/python3 -I
+# worktree-cap -- worktrunk's pre-switch hook that refuses a new worktree once a limit is reached.
+#
+# WHY. Each worktree with installed packages takes disk, and nothing else limits how many are made.
+# pre-switch is the one hook that runs before anything exists, so a refusal leaves no folder and no
+# branch behind. The hook calls this only when the target has no worktree yet (worktrunk defines
+# `target_worktree_path` for one that has), so a switch to an existing worktree starts no process.
+#
+# THE LIMITS come from one line of ~/.dotlocal/worktree-cap, such as
+#     packages=5 new-per-day=5 free-gib=150
+#   packages      linked worktrees holding installed packages: a real, non-empty node_modules, .venv
+#                 or venv directly in the worktree. The default branch's worktree does not count, and
+#                 the main checkout is no linked worktree
+#   new-per-day   linked worktrees made since local midnight
+#   free-gib      free space, in GiB, on the filesystem that would hold the new worktree
+# A limit refuses once its number is reached (free-gib: once less than that is free). Blank lines and
+# lines starting with # are skipped. A key left out sets no limit; without the file nothing is checked
+# and nothing printed; a file that cannot be read as above refuses the creation and names itself.
+#
+# CLAIMS. pre-switch runs before the worktree exists, so several creations started together would all
+# see the same count. Under a lock in the common Git folder, each one that goes through leaves a claim
+# (worktree-cap.claims: the time and the branch). A claim counts as a worktree until its worktree
+# exists (the pre-start hook ends it, and so does the next check that finds a worktree on the branch),
+# or for 10 minutes, so a creation that fails after this hook counts no longer than that.
+# A claim never counts against its own branch name, so trying again is not refused by itself.
+#
+# NO PROCESS IS STARTED. Everything is read from files under the common Git folder, so no setting of
+# the repository can run a program here.
+#
+# NOT COVERED: `wt switch --no-hooks`, a plain `git worktree add` (and a tool that runs it, such as
+# fleet-repo), and a repository whose worktrunk path or `--path` puts the worktree on another
+# filesystem than the one checked. A worktree removed today is no longer counted. A worktree counts
+# against `packages` only once its packages are there.
+#
+# Usage (worktrunk's hooks), run in a worktree of the repository:
+#   worktree-cap <branch> <default branch>   pre-switch: exit 0 go on, exit 1 refused (why on stderr)
+#   worktree-cap --made <branch>             pre-start: the branch's worktree exists, end its claim
+#
+# Standard library only; must load on Python 3.9.
+import errno
+import fcntl
+import os
+import re
+import sys
+import time
+
+KEYS = ("packages", "new-per-day", "free-gib")
+PACKAGE_FOLDERS = ("node_modules", ".venv", "venv")
+CLAIM_SECONDS = 600
+LOCK_SECONDS = 10
+GIB = 1024 ** 3
+
+
+class Refuse(Exception):
+    pass
+
+
+def settings_path():
+    return os.path.join(os.path.expanduser("~"), ".dotlocal", "worktree-cap")
+
+
+def read_limits(path):
+    """{key: number}; {} without the file."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read(4096)
+    except (OSError, UnicodeError) as e:
+        if getattr(e, "errno", None) == errno.ENOENT and not os.path.islink(path):
+            return {}
+        raise Refuse("cannot read %s (%s)" % (path, e))
+    lines = [ln.strip() for ln in text.split("\n")]
+    lines = [ln for ln in lines if ln and not ln.startswith("#")]
+    wrong = Refuse("cannot read %s: it takes one line such as 'packages=5 new-per-day=5 free-gib=150'"
+                   % path)
+    if len(lines) > 1:
+        raise wrong
+    limits = {}
+    for word in (lines[0].split() if lines else []):
+        m = re.fullmatch(r"([a-z-]+)=([0-9]{1,12})", word)
+        if not m or m.group(1) not in KEYS or m.group(1) in limits:
+            raise wrong
+        limits[m.group(1)] = int(m.group(2))
+    return limits
+
+
+def first_line(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+            return fh.readline().rstrip("\n")
+    except OSError:
+        return ""
+
+
+def common_folder():
+    """The common Git folder of the repository the hook runs in."""
+    here = os.getcwd()
+    while True:
+        dot = os.path.join(here, ".git")
+        if os.path.isdir(dot):
+            return dot
+        line = first_line(dot)
+        if line.startswith("gitdir: "):
+            gitdir = os.path.join(here, line[len("gitdir: "):])
+            common = first_line(os.path.join(gitdir, "commondir"))
+            return os.path.normpath(os.path.join(gitdir, common) if common else gitdir)
+        if os.path.isfile(os.path.join(here, "HEAD")) and os.path.isdir(os.path.join(here, "objects")):
+            return here
+        up = os.path.dirname(here)
+        if up == here:
+            raise Refuse("no Git folder found from %s" % os.getcwd())
+        here = up
+
+
+def linked_worktrees(common):
+    """[(time made, folder, branch or "")] for each linked worktree whose folder is still there."""
+    admin_root = os.path.join(common, "worktrees")
+    try:
+        names = os.listdir(admin_root)
+    except FileNotFoundError:
+        return []
+    found = []
+    for name in names:
+        admin = os.path.join(admin_root, name)
+        gitfile = first_line(os.path.join(admin, "gitdir"))
+        if not gitfile:
+            continue
+        gitfile = os.path.normpath(os.path.join(admin, gitfile))
+        if not os.path.exists(gitfile):
+            continue
+        # `commondir` is written when the worktree is added and not rewritten, by a move or a repair
+        # either, so its time is the worktree's.
+        try:
+            made = os.stat(os.path.join(admin, "commondir")).st_mtime
+        except OSError:
+            continue
+        head = first_line(os.path.join(admin, "HEAD"))
+        prefix = "ref: refs/heads/"
+        found.append((made, os.path.dirname(gitfile), head[len(prefix):] if head.startswith(prefix) else ""))
+    return sorted(found)
+
+
+def has_packages(folder):
+    for name in PACKAGE_FOLDERS:
+        path = os.path.join(folder, name)
+        if os.path.islink(path) or not os.path.isdir(path):
+            continue
+        try:
+            with os.scandir(path) as entries:
+                if next(entries, None) is not None:
+                    return True
+        except OSError:
+            return True  # there, and not to be listed: taken as installed
+    return False
+
+
+def destination(common):
+    """An existing folder on the filesystem that would hold the new worktree: the folder the deployed
+    worktree-dir file names, where the repository has it, else the folder around the Git folder."""
+    root = os.path.dirname(common)
+    name = first_line(os.path.join(os.path.expanduser("~"), ".config", "worktrunk", "worktree-dir"))
+    nested = os.path.join(root, name)
+    return nested if name and os.path.isdir(nested) else root
+
+
+def read_claims(path, now):
+    claims = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+            lines = fh.read().split("\n")
+    except FileNotFoundError:
+        return claims
+    for line in lines:
+        when, tab, branch = line.partition("\t")
+        if tab and when.isdigit() and now - int(when) <= CLAIM_SECONDS:
+            claims.append((int(when), branch))
+    return claims
+
+
+def write_claims(path, claims):
+    new = path + ".new"
+    with open(new, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write("".join("%d\t%s\n" % c for c in claims))
+    os.replace(new, path)
+
+
+def lock(path):
+    """The lock file, held until this process ends."""
+    fh = open(path, "a")
+    end = time.monotonic() + LOCK_SECONDS
+    while True:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                raise Refuse("another process has held the lock %s for %d seconds; try again"
+                             % (path, LOCK_SECONDS))
+            time.sleep(0.05)
+
+
+def midnight(now):
+    t = time.localtime(now)
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def check(branch, default_branch):
+    path = settings_path()
+    limits = read_limits(path)
+    if not limits:
+        return
+    common = common_folder()
+    claims_path = os.path.join(common, "worktree-cap.claims")
+    held = lock(os.path.join(common, "worktree-cap.lock"))
+    with held:
+        now = int(time.time())
+        trees = linked_worktrees(common)
+        taken = {t[2] for t in trees}
+        claims = [c for c in read_claims(claims_path, now) if c[1] not in taken and c[1] != branch]
+        full = [t for t in trees if (not default_branch or t[2] != default_branch) and has_packages(t[1])]
+        since = midnight(now)
+        today = sum(1 for t in trees if t[0] >= since)
+
+        def counted(what, there, claimed):
+            note = " (%d being made now)" % claimed if claimed else ""
+            return "%s: %d%s" % (what, there + claimed, note)
+
+        reached = []
+        limit = limits.get("packages")
+        if limit is not None and len(full) + len(claims) >= limit:
+            reached.append("%s, limit packages=%d"
+                           % (counted("worktrees with installed packages", len(full), len(claims)), limit))
+        limit = limits.get("new-per-day")
+        claimed_today = sum(1 for c in claims if c[0] >= since)
+        if limit is not None and today + claimed_today >= limit:
+            reached.append("%s, limit new-per-day=%d"
+                           % (counted("worktrees made since midnight", today, claimed_today), limit))
+        limit = limits.get("free-gib")
+        if limit is not None:
+            where = destination(common)
+            fs = os.statvfs(where)
+            free = fs.f_bavail * fs.f_frsize
+            if free < limit * GIB:
+                reached.append("%.1f GiB free on the filesystem of %s, limit free-gib=%d"
+                               % (free / GIB, where, limit))
+        if not reached:
+            write_claims(claims_path, claims + [(now, branch)])
+            return
+
+    text = ["refusing to create a worktree for '%s' (limits: %s)" % (branch, path)]
+    text += ["  " + r for r in reached]
+    if full:
+        text.append("Worktrees with installed packages, oldest first:")
+        text += ["  %s  %s" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(t[0])), t[1]) for t in full]
+    text.append("Go on in an existing worktree (`wt switch <branch>`), or delete the ignored, rebuildable "
+                "folders (node_modules, .venv, venv) of a finished one.")
+    raise Refuse("\n".join(text))
+
+
+def made(branch):
+    """End the claim of a worktree that now exists."""
+    common = common_folder()
+    path = os.path.join(common, "worktree-cap.claims")
+    if not os.path.exists(path):
+        return
+    with lock(os.path.join(common, "worktree-cap.lock")):
+        claims = read_claims(path, int(time.time()))
+        write_claims(path, [c for c in claims if c[1] != branch])
+
+
+def main(argv):
+    if len(argv) != 3:
+        sys.stderr.write("worktree-cap: usage: worktree-cap <branch> <default branch> | --made <branch>"
+                         "  (worktrunk hooks)\n")
+        return 2
+    try:
+        if argv[1] == "--made":
+            made(argv[2])
+        else:
+            check(argv[1], argv[2])
+    except (Refuse, OSError) as e:
+        sys.stderr.write("worktree-cap: %s\n" % e)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

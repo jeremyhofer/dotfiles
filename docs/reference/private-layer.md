@@ -951,6 +951,38 @@ points at another path.
 **This layer must carry the trigger that re-runs `wt-config-gen`** when the manifest or this fragment
 changes: [Triggers](#triggers-re-running-the-bases-mechanisms).
 
+### `~/.dotlocal/worktree-cap`
+
+The limits on new worktrees, in one line:
+
+```text
+packages=5 new-per-day=5 free-gib=150
+```
+
+`worktree-cap`, in worktrunk's `pre-switch` hook, refuses to create a worktree once a number is
+reached. Nothing is made: no folder and no branch.
+
+- `packages`: the repository's linked worktrees that hold installed packages, which is a real,
+  non-empty `node_modules`, `.venv` or `venv` directly in the worktree. A symbolic link does not
+  count, and neither does the default branch's worktree.
+- `new-per-day`: the linked worktrees made since local midnight.
+- `free-gib`: the free space the filesystem that would hold the new worktree must still have.
+
+A switch to an existing worktree always goes through. A new worktree for an existing branch counts as
+a new one. A key left out sets no limit. Blank lines and lines that start with `#` are skipped.
+Without the file, nothing is checked and nothing printed. A file that can't be read this way refuses
+every creation and names itself.
+
+Creations started at the same time are counted too. Each one leaves a claim in the repository's common
+Git folder until its worktree exists, for 10 minutes at most. So a creation which then fails,
+such as `wt switch` to a branch that does not exist, can count against the limits for that long. It
+never refuses a second try under the same name.
+
+The tool does not cover `wt switch --no-hooks`, a plain `git worktree add` or `fleet-repo`. It no
+longer counts a worktree that was removed today. It counts a worktree against `packages` once the
+packages are there. It checks the free space of the repository's own worktree folder, so a
+`worktree-path` or `--path` on another filesystem is not looked at.
+
 ### `~/.dotlocal/hooks/post-worktree-create`
 
 `fleet-repo clone` (and so its old name `git-clone-worktree`) runs it, if it is executable, with the new worktree's absolute path. Advisory

@@ -50,6 +50,16 @@ This page holds the section 'Creating one' of the skill, whole: the five steps w
    agent wants; `-y` skips approval prompts. Worktrunk puts the worktree where the repository's
    layout says (nested under `.worktrees/` or `.claude/worktrees/` in a standard clone, beside the
    branches in a bare container) and runs the repository's creation hooks.
+
+   **A creation can be refused at a limit.** This applies where `~/.dotlocal/worktree-cap` is there.
+   `worktree-cap` then checks `wt` and Claude Code's WorktreeCreate alike. The message names the limit.
+
+   - Go on in an existing worktree.
+   - Or delete the ignored, rebuildable folders of a finished one.
+   - Don't get past it with `--no-hooks`, a plain `git worktree add` or `fleet-repo`.
+
+   The tool does not check those three. It no longer counts a worktree that was removed today.
+
 4. **Check the base you got**: `git -C <path> log -1 --format='%h %s'` names the commit you expect.
 5. **Install before any gate.** Run the repository's frozen install in the new worktree (`npm ci`,
    `uv sync`, and so on, once per package root). Without it, Node resolves the parent directory's
