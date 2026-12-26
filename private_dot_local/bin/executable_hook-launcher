@@ -1,12 +1,14 @@
 #!/bin/sh
-# hook-launcher -- run a basic Python tool from a git hook, on the machine's own Python when mise's
-# `python3` will not start in the repository.
+# hook-launcher -- run a Python tool from a git hook. One that names `#!/usr/bin/env python3` runs on
+# the machine's own Python when mise's `python3` will not start in the repository; any other tool is
+# run as it is.
 #
 # usage: hook-launcher <tool> [arguments...]
 #
-# WHY. A basic tool is a stdlib-only `#!/usr/bin/env python3` script that also runs on an old
-# system Python (3.9). Where mise's shim directory comes first on PATH, `python3` is mise's, and
-# mise refuses to start it, with exit 1 and a `mise ERROR`, when the repository holds a config it
+# WHY. The base's own tools name the system's Python (`#!/usr/bin/python3 -I`), so no file in a
+# repository chooses what they run on, and this launcher starts no `python3` for them. A tool that
+# takes `python3` from PATH is different: where mise's shim directory comes first, `python3` is mise's,
+# and mise refuses to start it, with exit 1 and a `mise ERROR`, when the repository holds a config it
 # cannot apply: a `mise.toml` never trusted, a config that does not parse, a Python release the
 # config names but nobody installed, or a SOPS file whose key is not loaded. A commit hook run
 # through the shim then refuses every commit in that repository for a reason unrelated to the
@@ -17,7 +19,9 @@
 # WHY SHELL. Its job is to run a tool when `python3` does not start, which a Python launcher
 # cannot do; so it stays shell (tests/shell-allowlist.txt says the same).
 #
-# WHAT IT DOES. If mise is not active on this machine, or its shim directory is not on PATH, it
+# WHAT IT DOES. A tool not given by a full path, or whose first line is not `#!/usr/bin/env python3`,
+# is exec'd untouched: the probe below would start the shim's Python in the repository, where a mise
+# file chooses which program that is. For the rest, if mise is not active on this machine, or its shim directory is not on PATH, it
 # execs the tool untouched: a `python3` failure there is not mise's, and the tool reports it for
 # itself. So does a PATH on which another `python3` comes before the shim's: the tool would start
 # that one, which mise cannot refuse. Otherwise it runs `python3 -c ''` with stdin closed. If that starts, it execs the tool untouched. If not, it removes the shim
@@ -45,6 +49,17 @@ fi
 
 # Without mise active, or without its shim directory on PATH, there is nothing to fall back from:
 # the tool runs at no extra cost. With it, the common case costs one interpreter start first.
+case $1 in
+  /*) ;;
+  *) exec "$@" ;;
+esac
+first=
+if [ -f "$1" ]; then IFS= read -r first <"$1"; fi
+case $first in
+  '#!/usr/bin/env python3'*) ;;
+  *) exec "$@" ;;
+esac
+
 shims=${DOTFILES_MISE_SHIMS:-}
 shims=${shims%/}
 [ -n "$shims" ] || exec "$@"

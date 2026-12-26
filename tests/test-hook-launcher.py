@@ -6,6 +6,10 @@
 """Tests for hook-launcher, which the global commit hooks run each basic Python tool through so a
 commit still goes through when mise's `python3` will not start in the repository.
 
+The fallback is for a tool that takes `python3` from PATH. The base's own tools name the system's
+Python, so here the spelling tool is installed with `#!/usr/bin/env python3` as its first line, and
+one test holds that a tool as shipped gets no probe and no launcher line.
+
 Run: python3 tests/apply-suites.py run suite-hook-launcher
  or: uv run --script tests/test-hook-launcher.py [-k <pattern>]
 
@@ -138,7 +142,11 @@ class World:
             assert LAUNCHER.is_file(), f"{LAUNCHER} does not exist"
             launcher_text = LAUNCHER.read_text()
         self.install("hook-launcher", launcher_text)
-        self.install("us-spelling-lint", LINT.read_text())
+        # The spelling tool as one that takes `python3` from PATH, which is what the fallback is for:
+        # the base's own tools name the system's Python, and the launcher leaves those alone.
+        first, rest = LINT.read_text().split("\n", 1)
+        assert first == "#!/usr/bin/python3 -I", first
+        self.install("us-spelling-lint", "#!/usr/bin/env python3\n" + rest)
 
         # A stub fleet-decl: every repository is a member, tagged internal.
         stub = tmp / "stub-bin"
@@ -478,10 +486,10 @@ def test_a_failure_outside_the_shim_directory_prints_no_line(world, tmp_path):
 @pytest.mark.parametrize("seam", ["set", "unset", "empty"])
 def test_without_the_seam_the_launcher_does_not_probe(world, tmp_path, seam):
     """DOTFILES_MISE_SHIMS is what says mise is active on the machine. Unset or empty, the launcher
-    runs the tool directly, starting no `python3`, even with a shim directory on PATH and
+    runs the tool directly, starting no `python3` of its own, even with a shim directory on PATH and
     MISE_DATA_DIR pointing at it (so a launcher working out mise's default directory would find it
-    and probe). Set, the same counting `python3` is seen to start once, so the count can see a
-    probe."""
+    and probe). The tool takes `python3` from PATH, so it starts the counting one itself; set, that
+    `python3` starts a second time, so the count can see a probe."""
     data = tmp_path / "share" / "mise"
     shims = data / "shims"
     shims.mkdir(parents=True)
@@ -490,7 +498,7 @@ def test_without_the_seam_the_launcher_does_not_probe(world, tmp_path, seam):
         f'#!/bin/sh\necho start >> "{starts}"\nexec "{world.machine_python}" "$@"\n')
     (shims / "python3").chmod(0o755)
     tool = tmp_path / "tool"
-    tool.write_text("#!/bin/sh\nexit 5\n")
+    tool.write_text("#!/usr/bin/env python3\nraise SystemExit(5)\n")
     tool.chmod(0o755)
     value = {"set": str(shims), "unset": None, "empty": ""}[seam]
     p = world.run([str(world.bin / "hook-launcher"), str(tool)], world.tmp, world.config_root,
@@ -499,13 +507,14 @@ def test_without_the_seam_the_launcher_does_not_probe(world, tmp_path, seam):
     assert p.returncode == 5, (p.returncode, p.stderr)
     assert p.stderr == "", p.stderr
     count = starts.read_text().count("start") if starts.exists() else 0
-    assert count == (1 if seam == "set" else 0), f"{seam}: python3 started {count} times"
+    assert count == (2 if seam == "set" else 1), f"{seam}: python3 started {count} times"
 
 
 def test_a_python3_ahead_of_the_shim_is_not_probed(world, tmp_path):
     """With another `python3` before the shim directory on PATH (a mise install directory, the
     system's), the tool starts that one, which mise cannot refuse, so the launcher execs the tool
-    without a probe. Both `python3`s count their starts; neither may start."""
+    without a probe. Both `python3`s count their starts; the tool starts the first one once, and
+    nothing else starts either."""
     data = tmp_path / "share" / "mise"
     shims = data / "shims"
     shims.mkdir(parents=True)
@@ -519,7 +528,7 @@ def test_a_python3_ahead_of_the_shim_is_not_probed(world, tmp_path):
     for f in (first / "python3", shims / "python3"):
         f.chmod(0o755)
     tool = tmp_path / "tool"
-    tool.write_text("#!/bin/sh\nexit 5\n")
+    tool.write_text("#!/usr/bin/env python3\nraise SystemExit(5)\n")
     tool.chmod(0o755)
     p = world.run([str(world.bin / "hook-launcher"), str(tool)], world.tmp, world.config_root,
                   DOTFILES_MISE_SHIMS=str(shims),
@@ -527,13 +536,28 @@ def test_a_python3_ahead_of_the_shim_is_not_probed(world, tmp_path):
     assert p.returncode == 5, (p.returncode, p.stderr)
     assert p.stderr == "", p.stderr
     started = starts.read_text().split() if starts.exists() else []
-    assert started == [], f"python3 started: {started}"
+    assert started == ["first"], f"python3 started: {started}"
 
 
 def test_no_tool_is_a_usage_error(world):
     p = world.run([str(world.bin / "hook-launcher")], world.tmp, world.config_root)
     assert p.returncode == 2 and "usage" in p.stderr
 
+
+def test_a_tool_that_names_its_own_python_is_run_as_it_is(tmp_path):
+    need("mise")
+    w = World(tmp_path)
+    w.install("us-spelling-lint", LINT.read_text())
+    r, cfg, extra = plant(w, "untrusted", "own-python")
+    calls = tmp_path / "python3-calls"
+    (w.stub / "python3").write_text(f"#!/bin/sh\necho ran >> '{calls}'\nexit 1\n")
+    (w.stub / "python3").chmod(0o755)
+    # The shim directory first and a `python3` that would be recorded behind it.
+    before = calls.read_text() if calls.exists() else ""
+    run = w.run([str(w.bin / "hook-launcher"), str(w.bin / "us-spelling-lint"), "--help"], r, cfg, **extra)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert launcher_lines(run.stderr) == [], run.stderr
+    assert (calls.read_text() if calls.exists() else "") == before
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v", *sys.argv[1:]]))

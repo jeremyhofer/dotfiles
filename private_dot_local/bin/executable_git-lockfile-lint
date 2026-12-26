@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """git-lockfile-lint — refuse a commit that stages an npm lockfile lockfile-lint does not accept.
 
 WHY THIS EXISTS

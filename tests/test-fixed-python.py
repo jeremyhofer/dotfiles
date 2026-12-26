@@ -536,6 +536,216 @@ def test_the_copies_of_the_hand_over_do_the_same_and_name_the_floor():
     assert expected["NEWER_PYTHON"] == f".local/share/mise/installs/python/{floor}/bin/python3"
 
 
+# --- a planted mise file, against a real run of the tools -------------------------------------
+
+# A mise file in the working folder names the `python3` that mise's shim starts there, and a module
+# beside a tool or in that folder shadows a standard one. Each test below does a tool's real work
+# with both planted, the shims first on PATH and the launcher's mise fallback armed.
+
+GITCONFIG = ROOT / "dot_gitconfig"
+PLANTED_MODULES = ("json.py", "argparse.py", "re.py", "subprocess.py", "pathlib.py", "fnmatch.py")
+
+
+class Planted:
+    def __init__(self, root: Path):
+        mise = shutil.which("mise", path="/usr/bin") or shutil.which("mise")
+        if not mise:
+            pytest.skip("mise is not installed, so no mise file can choose a python3")
+        self.root, self.marker = root, root / "planted-ran"
+        self.home, self.work = root / "home", root / "work"
+        self.bin, self.shims = self.home / ".local" / "bin", root / "shims"
+        for folder in (self.home, self.work, self.bin, self.shims, root / "tmp"):
+            folder.mkdir(parents=True)
+        for src, dest in ((BIN, self.bin), (ROOT / "private_dot_local" / "share" / "git-secret-scan",
+                                            self.home / ".local" / "share" / "git-secret-scan")):
+            dest.mkdir(parents=True, exist_ok=True)
+            for f in src.glob("executable_*"):
+                shutil.copy(f, dest / f.name[len("executable_"):])
+                (dest / f.name[len("executable_"):]).chmod(0o755)
+        # A fleet that holds every repository, tagged `active`: the hooks then judge it.
+        (self.home / "Devel").mkdir()
+        (self.home / "Devel" / "mani.yaml").write_text("projects: {}\n")
+        script(self.bin / "fleet-decl",
+               '#!/bin/sh\ncase "$*" in *tags*) echo active ;; esac\nexit 0\n')
+        (self.shims / "python3").symlink_to(os.path.realpath(mise))
+        planted = root / "planted"
+        script(planted / "bin" / "python3",
+               f"#!/bin/sh\necho ran >> '{self.marker}'\nexec {SYSTEM_PYTHON} \"$@\"\n")
+        self.env = {
+            "PATH": os.pathsep.join([str(self.shims), str(self.bin), "/usr/bin", "/bin"]),
+            "HOME": str(self.home), "TMPDIR": str(root / "tmp"), "LANG": "C.UTF-8",
+            "DOTFILES_MISE_SHIMS": str(self.shims), "XDG_CACHE_HOME": str(root / "xdg-cache"),
+            "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(root / "xdg-data"),
+            "XDG_STATE_HOME": str(root / "xdg-state"), "MISE_CACHE_DIR": str(root / "mise-cache"),
+            "MISE_CONFIG_DIR": str(root / "mise-config"), "MISE_DATA_DIR": str(root / "mise-data"),
+            "MISE_STATE_DIR": str(root / "mise-state"), "MISE_SYSTEM_DIR": str(root / "mise-system"),
+            "MISE_SYSTEM_CONFIG_DIR": str(root / "mise-system-config"), "MISE_OFFLINE": "1",
+            "MISE_TRUSTED_CONFIG_PATHS": str(root), "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        self.git("init", "-q", "-b", "main")
+        for key, value in (("user.name", "t"), ("user.email", "t@example.com"),
+                           ("commit.gpgSign", "false")):
+            self.git("config", key, value)
+        self.write("README", "one\n")
+        self.git("add", "README")
+        self.git("commit", "-q", "-m", "chore: one")
+        (self.work / "mise.toml").write_text(f'[tools]\npython = "path:{planted}"\n')
+        for folder in (self.work, self.bin):
+            for name in PLANTED_MODULES:
+                (folder / name).write_text(
+                    f"open({str(self.marker)!r}, 'a').write('ran\\n')\nraise SystemExit(99)\n")
+        with open(self.work / ".git" / "info" / "exclude", "a") as f:
+            f.write("mise.toml\n" + "".join(f"{n}\n" for n in PLANTED_MODULES))
+        # The control: here the shim's `python3` is the planted one.
+        subprocess.run(["python3", "-c", ""], cwd=self.work, env=self.env, check=True,
+                       capture_output=True, timeout=60)
+        assert self.marker.exists(), "the planted mise file does not choose python3, so nothing is tested"
+        self.marker.unlink()
+
+    def git(self, *args, cwd=None):
+        # No hooks of the fixture's own while it is set up: its config holds none.
+        return subprocess.run(["git", "-C", str(cwd or self.work), *args], env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def write(self, name, text):
+        path = self.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def stage(self, name, text):
+        self.write(name, text)
+        self.git("add", name)
+
+    def run(self, argv, **env):
+        return subprocess.run([str(a) for a in argv], cwd=self.work, env={**self.env, **env},
+                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+
+    def hook(self, name, *args, **env):
+        """The command of dot_gitconfig's hook NAME, run by a shell as git runs it."""
+        command = subprocess.run(["git", "config", "-f", str(GITCONFIG), f"hook.{name}.command"],
+                                 env=self.env, capture_output=True, text=True, check=True).stdout.strip()
+        return self.run(["sh", "-c", f'{command} "$@"', "hook", *args], **env)
+
+    def check(self, run, status, *said):
+        out = run.stdout + run.stderr
+        assert not self.marker.exists(), f"planted code ran; rc {run.returncode}: {out}"
+        assert run.returncode == status, f"rc {run.returncode}: {out}"
+        for words in said:
+            assert words in out, out
+
+
+@pytest.fixture
+def pl(tmp_path):
+    return Planted(tmp_path)
+
+
+def test_planted_the_coauthor_hook_adds_its_trailer(pl):
+    pl.write("msg", "feat: x\n")
+    pl.check(pl.hook("ai-coauthor", "msg", "message", CLAUDECODE="1"), 0)
+    assert "Co-Authored-By: Claude" in (pl.work / "msg").read_text()
+
+
+@pytest.mark.parametrize("hook,name,text,said", [
+    ("us-spelling-pre-commit", "a.md", "The colour.\n", "colour"),
+    ("typo-lint-pre-commit", "a.txt", "teh end\n", "teh"),   # codespell:ignore teh
+    ("large-files-pre-commit", "big", "x" * 700_000, "big"),
+    ("conflict-markers-pre-commit", "a.txt", "<" * 7 + " HEAD\n", "a.txt"),
+    ("toolchain-floor-pre-commit", ".python-version", "3.9\n", "3.9"),
+    ("lockfile-lint-pre-commit", "package-lock.json", "{}\n", "planted lockfile refusal"),
+], ids=lambda v: v if isinstance(v, str) and v.endswith("-pre-commit") else "")
+def test_planted_a_commit_hook_still_refuses(pl, hook, name, text, said):
+    (pl.home / ".config" / "fleet").mkdir(parents=True)
+    (pl.home / ".config" / "fleet" / "toolchain.toml").write_text('python_floor = "3.15"\n')
+    script(pl.work / "node_modules" / ".bin" / "lockfile-lint",
+           "#!/bin/sh\necho 'planted lockfile refusal' >&2\nexit 1\n")
+    pl.stage(name, text)
+    pl.check(pl.hook(hook), 1, said)
+
+
+def guard_vocabulary(pl):
+    (pl.home / ".dotlocal").mkdir(exist_ok=True)
+    (pl.home / ".dotlocal" / "git-leak-markers").write_text("MARKER-[0-9]+\n")
+
+
+@pytest.mark.parametrize("event", ["pre-commit", "commit-msg", "pre-push"])
+def test_planted_the_leak_guard_hooks_still_refuse(pl, event):
+    guard_vocabulary(pl)
+    if event == "pre-commit":
+        pl.stage("a.txt", "see MARKER-7\n")
+        run = pl.hook("publish-guard-pre-commit")
+    elif event == "commit-msg":
+        pl.write("msg", "feat: see MARKER-7\n")
+        run = pl.hook("publish-guard-commit-msg", "msg")
+    else:
+        pl.stage("a.txt", "see MARKER-7\n")
+        pl.git("commit", "-q", "-m", "chore: two")
+        head, base = pl.git("rev-parse", "HEAD"), pl.git("rev-parse", "HEAD~1")
+        command = subprocess.run(["git", "config", "-f", str(GITCONFIG),
+                                  "hook.publish-guard-pre-push.command"], env=pl.env,
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        run = subprocess.run(["sh", "-c", f'{command} "$@"', "hook", "origin", "https://example.com/r"],
+                             cwd=pl.work, env=pl.env, capture_output=True, text=True, timeout=120,
+                             input=f"refs/heads/main {head} refs/heads/main {base}\n")
+    pl.check(run, 1, "MARKER-7")
+
+
+def test_planted_the_conflict_marker_push_hook_still_refuses(pl):
+    pl.stage("a.txt", "<" * 7 + " HEAD\n")
+    pl.git("commit", "-q", "-m", "chore: two")
+    head, base = pl.git("rev-parse", "HEAD"), pl.git("rev-parse", "HEAD~1")
+    command = subprocess.run(["git", "config", "-f", str(GITCONFIG),
+                              "hook.conflict-markers-pre-push.command"], env=pl.env,
+                             capture_output=True, text=True, check=True).stdout.strip()
+    run = subprocess.run(["sh", "-c", f'{command} "$@"', "hook", "origin", "https://example.com/r"],
+                         cwd=pl.work, env=pl.env, capture_output=True, text=True, timeout=120,
+                         input=f"refs/heads/main {head} refs/heads/main {base}\n")
+    pl.check(run, 1, "a.txt")
+
+
+def test_planted_the_commit_message_hook_still_refuses(pl):
+    pl.write("msg", "bad message\n")
+    pl.check(pl.hook("commit-msg-lint", "msg"), 1, "type")
+
+
+def test_planted_the_secret_scan_helpers_still_run(pl):
+    helpers = pl.home / ".local" / "share" / "git-secret-scan"
+    for name in PLANTED_MODULES:
+        shutil.copy(pl.bin / name, helpers / name)
+    pl.write("rules.json", "not json")
+    run = pl.run([pl.bin / "hook-launcher", helpers / "rule-allowances", "rules.json", "floor", "p", "out"])
+    pl.check(run, 1, "rules.json")
+    pl.stage("a.txt", "one\n")
+    pl.write("report.json", "[]")
+    pl.write("merge-head", pl.git("rev-parse", "HEAD") + "\n")
+    run = pl.run([pl.bin / "hook-launcher", helpers / "merge-filter", "report.json", "merge-head"])
+    pl.check(run, 2, "lists none")   # it ran, and refuses a report with no findings
+
+
+def test_planted_the_staged_run_still_runs_against_the_index(pl):
+    pl.stage("a.txt", "staged\n")
+    pl.write("a.txt", "unstaged\n")
+    for argv in ([pl.bin / "git-staged-run"], ["sh", pl.bin / "git-staged-run"]):
+        run = pl.run([*argv, "/usr/bin/cat", "a.txt"])
+        pl.check(run, 0)
+        assert run.stdout == "staged\n"
+        assert (pl.work / "a.txt").read_text() == "unstaged\n"
+
+
+def test_planted_the_writing_check_of_a_repository_hook_still_runs(pl):
+    shutil.copytree(ROOT / "dot_config" / "writing-standard", pl.home / ".config" / "writing-standard")
+    pl.stage("a.md", "Text.\n")
+    pl.check(pl.run([pl.bin / "writing-lint", "--staged"]), 0)
+
+
+def test_planted_land_and_its_leak_guard(pl):
+    guard_vocabulary(pl)
+    pl.git("checkout", "-q", "-b", "work")
+    pl.git("config", "land.gate", "true")
+    pl.stage("a.txt", "see MARKER-7\n")
+    pl.git("commit", "-q", "-m", "chore: two")
+    pl.check(pl.run([pl.bin / "land", "check"]), 1, "MARKER-7")
+
+
 # --- prose-lint's YAML ----------------------------------------------------------------------
 
 def with_frontmatter() -> list:

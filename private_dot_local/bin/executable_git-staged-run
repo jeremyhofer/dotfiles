@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"exec" "python3" "$0" "$@"
+#!/usr/bin/python3 -I
+"exec" "/usr/bin/python3" "-I" "$0" "$@"
 # git-staged-run -- run a command against what is STAGED. Python, standard library only, loadable on
 # Python 3.9. Line 2 is a shell launcher, so `sh git-staged-run` (an older caller) runs the same file.
 # The text `--help` prints is the HELP constant below.

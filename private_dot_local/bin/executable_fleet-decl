@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """fleet-decl -- read one fleet DECLARATION about a repo from the per-repo record.
 
   usage: fleet-decl <repo-path> <key>

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """typo-lint: refuse a commit whose ADDED lines hold a common misspelling.
 
 usage: typo-lint [--hook pre-commit]
