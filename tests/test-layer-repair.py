@@ -38,8 +38,10 @@ import os
 import pty
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -71,8 +73,28 @@ GOOD = saying({"sandbox": {"filesystem": {"allowWrite": [GRANT]}}})
 pytestmark = pytest.mark.skipif(CHEZMOI is None or shutil.which("jq") is None, reason="needs chezmoi and jq")
 
 
+LIMIT = 120    # seconds for one command; --maxfail (at the end) keeps repeated hangs inside the suite's own limit
+ENDING = 10    # seconds for what follows a command that reached it
+
+
+class Hung(AssertionError):
+    """A command that reached its limit, with what it had said."""
+
+
+def living(group: int) -> str:
+    """The processes of a group: state and name only, never an argument or a variable."""
+    try:
+        done = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,stat=,comm="], capture_output=True, text=True,
+                              timeout=ENDING)
+    except (OSError, subprocess.TimeoutExpired) as fault:
+        return f"(no list: {type(fault).__name__})"
+    rows = [line.split(None, 1) for line in done.stdout.splitlines() if line.strip()]
+    return "\n".join(rest for found, rest in rows if found == str(group)) or "(none)"
+
+
 class Machine:
     def __init__(self, tmp: Path, fragment=GOOD, trigger=True, early=True, extra=()):
+        self.tmp = tmp
         self.home = tmp / "home"
         self.base = self.home / ".local" / "share" / "chezmoi"
         self.layer = self.home / ".local" / "share" / "chezmoi-overlay"
@@ -122,22 +144,57 @@ class Machine:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def run(self, *argv, stdin=subprocess.DEVNULL, **env):
-        return subprocess.run(argv, env=self.env | env, cwd=self.home, stdin=stdin, capture_output=True,
-                              text=True, timeout=120, start_new_session=True)
+    def run(self, *argv, stdin=subprocess.DEVNULL, limit=LIMIT, heard=lambda: "", **env):
+        """Run a command in a group of its own. Past its limit the whole group is killed, and every wait
+        after that has a limit too, so a process that can't be killed stops one test and not the suite.
+        Its output goes to files: a pipe stays open while any child of the command holds it."""
+        out, err = self.tmp / "stdout", self.tmp / "stderr"
+        with open(out, "w") as stdout, open(err, "w") as stderr:
+            process = subprocess.Popen(argv, env=self.env | env, cwd=self.home, stdin=stdin, stdout=stdout,
+                                       stderr=stderr, start_new_session=True)
+        try:
+            process.wait(limit)
+        except subprocess.TimeoutExpired:
+            before = living(process.pid)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(ENDING)
+            except (OSError, subprocess.TimeoutExpired):
+                pass    # the second list shows what is left
+            raise Hung("\n".join([
+                f"{Path(argv[0]).name} reached its limit of {limit} s.", "-- its processes then:", before,
+                "-- its processes after the kill:", living(process.pid), "-- stdout:", out.read_text(errors="replace"),
+                "-- stderr:", err.read_text(errors="replace"), "-- the terminal:", heard()])) from None
+        return subprocess.CompletedProcess(argv, process.returncode, out.read_text(), err.read_text())
 
     def apply(self, *args, **env):
         return self.run(CHEZMOI, "apply", *args, **env)
 
     def safe_apply(self):
-        """The guarded apply, answered at a terminal."""
+        """The guarded apply, answered at a terminal. A thread reads the terminal's other end all the time:
+        on macOS a process can wait, past any signal, for output on a terminal to be read, and the echo
+        of the answer is such output."""
         person, terminal = pty.openpty()
+        said = bytearray()
+
+        def listen():
+            try:
+                while chunk := os.read(person, 4096):
+                    said.extend(chunk)
+            except OSError:
+                pass    # Linux's way to say that the terminal is closed
+
+        listener = threading.Thread(target=listen, daemon=True)
+        listener.start()
         try:
             os.write(person, b"y\n")
-            return self.run("sh", str(self.base / "setup" / "chezmoi-safe-apply"), stdin=terminal)
+            return self.run("sh", str(self.base / "setup" / "chezmoi-safe-apply"), stdin=terminal,
+                            heard=lambda: said.decode(errors="replace"))
         finally:
-            os.close(person)
             os.close(terminal)
+            listener.join(ENDING)
+            if not listener.is_alive():    # else a process still holds the terminal, and a close could wait
+                os.close(person)
 
     def granted(self) -> bool:
         live = json.loads(self.settings.read_text())
@@ -190,6 +247,19 @@ def test_one_safe_apply_deploys_and_merges_the_repair(tmp_path, trigger):
     assert machine.deployed.read_text() == GOOD
     assert machine.granted()
     assert "chezmoi-safe-apply: done." in done.stdout
+
+
+def test_a_command_past_its_limit_is_ended_with_its_children_and_says_what_it_had_said(tmp_path):
+    machine = Machine(tmp_path)
+    with pytest.raises(Hung) as hung:
+        machine.run("sh", "-c", "echo $$; echo to-stderr >&2; sleep 300 & sleep 300", limit=2,
+                    heard=lambda: "from-the-terminal", UNSAID="value-of-a-variable")
+    said = str(hung.value)
+    in_order(said, "limit of 2 s", "processes then:", "sleep", "after the kill:", "stdout:", "to-stderr",
+             "from-the-terminal")
+    assert "value-of-a-variable" not in said, said
+    group = said.split("-- stdout:\n")[1].split()[0]
+    assert living(int(group)) == "(none)"
 
 
 def test_a_safe_apply_that_leaves_the_settings_short_is_not_exit_0(tmp_path):
@@ -637,4 +707,4 @@ def test_a_dry_run_with_a_value(tmp_path, flag, preview):
 
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))
+    sys.exit(pytest.main([__file__, "-q", "--maxfail=3", "-p", "no:cacheprovider", *sys.argv[1:]]))
