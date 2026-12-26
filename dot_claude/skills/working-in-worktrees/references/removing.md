@@ -1,6 +1,6 @@
 # Removing it, in full
 
-This page holds the section 'Removing it' of the skill, whole, with the scripts and the measurements, moved from SKILL.md without rewording. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
+This page holds the section 'Removing it' of the skill in full, with the scripts and the reasons. A pointer such as "below" or a section name in the text means the page of that name beside this one, or SKILL.md.
 
 Only when its work is on the target branch, you are not inside it, and no session will write in it
 again. No session will once its stream is finished, or after you park. A park does not free a worktree whose branch holds work
@@ -39,10 +39,10 @@ from where the layout says to stand.
    resolve every line. Commit it to the branch, or review it and revert it. In one
    another session left behind, revert nothing you did not write. Report what is there and hand it
    to the person.
-4. **Delete the rebuilt folders, then leave the worktree.** A session removes no worktree, and
+4. **Delete the rebuilt folders, and keep the worktree in place.** A session removes no worktree, and
    hands no one a removal. No removal is safe yet (Why no removal is run, below).
 
-   A session that entered it leaves with ExitWorktree `keep`. Never use ExitWorktree's `remove`: it
+   A session that entered it exits with ExitWorktree `keep`. Never use ExitWorktree's `remove`: it
    refuses inside the sandbox and does not go through worktrunk. A domain may also deny the call with
    the permission rule `ExitWorktree(action:remove)`. Claude Code then refuses it before anything is
    removed. `keep` is not affected.
@@ -54,14 +54,31 @@ from where the layout says to stand.
    git -C <path> check-ignore -q <folder>
    ```
 
-   Where the folder is a link, delete the link itself, never its target. `rm` with no trailing slash
-   deletes only the link:
+   If it exits 1, delete nothing there. A link can exit 1 where the folder would not: a pattern with a
+   trailing slash, such as `node_modules/`, matches no link.
+
+   Then tell a link from a real folder. This exits 0 for a link:
+
+   ```sh
+   [ -L <path>/<folder> ]
+   ```
+
+   Delete a link itself, never its target. `rm` with no trailing slash deletes only the link:
 
    ```sh
    rm <path>/<folder>
    ```
 
-   Then leave the worktree where it is. Never delete its directory by hand.
+   Delete a real folder by its name in full, as here:
+
+   ```sh
+   rm -rf <path>/node_modules
+   ```
+
+   If the sandbox refuses a deletion, as it can in a worktree that an earlier session made, force
+   nothing. Name the worktree in the handoff.
+
+   Keep the worktree in place. Never delete its directory by hand.
 
    `worktree-removable` (read-only) helps with steps 1 to 3. It prints no removal command.
 
@@ -69,17 +86,8 @@ from where the layout says to stand.
    - "its reflog alone holds N commits" names commits that only that branch's reflog holds. Read
      them (`git show <id>`) as work that may exist only there.
 
-   **History: a session's own removal, before the exemption was withdrawn.** Measured on Linux, Claude Code
-   2.1.346, 2026-12-11. The base then still exempted `wt remove` with `--no-hooks --foreground`. After
-   ExitWorktree `keep`, that form ran from the checkout root. It removed a worktree the session had
-   made with EnterWorktree by name, branch included.
-
-   The session's sandbox still listed the removed path as
-   writable afterward. Its next sandboxed command mounted an empty read-only directory there, so
-   `ls .claude/worktrees` inside the session still shows the name. `git worktree list` is the
-   reading that counts. A managed machine reported the same removal failing with `EPERM` on the
-   entered worktree's `.claude/` (2026-12-11, platform and build not recorded). The base no longer
-   exempts the removal, so a session does not repeat it.
+   A path that was removed while a session listed it as writable shows as an empty folder in that
+   session. `git worktree list` is the reading that counts.
 5. **Delete the branch on every remote it reached.** Do it only with the human's yes, or once Git
    reads it as merged: `git-branch-gone <branch> --delete`. It deletes only a tip that it finds
    integrated, and confirms with `git ls-remote`. Where it isn't installed, or it refuses, the deletion

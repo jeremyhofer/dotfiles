@@ -42,16 +42,15 @@ machine where Claude Code's hooks are not available, has none of them.
   and fails, typically `Permission denied`: give it the file list from `git ls-files`, or have it
   skip files that are not regular. Some repositories listed placeholders in `.gitignore` before
   this rule; the next bullet is what that listing costs.
-- **An ignored placeholder: a removal must never run inside the sandbox.** git counts an ignored path as
-  clean, so a removal run sandboxed passes its clean check and stops halfway on placeholders it
-  cannot unlink, leaving a partly deleted worktree. Unlisted, the same
-  command refuses cleanly instead. The base grants no sandbox exclusion for a removal
-  (`git worktree remove`, `wt remove`), so a session never runs one, ExitWorktree's `remove`
-  included, and `claude-worktree-hook` refuses every form. The worktree stays (SKILL.md, Removing
-  it, step 4).
+- **An ignored placeholder hides from a clean check.** Git counts an ignored path as clean. So a
+  removal in the sandbox would pass its clean check, and stop halfway at a placeholder that it can't
+  delete. No removal is run anywhere, in the sandbox or outside it. The base grants no exclusion for
+  one, and `claude-worktree-hook` refuses every form, ExitWorktree's `remove` included. The worktree
+  stays (SKILL.md, Removing it, step 4).
 - **`worktree-removable` cannot see processes from a sandbox**, so it cannot say there which
   worktrees are free.
-- **Write a document that names a removal command with the Write tool.** `claude-worktree-hook`
+- **Use the Write tool for a text that names a removal command to tell people not to run it.**
+  `claude-worktree-hook`
   reads a Bash command's text, so a heredoc or an `echo` that holds `wt remove` or
   `git worktree remove` is refused, as if it ran the removal. The Write and Edit tools pass no
   command text through the hook.

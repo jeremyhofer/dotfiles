@@ -84,18 +84,16 @@ Work in a worktree when **either** holds:
 Otherwise work in the checkout directly (background or interactive is not the test).
 
 **One worktree per stream of work, not one per change.** A stream is one tracked item or one thing
-asked for. Land from it as often as the work needs. Each extra worktree stays
-behind, because none is removed. A new session does not write in an earlier session's worktree (A stream
-across sessions).
+asked for. Land from it as often as the work needs. Each one stays: none is removed.
 
 A stream that never ends, such as a daily log, has no standing worktree in a sandboxed session. Each
 session makes its own: from the stream's branch when that holds work that hasn't landed, and otherwise
 from the target branch, freshly fetched. The old one stays; finish it once its work is on the
-target (Removing it, step 4). A person, or a session with no sandbox, may keep a standing one.
+target (Removing it, step 4). Finishing deletes its rebuilt folders and writes nothing else.
+A person, or a session with no sandbox, may keep a standing one.
 
 **Reading or comparing code is not a stream.** Review a branch with `git diff <base>...<branch>`,
-`git log -p` or `git show`. A worktree made only to run an older commit stays too
-(Removing it, step 4).
+`git log -p` or `git show`. A worktree made only to run an older commit stays too.
 
 ## A stream across sessions
 
@@ -199,9 +197,8 @@ To go on in the same session, re-enter the worktree. If its branch is an ancesto
 ## Removing it
 
 Only when its work is on the target, you are not inside it, and no session will write in it again.
-No session will once its stream is finished (under a pull request route, when it merges). None will
-after you park. A park does not
-free a worktree whose branch holds work that isn't on the target. Stand where the layout says.
+No session will once its stream is finished (under a pull request route, when it merges), or after you
+park. A park frees no worktree whose branch holds work that isn't on the target. Stand where the layout says.
 
 1. **Prove the work landed**: `git branch --merged <target>`; for cherry-picked work
    `git cherry -v <target> <branch>` (`-` already on the target, `+` not). Ancestry reports every
@@ -211,17 +208,18 @@ free a worktree whose branch holds work that isn't on the target. Stand where th
    `references/removing.md`); move what it prints somewhere durable.
 3. **Prove it is clean**: `git -C <path> status --porcelain` prints nothing but sandbox placeholders.
    Resolve every line in a worktree you made; in another session's, revert nothing you did not write.
-4. **Delete the rebuilt folders, then leave the worktree.** A session removes no worktree, and
+4. **Delete the rebuilt folders, and keep the worktree in place.** A session removes no worktree, and
    hands no one a removal. No removal is safe yet: each can start a program that the repository's
    config names (`references/removing.md`).
-   - Leave an entered worktree with ExitWorktree `keep`, never its `remove`. A domain may also deny
-     `remove` with the permission rule `ExitWorktree(action:remove)`.
-   - Delete only ignored folders that a tool rebuilds, such as `node_modules`.
-   - Check each first: `git -C <path> check-ignore -q <folder>` exits 0.
-   - Where the folder is a link, delete the link itself (`rm <path>/<folder>`, no trailing slash),
-     never its target.
-   - Never delete the worktree's directory by hand. `rm -rf` of a whole tree is only for scratch
-     under `$TMPDIR` (skill `scratch-copies`).
+   - Exit an entered worktree with ExitWorktree `keep`, never its `remove`.
+   - Delete only ignored folders that a tool rebuilds. Check each: if
+     `git -C <path> check-ignore -q <folder>` exits 1, delete nothing there.
+   - A link (`[ -L <path>/<folder> ]`): `rm <path>/<folder>`, no trailing slash, never its target.
+     A real folder, named in full: `rm -rf <path>/node_modules`.
+   - If the sandbox refuses, force nothing: name the worktree in the handoff.
+   - Never delete the worktree's directory by hand. `rm -rf` of a whole checkout or worktree is for
+     scratch only (skill `scratch-copies`).
+   - `worktree-removable <repo>` lists the finished ones.
 5. **Delete the branch on every remote it reached.** Do it only with the human's yes, or once Git
    reads it as merged: `git-branch-gone <branch> --delete`. It deletes only a tip that it finds
    integrated, and confirms with `git ls-remote`. Where it isn't installed, or it refuses, the deletion
