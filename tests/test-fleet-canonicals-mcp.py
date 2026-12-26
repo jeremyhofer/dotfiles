@@ -239,8 +239,8 @@ def test_the_launch_itself_judges_the_file_again(fc, monkeypatch, tmp_path):
 
 def _argv(fc, monkeypatch, resume_uuid=None, mcp=""):
     monkeypatch.setattr(fc, "remote_control_args", lambda name: ["--remote-control", name])
-    monkeypatch.setattr(fc, "standing_stops", lambda name: "")
-    return fc.launch_argv("n", "fable", ["--ctx", "f"], "{}", "the prompt", resume_uuid, mcp)
+    monkeypatch.setattr(fc, "with_standing_stops", lambda name, rest: (rest, ""))
+    return fc.launch_argv("n", "fable", ["--ctx", "f"], "{}", "the prompt", resume_uuid, mcp)[0]
 
 
 def test_a_seat_without_the_key_starts_with_the_argv_of_before(fc, monkeypatch):

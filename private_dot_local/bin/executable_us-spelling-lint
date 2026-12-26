@@ -70,14 +70,15 @@ RUNNING AS A GIT CONFIGURED HOOK
     fleet-decl's exit codes are read as run-repo-gates reads them: 0 found, 1 not found (skip),
     2 manifest unreadable (refuse, exit 2 with a message, because treating it as "not found"
     would quietly switch the rule off everywhere).
-    ONE DELIBERATE DIFFERENCE from run-repo-gates: a machine with no fleet at all exits 0
-    silently. run-repo-gates refuses when `fleet-decl` is missing, and fleet-decl itself exits 2
-    ("no record at ...") when the manifest file is absent. This hook ships in the public base to
-    machines that never had a fleet, where a refusal would block every commit. So the hook
-    exits 0 when `fleet-decl` is not on PATH, or when the manifest file does not exist (the file
-    fleet-decl reads: $FLEET_RECORD, else ~/Devel/mani.yaml). A manifest that EXISTS but cannot
-    be read or parsed still refuses. In hook modes a finding prints the findings and the hint
-    and exits 1; codespell missing exits 2 (for a repository the rule applies to).
+    A machine with no fleet at all exits 0 silently. fleet-decl itself exits 2 ("no record at
+    ...") when the manifest file is absent, and this hook ships in the public base to machines
+    that never had a fleet, where a refusal would block every commit. So the hook exits 0 when
+    `fleet-decl` is not on PATH, or when the manifest file does not exist (the file fleet-decl
+    reads: $FLEET_RECORD, else ~/Devel/mani.yaml). A manifest that EXISTS but cannot be read or
+    parsed still refuses. (run-repo-gates differs: it prints a line when there is no manifest,
+    and refuses when there is one and `fleet-decl` is missing.) In hook modes a finding prints
+    the findings and the hint and exits 1; codespell missing exits 2 (for a repository the rule
+    applies to).
     The commit message: lines starting with git's comment character (core.commentChar, default
     `#`) and everything from the `# ------------------------ >8 ------------------------`
     scissors line on are not part of the message and are skipped. Backtick spans, URLs and

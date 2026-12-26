@@ -77,6 +77,13 @@ slow test-apply-suites.py
 slow test-fleet-canonicals.py test-fleet-canonicals-requests.py
 # 82 s, 76 s
 slow test-overlay-doctor.sh test-claude-context-probe-fleet.sh
+# Declared before its first timed run, so that the commit hook runs it, and with it a real apply, only
+# when its own file is staged. Not critical: a failure stops no commit, launch or apply. A run that the
+# guard refuses takes seconds, so `nightly` there may print that this declaration measured fast.
+slow test-scratch-apply.py
+# The run after an apply and the nightly run have no sandbox: tests/apply-suites.py says so with this,
+# and the suite then passes with its real apply left out. Anywhere else that leaves it out, it fails.
+env test-scratch-apply.py DOTFILES_SCRATCH_APPLY_LEFT_OUT
 # Slow on the Mac only: 447 s in the home Mac's pre-apply run of 2026-11-30, where each pressure sample
 # waits on two of `top`'s samples; 26 s on the workstation, so `nightly` there prints one line
 # saying this declaration measured fast. That line is expected.
@@ -196,6 +203,7 @@ refs test-cache-deny-rename.py      tools/nx/suites.js
 test-chezmoi-overlay.sh             private_dot_local/bin/executable_chezmoi-overlay dot_zshrc.tmpl
 test-pre-commit-sandbox-sync.py     private_dot_local/bin/executable_pre-commit-sandbox-sync
 test-pre-commit-rebuild.py          private_dot_local/bin/executable_pre-commit-rebuild
+test-claude-hooks-switch.py         dot_claude/modify_settings.json.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** setup/overlay-doctor dot_claude/tooling-reference.md tests/source_copy.py
 test-claude-context-probe.sh        private_dot_local/bin/executable_claude-context-probe
 test-claude-context-probe-fleet.sh  private_dot_local/bin/executable_claude-context-probe
 test-claude-context-probe-subagent.py  private_dot_local/bin/executable_claude-context-probe private_dot_local/bin/executable_claude-dispatch-hook dot_config/handing-over-work/forms.json
@@ -224,6 +232,9 @@ test-doc-lint.sh                    private_dot_local/bin/executable_doc-lint
 test-doc-lint-labels.py             private_dot_local/bin/executable_doc-lint
 test-doc-lint-frozen.py             private_dot_local/bin/executable_doc-lint
 test-prose-lint.py                  private_dot_local/bin/executable_prose-lint
+test-fixed-python.py                private_dot_local/bin/executable_bing-webmaster private_dot_local/bin/executable_fleet-slot private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_git-branch-gone private_dot_local/bin/executable_land private_dot_local/bin/executable_loop-time private_dot_local/bin/executable_prose-lint private_dot_local/bin/executable_seam-probe private_dot_local/bin/executable_verify-task-io private_dot_local/bin/executable_python39-lint dot_config/fleet/toolchain.toml
+tree test-fixed-python.py           **
+test-first-seats.py                 overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check docs/reference/starting-an-organization.md docs/reference/fleet-sessions.md private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_repo-read private_dot_local/share/fleet-canonicals/seat-lines.md private_dot_local/share/fleet-canonicals/help.txt
 test-fleet-canonicals.py            private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/share/fleet-canonicals/help.txt private_dot_local/bin/executable_repo-read
 test-fleet-canonicals-access.py     private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue tests/test-fleet-canonicals.py private_dot_local/share/fleet-canonicals/help.txt private_dot_local/bin/executable_repo-read
 test-fleet-canonicals-bounds.sh     private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_repo-read
@@ -277,11 +288,13 @@ test-install-claude-plugins.sh      private_dot_local/bin/executable_install-cla
 test-install-test-gate.sh           private_dot_local/bin/executable_install-test-gate
 test-pre-commit-trigger.sh          private_dot_local/bin/executable_install-test-gate run_onchange_install-git-hooks.sh.tmpl
 test-land.py                        private_dot_local/bin/executable_land private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
-test-worktree-removable.py          private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_land
+test-worktree-removable.py          private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_land private_dot_local/bin/executable_repo-read
 # The text of the changelog's entries, in the root file and every monthly archive: only these two lines
 # name the changelog, so an edit to it re-runs none of the tools' other suites.
 test-changelog-rehearsal.py         CHANGELOG*.md private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_repo-read
 test-changelog-entries.py           CHANGELOG*.md tests/test-sandbox-lock.py
+test-catching-up-section.py         CHANGELOG*.md
+test-seeing-points.py               docs/reference/private-layer.md docs/reference/architecture.md
 test-nested-data-cli.py             tests/apply-suites.py
 # The chezmoi on the machine, pinned: it skips a worktree under a dot folder (the guard above relies on it). `chezmoi --version` is an Nx runtime input of every suite, so an upgrade re-runs it.
 test-chezmoi-skips-worktrees.py     tests/test-chezmoi-skips-worktrees.py
@@ -363,6 +376,8 @@ test-agent-context-keys.py          dot_claude/agents/*
 
 # --- setup/, run from the checkout -------------------------------------------------------------
 test-adopt-audit.sh                 setup/adopt-audit
+# Real chezmoi over a scratch base and a made-up layer, and the pages that give the routes.
+test-layer-repair.py                run_once_before_deploy-layer-fragment.sh.tmpl run_once_after_setup-overlay.sh.tmpl dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** private_dot_local/bin/executable_chezmoi-overlay private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_repo-read setup/chezmoi-safe-apply setup/adopt-audit tests/apply-suites.py tests/pre-apply.sh tests/post-apply.sh tests/small_env.py tests/seed-uv-cache.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example overlay-skeleton/README.md README.md docs/reference/private-layer.md docs/reference/starting-an-organization.md docs/reference/architecture.md dot_claude/skills/dotfiles-update/SKILL.md setup/README.md
 test-brew-inventory.sh              setup/brew-inventory
 test-check-required-brew-tools.sh   setup/check-required-brew-tools
 test-overlay-doctor.sh              setup/overlay-doctor setup/skill-page-check overlay-skeleton/dot_gitignore_global.example private_dot_local/bin/executable_fleet-decl
@@ -373,6 +388,7 @@ test-scaffold-overlay.sh            setup/scaffold-overlay overlay-skeleton/**
 
 # --- deployed configuration with a suite ---------------------------------------------------------
 test-modify-settings.sh             dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
+test-settings-shapes.py             dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/apply-suites.py
 test-sandbox-grants-wide-glob.py    private_dot_local/bin/executable_sandbox-grants private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_repo-read
 test-sandbox-grants.py              private_dot_local/bin/executable_sandbox-grants private_dot_local/bin/executable_fleet-decl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** private_dot_local/share/dotfiles/sandbox-grants.json.tmpl run_after_create-sandbox-grant-dirs.sh.tmpl private_dot_local/bin/executable_* tests/source_copy.py setup/overlay-doctor docs/reference/private-layer.md docs/reference/sandbox-grants.md dot_claude/skills/sandbox-grants/SKILL.md dot_claude/tooling-reference.md
 test-sandbox-lock.py              private_dot_local/bin/executable_sandbox-lock private_dot_local/share/dotfiles/sandbox-lock.json.tmpl .chezmoitemplates/sandbox-lock.* dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* run_onchange_after_announce-sandbox-lock.sh.tmpl run_after_create-sandbox-deny-dirs.sh.tmpl dot_zshenv.tmpl dot_config/environment.d/session-env.conf.tmpl tests/source_copy.py dot_claude/skills/fault-isolation/SKILL.md private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_ntfy-inbox private_dot_local/bin/executable_repo-read
@@ -390,15 +406,24 @@ test-nx-suites.sh                   tools/nx/suites.js nx.json tests/coverage.ma
 # A tracked .npmrc has no line on purpose: a glob matching no tracked file is refused as dead. A new
 # tracked .npmrc is refused as unclaimed (test-coverage-map.py), and the suite hashes the tracked
 # file list (tools/nx/suites.js, READS_TRACKED_LIST), so it re-runs when one is added.
+# It loads the installed Nx, so what it reads is the pin of Nx.
+test-nx-native-file-cache.py       package.json package-lock.json
 test-npm-registry.py               package.json package-lock.json
 test-no-new-shell.py                tests/shell-allowlist.txt
-test-mutant-text-check.py           private_dot_local/bin/executable_mutant-text-check tests/mutants.map private_dot_local/bin/executable_image-bump private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_mise-fleet-trust setup/publish-check private_dot_local/bin/executable_repo-read
+test-mutant-text-check.py           private_dot_local/bin/executable_mutant-text-check tests/mutants.map private_dot_local/bin/executable_image-bump private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_mise-fleet-trust setup/publish-check private_dot_local/bin/executable_repo-read
 test-skip-skills.sh                 dot_config/fleet/toolchain.toml .chezmoiignore .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-chezmoiremove.py               .chezmoiremove .chezmoiignore .chezmoiexternal.toml.tmpl .chezmoidata.yaml
 tree test-chezmoiremove.py          **
+
+# It applies a clone of the whole checkout, so every path can change its verdict; the lines name what it
+# reads by its own path.
+test-scratch-apply.py               .chezmoiexternal.toml.tmpl .chezmoidata.yaml run_onchange_after_verify-skill-externals.sh.tmpl
+test-scratch-apply.py               overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check private_dot_local/bin/executable_fleet-decl
+tree test-scratch-apply.py          **
 test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_claude/CLAUDE.md.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land tools/nx/suites.js
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl tests/source_copy.py
+test-first-install.py             .chezmoi.toml.tmpl run_once_before_deploy-layer-fragment.sh.tmpl tests/apply-suites.py tests/post-apply.sh tests/seed-uv-cache.py private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_repo-read tests/source_copy.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example CHANGELOG.md docs/reference/private-layer.md dot_claude/modify_settings.json.tmpl
 test-update-refusal.py             .chezmoi.toml.tmpl tests/source_copy.py overlay-skeleton/dot-chezmoi.toml.tmpl.example docs/reference/private-layer.md
 test-mise-literals.py               .chezmoidata.yaml .chezmoiignore
 test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* .chezmoiignore .chezmoitemplates/zprofile.linux .chezmoitemplates/zshrc.* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/*
@@ -409,7 +434,7 @@ test-hermetic-uv.py                 tests/seed-uv-cache.py tests/apply-suites.py
 
 # --- names in fixture text, not reads ------------------------------------------------------------
 refs test-pre-commit-trigger.sh     dot_claude/modify_settings.json.tmpl setup/overlay-doctor
-refs test-apply-suites.py           private_dot_local/bin/executable_verify-task-io
+refs test-apply-suites.py           private_dot_local/bin/executable_verify-task-io docs/reference/private-layer.md dot_claude/tooling.md
 refs test-publish-check.sh          dot_claude/tooling.md docs/reference/private-layer.md
 refs test-mise-installed.py        docs/reference/private-layer.md
 refs test-mise-strict.py           docs/reference/private-layer.md
@@ -428,7 +453,7 @@ exempt docs/** *.md setup/README.md
 exempt tests/*.parity.md
 # Tools with no suite of their own; the tree checks above still read them.
 exempt private_dot_local/bin/executable_git-merge-diff private_dot_local/bin/executable_nvim-healthdump
-exempt setup/chezmoi-safe-apply Brewfile
+exempt Brewfile
 # Install scripts chezmoi runs at apply time; no suite renders them.
 exempt run_*.sh run_*.sh.tmpl
 # chezmoi metadata and fragments no suite reads.
@@ -443,6 +468,6 @@ exempt dot_editorconfig dot_ssh/** dot_xbindkeysrc dot_xinitrc dot_Xresources.tm
 test-hook-doctor-wiring.py          private_dot_local/bin/executable_hook-doctor private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
 test-wt-bootstrap-husky.py          private_dot_local/bin/executable_wt-bootstrap
 test-wt-bootstrap-registry-env.py   private_dot_local/bin/executable_wt-bootstrap
-test-asks.py                        private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py dot_claude/tooling-reference.md private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_land private_dot_local/bin/executable_repo-read
+test-asks.py                        private_dot_local/bin/executable_asks private_dot_local/bin/executable_fleet-canonicals private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl tests/test-fleet-canonicals-requests.py tests/test-fleet-canonicals.py dot_claude/tooling-reference.md private_dot_local/bin/executable_fleet-wait private_dot_local/bin/executable_land private_dot_local/bin/executable_repo-read private_dot_local/share/fleet-canonicals/help.txt
 test-fleet-stop.py                  private_dot_local/bin/executable_fleet-stop private_dot_local/bin/executable_fleet-canonicals-queue private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read
 test-terminal-clipboard.py          dot_config/ghostty/config.tmpl .chezmoitemplates/ghostty.linux dot_tmux.conf tests/source_copy.py

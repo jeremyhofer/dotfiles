@@ -7,6 +7,10 @@
 # "model" or "permissions.allow"), and keep run_onchange_after_merge-claude-settings.sh.tmpl beside it so a
 # change here reaches the file.
 #
+# HOOKS. On a machine whose managed settings allow only managed hooks, set claudeHooks = false in its
+# chezmoi data (docs/reference/private-layer.md). The base then wires no hook; declare none here
+# either, and list in "retiredHooks" each one this fragment declared before.
+#
 # SANDBOX GRANTS. The base grants what its own tools need (.chezmoidata/sandbox-grants.toml there:
 # the session fleet's state, Nx's and the package caches) and the merge joins
 # this file's grant arrays after the base's, so list only what THIS domain's tools need, below. Grant
@@ -16,6 +20,7 @@
 # files. A grant one seat alone needs goes in that seat's launch file instead
 # (`canonicalLaunchSettings`). docs/reference/sandbox-grants.md has the layers;
 # `sandbox-grants check` says whether this machine carries every base grant.
+# On Linux, the folder of each write grant listed here must exist, or the grant has no effect: create it.
 cat <<EOF
 {
   "declared": {

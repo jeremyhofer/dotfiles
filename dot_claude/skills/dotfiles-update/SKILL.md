@@ -44,8 +44,9 @@ chezmoi-overlay diff
 brew bundle --file "$(chezmoi source-path)/Brewfile"
 
 # 6. Apply
-chezmoi apply
-chezmoi-overlay apply
+chezmoi apply                             # short Claude settings fail it: still go on
+chezmoi-overlay apply                     # may carry the repair
+chezmoi apply ~/.claude/settings.json     # must pass
 
 # 7. Confirm the overlay still satisfies the current standard
 sh ~/.local/share/chezmoi/setup/overlay-doctor
@@ -85,6 +86,7 @@ sh ~/.local/share/chezmoi/setup/overlay-doctor        # BEFORE the apply too: cr
 chezmoi diff        # read it; a long diff is expected after weeks
 chezmoi apply
 chezmoi-overlay diff && chezmoi-overlay apply         # if the machine has a private layer
+chezmoi apply ~/.claude/settings.json                 # fails while the layer's settings are not merged
 sh ~/.local/share/chezmoi/setup/overlay-doctor        # overlay compliance, then the assessment again
 ```
 

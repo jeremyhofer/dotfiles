@@ -21,6 +21,8 @@ inferring from the prose. The hub does that with `fleet-canonicals follow <name>
   `**What follows this park: (N)`, within the first 15 lines, is what makes a park followable.
 - It refuses while the seat's handoff is being staged, and when the handoff changes after `follow`
   read it. Run `follow` again: it reads the newer one.
+- It refuses when `place` prints `OLDER-IN-FORCE` for the seat: its `<name>.md` holds an older handoff.
+  The seat runs the command on that line. Then run `follow` again. `--dry-run` says so too.
 - A refresh is for a seat that keeps working now. Bringing a stopped seat back at its named time or
   event is the hub's, on its first sweep after it (or the human's); the handoff the seat parked with is
   still its pointer, and `up` reads it.

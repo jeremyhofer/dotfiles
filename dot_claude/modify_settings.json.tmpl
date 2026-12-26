@@ -16,7 +16,8 @@
 #
 #   1. The base block below: preferences true on any machine (editor mode, UI, the status line),
 #      and the hooks of the tools this base ships (claude-worktree-hook, claude-message-stamp-hook,
-#      and claude-mise-path-hook where miseActive is set; see each script's header).
+#      and claude-mise-path-hook where miseActive is set; see each script's header). None of them
+#      where claudeHooks is false (THE SWITCH claudeHooks).
 #   2. The domain's fragment: an executable at ~/.dotlocal/claude/settings-declared (or
 #      $CLAUDE_SETTINGS_FRAGMENT) that prints {"declared": {...}, "retiredHooks": [...]} (and
 #      optionally "ensureAllow" and "retiredEnv", below). A private
@@ -144,9 +145,14 @@
 # bubblewrap sandbox, whose / reads as owned by uid 65534. The cost is a project graph built per
 # command, with no daemon to cache it. A terminal's Nx is untouched: this env reaches sessions only.
 #
+# env.NX_SKIP_NATIVE_FILE_CACHE=true IS DECLARED too, so Nx loads its compiled file from the checkout.
+# Without it, Nx copies that file (about 27 MiB) to /tmp/.nx, one copy for each checkout, and many
+# worktrees fill /tmp. Inside a sandbox, where /tmp/.nx is read-only, each Nx command in a new
+# worktree warns instead that it could not copy. wt-bootstrap gives its installs the same.
+#
 # RETIRED ENV KEYS. The merge can only add, so a key dropped from this block stays in every live
 # file an earlier apply wrote. `retired_env` below names each such key once, and the merge removes
-# it from the live env: NX_SOCKET_DIR, replaced by the two keys above. The fragment may name its own
+# it from the live env: NX_SOCKET_DIR, replaced by NX_DAEMON and NX_ISOLATE_PLUGINS. The fragment may name its own
 # in "retiredEnv", for a key it once declared and has dropped. A retired key that any layer still
 # declares (the base or the fragment) is kept with its declared value: retiring is
 # cleanup of keys nothing declares, so a fragment cannot strip the base's own env.
@@ -212,15 +218,32 @@
 # base retires the hook itself (base_retired below, joined with the fragment's list), so a machine
 # that turns the switch off loses the entry at its next apply rather than keeping it forever.
 #
+# THE SWITCH claudeHooks. A machine whose managed settings allow only managed hooks sets it false in
+# its chezmoi data; absent, it is true. False wires none of the base's hooks, and takes each one that
+# an earlier apply left out of every event, whether the fragment works, fails or is absent. A base hook
+# is known by its program name (below) and leaves its entry alone, so another hook in the same entry
+# stays. One that a fragment declares goes too, as a retired hook does. What stands in for each hook:
+# dot_claude/tooling-reference.md, "Without Claude Code hooks".
+#
 # RETIRED HOOKS. The merge can only add, so a hook dropped from a declaration survives in every live
 # file that already carried it and keeps firing on machines nobody touches. The fragment names each
 # retired hook script once in "retiredHooks"; any hook entry whose command contains one is removed
 # from every event, and an event left empty is dropped.
 #
+# NO FRAGMENT CAN STOP THE MERGE. A fragment that fails to run is one that the merge cannot use, and so is
+# one that holds a wrong type at a key of SHAPES (below), or one with which the merge itself fails. Each is
+# merged as unread: the base block alone, with the live grants, denies and hooks kept, and one line on
+# stderr. So the base's apply always ends, and reaches the layer's apply, which carries the repair.
+# SHAPES holds the types that the merge can use, for the values that would otherwise merge with no error and
+# take live entries with them, or stand in the live file and break the next merge. The line names the key
+# at fault, never a value. For a failure that SHAPES does not foresee, it names each top-level key of the
+# fragment, or of its declared block, without which the merge succeeds. tests/apply-suites.py reads SHAPES
+# too, and fails the check after an apply for such a fragment.
+#
 # FAIL OPEN, in every direction. No jq, or unreadable input, means print what came in and change
 # nothing -- a dotfiles apply must never be the reason a machine loses its Claude settings. Empty or
 # unparseable input starts from an empty object, which is how a fresh machine gets these defaults.
-# A fragment that fails or prints anything but exactly one JSON object is skipped with a warning on stderr,
+# A fragment that the merge cannot use (above) is skipped with a warning on stderr,
 # and the base block still applies: the live file keeps what the fragment declared last time, its
 # grant arrays joined with the base's grants, its hooks with the base's (header, THE LIVE HOOKS OF A
 # FRAGMENT THAT IS NOT READ).
@@ -243,6 +266,8 @@ if [ -z "${live//[[:space:]]/}" ] || ! printf '%s' "$live" | jq -e . >/dev/null 
   live='{}'
 fi
 
+# The switch claudeHooks (header). hasKey, because sprig's `default` treats false as empty.
+{{ $claudeHooks := true }}{{ if hasKey . "claudeHooks" }}{{ $claudeHooks = .claudeHooks }}{{ end -}}
 base=$(cat <<EOF
 {
   "awaySummaryEnabled": false,
@@ -250,7 +275,8 @@ base=$(cat <<EOF
   "env": {
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000",
     "NX_DAEMON": "false",
-    "NX_ISOLATE_PLUGINS": "false"
+    "NX_ISOLATE_PLUGINS": "false",
+    "NX_SKIP_NATIVE_FILE_CACHE": "true"
   },
   "enableArtifact": false,
   "permissions": {
@@ -275,6 +301,7 @@ base=$(cat <<EOF
   "tui": "fullscreen",
   "wheelScrollAccelerationEnabled": true,
   "hooks": {
+{{- if $claudeHooks }}
 {{- if get . "miseActive" }}
     "SessionStart": [
       { "hooks": [ { "command": "${HOME}/.local/bin/claude-mise-path-hook --shims ${HOME}/{{ .mise_shims_dir }}", "type": "command" } ] }
@@ -293,6 +320,7 @@ base=$(cat <<EOF
     "SubagentStart": [
       { "hooks": [ { "command": "${HOME}/.local/bin/claude-worktree-hook subagent-start", "type": "command" } ] }
     ]
+{{- end }}
   }
 }
 EOF
@@ -305,6 +333,13 @@ retired_env='["NX_SOCKET_DIR","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]'
 base_retired='[]'
 {{- else -}}
 base_retired='["claude-mise-path-hook"]'
+{{- end }}
+
+# The programs of the base's hooks, taken out where claudeHooks is false (header, THE SWITCH).
+{{ if $claudeHooks -}}
+hooks_off='[]'
+{{- else -}}
+hooks_off='["claude-mise-path-hook","claude-worktree-hook","claude-message-stamp-hook"]'
 {{- end }}
 
 # The base's sandbox grants (header, SANDBOX GRANTS), rendered by chezmoi from
@@ -363,78 +398,122 @@ if [ -e "$cap_path" ] || [ -L "$cap_path" ]; then
   printf 'modify_settings.json: context-cap file %s is no longer read: the base pins the auto-compact window at 400000 tokens and sets no percent; delete the file\n' "$cap_path" >&2
 fi
 
+# SHAPES (header, NO FRAGMENT CAN STOP THE MERGE): a key path of the fragment, and the types the merge can
+# use there. "*" is any name, "[]" each item of a list, and "none" is null or false. The blocks and the deny
+# lists that DENY VALUES THAT CANNOT BE MEANT drops one by one are not here.
+shapes=$(cat <<'SHAPES'
+[["declared.hooks", "object"],
+ ["declared.hooks.*", "array"],
+ ["declared.hooks.*.[]", "object"],
+ ["declared.hooks.*.[].matcher", "string"],
+ ["declared.hooks.*.[].hooks", "array"],
+ ["declared.hooks.*.[].hooks.[]", "object"],
+ ["declared.hooks.*.[].hooks.[].command", "string"],
+ ["declared.permissions.allow", "array"],
+ ["declared.permissions.allow.[]", "string"],
+ ["declared.sandbox.excludedCommands", "array"],
+ ["declared.sandbox.excludedCommands.[]", "string"],
+ ["declared.sandbox.filesystem.allowWrite", "array"],
+ ["declared.sandbox.filesystem.allowWrite.[]", "string"],
+ ["declared.sandbox.network.allowedDomains", "array"],
+ ["declared.sandbox.network.allowedDomains.[]", "string"],
+ ["ensureAllow", "array|none"],
+ ["retiredHooks", "array|none"],
+ ["retiredEnv", "array|none"]]
+SHAPES
+)
+
+# Sets what the merge takes from a fragment, given what it printed. 1, with `why`, where it cannot be used.
+# `why` is the bare "cannot be merged" where the key at fault is still to be found.
+read_fragment() {
+  local bad checked key
+  why='failed or did not print exactly one JSON object'
+  printf '%s' "$1" | jq -es 'length == 1 and (.[0] | type == "object" and ((.declared // {}) | type == "object"))' >/dev/null 2>&1 || return 1
+  why='cannot be merged'
+  bad=$(printf '%s' "$1" | jq -r --argjson shapes "$shapes" '
+    def found($p; $at):
+      if $p == [] then [$at, .]
+      elif $p[0] == "[]" then arrays | .[] | found($p[1:]; $at)
+      elif $p[0] == "*" then objects | to_entries[] | .key as $k | .value | found($p[1:]; $at + [$k])
+      else objects | select(has($p[0])) | .[$p[0]] | found($p[1:]; $at + [$p[0]]) end;
+    . as $said
+    | [ $shapes[] as [$path, $types]
+        | $said | found($path | split("."); []) | . as [$at, $v]
+        | (if ($v == null or $v == false) and ($types | contains("none")) then "none" else ($v | type) end) as $is
+        | select($types | split("|") | index([$is]) | not)
+        | $at | map(select(. != "declared")) | join(".") | gsub("[[:cntrl:]]"; "?") ]
+    | unique | join(", ")' 2>/dev/null) || return 1
+  if [ -n "$bad" ]; then
+    why="cannot be merged: it holds the wrong type at $bad"
+    return 1
+  fi
+  domain=$(printf '%s' "$1" | jq -c '.declared // {}') || return 1
+  retired=$(printf '%s' "$1" | jq -c '[.retiredHooks // [] | .[] | strings]' 2>/dev/null) || return 1
+  ensure=$(printf '%s' "$1" | jq -c '[.ensureAllow // [] | .[] | strings]' 2>/dev/null) || return 1
+  domain_retired_env=$(printf '%s' "$1" | jq -c '[.retiredEnv // [] | .[] | strings]' 2>/dev/null) || return 1
+  if printf '%s' "$domain" | jq -e 'has("env") and (.env | type) != "object"' >/dev/null 2>&1; then
+    printf 'modify_settings.json: settings fragment %s declares an env that is not an object; it is dropped and the base env stands\n' "$frag_path" >&2
+    domain=$(printf '%s' "$domain" | jq -c 'del(.env)')
+  fi
+  if printf '%s' "$domain" | jq -e '(.env | type) == "object" and (.env | has("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
+       and (.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW | (type == "string" and test("^[0-9]{6,7}$")
+            and tonumber >= 100000 and tonumber <= 1000000) | not)' >/dev/null 2>&1; then
+    printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_CODE_AUTO_COMPACT_WINDOW that is not a whole number of tokens from 100000 to 1000000 (Claude Code ignores a smaller one); it is dropped and the base window stands\n' "$frag_path" >&2
+    domain=$(printf '%s' "$domain" | jq -c 'del(.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)')
+  fi
+  if printf '%s' "$domain" | jq -e '(.env | type) == "object" and (.env | has("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"))' >/dev/null 2>&1; then
+    printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, a percent of the pinned auto-compact window; the key is dropped (set CLAUDE_CODE_AUTO_COMPACT_WINDOW instead)\n' "$frag_path" >&2
+    domain=$(printf '%s' "$domain" | jq -c 'del(.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)')
+  fi
+  # A deny value or a block that nobody can have meant (header, DENY VALUES THAT CANNOT BE MEANT) is
+  # dropped from the declared block, so the live one stands. Line 1: the dropped keys; line 2: the block.
+  if ! checked=$(printf '%s' "$domain" | jq -r '
+        def obj: type == "object";
+        def meant: type == "string"
+          and (gsub("^\\s+|\\s+$"; "") | . != "" and . != "null" and (contains("<no " + "value>") | not));
+        def texts: type == "array" and all(.[]; meant);
+        [ (("permissions", "sandbox") as $k
+           | if has($k) and (.[$k] | obj | not) then [$k] else empty end),
+          (("filesystem", "network") as $k
+           | if (.sandbox | obj) and (.sandbox | has($k)) and (.sandbox[$k] | obj | not)
+             then ["sandbox", $k] else empty end),
+          (("denyRead", "denyWrite") as $k
+           | if (.sandbox | obj) and (.sandbox.filesystem | obj) and (.sandbox.filesystem | has($k))
+                and (.sandbox.filesystem[$k] | texts | not) then ["sandbox", "filesystem", $k] else empty end),
+          (if (.permissions | obj) and (.permissions | has("deny")) and (.permissions.deny | texts | not)
+           then ["permissions", "deny"] else empty end) ] as $bad
+        | ($bad | map(join(".")) | join(" ")), (delpaths($bad) | tojson)' 2>/dev/null); then
+    why='holds deny values that could not be checked'
+    return 1
+  fi
+  domain=${checked#*$'\n'}
+  dropped=$(printf '%s' "${checked%%$'\n'*}" | jq -Rsc 'split(" ")')
+  for key in ${checked%%$'\n'*}; do
+    case $key in
+      sandbox|sandbox.filesystem)
+        printf 'modify_settings.json: settings fragment %s declares %s, but not as an object; it is dropped and the live values under it are kept (leave the key out or declare an object; to remove a list of denies, declare [] at sandbox.filesystem.denyRead or sandbox.filesystem.denyWrite)\n' "$frag_path" "$key" >&2 ;;
+      permissions|sandbox.network)
+        printf 'modify_settings.json: settings fragment %s declares %s, but not as an object; it is dropped and the live values under it are kept (leave the key out or declare an object)\n' "$frag_path" "$key" >&2 ;;
+      *)
+        printf 'modify_settings.json: settings fragment %s declares %s as null, or not as a list of text entries (a blank entry, "null" and "<no %s>" do not count); it is dropped and the live denies are kept (correct the value; an empty list [] is what removes them)\n' "$frag_path" "$key" value >&2 ;;
+    esac
+  done
+  why=''
+}
+
+# The values for a fragment that is not read.
+unread_fragment() {
+  domain='{}'; retired='[]'; ensure='[]'; domain_retired_env='[]'
+  dropped='["sandbox"]'     # nothing is known of what it declares, so the live grant arrays join the base's
+  unread=true
+}
+
+say_unread() {
+  printf 'modify_settings.json: settings fragment %s %s; applying the base block, with the live grants, denies and hooks kept (a live hook of a program that the base hooks in the same event gives way to the base'"'"'s)\n' "$frag_path" "$1" >&2
+}
+
 frag_path=${CLAUDE_SETTINGS_FRAGMENT:-"$HOME/.dotlocal/claude/settings-declared"}
 domain='{}'; retired='[]'; ensure='[]'; domain_retired_env='[]'; dropped='[]'; unread=false
-if [ -f "$frag_path" ]; then
-  if out=$(bash "$frag_path" 2>/dev/null) \
-     && printf '%s' "$out" | jq -es 'length == 1 and (.[0] | type == "object" and ((.declared // {}) | type == "object"))' >/dev/null 2>&1; then
-    domain=$(printf '%s' "$out" | jq -c '.declared // {}')
-    retired=$(printf '%s' "$out" | jq -c '[.retiredHooks // [] | .[] | strings]')
-    ensure=$(printf '%s' "$out" | jq -c '[.ensureAllow // [] | .[] | strings]')
-    domain_retired_env=$(printf '%s' "$out" | jq -c '[.retiredEnv // [] | .[] | strings]')
-    if printf '%s' "$domain" | jq -e 'has("env") and (.env | type) != "object"' >/dev/null 2>&1; then
-      printf 'modify_settings.json: settings fragment %s declares an env that is not an object; it is dropped and the base env stands\n' "$frag_path" >&2
-      domain=$(printf '%s' "$domain" | jq -c 'del(.env)')
-    fi
-    if printf '%s' "$domain" | jq -e '(.env | type) == "object" and (.env | has("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
-         and (.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW | (type == "string" and test("^[0-9]{6,7}$")
-              and tonumber >= 100000 and tonumber <= 1000000) | not)' >/dev/null 2>&1; then
-      printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_CODE_AUTO_COMPACT_WINDOW that is not a whole number of tokens from 100000 to 1000000 (Claude Code ignores a smaller one); it is dropped and the base window stands\n' "$frag_path" >&2
-      domain=$(printf '%s' "$domain" | jq -c 'del(.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)')
-    fi
-    if printf '%s' "$domain" | jq -e '(.env | type) == "object" and (.env | has("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"))' >/dev/null 2>&1; then
-      printf 'modify_settings.json: settings fragment %s declares env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE, a percent of the pinned auto-compact window; the key is dropped (set CLAUDE_CODE_AUTO_COMPACT_WINDOW instead)\n' "$frag_path" >&2
-      domain=$(printf '%s' "$domain" | jq -c 'del(.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)')
-    fi
-    # A deny value or a block that nobody can have meant (header, DENY VALUES THAT CANNOT BE MEANT) is
-    # dropped from the declared block, so the live one stands. Line 1: the dropped keys; line 2: the block.
-    if ! checked=$(printf '%s' "$domain" | jq -r '
-          def obj: type == "object";
-          def meant: type == "string"
-            and (gsub("^\\s+|\\s+$"; "") | . != "" and . != "null" and (contains("<no " + "value>") | not));
-          def texts: type == "array" and all(.[]; meant);
-          [ (("permissions", "sandbox") as $k
-             | if has($k) and (.[$k] | obj | not) then [$k] else empty end),
-            (("filesystem", "network") as $k
-             | if (.sandbox | obj) and (.sandbox | has($k)) and (.sandbox[$k] | obj | not)
-               then ["sandbox", $k] else empty end),
-            (("denyRead", "denyWrite") as $k
-             | if (.sandbox | obj) and (.sandbox.filesystem | obj) and (.sandbox.filesystem | has($k))
-                  and (.sandbox.filesystem[$k] | texts | not) then ["sandbox", "filesystem", $k] else empty end),
-            (if (.permissions | obj) and (.permissions | has("deny")) and (.permissions.deny | texts | not)
-             then ["permissions", "deny"] else empty end) ] as $bad
-          | ($bad | map(join(".")) | join(" ")), (delpaths($bad) | tojson)'); then
-      printf 'modify_settings.json: the deny values of settings fragment %s could not be checked; refusing the merge\n' "$frag_path" >&2
-      exit 1
-    fi
-    domain=${checked#*$'\n'}
-    dropped=$(printf '%s' "${checked%%$'\n'*}" | jq -Rsc 'split(" ")')
-    for key in ${checked%%$'\n'*}; do
-      case $key in
-        sandbox|sandbox.filesystem)
-          printf 'modify_settings.json: settings fragment %s declares %s, but not as an object; it is dropped and the live values under it are kept (leave the key out or declare an object; to remove a list of denies, declare [] at sandbox.filesystem.denyRead or sandbox.filesystem.denyWrite)\n' "$frag_path" "$key" >&2 ;;
-        permissions|sandbox.network)
-          printf 'modify_settings.json: settings fragment %s declares %s, but not as an object; it is dropped and the live values under it are kept (leave the key out or declare an object)\n' "$frag_path" "$key" >&2 ;;
-        *)
-          printf 'modify_settings.json: settings fragment %s declares %s as null, or not as a list of text entries (a blank entry, "null" and "<no %s>" do not count); it is dropped and the live denies are kept (correct the value; an empty list [] is what removes them)\n' "$frag_path" "$key" value >&2 ;;
-      esac
-    done
-  else
-    printf 'modify_settings.json: settings fragment %s failed or did not print exactly one JSON object; applying the base block, with the live grants, denies and hooks kept (a live hook of a program that the base hooks in the same event gives way to the base'"'"'s)\n' "$frag_path" >&2
-    unread=true
-    dropped='["sandbox"]'     # nothing is known of what it declares, so the live grant arrays join the base's
-  fi
-fi
-retired=$(jq -cn --argjson b "$base_retired" --argjson d "$retired" '$b + $d | unique') || retired=$base_retired
-
-# Every retired key, the base's and the fragment's, less any key a layer still declares.
-retired_env=$(jq -cn --argjson b "$retired_env" --argjson d "$domain_retired_env" \
-  --argjson base "$base" --argjson domain "$domain" '
-  def obj: if type == "object" then . else {} end;
-  ((($base.env | obj) + ($domain.env | obj)) | keys) as $declared
-  | ($b + $d) | unique | map(select(. as $k | $declared | index([$k]) | not))') \
-  || retired_env='["NX_SOCKET_DIR","CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]'
-
 # What the merge and the lines below ask of a hook (header, THE LIVE HOOKS OF A FRAGMENT THAT IS NOT READ).
 # A program is the first word of a command that is not a NAME=value assignment, by its last path part.
 hookdefs='
@@ -454,6 +533,19 @@ hookdefs='
   def without_retired($retired):
     only(((objects | .command | strings) // "") as $c | any($retired[]; . as $r | $c | contains($r)) | not);'
 
+# The merge, with the lines about live hooks that give way. Sets `merged` and `rc`.
+run_merge() {
+  local all_retired all_retired_env
+  all_retired=$(jq -cn --argjson b "$base_retired" --argjson d "$retired" '$b + $d | unique') || all_retired=$base_retired
+
+  # Every retired key, the base's and the fragment's, less any key a layer still declares.
+  all_retired_env=$(jq -cn --argjson b "$retired_env" --argjson d "$domain_retired_env" \
+    --argjson base "$base" --argjson domain "$domain" '
+    def obj: if type == "object" then . else {} end;
+    ((($base.env | obj) + ($domain.env | obj)) | keys) as $declared
+    | ($b + $d) | unique | map(select(. as $k | $declared | index([$k]) | not))') \
+    || all_retired_env=$retired_env
+
 # Each live hook that gives way and is not one of the base's own is named, by event and program only.
 if [ "$unread" = true ]; then
   printf '%s' "$live" | jq -r --argjson base "$base" "$hookdefs"'
@@ -470,7 +562,7 @@ fi
 
 # The merge is captured, with a sentinel so its trailing newline survives, and printed unchanged
 # after the env-change lines below; its exit status is the script's, as when it went straight out.
-merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$retired" --argjson ensure "$ensure" --argjson retiredEnv "$retired_env" --argjson grants "$grants" --argjson lockEntries "$lock_entries" --argjson lockActive "$lock_active" --argjson dropped "$dropped" --argjson unread "$unread" "$hookdefs"'
+merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$domain" --argjson retired "$all_retired" --argjson ensure "$ensure" --argjson retiredEnv "$all_retired_env" --argjson grants "$grants" --argjson lockEntries "$lock_entries" --argjson lockActive "$lock_active" --argjson dropped "$dropped" --argjson unread "$unread" --argjson hooksOff "$hooks_off" "$hookdefs"'
   def once: reduce .[] as $x ([]; if index([$x]) then . else . + [$x] end);
   def arr: if type == "array" then . else [] end;
   ($base.hooks // {}) as $bh | ($domain.hooks // {}) as $dh
@@ -506,6 +598,11 @@ merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$d
         + reduce ((($bh | keys_unsorted) + ($dh | keys_unsorted)) | unique[]) as $e ({};
             .[$e] = reduce (($bh[$e] // []) + ($dh[$e] // []))[] as $h ([]; if index([$h]) then . else . + [$h] end)))
     else . end
+  | if (.hooks | type) == "object" and ($hooksOff | length) > 0 then
+      .hooks |= (with_entries(if (.value | type) == "array"
+          then .value |= map(only(prog as $p | any($hooksOff[]; . == $p) | not)) else . end)
+        | with_entries(select(.value != [])))
+    else . end
   | if (.hooks | type) == "object" and ($retired | length) > 0 and $unread then
       .hooks |= (with_entries(if (.value | type) == "array" then .value |= map(without_retired($retired)) else . end)
         | with_entries(select(.value != [])))
@@ -516,10 +613,46 @@ merged=$(printf '%s' "$live" | jq -S --argjson base "$base" --argjson domain "$d
     else . end
   | if (.env | type) == "object" then .env |= with_entries(select(.key as $k | $retiredEnv | index([$k]) | not)) else . end
   | if ($ensure | length) > 0 then
-      .permissions.allow = reduce $ensure[] as $r ((.permissions.allow // []); if index([$r]) then . else . + [$r] end)
+      .permissions.allow = reduce $ensure[] as $r ((.permissions.allow | arr); if index([$r]) then . else . + [$r] end)
     else . end'; rc=$?; printf x; exit "$rc")
 rc=$?
 merged=${merged%x}
+}
+
+# The fragment's keys, at its top and in its declared block, without which the merge succeeds: names only.
+culprits() {
+  local path trimmed named=''
+  while IFS= read -r path; do
+    trimmed=$(printf '%s' "$out" | jq -c --argjson p "$path" 'delpaths([$p])') || continue
+    if read_fragment "$trimmed" >/dev/null 2>&1; then
+      run_merge >/dev/null 2>&1
+      [ "$rc" -ne 0 ] || named="$named${named:+, }$(printf '%s' "$path" | jq -r '.[-1] | gsub("[[:cntrl:]]"; "?")')"
+    fi
+  done < <(printf '%s' "$out" | jq -c '(keys_unsorted[] | select(. != "declared") | [.]),
+                                       (.declared // {} | keys_unsorted[] | ["declared", .])')
+  printf '%s' "$named"
+}
+
+# The fragment's merge, or else the merge without it (header, NO FRAGMENT CAN STOP THE MERGE).
+out=''; why=''
+if [ -f "$frag_path" ]; then
+  out=$(bash "$frag_path" 2>/dev/null) || out=''
+  if read_fragment "$out"; then
+    run_merge 2>/dev/null       # jq's own error would say nothing a person can act on
+    [ "$rc" -eq 0 ] || why='cannot be merged'
+  fi
+  if [ "$why" = 'cannot be merged' ]; then
+    named=$(culprits)
+    if [ -n "$named" ]; then why="can be merged only without $named"; else why='cannot be merged as a whole'; fi
+  fi
+  if [ -n "$why" ]; then
+    say_unread "$why"
+    unread_fragment
+    run_merge
+  fi
+else
+  run_merge
+fi
 
 # The env-change lines (header, A REMOVED ENV KEY LEAVES A BACKGROUND SESSION ONLY AFTER THE DAEMON
 # RESTARTS): each key the merge adds, removes or changes, by name and never by value. A failure here

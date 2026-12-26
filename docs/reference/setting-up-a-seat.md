@@ -129,3 +129,65 @@ The names, quotes and dates are made up.
 - **A dotfiles seat at work, as the limits in its line 4:** Read the public `dotfiles` repository to understand it,
   and to help with this machine's updates and upgrades. No seat on this machine writes it. If it needs a change,
   ask the director to tell Jeremy what and why.
+
+## Amending the setup
+
+Edit the private layer's source, never the deployed copy, then apply the layer. A running seat takes
+a change to its duties or to its record entry at its next start, so the director refreshes it. The
+names below are the skeleton's invented ones.
+
+### Change one seat's duties
+
+`widget-canonical` must run the tests before each report. Add this line to
+`dot_dotlocal/claude/seats/duties/widget-canonical.md`, which holds ten lines at most:
+
+```markdown
+- Run `make test` before you report work as done.
+```
+
+### Set a difference for every seat of a domain
+
+Put it in the layer's `dot_dotlocal/claude/CLAUDE.md`. Every session on the machine loads that file,
+unless `startFileImport` is `false`:
+
+```markdown
+- Where a text of the base says Jeremy, it means Alex.
+```
+
+A value of the fleet record that every seat shares, such as the model, goes in
+[`canonicalDefaults`](fleet-manifest.md#values-every-seat-shares-canonicaldefaults) instead.
+
+### Propose a change to the lines the base ships
+
+Don't edit the deployed `seat-lines.md`: the next apply overwrites it. Send whoever maintains the
+base one item, in the form [`reporting-feedback.md`](reporting-feedback.md) gives:
+
+- **The base item:** line 2 of the project seat's lines.
+- **The need:** each change lands through a reviewed pull request.
+- **What happened:** the line tells the seat to land without waiting for a yes.
+- **What I expected:** a way for a domain to require a review first.
+- **How often:** every change.
+- **The workaround:** a line in each project seat's duties file.
+- **The constraint:** machine policy.
+- **Seen or inferred:** seen.
+
+### Add, split or retire a seat
+
+The user decides this. Save the access of every seat before and after, and compare:
+
+```sh
+fleet-canonicals access --all --save before.json
+# change the record and apply the layer
+fleet-canonicals access --all --save after.json
+fleet-canonicals access --compare before.json after.json
+```
+
+- **Add:** declare the seat and write its duties file. Give it a first handoff (step 8 of
+  [Setting up a new machine](fleet-sessions.md#setting-up-a-new-machine)). The compare exits 1 and
+  names what it gained.
+- **Split:** move a repository, say `tools`, from one seat's `canonicalWrites` to a new seat's. Then
+  add the new seat as above.
+- **Retire:** first run `fleet-canonicals down atlas-builder` in a plain terminal, while the record
+  still declares it. Then delete its `canonical*` keys and its duties file. The compare shows
+  `SEAT GONE`. A program manager with no builder left is refused at its launch, so retire it too or
+  give it another builder.

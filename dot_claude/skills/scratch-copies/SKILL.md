@@ -31,7 +31,7 @@ mkdir -p "$big" && echo "$big"
 Without that variable the name can differ at each call, so use the printed path.
 
 - **Name it for the session's `/tmp` root** (`$CLAUDE_CODE_TMPDIR`, a `c-*` directory, when a launcher
-  set one): `claude-scratch-hook` removes exactly that folder when the session ends.
+  set one). Where hooks run, `claude-scratch-hook` removes exactly that folder when the session ends.
 - **Delete what you put in it when the result is recorded.** Subagents share it. Deleting under `~/.cache/agent-scratch/` is
   allowed where a guard restricts `rm`; the rest of `~/.cache` is not scratch and stays protected.
 - **Never put it anywhere else under `~/.cache`**: nothing cleans an arbitrary folder there, and an
@@ -64,8 +64,8 @@ pinned by every snapshot taken while it existed.
 
 ## Recipes
 
-The shared clone (inside a sandboxed session, 2026-12-06), worktree, `git archive`, manifest and
-prune recipes were run and checked; the pnpm row is
+The shared clone (inside a sandboxed session, 2026-12-06), `git archive` and manifest
+recipes were run and checked. The pnpm row is
 from pnpm's documented design, not measured here. Put each task's scratch in one directory so a single delete
 removes it: `work="$TMPDIR/<task-name>"`, or the folder your agent definition has you make.
 
@@ -93,21 +93,12 @@ removes it: `work="$TMPDIR/<task-name>"`, or the folder your agent definition ha
 - **Delete it once its result is recorded:** `rm -rf "$work"`. Nothing in the source repository
   records it, so there is nothing to prune.
 
-Outside a session, `git worktree add --detach "$work/wt" <commit>` also works; inside one it is
-refused, and a worktree leaves an entry in the repository that must be pruned (below). A subagent
-launched with `isolation: "worktree"` already has a worktree and can `git switch --detach <commit>`
-in it.
+A subagent launched with `isolation: "worktree"` already has a worktree and can
+`git switch --detach <commit>` in it.
 
-**Do not commit throwaway state just so a plain remove succeeds.** In a repository that requires
-signed commits, that is a signed commit for every experiment. Skipping hooks or signing to make it
-cheap is not acceptable either.
-
-**Removing a worktree:** a session can't run `git worktree remove` (the base grants no sandbox
-exclusion for it, and `claude-worktree-hook` refuses it); a real worktree's removal is the person's.
-For a scratch worktree, delete the directory (`rm -rf "$work"`) and then run `git worktree prune` in
-the repository. Deleting without pruning
-leaves a stale entry, shown as `prunable` in `git worktree list`, until a prune runs. That was
-measured, and `prune` was checked to work inside the Claude Code sandbox.
+**A worktree is not a scratch copy: leave it in place.** A session removes none, because a removal
+can start a program that the repository's config names. Once its work is proven elsewhere, delete
+only the ignored folders that a tool rebuilds (skill `working-in-worktrees`, "Removing it").
 
 **Sparse worktrees fail inside the Claude Code sandbox.** `git sparse-checkout set` in a linked
 worktree must write `extensions.worktreeConfig` into the main repository's `.git/config`. The
@@ -118,7 +109,7 @@ the sandbox it works, but it still changes the shared repository config, which i
 ## Finishing a task
 
 - `rm -rf "$work"` once the numbers, diffs or logs you needed are written down somewhere durable.
-  If it held a worktree, run `git worktree prune` in the repository afterwards.
+  If `$work` holds a worktree, delete the other items and leave the worktree.
 - If a parent agent may need to re-check your result, keep only the smallest thing that lets it do
   so (a manifest, a log, a report), say where it is, and say who deletes it. Where your agent definition
   says that a report names no scratch path, keep it in the folder your order names, and give its file name.

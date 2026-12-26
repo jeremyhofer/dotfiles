@@ -18,8 +18,8 @@ node_modules/
 # show in `git status` while it is live, and the apply ledger records the source as dirty. None is
 # real config. No trailing slashes: a placeholder is not a directory even where the real path is.
 # Check a change with `git check-ignore -v <path>`. The cost: an ignored placeholder passes
-# `git worktree remove`'s clean check, so a removal must never run sandboxed: a session removes no
-# worktree, the person does, in their own terminal (skill `working-in-worktrees`); a real file later added at one of these paths needs `git add -f`.
+# `git worktree remove`'s clean check, so that check does not show a real file at one of these paths. A
+# session removes no worktree (skill `working-in-worktrees`). A real file later added at one of these paths needs `git add -f`.
 # DELETE WHEN the sandbox stops creating placeholders for paths that do not exist.
 /.claude/agents
 /.claude/commands

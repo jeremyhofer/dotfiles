@@ -50,10 +50,8 @@ sp = _load()
 
 
 def _plain_copy():
-    """The tool, started without `uv run --script`: a copy whose first line (the shebang) names the
-    Python this suite runs on. That is 3.15 or later, and the tool needs only the standard library,
-    so it runs. A launch through the real shebang is one uv process plus one interpreter; this is
-    one interpreter. Only line 1 differs, so behavior and line numbers are the tool's own; the tool
+    """The tool, as a copy whose first line (the shebang) names the Python this suite runs on, not
+    the system's. The tool needs only the standard library, so it runs. Only line 1 differs, so behavior and line numbers are the tool's own; the tool
     never reads its own path except to hand it to a case script as $SEAM_PROBE, and a case script
     then starts the copy too. `test_the_real_shebang_runs_the_tool` is the one test that starts the
     tool through its own shebang, so that entry stays covered. Each pytest-xdist worker makes its own.

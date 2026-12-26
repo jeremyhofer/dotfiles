@@ -12,6 +12,10 @@ placeholder · **2** precondition error (usually: no overlay source at all — s
 Running it is the easy part. This skill is about **what to do with each finding**, which the tool
 deliberately does not tell you, because the answer is per-domain.
 
+The doctor checks that the pieces are there. To see that the base reads a configuration point on this
+machine, run its check: "Seeing each point at work" in `docs/reference/private-layer.md`, in the
+base checkout.
+
 ## The tier model — it tells you WHERE a fix comes from
 
 | Tier | What it is | How it gets fixed |
@@ -20,7 +24,7 @@ deliberately does not tell you, because the answer is per-domain.
 | **B** | **Private vocabulary**, authored per-domain | Author it from **THIS domain's own** vault/records |
 | **C** | Domain-specific config (role packages, ssh hosts, repo manifest, bootstrap stages) | Author for this machine/domain |
 | **H** | Leak-guard | **Optional and home-only by design.** Reported, never enforced — its absence is not a failure |
-| **T** | A **trigger** for each input the layer ships to a base mechanism (manifest → worktrunk config, settings fragment → merge, skill list → install) | Copy the `run_onchange_` example from `overlay-skeleton/`, keep the `include` line for each input you ship. A trigger that exists but does not hash its input is reported too: it fails exactly as silently |
+| **T** | A **trigger** for each input the layer ships to a base mechanism (manifest → worktrunk config, settings fragment → merge, skill list → install) | Copy the `run_onchange_` example from `overlay-skeleton/`, keep the `include` line for each input you ship. A trigger that exists but does not hash its input is reported too: it fails exactly as silently. So is one that includes a file the layer lacks, which stops the apply: delete that line or add the file. That check leaves alone an include inside an `if`, `with` or `range` block. It also leaves a path built from data, and a template that `.chezmoiignore` keeps from deploying |
 
 Only required A/B/C/T pieces gate the exit code. Two triggers are **opt-in** and never required: the
 plugin installer (only where the settings fragment declares plugins) and the commit gate for the
@@ -49,9 +53,10 @@ An honest MISSING is a correct result.
 
 ## Conditional checks — a pass can depend on your own config
 
-Some requirements only apply if this domain does the thing. The signing-key preload is required only
-where the identity actually signs (`gpgsign = true`); the identity file must additionally carry a
-`signingkey`, so a gitconfig without one reads as incomplete even though the file exists.
+Some requirements only apply if this domain does the thing. The signing-key loader, `ensure-keys`, is
+required, filled, only where the identity signs (`gpgsign = true`). What it must do:
+`docs/reference/private-layer.md`, "The signing key: `ensure-keys`". The identity file must carry a
+`signingkey`, with `gpgsign = true` or `false`: without one it reads as incomplete.
 
 So a check that passed on one machine may legitimately fail on another with different config. Read
 the finding, not just the exit code.

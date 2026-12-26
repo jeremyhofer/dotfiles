@@ -96,7 +96,7 @@ every turn of a background session. Update the tracker before the commit.
 
    **Then audit what this session made and leaves behind:** each worktree, pushed branch and scratch
    tree outside its temporary root. Remove each branch and scratch tree once the work that needed it has
-   landed, in this sitting. A session can't remove a worktree: hand the removal over, as
+   landed, in this sitting. A session removes no worktree: finish each one as
    `references/handoff-details.md` says. Record one you keep or cannot remove in the tracker entry with the reason. Commands and
    the watch rule: `references/handoff-details.md`.
 

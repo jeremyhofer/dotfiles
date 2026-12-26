@@ -38,6 +38,7 @@ MANAGER = """#!/bin/sh
 tok=no; [ -n "$EXAMPLE_TOKEN" ] && tok=yes
 other=no; [ -n "$OTHER_TOKEN" ] && other=yes
 printf '%s %s|env=%s|tok=%s|other=%s|by=%s\\n' "${{0##*/}}" "$*" "$MISE_ENV" "$tok" "$other" "{by}" >> "{log}"
+printf '%s\\n' "${{NX_SKIP_NATIVE_FILE_CACHE-unset}}" >> "{log}.nx"
 exit ${{MANAGER_EXIT:-0}}
 """
 
@@ -189,6 +190,17 @@ def test_a_match_installs_through_the_shim_with_the_environment(case, lockfile, 
     rc, err = case.run()
     assert (rc, err) == (0, f"wt-bootstrap: {cmd} with mise environment example\n")
     assert case.calls() == [line(cmd, env="example", by="shim")]
+
+
+# Without the variable, Nx's post-install script leaves a copy of its compiled file in /tmp.
+@pytest.mark.parametrize("lockfile,cmd", MANAGERS)
+def test_an_install_through_the_shim_is_told_to_keep_no_copy_of_nx(case, lockfile, cmd):
+    case.configure()
+    case.stand_ins(cmd.split()[0])
+    case.lock(lockfile, text=f'"https://{HOST}/x"\n')
+    case.run(extra={"NX_SKIP_NATIVE_FILE_CACHE": "false"})
+    assert case.calls() == [line(cmd, env="example", by="shim")]
+    assert Path(f"{case.log}.nx").read_text().splitlines() == ["true"]
 
 
 def test_only_the_matching_install_gets_the_environment(case):

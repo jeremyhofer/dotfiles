@@ -304,9 +304,14 @@ base also keeps the fnm and direnv hooks as a fallback for a machine that hasn't
 
 ## 8. Python over shell for tools
 
-New tools are Python, standard library only or a single-file `uv run --script` with exact pinned
-dependencies. [`tests/test-no-new-shell.py`](../../tests/test-no-new-shell.py) refuses any new shell
-script, and the allowlist of existing ones only shrinks. It's at 103 today, down from 127 at the end
+New tools are Python, standard library only. A test suite may be a single-file `uv run --script`
+with exact pinned dependencies. A deployed tool does not start through `uv`. Its environment would
+come from `uv`'s cache, which a sandboxed session can write. A file planted there would run outside
+the sandbox. Nine tools that did now start with `#!/usr/bin/python3 -I`: the system's Python, named
+by its path, in isolated mode. That does not protect against a caller who controls the tool's
+environment. Where that Python is too old to read TOML, those that need it hand
+over once to the Python 3.15 that mise installed.
+[`tests/test-no-new-shell.py`](../../tests/test-no-new-shell.py) refuses any new shell script, and the allowlist of existing ones only shrinks. It's at 103 today, down from 127 at the end
 of November. Bootstrap steps that run before Python exists and thin wrappers that only exec another
 program stay shell.
 
@@ -486,8 +491,9 @@ given.
 
 What it costs:
 
-1. Deleting a checkout deletes every worktree nested in it, unpushed work included. Worktrees go
-   through `wt remove`, never `rm`.
+1. Deleting a checkout deletes every worktree nested in it, unpushed work included. Never
+   delete a worktree's directory by hand. A finished worktree stays, because a removal can start a
+   program that the repository names.
 2. The worktree directory has to be in the repo's `.gitignore`, or tools that walk the tree meet a
    second copy of the repo. Nx fails to load its plugins.
 3. `chezmoi data` and `chezmoi execute-template` read `.chezmoidata` in every directory under the

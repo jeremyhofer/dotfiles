@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""worktree-removable -- which linked worktrees of a repository may be removed, and the command for each.
+"""worktree-removable -- which linked worktrees of a repository may be removed, and why each other one stays.
 
     worktree-removable [REPO...]    each REPO (default: the repository of the current directory)
+
+It prints NO REMOVAL COMMAND. Every form of removal (`git worktree remove`, `wt remove`) first reads the
+worktree's status with the repository's own config, and can start a filter that the config names. No option
+turns filters off, and a form that forces a removal is never offered. The list says which worktrees the
+rules below would allow to go.
 
 Read-only: it removes nothing, fetches nothing, contacts no remote and writes nothing (it runs git
 with GIT_OPTIONAL_LOCKS=0, so a status does not rewrite an index).
@@ -12,14 +17,13 @@ A linked worktree may be removed when all of these hold. In a doubtful case it i
     (`git worktree lock`, which Claude Code also uses on the worktrees it locks);
   - no other worktree is on its branch;
   - it contains no other worktree, and no rebase, bisect, merge, cherry-pick or revert is under way;
-  - its tree is clean: `git status` shows no staged, unstaged or untracked entry, an untracked
-    sandbox placeholder aside (the rule `land` applies: a device file of any name, or an empty
-    unwritable file under a name a Claude Code sandbox masks);
+  - its tree is clean: there is no staged, unstaged or untracked entry, an untracked sandbox
+    placeholder aside (the rule `land` applies: a device file of any name, or an empty unwritable
+    file under a name a Claude Code sandbox masks);
   - no file in it is marked so that `git status` passes over its edits: none is marked
     assume-unchanged, and none marked skip-worktree is there (a sparse checkout leaves such files out,
-    which is no hindrance). Known limit: a submodule that Git is told to ignore (`ignore` in
-    .gitmodules or the configuration, `diff.ignoreSubmodules`) can hold edits, new commits or untracked
-    files that neither this rule nor the one above sees;
+    which is no hindrance);
+  - its index holds no submodule, whose files the reading above does not look into;
   - it holds no ignored file or folder, which its removal would delete unseen, other than what is
     always rebuilt: node_modules, .nx, __pycache__, .pytest_cache, .ruff_cache and .mypy_cache. An
     ignored folder with no file in it, at any depth, is no hindrance;
@@ -42,11 +46,18 @@ A linked worktree may be removed when all of these hold. In a doubtful case it i
     lacks, as a commit made while detached does; a rebase's entries are passed over. A worktree
     whose HEAD reflog is missing or cannot be read is kept.
 
+How it asks. It runs git on a repository only to read its folders, refs and worktree list (rev-parse,
+symbolic-ref, for-each-ref, worktree list), with no lazy fetch. Everything else goes through `repo-read`,
+installed beside it: git runs from a folder of its own, and reads no config, hook or filter of the
+repository. So settings such as core.autocrlf or a filter such as Git LFS are not applied, and a file that
+needs them reads as changed. Reflogs are read from their files. Where `repo-read` cannot answer, as for a
+bare container or a reftable repository, the worktree is kept and the reason says so.
+
 Never listed, though the work landed: a branch rebased through a conflict and then fast-forwarded
 by something other than `land`; a worktree added for a branch after its last commit, unless `land`
 then recorded it; a branch made from commits that already existed, or whose reflog
 expired, unless `land` recorded it and the reflog remains; a branch or path holding characters that
-a command cannot carry. A worktree whose directory is gone is kept, and so is one that holds the
+a command cannot carry. A worktree whose folder is gone or was moved is kept, and so is one that holds the
 default branch, and one the tool cannot judge, with the error.
 
 Processes. On Linux it reads /proc/<pid>/cwd, exe, fd and maps. On macOS it runs `lsof`. It sees
@@ -60,11 +71,8 @@ terminal. That is not a sign that there is nothing to remove. It can see them on
 first process namespace, so a container cannot; on macOS only outside a sandbox.
 
 Output, for each REPO: one line naming it, then for each removable worktree its path, its branch
-and why its work is on the default branch, and on the next line the removal command for the user's
-terminal, run from REPO as a command of its own (a session does not run it: the base grants no
-sandbox exclusion for a removal, and claude-worktree-hook refuses one; a session hands these lines
-to the seat it reports to): `wt remove --no-hooks --foreground <branch>`, or `git worktree remove
-<path>` for a worktree with no branch. Under the command, where removing the branch loses commits
+and why its work is on the default branch, and on the next line that there is no command for it, with
+the reason. Under that, where removing the branch loses commits
 that no branch, tag or remote holds, such as one reset away or amended: "its reflog alone holds N
 commits, lost with the branch" and their short ids. Then one line per kept worktree with the reason, and a count.
 
@@ -73,6 +81,8 @@ repository. The default branch is origin's HEAD where it is set, else `main`.
 """
 import collections
 import ctypes
+import importlib.machinery
+import importlib.util
 import os
 import queue
 import re
@@ -83,7 +93,6 @@ import subprocess
 import sys
 import threading
 import time
-from functools import partial
 
 GIT = os.environ.get("WORKTREE_REMOVABLE_GIT", "git")
 
@@ -127,23 +136,19 @@ class NotARepo(Exception):
     pass
 
 
-def git_bytes(where, *args, data=b""):
+def git(where, *args):
+    """Run git on the repository itself, for what starts no program that its config names: its folders,
+    refs and worktree list. Output is read as bytes that may not be UTF-8, with no newline translation."""
     env = {k: v for k, v in os.environ.items() if k not in MISDIRECTING}
-    return subprocess.run([GIT, "-C", where, *args], capture_output=True, input=data,
-                          env={**env, **JUDGING, "GIT_OPTIONAL_LOCKS": "0"})
-
-
-def git(where, *args, data=b""):
-    """Run git, reading its output as bytes that may not be UTF-8, with no newline translation:
-    a commit subject or a path can hold anything."""
-    r = git_bytes(where, *args, data=data)
+    r = subprocess.run([GIT, "-C", where, *args], capture_output=True, stdin=subprocess.DEVNULL,
+                       env={**env, **JUDGING, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"})
     r.stdout = r.stdout.decode("utf-8", "surrogateescape")
     r.stderr = r.stderr.decode("utf-8", "replace")
     return r
 
 
-def out(where, *args):
-    r = git(where, *args)
+def said(r):
+    """What a `git` that succeeded wrote, without the last newline; "" when it failed."""
     return r.stdout.rstrip("\n") if r.returncode == 0 else ""
 
 
@@ -165,35 +170,64 @@ def placeholder(root, name):
     return stat.S_ISREG(st.st_mode) and st.st_size == 0 and not st.st_mode & 0o222
 
 
-def dirty(path):
-    """The entries that keep `path` from being its HEAD's tree, placeholders aside; None when git
-    cannot read it."""
-    r = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
-    if r.returncode != 0:
-        return None
-    found = []
-    for entry in r.stdout.split("\0"):
-        if not entry:
-            continue
-        code, name = entry[:2], entry[3:]
-        if code != "??" or not placeholder(path, name):
-            found.append(name)
-    return found
+# Everything that could start a program the repository names is asked through repo-read, installed beside
+# this file. git-branch-gone loads this file for its rule alone, so repo-read is loaded only when asked.
+RULE_LIMIT = 120  # seconds for one git command, as repo-read's own default
+_repo_read = None
 
 
-def overlooked(path):
-    """The files of `path` that `git status` is told not to look at and that may hold an edit: each
-    one marked assume-unchanged, and each marked skip-worktree that is there (a sparse checkout
-    leaves those it marks out). None when git cannot say."""
-    r = git(path, "ls-files", "-v", "-z")
-    if r.returncode != 0:
+def repo_read():
+    global _repo_read
+    if _repo_read is None:
+        here = os.path.dirname(os.path.realpath(__file__))
+        for name in ("repo-read", "executable_repo-read"):
+            path = os.path.join(here, name)
+            if os.path.isfile(path):
+                break
+        else:
+            raise SystemExit(f"worktree-removable: repo-read is not installed beside it, in {here}; apply "
+                             "the dotfiles and run it again")
+        loader = importlib.machinery.SourceFileLoader("repo_read", path)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        # no __pycache__ beside the tool: run from a checkout it would be an ignored file in that checkout
+        wrote, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            loader.exec_module(mod)
+        finally:
+            sys.dont_write_bytecode = wrote
+        _repo_read = mod
+    return _repo_read
+
+
+def runner(reader):
+    """`reader`'s git, in the shape the rule functions take: run(*args, data=b"")."""
+    # the rule names paths with pathspec magic, which repo-read otherwise takes as part of the name
+    reader.own_env["GIT_LITERAL_PATHSPECS"] = "0"
+
+    def run(*args, data=b""):
+        try:
+            code, got = reader.git(*args, codes=range(256), data=data)
+        except repo_read().Problem as e:
+            return subprocess.CompletedProcess(args, 128, b"", str(e).encode("utf-8", "replace"))
+        return subprocess.CompletedProcess(args, code, got, b"")
+
+    return run
+
+
+def reflog(reader, ref):
+    """[(sha, subject, unix time)] of `ref`, newest first; empty when it has none, and None when it cannot
+    be read. A caller takes neither for "it holds nothing"."""
+    try:
+        return repo_read().read_reflog(reader, ref)
+    except repo_read().Problem:
         return None
-    found = []
-    for entry in r.stdout.split("\0"):
-        tag, name = entry[:1], entry[2:]
-        if tag.islower() or (tag == "S" and os.path.lexists(os.path.join(path, name))):
-            found.append(name)
-    return found
+
+
+def dirty(path, reader):
+    """The entries that keep `path` from being its HEAD's tree, placeholders aside."""
+    entries = repo_read().status_entries(reader, "all", "--no-renames")
+    return [name for code, name in ((c, os.fsdecode(p)) for c, p in entries)
+            if code != b"??" or not placeholder(path, name)]
 
 
 def holds_no_file(folder):
@@ -217,18 +251,12 @@ def empty_folder(folder):
         return False
 
 
-def ignored(path):
-    """The ignored files and folders of `path` that nothing is known to rebuild; None when git cannot
-    say. A folder that an ignore pattern names is one entry."""
-    r = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching",
-            "--no-renames")
-    if r.returncode != 0:
-        return None
+def ignored(path, reader):
+    """The ignored files and folders of `path` that nothing is known to rebuild. A folder that an ignore
+    pattern names is one entry."""
     found = []
-    for entry in r.stdout.split("\0"):
-        if not entry.startswith("!! "):
-            continue
-        name = entry[3:]
+    for raw in repo_read().ignored_entries(reader):
+        name = os.fsdecode(raw)
         parts = name.split("/")
         folders = parts if os.path.islink(os.path.join(path, name)) else parts[:-1]
         if any(part in ALWAYS_REBUILT for part in folders) or placeholder(path, name):
@@ -272,12 +300,12 @@ def worktrees(repo):
 
 
 def default_branch(repo):
-    ref = out(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    ref = said(git(repo, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"))
     return ref.rsplit("/", 1)[-1] if ref else "main"
 
 
-def ancestor(repo, a, b):
-    return git(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
+def ancestor(run, a, b):
+    return run("merge-base", "--is-ancestor", a, b).returncode == 0
 
 
 def seatbelt():
@@ -610,27 +638,26 @@ def picked(run, ref, head):
     return r.returncode == 0 and same_text(run, ref, head, text(r).split())
 
 
-def on_default(repo, wt, targets):
-    """Why its work is on the default branch, or None."""
+def on_default(run, wt, targets):
+    """Why its work is on the default branch, or None. `targets` holds commit ids."""
     head = wt["head"]
     for name, ref in targets:
-        if ancestor(repo, head, ref):
+        if ancestor(run, head, ref):
             return f"landed: in {name}"
     for name, ref in targets:
         if not wt["branch"]:
             break
-        # the commit, not the branch's short name: a tag of that name would be read first
-        if picked(partial(git_bytes, repo), ref, head):
+        if picked(run, ref, head):
             return f"landed: every commit already in {name}"
     return None
 
 
-def not_on_default(repo, branch, head, targets):
+def not_on_default(repo, run, branch, head, targets):
     target = targets[0][0]
     why = f"its work is not on {target}"
     refs = [ref for _, ref in targets]
-    r = git(repo, "rev-list", "--merges", head, "--not", *refs, "--")
-    merges = r.stdout.split() if r.returncode == 0 else None
+    r = run("rev-list", "--merges", head, "--not", *refs, "--")
+    merges = text(r).split() if r.returncode == 0 else None
     if merges is None:
         why += "; whether it has a merge commit of its own could not be read"
     elif merges:
@@ -639,35 +666,24 @@ def not_on_default(repo, branch, head, targets):
         return why
     if merges == []:
         why += " (it may have been squashed there from several commits)"
-    refs = out(repo, "for-each-ref", "--format=%(refname)", "refs/remotes").split("\n")
+    refs = said(git(repo, "for-each-ref", "--format=%(refname)", "refs/remotes")).split("\n")
     if any(ref.split("/", 3)[3:] == [branch] for ref in refs):
         why += "; it is pushed to a remote, which does not count"
     return why
-
-
-def reflog(where, ref):
-    """[(sha, subject, unix time)] of `ref`, newest first; empty when it has none, and None when git
-    cannot read it. A caller takes neither for "it holds nothing"."""
-    r = git(where, "log", "-g", "-z", "--date=unix", "--format=%H%x00%gs%x00%gd", ref, "--")
-    if r.returncode != 0:
-        return None
-    fields = r.stdout.rstrip("\n").split("\0")
-    return [(sha, subject, int(when.rsplit("@{", 1)[1].rstrip("}")))
-            for sha, subject, when in zip(fields[0::3], fields[1::3], fields[2::3])]
 
 
 def makes_a_commit(subject):
     return subject.startswith(("commit", "cherry-pick", "revert", "am:", "rebase (pick)"))
 
 
-def on_history(repo, sha, ref):
+def on_history(repo, run, sha, ref):
     """Does `ref` hold commit `sha`, by hash or by patch id? A merge commit only by hash."""
-    if ancestor(repo, sha, ref):
+    if ancestor(run, sha, ref):
         return True
     if git(repo, "rev-parse", "--verify", "--quiet", f"{sha}^2").returncode == 0:
         return False
-    return (out(repo, "cherry", ref, sha, f"{sha}~1").startswith("-")
-            and same_text(partial(git_bytes, repo), ref, sha, [sha]))
+    r = run("cherry", ref, sha, f"{sha}~1")
+    return r.returncode == 0 and r.stdout.startswith(b"-") and same_text(run, ref, sha, [sha])
 
 
 def open_record(common):
@@ -698,36 +714,22 @@ def recorded_by_land(common, branch, head, since):
     return False
 
 
-def head_log_read(path):
-    """Is there a HEAD reflog of the worktree at `path` that can be read? `git log -g HEAD` does not
-    say: without one it answers from another ref's."""
-    gitdir = out(path, "rev-parse", "--absolute-git-dir")
-    try:
-        with open(os.path.join(gitdir, "logs", "HEAD"), "rb") as f:
-            return bool(f.read(1))
-    except FileNotFoundError:
-        # the reftable format keeps no such file
-        return (out(path, "rev-parse", "--show-ref-format") == "reftable"
-                and git(path, "reflog", "exists", "HEAD").returncode == 0)
-    except OSError:
-        return False
-
-
-def made(wt):
+def made(wt, reader):
     """When the worktree was made: the oldest entry of its HEAD reflog, else its `.git` file."""
-    log = reflog(wt["path"], "HEAD")
+    log = reflog(reader, "HEAD")
     return log[-1][2] if log else int(os.path.getmtime(os.path.join(wt["path"], ".git")))
 
 
-def own_commit(repo, common, branch, head, since):
+def own_commit(repo, common, reader, branch, head, since):
     """Has the branch a commit of its own, made or landed since `since`, when its worktree was made?
     A new branch and one that was fast-forwarded into the default branch look the same in the graph,
     so this asks the reflog and `land`'s record. Creating or resetting the branch starts it over:
     what is older may be another branch's of the same name. git writes no entry for a reset to the
     commit the branch is on, so a commit older than the worktree does not count either."""
-    log = reflog(repo, f"refs/heads/{branch}")
+    log = reflog(reader, f"refs/heads/{branch}")
     if not log:
         return False
+    run = runner(reader)
     start = len(log) - 1
     for i, (sha, subject, _) in enumerate(log):
         moved = i == len(log) - 1 or log[i + 1][0] != sha
@@ -737,46 +739,55 @@ def own_commit(repo, common, branch, head, since):
     # a record must be later than the creation or reset, and no older than the worktree
     if recorded_by_land(common, branch, head, max(log[start][2], since - 1)):
         return True
-    return any(makes_a_commit(subject) and when >= since and on_history(repo, sha, head)
+    return any(makes_a_commit(subject) and when >= since and on_history(repo, run, sha, head)
                for sha, subject, when in log[:start + 1])
 
 
-def left_detached(repo, wt, targets):
+def left_detached(repo, reader, targets):
     """A commit of a branch worktree's HEAD reflog that would go with it: in no branch's reflog, as
     one made while detached is, and not on the default branch. A rebase's own entries are passed
     over: what it writes on the way is rewritten. Returns the sha, or None."""
-    known = set(out(repo, "log", "-g", "--format=%H", "--branches", "--").split())
-    for sha, subject, _ in reflog(wt["path"], "HEAD") or ():
+    branches = said(git(repo, "for-each-ref", "--format=%(refname)", "refs/heads")).split("\n")
+    known = {sha for ref in branches if ref for sha, _, _ in reflog(reader, ref) or ()}
+    run = runner(reader)
+    for sha, subject, _ in reflog(reader, "HEAD") or ():
         step = subject.split(":", 1)[0]
         if step.startswith("rebase") or (step.startswith("pull") and step.endswith(")")):
             continue
-        if sha not in known and not any(on_history(repo, sha, ref) for _, ref in targets):
+        if sha not in known and not any(on_history(repo, run, sha, ref) for _, ref in targets):
             return sha
     return None
 
 
-def detached_doubt(repo, wt, targets):
+def detached_doubt(repo, reader, targets):
     """(why a detached worktree is kept or None, whether that is for want of a commit of its own).
     Its HEAD reflog goes with it, so a commit named only there would be lost."""
-    log = reflog(wt["path"], "HEAD")
-    if not log or not head_log_read(wt["path"]):
+    log = reflog(reader, "HEAD")
+    if not log:
         return "its HEAD reflog is missing or cannot be read", False
     if not any(makes_a_commit(subject) for _, subject, _ in log):
         return "no commit of its own seen in its HEAD reflog", True
+    run = runner(reader)
     for sha in dict.fromkeys(sha for sha, _, _ in log):
-        if not any(on_history(repo, sha, ref) for _, ref in targets):
+        if not any(on_history(repo, run, sha, ref) for _, ref in targets):
             return f"its reflog holds a commit that is not on {targets[0][0]}: {sha[:12]}", False
     return None, False
 
 
-def only_in_reflog(repo, branch):
+def only_in_reflog(repo, reader, branch):
     """The commits that the branch's reflog holds and no ref does, so that removing the branch loses
     them; None when git cannot say."""
-    log = reflog(repo, f"refs/heads/{branch}")
+    log = reflog(reader, f"refs/heads/{branch}")
     if not log:
         return None
-    r = git(repo, "rev-list", *dict.fromkeys(sha for sha, _, _ in log), "--not", "--all", "--")
-    return r.stdout.split() if r.returncode == 0 else None
+    # what `rev-list --all` leaves out: every ref, and every worktree's HEAD
+    refs = git(repo, "for-each-ref", "--format=%(objectname)")
+    if refs.returncode != 0:
+        return None
+    held = refs.stdout.split() + [wt["head"] for wt in worktrees(repo) if wt["head"].strip("0")]
+    lines = [*dict.fromkeys(sha for sha, _, _ in log), *dict.fromkeys("^" + sha for sha in held)]
+    r = runner(reader)("rev-list", "--stdin", data="".join(line + "\n" for line in lines).encode())
+    return text(r).split() if r.returncode == 0 else None
 
 
 UNDER_WAY = (("rebase-merge", "a rebase"), ("rebase-apply", "a rebase or `git am`"),
@@ -803,7 +814,7 @@ def age(path):
 def judge(repo, common, wt, target, targets, others, entries):
     """(verdict, reason) for one worktree: "removable", "kept", or "new" (kept: no commit yet)."""
     if wt["prunable"] or not os.path.isdir(wt["path"]):
-        return "kept", "its directory is gone (`git worktree prune` clears the entry)"
+        return "kept", "its folder is gone or was moved"
     if wt["branch"] == target:
         return "kept", "holds the default branch"
     if wt.get("shared"):
@@ -820,50 +831,54 @@ def judge(repo, common, wt, target, targets, others, entries):
     used = user_of(wt["path"], entries)
     if used:
         return "kept", used
-    gitdir = out(wt["path"], "rev-parse", "--absolute-git-dir")
-    if not gitdir:
-        return "kept", "git cannot read its status"
-    what = under_way(gitdir)
+    try:
+        with repo_read().Reader(wt["path"], RULE_LIMIT) as reader:
+            return judge_content(repo, common, wt, target, targets, entries, reader)
+    except repo_read().Problem as e:
+        return "kept", f"repo-read cannot answer for it: {e}"
+
+
+def judge_content(repo, common, wt, target, targets, entries, reader):
+    """`judge`, from where the worktree's content and history are read."""
+    what = under_way(reader.dir)
     if what:
         return "kept", f"in the middle of {what}"
-    d = dirty(wt["path"])
-    if d is None:
-        return "kept", "git cannot read its status"
+    d = dirty(wt["path"], reader)
     if d:
         more = f" and {len(d) - 3} more" if len(d) > 3 else ""
         return "kept", "not clean: " + ", ".join(d[:3]) + more
-    hidden = overlooked(wt["path"])
-    if hidden is None:
-        return "kept", "git cannot list its files"
+    hidden = [os.fsdecode(p) for p in repo_read().flagged(reader)]
     if hidden:
         return "kept", "holds files that git status overlooks, which may be edited: " + listed(hidden)
-    why = on_default(repo, wt, targets)
+    run = runner(reader)
+    why = on_default(run, wt, targets)
     if why is None:
-        return "kept", not_on_default(repo, wt["branch"], wt["head"], targets)
+        return "kept", not_on_default(repo, run, wt["branch"], wt["head"], targets)
     if wt["branch"]:
-        if not own_commit(repo, common, wt["branch"], wt["head"], made(wt)):
+        if not own_commit(repo, common, reader, wt["branch"], wt["head"], made(wt, reader)):
             return "new", ("no commit of its own seen in its reflog or in land's record since the "
                            f"worktree was made; {age(wt['path'])}")
-        if not head_log_read(wt["path"]) or not reflog(wt["path"], "HEAD"):
+        if not reflog(reader, "HEAD"):
             return "kept", "its HEAD reflog is missing or cannot be read"
-        stray = left_detached(repo, wt, targets)
+        stray = left_detached(repo, reader, targets)
         if stray:
             return "kept", (f"its HEAD reflog holds a commit that no branch's reflog has and "
                             f"{target} lacks: {stray[:12]}")
     else:
-        doubt, unused = detached_doubt(repo, wt, targets)
+        doubt, unused = detached_doubt(repo, reader, targets)
         if doubt:
             return ("new", f"{doubt}; {age(wt['path'])}") if unused else ("kept", doubt)
-    unseen = ignored(wt["path"])
-    if unseen is None:
-        return "kept", "git cannot list its ignored files"
+    held = [os.fsdecode(p) for p in repo_read().submodules(reader)]
+    if held:
+        return "kept", "holds a submodule, whose files are not looked at: " + listed([shown(p) for p in held])
+    unseen = ignored(wt["path"], reader)
     if unseen:
         return "kept", "holds ignored files, which its removal would delete: " + ", ".join(map(shown, unseen))
     used = user_of(wt["path"], entries, by_identity=True)
     if used:
         return "kept", used
     if wt["branch"]:
-        lost = only_in_reflog(repo, wt["branch"])
+        lost = only_in_reflog(repo, reader, wt["branch"])
         if lost is None:
             return "kept", "git cannot say which commits only its branch's reflog holds"
         wt["lost"] = lost
@@ -875,10 +890,10 @@ def assess(repo, common):
     reason), `new` the kept ones with no commit yet; `partial` says why processes could not all be
     seen, or None; `unchecked` lists the worktrees that this alone kept."""
     target = default_branch(repo)
-    # full ref names: a tag called like a branch would be read before it
-    targets = [(name, ref) for name, ref in ((target, f"refs/heads/{target}"),
-                                             (f"origin/{target}", f"refs/remotes/origin/{target}"))
-               if git(repo, "rev-parse", "--verify", "--quiet", ref).returncode == 0]
+    # full ref names: a tag called like a branch would be read before it. From here on, ids.
+    targets = [(name, commit) for name, commit in (
+        (name, said(git(repo, "rev-parse", "--verify", "--quiet", ref))) for name, ref in
+        ((target, f"refs/heads/{target}"), (f"origin/{target}", f"refs/remotes/origin/{target}"))) if commit]
     found = worktrees(repo)
     entries, partial = processes()
     lists = {"removable": [], "kept": [], "new": []}
@@ -900,10 +915,21 @@ def assess(repo, common):
     return lists["removable"], lists["kept"], lists["new"], partial, unchecked
 
 
-def removal(wt):
-    if wt["branch"]:
-        return f"wt remove --no-hooks --foreground {shlex.quote(wt['branch'])}"
-    return f"git worktree remove {shlex.quote(wt['path'])}"
+# Why no removal command is printed. Each form reads the worktree's status with the repository's config,
+# where a filter can be named at any moment after this run; no option turns filters off.
+NO_COMMAND = "no command: a removal here could start a filter that this repository can name"
+
+
+def top_folder(given):
+    """The folder at or above `given` that has a .git, or "". Not git's own answer, which a config can move."""
+    path = os.path.realpath(given)
+    while os.path.isdir(path):
+        if os.path.lexists(os.path.join(path, ".git")):
+            return path
+        if os.path.dirname(path) == path:
+            break
+        path = os.path.dirname(path)
+    return ""
 
 
 def main(argv):
@@ -913,6 +939,7 @@ def main(argv):
     if any(a.startswith("-") for a in argv):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
+    repo_read()  # a half-done apply stops here, before any line
     repos = argv or ["."]
     status = 0
     sys.stdout.reconfigure(errors="backslashreplace")
@@ -920,12 +947,12 @@ def main(argv):
         print("WORKTREE_REMOVABLE_VIEW=whole overrides the check for hidden processes, a test "
               "setting: do not hand this list on")
     for given in repos:
-        root = out(given, "rev-parse", "--show-toplevel") if os.path.isdir(given) else ""
-        if not root:
+        root = top_folder(given) if os.path.isdir(given) else ""
+        common = said(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) if root else ""
+        if not common:
             print(f"worktree-removable: {given}: not a git repository", file=sys.stderr)
             status = 2
             continue
-        common = out(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
         main_root = os.path.dirname(common) if common.endswith("/.git") else root
         try:
             removable, kept, new, partial, unchecked = assess(main_root, common)
@@ -947,11 +974,11 @@ def report(root, removable, kept, new, partial, unchecked):
               f"({partial}), so it cannot tell which worktrees are free. This does not say that "
               "there is nothing to remove.")
     else:
-        print(f"{shown(root)}: commands for the user's terminal, each run from here as a command of "
-              "its own; a session does not run them, it hands them to the seat you report to")
+        print(f"{shown(root)}: NO REMOVAL COMMANDS: every form of removal can start a filter that this "
+              "repository's config names. The list says what the rules would allow to go.")
     for wt, why in removable:
         row("removable", wt, why)
-        print(f"             {removal(wt)}")
+        print(f"             {NO_COMMAND}")
         lost = wt.get("lost")
         if lost:
             ids = ", ".join(sha[:12] for sha in lost[:10]) + (f" and {len(lost) - 10} more" if len(lost) > 10 else "")
@@ -966,7 +993,7 @@ def report(root, removable, kept, new, partial, unchecked):
     if partial:
         names = ", ".join(shown(wt["branch"] or wt["path"]) for wt in unchecked)
         print(f"  could not check {len(unchecked)}{': ' + names if names else ''}")
-        print(f"  {len(kept) + len(new)} kept. For the removal commands, run this in your own terminal:")
+        print(f"  {len(kept) + len(new)} kept. To check them, run this in your own terminal:")
         print(f"    worktree-removable {shlex.quote(root)}")
     else:
         print(f"  {len(removable)} removable, {len(kept) + len(new)} kept")

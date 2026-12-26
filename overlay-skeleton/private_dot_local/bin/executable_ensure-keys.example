@@ -1,0 +1,16 @@
+#!/bin/sh
+# FIXME(overlay-doctor): set `key` below to THIS domain's signing key, then delete this line.
+# Loads the commit-signing key into the ssh agent, so that a commit signs without asking for the
+# key's passphrase. overlay-doctor requires this file where dot_dotlocal/gitconfig sets
+# gpgsign = true. A domain that doesn't sign sets it to false and deletes this file. Nothing in the
+# base runs it: you do, or your own login file. What it must do: the base's
+# docs/reference/private-layer.md, "The signing key: ensure-keys".
+set -eu
+key="$HOME/.ssh/<your-signing-key>"
+line=$(ssh-keygen -lf "$key.pub")   # <bits> <fingerprint> <comment>; a missing key ends the script here
+fingerprint=${line#* }; fingerprint=${fingerprint%% *}
+case "$(ssh-add -l 2>/dev/null || :)" in
+  *" $fingerprint "*) exit 0 ;;     # already loaded
+esac
+# The key stays usable until the agent ends or the key is removed; `ssh-add -t <seconds>` limits that.
+exec ssh-add "$key" >&2

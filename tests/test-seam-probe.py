@@ -70,8 +70,8 @@ def test_lint_accepts_a_single_command(env):
 
 
 def test_the_real_shebang_runs_the_tool(env):
-    """The other tests start a copy with another shebang; this one starts the tool itself, so the
-    `uv run --script` entry (its header, Python floor and dependency block) is still exercised."""
+    """The other tests start a copy with another shebang; this one starts the tool itself, so its
+    own first line, the system's Python, is still exercised."""
     r = subprocess.run([str(TOOL), "lint", "--help"], capture_output=True, text=True, env=env["env"], timeout=120)
     assert r.returncode in (0, 2) and "seam-probe" in r.stdout + r.stderr, r.stdout + r.stderr
     d = make_suite(env, {"c": ("", '"none"')})

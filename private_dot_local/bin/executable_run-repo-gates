@@ -14,6 +14,11 @@
 # Tagged `upstream`, NOT `external`: the external tag also covers our own packaging repos, which
 # we author and whose gates must run.
 #
+# NO MANIFEST. With nothing at the manifest's path ($FLEET_RECORD, else ~/Devel/mani.yaml) nothing is
+# declared: the gate is not run, one line says so, and the exit is 0, with or without fleet-decl. With
+# something there that cannot be read (a file that does not parse or may not be read, a folder, a link
+# with no target), and where the path cannot be looked at, the commit is refused.
+#
 # NOT THE GUARD. The leak-guard is a separate configured hook that runs whatever
 # this script decides, so nothing here can switch it off.
 #
@@ -52,6 +57,25 @@ if [ -n "$native" ] && [ -x "$native/$event" ]; then
 fi
 
 [ "${HUSKY:-}" = 0 ] && exit 0
+
+# NO MANIFEST (see the header). Asked before fleet-decl is looked for, so a machine with neither still
+# commits. The path is the one fleet-decl reads. -e follows a link, hence -L as well. Both are asked of
+# the path without a trailing slash, which would hide a manifest that is there; fleet-decl then refuses it.
+record=${FLEET_RECORD:-${HOME:-}/Devel/mani.yaml}
+bare=${record%"${record##*[!/]}"}
+if [ ! -e "$record" ] && [ ! -e "$bare" ] && [ ! -L "$bare" ]; then
+  # Both tests are also false for a path that cannot be reached. So the nearest thing above it that
+  # does exist must be a folder this user can search: a closed folder, or a link with no target on the
+  # way, refuses.
+  above=$(dirname -- "$record")
+  while [ ! -e "$above" ] && [ ! -L "$above" ]; do above=$(dirname -- "$above"); done
+  if [ -d "$above" ] && [ -x "$above" ]; then
+    printf 'run-repo-gates: %s: no fleet manifest at %s; %s/%s not run.\n' "$top" "$record" "$dir" "$event" >&2
+    exit 0
+  fi
+  printf 'run-repo-gates: the fleet manifest at %s cannot be looked for; %s/%s not run -- refusing.\n' "$record" "$dir" "$event" >&2
+  exit 1
+fi
 
 # A HOOK RUNS WITH ITS CALLER'S PATH. The global gitconfig invokes this script by absolute path, so it
 # runs where ~/.local/bin is not on PATH: a CI worker started by a LaunchAgent sets a PATH of its own.

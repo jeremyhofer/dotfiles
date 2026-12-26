@@ -289,10 +289,9 @@ def pre_start(base: str) -> None:
             return
     if not got:
         die("could not fetch '%s' from any remote (tried: %s). '%s' was created at the unfetched "
-            "'%s' (%s); the user removes it in their own terminal with "
-            "`wt remove --no-hooks --foreground %s` (a session does not run it) and creates it again "
-            "once a remote can be reached."
-            % (bname, " ".join(order), new_branch, base, short(expected), new_branch))
+            "'%s' (%s), so do not work in it. Its worktree stays: no removal is safe yet. "
+            "Once a remote can be reached, create a worktree under a new branch name."
+            % (bname, " ".join(order), new_branch, base, short(expected)))
 
     # HEAD, the fetched commit and both abbreviations in one launch. --no-walk=unsorted keeps the
     # argument order and shows a commit once, so a single line means HEAD is the fetched commit.

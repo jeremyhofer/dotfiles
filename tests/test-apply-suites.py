@@ -252,6 +252,8 @@ print("v" + os.environ.get("NODE_VERSION", "0.0.0"))
 with open(os.path.join({str(self.rec)!r}, "npm.calls"), "a") as f:
     f.write(" ".join(sys.argv[1:]) + "\\n")
 if sys.argv[1:2] == ["ci"]:
+    with open(os.path.join({str(self.rec)!r}, "npm.nocopy"), "a") as f:
+        f.write(os.environ.get("NX_SKIP_NATIVE_FILE_CACHE", "") + "\\n")
     if os.environ.get("NPM_STUB_RC", "0") != "0":
         print("npm error: the install failed")
         sys.exit(int(os.environ["NPM_STUB_RC"]))
@@ -540,6 +542,12 @@ def test_pre_gives_nx_no_socket_to_open_and_the_runner_s_concurrency(rig):
     assert env["NX_ISOLATE_PLUGINS"] == "false"
     assert env["NX_TUI"] == "false"
     assert 1 <= int(env["NX_PARALLEL"]) <= 8
+
+
+def test_pre_has_nx_keep_no_copy_of_its_compiled_file(rig):
+    rig.run("pre", NX_SKIP_NATIVE_FILE_CACHE="")
+    given = rig.nx_calls()[0]["env"].get("NX_SKIP_NATIVE_FILE_CACHE")
+    assert given == "true"
 
 
 def test_pre_keeps_a_concurrency_the_caller_set(rig):
@@ -992,6 +1000,13 @@ def test_npm_ci_runs_when_the_install_is_stale(rig, change):
     assert rig.npm_calls() == ["ci --engine-strict --no-audit --no-fund"]
     assert "npm ci ran" in out.stderr
     assert len(rig.nx_calls()) == 1
+
+
+def test_the_runner_s_npm_ci_keeps_no_copy_of_nx_s_compiled_file(rig):
+    (rig.src / "node_modules" / ".package-lock.json").unlink()
+    rig.run("pre", NX_SKIP_NATIVE_FILE_CACHE="")
+    given = (rig.rec / "npm.nocopy").read_text().splitlines()
+    assert given == ["true"]
 
 
 def test_a_failed_npm_ci_refuses_the_apply(rig):
@@ -1880,6 +1895,57 @@ def test_check_whose_slow_count_cannot_be_read_still_passes_and_says_so(rig):
     assert "could not be counted" in out.stderr, out.stderr
 
 
+# A pass whose scratch-apply suite applied nothing, beside another suite's own SKIP.
+NX_SKIPPED_APPLY = """
+> nx run suite-scratch-apply:test
+
+> uv run --script tests/test-scratch-apply.py
+
+SKIP: the real apply is left out: writable in the real home
+..s [100%]
+
+> nx run suite-good:test
+
+SKIP: no tmux on this machine
+
+""" + NX_PASS
+SKIPPED_APPLY = "test-scratch-apply.py: SKIP: the real apply is left out: writable in the real home"
+
+
+@pytest.mark.parametrize("argv", [("check",), ("check", "--all")])
+def test_a_passing_check_shows_a_skipped_real_apply_and_no_other_skip(rig, argv):
+    rig.nx_out.write_text(NX_SKIPPED_APPLY)
+    out = rig.run(*argv)
+    assert out.returncode == 0, out.stderr
+    assert "dotfiles suites: " + SKIPPED_APPLY in out.stderr, out.stderr
+    assert "no tmux" not in out.stderr
+
+
+def test_publish_check_shows_a_skipped_real_apply_when_the_suites_pass(rig):
+    publish_rig(rig)
+    # publish-check asks more than land does: main checked out, and held by origin.
+    rig.git("checkout", "-q", "main")
+    for name, text in (("setup/note", "something to publish\n"), ("dot_claude/tooling.md", "# Tools\n"),
+                       ("dot_claude/skills/alpha/SKILL.md", "Read ~/.dotlocal/skills/alpha.md.\n"),
+                       ("docs/reference/private-layer.md",
+                        "### Skills: `~/.dotlocal/skills/`\n\nCurrently: `alpha`.\n")):
+        (rig.src / name).parent.mkdir(parents=True, exist_ok=True)
+        (rig.src / name).write_text(text)
+    (rig.src / "CHANGELOG.md").write_text("# Changelog\n\nalpha, .claude/tooling.md, .claude/skills/alpha/SKILL.md\n")
+    rig.git("add", "-A")
+    rig.git("commit", "-q", "-m", "one to publish")
+    rig.git("remote", "add", "origin", str(rig.root / "origin.git"))
+    subprocess.run(["git", "init", "-q", "--bare", str(rig.root / "origin.git")], env=rig.env(), check=True)
+    rig.git("push", "-q", "origin", "main")
+    rig.nx_out.write_text(NX_SKIPPED_APPLY)
+    done = subprocess.run(["sh", str(rig.src / "setup" / "publish-check")], capture_output=True, text=True,
+                          env=rig.env(PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"),
+                          stdin=subprocess.DEVNULL, timeout=60)
+    assert "the suites pass" in done.stdout, done.stdout + done.stderr
+    assert SKIPPED_APPLY in done.stdout, done.stdout
+    assert "no tmux" not in done.stdout
+
+
 FAST = ["run-many", "-t", "test", "--outputStyle=static"]
 
 
@@ -2111,14 +2177,18 @@ def test_check_refuses_a_missing_pin(rig):
 # --- land: the landing gate --------------------------------------------------------------------------
 
 def land_rig(rig: Rig, audit_rc: int = 0) -> None:
-    """A stand-in inotifywait, a uv that records how verify-task-io was run, and a branch `work`
-    one commit (an edit to test-good.sh) ahead of `main`, which holds a coverage.map."""
+    """A stand-in inotifywait, a stand-in verify-task-io that records how it was run, and a branch
+    `work` one commit (an edit to test-good.sh) ahead of `main`, which holds a coverage.map. The
+    audit is started by path with the system's Python, so the stand-in is the file at that path."""
     stub(rig.bin / "inotifywait", "sys.exit(0)\n")
-    stub(rig.bin / "uv", f"""
-with open(os.path.join({str(rig.rec)!r}, "uv.calls"), "a") as f:
-    f.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ),
+    audit = rig.src / "private_dot_local" / "bin" / "executable_verify-task-io"
+    audit.parent.mkdir(parents=True, exist_ok=True)
+    audit.write_text(f"""import json, os, sys
+with open(os.path.join({str(rig.rec)!r}, "audit.calls"), "a") as f:
+    f.write(json.dumps({{"argv": sys.argv, "isolated": sys.flags.isolated, "python": sys.executable,
+                        "env": dict(os.environ),
                         "nx_ran": os.path.exists(os.path.join({str(rig.rec)!r}, "nx.calls"))}}) + "\\n")
-sys.exit({audit_rc} if "--workspace" in sys.argv else 0)
+sys.exit({audit_rc})
 """)
     (rig.src / "tests" / "coverage.map").write_text("test-good.sh tests/test-good.sh\n")
     rig.git("add", "-A")
@@ -2135,10 +2205,9 @@ def commit_change(rig: Rig, rel: str, text: str) -> None:
 
 
 def audit_calls(rig: Rig) -> list:
-    """verify-task-io's runs (uv's other calls, such as seeding its cache, left out)."""
-    f = rig.rec / "uv.calls"
-    calls = [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
-    return [c for c in calls if "--workspace" in c["argv"]]
+    """verify-task-io's runs."""
+    f = rig.rec / "audit.calls"
+    return [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
 
 
 def run_many_calls(rig: Rig) -> list:
@@ -2381,8 +2450,9 @@ def test_nightly_audits_every_suite_in_a_fresh_clone_of_main(rig):
     [audit] = audit_calls(rig)
     assert audit["nx_ran"], "the uncached run comes before the audit"
     assert "RUN_MUTANTS" not in audit["env"]
-    assert audit["argv"] == ["run", "--script",
-                             str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"),
+    assert audit["isolated"] == 1
+    assert os.path.dirname(audit["python"]) == "/usr/bin", "the system's Python, not one from PATH"
+    assert audit["argv"] == [str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"),
                              "--workspace", str(clone)]
     assert not (clone / "stale").exists(), "the clone is fresh"
     head = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True,
@@ -2464,7 +2534,7 @@ def test_nightly_starts_from_an_installed_path_and_ignores_what_a_session_writes
     [uncached] = run_many_calls(rig)
     assert uncached["argv"] == ["run-many", "-t", "test", "--skip-nx-cache", "--outputStyle=static"]
     [audit] = audit_calls(rig)
-    assert audit["argv"][2] == str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"), \
+    assert audit["argv"][0] == str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"), \
         "the audit is the clone's, committed as landed"
     assert "DOTFILES_NIGHTLY_SOURCE" not in audit["env"], "the clone's run works on the clone"
     assert (clone / "tests" / "apply-suites.py").read_text() != "raise SystemExit(99)\n"

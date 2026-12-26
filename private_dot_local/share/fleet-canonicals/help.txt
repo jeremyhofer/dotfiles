@@ -91,7 +91,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     staged handoff not yet placed gets a `handoff UNPLACED` line; one that a later
                     staged handoff of the same seat will replace gets `handoff SUPERSEDED`,
                     naming the later, since `place` places both, oldest first. Either keeps
-                    the exit status nonzero, and the count line counts the UNPLACED ones.
+                    the exit status nonzero, and the count line counts the UNPLACED ones. A
+                    `handoff BY-HAND` line names a seat whose pointer names a staged copy that
+                    `place` will not move (below); it too keeps the exit status nonzero.
                     A stopped seat whose last park recorded what follows adds `[follows: back
                     at 06:00]`, `[follows: on Jeremy]` or `[follows: on <event>]`.
                     A `resume-at HELD` line names the seats that `resume-at` did not start under a
@@ -116,7 +118,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     worktree.bgIsolation by every start, `refresh` and `resume --fork`, over
                     the launch file's own value; another value, or a record that can't be read,
                     refuses the start, and `access` with it. A YAML null reads as not set. `access` does not
-                    print it. A seat's `canonicalMcpConfig` names an MCP server file, which the same three
+                    print it; a dry run of a start does, under its `would start` line.
+                    A seat's `canonicalMcpConfig` names an MCP server file, which the same three
                     pass as `--mcp-config <path>` right before --settings. It is a path under
                     /usr/local/lib/, or claude/seats/<name>.json under the seat-settings root. A start
                     is refused, before anything is stopped or started, when the file is missing or not
@@ -142,14 +145,18 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     holds `${`, that can't be read, or whose look or whose interpreter's look is not
                     allowed is not checked: `refresh` and each start say so in one line and go on.
                     The first start with the key is
-                    an `up`. A canonical autostarts
+                    an `up`. A dry run of
+                    `up` or `start`, not of `refresh`, ends with `would start <n>`, and one that
+                    would start nothing ends with `started 0`. A canonical autostarts
                     unless its `canonicalAutostart` in the fleet record, or else the config's
                     `autostart-default`, is false. Nothing that acts on seats without naming
                     them (a bare `up`, `resume-at`) starts one that does not. An unknown name
                     is refused rather than treated as "no filter", and so is a name a live
                     process holds though the sessions list omits it (a second session would
                     start). Names and --all together are refused. In a sandbox, `up` refuses before
-                    it acts and names `request up`; --dry-run runs. So do `init --up` (naming
+                    it acts and names `request up`; --dry-run runs, given a session snapshot at
+                    most snapshot-max-age (45 s) old. `snapshot` refuses in a sandbox, so a dry run
+                    there can't take one: the timer or a terminal does. So do `init --up` (naming
                     `request init`, with its --handoff) and `resume-at`, before it waits.
   down | stop [--dry-run] [--stub [reason] | --force [reason]] <name>... | --all
                     stop the named canonical(s) and delete their rows (transcripts kept,
@@ -302,6 +309,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     Where the stage-check runs codespell, a real word it refuses (a file
                     name, a term) passes when its line ends with the comment
                     <!-- codespell:ignore <word> -->; the word list is not the seat's to edit.
+                    Of a park and a checkpoint of one seat staged in the same minute, the one staged
+                    last stays in force: `place` places it last.
                     A park warns, and still stages, when one of its first lines says the seat
                     is held (`held:`, or "working live" not negated) but the "What follows"
                     line does not: `follow` reads the hold only on that line.
@@ -314,7 +323,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     <name>.md, replacing the one before (Git keeps it), and commit each
                     on its own there, oldest first, when place-commit is on (never
                     push), then repoint any canonical whose pointer names a copy placed
-                    at that file, keeping its set-at stamp. Run by the hub, or whichever
+                    at that file, keeping its set-at stamp. See POINTERS below for one that
+                    names a copy this run did not place. Run by the hub, or whichever
                     session can write that directory. A handoff the repository refuses
                     to commit (a commit gate), or whose <name>.md has uncommitted
                     changes or is untracked, is taken back and stays in staging, with any later handoff
@@ -327,7 +337,24 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     when the placed copy is clean
                     and its latest commit is a placement; otherwise NEEDS-JUDGMENT. Then removes each staging copy that
                     is no longer needed: its content is in a commit of its placed copy
-                    and no pointer names it. Every other staging copy stays, counted.
+                    and no pointer names it, and no OLDER-IN-FORCE line does. Every other staging
+                    copy stays, counted.
+                    POINTERS. Every run, one that places nothing too, then looks at each seat's
+                    pointer. One that names a staged copy whose text is or was in <name>.md, or
+                    that is marked SUPERSEDED, moves to <name>.md, keeping its set-at stamp
+                    (--dry-run: `would repoint`). It stays, and the exit status is 1, when
+                    <name>.md holds an older handoff (OLDER-IN-FORCE), has changes in no commit,
+                    or is not there for a SUPERSEDED copy (both NOT-REPOINTED). OLDER-IN-FORCE
+                    also names a pointer at <name>.md that holds an older handoff than a staged
+                    copy placed before; the line gives a command that the seat can run in its own
+                    sandbox to put the newer one in force. A staged copy whose text the handoffs
+                    tree has under its dated name, or one marked PLACED, whose text never was in
+                    <name>.md, keeps the pointer: BY-HAND names the seat, the pointer and the
+                    commands that record another. A pointer is written under the seat's stage
+                    lock, and only while it holds what was judged: where `stage`, `follow` or
+                    `handoff --set` holds the lock, or the pointer moved, it is left, with a
+                    NOT-REPOINTED line. A link planted as the lock file refuses every writer:
+                    look at it (`ls -li`) and remove the link.
                     --seat NAME places, reports and prunes only that declared canonical's
                     dated handoffs (not one of a canonical whose name extends NAME);
                     `request refresh` runs it before it writes the request.
@@ -570,7 +597,12 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     from), so follow REFUSES, exit 1, nothing placed or queued, and does not wait
                     for a park; the seat stages one (`stage`), then follow again. It also REFUSES, exit 1,
                     nothing queued, while a `stage` of the seat is being written (after a 2 s wait),
-                    or when the handoff changed after it read it; follow again. From placing until
+                    or when the handoff changed after it read it; follow again. It also REFUSES, exit
+                    1, nothing queued, when `place` prints OLDER-IN-FORCE for this seat: run the
+                    command that line gives, then follow again. Another seat's line stops nothing.
+                    A pointer that a NOT-REPOINTED or BY-HAND line leaves in staging stops follow,
+                    as it did. --dry-run names such a line, and says when a follow would stop at
+                    OLDER-IN-FORCE. From placing until
                     the request is queued it holds the seat's stage lock. A seat following its OWN park
                     never waits, whatever --wait says: waiting keeps it working, which the runner
                     does not act on, so the request would go stale; it queues, exits 0, and the

@@ -1,8 +1,4 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.15"
-# dependencies = []
-# ///
+#!/usr/bin/python3 -I
 """git-branch-gone -- delete a merged branch from every remote that has it, and only a merged one.
 
 Removing a worktree, or deleting a branch locally, leaves the branch on every remote it was pushed

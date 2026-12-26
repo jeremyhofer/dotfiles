@@ -70,8 +70,8 @@ what each one costs, and the choices I reversed.
 | Tools | about seventy: linters for docs, comments, decision records, agent context files and work registers, doctors for a machine's private layer, git hooks and agent memory, and worktree and checkout helpers. The full list is [`dot_claude/tooling.md`](dot_claude/tooling.md) |
 | Tests | a suite per tool and script, run on every commit that touches one and around every apply |
 
-Most tools are Python 3, either standard library only or a `uv run --script` with pinned
-dependencies. The rest, mostly hooks and thin wrappers, are shell scripts on a list that only
+Most tools are Python 3, standard library only, and none starts through `uv`, whose cache a
+sandboxed session can write. The rest, mostly hooks and thin wrappers, are shell scripts on a list that only
 shrinks.
 
 ## Requirements
@@ -110,7 +110,9 @@ diff and asks before changing anything.
 
 **Starting your own private layer:** `sh setup/scaffold-overlay <dir>` copies
 [`overlay-skeleton/`](overlay-skeleton/) with a stub for every piece, and `sh setup/overlay-doctor`
-reports what is still missing.
+reports what is still missing. From a clone that is not at `~/.local/share/chezmoi`, set
+`SKEL=<clone>/overlay-skeleton` for the first. For a layer that is not at
+`~/.local/share/chezmoi-overlay`, set `OVERLAY_SRC=<dir>` for the second.
 
 ## Keeping a machine current
 
@@ -119,7 +121,11 @@ chezmoi git -- pull --ff-only
 chezmoi diff && chezmoi apply
 chezmoi-overlay git -- pull --ff-only
 chezmoi-overlay diff && chezmoi-overlay apply
+chezmoi apply ~/.claude/settings.json
 ```
+
+The last command fails while `~/.claude/settings.json` lacks what the private layer declares. Where
+`chezmoi apply` fails for that reason alone, go on: the layer's apply may carry the repair.
 
 Before applying, read [`CHANGELOG.md`](CHANGELOG.md) from the top down to your last update. It
 lists only what an adopted machine has to know, and marks **ACTION** where a private layer has to
