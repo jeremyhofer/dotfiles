@@ -76,7 +76,8 @@ def test_only_named_variables_reach_the_command(tmp_path):
     want = {"PATH", "TMPDIR", "HOME", "LANG", "LC_ALL", "USER", "SANDBOX_RUNTIME",
             "DOTFILES_SUITE_WORKERS", "SUITE_CPU_DIR", "FORCE_COLOR", "TERM", "UV_CACHE_DIR",
             "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE", "MISE_NO_ENV", "MISE_CEILING_PATHS", "MISE_OFFLINE",
-            "MISE_AUTO_INSTALL", "MISE_EXEC_AUTO_INSTALL", "MISE_NOT_FOUND_AUTO_INSTALL", "TMPPREFIX"}
+            "MISE_AUTO_INSTALL", "MISE_EXEC_AUTO_INSTALL", "MISE_NOT_FOUND_AUTO_INSTALL", "TMPPREFIX",
+            "NX_SKIP_NATIVE_FILE_CACHE"}
     assert sorted(names - want) == []
     assert sorted(want - names) == []
 
@@ -187,6 +188,12 @@ def test_zsh_writes_its_here_documents_under_tmpdir(tmp_path):
     assert got["TMPPREFIX"] == os.path.join(str(tmp_path), "zsh")
     del env["TMPDIR"]
     assert "TMPPREFIX" not in small_env.build(env, tmp_path)
+
+
+def test_every_suite_keeps_no_copy_of_nx_s_compiled_file(tmp_path):
+    for env in (caller(tmp_path), caller(tmp_path, NX_SKIP_NATIVE_FILE_CACHE="false")):
+        given = small_env.build(env, tmp_path).get("NX_SKIP_NATIVE_FILE_CACHE")
+        assert given == "true"
 
 
 def test_only_the_known_locale_names_pass(tmp_path):

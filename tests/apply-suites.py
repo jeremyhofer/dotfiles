@@ -159,8 +159,9 @@ or a suite that is not a uv script, gets none.
 
 NX'S ENVIRONMENT. NX_DAEMON=false and NX_ISOLATE_PLUGINS=false, so Nx opens no socket: inside a
 sandbox no socket directory passes Nx's ownership walk (from Nx 24.0.3), and plugin workers need a
-socket as much as the daemon does. NX_TUI=false and --outputStyle=static, so the log is plain lines,
-each task's output printed whole when it ends. NX_PARALLEL, unless the caller set it, is the CPU
+socket as much as the daemon does. NX_SKIP_NATIVE_FILE_CACHE=true, so Nx loads its compiled file
+from the checkout and leaves no copy in /tmp/.nx. NX_TUI=false and --outputStyle=static, so the log
+is plain lines, each task's output printed whole when it ends. NX_PARALLEL, unless the caller set it, is the CPU
 count up to 8. DOTFILES_SUITE_WORKERS, unless the caller set it, is the pytest-xdist workers a suite
 that runs its own may start: twice a slot's share of the CPUs (cpus / NX_PARALLEL), 2 to 8, so the
 suites share one CPU budget with Nx (suite_workers). Post, which runs only the `apply:post` suites,
@@ -684,7 +685,9 @@ def ensure_install(prefix: list, env: dict, log) -> str:
         return "node_modules current, npm ci skipped"
     log.write(f"apply-suites: npm ci, because {why}\n")
     log.flush()
-    rc = subprocess.run(prefix + NPM_CI + ["--no-audit", "--no-fund"], env=env, cwd=str(SRC),
+    # Nx's post-install script would otherwise copy its compiled file to /tmp/.nx.
+    rc = subprocess.run(prefix + NPM_CI + ["--no-audit", "--no-fund"],
+                        env=dict(env, NX_SKIP_NATIVE_FILE_CACHE="true"), cwd=str(SRC),
                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode
     if rc != 0:
         raise Refused(f"npm ci failed (exit {rc}), so Nx cannot run; its output is in the log below")
@@ -717,6 +720,7 @@ def nx_env(env: dict, width: int | None = None) -> dict:
     out["NX_DAEMON"] = "false"
     out["NX_ISOLATE_PLUGINS"] = "false"
     out["NX_TUI"] = "false"
+    out["NX_SKIP_NATIVE_FILE_CACHE"] = "true"
     # The suites run offline against uv's cache (tests/seed-uv-cache.py fills it); a UV_OFFLINE the
     # caller set is kept.
     out.setdefault("UV_OFFLINE", "1")
