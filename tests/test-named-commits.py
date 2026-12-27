@@ -6,20 +6,26 @@
 """No tracked file names a commit that this branch's history does not hold.
 
 Such an id leads a reader nowhere, or to history that was replaced on purpose and that a hosting site can
-still show. An id is a run of 7 to 40 lowercase hexadecimal digits, as git prints one. Two rules, over every
-tracked text file but those in ELSEWHERE:
+still show. An id is a run of 7 to 40 lowercase hexadecimal digits, as git prints one, that touches no other
+letter, digit, `_` or `-`, and follows no `#` (a color). The history is HEAD's, and while a merge is in progress
+that of each branch it brings in too. Two rules, over every tracked text file but links, this file and those in
+ELSEWHERE:
 
-  1. An id that this clone knows as a commit is in HEAD's history. This is exact, and it holds everywhere,
-     a test's strings included.
-  2. Outside `tests/`, and in a comment line under `tests/`, an id with both a letter and a digit is a commit in
-     HEAD's history, or is in NOT_COMMITS. A test's other lines are full of made-up ids, so there only rule 1
-     applies, and a clone that lacks the old commit does not see it there.
+  1. An id that this clone knows as a commit is in the history. This holds everywhere, a test's strings included.
+  2. Outside `tests/`, and under `tests/` in a line that starts with `#`, an id with both a letter and a digit is
+     a commit in the history, or is in MADE_UP or NOT_COMMITS. A test's other lines are full of made-up ids, so
+     there only rule 1 applies, and a clone that lacks the old commit does not see it there.
 
 To name an example commit, use one of MADE_UP. A shallow clone cannot judge, and is skipped."""
 import os
 import re
 import subprocess
 import sys
+import tempfile
+
+# Git's own variables, which a hook sets, would point every command below at another repository.
+for name in [n for n in os.environ if n.startswith("GIT_")]:
+    del os.environ[name]
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 SELF = "tests/test-named-commits.py"
@@ -32,7 +38,7 @@ NOT_COMMITS = {
 }
 # Files whose ids are other projects' commits: a lock file, and a generated list with its source's version.
 ELSEWHERE = {"dot_config/nvim/lazy-lock.json", "dot_config/writing-standard/styles/Writing/UsSpelling.yml"}
-ID = re.compile(r"(?<![0-9A-Za-z_-])[0-9a-f]{7,40}(?![0-9A-Za-z_-])")
+ID = re.compile(r"(?<![0-9A-Za-z_#-])[0-9a-f]{7,40}(?![0-9A-Za-z_-])")
 
 
 def git(root, *args, data=None, quiet=False):
@@ -76,11 +82,11 @@ def faults(root):
     short = {size: {c[:size] for c in held} for size in {len(i) for i in ids}}
     unknown = [i for i in ids if i not in short[len(i)]]
     # `<id>^{commit}` asks for a commit alone, so a file's or a folder's id is "missing" here, which git
-    # also remarks on.
+    # also remarks on. A tag's id is answered with the id of its commit, so the answer must be the id asked for.
     answers = git(root, "cat-file", "--batch-check", data="".join(i + "^{commit}\n" for i in unknown).encode(),
                   quiet=True).splitlines()
     assert len(answers) == len(unknown), "git gave %d answers for %d ids" % (len(answers), len(unknown))
-    here = {i for i, line in zip(unknown, answers) if line.split()[1:2] == ["commit"]}
+    here = {i for i, line in zip(unknown, answers) if line.startswith(i) and line.split()[1:2] == ["commit"]}
     out = []
     for path, n, i, strict in found:
         if i in here:
@@ -92,40 +98,64 @@ def faults(root):
 
 def check_the_check(tmp):
     """Plant each kind of id in a repository of this test's own, and see what is named."""
-    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.test", "GIT_COMMITTER_NAME": "t",
-           "GIT_COMMITTER_EMAIL": "t@example.test", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-    os.environ.update(env)
-    git(tmp, "init", "-q", "-b", "main")
-    git(tmp, "commit", "-q", "--allow-empty", "-m", "kept")
-    kept = git(tmp, "rev-parse", "HEAD").strip()
-    dropped = git(tmp, "commit-tree", "-m", "dropped", "HEAD^{tree}").strip()
+    os.environ.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.test", "GIT_COMMITTER_NAME": "t",
+                       "GIT_COMMITTER_EMAIL": "t@example.test", "GIT_CONFIG_GLOBAL": os.devnull,
+                       "GIT_CONFIG_NOSYSTEM": "1"})
+    main_tree, linked = os.path.join(tmp, "main"), os.path.join(tmp, "linked")
+    git(tmp, "init", "-q", "-b", "main", main_tree)
+    git(main_tree, "commit", "-q", "--allow-empty", "-m", "kept")
+    kept = git(main_tree, "rev-parse", "HEAD").strip()
+    dropped, second = (git(main_tree, "commit-tree", "-m", m, "HEAD^{tree}").strip() for m in ("dropped", "second"))
+    git(main_tree, "tag", "-a", "-m", "t", "v1")
+    tag = git(main_tree, "rev-parse", "v1").strip()
     # Not a commit anywhere: a real one's digits turned round, with a letter and a digit for certain.
     unknown = "a1" + kept[::-1][:8]
-    os.mkdir(os.path.join(tmp, "tests"))
     rows = {"kept.md": ("since %s" % kept[:9], False), "dropped.md": ("since %s" % dropped[:9], True),
-            "whole.md": (dropped, True), "unknown.md": ("since %s" % unknown, True),
-            "made-up.md": ("at `abc1234`", False), "key.md": ("ed25519", False),
-            "tests/string.py": ('x = "%s"' % unknown, False), "tests/comment.py": ("# since %s" % unknown, True),
+            "whole.md": (dropped, True), "second.md": (second, True), "unknown.md": ("since %s" % unknown, True),
+            "made-up.md": ("at `abc1234`", False), "key.md": ("ed25519", False), "color.md": ("#0d1117ff", False),
+            "digits.md": ("at 12345678", False), "word.md": ("defaced", False), "binary": ("\0 " + dropped, False),
+            SELF: (dropped, False), sorted(ELSEWHERE)[0]: (dropped, False),
+            "tests/tag.py": ('x = "%s"' % tag, False), "tests/string.py": ('x = "%s"' % unknown, False),
+            "tests/comment.py": ("# since %s" % unknown, True), "tests/indented.py": ("    # since %s" % unknown, True),
             "tests/dropped.py": ('x = "%s"' % dropped[:9], True)}
     for path, (text, _named) in rows.items():
-        with open(os.path.join(tmp, path), "w", encoding="utf-8") as fh:
+        full = os.path.join(main_tree, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as fh:
             fh.write(text + "\n")
-    git(tmp, "add", *rows)
-    got = {f.split(":", 1)[0] for f in faults(tmp)}
+    git(main_tree, "add", *rows)
+    git(main_tree, "commit", "-q", "-m", "rows")
+    git(main_tree, "worktree", "add", "-q", "--detach", linked)
+
+    def named_in(tree):
+        return {f.split(":", 1)[0] for f in faults(tree)}
+
     want = {path for path, (_text, is_named) in rows.items() if is_named}
-    assert got == want, "planted ids: named %s, expected %s" % (sorted(got), sorted(want))
+    for tree in (main_tree, linked):
+        got = named_in(tree)
+        assert got == want, "planted ids: named %s, expected %s" % (sorted(got), sorted(want))
     print("ok:   each planted id is judged as it is")
-    # While a merge of the dropped commit is in progress, its id is one that the merge will hold.
-    with open(os.path.join(tmp, ".git", "MERGE_HEAD"), "w", encoding="ascii") as fh:
-        fh.write(dropped + "\n")
-    got = {f.split(":", 1)[0] for f in faults(tmp)}
-    want -= {"dropped.md", "whole.md", "tests/dropped.py"}
-    assert got == want, "in a merge: named %s, expected %s" % (sorted(got), sorted(want))
-    print("ok:   a merge in progress counts the branch that it brings in")
+    # While a merge of both commits is in progress, their ids are ones that the merge will hold.
+    want -= {"dropped.md", "whole.md", "second.md", "tests/dropped.py"}
+    for tree in (main_tree, linked):
+        merging = os.path.join(tree, git(tree, "rev-parse", "--git-path", "MERGE_HEAD").strip())
+        with open(merging, "w", encoding="ascii") as fh:
+            fh.write(dropped + "\n" + second + "\n")
+        got = named_in(tree)
+        assert got == want, "in a merge: named %s, expected %s" % (sorted(got), sorted(want))
+    print("ok:   a merge in progress counts each branch that it brings in, also in a linked worktree")
+    shallow = os.path.join(tmp, "shallow")
+    git(tmp, "clone", "-q", "--depth", "1", "file://" + main_tree, shallow)
+    assert is_shallow(shallow) and not is_shallow(main_tree), "a shallow clone is not told from a whole one"
+    print("ok:   a shallow clone is told from a whole one")
+
+
+def is_shallow(root):
+    return git(root, "rev-parse", "--is-shallow-repository").strip() == "true"
 
 
 def main():
-    if git(ROOT, "rev-parse", "--is-shallow-repository").strip() == "true":
+    if is_shallow(ROOT):
         print("SKIP: a shallow clone does not hold the history to judge by")
         return 0
     out = faults(ROOT)
@@ -133,9 +163,9 @@ def main():
         print("FAIL: a file names a commit that a reader cannot find in this repository's history:")
         print("".join("      %s\n" % line for line in out), end="")
         print("      name what the commit did instead, or use a made-up id from MADE_UP in " + SELF)
+        print("      if it is no commit of this repository, such as a checksum, add it to NOT_COMMITS there")
         return 1
     print("ok:   every commit id in a tracked file is in this history")
-    import tempfile
     with tempfile.TemporaryDirectory(prefix="named-commits.") as tmp:
         check_the_check(tmp)
     return 0
