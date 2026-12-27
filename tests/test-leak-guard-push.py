@@ -49,6 +49,7 @@ class Fixture(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         self.env.update(HOME=self.tmp, FLEET_RECORD=record, FLEET_DEVEL_ROOT=self.tmp,
                         GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        GIT_ALLOW_PROTOCOL="file",      # no made-up address is ever asked for
                         PATH=tools + os.pathsep + os.environ.get("PATH", ""))
         self.hooks = os.path.join(self.tmp, "hooks")
         os.makedirs(self.hooks)
@@ -163,11 +164,47 @@ class UnknownTip(Fixture):
         sha = self.commit(mine, "f.txt", "clean")
         p = self.run_in(mine, "git", "push", "--force", "origin", "main")
         self.assertNotEqual(p.returncode, 0, p.stderr)
-        self.assertIn("git fetch origin", p.stderr)
-        self.git(mine, "fetch", "-q", "origin")
+        self.assertIn("`git fetch origin refs/heads/main`", p.stderr)
+        self.git(mine, "fetch", "-q", "origin", "refs/heads/main")
         p = self.run_in(mine, "git", "push", "--force", "origin", "main")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.tip(remote), sha)
+
+    def test_the_fetch_it_names_works_for_a_remote_given_as_an_address(self):
+        remote, mine, _theirs = self.overtaken("an old hush-term")
+        self.commit(mine, "f.txt", "clean")
+        p = self.run_in(mine, "git", "push", "--force", remote, "main")
+        self.assertNotEqual(p.returncode, 0, p.stderr)
+        self.assertIn("`git fetch %s refs/heads/main`" % remote, p.stderr)
+        self.git(mine, "fetch", "-q", remote, "refs/heads/main")
+        p = self.run_in(mine, "git", "push", "--force", remote, "main")
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_the_destination_is_asked_and_not_the_place_it_fetches_from(self):
+        """A remote that fetches from a private place holding the word, and pushes to a public one."""
+        remote, mine, theirs = self.overtaken()
+        sha = self.commit(mine, "f.txt", "has hush-term in it")
+        private = os.path.join(self.tmp, "private.git")
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", private)
+        self.git(private, "fetch", "-q", mine, "main:main")
+        self.git(mine, "remote", "set-url", "origin", private)
+        self.git(mine, "remote", "set-url", "--push", "origin", remote)
+        for ref in ("main", "main:refs/heads/new"):
+            with self.subTest(ref=ref):
+                p = self.run_in(mine, "git", "push", "--force", "origin", ref)
+                self.assertNotEqual(p.returncode, 0, p.stderr)
+                self.assertIn("hush-term", p.stderr)
+        self.assertEqual((self.tip(private), self.tip(remote)), (sha, theirs))
+
+    def test_a_token_in_an_address_is_never_printed(self):
+        _remote, mine, theirs = self.overtaken()
+        sha = self.commit(mine, "f.txt", "has hush-term in it")
+        url = "https://user:made-up-token@public.example/x"
+        refs = "refs/heads/main %s refs/heads/main %s\n" % (sha, theirs)
+        p = self.guard(mine, "pre-push", url, url, refs=refs)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("https://public.example/x", p.stderr)
+        self.assertNotIn("made-up-token", p.stderr)
 
     def test_a_remote_that_does_not_answer_means_the_whole_history(self):
         _remote, mine, theirs = self.overtaken("an old hush-term")
@@ -215,8 +252,42 @@ class UnreadableRange(Fixture):
         self.drop(self.mine, self.shas[1])
         p = self.push()
         self.refused(p, "rev-list")
-        self.assertIn("git fetch origin", p.stderr)
         self.assertIn("git fsck", p.stderr)
+
+    def mended_by_its_step(self, sha):
+        """Drop an object that the remote still holds, and take the step that the refusal names."""
+        remote = os.path.join(self.tmp, "remote.git")
+        self.git(self.tmp, "clone", "-q", "--bare", self.mine, remote)
+        self.git(self.mine, "remote", "add", "origin", remote)
+        self.drop(self.mine, sha)
+        p = self.push()
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("`git fetch --refetch origin`", p.stderr)
+        self.git(self.mine, "fetch", "-q", "--refetch", "origin")
+        p = self.push()
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_the_step_it_names_mends_a_missing_commit(self):
+        self.mended_by_its_step(self.shas[1])
+
+    def test_the_step_it_names_mends_a_missing_blob(self):
+        self.mended_by_its_step(self.git(self.mine, "rev-parse", self.shas[2] + ":f.txt"))
+
+    def test_an_unreadable_ref_hides_no_finding_in_the_next(self):
+        self.git(self.mine, "checkout", "-q", "--orphan", "side")
+        bad = self.commit(self.mine, "g.txt", "has hush-term in it")
+        self.drop(self.mine, self.shas[1])
+        p = self.push(refs=self.refs + "refs/heads/side %s refs/heads/side %s\n" % (bad, "0" * 40))
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("`git rev-list` failed", p.stderr)
+        self.assertIn("g.txt", p.stderr)
+
+    def test_a_missing_commit_that_a_commit_graph_lists_is_refused(self):
+        self.git(self.mine, "commit-graph", "write", "--reachable")
+        self.drop(self.mine, self.shas[1])
+        p = self.push()
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("could not be read in full", p.stderr)
 
     def test_a_missing_blob_is_refused(self):
         self.drop(self.mine, self.git(self.mine, "rev-parse", self.shas[2] + ":f.txt"))

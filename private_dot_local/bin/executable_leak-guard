@@ -85,14 +85,13 @@ class WalkFailed(Exception):
         self.code = code
         self.said = said
 
-    def refuse(self, what, remedy):
-        """Say which call failed, with git's own words, and what to do; then end as a refusal."""
+    def report(self, what, remedy):
+        """Say which call failed, with git's own words, and what to do. The caller refuses."""
         err("leak-guard: `git %s` failed (exit %d), so the commits of %s could not be read in full; "
             "refused.\n" % (self.call, self.code, what))
         for l in lines_of(self.said):
             err("  git: %s\n" % text(l))
         err(remedy)
-        raise Exit(1)
 
 
 class State(object):
@@ -665,6 +664,12 @@ def lacks(sha):
     return run(["git", "cat-file", "-e", sha], quiet=True).returncode == 1
 
 
+def shown_remote(remote):
+    """The remote as a message may show it: a user name or a token inside a URL is left out."""
+    import re
+    return re.sub(r"(://)[^/@]*@", r"\1", remote) or "<remote>"
+
+
 def scan_revs(g, revs, bs, msg_label, verb="pushed", merges=False):
     """Scan every commit a revision set names: each commit's whole diff (diff-tree per commit, so a
     later commit that removes a line does not hide it) and each commit's message. `revs` is a list
@@ -705,6 +710,8 @@ def scan_revs(g, revs, bs, msg_label, verb="pushed", merges=False):
             blobs.append(Blob(label, path, recs))
         if g.scan(blobs, bs):
             hit = True
+    # This call is also the check that every commit could be read: with a commit-graph, rev-list lists a
+    # commit that is missing, and diff-tree passes over it with no output and no failure.
     # Commit messages in the range (line-numbered within the concatenated log).
     log = walk(["log", "--format=%H %s%n%b", "--stdin"], revs_in)
     recs = [(n + 1, l) for n, l in enumerate(lines_of(log))]
@@ -713,16 +720,17 @@ def scan_revs(g, revs, bs, msg_label, verb="pushed", merges=False):
     return hit
 
 
-def new_to_remote(remote, lsha):
-    """The rev-list arguments for the commits of `lsha` that `remote` is not known to hold: the tip
+def new_to_remote(where, lsha):
+    """The rev-list arguments for the commits of `lsha` that the remote is not known to hold: the tip
     MINUS every commit the remote ALREADY holds (a "^<sha>" line per remote ref we can resolve
     locally). Without this bound a new-branch push re-walks ALL shared history the remote already
     has (e.g. the whole default branch) and re-flags content THIS push never introduced.
     Fail-closed: if the remote is unreachable the exclude set is empty and we scan the full history
-    (over-scan, never under). The remote is asked, and this clone's own remote-tracking refs are
+    (over-scan, never under). `where` is the address git pushes to, since a remote can fetch from
+    another one, whose commits say nothing of what the destination holds. It is asked, and this clone's own remote-tracking refs are
     not: they can still name history that was taken off the remote, to remove a leak for one."""
     revs = [lsha]
-    ls = git_bytes(["ls-remote", remote], quiet=True, check=False)
+    ls = git_bytes(["ls-remote", "--", where], quiet=True, check=False)
     shas = sorted(set(l.split(None, 1)[0] for l in lines_of(ls) if l.split()))
     if shas:
         # One cat-file for all of them, not one per sha: a sha this clone lacks (another
@@ -740,6 +748,8 @@ def pre_push(g, remote, dest_url, stdin_data):
     bs = 1 if push_destination_public(g, remote, dest_url) else 0
     hit = False
     refused = False
+    unread = False
+    name = shown_remote(remote or dest_url)
     for rline in lines_of(stdin_data):
         f = text(rline).split(None, 3)
         f += [""] * (4 - len(f))
@@ -756,28 +766,34 @@ def pre_push(g, remote, dest_url, stdin_data):
         #  - update whose old tip this clone lacks: git cannot walk that range, so new_to_remote
         #    too. Asked only once the walk has failed, so an ordinary push starts no extra process.
         what = "the push of %s" % lref
-        remedy = ("  Run `git fetch %s`, then push again. If it fails the same way, `git fsck` names "
-                  "what this clone lacks or has damaged.\n" % (remote or "<remote>"))
+        remedy = ("  This clone lacks an object, or has a damaged one. `git fetch --refetch %s` brings "
+                  "back what that remote holds; in a partial clone, name the remote it was cloned from. "
+                  "Then push again. `git fsck` names an object that is on no remote: copy it from "
+                  "another clone or a backup.\n" % name)
         try:
             if is_zero(rsha):
-                found_one = scan_revs(g, new_to_remote(remote, lsha), bs, msg_label)
+                found_one = scan_revs(g, new_to_remote(dest_url or remote, lsha), bs, msg_label)
             else:
                 try:
                     found_one = scan_revs(g, ["%s..%s" % (rsha, lsha)], bs, msg_label)
                 except WalkFailed as e:
                     if e.call != "rev-list" or not lacks(rsha):
                         raise
-                    found_one = scan_revs(g, new_to_remote(remote, lsha), bs, msg_label)
+                    found_one = scan_revs(g, new_to_remote(dest_url or remote, lsha), bs, msg_label)
                     if found_one:
                         err("leak-guard: this clone lacks the commit that %s has at %s, so every "
                             "commit the remote is not known to hold was scanned. If a hit above is "
-                            "already there, run `git fetch %s` and push again: then only what the "
-                            "push adds is scanned.\n" % (remote or "the remote", rref,
-                                                         remote or "<remote>"))
+                            "already there, run `git fetch %s %s` and push again: then only what "
+                            "the push adds is scanned.\n" % (name, rref, name, rref))
         except WalkFailed as e:
-            e.refuse(what, remedy)
+            # The other refs are still read, so that one report names everything there is to mend.
+            e.report(what, remedy)
+            unread = True
+            continue
         if found_one:
             hit = True
+    if unread and not (hit or refused):
+        raise Exit(1)       # the reason is printed, and main()'s closing line is about tokens
     return hit or refused
 
 
@@ -788,9 +804,10 @@ def range_scan(g, base, head, bs):
         hit = scan_revs(g, ["%s..%s" % (base, head)], bs, "range message", verb="range",
                         merges=True)
     except WalkFailed as e:
-        e.refuse("%s..%s" % (base, head),
-                 "  Give a base and a head that this clone holds. If it holds both, `git fsck` names "
-                 "what it lacks or has damaged.\n")
+        e.report("%s..%s" % (base, head),
+                 "  Give a base and a head that this clone holds. If it holds both, an object is missing "
+                 "or damaged: `git fetch --refetch <remote>` brings back what the remote holds.\n")
+        raise Exit(1)
     return hit or refused
 
 

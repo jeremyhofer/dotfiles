@@ -36,7 +36,7 @@ Nothing to do after the apply. Two kinds of push that went out unscanned no long
 
 - A forced push over a remote commit that this clone lacks was not scanned at all. It is now scanned as a
   new branch is: every commit that the remote is not known to hold. If it names a word that is on the
-  remote already, run `git fetch <remote>` and push again. Then only what the push adds is scanned.
+  remote already, run the `git fetch` that the message gives, and push again. Then only what the push adds is scanned.
 - A push, or a `leak-guard range` (which `land check` runs), whose commits git cannot list or read is
   refused. The message names the git call that failed, gives git's own words, and says what to run.
 - The fallback push hook in the base's own clone never searched for private keys: git took the pattern for

@@ -38,6 +38,8 @@ tmp=$(mktemp -d "$_TMP/test-leak-guard.XXXXXX"); trap 'rm -rf "$tmp" "$_srcbin"'
 # Shut out the caller's global git config: its configured hooks would otherwise answer for the
 # fixture repositories. Cases that need configured hooks set their own GIT_CONFIG_GLOBAL.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# The guard asks a push's destination what it holds. The made-up addresses here are never asked for.
+export GIT_ALLOW_PROTOCOL=file
 
 # The fixture domain the guard reads (point $HOME at $tmp).
 mkdir -p "$tmp/.dotlocal"
