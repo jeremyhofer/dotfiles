@@ -1,6 +1,6 @@
 #!/bin/sh
-# claude-mask-sweep — find, and with --remove delete, sandbox mask files that no running Claude Code
-# session is using.
+# claude-mask-sweep — list the sandbox mask files that no running Claude Code session is using. It
+# deletes nothing.
 #
 # WHAT A MASK FILE IS. On Linux, Claude Code's Bash sandbox (bubblewrap) protects paths that must not
 # be written: settings files, hooks, `.bashrc`, `.git/config` and about fifty more, in `~/.claude` and
@@ -17,7 +17,7 @@
 # command fail with `bwrap: Can't bind mount … No such file or directory`. Measured 2026-10-04: a
 # cleanup run from a terminal did exactly that to a running session. A mask in use is a mount point
 # in that session's mount namespace, so this tool reads every process's /proc/<pid>/mountinfo and
-# leaves alone any path that appears there.
+# lists any path that appears there as in use.
 #
 # WHY IT REFUSES TO RUN INSIDE A SANDBOX. Inside bubblewrap, /proc shows only the sandbox's own
 # processes, so other sessions' mounts are invisible and every one of their masks would look stale.
@@ -26,17 +26,22 @@
 # process is in the machine's own process namespace, whose number (4026531836) the kernel fixes. A
 # sandbox can show an empty /proc/1, so a name that can't be read is a refusal too.
 #
-# It looks at the mounts again just before each deletion, since a command can start during the sweep.
+# WHY `--remove` IS SWITCHED OFF. A command can start at any moment and mount over a file that was just
+# listed as stale. So while a session runs, no look at the mounts makes a deletion safe. `--remove` is
+# refused until there is a run at each boot, before any session starts. For the same reason, don't delete by
+# hand what this lists while a session is working.
+#
+# A root is resolved to its real path first, since the mounts are compared by their full paths.
 #
 # Usage:
-#   claude-mask-sweep [--remove] [--under DIR] [ROOT]...
+#   claude-mask-sweep [--under DIR] [ROOT]...
 #
 #   Scans $HOME/.claude, and every project under DIR (default $HOME/Devel, at most four levels down;
 #   a project is a directory holding `.git`), plus any ROOT given. Within each root it looks only
 #   where masks are created: the root itself, its `.claude/` and its `.git/`, one level deep.
-#   Without --remove it only reports.
 #
-# Exit: 0 nothing stale left; 1 stale masks found and not removed; 2 usage error or refused.
+# Exit: 0 nothing stale; 1 stale masks found; 2 usage error (`--remove` too), refused, or the mounts
+# could not be read.
 #
 # Linux only: the macOS sandbox (Seatbelt) creates no mask files, so elsewhere this reports that and
 # exits 0.
@@ -44,18 +49,35 @@ _TMP=${TMPDIR:-/tmp}; _TMP=${_TMP%/}   # explicit mktemp templates: macOS mktemp
 set -u
 
 PROC=${CLAUDE_MASK_SWEEP_PROC:-/proc}   # overridable for the test suite only
-remove=0; under=$HOME/Devel; roots=""
+# The real path of a folder: a mount point is absolute, with no link, `.` or doubled slash in it. A shell
+# may keep two slashes at the start, as POSIX allows, so they are reduced to one here.
+resolve() {
+  real=$(CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P) || {
+    echo "claude-mask-sweep: cannot enter the folder $1" >&2; return 1; }
+  printf '/%s\n' "${real#"${real%%[!/]*}"}"
+}
+under=''; roots=""
 while [ $# -gt 0 ]; do
   case $1 in
-    --remove) remove=1; shift ;;
+    --remove) echo "claude-mask-sweep: --remove is switched off: a command that starts during the sweep could lose" >&2
+              echo "  its file. It stays off until there is a run at each boot, before any session starts." >&2
+              echo "  Nothing was deleted. Without --remove, this lists the stale files." >&2
+              exit 2 ;;
     --under) [ $# -ge 2 ] || { echo "claude-mask-sweep: --under needs a directory" >&2; exit 2; }
-             under=$2; shift 2 ;;
+             under=$(resolve "$2") || exit 2; shift 2 ;;
     -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     -*) echo "claude-mask-sweep: unknown option $1" >&2; exit 2 ;;
-    *) roots="$roots
-$1"; shift ;;
+    *) root=$(resolve "$1") || exit 2
+       roots="$roots
+$root"; shift ;;
   esac
 done
+if [ -z "$under" ] && [ -d "$HOME/Devel" ]; then under=$(resolve "$HOME/Devel") || exit 2; fi
+if [ -d "$HOME/.claude" ]; then
+  root=$(resolve "$HOME/.claude") || exit 2
+  roots="$roots
+$root"
+fi
 
 if [ "$(uname -s)" != Linux ]; then
   echo "claude-mask-sweep: nothing to do on $(uname -s); only the Linux sandbox creates mask files"
@@ -73,42 +95,41 @@ tmp=$(mktemp -d "$_TMP/claude-mask-sweep.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
 
 # Every mount point of every process we can read. mountinfo field 5 is the mount point, with a space
-# written as \040; candidates are escaped the same way before comparing.
+# written as \040, a tab as \011 and a backslash as \134; candidates are escaped the same way before
+# comparing. `cat` goes on past a process that
+# ended meanwhile. Every process has something mounted on `/`, so a list without it is a failed look, and
+# nothing may read as stale by it.
 mounted() {
-  for m in "$PROC"/[0-9]*/mountinfo; do
-    [ -r "$m" ] && awk '{print $5}' "$m" 2>/dev/null
-  done | sort -u > "$tmp/mounted"
+  cat "$PROC"/[0-9]*/mountinfo 2>/dev/null | awk '{print $5}' > "$tmp/points" \
+    && sort -u "$tmp/points" > "$tmp/mounted" && grep -qxF / "$tmp/mounted" && return
+  echo "claude-mask-sweep: the mounts could not be read, so nothing is judged" >&2
+  exit 2
 }
-mounted
 
 {
-  printf '%s\n' "$HOME/.claude"
-  [ -d "$under" ] && find "$under" -maxdepth 4 -name .git 2>/dev/null | sed 's|/\.git$||'
+  [ -n "$under" ] && [ -d "$under" ] && find "$under" -maxdepth 4 -name .git 2>/dev/null | sed 's|/\.git$||'
   printf '%s\n' "$roots" | sed '/^$/d'
 } | sort -u > "$tmp/roots"
 
 # Claude Code's own test: a regular file, 0 bytes, no write bit for anyone.
 while IFS= read -r r; do
-  [ -d "$r" ] || continue
-  for d in "$r" "$r/.claude" "$r/.git"; do
+  # Again, for every line: a folder's name that holds a line break makes two lines, and each could be a link.
+  r=$(resolve "$r" 2>/dev/null) || continue
+  for d in "$r" "${r%/}/.claude" "${r%/}/.git"; do
     [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -type f -size 0 ! -perm -u+w ! -perm -g+w ! -perm -o+w 2>/dev/null
   done
 done < "$tmp/roots" | sort -u > "$tmp/candidates"
 
-stale=0; inuse=0; removed=0
+mounted
+stale=0; inuse=0; tab=$(printf '\t')
 while IFS= read -r f; do
-  esc=$(printf '%s' "$f" | sed 's/ /\\040/g')
-  [ "$remove" = 1 ] && mounted
+  esc=$(printf '%s' "$f" | sed "s/\\\\/\\\\134/g; s/ /\\\\040/g; s/$tab/\\\\011/g")
   if grep -qxF "$esc" "$tmp/mounted"; then
     printf 'in use   %s\n' "$f"; inuse=$((inuse + 1))
-  elif [ "$remove" = 1 ]; then
-    if rm -f "$f"; then printf 'removed  %s\n' "$f"; removed=$((removed + 1))
-    else printf 'FAILED   %s\n' "$f"; stale=$((stale + 1)); fi
   else
     printf 'stale    %s\n' "$f"; stale=$((stale + 1))
   fi
 done < "$tmp/candidates"
 
-printf '%s stale, %s removed, %s in use by a running session (left alone)\n' "$stale" "$removed" "$inuse"
-[ "$stale" -eq 0 ] || { [ "$remove" = 1 ] || echo "run again with --remove to delete the stale ones"; exit 1; }
-exit 0
+printf '%s stale, %s in use by a running session\n' "$stale" "$inuse"
+[ "$stale" -eq 0 ]

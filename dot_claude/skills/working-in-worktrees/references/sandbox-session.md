@@ -33,7 +33,8 @@ machine where Claude Code's hooks are not available, has none of them.
 - **Protected paths show as untracked files.** The sandbox mounts empty placeholders over paths it
   protects (settings files, shell profiles and similar), and git lists them as untracked. A session
   killed mid-command leaves them on disk as real empty files, outside any sandbox; from a normal
-  shell, `claude-mask-sweep --remove` deletes those (keeping any a running session still uses).
+  shell, `claude-mask-sweep` lists those. It deletes nothing, and nor should you while a session is working:
+  a command that starts meanwhile can lose its file.
 - **Do not add a placeholder to `.gitignore`.** The sandbox's own rules forbid staging, committing,
   deleting, moving or ignoring one. Leave them untracked and work around them: stage by name, never
   `git add -A`, which refuses a device placeholder or commits a stale empty file. `land` passes a
