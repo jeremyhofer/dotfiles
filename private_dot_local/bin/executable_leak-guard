@@ -298,7 +298,7 @@ def unquote_path(rest):
     return name[2:]
 
 
-def parse_patch(data, commits=False, binaries=None):
+def parse_patch(data, commits=False, binaries=None, combined=None):
     """Parse unified diff text into a list of (commit, path, [(new-file line number, content)]),
     one per file section with lines to show, in output order; a section that only removes has no records.
     `commit` is the 40/64-hex line `git diff-tree --stdin` prints before a commit's diff, else None.
@@ -313,7 +313,8 @@ def parse_patch(data, commits=False, binaries=None):
     every column. (Git's combined diff of 64 parents or more marks none.)
 
     For a file that git calls binary there are no lines. Its (commit, path, new blob id) goes on
-    `binaries`, for text_after_all to judge."""
+    `binaries`, for text_after_all to judge. Each section of a combined diff puts (its path, records and new
+    blob id) on `combined`, for past_the_nul to mend."""
     import re
     hexid = re.compile(rb"[0-9a-f]{40}([0-9a-f]{24})?")
     plus = re.compile(rb"\+([0-9]+)")
@@ -361,6 +362,8 @@ def parse_patch(data, commits=False, binaries=None):
             if path is not None and recs is None:
                 recs = []
                 sections.append((commit, path, recs))
+                if combined is not None and len(added) > 1:
+                    combined.append((path, recs, blob))
             continue
         if header:
             if line.startswith(b"+++ "):
@@ -372,7 +375,7 @@ def parse_patch(data, commits=False, binaries=None):
                 raise ValueError("added line in a section with no +++ path")
             recs.append((ln, line[len(added):]))
             ln += 1
-        elif marks and not marks.strip(b" +"):      # a line of the new file that a parent has
+        elif not marks.strip(b" +"):    # a line of the new file that a parent has, a blank one shown empty too
             ln += 1
     return sections
 
@@ -603,7 +606,8 @@ def diff_args():
     no color or external diff driver, no renames (the shell asked per file with a pathspec, which
     shows a renamed file as new in full, exactly what --no-renames shows), no inter-hunk merging, a
     submodule as its commit id alone (its own files are another repository's),
-    and a/ b/ prefixes whatever diff.noprefix says. Context is 0: only added lines are read."""
+    and a/ b/ prefixes whatever diff.noprefix says. Context is 0, since only added lines are
+    read; scan_revs asks for 1, and says why."""
     return ["-U0", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
             "--inter-hunk-context=0", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/"]
 
@@ -752,6 +756,33 @@ def text_after_all(binaries):
     return sections
 
 
+def past_the_nul(combined):
+    """Give each record in `combined` its whole line. Git's combined diff cuts a line at its first NUL and
+    says nothing of it, so the lines are taken, by number, from the merged file itself. A line there that
+    does not begin as git printed it means a wrong number: that is raised, and the push refused."""
+    wanted = [(recs, blob) for recs, blob in combined if recs]
+    for start in range(0, len(wanted), 32):     # a few files at a time: a long history has many merges
+        part = wanted[start:start + 32]
+        out = walk(["cat-file", "--batch"], "".join(blob + "\n" for _r, blob in part).encode())
+        at = 0
+        for recs, _blob in part:
+            head, _sep, _rest = out[at:at + 200].partition(b"\n")
+            begin = at = at + len(head) + 1
+            if head.endswith(b" missing"):      # a submodule's commit: git has read each file, to show it
+                continue
+            if len(head.split()) != 3:
+                raise WalkFailed("cat-file", 0, head)
+            at += int(head.split()[2]) + 1
+            body = out[begin:at - 1]
+            if head.split()[1] == b"blob" and b"\0" in body:
+                lines = lines_of(body)
+                for n, (ln, cut) in enumerate(recs):
+                    whole = lines[ln - 1] if ln <= len(lines) else b""
+                    if whole.partition(b"\0")[0].rstrip(b"\r") != cut.rstrip(b"\r"):    # git keeps a last CR
+                        raise ValueError("line %d of a merged file is not the line git showed" % ln)
+                    recs[n] = (ln, whole)
+
+
 def is_submodule(commit, path):
     """Whether `path` is a submodule in `commit`."""
     out = walk(["ls-tree", "--full-tree", text(commit), "--", os.fsdecode(path)], None,
@@ -770,9 +801,10 @@ def read_diff(g, args, data=None, merges=()):
     commits = data is not None
 
     def ask(wanted, env=None):
-        binaries = []
+        binaries, combined = [], []
         out = walk(args, b"".join(c + b"\n" for c in wanted) if commits else None, env)
-        sections = parse_patch(out, commits=commits, binaries=binaries)
+        sections = parse_patch(out, commits=commits, binaries=binaries, combined=combined)
+        past_the_nul([(recs, blob) for path, recs, blob in combined if not g.ignore.search(path)])
         return sections, [b for b in binaries if not g.ignore.search(b[1])
                           and not (b[0] in merges and is_submodule(b[0], b[1]))]
 
@@ -917,13 +949,15 @@ def scan_revs(g, revs, bs, msg_label, verb="pushed", merges=False):
     # nothing. A merge commit's diff is the combined one (-c): the lines new against every parent, so what
     # it merges is not read again and what the merge itself adds is. With `merges` (range mode), -m
     # prints the merge's id before its diff against each parent, a form parse_patch reads too; the
-    # side that is already on the base is read again, which costs time.
+    # side that is already on the base is read again, which costs time. -U1, not -U0: with no context, a
+    # combined diff leaves out an unchanged line that removed lines hang on, though its hunk's numbers count
+    # it, so each number after it is too low.
     for start in range(0, len(commits), PUSH_BATCH):
         chunk = commits[start:start + PUSH_BATCH]
         short = dict(chunk)
         blobs = []
         sections = read_diff(g, ["diff-tree", "--stdin", "-r", "--root", "-p", "-m" if merges else "-c"]
-                             + diff_args(), [c for (c, _s) in chunk],
+                             + diff_args() + ["-U1"], [c for (c, _s) in chunk],
                              () if merges else merged)      # with -m git always says what is a submodule
         for commit, path, recs in merge_sections(sections):
             if g.ignore.search(path):

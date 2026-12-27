@@ -45,7 +45,8 @@ $(git grep "$@" 2>/dev/null)"
 # removed is found too. In a merge's combined diff a line is new when every parent's column has a "+".
 # Not seen: a line that only a merge adds and a later commit removes, in a file that git calls binary for
 # another reason than `.gitattributes` (a NUL in it or in its older version, or a setting of the user's), or,
-# where git is too old to know GIT_ATTR_SOURCE, for any reason.
+# where git is too old to know GIT_ATTR_SOURCE, for any reason. Nor is the part of such a line after a NUL,
+# in a file that git calls text: the combined diff cuts the line there.
 # awk says so when the last line that `git log` should be followed by is not there: it was cut short.
 history() {
   found=$({ LC_ALL=C GIT_ATTR_SOURCE=$(git hash-object -t tree /dev/null) git log --format='commit %h' -p -c \
