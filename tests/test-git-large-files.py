@@ -24,6 +24,8 @@ about applicability changes or removes it. What is held:
 * an added, a modified, a copied and a renamed-and-changed file are each checked; an exact rename
   (the blob already in history) and a deleted file are not, and a Git LFS pointer (a small blob)
   passes;
+* a new empty file under a name that a Claude Code sandbox masks (`.mcp.json`, `.bashrc`) is refused, at any
+  depth, and one with content, one already in history or one that `allow` names commits;
 * a repository the manifest does not list, one tagged `upstream`, a machine with no manifest and a
   machine with no fleet-decl all commit untouched, while an unreadable manifest refuses.
 """
@@ -249,6 +251,63 @@ def test_a_deleted_big_file_commits(env):
     run(e, w, "commit", "-qm", "planted", "--no-verify")
     run(e, w, "rm", "-q", "big.bin")
     assert run(e, w, "commit", "-qm", "remove it", check=False).returncode == 0
+
+
+@pytest.mark.parametrize("name", [".mcp.json", ".bashrc", ".claude/settings.json", "docs/research/.gitconfig"])
+@pytest.mark.parametrize("mode", [0o444, 0o644])
+def test_a_new_empty_file_under_a_name_the_sandbox_masks_is_refused(env, name, mode):
+    w, _, e = env
+    put(w, name, 0)
+    (w / name).chmod(mode)
+    put(w, "ok.txt", 10)
+    p = commit(e, w, name, "ok.txt")
+    refused(p, f"{name}: ", "placeholder", "rm --cached")
+    assert "ok.txt" not in p.stderr and "Git LFS" not in p.stderr
+
+
+def test_the_step_it_names_lets_the_rest_commit(env):
+    w, _, e = env
+    put(w, "a dir/.mcp.json", 0)
+    put(w, "ok.txt", 10)
+    p = commit(e, w, "a dir/.mcp.json", "ok.txt")
+    step = [line.strip() for line in p.stderr.splitlines() if line.startswith("    git -C")]
+    assert len(step) == 1, p.stderr
+    subprocess.run(["sh", "-c", step[0]], cwd=w, env=e, check=True, capture_output=True)
+    assert run(e, w, "commit", "-qm", "m", check=False).returncode == 0
+    assert run(e, w, "ls-files").stdout.split() == ["ok.txt"]
+    assert (w / "a dir/.mcp.json").exists(), "the step deleted the file itself, which a session may have in use"
+
+
+def test_a_file_of_that_name_with_content_commits_and_so_does_another_empty_file(env):
+    w, _, e = env
+    (w / ".mcp.json").write_text("{}\n")
+    put(w, "pkg/__init__.py", 0)
+    put(w, "x.bashrc", 0)
+    assert commit(e, w, ".mcp.json", "pkg/__init__.py", "x.bashrc").returncode == 0
+
+
+def test_an_empty_file_of_that_name_that_history_holds_or_config_allows_commits(env):
+    w, _, e = env
+    (w / ".bashrc").write_text("x=1\n")
+    assert commit(e, w, ".bashrc").returncode == 0
+    (w / ".bashrc").write_text("")
+    assert commit(e, w, ".bashrc").returncode == 0, "emptying a file that is there was refused"
+    (w / ".large-files").write_text("allow: .zshrc\n")
+    put(w, ".zshrc", 0)
+    assert commit(e, w, ".large-files", ".zshrc").returncode == 0
+
+
+def test_the_placeholder_names_are_lands():
+    """The rule has copies in several tools, so the lists must not drift."""
+    import importlib.machinery
+    import importlib.util
+
+    def load(tool):
+        loader = importlib.machinery.SourceFileLoader(tool.replace("-", "_"), str(BIN / ("executable_" + tool)))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        return mod
+    assert load("git-large-files").PLACEHOLDER_NAMES == load("land").PLACEHOLDER_NAMES
 
 
 def test_an_lfs_pointer_passes(env):

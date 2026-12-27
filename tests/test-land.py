@@ -477,6 +477,33 @@ def test_a_file_that_only_resembles_a_placeholder_is_still_refused_and_named(rep
     assert name in r.stderr and ".gitconfig" not in r.stderr
 
 
+def test_a_leftover_placeholder_is_still_refused_and_the_refusal_says_what_it_is(repo):
+    """An empty file under a masked name that lost its read-only mode, as Git writes one that was once
+    committed by mistake. A person decides, so it refuses, and says that it may be deleted."""
+    main, feat = repo
+    commit(feat, "a.txt")
+    assert land(feat, "check").returncode == 0
+    for name in (".mcp.json", "sub/.bashrc"):
+        (feat / name).parent.mkdir(exist_ok=True)
+        (feat / name).write_text("")
+    for command in ("check", "merge", "status"):
+        r = land(feat, command)
+        said = r.stdout + r.stderr
+        assert "leftover" in said and "sub/.bashrc" in said.split("leftover", 1)[0], (command, said)
+    (feat / ".mcp.json").write_text("{}\n")
+    (feat / "sub/.bashrc").unlink()
+    r = land(feat, "check")
+    assert r.returncode == 1 and ".mcp.json" in r.stderr and "leftover" not in r.stderr, r.stderr
+
+
+def test_a_tracked_file_that_was_emptied_is_not_called_a_leftover(repo):
+    main, feat = repo
+    commit(feat, ".bashrc")
+    (feat / ".bashrc").write_text("")
+    r = land(feat, "check")
+    assert r.returncode == 1 and ".bashrc" in r.stderr and "leftover" not in r.stderr, r.stderr
+
+
 def test_dirty_tree_refused_at_land(repo):
     main, feat = repo
     commit(feat, "a.txt")

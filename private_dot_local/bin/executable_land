@@ -204,8 +204,8 @@ def device(path):
 # The names a Claude Code sandbox masks with a placeholder, as a path ending: a file of this name
 # at any depth (the sandbox masks the folders between the session's start and its current one).
 # The rule has four copies, kept identical: this one, apply-status's, worktree-removable's, and
-# dotfiles-apply's in a private layer. A change to the list goes into all four, and into the
-# suites' tests/source_copy.py.
+# dotfiles-apply's in a private layer. A change to the list goes into all four, into git-large-files,
+# which refuses to commit such a file, and into the suites' tests/source_copy.py.
 PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
                      ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
                      ".claude/settings.local.json", ".idea", ".vscode",
@@ -235,12 +235,29 @@ def named(paths):
     return f" ({', '.join(paths[:5])}{more})"
 
 
+def leftovers(root, paths):
+    """A sentence about each of `paths` that is untracked, empty and writable under a masked name: Git writes
+    one so when a placeholder was once committed. It may also be a file that somebody is about to fill, so
+    it still refuses."""
+    found = []
+    for name in paths:
+        path = os.path.join(root, name)
+        if any(name == p or name.endswith("/" + p) for p in PLACEHOLDER_NAMES) and os.path.isfile(path) \
+                and not os.path.islink(path) and os.path.getsize(path) == 0 \
+                and not git(root, "--literal-pathspecs", "ls-files", "--", name).stdout:
+            found.append(name)
+    if not found:
+        return ""
+    return (f". Empty, under a name that a Claude Code sandbox masks: {', '.join(found)}. That is most likely "
+            "a leftover of the sandbox's placeholder, and then it may be deleted")
+
+
 def require_clean(repo):
     dirty = repo.dirty()
     if dirty:
         raise Refused("the working tree has uncommitted or untracked changes" + named(dirty) +
                       ", so its content is not HEAD's tree. Commit them (or ignore or remove them), "
-                      "then run again.")
+                      "then run again" + leftovers(repo.root, dirty) + ".")
 
 
 def wait_for_slot():
@@ -367,7 +384,7 @@ def plan(repo):
     dirty = repo.dirty()
     if dirty:
         problems.append("the working tree has uncommitted or untracked changes" + named(dirty) +
-                        "; commit them first")
+                        "; commit them first" + leftovers(repo.root, dirty))
     if not repo.passed(tree):
         problems.append(f"tree {tree[:12]} has no recorded pass; run `land check` (the gate must pass "
                         "on exactly this tree)")

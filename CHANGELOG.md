@@ -30,6 +30,17 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-26 (a commit refuses a new empty file that a sandbox left; nothing to do)
+
+Nothing to do after the apply. While a command runs, Claude Code's sandbox leaves empty files such as
+`.mcp.json` or `.bashrc` in a checkout, and `git add -A` staged them.
+
+- `git-large-files` refuses a new empty file under one of those names, at any depth, and prints the command that
+  takes it out of the commit. A file with content passes. `allow: <glob>` in `.large-files` lets an empty one
+  through.
+- `land` still refuses an untracked empty file of such a name that can be written. Its refusal now says that
+  the file is most likely a leftover, and may be deleted.
+
 ## 2026-12-26 (one request that cannot be judged holds only itself; nothing to do)
 
 Nothing to do after the apply. The request runner reads the new code on its next pass.
