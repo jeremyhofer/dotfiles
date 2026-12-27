@@ -30,6 +30,13 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-26 (the secret scan names a Healthchecks ping key; nothing to do)
+
+Nothing to do after the apply. A commit is refused for a line that sets `HC_PING_KEY` to 22 characters of
+a key, quoted or not. gitleaks' own rules passed 128 of 4,000 random keys, those with a word such as `vpn`
+in them; the new rule passed none. A line that reads the key from elsewhere, or holds a shorter stand-in,
+still commits. A value that is no key takes a `gitleaks:allow` comment, as for any finding.
+
 ## 2026-12-26 (one request that cannot be judged holds only itself; nothing to do)
 
 Nothing to do after the apply. The request runner reads the new code on its next pass.

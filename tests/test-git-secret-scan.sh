@@ -83,6 +83,22 @@ case "$out" in *"$FAKE_AGE"*) no "the secret is redacted from the output" ;; *) 
 case "$out" in *age-secret-key*) ok "the refusal names the rule" ;; *) no "the refusal names the rule" ;; esac
 rm -rf "$r"
 
+echo "== a Healthchecks ping key is refused, whatever letters it holds =="
+# The default rules pass each of these: the first three hold a stop word, the last repeats characters.
+for key in 7bcvpnGHJ2kqRWx9fzNPs4 7bcmd5GHJ2kqRWx9fzNPs4 7bchttpGHJ2kqRWx9fzNP4 7777777bbbbbbbb4444444; do
+  for line in "HC_PING_KEY=$key" "export HC_PING_KEY=\"$key\"" "hc_ping_key: '$key'"; do
+    r=$(newrepo); try "$r" a.txt "hello" >/dev/null; b=$(commits "$r")
+    out=$(try "$r" b.conf "$line")
+    refused "a ping key is refused: $(printf %s "$line" | sed "s/$key/<$(printf %.6s "$key")...>/")" "$r" "$b"
+    case "$out" in *healthchecks-ping-key*) ok "  the refusal names the rule" ;; *) no "  the refusal names the rule" ;; esac
+    rm -rf "$r"
+  done
+done
+r=$(newrepo); b=$(commits "$r")
+try "$r" a.sh 'HC_PING_KEY="${1:-}"; HC_PING_KEY=$(cat /etc/some/long/path/ping-key); HC_PING_KEY=testkey' >/dev/null
+landed "a line that only reads a ping key, or holds a short stand-in, lands" "$r" "$b"
+rm -rf "$r"
+
 echo "== a repo's own config cannot switch the default rules off =="
 r=$(newrepo); canary_config "$r"; try "$r" a.txt "hello" >/dev/null; b=$(commits "$r")
 try "$r" b.txt "k=$FAKE_AGE" >/dev/null

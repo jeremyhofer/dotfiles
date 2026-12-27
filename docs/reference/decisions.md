@@ -164,7 +164,7 @@ gabyx/githooks. None of them runs regardless of what a project declares, and mos
 as `core.hooksPath` and inherit the same override problem. Server-side scanning only catches a
 secret once it's already in local history.
 
-The secret scan runs gitleaks twice, first with a floor config that is just gitleaks' default rules,
+The secret scan runs gitleaks twice, first with a floor config that holds gitleaks' default rules and one of our own,
 then with the repo's own config if it has one. The floor is there because a repo config that defines
 its own rules without `useDefault = true` replaces the defaults entirely. I tested it with an age
 private key, which passed under such a config and was refused under the floor. The scan takes about

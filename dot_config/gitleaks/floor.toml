@@ -1,5 +1,5 @@
 # The floor for the global secret-scan hook (~/.local/bin/git-secret-scan): gitleaks' own default
-# rules, and nothing else. The hook always scans with this file, passed by explicit path, and then
+# rules, and one rule of our own. The hook always scans with this file, passed by explicit path, and then
 # scans again with the repository's own .gitleaks.toml when there is one.
 #
 # Why a separate floor: a repository config that defines its own rules without `useDefault`
@@ -8,3 +8,12 @@
 # config and was refused under this one.
 [extend]
 useDefault = true
+
+# A Healthchecks ping key: 22 characters with no shape of their own, so only the default rule for keys
+# with no known shape finds one. That rule passes a key which holds a word such as `vpn` or `md5`, or
+# repeats many characters: it missed 128 of 4,000 random keys. This rule goes by the variable's name alone.
+[[rules]]
+id = "healthchecks-ping-key"
+description = "A Healthchecks ping key, which lets anyone report a check as passed."
+regex = '''(?i)\bHC_PING_KEY["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9_-]{22})(?:[^A-Za-z0-9_-]|$)'''
+keywords = ["hc_ping_key"]
