@@ -2,8 +2,9 @@
 """land -- move finished work onto a repository's integration branch only after its gate passed.
 
 The gate (a project's full check) must have passed on exactly the tree being landed. A pass is
-recorded against the git TREE hash, so one more commit, an amend or a rebase after the pass
-changes the tree or the history and the gate has to run again. Standard library only.
+recorded against the git TREE hash, so a changed tree has to pass the gate again. An amend or a
+rebase can give the same tree under another commit id, and the pass still counts; a repository
+whose checks read history names those in `land.recheck`. Standard library only.
 """
 from __future__ import annotations
 
@@ -44,6 +45,8 @@ commands:
 
 configuration (git config; nothing is committed):
   land.gate     the gate command, run by the shell in the repository root (required)
+  land.recheck  a command run like land.gate, for the checks whose answer depends on history
+                (optional; see below)
   land.branch   the integration branch (default: main)
   land.merge    ff (default: fast-forward) or no-ff (a merge commit; its tree must equal HEAD's,
                 and it is signed when commit.gpgSign is true, as `git merge` would sign it)
@@ -54,6 +57,14 @@ and GIT_CONFIG_VALUE_<n>, which git (and so land) reads like any other config.
 leak-guard is found on PATH, else beside land itself; $LAND_LEAK_CMD replaces the command, for tests.
 `merge` and `status` run the same scan, so a history rewritten after the check (an amended message)
 is refused again.
+
+A pass is kept by tree, so it still counts after an amend or a rebase that leaves the tree and gives
+new commit ids. A check that reads history can then answer otherwise. With land.recheck set,
+`merge` runs it when no recorded pass of this tree was made on HEAD itself, or the pass names no
+commit. It runs after everything else allows the merge. If it fails, nothing lands. If it passes,
+`merge` judges the tree and the branches again, then lands. It records nothing. `status` does not
+run it: it says that `merge` would, and exits 0, since only the run tells whether it passes.
+Without land.recheck none of this happens.
 
 `merge` lands only when the working tree is clean, HEAD's tree has a recorded pass, and the
 integration branch is an ancestor of HEAD (otherwise rebase onto it and run `land check` again).
@@ -114,6 +125,7 @@ class Repo:
         self.common = os.path.abspath(os.path.join(self.root, common))
         cfg = lambda k: (git(self.root, "config", "--get", k, check=False).stdout.strip() or None)
         self.gate = cfg("land.gate")
+        self.recheck = cfg("land.recheck")
         self.branch = cfg("land.branch") or "main"
         self.mode = cfg("land.merge") or "ff"
         if self.mode not in ("ff", "no-ff"):
@@ -150,12 +162,27 @@ class Repo:
     def tree(self):
         return out(self.root, "rev-parse", "HEAD^{tree}")
 
-    def passed(self, tree):
+    def passes(self, tree):
+        """One entry for each recorded pass of `tree`: the commit it was made on, or None for a line
+        that names none."""
         try:
             with open(self.ledger) as f:
-                return any(line.split(" ", 1)[0] == tree for line in f)
+                return [(line.split() + [None, None])[2] for line in f if line.split(" ", 1)[0] == tree]
         except FileNotFoundError:
-            return False
+            return []
+
+    def passed(self, tree):
+        return bool(self.passes(tree))
+
+    def recheck_reason(self, tree, head):
+        """Why `merge` has to run land.recheck before it lands `head`, or None when it need not."""
+        commits = self.passes(tree)
+        if not self.recheck or not commits or head in commits:
+            return None
+        known = [c for c in commits if c]
+        if not known:
+            return "the recorded pass names no commit"
+        return f"the recorded pass was made on another commit ({known[-1][:12]}) with the same tree"
 
     def record(self, tree):
         os.makedirs(os.path.dirname(self.ledger), exist_ok=True)
@@ -408,6 +435,7 @@ def plan(repo):
     if not repo.passed(tree):
         problems.append(f"tree {tree[:12]} has no recorded pass; run `land check` (the gate must pass "
                         "on exactly this tree)")
+    info["recheck"] = repo.recheck_reason(tree, head)
     try:
         leak = leak_scan(repo, show=False)
     except Refused as e:
@@ -464,10 +492,32 @@ def cmd_status(repo):
         for p in problems:
             print(f"would refuse: {p}")
         return EXIT_REFUSED
+    if info["recheck"]:
+        print(f"would run land.recheck first, since {info['recheck']}: {repo.recheck} ; "
+              "`merge` lands only if it passes")
     where = repo.checkout_of(repo.branch)
     print(f"would land onto '{repo.branch}' by {repo.mode}" +
           (f" in the worktree {where}" if where else ""))
     return 0
+
+
+def run_recheck(repo, head, why):
+    """Run land.recheck for `merge`, then plan again: the command takes time, and it or another session
+    can have changed the tree or a branch. Returns the new plan's info; raises Refused when nothing
+    may land."""
+    print(f"land: {why}, so running land.recheck first: {repo.recheck}", flush=True)
+    code = subprocess.run(repo.recheck, shell=True, cwd=repo.root).returncode
+    if code != 0:
+        raise Refused(f"land.recheck failed (exit {code}) on {head[:12]}, so nothing was landed. It ran "
+                      f"because {why}, and a check that reads history can answer otherwise there. Fix "
+                      "what the command reports and commit it, run `land check` (a pass on the commit "
+                      "that lands needs no recheck), then `land`.")
+    if out(repo.root, "rev-parse", "HEAD") != head:
+        raise Refused("HEAD moved while land.recheck ran, so nothing was landed; run `land` again")
+    problems, info = plan(repo)
+    if problems:
+        raise Refused("; ".join(problems))
+    return info
 
 
 def cmd_merge(repo):
@@ -477,6 +527,11 @@ def cmd_merge(repo):
         return 0
     if problems:
         raise Refused("; ".join(problems))
+    if info["recheck"]:
+        info = run_recheck(repo, info["head"], info["recheck"])
+        if info.get("nothing"):
+            print(f"land: nothing to land; HEAD is already '{repo.branch}'")
+            return 0
     head, tree, tip = info["head"], info["tree"], info["tip"]
     where = repo.checkout_of(repo.branch)
     # not --abbrev-ref, which answers heads/<name> where a tag shares the name

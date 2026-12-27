@@ -1918,6 +1918,34 @@ def test_the_post_result_records_the_head_from_before_the_run(rig):
 
 # --- check: the commit gate and publish-check -------------------------------------------------------
 
+# --- recheck: what land.recheck runs -------------------------------------------------------------
+
+def test_recheck_runs_uncached_the_suites_nx_tags_as_judging_history(rig):
+    rig.slow_list.write_text(json.dumps(["suite-h", "suite-i"]))
+    out = rig.run("recheck")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert json.loads((rig.rec / "nx.show.calls").read_text()) == [
+        "show", "projects", "--projects", "tag:judges:history", "--json"]
+    [call] = rig.nx_calls()
+    assert call["argv"] == ["run-many", "-t", "test", "--outputStyle=static",
+                            "--projects=suite-h,suite-i", "--skip-nx-cache"]
+
+
+@pytest.mark.parametrize("answer,rc", [("[]", "0"), ('["suite-h"]', "1"), ("not json", "0")])
+def test_recheck_that_cannot_name_a_suite_fails_and_runs_nothing(rig, answer, rc):
+    rig.slow_list.write_text(answer)
+    out = rig.run("recheck", NX_STUB_SHOW_RC=rc)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "nothing ran" in out.stderr, out.stderr
+    assert not (rig.rec / "nx.calls").exists()
+
+
+def test_recheck_fails_when_a_suite_fails(rig):
+    rig.slow_list.write_text(json.dumps(["suite-h"]))
+    out = rig.run("recheck", NX_STUB_RC="1")
+    assert out.returncode == 1, out.stdout + out.stderr
+
+
 def test_check_runs_the_fast_tier_cached_under_the_pinned_node(rig):
     out = rig.run("check")
     assert out.returncode == 0, out.stderr

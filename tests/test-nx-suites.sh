@@ -168,6 +168,14 @@ done
   || bad "suite-fleet-repo-contain is cached" "a recorded skip or an older bwrap's result would stand in for a run"
 [ "$(field suite-named-commits 3)" = false ] && ok "suite-named-commits runs every time (cache false)" \
   || bad "suite-named-commits is cached" "a pass on another history would stand in for a run"
+# `apply-suites.py recheck` runs the suites tagged as judging by history, at a landing whose pass was
+# made on another commit of the same tree. The tag comes from the suite's UNCACHED entry.
+history=$(node -e '
+  const nodes = require(process.argv[1]).graph.nodes;
+  console.log(Object.entries(nodes).filter(([, p]) => (p.data.tags || []).includes("judges:history"))
+    .map(([name]) => name).sort().join(" "));' "$tmp/graph.json")
+[ "$history" = suite-named-commits ] && ok "suite-named-commits alone is tagged judges:history" \
+  || bad "suites tagged judges:history" "'$history'"
 ncached=$(awk -F '\t' '$3 == "true"' "$tmp/targets" | wc -l | tr -d ' ')
 [ "$ncached" = $((nwant - 5)) ] && ok "every other suite target is cached ($ncached)" \
   || bad "cached suite targets" "$ncached of $((nwant - 5))"

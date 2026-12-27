@@ -15,6 +15,9 @@
                                                DOTFILES_LAND_MACOS_JOB names, if any, then both tiers,
                                                cached, without the mutant tests: the landing gate
                                                (`land.gate`)
+    python3 tests/apply-suites.py recheck      the suites whose verdict depends on Git's history, uncached:
+                                               what `land` runs at a merge whose pass was made on
+                                               another commit (`land.recheck`)
     python3 tests/apply-suites.py nightly      every suite uncached with the mutant tests, then the
                                                input audit of every suite (Linux only), in a fresh
                                                clone of main (the user timer dotfiles-nightly-audit,
@@ -50,7 +53,10 @@ hook install-test-gate writes runs `check` under git-staged-run, so it judges wh
 setup/publish-check runs `check --all`. Set the landing gate once per clone, from a terminal:
 `git config land.gate 'python3 tests/apply-suites.py land'`; `land check` then runs `land`. Name the
 publish remote too (`git config dotfiles.publishRemote <name>`) and fetch it once, or the gate's
-changelog check refuses. A machine whose private layer supplies a macOS job names it in the same
+changelog check refuses. Set the recheck beside the gate:
+`git config land.recheck 'python3 tests/apply-suites.py recheck'`. A pass is kept by tree, so it
+outlives a reworded commit; `land` then runs `recheck` before it merges. It runs the suites Nx tags
+`judges:history` (those tools/nx/suites.js marks `byHistory`), and fails when Nx names none. A machine whose private layer supplies a macOS job names it in the same
 line, `git config land.gate 'DOTFILES_LAND_MACOS_JOB=<command> python3 tests/apply-suites.py land'`
 (LAND'S JOB ON ANOTHER SYSTEM, below).
 
@@ -425,6 +431,7 @@ KEEP_PROFILES = 30   # dated copies of each mode's profile, under the state dire
 SLOW_SECONDS = 60   # a suite over this on the workstation is declared `slow` in tests/coverage.map
 SLOW_TAG = "tier:slow"   # the Nx tag tools/nx/suites.js gives each declared suite
 SLOW_EXCLUDE = "--exclude=tag:" + SLOW_TAG   # run-many without the slow tier: the commit hook's run
+HISTORY_TAG = "judges:history"   # the Nx tag of the suites whose verdict depends on Git's history
 POST_TAG = "apply:post"   # the slow suites not declared critical in tests/coverage.map
 PRE_EXCLUDE = "--exclude=tag:" + POST_TAG   # pre-apply: the fast tier and the critical slow suites
 POST_ONLY = "--projects=tag:" + POST_TAG    # post-apply: the slow suites pre left to it
@@ -1274,6 +1281,28 @@ def run_named(names: list) -> int:
         say("suites", f"{e}.")
         return 1
     return rc
+
+
+def recheck() -> int:
+    """`recheck`, what `land` runs for `land.recheck`: the suites tagged HISTORY_TAG, uncached. 1 when
+    one fails, or when Nx cannot name them, since a pass with nothing run would let the merge through."""
+    env = hook_env()
+    try:
+        prefix, node, env = select_node(env)
+        require_install(prefix)
+        projects = tagged_projects(prefix, env, HISTORY_TAG)
+        if not projects:
+            say("recheck", f"Nx names no suite tagged {HISTORY_TAG}, so nothing ran.")
+            return 1
+        names = ",".join(projects)
+        say("recheck", f"running {names} through Nx ({node}), uncached...")
+        sys.stdout.flush()
+        rc = run_nx(prefix, env, ["--projects=" + names, "--skip-nx-cache"], sys.stdout, "recheck",
+                    job="recheck")
+    except Refused as e:
+        say("recheck", f"{e}.")
+        return 1
+    return 1 if rc else 0
 
 
 def open_log(tag: str):
@@ -3166,6 +3195,8 @@ def main(argv: list) -> int:
         return check(both_tiers=True)
     if argv == ["land"]:
         return land()
+    if argv == ["recheck"]:
+        return recheck()
     if argv == ["nightly"]:
         return nightly()
     if argv == ["audit"]:
@@ -3180,7 +3211,7 @@ def main(argv: list) -> int:
         return run_named(argv[1:])
     if argv[:1] == ["nested-data"] and len(argv) <= 2:
         return nested_data(Path(argv[1]) if len(argv) == 2 else SRC)
-    print("usage: apply-suites.py pre | post [--run] | settings | check [--all] | claim COMMAND... | land | nightly | nightly-ended | audit"
+    print("usage: apply-suites.py pre | post [--run] | settings | check [--all] | claim COMMAND... | land | recheck | nightly | nightly-ended | audit"
           " | run SUITE... | nested-data [ROOT]", file=sys.stderr)
     return 2
 
