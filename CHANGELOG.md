@@ -37,9 +37,12 @@ Nothing to do after the apply. While a command runs, Claude Code's sandbox leave
 
 - `git-large-files` refuses a new empty file under one of those names, at any depth, and prints the command that
   takes it out of the commit. A file with content passes. `allow: <glob>` in `.large-files` lets an empty one
-  through.
-- `land` still refuses an untracked empty file of such a name that can be written. Its refusal now says that
-  the file is most likely a leftover, and may be deleted.
+  through. So does a merge of a branch that holds it, but not `merge --squash` or a cherry-pick.
+- `land` still refuses an untracked empty file of such a name that can be written. Its refusal now says that the
+  file is most likely a leftover, and may be deleted once no session that started in that checkout, or works in
+  or below it, is running a command.
+- When the checkout of the integration branch is dirty, `land` now names the files there, and `land status` says
+  so too.
 
 ## 2026-12-26 (one request that cannot be judged holds only itself; nothing to do)
 

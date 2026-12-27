@@ -261,7 +261,7 @@ def test_a_new_empty_file_under_a_name_the_sandbox_masks_is_refused(env, name, m
     (w / name).chmod(mode)
     put(w, "ok.txt", 10)
     p = commit(e, w, name, "ok.txt")
-    refused(p, f"{name}: ", "placeholder", "rm --cached")
+    refused(p, f"{name}: ", "placeholder", "reset -q")
     assert "ok.txt" not in p.stderr and "Git LFS" not in p.stderr
 
 
@@ -270,12 +270,55 @@ def test_the_step_it_names_lets_the_rest_commit(env):
     put(w, "a dir/.mcp.json", 0)
     put(w, "ok.txt", 10)
     p = commit(e, w, "a dir/.mcp.json", "ok.txt")
-    step = [line.strip() for line in p.stderr.splitlines() if line.startswith("    git -C")]
+    step = [line.strip() for line in p.stderr.splitlines() if line.startswith("    git ")]
     assert len(step) == 1, p.stderr
     subprocess.run(["sh", "-c", step[0]], cwd=w, env=e, check=True, capture_output=True)
     assert run(e, w, "commit", "-qm", "m", check=False).returncode == 0
     assert run(e, w, "ls-files").stdout.split() == ["ok.txt"]
     assert (w / "a dir/.mcp.json").exists(), "the step deleted the file itself, which a session may have in use"
+
+
+def test_the_step_works_on_a_file_that_was_filled_since_and_on_no_other_path(env):
+    w, _, e = env
+    put(w, "app/[id]/.mcp.json", 0)
+    put(w, "app/i/.mcp.json", 3)
+    run(e, w, "add", "app")
+    put(w, "app/[id]/.mcp.json", 5)
+    p = run(e, w, "commit", "-qm", "m", check=False)
+    step = [line.strip() for line in p.stderr.splitlines() if line.startswith("    git ")]
+    assert len(step) == 1, p.stderr
+    subprocess.run(["sh", "-c", step[0]], cwd=w, env=e, check=True, capture_output=True)
+    assert run(e, w, "ls-files").stdout.split() == ["app/i/.mcp.json"]
+
+
+def test_a_deleted_empty_file_does_not_hide_a_placeholder(env):
+    w, _, e = env
+    put(w, "pkg/__init__.py", 0)
+    assert commit(e, w, "pkg/__init__.py").returncode == 0
+    run(e, w, "rm", "-q", "pkg/__init__.py")
+    put(w, ".mcp.json", 0)
+    refused(commit(e, w, ".mcp.json"), ".mcp.json: ", "placeholder")
+
+
+def test_ending_a_merge_is_not_refused_for_a_file_the_other_branch_holds(env):
+    w, _, e = env
+    put(w, "f.txt", 1)
+    commit(e, w, "f.txt")
+    run(e, w, "checkout", "-q", "-b", "other")
+    put(w, "f.txt", 2)
+    put(w, ".profile", 0)
+    run(e, w, "add", "f.txt", ".profile")
+    run(e, w, "commit", "-qm", "theirs", "--no-verify")
+    run(e, w, "checkout", "-q", "main")
+    put(w, "f.txt", 3)
+    assert commit(e, w, "f.txt").returncode == 0
+    assert run(e, w, "merge", "other", check=False).returncode != 0, "the merge was meant to conflict"
+    put(w, ".bashrc", 0)
+    p = commit(e, w, "f.txt", ".bashrc")
+    refused(p, ".bashrc: ")
+    assert ".profile: " not in p.stderr, p.stderr
+    run(e, w, "rm", "-q", "--cached", ".bashrc")
+    assert run(e, w, "commit", "-qm", "merged", check=False).returncode == 0
 
 
 def test_a_file_of_that_name_with_content_commits_and_so_does_another_empty_file(env):

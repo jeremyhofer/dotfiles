@@ -127,7 +127,7 @@ HELD = {
         "? ? check-attr config config config diff-tree fetch ls-remote ls-remote merge-base merge-base "
         "merge-tree push remote remote remote rev-parse rev-parse rev-parse rev-parse rev-parse update-ref",
     "git-conflict-markers": "? ? cat-file diff hash-object log rev-list",
-    "git-large-files": "? cat-file diff rev-parse",
+    "git-large-files": "? cat-file diff ls-tree rev-parse rev-parse",
     "git-lockfile-lint": "? cat-file diff rev-parse rev-parse",
     "git-staged-run":
         "? ? ? ? ? ? ? ? ? ? ? apply config fast-import git git git ls-files rev-parse rev-parse rev-parse "
@@ -135,7 +135,7 @@ HELD = {
     "git-toolchain-floor": "? diff grep ls-files rev-parse show",
     "hook-doctor": "? ? ? ? config config git git hook ls-files rev-parse update-index worktree write-tree",
     "land":
-        "? ? config config ls-files merge merge merge-base merge-base rev-parse rev-parse rev-parse "
+        "? ? config config merge merge merge-base merge-base rev-parse rev-parse rev-parse "
         "status symbolic-ref update-ref",
     "leak-guard": "cat-file config diff diff diff-tree git log ls-remote rev-list rev-parse rev-parse",
     "lint-tasknames": "? diff rev-parse rev-parse rev-parse",
