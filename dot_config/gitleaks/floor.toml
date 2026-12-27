@@ -1,5 +1,5 @@
 # The floor for the global secret-scan hook (~/.local/bin/git-secret-scan): gitleaks' own default
-# rules, and one rule of our own. The hook always scans with this file, passed by explicit path, and then
+# rules, and a few rules of our own. The hook always scans with this file, passed by explicit path, and then
 # scans again with the repository's own .gitleaks.toml when there is one.
 #
 # Why a separate floor: a repository config that defines its own rules without `useDefault`
@@ -11,9 +11,25 @@ useDefault = true
 
 # A Healthchecks ping key: 22 characters with no shape of their own, so only the default rule for keys
 # with no known shape finds one. That rule passes a key which holds a word such as `vpn` or `md5`, or
-# repeats many characters: it missed 128 of 4,000 random keys. This rule goes by the variable's name alone.
+# repeats many characters. This rule goes by the variable's name, and has no stop words; the default
+# rules' global allowlist (paths such as a lock file, values such as `true...`) still applies to it.
+#
+# It finds the name with the common assignments and comparisons of shell, make, Python, Ruby, YAML and JSON,
+# a default in `${...}` or in a call such as `getenv("...", "...")`, and a name after a literal `\n`. It
+# doesn't find a value that only a space or a tag parts from the name (a Dockerfile's `ENV`, fish's `set -x`,
+# a plist, a YAML tag), one on another line than the name, or the key under another variable's name, since
+# those names have no fixed form. A word of 22 characters before `(` or `.` is a call or a file name, and
+# passes; any other word of exactly that length is refused, since an older key may hold `-` and `_`.
 [[rules]]
 id = "healthchecks-ping-key"
 description = "A Healthchecks ping key, which lets anyone report a check as passed."
-regex = '''(?i)\bHC_PING_KEY["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9_-]{22})(?:[^A-Za-z0-9_-]|$)'''
+regex = '''(?i)(?:\b|\\[nrt])HC_PING_KEY(?:-["']?|\}?(?:\\?["'])?\]?(?:[ \t]*:[ \t]*[A-Za-z][A-Za-z.]*)?[ \t]*(?:(?:=>|[=!]=|\|\|=|::?=|[?+]=|:-|[:=])[ \t]*(?:\(?[A-Za-z$]?\\?["'`])?|,[ \t]*[A-Za-z]?\\?["']))([A-Za-z0-9_-]{22})(?:[^A-Za-z0-9_(.-]|\.(?:[^A-Za-z0-9_]|$)|$)'''
 keywords = ["hc_ping_key"]
+
+# The same key in the address that it is used in, `hc-ping.com/<key>/<check>`. The other form of address
+# holds a check's UUID, which is longer, so it passes.
+[[rules]]
+id = "healthchecks-ping-address"
+description = "A Healthchecks ping address that holds a ping key, which lets anyone report a check as passed."
+regex = '''(?i)\bhc-ping\.com/([A-Za-z0-9_-]{22})(?:[^A-Za-z0-9_-]|$)'''
+keywords = ["hc-ping.com"]

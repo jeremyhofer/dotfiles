@@ -30,12 +30,19 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-26 (the secret scan names a Healthchecks ping key; nothing to do)
+## 2026-12-26 (the secret scan names a Healthchecks ping key; nothing to do unless you allowed one)
 
-Nothing to do after the apply. A commit is refused for a line that sets `HC_PING_KEY` to 22 characters of
-a key, quoted or not. gitleaks' own rules passed 128 of 4,000 random keys, those with a word such as `vpn`
-in them; the new rule passed none. A line that reads the key from elsewhere, or holds a shorter stand-in,
-still commits. A value that is no key takes a `gitleaks:allow` comment, as for any finding.
+A commit is refused for a line that gives `HC_PING_KEY` a value of 22 characters by a common assignment, and
+for an `hc-ping.com` address that holds such a key. gitleaks' own rules let a key through when it holds a word
+such as `vpn`, or repeats many characters. The rule's comment in `~/.config/gitleaks/floor.toml` names the
+forms that it doesn't find. A line that reads the key from elsewhere still commits, and so does an address with
+a check's UUID. A stand-in of exactly 22 characters is refused: give it another length, or a `gitleaks:allow`
+comment.
+
+To do only if you allowed such a line as `generic-api-key`: the floor now reports it as `healthchecks-ping-key`
+or `healthchecks-ping-address`. In `.gitleaksignore`, add the fingerprint with the new name, and keep the old
+one, since the scan with the repository's own `.gitleaks.toml` still reports that. In `rule-allowances.json`,
+which acts on the floor alone, change the name.
 
 ## 2026-12-26 (one request that cannot be judged holds only itself; nothing to do)
 
