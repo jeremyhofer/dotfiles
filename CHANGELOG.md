@@ -30,6 +30,16 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (an apply no longer asks about `~/.config/nvim/lazyvim.json`)
+
+- **LazyVim writes that file itself, so chezmoi asked at an apply whether to overwrite it.** Its source
+  is now `dot_config/nvim/create_lazyvim.json`: an apply writes it only where it is missing, and keeps
+  an existing one as it is. A machine that has the file needs nothing.
+- **Extras no longer travel between machines through the source.** A change to the source file reaches
+  only a machine without `lazyvim.json`, and the Neovim autocmd now re-adds only `lazy-lock.json`. To
+  give new machines one machine's extras, copy its file over the source file and commit that. To take
+  the source's file on an existing machine, delete `~/.config/nvim/lazyvim.json` and apply.
+
 ## 2026-12-27 (a first install merges a settings fragment that asks the fleet record; ACTION if your fragment calls `fleet-decl`)
 
 - **A first install left the private layer's Claude settings out, its denies too, where the fragment asks
