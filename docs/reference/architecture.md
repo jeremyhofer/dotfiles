@@ -120,8 +120,8 @@ generated chezmoi config carries a `hooks.apply.pre` that runs `tests/pre-apply.
 `mise exec` where mise is active (`DOTFILES_MISE_SHIMS` set) and `mise` is on `PATH`, else through
 `fnm exec`, else a `node` on `PATH` of the pin's major; nothing is installed on the apply path.
 Both hooks also append to the machine's apply ledger (`~/.local/state/dotfiles/apply.log`, owned by the `apply-status` tool), so a
-session that cannot watch the terminal can read whether an apply started, was refused, deployed and
-how the after-apply run ended; a private layer's own apply hooks may append to the same file.
+session that cannot watch the terminal can read what happened. It shows whether an apply started, was
+refused, passed its checks or deployed, and how the after-apply run ended; a private layer's own apply hooks may append to the same file.
 
 `chezmoi update` applies without either hook, so the config also carries a
 `hooks.read-source-state.pre` that refuses it and names the two steps: `chezmoi update --apply=false`,

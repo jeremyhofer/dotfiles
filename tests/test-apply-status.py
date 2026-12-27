@@ -1008,5 +1008,79 @@ def test_a_skipped_pre_has_no_budget(e):
     assert (b["pre"]["kind"], b["pre"]["over"]) == ("skipped", None)
     assert budget_lines(e) == ["budget pre: 200s, suites skipped, so no limit applies"]
 
+# --- the checks' end: `checked`, and the time after it ----------------------------------------------
+
+def checked_apply(e, checks_s, after_s=None, checked=True, counts="pre: 5 ran, 0 replayed"):
+    """A base apply whose checks end checks_s seconds after `start` (a `checked` line, unless not
+    `checked`) and whose `deployed` comes after_s seconds after that."""
+    src = e.tmp / "src" if (e.tmp / "src" / ".git").exists() else e.repo()
+    h = e.head(src)
+    rows = [(iso(T0), "base", "start", h, "")]
+    if checked:
+        rows.append((iso(T0 + checks_s), "base", "checked", h, ""))
+    if after_s is not None:
+        rows.append((iso(T0 + checks_s + after_s), "base", "deployed", h, counts))
+    if e.ledger.exists():
+        e.ledger.unlink()
+    e.plant(*rows)
+    return status(e)["instances"]["base"]
+
+
+def test_append_takes_the_checked_event(e):
+    src = e.repo()
+    out = e.run("append", "--source", str(src), "base", "checked")
+    assert out.returncode == 0, out.stderr
+    assert e.lines()[0].split("\t")[3] == "checked"
+
+
+def test_the_pre_limit_is_held_against_the_checks_alone(e):
+    b = checked_apply(e, 100, 485)["budgets"]
+    assert b["pre"] == {"seconds": 100, "kind": "cold", "ran": 5, "replayed": 0,
+                        "budget_seconds": 300, "over": False}
+    assert b["after_checks"] == {"seconds": 485}
+    assert budget_lines(e) == ["budget pre: 100s, cold (5 ran, 0 replayed), limit 300s: within",
+                               "budget after checks: 485s until deployed, no limit"]
+
+
+def test_a_wait_after_the_checks_changes_only_the_after_checks_line(e):
+    checked_apply(e, 100, 5)
+    quick = budget_lines(e)
+    checked_apply(e, 100, 228)
+    slow = budget_lines(e)
+    assert quick[0] == slow[0] and quick[1] != slow[1], (quick, slow)
+    assert slow[1] == "budget after checks: 228s until deployed, no limit"
+
+
+def test_a_ledger_with_no_checked_line_reads_as_before(e):
+    b = checked_apply(e, 100, 485, checked=False)["budgets"]
+    assert (b["pre"]["seconds"], b["pre"]["over"], b["after_checks"]) == (585, True, None)
+    assert budget_lines(e) == ["budget pre: 585s, cold (5 ran, 0 replayed), limit 300s: OVER BUDGET"]
+
+
+def test_an_apply_waiting_after_its_checks_is_incomplete_with_no_budget(e):
+    view = checked_apply(e, 100)
+    assert (view["state"], view["budgets"]["pre"], view["budgets"]["after_checks"]) == ("incomplete", None, None)
+
+
+@pytest.mark.parametrize("after_s", [5, None])
+def test_the_checked_line_leaves_the_rest_of_the_view_alone(e, after_s):
+    """What every reader of `--json` takes (fleet-readout reads deployed_head, deployed_at and
+    source) is the same with the line as without it."""
+    with_line = checked_apply(e, 100, after_s)
+    without = checked_apply(e, 100, after_s, checked=False)
+    for view in (with_line, without):
+        del view["events"], view["budgets"]
+    assert with_line == without
+
+
+def test_wait_prints_the_checked_line_and_does_not_end_on_it(e):
+    checked_apply(e, 100)
+    out = e.run("wait", "--since", iso(T0 - 1), "--instances", "base", "--timeout", "0")
+    assert out.returncode == 3, out.stdout
+    assert " base checked " in out.stdout
+    checked_apply(e, 100, 5)
+    assert e.run("wait", "--since", iso(T0 - 1), "--instances", "base", "--timeout", "0").returncode == 0
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

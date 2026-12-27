@@ -195,7 +195,8 @@ the tool's --hook flag, which reads chezmoi's own CHEZMOI and CHEZMOI_ARGS: a dr
 CHEZMOI) as `by-hand`, each with the real event in its detail, and `apply-status` ignores both.
 `post --run` records the head from BEFORE its run, not after. `pre` writes `start` first,
 before any skip check, then `skipped` (with the reason) on each skip path, or `refused` (naming the
-failing suites and the report) when it aborts the apply. `post` writes `deployed` before it
+failing suites and the report) when it aborts the apply, or `checked` when its suites pass, which
+ends the time of the checks: what follows is chezmoi's write. `post` writes `deployed` before it
 detaches, also on its skip paths, since the apply did deploy; `post --run` writes `post-start` as it begins (before any suite, so `apply-status` can tell a run
 that is still going from one that died), then `post-pass` or
 `post-FAIL` (naming the failing suites and the log) when its run ends. A ledger failure of any kind
@@ -2036,6 +2037,7 @@ def pre() -> int:
     if rc == 0:
         say("pre-apply", with_slowest(nx_summary(lines), env, "pre"))
         logpath.unlink()
+        ledger("checked")    # chezmoi writes next, and any wait there is not the checks'
         return 0
     failed = failures(lines)
     logpath = keep_report(logpath)
