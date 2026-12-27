@@ -137,7 +137,10 @@ HELD = {
     "land":
         "? ? config config merge merge merge-base merge-base rev-parse rev-parse rev-parse "
         "status symbolic-ref update-ref",
-    "leak-guard": "cat-file config diff diff diff-tree git log ls-remote rev-list rev-parse rev-parse",
+    "leak-guard":
+        # "?" is read_diff's `diff --cached` or `diff-tree`, with no external diff and no textconv
+        "? cat-file cat-file cat-file cat-file config config diff git git git log ls-files "
+        "ls-remote ls-remote ls-tree rev-list rev-parse rev-parse",
     "lint-tasknames": "? diff rev-parse rev-parse rev-parse",
     "loop-time": "? archive rev-parse rev-parse rev-parse status status",
     "portability-lint": "ls-files",

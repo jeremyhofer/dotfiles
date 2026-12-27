@@ -74,6 +74,47 @@ Until the apply, don't run it with `--remove`. After it, the tool lists the stal
 - When the mounts can't be read, or only in part, it stops with exit 2. It used to go on as if nothing were
   mounted.
 
+## 2026-12-26 (`leak-guard` reads places in a push that it passed over; nothing to do)
+
+Nothing to do after the apply. A push is now refused for a listed word in these places too:
+
+- a line that a merge commit itself adds, new against every side. A line that a merge moves counts too;
+- the name and message of an annotated tag, also of a signed one that a merge took in, and a file or a
+  folder that a tag points at in a commit's place;
+- a text file that git calls binary: by a `binary` or `-diff` attribute, by a setting, or because its older
+  version was. The guard now looks at the content itself, and passes over a file with a NUL among its first
+  8000 bytes, unless the `diff` attribute marks it as text. Where git cannot show which lines are new,
+  every line of the file counts, old ones too. The commit hook does the same;
+- a commit that `git replace` or a grafts file hides in this clone.
+
+The fallback push hook in the base's own clone reads each pushed commit, where it read only the newest one.
+It reads files marked `binary` too. It misses one case: a line that only a merge commit adds and another
+commit removes, in a file that git calls binary for another reason. A git too old to know
+`GIT_ATTR_SOURCE` misses such a line in a file marked `binary` too.
+
+The first push of a new branch reads the whole history, which takes some seconds. It is refused for a key
+anywhere in it, one that is published already too.
+
+The commit hook no longer reads what a `textconv` setting makes of a file, such as the text of a word
+processor's document. It reads the file itself, as a push always did.
+
+## 2026-12-26 (`leak-guard` refuses a push that it cannot read; nothing to do)
+
+Nothing to do after the apply. Two kinds of push that went out unscanned no longer do.
+
+- A forced push over a remote commit that this clone lacks was not scanned at all. It is now scanned as a
+  new branch is: every commit that the remote is not known to hold. If it names a word that is on the
+  remote already, run the `git fetch` that the message gives, and push again. Then only what the push adds is scanned.
+- A push, or a `leak-guard range` (which `land check` runs), whose commits git cannot list or read is
+  refused. The message names the git call that failed, and gives git's own words. Its step makes a fresh
+  clone, and lends that clone's objects to the same command in the old one.
+- For a new branch, the guard asks the place that the push goes to what it holds already. It used to ask
+  the place that the remote fetches from. When a Git setting (`url.<base>.insteadOf`) swaps the push
+  address for another one, neither is asked: the whole history is scanned. A refusal then names the setting.
+- The fallback push hook in the base's own clone never searched for private keys: git took the pattern for
+  an option, and the hook hid the error. It searches now, and refuses a push when git could not search a file.
+  An older push from a clone with no `leak-guard` patterns was not searched for keys.
+
 ## 2026-12-26 (one request that cannot be judged holds only itself; nothing to do)
 
 Nothing to do after the apply. The request runner reads the new code on its next pass.
