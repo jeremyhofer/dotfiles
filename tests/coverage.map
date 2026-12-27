@@ -128,6 +128,15 @@ slow test-sandbox-grants.py
 # deadline in a whole run then; 419 s on the Mac. Nearly every case runs the tool, which now asks repo-read.
 # Not critical: a failure stops no commit or launch, and it runs in post-apply.
 slow test-local-context-sync.py
+# Eight at once: over 60 s in the workstation's nightly of 2026-12-26, uncached beside the night's other
+# suites. In the order of the lines below: 323, 146, 80, 135, 90, 64, 108 and 67 s.
+# Critical, see below: the order of a seat's start, the placing of handoffs, and the three that hold the apply
+# with a broken settings fragment or nested data. The others stop no commit, launch or apply: a trial's case,
+# seats that a new layer copies, and a watcher.
+slow test-seam-probe-deny-missing.py
+slow test-fleet-canonicals-update-order.py test-fleet-canonicals-place.sh
+slow test-layer-repair.py test-settings-shapes.py test-nested-data-cli.py
+slow test-first-seats.py test-fleet-wait.py
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are
@@ -138,6 +147,10 @@ critical test-apply-suites.py test-fleet-canonicals.py test-fleet-canonicals-req
 # hook-doctor's suite (2026-12-07) builds a home from dot_gitconfig's shipped hook entries and commits
 # through them: a fault it alone would catch refuses every commit on every machine.
 critical test-hook-doctor.sh
+# Declared slow on 2026-12-27, and kept before the apply, where they ran until then. A fault in the first two
+# stops a seat's launch or its handoff. A fault in the others stops an apply, or lets a broken one through.
+critical test-fleet-canonicals-update-order.py test-fleet-canonicals-place.sh
+critical test-layer-repair.py test-settings-shapes.py test-nested-data-cli.py
 
 # Each asks for the reason its own header gives. Only the first three get the caller's HOME.
 # The two mise suites judge this machine's own mise setup, found from HOME, XDG_CONFIG_HOME and

@@ -1232,6 +1232,8 @@ def test_an_odd_reply_in_the_seats_transcript_refuses_its_stop_and_ends_no_pass(
     fleet.plant("r-b3", "down", SEAT, HUB)
     fleet.serve()
     fleet.expect("r-b3", "refused", "working", "a reply that cannot be read lets no stop through")
+    # Refused as a turn that is not known to have ended, and not because the check itself failed.
+    assert "the check failed" not in fleet.result("r-b3", "detail"), fleet.result_doc("r-b3")
 
 
 def test_a_reply_too_deep_to_parse_refuses_the_stop(fleet, too_deep):
@@ -1240,6 +1242,8 @@ def test_a_reply_too_deep_to_parse_refuses_the_stop(fleet, too_deep):
     fleet.plant("r-b6", "down", SEAT, HUB)
     fleet.serve()
     fleet.expect("r-b6", "refused", "working", "a turn that cannot be read lets no stop through")
+    # Refused as a turn that is not known to have ended, and not because the check itself failed.
+    assert "the check failed" not in fleet.result("r-b6", "detail"), fleet.result_doc("r-b6")
 
 
 def breaks_on_read(fleet, session):
