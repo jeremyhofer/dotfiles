@@ -262,6 +262,23 @@ def test_a_first_install_merges_a_fragment_that_asks_the_fleet_record(tmp_path, 
     assert "/shipped/data" in denied(machine)
 
 
+def test_a_source_path_with_a_quote_and_a_blank_does_not_break_the_merge(tmp_path):
+    """The merge script holds the source's path, for the source's own fleet-decl."""
+    machine = Machine(tmp_path, fragment=ASKS)
+    source = tmp_path / "o'neil $HOME `id`"
+    shutil.copytree(machine.base, source)
+    tool = source / "private_dot_local/bin/executable_fleet-decl"
+    tool.write_text("#!/bin/sh\necho /shipped/data\n")
+    rendered = machine.run(CHEZMOI, "--source", str(source), "execute-template", "--file",
+                           str(source / "dot_claude/modify_settings.json.tmpl"))
+    assert rendered.returncode == 0, rendered.stderr
+    machine.write(machine.tmp / "merge", rendered.stdout)
+    machine.write(machine.deployed, ASKS)
+    done = machine.run("bash", str(machine.tmp / "merge"))
+    assert done.returncode == 0 and "fragment" not in done.stderr, done.stderr
+    assert "/shipped/data" in json.loads(done.stdout)["sandbox"]["filesystem"]["denyWrite"]
+
+
 @pytest.mark.parametrize("on_path", [True, False])
 def test_an_installed_fleet_decl_wins_over_the_sources_own(tmp_path, on_path):
     machine = Machine(tmp_path, fragment=ASKS, extra=(SHIPPED,))

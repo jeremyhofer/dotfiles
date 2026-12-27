@@ -95,11 +95,14 @@ home = os.environ["HOME"]
 command = [a for a in sys.argv[1:] if a in ("init", "source-path", "apply")]
 with open(home + "/calls.jsonl", "a") as log:
     log.write(json.dumps(sys.argv[sys.argv.index(command[0]):]) + "\\n")
-if command[0] == "source-path" and os.environ.get("FAKE") in ("ignored", "broken"):
-    print("chezmoi: x: not managed" if os.environ["FAKE"] == "ignored" else "chezmoi: bad template",
+fake = os.environ.get("FAKE", "")
+if fake.startswith("record-"):
+    fake = fake[len("record-"):] if sys.argv[-1].endswith("mani.yaml") else ""
+if command[0] == "source-path" and fake in ("ignored", "broken"):
+    print("chezmoi: x: not managed" if fake == "ignored" else "chezmoi: bad template",
           file=sys.stderr)
     sys.exit(1)
-if command[0] == "apply" and os.environ.get("FAKE") == "fail":
+if command[0] == "apply" and fake == "fail":
     sys.exit(1)
 """
 
@@ -223,6 +226,17 @@ def in_order(text, *parts):
     assert -1 not in at and at == sorted(at), (parts, text)
 
 
+@needs_chezmoi
+@pytest.mark.parametrize("fake,said", [("record-ignored", ""), ("record-broken", "bad template"), ("record-fail", "could not deploy")])
+def test_a_layer_without_a_record_is_no_fault_and_one_that_cannot_be_read_is_said(tmp_path, fake, said):
+    done, calls, home = before_script(tmp_path, FAKE=fake)
+    assert done.returncode == 0
+    assert ["apply", "--exclude=scripts", str(home / ".dotlocal")] in calls
+    assert (["apply", "--exclude=scripts", str(home / RECORD)] in calls) == (fake == "record-fail")
+    assert said in done.stderr and ("could not deploy both" in done.stderr) == bool(said)
+    assert ("deployed ~/.dotlocal first" in done.stdout) == (not said)
+
+
 # --- the check after an apply -------------------------------------------------------------------------
 
 def fixture_repository(root: Path) -> Path:
@@ -291,6 +305,27 @@ def test_what_the_one_command_mends_is_said_with_nothing_to_repair_first(tmp_pat
     done = Home(tmp_path, live={"model": "kept"}).hook()
     assert "it lacks entries of " in done.stderr and MEND in done.stderr, done.stderr
     assert "first" not in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize("where", ["the source", "installed"])
+def test_the_check_finds_fleet_decl_as_the_merge_does(tmp_path, where):
+    """With none on PATH: the one in ~/.local/bin, else the source's own. An answer makes the fragment readable."""
+    rig = Home(tmp_path, live={"model": "kept"})
+    rig.fragment.write_text("""said=$("${FLEET_DECL_CMD:-fleet-decl}") || exit 1
+[ "$said" = "$(cat "$HOME/wanted")" ] || exit 1
+printf '{"declared": {"sandbox": {"filesystem": {"denyWrite": ["%s"]}}}}' "$said"
+""")
+    (rig.home / "wanted").write_text(where)
+    tools = {"the source": rig.src / "private_dot_local/bin/executable_fleet-decl"}
+    if where == "installed":
+        tools["installed"] = rig.home / ".local/bin/fleet-decl"
+    for name, tool in tools.items():
+        tool.parent.mkdir(parents=True, exist_ok=True)
+        tool.write_text("#!/bin/sh\necho '%s'\n" % name)
+        tool.chmod(0o755)
+    path = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if not (Path(p) / "fleet-decl").exists())
+    done = rig.hook(PATH=path)
+    assert "it lacks entries of " in done.stderr and MEND in done.stderr, done.stderr
 
 
 def test_a_fragment_that_fails_is_loud_and_says_to_repair_it_first(tmp_path):

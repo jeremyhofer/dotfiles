@@ -100,7 +100,12 @@ so no `run_` script of the layer runs there.
 The same step writes the layer's fleet record, `~/Devel/mani.yaml`, where none exists. So a fragment
 can ask `fleet-decl` for a fact of the record on a first install too. It calls
 `"${FLEET_DECL_CMD:-fleet-decl}"`: while none is installed, the merge sets that variable to the source's
-own copy. An installed one always wins.
+own copy. An installed one wins over it, and a value that you set yourself wins over both. `fleet-decl`
+reads the record with mikefarah's `yq`, so install that before the first apply (it is in the `Brewfile`).
+Without an answer the settings aren't merged, and the apply says so and doesn't exit 0.
+
+A record that is there already is used as it is. Where the layer's apply then replaces it, run
+`chezmoi apply ~/.claude/settings.json` once more, so that the settings follow the new one.
 
 A template or a `modify_` script under `dot_dotlocal/` is
 still evaluated. Where the layer holds no fragment, it writes no config and applies nothing.

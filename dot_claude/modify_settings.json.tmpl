@@ -638,9 +638,9 @@ out=''; why=''
 if [ -f "$frag_path" ]; then
   # A fragment may ask fleet-decl for a fact of the fleet record, by $FLEET_DECL_CMD or its name. A first
   # install writes this file before ~/.local/bin, so the source's own copy answers while none is
-  # installed. An installed one always wins, also where ~/.local/bin is not on PATH yet.
+  # installed. An installed one wins over it, also where ~/.local/bin is not on PATH yet.
   if [ -z "${FLEET_DECL_CMD:-}" ] && ! command -v fleet-decl >/dev/null 2>&1; then
-    for decl in "$HOME/.local/bin/fleet-decl" {{ joinPath .chezmoi.sourceDir "private_dot_local/bin/executable_fleet-decl" | squote }}; do
+    for decl in "$HOME/.local/bin/fleet-decl" {{ joinPath .chezmoi.sourceDir "private_dot_local/bin/executable_fleet-decl" | replace "'" "'\\''" | squote }}; do
       if [ -x "$decl" ]; then export FLEET_DECL_CMD="$decl"; break; fi
     done
   fi

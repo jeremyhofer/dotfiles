@@ -30,17 +30,18 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-27 (a first install merges a settings fragment that asks the fleet record; nothing to do)
+## 2026-12-27 (a first install merges a settings fragment that asks the fleet record; ACTION if your fragment calls `fleet-decl`)
 
 - **A first install left the private layer's Claude settings out, its denies too, where the fragment asks
   `fleet-decl` for a fact of the fleet record.** The settings are written before `~/.local/bin` and before
-  the record, so the fragment got no answer. The apply said so and did not exit 0. A machine in use was
-  never affected.
+  the record, so the fragment got no answer. The apply said so and did not exit 0. A layer named later,
+  on an applied base, met the same where it had no record yet. A machine whose layer is applied did not.
 - The step before the base's files now also writes the layer's `~/Devel/mani.yaml`, only where none
   exists. While no `fleet-decl` is installed, the merge gives the fragment the source's own one, in
-  `$FLEET_DECL_CMD`. An installed one always wins, also where `~/.local/bin` is not on `PATH` yet.
-- A fragment of your own that asks `fleet-decl` gets this by calling `"${FLEET_DECL_CMD:-fleet-decl}"`.
-  A plain `fleet-decl` still fails a first install.
+  `$FLEET_DECL_CMD`. An installed one wins over it, also where `~/.local/bin` is not on `PATH` yet.
+- ACTION, only where your layer's settings fragment calls `fleet-decl`: call it as
+  `"${FLEET_DECL_CMD:-fleet-decl}"`. A plain `fleet-decl` still fails a first install. `fleet-decl` needs
+  mikefarah's `yq`, so install that before a first apply.
 - "Going back" in the catch-up section below names the 7 files that chezmoi asks about, and the command
   that answers for them alone. It was rehearsed on Linux, in a scratch home with a made-up layer.
 - `tests/test-scratch-apply.py --by-hand` on macOS no longer fails when macOS starts or ends an agent of
@@ -595,7 +596,7 @@ So the steps are:
    ```
 
    If Git refuses because of uncommitted changes, stop and commit them on a branch first.
-4. Apply the old version, in both layers. A warning that the config file template has changed is expected.
+4. Apply the old version, in both layers. A warning that the config file template has changed is expected. Look first: `ls -A ~/.claude/standards ~/.claude/skills/kb-tier0-writes` must find no file, since the new version deleted them. If it finds one, it was made since: move it into `~/dotfiles-before`. Then:
 
    ```sh
    chezmoi apply --force ~/.claude/standards ~/.claude/skills/kb-tier0-writes
@@ -603,7 +604,9 @@ So the steps are:
    chezmoi-overlay apply
    ```
 
-   The first command brings back 7 files that the new version had deleted: `SKILL.md` of the skill `kb-tier0-writes`, and in `~/.claude/standards` the files `autonomy.md`, `corrections.md`, `delegation.md`, `sessions.md`, `verification.md` and `working-style.md`. Without it, `chezmoi apply` stops at each of them and asks, as "has changed since chezmoi last wrote it". `--force` answers for every changed file that its command covers, so give it these two paths only. If the second or third command asks about another file, copy that file into `~/dotfiles-before`, then answer `overwrite`.
+   The first command brings back 7 files that the new version had deleted: `SKILL.md` of the skill `kb-tier0-writes`, and in `~/.claude/standards` the files `autonomy.md`, `corrections.md`, `delegation.md`, `sessions.md`, `verification.md` and `working-style.md`. Without it, `chezmoi apply` stops at each of them and asks, as "has changed since chezmoi last wrote it". `--force` answers for every changed file that its command covers, so give it these two paths only. If it says "not managed", the old version is from before that folder: leave that path out, and run it again.
+
+   If the second or third command asks about another file, open a second terminal. If the file exists, copy it with its path: `cd ~ && mkdir -p dotfiles-before/asked && tar -cf - THE_FILE | tar -C dotfiles-before/asked -xpf -`, with the file's path from the home folder for `THE_FILE`. Then answer `overwrite`.
 5. List what the old version manages, and move aside what only the new one had. Nothing is deleted: each file goes to `~/dotfiles-before/leftover-files`, under its own path. To undo it, move it back.
 
    ```sh
