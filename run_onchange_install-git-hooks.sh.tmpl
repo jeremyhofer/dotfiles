@@ -20,6 +20,15 @@ cat > "$hook" <<'HOOK'
 KEY_RE='-----BEGIN[ A-Z]*PRIVATE KEY-----'
 OVERLAY='{{ .overlayRepo }}'
 block=0
+# Read the objects as a push sends them, with no `git replace` and no grafts file.
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/none
+refuse() {      # <what failed>
+  echo "pre-push BLOCKED: \`$1\` failed on $lref, so the push was not scanned." >&2
+  echo "  Git's own message is above. If this clone lacks an object, or has a damaged one, make a fresh" >&2
+  echo "  clone of the same remote in a new folder, leave this one as it is, and run here:" >&2
+  echo "    GIT_ALTERNATE_OBJECT_DIRECTORIES=<new folder>/.git/objects <your git push command>" >&2
+  exit 1
+}
 # Adds what `git grep` finds to $hits. Exit 1 is "no match", and also a file that git could not read: then
 # it prints an `error:` line. That and any higher status is no clean answer, so the push is refused.
 # Other text beside a status of 0 or 1 is a warning.
@@ -27,21 +36,44 @@ scan() {
   said=$(LC_ALL=C git grep "$@" 2>&1 >/dev/null); rc=$?
   if [ "$rc" -gt 1 ] || printf '%s\n' "$said" | grep -Eq '^(error|fatal):'; then
     printf '%s\n' "$said" >&2
-    echo "pre-push BLOCKED: \`git grep\` failed (exit $rc) on $lref, so the push was not scanned." >&2
-    echo "  Git's own message is above. If this clone lacks an object, or has a damaged one, make a fresh" >&2
-    echo "  clone of the same remote in a new folder, leave this one as it is, and run here:" >&2
-    echo "    GIT_ALTERNATE_OBJECT_DIRECTORIES=<new folder>/.git/objects <your git push command>" >&2
-    exit 1
+    refuse "git grep"
   fi
   [ "$rc" -eq 0 ] && hits="$hits
 $(git grep "$@" 2>/dev/null)"
 }
+# Adds each line that a pushed commit adds and that holds a key or the address, so one that a later commit
+# removed is found too. In a merge's combined diff a line is new when every parent's column has a "+".
+# Not seen: a line that only a merge adds and a later commit removes, in a file that git calls binary for
+# another reason than `.gitattributes` (a NUL in it or in its older version, or a setting of the user's), or,
+# where git is too old to know GIT_ATTR_SOURCE, for any reason.
+# awk says so when the last line that `git log` should be followed by is not there: it was cut short.
+history() {
+  found=$({ LC_ALL=C GIT_ATTR_SOURCE=$(git hash-object -t tree /dev/null) git log --format='commit %h' -p -c \
+              --root --text -U0 --no-color --no-ext-diff --no-textconv --no-renames "$1" -- &&
+              printf '\nlog complete\n'; } | LC_ALL=C tr '\000' ' ' |
+    KEY_RE=$KEY_RE OVERLAY=$OVERLAY LC_ALL=C awk '
+      BEGIN { key = ENVIRON["KEY_RE"]; address = ENVIRON["OVERLAY"] }
+      /^log complete$/ { whole = 1; next }
+      /^commit / { id = $2; plus = ""; next }
+      /^diff / { plus = ""; next }
+      /^@@/ { plus = $0; sub(/[^@].*/, "", plus); plus = substr(plus, 2); gsub(/@/, "+", plus); next }
+      plus == "" && /^\+\+\+ / { file = substr($0, 5); next }
+      plus != "" && substr($0, 1, length(plus)) == plus {
+        line = substr($0, length(plus) + 1)
+        if (line ~ key || (address != "" && index(line, address))) print id ":" file ": " line
+      }
+      END { if (!whole) print "log failed" }') || refuse "awk"
+  case $found in *"log failed") refuse "git log" ;; esac
+  hits="$hits
+$found"
+}
 while read -r lref lsha rref rsha; do
   case $lsha in *[!0]*) ;; *) continue ;; esac     # all zeros: a deletion
   hits=
-  scan -nIE -e "$KEY_RE" "$lsha"
-  [ -n "$OVERLAY" ] && scan -nIF -e "$OVERLAY" "$lsha"
-  hits=$(printf '%s\n' "$hits" | sed '/^$/d')
+  scan -naE -e "$KEY_RE" "$lsha"
+  [ -n "$OVERLAY" ] && scan -naF -e "$OVERLAY" "$lsha"
+  if git cat-file -e "$rsha^{commit}" 2>/dev/null; then history "$rsha..$lsha"; else history "$lsha"; fi
+  hits=$(printf '%s\n' "$hits" | LC_ALL=C sed '/^$/d')
   [ -n "$hits" ] && { echo "content leak:" >&2; printf '%s\n' "$hits" >&2; block=1; }
 done
 [ "$block" -ne 0 ] && { echo "pre-push BLOCKED: private key or overlay URL in the push." >&2; exit 1; }

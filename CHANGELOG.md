@@ -30,6 +30,28 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-26 (`leak-guard` reads places in a push that it passed over; nothing to do)
+
+Nothing to do after the apply. A push is now refused for a listed word in these places too:
+
+- a line that a merge commit itself adds, new against every side. A line that a merge moves counts too;
+- the name and message of an annotated tag, also of a signed one that a merge took in, and a file or a
+  folder that a tag points at in a commit's place;
+- a text file that git calls binary: by a `binary` or `-diff` attribute, by a setting, or because its older
+  version was. The guard now looks at the content itself, and passes over a file with a NUL among its first
+  8000 bytes, unless an attribute calls it text. Where git cannot show which lines are new, every line of
+  the file counts, old ones too. The commit hook does the same;
+- a commit that `git replace` or a grafts file hides in this clone.
+
+The fallback push hook in the base's own clone reads each pushed commit, where it read only the newest one.
+It reads files marked `binary` too, but for one case: a line in a file that git calls binary for
+another reason, which only a merge commit adds and a later one removes. (A git too old to know
+`GIT_ATTR_SOURCE` misses such a line in a file marked `binary` too.) The first push of a new branch reads the whole history, which takes some
+seconds, and is refused for a key anywhere in it, one that is published already too.
+
+The commit hook no longer reads what a `textconv` setting makes of a file, such as the text of a word
+processor's document. It reads the file itself, as a push always did.
+
 ## 2026-12-26 (`leak-guard` refuses a push that it cannot read; nothing to do)
 
 Nothing to do after the apply. Two kinds of push that went out unscanned no longer do.

@@ -65,7 +65,7 @@ class Fixture(unittest.TestCase):
 
     def run_in(self, cwd, *cmd, env=None):
         return subprocess.run(cmd, cwd=cwd, env=env or self.env, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, errors="replace")
 
     def git(self, cwd, *args):
         p = self.run_in(cwd, "git", *args)
@@ -356,6 +356,413 @@ class Destination(Fixture):
         self.assertFalse(os.path.exists(ran))
 
 
+class HiddenPlaces(Fixture):
+    """Places in a push that a plain diff of its commits does not show. Each has an ordinary twin."""
+
+    def setUp(self):
+        super().setUp()
+        self.remote = os.path.join(self.tmp, "remote.git")
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", self.remote)
+        self.mine = self.repo("mine")
+        self.commit(self.mine, "f.txt", "one\ntwo\nthree")
+        self.git(self.mine, "remote", "add", "origin", self.remote)
+        self.git(self.mine, "push", "-q", "origin", "main")
+        self.guarded(self.mine)
+
+    def refused(self, *refs, word="hush-term"):
+        p = self.run_in(self.mine, "git", "push", "origin", *refs)
+        self.assertNotEqual(p.returncode, 0, p.stderr)
+        self.assertIn(word, p.stderr)
+        self.assertNotIn("internal error", p.stderr)
+        return p
+
+    def passes(self, *refs):
+        p = self.run_in(self.mine, "git", "push", "origin", *refs)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def merged(self, resolution, extra=None):
+        """Two branches that change the same line, and a merge that settles it with `resolution`."""
+        self.git(self.mine, "checkout", "-q", "-b", "side")
+        self.commit(self.mine, "f.txt", "one\nside\nthree")
+        self.git(self.mine, "checkout", "-q", "main")
+        self.commit(self.mine, "f.txt", "one\nmain\nthree")
+        self.git(self.mine, "push", "-q", "origin", "main", "side")
+        self.run_in(self.mine, "git", "merge", "-q", "side")
+        self.write(os.path.join(self.mine, "f.txt"), resolution)
+        for name, body in (extra or {}).items():
+            self.write(os.path.join(self.mine, name), body)
+        self.git(self.mine, "add", "f.txt", *(extra or {}))
+        self.git(self.mine, "commit", "-q", "-m", "merge side")
+
+    def test_a_word_added_only_in_a_merge_is_refused(self):
+        self.merged("one\nside and main\nhas hush-term\nthree\n")
+        self.assertIn("f.txt", self.refused("main").stderr)
+
+    def test_the_line_number_in_a_merge_is_the_files_own(self):
+        self.merged("one\nside and main\nhas hush-term\nthree\n")
+        self.assertRegex(self.refused("main").stderr, r"f\.txt @[0-9a-f]+:3:")
+
+    def test_a_file_added_only_in_a_merge_is_read(self):
+        self.merged("one\nboth\nthree\n", {"new.txt": "has hush-term\n"})
+        self.assertIn("new.txt", self.refused("main").stderr)
+
+    def test_a_merge_of_three_branches_is_read(self):
+        for name in ("a", "b"):
+            self.git(self.mine, "checkout", "-q", "-b", name, "main")
+            self.commit(self.mine, name + ".txt", "clean")
+        self.git(self.mine, "checkout", "-q", "main")
+        self.commit(self.mine, "c.txt", "clean")
+        self.git(self.mine, "merge", "-q", "--no-commit", "a", "b")
+        self.write(os.path.join(self.mine, "f.txt"), "one\nhas hush-term\nthree\n")
+        self.git(self.mine, "add", "f.txt")
+        self.git(self.mine, "commit", "-q", "-m", "merge both")
+        self.refused("main")
+
+    def test_an_ordinary_merge_passes_though_both_sides_hold_an_old_word(self):
+        self.commit(self.mine, "f.txt", "an old hush-term\n1\n2\n3\nend")
+        self.git(self.mine, "push", "-q", "--no-verify", "origin", "main")
+        self.git(self.mine, "checkout", "-q", "-b", "side")
+        self.commit(self.mine, "f.txt", "an old hush-term\n1\n2\n3\nend of side")
+        self.git(self.mine, "checkout", "-q", "main")
+        self.commit(self.mine, "f.txt", "top\nan old hush-term\n1\n2\n3\nend")
+        self.git(self.mine, "merge", "-q", "--no-edit", "side")
+        self.passes("main")
+
+    def test_a_settled_conflict_passes(self):
+        self.merged("one\nside and main\nthree\n")
+        self.passes("main")
+
+    def test_a_word_in_a_tags_message_is_refused(self):
+        self.git(self.mine, "tag", "-a", "v1", "-m", "about hush-term")
+        self.refused("v1")
+
+    def test_a_marker_in_the_message_of_a_tag_of_a_tag_is_refused(self):
+        self.git(self.mine, "tag", "-a", "inner", "-m", "about ZZQ-4")
+        self.git(self.mine, "tag", "-a", "outer", "-m", "clean", "inner")
+        self.refused("outer", word="ZZQ-4")
+
+    def test_an_ordinary_tag_passes_and_so_does_its_move(self):
+        self.git(self.mine, "tag", "-a", "v1", "-m", "a release")
+        self.git(self.mine, "tag", "light")
+        self.passes("v1", "light")
+        self.commit(self.mine, "g.txt", "clean")
+        self.git(self.mine, "tag", "-f", "-a", "v1", "-m", "a later release")
+        self.passes("--force", "v1")
+
+    def test_the_name_of_who_tagged_is_not_judged(self):
+        self.git(self.mine, "config", "user.name", "hush-term")
+        self.git(self.mine, "tag", "-a", "v1", "-m", "a release")
+        self.passes("v1")
+
+    def test_a_tag_that_points_at_a_file_or_a_folder_is_read(self):
+        self.write(os.path.join(self.tmp, "loose"), "has hush-term\n")
+        blob = self.git(self.mine, "hash-object", "-w", os.path.join(self.tmp, "loose"))
+        p = subprocess.run(["git", "mktree"], cwd=self.mine, env=self.env, capture_output=True, text=True,
+                           input="100644 blob %s\tin.txt\n" % blob)
+        self.git(self.mine, "tag", "file", blob)
+        self.git(self.mine, "tag", "folder", p.stdout.strip())
+        self.git(self.mine, "tag", "-a", "noted", "-m", "clean", blob)
+        for name in ("file", "folder", "noted"):
+            with self.subTest(tag=name):
+                self.refused(name)
+
+    def test_a_tag_that_points_at_a_clean_file_passes_and_moves(self):
+        for body in ("clean", "clean too"):
+            self.write(os.path.join(self.tmp, "loose"), body)
+            blob = self.git(self.mine, "hash-object", "-w", os.path.join(self.tmp, "loose"))
+            self.git(self.mine, "tag", "-f", "file", blob)
+            self.passes("--force", "file")
+
+    def test_a_new_branch_passes_where_the_remote_holds_a_tag_of_a_file(self):
+        self.git(self.mine, "tag", "file", "HEAD:f.txt")
+        self.git(self.mine, "tag", "folder", "HEAD^{tree}")
+        self.git(self.mine, "tag", "-a", "noted", "-m", "clean", "HEAD:f.txt")
+        self.passes("file", "folder", "noted")
+        self.commit(self.mine, "g.txt", "clean")
+        self.passes("main:refs/heads/new")
+        self.commit(self.mine, "g.txt", "has hush-term")
+        self.refused("main:refs/heads/newer")
+
+    def test_a_text_file_marked_binary_is_read(self):
+        for attribute in ("binary", "-diff"):
+            with self.subTest(attribute=attribute):
+                self.commit(self.mine, ".gitattributes", "*.dat " + attribute)
+                self.commit(self.mine, "x.dat", "has hush-term " + attribute)
+                self.assertIn("x.dat", self.refused("main").stderr)
+
+    def test_a_text_file_marked_binary_by_the_users_own_file_is_read(self):
+        self.write(os.path.join(self.tmp, "attributes"), "*.dat binary\n")
+        self.git(self.mine, "config", "core.attributesFile", os.path.join(self.tmp, "attributes"))
+        self.commit(self.mine, "x.dat", "has hush-term")
+        self.refused("main")
+
+    def test_a_text_file_that_was_binary_before_is_read(self):
+        with open(os.path.join(self.mine, "u.txt"), "wb") as fh:
+            fh.write("clean\n".encode("utf-16"))
+        self.git(self.mine, "add", "u.txt")
+        self.git(self.mine, "commit", "-q", "-m", "wide")
+        self.passes("main")
+        self.commit(self.mine, "u.txt", "clean\nhas hush-term")
+        self.assertRegex(self.refused("main").stderr, r"u\.txt @[0-9a-f]+:2:")
+
+    def test_no_setting_hides_a_text_file(self):
+        self.commit(self.mine, "a dir é.dat", "clean")
+        self.git(self.mine, "push", "-q", "origin", "main")
+        self.commit(self.mine, "a dir é.dat", "has hush-term")
+        mark = os.path.join(self.tmp, "attributes")
+        self.write(mark, "*.dat binary\n")
+        own = os.path.join(self.mine, ".git", "info", "attributes")
+        os.makedirs(os.path.dirname(own), exist_ok=True)
+        for setting in ("core.attributesFile=" + mark, "diff.default.binary=true", "core.bigFileThreshold=5",
+                        None):
+            with self.subTest(setting=setting):
+                if setting is None:
+                    self.write(own, "*.dat binary\n")
+                p = self.run_in(self.mine, "git", *(["-c", setting] if setting else []), "push", "origin",
+                                "main")
+                self.assertNotEqual(p.returncode, 0, p.stderr)
+                self.assertRegex(p.stderr, r"a dir .*dat @.*sensitive: hush-term")
+
+    def test_the_commit_hook_reads_a_text_file_marked_binary(self):
+        self.commit(self.mine, ".gitattributes", "*.dat binary")
+        self.commit(self.mine, "x.dat", "an old ZZQ-1")
+        self.write(os.path.join(self.mine, "x.dat"), "an old ZZQ-1\nclean\n")
+        self.git(self.mine, "add", "x.dat")
+        p = self.guard(self.mine, "pre-commit")
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.write(os.path.join(self.mine, "x.dat"), "an old ZZQ-1\nhas ZZQ-2\n")
+        self.git(self.mine, "add", "x.dat")
+        p = self.guard(self.mine, "pre-commit")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("ZZQ-2", p.stderr)
+        self.assertNotIn("ZZQ-1", p.stderr)
+
+    def test_the_message_of_a_signed_tag_inside_a_merge_is_read(self):
+        self.git(self.mine, "checkout", "-q", "-b", "side")
+        side = self.commit(self.mine, "side.txt", "clean")
+        self.git(self.mine, "checkout", "-q", "main")
+        self.commit(self.mine, "g.txt", "clean")
+        self.git(self.mine, "push", "-q", "origin", "main", "side")
+        for name, word in (("kept", "clean"), ("bad", "has hush-term")):
+            raw = ("object %s\ntype commit\ntag %s\ntagger t <t@example.test> 1700000000 +0000\n\n%s\n"
+                   "-----BEGIN SSH SIGNATURE-----\nmade up\n-----END SSH SIGNATURE-----\n" % (side, name, word))
+            p = subprocess.run(["git", "hash-object", "-t", "tag", "-w", "--stdin"], cwd=self.mine, env=self.env,
+                               input=raw, capture_output=True, text=True)
+            self.git(self.mine, "update-ref", "refs/tags/" + name, p.stdout.strip())
+        base = self.git(self.mine, "rev-parse", "HEAD")
+        self.git(self.mine, "merge", "-q", "--no-ff", "-m", "clean", "kept")
+        self.passes("main:refs/heads/one")
+        self.git(self.mine, "reset", "-q", "--hard", base)
+        self.git(self.mine, "merge", "-q", "--no-ff", "-m", "clean", "bad")
+        self.assertIn("mergetag", self.git(self.mine, "cat-file", "commit", "HEAD"))
+        self.refused("main:refs/heads/two")
+
+    def test_a_submodule_is_never_taken_for_a_missing_file(self):
+        inner = self.repo("inner")
+        for n in range(2):
+            self.commit(inner, "i.txt", "clean %d" % n)
+            self.git(self.mine, "update-index", "--add", "--cacheinfo",
+                     "160000," + self.git(inner, "rev-parse", "HEAD") + ",sub")
+            self.git(self.mine, "commit", "-q", "-m", "a submodule")
+            p = self.run_in(self.mine, "git", "-c", "diff.default.binary=true", "push", "origin", "main")
+            self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_a_file_that_git_calls_binary_and_cannot_read_is_refused(self):
+        self.commit(self.mine, "x.dat", "clean")
+        self.git(self.mine, "push", "-q", "--no-verify", "origin", "main:refs/heads/elsewhere")
+        self.drop(self.mine, self.git(self.mine, "rev-parse", "HEAD:x.dat"))
+        refs = "refs/heads/n %s refs/heads/n %s\n" % (self.git(self.mine, "rev-parse", "HEAD"),
+                                                      self.git(self.mine, "rev-parse", "HEAD~1"))
+        self.git(self.mine, "config", "diff.default.binary", "true")
+        p = self.guard(self.mine, "pre-push", "origin", self.remote, refs=refs)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("`git cat-file` failed", p.stderr)
+        self.git(self.mine, "reset", "-q", "--soft", "HEAD~1")
+        p = self.guard(self.mine, "pre-commit")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("what is staged could not be read in full", p.stderr)
+        self.assertNotIn("internal error", p.stderr)
+
+    def test_the_step_that_a_commit_refusal_names_mends_it(self):
+        self.git(self.mine, "config", "diff.default.binary", "true")
+        folder = os.path.join(self.mine, "a dir")
+        os.makedirs(folder)
+        self.write(os.path.join(folder, "it's.dat"), "clean\n")
+        self.git(self.mine, "add", "a dir/it's.dat")
+        os.utime(os.path.join(folder, "it's.dat"), (1, 1))      # so that git sees the file as up to date
+        self.git(self.mine, "add", "a dir/it's.dat")
+        self.drop(self.mine, self.git(self.mine, "rev-parse", ":a dir/it's.dat"))
+        p = self.guard(folder, "pre-commit")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        step = [l for l in p.stderr.splitlines() if "hash-object" in l]
+        self.assertEqual(len(step), 1, p.stderr)
+        done = self.run_in(folder, "sh", "-c", step[0])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        p = self.guard(folder, "pre-commit")
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+
+    def test_a_missing_older_version_does_not_stop_a_commit(self):
+        self.commit(self.mine, ".gitattributes", "*.dat binary")
+        self.commit(self.mine, "x.dat", "clean")
+        old = self.git(self.mine, "rev-parse", "HEAD:x.dat")
+        for body, code in (("clean too", 0), ("has hush-term", 1)):
+            with self.subTest(body=body):
+                self.write(os.path.join(self.mine, "x.dat"), body + "\n")
+                self.git(self.mine, "add", "x.dat")
+                if not code:
+                    self.drop(self.mine, old)
+                p = self.guard(self.mine, "pre-commit")
+                self.assertEqual((p.returncode, "x.dat:1:  sensitive: hush-term" in p.stderr), (code, bool(code)), p.stderr)
+
+    def test_a_file_with_a_nul_that_an_attribute_calls_text_is_read(self):
+        self.commit(self.mine, ".gitattributes", "*.log diff")
+        self.passes("main")
+        for name, body in (("a.log", b"x\0y\nhas hush-term\n"), ("p.png", b"\x89PNG\0")):
+            with open(os.path.join(self.mine, name), "wb") as fh:
+                fh.write(body)
+            self.git(self.mine, "add", name)
+            p = self.guard(self.mine, "pre-commit")     # alone, then beside a real binary file
+            self.assertEqual(p.returncode, 1, p.stderr)
+            self.assertIn("a.log", p.stderr)
+        self.git(self.mine, "commit", "-q", "-m", "a log")
+        self.assertRegex(self.refused("main").stderr, r"a\.log @[0-9a-f]+:2:")
+
+    def test_a_file_that_git_shows_is_read_once_and_only_where_it_is_new(self):
+        """Beside a binary file, for which git is asked a second time."""
+        self.commit(self.mine, ".gitattributes", "*.log diff")
+        with open(os.path.join(self.mine, "a.log"), "wb") as fh:
+            fh.write(b"an old ZZQ-1\n\0\n")
+        with open(os.path.join(self.mine, "p.png"), "wb") as fh:
+            fh.write(b"\x89PNG\0")
+        self.git(self.mine, "add", "a.log")
+        self.git(self.mine, "commit", "-q", "-m", "a log")
+        self.write(os.path.join(self.mine, "a.log"), "an old ZZQ-1\nhas ZZQ-2\n")
+        self.write(os.path.join(self.mine, "b.txt"), "has ZZQ-3\n")
+        self.git(self.mine, "add", "a.log", "b.txt", "p.png")
+        p = self.guard(self.mine, "pre-commit")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertEqual([p.stderr.count(word) for word in ("ZZQ-1", "ZZQ-2", "ZZQ-3")], [0, 1, 1], p.stderr)
+
+    def test_a_submodules_own_files_are_not_read(self):
+        inner = self.repo("mine/sub")
+        first = self.commit(inner, "i.txt", "clean")
+        with open(os.path.join(inner, "p.png"), "wb") as fh:
+            fh.write(b"\x89PNG\0")
+        self.git(inner, "add", "p.png")
+        self.git(inner, "commit", "-q", "-m", "a picture")
+        self.git(self.mine, "config", "diff.submodule", "diff")
+        self.git(self.mine, "update-index", "--add", "--cacheinfo", "160000," + first + ",sub")
+        self.git(self.mine, "commit", "-q", "-m", "a submodule")
+        self.git(self.mine, "add", "sub")
+        p = self.guard(self.mine, "pre-commit")
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+
+    def test_a_file_whose_id_ends_as_a_submodules_mode_does_is_read(self):
+        self.commit(self.mine, "x.dat", "has hush-term 5408619")
+        self.assertTrue(self.git(self.mine, "rev-parse", "HEAD:x.dat").endswith("160000"))
+        self.git(self.mine, "config", "diff.default.binary", "true")
+        self.refused("main")
+
+    def test_a_file_after_a_submodule_is_read(self):
+        self.git(self.mine, "config", "diff.default.binary", "true")
+        self.write(os.path.join(self.mine, "z.dat"), "has hush-term\n")
+        self.git(self.mine, "add", "z.dat")
+        self.git(self.mine, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",asub")
+        self.git(self.mine, "commit", "-q", "-m", "both")
+        self.assertIn("z.dat", self.refused("main").stderr)
+
+    def test_a_merge_that_settles_a_submodule_passes_and_its_files_are_read(self):
+        """Git doesn't say that it is a submodule when every side has one there."""
+        self.git(self.mine, "config", "diff.default.binary", "true")
+        base = self.git(self.mine, "rev-parse", "HEAD")
+
+        def made(digit, body, *parents):
+            self.write(os.path.join(self.mine, "z.dat"), body)
+            self.git(self.mine, "add", "z.dat")
+            self.git(self.mine, "update-index", "--add", "--cacheinfo", "160000,%s,:(glob)sub" % (digit * 40))
+            return self.git(self.mine, "commit-tree", self.git(self.mine, "write-tree"), "-m", "clean",
+                            *[a for p in parents for a in ("-p", p)])
+
+        one, two = made("1", "one\n", base), made("2", "two\n", base)
+        self.passes(made("3", "both\n", one, two) + ":refs/heads/clean")
+        self.assertIn("z.dat", self.refused(made("3", "has hush-term\n", one, two) + ":refs/heads/bad").stderr)
+
+    def test_a_text_conversion_hides_nothing_from_the_commit_hook(self):
+        self.commit(self.mine, ".gitattributes", "*.dat diff=shout")
+        self.git(self.mine, "config", "diff.shout.textconv", "echo nothing here #")
+        self.write(os.path.join(self.mine, "x.dat"), "has hush-term\n")
+        self.git(self.mine, "add", "x.dat")
+        p = self.guard(self.mine, "pre-commit")
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("hush-term", p.stderr)
+
+    def test_a_tagged_folder_is_read_though_git_calls_its_file_binary(self):
+        self.commit(self.mine, "x.dat", "has hush-term")
+        self.git(self.mine, "config", "diff.default.binary", "true")
+        self.git(self.mine, "tag", "folder", "HEAD^{tree}")
+        self.refused("folder")
+
+    def test_a_tags_own_name_is_read(self):
+        self.git(self.mine, "tag", "-a", "hush-term", "-m", "clean")
+        self.git(self.mine, "update-ref", "refs/tags/v1", "refs/tags/hush-term")
+        self.refused("v1")
+
+    def test_a_repository_with_long_ids_is_read_the_same_way(self):
+        remote, mine = os.path.join(self.tmp, "long.git"), os.path.join(self.tmp, "long")
+        self.git(self.tmp, "init", "-q", "--bare", "--object-format=sha256", "-b", "main", remote)
+        self.git(self.tmp, "init", "-q", "--object-format=sha256", "-b", "main", mine)
+        for key, value in (("user.email", "t@example.test"), ("user.name", "t"), ("remote.origin.url", remote)):
+            self.git(mine, "config", key, value)
+        self.guarded(mine)
+        self.mine = mine
+        self.commit(mine, ".gitattributes", "*.dat binary")
+        self.passes("main")
+        self.commit(mine, "x.dat", "has hush-term")
+        self.git(mine, "tag", "folder", "HEAD^{tree}")
+        self.refused("main")
+        self.refused("folder")
+
+    def test_a_real_binary_file_passes(self):
+        """By its content, and by what it holds: a match in one is noise."""
+        with open(os.path.join(self.mine, "x.png"), "wb") as fh:
+            fh.write(b"\x89PNG" + b"x" * 7000 + b"\n hush-term \n" + bytes(range(256)))
+        self.git(self.mine, "add", "x.png")
+        self.git(self.mine, "commit", "-q", "-m", "a picture")
+        self.git(self.mine, "tag", "picture", "HEAD:x.png")
+        self.passes("main", "picture")
+
+    def test_a_commit_that_a_replacement_hides_is_read(self):
+        good = self.commit(self.mine, "g.txt", "clean")
+        self.git(self.mine, "reset", "-q", "--hard", "HEAD~1")
+        bad = self.commit(self.mine, "g.txt", "has hush-term")
+        self.git(self.mine, "replace", bad, good)
+        self.refused("main")
+
+    def test_an_ignored_file_that_git_calls_binary_is_not_opened(self):
+        """Its content is gone, so opening it would refuse. The twin beside it, not ignored, is refused."""
+        before = self.git(self.mine, "rev-parse", "HEAD")
+        self.git(self.mine, "config", "diff.default.binary", "true")
+        for name, code in (("LICENSE", 0), ("x.dat", 1)):
+            with self.subTest(name=name):
+                self.commit(self.mine, name, "has hush-term in " + name)
+                self.drop(self.mine, self.git(self.mine, "rev-parse", "HEAD:" + name))
+                refs = "refs/heads/n %s refs/heads/n %s\n" % (self.git(self.mine, "rev-parse", "HEAD"), before)
+                p = self.guard(self.mine, "pre-push", "origin", self.remote, refs=refs)
+                self.assertEqual((p.returncode, "`git cat-file` failed" in p.stderr), (code, bool(code)), p.stderr)
+                self.git(self.mine, "reset", "-q", "--soft", before)
+                p = self.guard(self.mine, "pre-commit")
+                self.assertEqual((p.returncode, "`git cat-file` failed" in p.stderr), (code, bool(code)), p.stderr)
+                self.git(self.mine, "rm", "-q", "--cached", name)
+
+    def test_a_commit_that_a_graft_hides_is_read(self):
+        base = self.git(self.mine, "rev-parse", "HEAD")
+        self.commit(self.mine, "g.txt", "has hush-term")
+        tip = self.commit(self.mine, "g.txt", "clean")
+        os.makedirs(os.path.join(self.mine, ".git", "info"), exist_ok=True)
+        self.write(os.path.join(self.mine, ".git", "info", "grafts"), "%s %s\n" % (tip, base))
+        self.refused("main")
+
+
 class UnreadableRange(Fixture):
     """The old tip is known, and git still cannot read the range."""
 
@@ -505,6 +912,7 @@ class FallbackHook(Fixture):
         p = self.push()
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn("content leak", p.stderr)
+        self.assertNotIn("hint:", p.stderr)
         self.assertEqual(self.tip(self.remote), sha)
 
     def test_a_private_key_is_refused(self):
@@ -528,7 +936,7 @@ class FallbackHook(Fixture):
                            env=self.failing("grep"), capture_output=True, text=True,
                            input="refs/heads/main %s refs/heads/main %s\n" % (sha, "0" * 40))
         self.assertEqual(p.returncode, 1, p.stderr)
-        self.assertIn("`git grep` failed (exit 71)", p.stderr)
+        self.assertIn("`git grep` failed", p.stderr)
 
     def test_a_file_that_cannot_be_searched_is_refused(self):
         """`git grep` prints an error for it and exits 1, as it does for no match."""
@@ -538,7 +946,118 @@ class FallbackHook(Fixture):
                            env=self.env, capture_output=True, text=True,
                            input="refs/heads/main %s refs/heads/main %s\n" % (sha, "0" * 40))
         self.assertEqual(p.returncode, 1, p.stderr)
-        self.assertIn("`git grep` failed (exit 1)", p.stderr)
+        self.assertIn("`git grep` failed", p.stderr)
+
+    def test_a_key_that_a_later_commit_removes_is_refused(self):
+        self.commit(self.mine, "f.txt", "clean")
+        self.git(self.mine, "push", "-q", self.remote, "main")
+        before = self.tip(self.remote)
+        self.commit(self.mine, "k.txt", KEY_LINE)
+        self.commit(self.mine, "k.txt", "clean")
+        for ref in ("main", "main:refs/heads/new"):
+            with self.subTest(ref=ref):
+                p = self.run_in(self.mine, "git", "push", self.remote, ref)
+                self.assertNotEqual(p.returncode, 0, p.stderr)
+                self.assertIn("k.txt", p.stderr)
+        self.assertEqual(self.git(self.remote, "for-each-ref", "--format=%(objectname)"), before)
+
+    def test_removing_a_key_that_is_there_already_goes_through(self):
+        self.commit(self.mine, "k.txt", KEY_LINE)
+        self.git(self.mine, "push", "-q", "--no-verify", self.remote, "main")
+        sha = self.commit(self.mine, "k.txt", "clean")
+        p = self.push()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.tip(self.remote), sha)
+
+    def test_a_key_in_a_file_marked_binary_is_refused(self):
+        self.commit(self.mine, ".gitattributes", "*.dat binary")
+        self.commit(self.mine, "k.dat", KEY_LINE)
+        self.assertNotEqual(self.push().returncode, 0)
+        self.nothing_arrived()
+
+    def merged_then_removed(self, sides, name="k.txt", body=KEY_LINE + "\n"):
+        """A merge that itself adds `body`, and a commit that takes it out again."""
+        self.commit(self.mine, "f.txt", "clean, for %d sides" % sides)
+        self.git(self.mine, "push", "-q", "--no-verify", self.remote, "main")
+        tree, main = self.git(self.mine, "rev-parse", "HEAD^{tree}"), self.git(self.mine, "rev-parse", "HEAD")
+        parents = [self.git(self.mine, "commit-tree", tree, "-p", main, "-m", "side %d" % n) for n in range(sides)]
+        self.write(os.path.join(self.mine, name), body)
+        self.git(self.mine, "add", name)
+        merge = self.git(self.mine, "commit-tree", self.git(self.mine, "write-tree"), "-m", "merge",
+                         *[a for p in parents for a in ("-p", p)])
+        self.git(self.mine, "reset", "-q", "--hard", merge)
+        self.git(self.mine, "rm", "-q", name)
+        self.git(self.mine, "commit", "-q", "-m", "gone")
+
+    def test_a_key_that_only_a_merge_held_is_refused(self):
+        for sides in (2, 40):
+            with self.subTest(sides=sides):
+                self.merged_then_removed(sides)
+                p = self.push()
+                self.assertNotEqual(p.returncode, 0, p.stderr)
+                self.assertIn("k.txt", p.stderr)
+
+    def test_a_key_that_only_a_merge_held_in_a_file_marked_binary_is_refused(self):
+        self.commit(self.mine, ".gitattributes", "*.dat binary")
+        self.merged_then_removed(2, "k.dat")
+        self.assertNotEqual(self.push().returncode, 0)
+
+    def test_the_address_that_a_later_commit_removes_is_refused(self):
+        self.merged_then_removed(2, "u.txt", "at " + OVERLAY_URL + "\n")
+        p = self.push()
+        self.assertNotEqual(p.returncode, 0, p.stderr)
+        self.assertIn("u.txt", p.stderr)
+
+    def test_a_key_that_a_replacement_hides_is_refused(self):
+        good = self.commit(self.mine, "k.txt", "clean")
+        self.git(self.mine, "reset", "-q", "--soft", good)
+        self.git(self.mine, "commit", "-q", "--amend", "-m", "the other")
+        self.write(os.path.join(self.mine, "k.txt"), KEY_LINE + "\n")
+        self.git(self.mine, "add", "k.txt")
+        self.git(self.mine, "commit", "-q", "--amend", "-m", "bad")
+        self.git(self.mine, "replace", "HEAD", good)
+        self.assertNotEqual(self.push().returncode, 0)
+        self.nothing_arrived()
+
+    def test_a_key_that_a_graft_hides_is_refused(self):
+        base = self.commit(self.mine, "f.txt", "clean")
+        self.commit(self.mine, "k.txt", KEY_LINE)
+        tip = self.commit(self.mine, "k.txt", "clean")
+        os.makedirs(os.path.join(self.mine, ".git", "info"), exist_ok=True)
+        self.write(os.path.join(self.mine, ".git", "info", "grafts"), "%s %s\n" % (tip, base))
+        p = self.push()
+        self.assertNotEqual(p.returncode, 0, p.stderr)
+        self.assertIn("k.txt", p.stderr)
+        self.nothing_arrived()
+
+    def test_a_log_that_is_killed_partway_is_refused(self):
+        sha = self.commit(self.mine, "f.txt", "clean")
+        env = self.failing("log")
+        self.script(os.path.join(self.tmp, "failing-log", "git"),
+                    '#!/bin/sh\n[ "$1" = log ] && { printf "commit abc\\ndiff --gi"; kill -9 $$; }\nexec "%s" "$@"\n'
+                    % shutil.which("git", path=self.env["PATH"]))
+        p = subprocess.run([os.path.join(self.hooks, "pre-push"), "origin", self.remote], cwd=self.mine, env=env,
+                           capture_output=True, text=True,
+                           input="refs/heads/main %s refs/heads/main %s\n" % (sha, "0" * 40))
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("`git log` failed", p.stderr)
+
+    def test_a_key_beside_an_invalid_byte_is_refused(self):
+        with open(os.path.join(self.mine, "k.txt"), "wb") as fh:
+            fh.write(b"\xe9 " + KEY_LINE.encode() + b"\n")
+        self.git(self.mine, "add", "k.txt")
+        self.git(self.mine, "commit", "-q", "-m", "a commit")
+        for locale in ("C", "en_US.UTF-8"):
+            self.assertNotEqual(self.push(env=dict(self.env, LC_ALL=locale)).returncode, 0)
+        self.nothing_arrived()
+
+    def test_a_failing_log_is_refused(self):
+        sha = self.commit(self.mine, "f.txt", "clean")
+        p = subprocess.run([os.path.join(self.hooks, "pre-push"), "origin", self.remote], cwd=self.mine,
+                           env=self.failing("log"), capture_output=True, text=True,
+                           input="refs/heads/main %s refs/heads/main %s\n" % (sha, "0" * 40))
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("`git log` failed", p.stderr)
 
     def test_a_warning_beside_a_clean_search_refuses_nothing(self):
         self.commit(self.mine, "f.txt", "clean")
