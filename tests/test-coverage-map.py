@@ -85,6 +85,28 @@ def test_an_edit_to_a_file_a_suite_reads_runs_it(path, suite):
     assert suite in out.stdout.split(), f"{path} does not run {suite}"
 
 
+# Two root files that few suites read. Each was `core`, so an apply that changed one ran every
+# suite. A suite that reads one claims it in the map; these name one and read neither.
+NAMED_ONLY = {
+    "dot_gitconfig": {
+        "test-coverage-map.py": "asks the map about it by name",
+        "test-pre-commit-trigger.sh": "stages a file of that name in a fixture repository",
+    },
+    "run_onchange_install-git-hooks.sh.tmpl": {
+        "test-coverage-map.py": "asks the map about it by name",
+    },
+}
+
+
+@pytest.mark.parametrize("path", ["dot_gitconfig", "run_onchange_install-git-hooks.sh.tmpl"])
+def test_a_change_to_a_narrow_root_file_runs_the_suites_that_name_it_and_no_more(path):
+    chosen = set(suites_for(ROOT, path).stdout.split())
+    naming = {"suite-" + re.sub(r"\.(sh|py)$", "", p.name[len("test-"):]) for p in HERE.glob("test-*")
+              if p.suffix in (".sh", ".py") and p.name not in NAMED_ONLY[path] and path in p.read_text()}
+    assert naming and naming <= chosen, f"named {path} and not run by its edit: {sorted(naming - chosen)}"
+    assert "suite-alert-digest" not in chosen, f"{path} runs a suite that does not read it: is it `core`?"
+
+
 MAP = """\
 core core.sh
 test-a.sh  bin/a
@@ -334,7 +356,7 @@ def test_a_tree_star_star_suite_is_assigned_by_any_path(fixture):
 def test_the_real_tree_core_path_maps_to_every_suite_and_a_tool_to_its_own():
     suites = sorted("suite-" + re.sub(r"\.(sh|py)$", "", p.name[len("test-"):])
                     for p in (HERE).glob("test-*") if p.suffix in (".sh", ".py"))
-    assert sorted(suites_for(ROOT, "dot_gitconfig").stdout.split()) == suites
+    assert sorted(suites_for(ROOT, "tests/git-isolated.gitconfig").stdout.split()) == suites
     tool = suites_for(ROOT, "private_dot_local/bin/executable_alert-digest").stdout.split()
     assert "suite-alert-digest" in tool and "suite-adr-lint" not in tool
     assert "suite-coverage-map" in tool, "a `tree **` suite is assigned by any path"

@@ -47,10 +47,8 @@
 
 # --- the shared core: what every suite runs through -------------------------------------------
 core tests/git-isolate.sh tests/git-isolated.gitconfig
-core dot_gitconfig
 core tests/small_env.py
 core private_dot_local/bin/executable_install-test-gate private_dot_local/bin/executable_git-staged-run
-core run_onchange_install-git-hooks.sh.tmpl
 
 # --- the slow tier: left to `land` by the commit hook ---------------------------------------------
 # One line per measurement, the seconds and where they were measured above it (Nx's profile of an
@@ -279,7 +277,7 @@ test-fleet-readout-unlanded.py       private_dot_local/bin/executable_fleet-read
 test-fleet-readout.py                private_dot_local/bin/executable_fleet-readout private_dot_local/bin/executable_register private_dot_local/bin/executable_fleet-decl dot_config/handing-over-work/forms.json tests/fixtures/fleet-readout/*
 test-git-clone-worktree.sh          private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
 test-worktree-post-create.sh        private_dot_local/bin/executable_git-clone-worktree private_dot_local/bin/executable_fleet-repo private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_worktrees-subvolume
-test-git-ai-coauthor.sh             private_dot_local/bin/executable_git-ai-coauthor
+test-git-ai-coauthor.sh             private_dot_local/bin/executable_git-ai-coauthor dot_gitconfig
 test-commit-msg-lint.py             private_dot_local/bin/executable_commit-msg-lint private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig tests/fixtures/commit-msg-lint/*
 test-git-conflict-markers.py        private_dot_local/bin/executable_git-conflict-markers private_dot_local/bin/executable_hook-launcher dot_gitconfig
 test-git-large-files.py            private_dot_local/bin/executable_git-large-files private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_land dot_gitconfig
@@ -295,7 +293,7 @@ test-hc-status.sh                   private_dot_local/bin/executable_hc-status t
 test-hook-doctor.sh                 private_dot_local/bin/executable_hook-doctor private_dot_local/bin/executable_fleet-decl
 test-hook-doctor.sh                 private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_hook-launcher
 test-hook-doctor.sh                 private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
-test-hook-doctor.sh                 private_dot_local/bin/executable_git-large-files private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_git-lockfile-lint
+test-hook-doctor.sh                 private_dot_local/bin/executable_git-large-files private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_git-lockfile-lint dot_gitconfig
 test-hook-doctor-chpwd.sh           .chezmoitemplates/zshrc.guard-check
 test-hook-launcher.py               private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_us-spelling-lint dot_gitconfig mise.toml dot_config/mise/conf.d/20-sops.toml
 test-image-bump.py                  private_dot_local/bin/executable_image-bump
@@ -314,7 +312,7 @@ test-nested-data-cli.py             tests/apply-suites.py
 # The chezmoi on the machine, pinned: it skips a worktree under a dot folder (the guard above relies on it). `chezmoi --version` is an Nx runtime input of every suite, so an upgrade re-runs it.
 test-chezmoi-skips-worktrees.py     tests/test-chezmoi-skips-worktrees.py
 test-verify-task-io.py              private_dot_local/bin/executable_verify-task-io
-test-leak-guard.sh                  private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_hook-launcher tests/fixtures/leak-guard/grep-skips-invalid-utf8
+test-leak-guard.sh                  private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_hook-launcher tests/fixtures/leak-guard/grep-skips-invalid-utf8 dot_gitconfig
 test-leak-guard-push.py             private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl run_onchange_install-git-hooks.sh.tmpl
 test-leak-guard-perf.sh             private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
 test-lint-tasknames.sh              private_dot_local/bin/executable_lint-tasknames dot_claude/skills/naming-build-tasks/SKILL.md
@@ -363,7 +361,7 @@ test-register-clean-start.py         private_dot_local/bin/executable_register p
 test-register-json.py               private_dot_local/bin/executable_register
 test-register-new-form.py            private_dot_local/bin/executable_register private_dot_local/bin/executable_register-lint
 test-register-standard-pages.py       dot_claude/skills/register-standard/SKILL.md dot_claude/skills/register-standard/references/**
-test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl
+test-run-repo-gates.sh              private_dot_local/bin/executable_run-repo-gates private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
 test-skill-externals-sync.sh        private_dot_local/bin/executable_skill-externals-sync
 test-spell-capture.sh               private_dot_local/bin/executable_spell-capture
 test-ui-shot.sh                     private_dot_local/bin/executable_ui-shot private_dot_local/share/ui-shot/capture.cjs package.json
