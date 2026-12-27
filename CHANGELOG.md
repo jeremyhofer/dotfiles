@@ -39,15 +39,17 @@ Nothing to do after the apply. A push is now refused for a listed word in these 
   folder that a tag points at in a commit's place;
 - a text file that git calls binary: by a `binary` or `-diff` attribute, by a setting, or because its older
   version was. The guard now looks at the content itself, and passes over a file with a NUL among its first
-  8000 bytes, unless an attribute calls it text. Where git cannot show which lines are new, every line of
-  the file counts, old ones too. The commit hook does the same;
+  8000 bytes, unless the `diff` attribute marks it as text. Where git cannot show which lines are new,
+  every line of the file counts, old ones too. The commit hook does the same;
 - a commit that `git replace` or a grafts file hides in this clone.
 
 The fallback push hook in the base's own clone reads each pushed commit, where it read only the newest one.
-It reads files marked `binary` too, but for one case: a line in a file that git calls binary for
-another reason, which only a merge commit adds and a later one removes. (A git too old to know
-`GIT_ATTR_SOURCE` misses such a line in a file marked `binary` too.) The first push of a new branch reads the whole history, which takes some
-seconds, and is refused for a key anywhere in it, one that is published already too.
+It reads files marked `binary` too. It misses one case: a line that only a merge commit adds and another
+commit removes, in a file that git calls binary for another reason. A git too old to know
+`GIT_ATTR_SOURCE` misses such a line in a file marked `binary` too.
+
+The first push of a new branch reads the whole history, which takes some seconds. It is refused for a key
+anywhere in it, one that is published already too.
 
 The commit hook no longer reads what a `textconv` setting makes of a file, such as the text of a word
 processor's document. It reads the file itself, as a push always did.

@@ -300,8 +300,8 @@ def unquote_path(rest):
 
 def parse_patch(data, commits=False, binaries=None):
     """Parse unified diff text into a list of (commit, path, [(new-file line number, content)]),
-    one per file section that holds added lines, in output order. `commit` is the 40/64-hex line
-    `git diff-tree --stdin` prints before a commit's diff, else None.
+    one per file section with lines to show, in output order; a section that only removes has no records.
+    `commit` is the 40/64-hex line `git diff-tree --stdin` prints before a commit's diff, else None.
 
     Only ADDED lines are kept: a change is judged by what it introduces, not by pre-existing
     content it merely touches (as gitleaks and git-secrets scan the staged diff), and the real line
@@ -374,7 +374,7 @@ def parse_patch(data, commits=False, binaries=None):
             ln += 1
         elif marks and not marks.strip(b" +"):      # a line of the new file that a parent has
             ln += 1
-    return [s for s in sections if s[2]]
+    return sections
 
 
 def merge_sections(sections):
@@ -763,7 +763,7 @@ def read_diff(g, args, data=None, merges=()):
     """The sections, as parse_patch gives them, of what the git diff call `args` prints. `data` is the list
     of commits for its stdin, and `merges` holds those that are merges.
 
-    A file that git shows as text is read as shown, one with a NUL that an attribute calls text too. Of
+    A file that git shows as text is read as shown, one with a NUL that a `diff` attribute marks too. Of
     one that git calls binary, the lines are asked for again with no attribute (by_content). Where git
     still doesn't show them, or can't, for one because the older version is missing, text_after_all reads
     the new file whole."""
@@ -923,7 +923,8 @@ def scan_revs(g, revs, bs, msg_label, verb="pushed", merges=False):
         short = dict(chunk)
         blobs = []
         sections = read_diff(g, ["diff-tree", "--stdin", "-r", "--root", "-p", "-m" if merges else "-c"]
-                             + diff_args(), [c for (c, _s) in chunk], merged)
+                             + diff_args(), [c for (c, _s) in chunk],
+                             () if merges else merged)      # with -m git always says what is a submodule
         for commit, path, recs in merge_sections(sections):
             if g.ignore.search(path):
                 continue

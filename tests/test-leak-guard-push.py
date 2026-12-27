@@ -643,6 +643,33 @@ class HiddenPlaces(Fixture):
         self.assertEqual(p.returncode, 1, p.stderr)
         self.assertEqual([p.stderr.count(word) for word in ("ZZQ-1", "ZZQ-2", "ZZQ-3")], [0, 1, 1], p.stderr)
 
+    def test_a_change_that_only_removes_lines_adds_none(self):
+        """Git shows it as text by its attribute, and not when asked again: its old version has a NUL."""
+        self.commit(self.mine, ".gitattributes", "*.log diff")
+        for name, body in (("a.log", b"an old ZZQ-1\n\0\n"), ("p.png", b"\x89PNG\0")):
+            with open(os.path.join(self.mine, name), "wb") as fh:
+                fh.write(body)
+        self.git(self.mine, "add", "a.log")
+        self.git(self.mine, "commit", "-q", "-m", "a log")
+        self.write(os.path.join(self.mine, "a.log"), "an old ZZQ-1\n")
+        self.git(self.mine, "add", "a.log", "p.png")
+        p = self.guard(self.mine, "pre-commit")
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+
+    def test_a_range_asks_nothing_for_each_file_that_a_merge_brings(self):
+        base = self.git(self.mine, "rev-parse", "HEAD")
+        self.git(self.mine, "checkout", "-q", "-b", "side")
+        for n in range(5):
+            with open(os.path.join(self.mine, "p%d.png" % n), "wb") as fh:
+                fh.write(b"\x89PNG\0%d" % n)
+            self.git(self.mine, "add", "p%d.png" % n)
+        self.git(self.mine, "commit", "-q", "-m", "pictures")
+        self.git(self.mine, "checkout", "-q", "main")
+        self.commit(self.mine, "g.txt", "clean")
+        self.git(self.mine, "merge", "-q", "--no-edit", "side")
+        p = self.guard(self.mine, "range", base, "HEAD", env=self.failing("ls-tree"))
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+
     def test_a_submodules_own_files_are_not_read(self):
         inner = self.repo("mine/sub")
         first = self.commit(inner, "i.txt", "clean")
