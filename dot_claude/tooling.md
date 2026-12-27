@@ -25,7 +25,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   `git-branch-gone` (delete a merged, or superseded via `--into`, branch from every remote) ·
   `git-secret-scan` (gitleaks on staged changes) · `git-conflict-markers` (refuses a commit or push
   adding a leftover conflict marker) · `git-large-files` (refuses a staged file over the repo's size
-  limit) · `typo-lint` (refuses a common misspelling on an added line) · `git-toolchain-floor` (refuses an
+  limit, or a new empty file that a sandbox left) · `typo-lint` (refuses a common misspelling on an added line) · `git-toolchain-floor` (refuses an
   added Python or Node declaration below the fleet floor) · `python39-lint` (refuses what Python 3.9
   cannot load in a tool: `match`, a bare `X | Y` annotation, a top-level `tomllib`) · `git-lockfile-lint`
   (refuses a commit staging an npm lockfile that lockfile-lint rejects; refuses where it is not

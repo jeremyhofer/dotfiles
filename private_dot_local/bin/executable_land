@@ -62,7 +62,8 @@ protected names (.bashrc, .gitconfig, .mcp.json, .claude/settings.json and other
 device file (/dev/null), which git cannot add, or an empty file without write permission. So an
 untracked device file passes, and so does an empty file with no write bit under one of those names.
 Any other untracked file, a writable or non-empty one included, and any change to a tracked file,
-still refuse.
+still refuse. For an empty, writable file under one of those names, the refusal says that it is most
+likely a leftover, and when it may be deleted.
 When the branch is checked out in another worktree the update is made there, and refused if that
 worktree is dirty or cannot write a path the merge changes (a file on a read-only mount, as a
 sandbox makes some, or in a directory without write permission): git would write the others and
@@ -123,24 +124,28 @@ class Repo:
         if not self.gate:
             raise Usage("no land.gate set; run: git config land.gate '<your full gate command>'")
 
-    def dirty(self, where=None):
-        """The paths that keep the working tree at `where` from being HEAD's tree: every staged,
-        unstaged or untracked entry, except an untracked sandbox placeholder (placeholder()).
+    def entries(self, where=None):
+        """(status code, path) of everything that keeps the working tree at `where` from being HEAD's tree:
+        every staged, unstaged or untracked entry, except an untracked sandbox placeholder (placeholder()).
         Every untracked file is listed one by one, so a directory that holds only placeholders is
         not dirty either."""
         where = where or self.root
         # Not out(): it strips the output, and with it the leading space of " M name".
-        entries = git(where, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout.split("\0")
+        fields = iter(git(where, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout.split("\0"))
         found = []
-        for entry in entries:
+        for entry in fields:
             if not entry:
                 continue
             code, name = entry[:2], entry[3:]
-            if code != "??":
-                return found + [name]  # a rename's next field is its old name; stop before it
-            if not placeholder(where, name):
-                found.append(name)
+            if "R" in code or "C" in code:
+                next(fields, None)  # the old name
+            if code != "??" or not placeholder(where, name):
+                found.append((code, name))
         return found
+
+    def dirty(self, where=None):
+        """The paths of entries(), each once: a file taken out of the index alone has two entries."""
+        return list(dict.fromkeys(name for _, name in self.entries(where)))
 
     def tree(self):
         return out(self.root, "rev-parse", "HEAD^{tree}")
@@ -204,8 +209,8 @@ def device(path):
 # The names a Claude Code sandbox masks with a placeholder, as a path ending: a file of this name
 # at any depth (the sandbox masks the folders between the session's start and its current one).
 # The rule has four copies, kept identical: this one, apply-status's, worktree-removable's, and
-# dotfiles-apply's in a private layer. A change to the list goes into all four, and into the
-# suites' tests/source_copy.py.
+# dotfiles-apply's in a private layer. A change to the list goes into all four, into git-large-files,
+# which refuses to commit such a file, and into the suites' tests/source_copy.py.
 PLACEHOLDER_NAMES = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".gitconfig",
                      ".gitmodules", ".ripgreprc", ".mcp.json", ".claude/settings.json",
                      ".claude/settings.local.json", ".idea", ".vscode",
@@ -235,12 +240,44 @@ def named(paths):
     return f" ({', '.join(paths[:5])}{more})"
 
 
+def leftovers(repo, where):
+    """The untracked, empty and writable files at `where` under a masked name: Git writes one so when a
+    placeholder was once committed. It may also be a file that somebody is about to fill, so it still
+    refuses. One with no write bit is a placeholder that may be in use, and is never named here; nor is
+    one whose removal from HEAD is still to be committed, since deleting it would not make the tree clean."""
+    entries = repo.entries(where)
+    tracked = {name for code, name in entries if code != "??"}
+    found = []
+    for code, name in entries:
+        if name in tracked or not any(name == p or name.endswith("/" + p) for p in PLACEHOLDER_NAMES):
+            continue
+        try:
+            st = os.lstat(os.path.join(where, name))
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_size == 0 and st.st_mode & 0o222:
+            found.append(name)
+    return found
+
+
+def about_leftovers(repo, where):
+    """A sentence about the leftovers at `where`, or nothing. A sandbox can mount over a leftover too, and
+    the file's mode doesn't show that, so the sentence says when it is safe to delete. A session's sandbox
+    masks the folders between its start and its current one, so one that works elsewhere counts too."""
+    found = leftovers(repo, where)
+    if not found:
+        return ""
+    return (f". Empty, under a name that a Claude Code sandbox masks: {', '.join(found)}. That is most likely "
+            "a leftover of the sandbox's placeholder. If so, it may be deleted once no session that started "
+            "in that checkout, or works in or below it, is running a command")
+
+
 def require_clean(repo):
     dirty = repo.dirty()
     if dirty:
         raise Refused("the working tree has uncommitted or untracked changes" + named(dirty) +
                       ", so its content is not HEAD's tree. Commit them (or ignore or remove them), "
-                      "then run again.")
+                      "then run again" + about_leftovers(repo, repo.root) + ".")
 
 
 def wait_for_slot():
@@ -367,7 +404,7 @@ def plan(repo):
     dirty = repo.dirty()
     if dirty:
         problems.append("the working tree has uncommitted or untracked changes" + named(dirty) +
-                        "; commit them first")
+                        "; commit them first" + about_leftovers(repo, repo.root))
     if not repo.passed(tree):
         problems.append(f"tree {tree[:12]} has no recorded pass; run `land check` (the gate must pass "
                         "on exactly this tree)")
@@ -381,6 +418,12 @@ def plan(repo):
         problems.append(f"'{repo.branch}' is not an ancestor of HEAD; rebase onto it, then run "
                         "`land check` again")
     where = repo.checkout_of(repo.branch)
+    dirty = repo.dirty(where) if where else []
+    if dirty:
+        work = len(dirty) > len(leftovers(repo, where))
+        problems.append(f"the worktree {where} has '{repo.branch}' checked out and is dirty" + named(dirty) +
+                        ("; commit or stash that work there first" if work else "") +
+                        about_leftovers(repo, where))
     bad = unwritable(where, tip, head) if where else []
     if bad:
         more = f" and {len(bad) - 10} more" if len(bad) > 10 else ""
@@ -441,9 +484,6 @@ def cmd_merge(repo):
     landing = landing.removeprefix("refs/heads/")  # empty when detached
     msg = f"Merge branch '{landing or 'HEAD'}' into {repo.branch}"
     if where:
-        if repo.dirty(where):
-            raise Refused(f"the worktree {where} has '{repo.branch}' checked out and is dirty; "
-                          "commit or stash there, then run again.")
         if repo.mode == "ff":
             git(where, "merge", "--ff-only", "-q", head)
         else:

@@ -477,6 +477,75 @@ def test_a_file_that_only_resembles_a_placeholder_is_still_refused_and_named(rep
     assert name in r.stderr and ".gitconfig" not in r.stderr
 
 
+def test_a_leftover_placeholder_is_still_refused_and_the_refusal_says_what_it_is(repo):
+    """An empty file under a masked name that lost its read-only mode, as Git writes one that was once
+    committed by mistake. A person decides, so it refuses, and says that it may be deleted."""
+    main, feat = repo
+    commit(feat, "a.txt")
+    assert land(feat, "check").returncode == 0
+    for name in (".mcp.json", "sub/.bashrc"):
+        (feat / name).parent.mkdir(exist_ok=True)
+        (feat / name).write_text("")
+    for command in ("check", "merge", "status"):
+        r = land(feat, command)
+        said = r.stdout + r.stderr
+        assert "leftover" in said and "sub/.bashrc" in said.split("leftover", 1)[0], (command, said)
+    (feat / ".mcp.json").write_text("{}\n")
+    (feat / "sub/.bashrc").unlink()
+    r = land(feat, "check")
+    assert r.returncode == 1 and ".mcp.json" in r.stderr and "leftover" not in r.stderr, r.stderr
+
+
+def test_a_leftover_in_the_checkout_of_the_integration_branch_is_named_there(repo):
+    main, feat = repo
+    commit(feat, "a.txt")
+    assert land(feat, "check").returncode == 0
+    (main / ".mcp.json").write_text("")
+    for command in ("merge", "status"):
+        r = land(feat, command)
+        said = r.stdout + r.stderr
+        assert r.returncode == 1 and str(main) in said and ".mcp.json" in said, (command, said)
+        assert "leftover" in said and "once no session" in said and "stash" not in said, (command, said)
+    (main / "work.txt").write_text("x")
+    said = land(feat, "merge").stderr
+    assert "work.txt" in said and "stash that work" in said and "leftover" in said, said
+    # Two changed files that Git tracks, one of them renamed, don't hide what comes after them.
+    (main / "work.txt").unlink()
+    for name in ("one", "two"):
+        (main / name).write_text("x\n" * 9)
+    git(main, "add", "one", "two")
+    git(main, "commit", "-qm", "two files")
+    git(main, "mv", "one", "moved")
+    (main / "two").write_text("changed")
+    said = land(feat, "merge").stderr
+    assert "(moved, two, .mcp.json)" in said and "leftover" in said, said
+
+
+def test_a_placeholder_that_may_be_in_use_is_not_called_a_leftover(repo):
+    """HEAD holds the file and the index no longer does, so Git reports it. With no write bit it is the form
+    that a running sandbox mounts over."""
+    main, feat = repo
+    (feat / ".mcp.json").write_text("")
+    git(feat, "add", ".mcp.json")
+    git(feat, "commit", "-qm", "a placeholder")
+    (feat / ".mcp.json").chmod(0o444)
+    git(feat, "rm", "-q", "--cached", ".mcp.json")
+    r = land(feat, "check")
+    assert r.returncode == 1 and ".mcp.json" in r.stderr and "leftover" not in r.stderr, r.stderr
+    # With a write bit: deleting it would leave the removal to commit, so it is not called one either.
+    (feat / ".mcp.json").chmod(0o644)
+    r = land(feat, "check")
+    assert r.returncode == 1 and "(.mcp.json)" in r.stderr and "leftover" not in r.stderr, r.stderr
+
+
+def test_a_tracked_file_that_was_emptied_is_not_called_a_leftover(repo):
+    main, feat = repo
+    commit(feat, ".bashrc")
+    (feat / ".bashrc").write_text("")
+    r = land(feat, "check")
+    assert r.returncode == 1 and ".bashrc" in r.stderr and "leftover" not in r.stderr, r.stderr
+
+
 def test_dirty_tree_refused_at_land(repo):
     main, feat = repo
     commit(feat, "a.txt")

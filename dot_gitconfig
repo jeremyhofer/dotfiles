@@ -115,7 +115,7 @@
 	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/git-conflict-markers\" pre-push
 	event = pre-push
 # Refuses a commit that stages a file over the repository's size limit (500 KB; `.large-files` at the
-# repository root changes it or allows a path), and one whose added lines hold a common misspelling
+# repository root changes it or allows a path) or a new empty file that a sandbox left, and one whose added lines hold a common misspelling
 # (codespell's default dictionaries, settings from the repository's own `.codespellrc`). Both apply
 # only where us-spelling-lint does: a repository the fleet manifest lists and does not tag
 # `upstream`, and never on a machine with no manifest. Basic Python tools, run through hook-launcher.
