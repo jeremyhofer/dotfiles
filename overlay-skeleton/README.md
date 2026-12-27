@@ -53,8 +53,8 @@ gate for this repository, and `dot-githooks-pre-commit.example`. That one is a t
 them by hand where the machine allows it. Which trigger each input needs: the base's `docs/reference/private-layer.md`, "Triggers".
 
 Two files at the root are for the doctor and don't deploy. `LEAK-EXAMPLES` holds made-up lines that the
-leak patterns must catch or let pass. `CHECKS-LEFT-OUT` names each of the doctor's four checks that this
-layer leaves out on purpose, with a reason. The base's `docs/reference/private-layer.md`, "The checks every
+leak patterns must catch or let pass. `CHECKS-LEFT-OUT` names what this layer leaves out on purpose, with a
+reason: one of the doctor's four checks, or one entry of its two lists. The base's `docs/reference/private-layer.md`, "The checks every
 layer gets", describes the four.
 
 ## Setting up

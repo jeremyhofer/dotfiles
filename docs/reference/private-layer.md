@@ -1803,12 +1803,23 @@ own content stays in that domain's layer.
   commands, and a `Read(...)` rule in `permissions.deny`, for the file tools. A folder needs `Read(~/x)` and
   `Read(~/x/**)`; one `/**` rule on a folder above covers both. A rule with another `*` in it isn't counted.
   The doctor asks only whether a place exists. It opens and lists none.
+- **A `*` in a listed rule isn't enough.** Nobody has yet seen such a pattern refuse a call. So for each
+  listed mail or calendar rule the layer has the pattern and the exact name, for each account's server. The
+  doctor takes the servers from the layer's own exact rules, and says which it found. It can't know an account
+  that no rule names.
 - **What the lists leave out.** They name default places only, so a login that a variable such as
   `XDG_CONFIG_HOME` moves is not looked for. The head of `setup/login-places` names the programs left out on
-  purpose, with the reason, `~/.ssh` and `~/.gnupg` among them. Managed settings are not read.
+  purpose, with the reason. Managed settings are not read.
+- **`~/.ssh` and `~/.gnupg` are off the list,** because Git needs files in them: the host list, the public
+  keys and the signing setup. A deny of the whole folder would stop fetches and signed commits. So the layer
+  decides file by file. The check therefore doesn't cover the private keys in those folders: a green
+  `login-files` says nothing about them. Deny them in the layer.
+- **The layer's own repository isn't `strict`.** It holds the private patterns, so `leak-patterns` fails where
+  the fleet record declares it `leakPolicy: strict`. Declare it `internal` or `private`.
 - **`CHECKS-LEFT-OUT`**, at the layer's root, says no: one line each, the check's name, a tab, the reason. The
-  doctor prints that line and doesn't fail for that check. A line without a reason, or with an unknown name,
-  fails the run. A fragment that can't be used fails it while any of the last three checks is wanted.
+  doctor prints that line and doesn't fail for that check. For the last two checks, a line can leave out one
+  entry of the list, and every other entry is still checked: `login-files ~/.npmrc`, a tab, the reason. A line
+  without a reason, with an unknown name, or for an entry that isn't in the list fails the run. A fragment that can't be used fails it while any of the last three checks is wanted.
 - What a check can't look at, for want of `chezmoi` or `jq` say, is named in the run's last line after
   `NOT CHECKED`, and doesn't fail it.
 - List `LEAK-EXAMPLES` and `CHECKS-LEFT-OUT` in the layer's `.chezmoiignore`, so that they don't deploy. The

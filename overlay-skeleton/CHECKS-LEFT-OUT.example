@@ -1,10 +1,13 @@
 # The checks of `setup/overlay-doctor` that this layer leaves out on purpose. The doctor prints each line
 # here and doesn't fail for that check. Not deployed (.chezmoiignore). With no line, all four run.
 #
-# One line each: the check, a tab, the reason. A line with no reason fails the doctor. The checks:
+# One line each: the check, a tab, the reason. A line with no reason fails the doctor. For the last two
+# checks, a line can leave out one entry of the base's list instead: the check, a space, the entry as it
+# stands in the list, a tab, the reason. An entry that isn't in the list fails the doctor. The checks:
 #   leak-patterns        this layer has leak patterns, and they judge each line of LEAK-EXAMPLES rightly
 #   settings-merge       no deny is lost when the base merges this layer's Claude settings
 #   login-files          each login place on this machine is denied to sessions (the base's setup/login-places)
 #   sending-and-running  sending mail, cloud tasks and remote agents are denied (the base's setup/outside-denies)
-# An example, without its `# `:
+# Two examples, without their `# `:
 # sending-and-running	no session on this machine has a connector or a cloud task
+# login-files ~/.npmrc	it holds settings only, and a build in a session reads it

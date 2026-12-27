@@ -5,7 +5,10 @@
 #
 # One line each: the rule, a tab, what it stops. Claude Code gives no warning for a rule that names no
 # tool, so copy it exactly. In an MCP tool's name `*` stands for any characters: a second account's server
-# has a name of its own. tests/test-overlay-checks.py keeps the skeleton's fragment the same as this list.
+# has a name of its own. Nobody has yet seen such a pattern refuse a call. So for each rule with a `*`, also
+# put the exact name for each account's server: `mcp__claude_ai_Gmail__send_message`, and the same with the
+# server's own name for a second account. The doctor asks for both. To leave one rule out on purpose, write a
+# line for it in the layer's CHECKS-LEFT-OUT. tests/test-overlay-checks.py keeps the skeleton's fragment the same as this list.
 mcp__claude_ai_Gmail*__send_message	sends a mail
 mcp__claude_ai_Gmail*__forward	sends a mail on
 mcp__claude_ai_Gmail*__reply	answers a mail

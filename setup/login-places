@@ -2,13 +2,15 @@
 # to copy: put each place in the denies of the private layer's dot_dotlocal/claude/settings-declared, in
 # `sandbox.filesystem.denyRead` for commands and as `Read(...)` in `permissions.deny` for the file tools. The
 # base denies none of them itself, since the layer decides. `setup/overlay-doctor` names each one that exists
-# on the machine and that the layer's settings leave open (the check login-files). It opens none.
+# on the machine and that the layer's settings leave open (the check login-files). It opens none. To leave one
+# place open on purpose, write a line for it in the layer's CHECKS-LEFT-OUT.
 #
 # One line each: the path, a tab, the program. A path that ends in `/` is a folder. Linux and macOS paths stand
 # together, and a place that a machine lacks costs nothing. Each path comes from the program's own
 # documentation or source code, read on 2026-12-27. They are the default places: a variable can move some.
 # Left out on purpose:
-#   ~/.ssh, ~/.gnupg                       Git needs files in them, so a layer decides those one by one
+#   ~/.ssh, ~/.gnupg                       Git needs files in them, so a layer decides those one by one. So
+#                                          the check says nothing about the private keys there
 #   pip, Gradle, NuGet, Bundler, pnpm's rc settings that a build reads, where a login is only possible
 #   Opera, Safari, the macOS keychain      no source of the maker for the path, or a deny there was never tried
 # tests/test-overlay-checks.py keeps the skeleton's fragment the same as this list.

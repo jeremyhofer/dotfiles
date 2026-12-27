@@ -195,6 +195,17 @@ def test_warn_mode_does_not_hide_a_line_that_goes_wrong(layer):
     assert len(layer.doctor()[2]) == 2
 
 
+@pytest.mark.parametrize("policy,wrong", [("strict", 1), ("internal", 0), ("private", 0)])
+def test_a_layer_that_its_record_declares_strict_is_red(layer, tmp_path, policy, wrong):
+    record = tmp_path / "declares-the-layer.yaml"
+    record.write_text("projects:\n  own:\n    scope: layer\n    leakPolicy: %s\n" % policy)
+    env = dict(FLEET_RECORD=str(record), FLEET_DEVEL_ROOT=str(tmp_path))
+    red = layer.doctor(**env)[2]
+    assert len(red) == wrong and all("declares this layer's own repository strict" in x for x in red)
+    layer.leave_out("leak-patterns")
+    assert layer.doctor(**env)[0] == 0
+
+
 def test_the_examples_are_needed_and_go_both_ways(layer):
     file = layer.src / "LEAK-EXAMPLES"
     text = file.read_text()
@@ -377,13 +388,18 @@ def test_a_place_that_the_settings_open_again_is_red(layer):
 
 # --- sending-and-running --------------------------------------------------------------------------
 
+def exact_too(rules):
+    """The rules as the skeleton denies them: after each with a `*`, the exact name for the first account."""
+    return [x for r in rules for x in ([r, r.replace("*", "")] if "*" in r else [r])]
+
+
 def test_each_listed_deny_that_goes_is_named(layer):
     listed = [rule for rule, _ in rows(layer.base / "setup" / "outside-denies")]
-    layer.declare(lambda d: d["permissions"].update(deny=[x for x in d["permissions"]["deny"] if x not in listed]))
+    layer.declare(lambda d: d["permissions"].update(deny=[x for x in d["permissions"]["deny"] if x not in exact_too(listed)]))
     red = layer.doctor()[2]
     assert len(red) == len(listed)
     for rule in listed:
-        assert any("lack permissions.deny %s (" % rule in x for x in red), rule
+        assert any("lack permissions.deny %s (" % ", ".join(exact_too([rule])) in x for x in red), rule
 
 
 def test_a_wider_rule_covers_a_listed_one_and_a_narrower_one_does_not(layer):
@@ -392,10 +408,37 @@ def test_a_wider_rule_covers_a_listed_one_and_a_narrower_one_does_not(layer):
 
     def only(*rules):
         return lambda d: d["permissions"].update(deny=[x for x in listed if x not in mail and "(" not in x] + list(rules))
-    layer.declare(only("mcp__*", "Agent"))
+    exact = [r.replace("*", "") for r in mail]
+    layer.declare(only("mcp__*", "Agent", *exact))
     assert layer.doctor()[2] == []
-    layer.declare(only(*[r.replace("*", "") for r in mail], "Agent(isolation:remote)"))
+    layer.declare(only("mcp__*", "Agent", "mcp__claude_ai_Gmail", "mcp__claude_ai_Google_Calendar"))
+    assert layer.doctor()[2] == [], "an exact rule for a whole server covers each of its tools"
+    layer.declare(only(*exact, "Agent(isolation:remote)"))
     assert len(layer.doctor()[2]) == len(mail)
+
+
+def test_a_pattern_alone_is_not_counted_and_the_doctor_says_so(layer):
+    mail = [r for r, _ in rows(layer.base / "setup" / "outside-denies") if "*" in r]
+    exact = [r.replace("*", "") for r in mail]
+    layer.declare(lambda d: d["permissions"].update(deny=[x for x in d["permissions"]["deny"] if x not in exact]))
+    _, out, red = layer.doctor()
+    assert len(red) == len(mail) and all("lack permissions.deny %s (" % x in "\n".join(red) for x in exact)
+    assert out.count("a `*` pattern alone isn't counted") == len(mail)
+
+
+def test_each_account_that_a_rule_names_needs_every_listed_tool(layer):
+    """One exact rule of a second account names its server; the rest of its tools are then asked for."""
+    second = "mcp__claude_ai_Gmail_an_invented_account__"
+    tools = [r.rpartition("__")[2] for r, _ in rows(layer.base / "setup" / "outside-denies") if "Gmail*" in r]
+    _, out, _ = layer.doctor()
+    assert "by exact name for 2 server(s): mcp__claude_ai_Gmail mcp__claude_ai_Google_Calendar." in out
+    layer.declare(lambda d: d["permissions"]["deny"].append(second + tools[0]))
+    red = layer.doctor()[2]
+    assert len(red) == len(tools) - 1
+    assert all("lack permissions.deny %s (" % (second + t) in "\n".join(red) for t in tools[1:])
+    layer.declare(lambda d: d["permissions"]["deny"].extend(second + t for t in tools[1:]))
+    rc, out, _ = layer.doctor()
+    assert rc == 0 and "for 3 server(s)" in out
 
 
 # --- a way to say no ------------------------------------------------------------------------------
@@ -415,11 +458,38 @@ def test_each_check_can_be_left_out_with_a_reason_that_is_printed(layer):
 
 
 @pytest.mark.parametrize("line,said", [("login-files\n", "without a reason"), ("login-files\t \n", "without a reason"),
-                                       ("login-file\ta reason\n", "names no check")])
+                                       ("login-file\ta reason\n", "names no check"),
+                                       ("login-files ~/.netrc\n", "without a reason"),
+                                       ("login-files ~/.netrcs\ta reason\n", "not in the base's setup/login-places"),
+                                       ("login-files RemoteTrigger\ta reason\n", "not in the base's setup/login-places"),
+                                       ("sending-and-running mcp__claude_ai_Gmail*\ta reason\n", "setup/outside-denies"),
+                                       ("settings-merge ~/.netrc\ta reason\n", "has no list")])
 def test_a_line_that_leaves_out_nothing_is_red(layer, line, said):
     (layer.src / "CHECKS-LEFT-OUT").write_text(line)
     _, out, [red] = layer.doctor()
     assert "line 1" in red and said in red and "OK          login files" in out
+
+
+def test_one_place_and_one_deny_can_be_left_out_and_the_rest_is_still_checked(layer):
+    for name in (".netrc", ".npmrc"):
+        (layer.home / name).write_text("")
+    folder = layer.home / "Library/Application Support/Firefox"
+    folder.mkdir(parents=True)
+    layer.declare(deny_nothing)
+    assert len(login_red(layer)) == 3
+    layer.leave_out("login-files ~/.netrc", "login-files ~/Library/Application Support/Firefox/")
+    _, out, red = layer.doctor()
+    [login] = [x for x in red if "login files:" in x]
+    assert "~/.npmrc" in login
+    for said in ("~/.netrc", "~/Library/Application Support/Firefox"):
+        assert "LEFT OUT    login-files %s: an invented reason" % said in out
+    rules = [r for r, _ in rows(layer.base / "setup" / "outside-denies")]
+    assert len([x for x in red if "sending and running" in x]) == len(rules)
+    layer.leave_out("sending-and-running " + rules[0], "sending-and-running Agent(isolation:remote)")
+    _, out, red = layer.doctor()
+    left = [x for x in red if "sending and running" in x]
+    assert len(left) == len(rules) - 2 and not [x for x in left if rules[0] in x or "Agent(" in x]
+    assert "LEFT OUT    sending-and-running %s: an invented reason" % rules[0] in out
 
 
 def test_a_layer_from_before_these_files_is_told_what_it_lacks(layer):
@@ -443,7 +513,7 @@ def test_the_lists_are_well_formed_and_the_skeleton_denies_just_what_they_name(l
     declared = json.loads(done.stdout)["declared"]
     assert declared["sandbox"]["filesystem"]["denyRead"] == [p.rstrip("/") for p in names]
     reads = [r for p in names for r in (["Read(%s)" % p.rstrip("/")] + (["Read(%s**)" % p] if p.endswith("/") else []))]
-    assert declared["permissions"]["deny"] == reads + outside
+    assert declared["permissions"]["deny"] == reads + exact_too(outside)
     assert not [r for r in outside if fnmatch.fnmatchcase("mcp__claude_ai_Gmail__create_draft", r)]
 
 

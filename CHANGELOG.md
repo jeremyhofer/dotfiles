@@ -44,10 +44,13 @@ ACTION, in a layer that exists already. The stubs are in `overlay-skeleton/`, wi
    must let pass.
 3. Run the doctor. For each `login files` and `sending and running elsewhere` line, add the entries that it
    names to `dot_dotlocal/claude/settings-declared`. The lists to copy are `setup/login-places` and
-   `setup/outside-denies`.
-4. To leave a check out on purpose, add `CHECKS-LEFT-OUT` at the layer's root, with the check, a tab and the
-   reason.
-5. Name `LEAK-EXAMPLES` and `CHECKS-LEFT-OUT` in the layer's `.chezmoiignore`, so that they don't deploy.
+   `setup/outside-denies`. A mail or calendar rule with a `*` needs the exact name for each account's server
+   too.
+4. If your fleet record declares the layer's own repository `leakPolicy: strict`, change that to `internal` or
+   `private`.
+5. To leave a check out on purpose, add `CHECKS-LEFT-OUT` at the layer's root. Write the check, a tab and the
+   reason. One login place or one rule: `login-files ~/.npmrc`, a tab, the reason.
+6. Name `LEAK-EXAMPLES` and `CHECKS-LEFT-OUT` in the layer's `.chezmoiignore`, so that they don't deploy.
 
 ## 2026-12-27 (an alert that reached no phone is said in the logs; ACTION if your private layer has an alert hook)
 

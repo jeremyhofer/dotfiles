@@ -1461,7 +1461,7 @@ def check_leak_guard():
     # other. An overlay the record does not declare gets the strict default: program markers and
     # sensitive terms are refused in it, so legitimate internal content passes only while the patterns
     # stay narrow. Declaring it makes that a decision instead of luck. Reported when the guard is
-    # configured; never gating, since the machine chooses (`internal` or `private`, or leaving it strict).
+    # configured, and not gating here. Declared strict is a fault of the check leak-patterns, below.
     if isf(FD_PATH):
         drc, dv, _ = fleet_decl([OSRC, "leakPolicy"])
         dv = cmd_out(dv)
@@ -1470,6 +1470,8 @@ def check_leak_guard():
         if drc >= 2 or prc >= 2:
             note("WARN        Tier H: the fleet record is unreadable (fleet-decl exit 2), so whether the "
                  "overlay repository is declared in it is unknown; run: fleet-decl --check")
+        elif drc == 0 and dv == "strict":
+            note("info        Tier H: the overlay repository is declared strict in the fleet record")
         elif drc == 0 and dv:
             note("OK          Tier H: the overlay repository is declared in the fleet record (leakPolicy: %s)" % dv)
         else:
@@ -1479,15 +1481,16 @@ def check_leak_guard():
                 why = "the overlay repository is not declared in the fleet record"
             note("CONSIDER    Tier H: %s, so leak-guard treats it as strict: markers and sensitive terms "
                  "are refused in it, and internal content passes only while the patterns stay narrow" % why)
-            note("            if this repository is internal or private, add an entry whose scope covers "
-                 "it with leakPolicy: internal (or private) to the manifest; strict stays correct if "
-                 "you want it guarded (see docs/reference/fleet-manifest.md)")
+            note("            add an entry whose scope covers it with leakPolicy: internal (or private) to the "
+                 "manifest: it holds the private patterns, so strict is wrong for it (see "
+                 "docs/reference/fleet-manifest.md)")
 
 
 # ============================================================================================
 # THE CHECKS EVERY LAYER GETS. A check that any private layer needs lives here, and the skeleton brings
 # the files it reads; the layer holds only its own content (docs/reference/private-layer.md, "The checks
-# every layer gets"). Each one gates, unless the layer leaves it out in CHECKS-LEFT-OUT, with a reason.
+# every layer gets"). Each one gates, unless the layer leaves it out in CHECKS-LEFT-OUT, with a reason. Of
+# the last two, a layer can also leave out one entry of the list.
 #   leak-patterns       the layer's leak patterns, tried by the real guard on the layer's made-up lines
 #   settings-merge      no deny of the base or of the layer's fragment is lost in the real merge
 #   login-files         no listed login place on this machine is open to a session (setup/login-places)
@@ -1497,6 +1500,7 @@ def check_leak_guard():
 # ============================================================================================
 
 CHECKS = ("leak-patterns", "settings-merge", "login-files", "sending-and-running")
+LISTS = (("login-files", "login-places"), ("sending-and-running", "outside-denies"))
 SPLIT = "[+]"      # in LEAK-EXAMPLES: taken out before the run, so that the file itself holds no term
 HERE = os.path.dirname(os.path.abspath(__file__))
 DENY_KEYS = (("permissions", "deny"), ("sandbox", "filesystem", "denyRead"),
@@ -1514,16 +1518,24 @@ def tab_rows(path):
 
 
 def left_out():
-    """The checks that this layer leaves out on purpose, each with its reason."""
+    """What this layer leaves out on purpose, each with its reason: {(check, entry of its list, or ""): reason}."""
+    listed = {name: {entry.rstrip("/") for _, entry, _ in tab_rows(HERE + "/" + file)} for name, file in LISTS}
     out_of = {}
-    for n, name, reason in tab_rows(OSRC + "/CHECKS-LEFT-OUT"):
+    for n, first, reason in tab_rows(OSRC + "/CHECKS-LEFT-OUT"):
+        name, _, entry = first.partition(" ")
+        entry = entry.strip().rstrip("/")
         if name not in CHECKS:
             miss("CHECKS-LEFT-OUT line %d names no check (one of: %s; then a tab and the reason)"
                  % (n, " ".join(CHECKS)))
+        elif entry and name not in listed:
+            miss("CHECKS-LEFT-OUT line %d names one entry of %s, which has no list to leave one out of" % (n, name))
+        elif entry and entry not in listed[name]:
+            miss("CHECKS-LEFT-OUT line %d leaves out what is not in the base's setup/%s (copy the entry as it "
+                 "stands there)" % (n, dict(LISTS)[name]))
         elif not reason.strip():
-            miss("CHECKS-LEFT-OUT line %d leaves out %s without a reason (a tab, then the reason)" % (n, name))
+            miss("CHECKS-LEFT-OUT line %d leaves out %s without a reason (a tab, then the reason)" % (n, first))
         else:
-            out_of[name] = reason.strip()
+            out_of[name, entry] = reason.strip()
     return out_of
 
 
@@ -1656,6 +1668,9 @@ def check_leak_patterns(scratch):
             return unchecked("leak-patterns", "the pattern files are encrypted in the source")
         return miss("leak patterns: neither dot_dotlocal/git-leak-markers nor dot_dotlocal/git-leak-sensitive "
                     "holds one, so nothing private is kept out of a public place (examples: overlay-skeleton/dot_dotlocal/)")
+    if isf(FD_PATH) and cmd_out(fleet_decl([OSRC, "leakPolicy"])[1]) == "strict":
+        miss("leak patterns: the fleet record declares this layer's own repository strict (leakPolicy), but the "
+             "layer holds the private patterns themselves; declare it internal or private")
     empty = [n for n in pair if not has_pattern(files.get(n, ""))]
     if empty:
         return miss("leak patterns: %s holds none, so leak-guard refuses every commit in every strict "
@@ -1856,11 +1871,11 @@ def open_ways(place, settings):
     return lacking
 
 
-def check_login_files(settings):
+def check_login_files(settings, skipped):
     """Each place of setup/login-places that exists here is denied to a session's commands and file tools."""
     there = bad = 0
     for _, place, program in tab_rows(HERE + "/login-places"):
-        if not is_there(full_path(place)):
+        if ("login-files", place.rstrip("/")) in skipped or not is_there(full_path(place)):
             continue
         there += 1
         lacking = open_ways(place, settings)
@@ -1872,47 +1887,72 @@ def check_login_files(settings):
         note("OK          login files: %d listed place(s) on this machine, each denied to sessions" % there)
 
 
-def check_outside(settings):
+def check_outside(settings, skipped):
     """Each deny of setup/outside-denies is there. A rule covers a listed one when it is the same, when its
-    `*` reaches it, or when it denies the whole tool."""
-    import fnmatch
+    `*` reaches it, or when it denies the whole tool.
+
+    A listed deny with a `*` needs exact names too, since nobody has yet seen such a pattern refuse a call.
+    Which accounts a domain has, only its layer knows: each server that any exact rule of the layer names
+    needs the exact name of each listed tool, and there must be one such server."""
+    from fnmatch import fnmatchcase
     rules = [r for r in at(settings, ("permissions", "deny")) or [] if isinstance(r, str)]
+    exact = {r for r in rules if "*" not in r and "(" not in r}
+    named = {r if r.count("__") == 1 else r.rpartition("__")[0] for r in exact if r.startswith("mcp__")}
+    where = "sending and running elsewhere: "
     bad = 0
+    servers = set()
     for _, want, what in tab_rows(HERE + "/outside-denies"):
-        if any(r == want or r == want.split("(")[0] or ("(" not in r and "(" not in want and fnmatch.fnmatchcase(want, r))
-               for r in rules):
+        if ("sending-and-running", want) in skipped:
             continue
-        miss("sending and running elsewhere: the layer's settings lack permissions.deny %s (%s)" % (want, what.strip()))
-        bad += 1
+        lacking = []
+        if not any(r == want or r == want.split("(")[0] or ("(" not in r and "(" not in want and fnmatchcase(want, r))
+                   for r in rules):
+            lacking.append(want)
+        if "*" in want:
+            server, _, tool = want.rpartition("__")
+            mine = {s for s in named if fnmatchcase(s, server)}
+            servers |= mine
+            # With no server named, the plain name shows the form.
+            lacking += [s + "__" + tool for s in sorted(mine or {server.replace("*", "")})
+                        if s not in exact and s + "__" + tool not in exact]
+        if lacking:
+            miss("%sthe layer's settings lack permissions.deny %s (%s)" % (where, ", ".join(lacking), what.strip()))
+            bad += 1
+            if "*" in want and lacking != [want]:
+                note("            a `*` pattern alone isn't counted, since nobody has seen one refuse a call: give "
+                     "the exact name for each account's server")
     if not bad:
-        note("OK          sending and running elsewhere: every listed deny is in the merged settings")
+        note("OK          %severy listed deny that isn't left out is in the merged settings" % where)
+        if servers:
+            note("            by exact name for %d server(s): %s. Another account's server has a name of its own, "
+                 "and only this layer can name it" % (len(servers), " ".join(sorted(servers))))
 
 
 def check_every_layer():
     """The four checks, each run or left out."""
     import tempfile
     skipped = left_out()
-    for name in CHECKS:
-        if name in skipped:
-            note("LEFT OUT    %s: %s" % (name, skipped[name]))
-    if len(skipped) == len(CHECKS):
+    for (name, entry), reason in skipped.items():
+        note("LEFT OUT    %s: %s" % ((name + " " + entry).strip(), reason))
+    wanted = [name for name in CHECKS if (name, "") not in skipped]
+    if not wanted:
         return
     # Two scratch homes: the guard's holds the pattern files, and the merge's holds nothing.
     scratch = tempfile.mkdtemp(prefix="overlay-doctor.")
     try:
         for part in ("leak", "merge"):
             os.mkdir(scratch + "/" + part)
-        if "leak-patterns" not in skipped:
+        if "leak-patterns" in wanted:
             check_leak_patterns(scratch + "/leak")
-        if all(name in skipped for name in CHECKS[1:]):
+        if wanted == ["leak-patterns"]:
             return
-        settings = merged_settings(scratch + "/merge", "settings-merge" not in skipped)
+        settings = merged_settings(scratch + "/merge", "settings-merge" in wanted)
         if settings is None:
             return
-        if "login-files" not in skipped:
-            check_login_files(settings)
-        if "sending-and-running" not in skipped:
-            check_outside(settings)
+        if "login-files" in wanted:
+            check_login_files(settings, skipped)
+        if "sending-and-running" in wanted:
+            check_outside(settings, skipped)
     finally:
         rmtree(scratch)
 
