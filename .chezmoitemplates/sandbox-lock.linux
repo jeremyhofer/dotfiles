@@ -20,7 +20,7 @@ makes again may not be hidden from a command that is already running; not measur
 /tmp/.X11-unix
 /run/ssh-unix-local
 /run/dbus
-{{/* Sockets from here on. Passwords and secrets: the system's password prompts, and encryption and
+{{/* Sockets from here on, but for two folders near the end. Passwords and secrets: the system's password prompts, and encryption and
 decryption with the system's credentials. */}}
 /run/systemd/io.systemd.AskPassword
 /run/systemd/io.systemd.Credentials
@@ -57,3 +57,16 @@ file systems. MachineImage is a link to Machine. */}}
 /run/avahi-daemon/socket
 {{/* Access to the display and input devices. */}}
 /run/seatd.sock
+{{/* systemd 263. A live copy of the messages on systemd's local sockets, the clear text of a sealed value
+that a user service opens among them. */}}
+/run/systemd/io.systemd.VarlinkMonitor
+{{/* Disk encryption: listing and enrolling the keys of a disk. */}}
+/run/systemd/io.systemd.CryptEnroll
+{{/* Terminals passed between programs. It listens only where someone enables it. */}}
+/run/systemd/io.systemd.PTYBroker
+{{/* The clock: its time, time zone and synchronization. */}}
+/run/systemd/io.systemd.Timedate
+{{/* Two folders of sockets. Reports on the system (its units, addresses and links; more of them, such as
+disk health and location, listen where enabled), and name lookups from the leases of a DHCP server. */}}
+/run/systemd/report
+/run/systemd/resolve.hook

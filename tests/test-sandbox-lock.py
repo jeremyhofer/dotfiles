@@ -68,7 +68,8 @@ needs_linux = pytest.mark.skipif(sys.platform != "linux", reason="the lock is Li
 
 # The entries of a fixture HOME's deployed copy, the way the apply renders them (a made-up user id).
 ENTRIES = ["/run/user/4242", "/tmp/.X11-unix", "/run/ssh-unix-local", "/run/dbus"]
-# The sockets the lock's list names beside its four folders, in the list's order.
+# What the lock's list names after its first four folders, in the list's order: sockets, then two folders of
+# sockets.
 LOCK_SOCKETS = ["/run/systemd/%s" % n for n in (
     "io.systemd.AskPassword", "io.systemd.Credentials", "io.systemd.FactoryReset", "io.systemd.Import",
     "io.systemd.SysInstall", "io.systemd.SysUpdate", "io.systemd.sysext", "io.systemd.Login", "io.systemd.Shutdown",
@@ -77,7 +78,9 @@ LOCK_SOCKETS = ["/run/systemd/%s" % n for n in (
     "machine/io.systemd.Machine", "machine/io.systemd.MachineImage", "io.systemd.StorageProvider/block",
     "io.systemd.StorageProvider/fs")] + [
     "/run/polkit/agent-helper.socket", "/run/cups/cups.sock",
-    "/run/avahi-daemon/socket", "/run/seatd.sock"]
+    "/run/avahi-daemon/socket", "/run/seatd.sock"] + ["/run/systemd/%s" % n for n in (
+        "io.systemd.VarlinkMonitor", "io.systemd.CryptEnroll", "io.systemd.PTYBroker", "io.systemd.Timedate",
+        "report", "resolve.hook")]
 
 
 def lock_places(uid=None):
@@ -450,7 +453,7 @@ def test_the_shared_settings_hide_the_folders_and_the_sockets_each_once(tmp_path
     h = tmp_path / "home"
     h.mkdir()
     out = merge(tmp_path, h)
-    assert len(LOCK_SOCKETS) == 24 == len(set(LOCK_SOCKETS))
+    assert len(LOCK_SOCKETS) == 30 == len(set(LOCK_SOCKETS))
     assert base_denies(out) == lock_places()
 
 
@@ -691,8 +694,8 @@ def test_a_state_file_the_tool_wrote_leaves_the_entries_out_and_a_later_apply_ke
 @needs_linux
 def test_off_on_and_status_handle_the_whole_list_and_a_machine_that_holds_only_the_folders(tmp_path, tool,
                                                                                          monkeypatch, capsys):
-    """The new list arrives where the settings hold the four folders alone: `partial 4/28`, which `on`
-    completes; then `off` takes all 28 out, and `on` puts them back in order. The domain's entry stays."""
+    """The new list arrives where the settings hold the four folders alone: `partial 4/34`, which `on`
+    completes; then `off` takes all 34 out, and `on` puts them back in order. The domain's entry stays."""
     h = applied_home(tmp_path, {})
     listed = json.loads(render(tmp_path, JSON_TMPL))["entries"]
     assert listed == lock_places()
@@ -704,18 +707,18 @@ def test_off_on_and_status_handle_the_whole_list_and_a_machine_that_holds_only_t
     def porcelain():
         return run(tool, monkeypatch, capsys, "status", "--porcelain")[1].strip()
 
-    assert porcelain() == "partial 4/28"
-    assert "4 of 28 places" in run(tool, monkeypatch, capsys, "status")[1]
+    assert porcelain() == "partial 4/34"
+    assert "4 of 34 places" in run(tool, monkeypatch, capsys, "status")[1]
     said = announce(tmp_path, h)
-    assert "NOT CONFIRMED" in said and "partial 4/28" in said and "sandbox lock: IN" not in said, said
+    assert "NOT CONFIRMED" in said and "partial 4/34" in said and "sandbox lock: IN" not in said, said
     rc, out, _ = run(tool, monkeypatch, capsys, "on")
-    assert rc == 0 and "put back 24" in out and deny(h) == listed + ["~/domain-only"], out
+    assert rc == 0 and "put back 30" in out and deny(h) == listed + ["~/domain-only"], out
     assert porcelain() == "in"
     rc, out, _ = run(tool, monkeypatch, capsys, "off")
-    assert rc == 0 and "removed 28" in out and deny(h) == ["~/domain-only"], out
+    assert rc == 0 and "removed 34" in out and deny(h) == ["~/domain-only"], out
     assert porcelain().startswith("out ")
     rc, out, _ = run(tool, monkeypatch, capsys, "on")
-    assert rc == 0 and "put back 28" in out and deny(h) == listed + ["~/domain-only"], out
+    assert rc == 0 and "put back 34" in out and deny(h) == listed + ["~/domain-only"], out
     assert porcelain() == "in"
 
 
@@ -1235,9 +1238,9 @@ def test_without_jq_neither_status_nor_the_apply_message_says_in(tmp_path):
     assert out == {"keep": 1}, "with no jq the merge changes nothing"
     p = subprocess.run([str(h / ".local" / "bin" / "sandbox-lock"), "status", "--porcelain"],
                        env={**os.environ, "HOME": str(h), "PATH": str(bare)}, capture_output=True, text=True)
-    assert p.stdout == "partial 0/28\n", (p.stdout, p.stderr)
+    assert p.stdout == "partial 0/34\n", (p.stdout, p.stderr)
     text = announce(tmp_path, h, path=bare)
-    assert "sandbox lock: IN" not in text and "NOT CONFIRMED" in text and "partial 0/28" in text, text
+    assert "sandbox lock: IN" not in text and "NOT CONFIRMED" in text and "partial 0/34" in text, text
     assert "sandbox-lock status" in text, text
 
 

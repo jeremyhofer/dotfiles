@@ -30,6 +30,20 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (the sandbox lock hides 6 more places; nothing to do)
+
+systemd 263 opened new sockets that any user can connect to. The sandbox lock now hides these from every
+sandboxed command too, so its list holds 34 places on Linux:
+
+- `/run/systemd/io.systemd.VarlinkMonitor`, which gives a live copy of the messages on systemd's local
+  sockets. A sealed value that a user service opens is among them, in clear text.
+- `/run/systemd/io.systemd.CryptEnroll`, `/run/systemd/io.systemd.Timedate` and
+  `/run/systemd/io.systemd.PTYBroker`.
+- The folders `/run/systemd/report` and `/run/systemd/resolve.hook`, with every socket in them.
+
+What you see: after the apply, a new session finds each of the places that exists as a device file or an
+empty folder. `sandbox-lock off` takes all 34 out.
+
 ## 2026-12-26 (the secret scan names a Healthchecks ping key; nothing to do unless you allowed one)
 
 A commit is refused for a line that gives `HC_PING_KEY` a value of 22 characters by a common assignment, and
@@ -496,7 +510,7 @@ The user runs each command, in a terminal and not in a session. The session give
    ```
 
    Mend each `CONFLICT` in the private layer before the apply.
-7. `chezmoi diff`, then `chezmoi apply`. In the diff, look for a file of the user's own that would be replaced. If there is one, here or in step 8's diff, copy it into `~/dotfiles-before` before the apply. Right: `apply-status` says `deployed` for `base`. The suites that run afterwards end with `post-pass` some minutes after that.
+7. `chezmoi diff`, then `chezmoi apply`. In the diff, look for a file of the user's own that would be replaced. If there is one, here or in step 8's diff, copy it into `~/dotfiles-before` before the apply. Right: `apply-status` says `deployed` for `base`. The suites run after that, and `apply-status` says `post-pass` once they have passed.
 8. `chezmoi-overlay diff`, then `chezmoi-overlay apply`. Right: `deployed` for `overlay`. Then run `chezmoi apply ~/.claude/settings.json`, and read what it says. Right: it ends with exit 0.
 9. `sh ~/.local/share/chezmoi/setup/overlay-doctor`. Right: exit 0, and no `CONFLICT`.
 10. Only where a project uses `pre-commit`: the rebuild of its hook folder, in the order of the entry of 2026-12-22. It downloads about 0.6 GB. **Skip it where part 1, step 4 showed `allowManagedPermissionRulesOnly` true.** The base's deny rules don't count there, so the tool would report a protection that isn't there.
