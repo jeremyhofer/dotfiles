@@ -30,6 +30,19 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-26 (`leak-guard` refuses a push that it cannot read; nothing to do)
+
+Nothing to do after the apply. Two kinds of push that went out unscanned no longer do.
+
+- A forced push over a remote commit that this clone lacks was not scanned at all. It is now scanned as a
+  new branch is: every commit that the remote is not known to hold. If it names a word that is on the
+  remote already, run `git fetch <remote>` and push again. Then only what the push adds is scanned.
+- A push, or a `leak-guard range` (which `land check` runs), whose commits git cannot list or read is
+  refused. The message names the git call that failed, gives git's own words, and says what to run.
+- The fallback push hook in the base's own clone never searched for private keys: git took the pattern for
+  an option, and the hook hid the error. It searches now, and refuses a push when the search itself fails.
+  An older push from a clone with no `leak-guard` patterns was not searched for keys.
+
 ## 2026-12-26 (one request that cannot be judged holds only itself; nothing to do)
 
 Nothing to do after the apply. The request runner reads the new code on its next pass.

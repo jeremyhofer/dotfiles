@@ -137,7 +137,7 @@ HELD = {
     "land":
         "? ? config config merge merge merge-base merge-base rev-parse rev-parse rev-parse status "
         "symbolic-ref update-ref",
-    "leak-guard": "cat-file config diff diff diff-tree git log ls-remote rev-list rev-parse rev-parse",
+    "leak-guard": "cat-file cat-file config diff diff diff-tree git git log ls-remote rev-list rev-parse rev-parse",
     "lint-tasknames": "? diff rev-parse rev-parse rev-parse",
     "loop-time": "? archive rev-parse rev-parse rev-parse status status",
     "portability-lint": "ls-files",
