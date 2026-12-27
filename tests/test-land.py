@@ -372,20 +372,36 @@ def test_what_changes_while_land_recheck_runs_is_judged_again(repo, tmp_path, th
 REWORD_DURING = "git commit -q --amend -m reworded"
 
 
-def test_a_pass_is_recorded_on_the_commit_that_the_gate_started_on(repo, tmp_path):
+def test_a_pass_of_a_gate_that_saw_head_move_names_no_commit(repo, tmp_path):
+    """The gate may have judged either commit, so the recheck runs for both, the first one too."""
     main, feat = repo
     ran = counted(main, tmp_path, "false")
     git(main, "config", "land.gate", REWORD_DURING)
     commit(feat, "a.txt")
-    judged = git(feat, "rev-parse", "HEAD")
+    started = git(feat, "rev-parse", "HEAD")
     r = land(feat, "check")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert git(feat, "rev-parse", "HEAD") != judged
-    assert ledger(main).read_text().split()[2] == judged
-    assert "HEAD moved" in r.stdout and judged[:12] in r.stdout, r.stdout
+    assert git(feat, "rev-parse", "HEAD") != started
+    [line] = ledger(main).read_text().splitlines()
+    # an older land reads the first field alone, so the line stays a pass of the tree for it
+    assert line.split(" ")[0] == git(feat, "rev-parse", "HEAD^{tree}") and len(line.split()) == 2, line
+    assert "HEAD moved" in r.stdout and started[:12] in r.stdout, r.stdout
+    assert "once land.recheck passes" in r.stdout, r.stdout
+    git(feat, "reset", "-q", "--hard", started)
     r = land(feat)
-    assert r.returncode == 1 and "land.recheck failed" in r.stderr, r.stdout + r.stderr
+    assert r.returncode == 1 and "names no commit" in r.stderr, r.stdout + r.stderr
     assert ran.exists()
+
+
+def test_without_land_recheck_a_pass_that_names_no_commit_counts_for_its_tree(repo):
+    main, feat = repo
+    git(main, "config", "land.gate", REWORD_DURING)
+    commit(feat, "a.txt")
+    r = land(feat, "check")
+    assert r.returncode == 0 and "HEAD moved" in r.stdout and "land.recheck" not in r.stdout, r.stdout
+    r = land(feat)
+    assert r.returncode == 0, r.stderr
+    assert git(main, "rev-parse", "main") == git(feat, "rev-parse", "HEAD")
 
 
 def test_check_says_nothing_of_a_move_when_head_stays(repo):
@@ -433,9 +449,12 @@ exec '{real}' "$@"
     ("exit 127", "exit 127", "git config land.recheck"),
     ("exit 126", "exit 126", "git config land.recheck"),
     ("no-such-command-here", "exit 127", "git config land.recheck"),
-    ("kill -9 $$", "signal 9", "`land` again"),
-    ("sh -c 'kill -15 $$'", "signal 15", "`land` again"),
-], ids=["finding", "usage", "not-found", "not-executable", "unknown", "killed", "child-killed"])
+    ("kill -9 $$", "was killed (signal 9)", "`land` again"),
+    ("sh -c 'kill -15 $$'; exit $?", "or a kill by signal 15", "`land` again"),
+    ("exit 129", "exited 129, which is its own failure or a kill by signal 1", "fix it and commit"),
+    ("exit 255", "failed (exit 255)", "fix it and commit"),
+], ids=["finding", "usage", "not-found", "not-executable", "unknown", "killed", "child-killed",
+        "git-usage", "past-signals"])
 def test_a_recheck_that_ends_badly_lands_nothing_and_says_what_to_do(repo, tmp_path, then, code, said):
     main, feat = repo
     counted(main, tmp_path, then)
@@ -447,6 +466,8 @@ def test_a_recheck_that_ends_badly_lands_nothing_and_says_what_to_do(repo, tmp_p
     assert ledger(main).read_text() == passes
     assert code in r.stderr and said in r.stderr and "nothing was landed" in r.stderr, r.stderr
     assert "land check" in r.stderr, r.stderr
+    assert ("land.recheck was killed" in r.stderr) == code.startswith("was killed"), r.stderr
+    assert then != "exit 255" or "kill" not in r.stderr, r.stderr
 
 
 def test_a_new_check_on_head_is_the_way_past_a_command_that_cannot_run(repo, tmp_path):
@@ -482,6 +503,79 @@ def test_the_help_says_that_merge_does_not_wait_for_the_slot_before_the_recheck(
     main, feat = repo
     said = " ".join(land(feat, "--help").stdout.split())
     assert "without waiting for the timing slot" in said, said
+
+
+def logging_guard(tmp_path, monkeypatch):
+    """A leak-guard stand-in that notes its arguments, one call a line."""
+    log = tmp_path / "leak-args"
+    write_fake_guard(tmp_path, monkeypatch, f"echo \"$*\" >> '{log}'\n")
+    return log
+
+
+@pytest.mark.parametrize("args", [("check",), ("status",), ("merge",)], ids=["check", "status", "merge"])
+def test_the_leak_scan_reads_the_commit_by_its_id(repo, tmp_path, monkeypatch, args):
+    main, feat = repo
+    commit(feat, "a.txt")
+    assert land(feat, "check").returncode == 0
+    log = logging_guard(tmp_path, monkeypatch)
+    head, tip = git(feat, "rev-parse", "HEAD"), git(main, "rev-parse", "main")
+    r = land(feat, *args)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log.read_text().splitlines() == [f"range {tip} {head}"]
+
+
+def commit_as_the_tree_is_read(tmp_path, monkeypatch):
+    """A stand-in git that commits a new file just before land first reads a tree, as another session
+    would. Returns the note it leaves once it has."""
+    real = shutil.which("git")
+    moved = tmp_path / "moved"
+    stand_in = tmp_path / "bin" / "git"
+    stand_in.parent.mkdir()
+    stand_in.write_text(f"""#!/bin/sh
+case "$*" in
+  "rev-parse "*"^{{tree}}")
+    if [ ! -e '{moved}' ]; then
+      : > '{moved}'
+      echo late > late.txt
+      '{real}' add late.txt
+      '{real}' commit -q -m late
+    fi ;;
+esac
+exec '{real}' "$@"
+""")
+    stand_in.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stand_in.parent}{os.pathsep}{os.environ['PATH']}")
+    return moved
+
+
+def test_merge_judges_the_tree_of_the_commit_it_read(repo, tmp_path, monkeypatch):
+    main, feat = repo
+    commit(feat, "a.txt")
+    assert land(feat, "check").returncode == 0
+    passed = git(feat, "rev-parse", "HEAD")
+    with monkeypatch.context() as m:
+        moved = commit_as_the_tree_is_read(tmp_path, m)
+        r = land(feat)
+    assert moved.exists()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert git(main, "rev-parse", "main") == passed
+
+
+def test_check_records_no_pass_of_a_tree_that_came_after_the_commit_it_read(repo, tmp_path, monkeypatch):
+    main, feat = repo
+    commit(feat, "a.txt")
+    with monkeypatch.context() as m:
+        moved = commit_as_the_tree_is_read(tmp_path, m)
+        r = land(feat, "check")
+    assert moved.exists()
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert not ledger(main).exists()
+
+
+def test_the_help_names_the_move_that_is_not_seen(repo):
+    main, feat = repo
+    said = " ".join(land(feat, "--help").stdout.split())
+    assert "A move of HEAD there and back inside one run of the gate or of land.recheck is not seen" in said, said
 
 
 def slot_stub(tmp_path, rc, text, wait_rc=0):

@@ -1289,8 +1289,8 @@ def recheck() -> int:
     the changelog check, then the suites tagged HISTORY_TAG, uncached. 1 when one fails, or when Nx
     cannot name them, since a pass with nothing run would let the merge through.
 
-    The rest of `land` stays out. Its other suites are cached by their files, so none may read
-    history. The macOS job runs those suites on another system, where history reads the same."""
+    The rest of `land` stays out. A few of its cached suites read fixed old commits or `origin/main`,
+    and a reword of the branch changes neither, so their answer stays. The macOS job runs those suites on another system, where history reads the same."""
     env = hook_env()
     try:
         prefix, node, env = select_node(env)

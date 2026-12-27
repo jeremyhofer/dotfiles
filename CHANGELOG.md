@@ -38,7 +38,8 @@ Entries are newest first.
   for the timing slot first. `land merge` runs it when no pass of the tree was made on the commit
   that lands, or the pass names none. A failure lands nothing.
 - `land status` says when it would run. `land check` now records the commit that HEAD was when the
-  gate started. Without the setting, `land` otherwise behaves as before.
+  gate started. When HEAD moved meanwhile, the pass names no commit, so the recheck runs for it.
+  Without the setting, `land` otherwise behaves as before.
 - This repository's command is `python3 tests/apply-suites.py recheck`: the changelog check, then
   the suites whose verdict depends on Git's history, uncached. To use it, set it once in the base's
   clone, from a terminal:

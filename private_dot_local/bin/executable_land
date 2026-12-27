@@ -14,6 +14,7 @@ import importlib.machinery
 import importlib.util
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -61,7 +62,9 @@ is refused again.
 
 A pass is kept by tree, so it still counts after an amend or a rebase that leaves the tree and gives
 new commit ids. A check that reads history can then answer otherwise. `check` records the commit
-that HEAD was when the gate started, and says so when HEAD moved meanwhile. With land.recheck set,
+that HEAD was when the gate started. When HEAD moved meanwhile, the pass names no commit, and
+`check` says so. A move of HEAD there and back inside one run of the gate or of land.recheck is not
+seen. With land.recheck set,
 `merge` runs it when no recorded pass of this tree was made on HEAD itself, or the pass names no
 commit. It runs after everything else allows the merge. If it fails, nothing lands. If it passes,
 `merge` judges the tree and the branches again, then lands. It records nothing. `status` does not
@@ -187,11 +190,12 @@ class Repo:
         return f"the recorded pass was made on another commit ({known[-1][:12]}) with the same tree"
 
     def record(self, tree, head):
-        """`head` is the commit the gate started on, which HEAD may no longer be."""
+        """`head` is the commit the gate judged, or None when HEAD moved while it ran. Such a line has
+        no third field; an older land reads the tree alone."""
         os.makedirs(os.path.dirname(self.ledger), exist_ok=True)
         now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
         with open(self.ledger, "a") as f:
-            f.write(f"{tree} {now} {head}\n")
+            f.write(f"{tree} {now} {head}\n" if head else f"{tree} {now}\n")
 
     def record_landed(self, branch, head):
         """The land stands whether or not this is written, so a failure only warns."""
@@ -365,8 +369,8 @@ def leak_cmd():
     return [found]
 
 
-def leak_scan(repo, show):
-    """Scan every commit since the integration branch for a leak-guard marker. Returns None when
+def leak_scan(repo, head, show):
+    """Scan every commit of `head` since the integration branch for a leak-guard marker. Returns None when
     clean, or when there is no integration branch (nothing to be 'since'); else a message that
     carries leak-guard's own report. With `show` that report also reaches the user's stderr as it
     is printed. Exit 1 is any refusal (a marker, a sensitive term in a strict repository, or a
@@ -375,7 +379,7 @@ def leak_scan(repo, show):
         return None
     tip = out(repo.root, "rev-parse", f"refs/heads/{repo.branch}")
     try:
-        p = subprocess.run([*leak_cmd(), "range", tip, "HEAD"], cwd=repo.root, stdout=subprocess.DEVNULL,
+        p = subprocess.run([*leak_cmd(), "range", tip, head], cwd=repo.root, stdout=subprocess.DEVNULL,
                            stderr=None if show else subprocess.PIPE, text=True,
                            timeout=LEAK_TIMEOUT_S)
     except subprocess.TimeoutExpired:
@@ -398,7 +402,7 @@ def leak_scan(repo, show):
 def cmd_check(repo):
     repo.need_gate()
     require_clean(repo)
-    leak = leak_scan(repo, show=True)
+    leak = leak_scan(repo, out(repo.root, "rev-parse", "HEAD"), show=True)
     if leak:
         raise Refused(leak)
     wait_for_slot()
@@ -414,11 +418,12 @@ def cmd_check(repo):
         raise Refused("the gate changed the working tree (generated or modified files), so the pass "
                       "is not about HEAD's tree and was not recorded. Make the gate leave the tree "
                       "clean, or commit what it produces, then run `land check` again.")
-    repo.record(tree, head)
     now = out(repo.root, "rev-parse", "HEAD")
+    repo.record(tree, head if now == head else None)
     if now != head:
-        print(f"land: HEAD moved while the gate ran. The pass is recorded on {head[:12]}, the commit it "
-              f"started on. HEAD ({now[:12]}) has the same tree, so the pass counts for it.")
+        counts = "once land.recheck passes at the merge" if repo.recheck else "as it is"
+        print(f"land: HEAD moved while the gate ran, which started on {head[:12]}, so the pass names no "
+              f"commit. HEAD ({now[:12]}) has the same tree, and the pass counts for it {counts}.")
     print(f"land: gate passed; tree {tree[:12]} recorded. Next: land")
     return 0
 
@@ -444,7 +449,7 @@ def plan(repo):
                         "on exactly this tree)")
     info["recheck"] = repo.recheck_reason(tree, head)
     try:
-        leak = leak_scan(repo, show=False)
+        leak = leak_scan(repo, head, show=False)
     except Refused as e:
         leak = str(e)
     if leak:
@@ -509,11 +514,15 @@ def cmd_status(repo):
 
 
 def recheck_failure(code):
-    """How land.recheck ended, and what to do then. A signal reaches here as -N from the shell
-    itself, or as 128+N from a command the shell ran."""
-    if code < 0 or code > 128:
-        return (f"was killed (signal {-code if code < 0 else code - 128})",
-                "Run `land` again, or `land check`.")
+    """How land.recheck ended, and what to do then. A signal that killed the shell reaches here as -N.
+    One that killed a command the shell ran reaches here as 128+N, which a command can also exit with
+    of its own (git's usage error is 129)."""
+    if code < 0:
+        return f"was killed (signal {-code})", "Run `land` again, or `land check`."
+    if code - 128 in signal.valid_signals():
+        return (f"exited {code}, which is its own failure or a kill by signal {code - 128}",
+                "If its output shows a finding, fix it and commit, then run `land check`. If it was "
+                "killed or could not run, run `land` again, or `land check`.")
     if code in (126, 127):
         return f"could not be run (exit {code})", "Correct `git config land.recheck`, or run `land check`."
     return (f"failed (exit {code})",
