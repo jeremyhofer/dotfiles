@@ -21,7 +21,12 @@
 #
 # WHY IT REFUSES TO RUN INSIDE A SANDBOX. Inside bubblewrap, /proc shows only the sandbox's own
 # processes, so other sessions' mounts are invisible and every one of their masks would look stale.
-# And the paths this sandbox masks show up as its own mounts, not as the files on disk.
+# And the paths this sandbox masks show up as its own mounts, not as the files on disk. So it runs only
+# where it can tell that it sees every process: process 1 has a name, which is not `bwrap`, and this
+# process is in the machine's own process namespace, whose number (4026531836) the kernel fixes. A
+# sandbox can show an empty /proc/1, so a name that can't be read is a refusal too.
+#
+# It looks at the mounts again just before each deletion, since a command can start during the sweep.
 #
 # Usage:
 #   claude-mask-sweep [--remove] [--under DIR] [ROOT]...
@@ -56,9 +61,11 @@ if [ "$(uname -s)" != Linux ]; then
   echo "claude-mask-sweep: nothing to do on $(uname -s); only the Linux sandbox creates mask files"
   exit 0
 fi
-if [ "$(cat "$PROC/1/comm" 2>/dev/null)" = bwrap ]; then
-  echo "claude-mask-sweep: refusing to run inside a sandbox: other sessions' mounts are invisible" >&2
-  echo "  from here, so masks they are using would read as stale. Run it from a plain terminal." >&2
+first=$(cat "$PROC/1/comm" 2>/dev/null)
+if [ -z "$first" ] || [ "$first" = bwrap ] || [ "$(readlink "$PROC/self/ns/pid" 2>/dev/null)" != 'pid:[4026531836]' ]; then
+  echo "claude-mask-sweep: refusing to run: this looks like a sandbox or a container, where other" >&2
+  echo "  sessions' mounts are invisible, so masks they are using would read as stale." >&2
+  echo "  Run it from a plain terminal." >&2
   exit 2
 fi
 
@@ -67,9 +74,12 @@ trap 'rm -rf "$tmp"' EXIT
 
 # Every mount point of every process we can read. mountinfo field 5 is the mount point, with a space
 # written as \040; candidates are escaped the same way before comparing.
-for m in "$PROC"/[0-9]*/mountinfo; do
-  [ -r "$m" ] && awk '{print $5}' "$m" 2>/dev/null
-done | sort -u > "$tmp/mounted"
+mounted() {
+  for m in "$PROC"/[0-9]*/mountinfo; do
+    [ -r "$m" ] && awk '{print $5}' "$m" 2>/dev/null
+  done | sort -u > "$tmp/mounted"
+}
+mounted
 
 {
   printf '%s\n' "$HOME/.claude"
@@ -88,6 +98,7 @@ done < "$tmp/roots" | sort -u > "$tmp/candidates"
 stale=0; inuse=0; removed=0
 while IFS= read -r f; do
   esc=$(printf '%s' "$f" | sed 's/ /\\040/g')
+  [ "$remove" = 1 ] && mounted
   if grep -qxF "$esc" "$tmp/mounted"; then
     printf 'in use   %s\n' "$f"; inuse=$((inuse + 1))
   elif [ "$remove" = 1 ]; then

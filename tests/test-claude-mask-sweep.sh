@@ -27,7 +27,8 @@ fi
 
 w=$(mktemp -d "$_TMP/test-claude-mask-sweep.XXXXXX"); trap 'chmod -R u+w "$w" 2>/dev/null; rm -rf "$w"' EXIT
 home=$w/home; proj=$w/home/Devel/repo; proc=$w/proc
-mkdir -p "$home/.claude" "$proj/.claude" "$proj/.git" "$proc/1" "$proc/4242"
+mkdir -p "$home/.claude" "$proj/.claude" "$proj/.git" "$proc/1" "$proc/4242" "$proc/self/ns"
+ln -s 'pid:[4026531836]' "$proc/self/ns/pid"  # the machine's own process namespace; its number is the kernel's
 mask() { : > "$1"; chmod 444 "$1"; }
 mask "$home/.claude/loop.md"                  # stale, in ~/.claude
 mask "$proj/.bashrc"                          # stale, at a project root
@@ -69,11 +70,38 @@ out=$(run); eq "an unlisted directory is not scanned" "$(printf '%s\n' "$out" | 
 out=$(run "$other"); printf '%s\n' "$out" | grep -qxF "stale    $other/.claude/hooks" \
   && ok "an explicit root is scanned" || no "an explicit root is scanned"
 
-echo "== refuses inside a sandbox =="
-echo bwrap > "$proc/1/comm"
-out=$(run --remove "$other"); rc=$?
-eq "exit 2 when PID 1 is bwrap" "$rc" 2
-kept "deletes nothing when refusing" "$other/.claude/hooks"
+echo "== a mask that a command mounts during the sweep is kept =="
+late=$other/.claude/late; mask "$late"; mkdir "$w/bin"
+cat > "$w/bin/find" <<SHIM
+#!/bin/sh
+# The first scan of the mounts is done when this runs.
+printf '37 25 0:5 / %s rw - tmpfs tmpfs rw\\n' "$late" > "$proc/4242/mountinfo"
+exec $(command -v find) "\$@"
+SHIM
+chmod +x "$w/bin/find"
+out=$(PATH=$w/bin:$PATH run --remove "$other")
+kept "keeps a mask that was mounted after the first look" "$late"
+printf '%s\n' "$out" | grep -qxF "in use   $late" && ok "says that it is in use" || no "says that it is in use ($out)"
+gone "removes the stale one beside it" "$other/.claude/hooks"
+
+echo "== refuses where it cannot see every process =="
+printf '36 25 0:5 / %s rw - tmpfs tmpfs rw\n' /elsewhere > "$proc/4242/mountinfo"
+refuses() {
+  for flag in --remove ''; do
+    out=$(run $flag "$other"); rc=$?
+    eq "exit 2 when $1 (${flag:-report only})" "$rc" 2
+    eq "  and it calls nothing stale" "$(printf '%s\n' "$out" | grep -c '^stale ')" 0
+  done
+  kept "  and it deletes nothing" "$late"
+}
+echo bwrap > "$proc/1/comm"; refuses "process 1 is bwrap"
+: > "$proc/1/comm"; refuses "process 1 has no name"
+rm "$proc/1/comm"; refuses "process 1 can't be read"
+echo systemd > "$proc/1/comm"
+ln -sfn 'pid:[4026533514]' "$proc/self/ns/pid"; refuses "it is in another process namespace"
+rm "$proc/self/ns/pid"; refuses "its own process namespace can't be read"
+ln -s 'pid:[4026531836]' "$proc/self/ns/pid"
+out=$(run --remove "$other"); gone "control: it removes that mask once it sees them all" "$late"
 
 echo "passed $pass, failed $fail"
 [ "$fail" -eq 0 ]

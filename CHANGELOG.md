@@ -30,6 +30,14 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-26 (`claude-mask-sweep` refuses wherever it can't see every process; nothing to do)
+
+Nothing to do after the apply. The tool was meant to refuse inside a sandbox, and it ran in one that shows
+an empty `/proc/1`. There it saw only its own command's mounts, so its report was wrong both ways: a file in
+use elsewhere read as stale. Disregard any report that a session made, and run it from a plain terminal. It now
+refuses unless process 1 has a name and it is in the machine's own process namespace. With `--remove` it
+also looks at the mounts again just before each deletion.
+
 ## 2026-12-26 (one request that cannot be judged holds only itself; nothing to do)
 
 Nothing to do after the apply. The request runner reads the new code on its next pass.
