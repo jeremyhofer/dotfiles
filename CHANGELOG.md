@@ -58,6 +58,22 @@ Nothing to do after the apply. While a command runs, Claude Code's sandbox leave
 - When the checkout of the integration branch is dirty, `land` now names the files there, and `land status` says
   so too.
 
+## 2026-12-26 (`claude-mask-sweep` could delete a file in use: `--remove` is switched off)
+
+Until the apply, don't run it with `--remove`. After it, the tool lists the stale files and deletes nothing.
+
+- `--remove` is refused with exit 2. A command that starts during the sweep can mount over a file that was just
+  listed as stale, and deleting that file breaks the command. It stays off until there is a run at each boot,
+  before any session starts. Leave the stale files where they are, too, while a session is working.
+- The tool was meant to refuse inside a sandbox, and it ran in one that shows an empty `/proc/1`. There it saw
+  only its own command's mounts, so a file in use elsewhere read as stale. Disregard any report that a session
+  made. It now refuses unless process 1 has a name and it is in the machine's own process namespace.
+- A folder written with `.`, a doubled slash or a slash at its end, or reached through a link, never matched a
+  mount, so files in use there read as stale. A folder is now resolved to its real path, and one that can't be
+  entered is refused.
+- When the mounts can't be read, or only in part, it stops with exit 2. It used to go on as if nothing were
+  mounted.
+
 ## 2026-12-26 (one request that cannot be judged holds only itself; nothing to do)
 
 Nothing to do after the apply. The request runner reads the new code on its next pass.

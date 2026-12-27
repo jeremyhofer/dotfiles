@@ -10,8 +10,8 @@ This page holds the facts about the agent sandbox that SKILL.md gives in short f
   "clean them up" from inside a session: on disk each is an empty read-only placeholder that the
   sandbox creates for one command and deletes after it, and removing one another session is using
   breaks that session's next command. A session killed mid-command leaves its placeholders behind
-  for good; the human sweeps those from a terminal with `claude-mask-sweep`, which keeps any a
-  running session has mounted. `test -w` calls such a path writable (mode 666), so it cannot
+  for good; `claude-mask-sweep` lists those from a terminal, and deletes nothing, since a command can start at any
+  moment and use one. `test -w` calls such a path writable (mode 666), so it cannot
   detect the mask.
 - **`fatal: Unable to create '.../index.lock': Read-only file system` is not the signing lock.** It comes
   through the same `git` wrapper and reads like a key failure, but unlocking does nothing: the
