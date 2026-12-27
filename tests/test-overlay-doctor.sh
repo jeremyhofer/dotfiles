@@ -48,6 +48,10 @@ mk() { # build a COMPLETE, compliant fake overlay source at $1
   # A layer that ships a manifest must carry the trigger that regenerates worktrunk's config from it.
   printf '#!/bin/sh\n# {{ include "Devel/mani.yaml.tmpl" | sha256sum }}\nwt-config-gen\n' \
     > "$ov/run_onchange_after_generate-worktrunk-config.sh.tmpl"
+  # The four checks every layer gets have a suite of their own, tests/test-overlay-checks.py.
+  for c in leak-patterns settings-merge login-files sending-and-running; do
+    printf '%s\tanother suite tests it\n' "$c"
+  done > "$ov/CHECKS-LEFT-OUT"
 }
 
 # Case A — complete overlay -> exit 0

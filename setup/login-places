@@ -1,0 +1,104 @@
+# Where programs that anyone may have keep a login: a token, a password, a session's cookies or a key. A list
+# to copy: put each place in the denies of the private layer's dot_dotlocal/claude/settings-declared, in
+# `sandbox.filesystem.denyRead` for commands and as `Read(...)` in `permissions.deny` for the file tools. The
+# base denies none of them itself, since the layer decides. `setup/overlay-doctor` names each one that exists
+# on the machine and that the layer's settings leave open (the check login-files). It opens none.
+#
+# One line each: the path, a tab, the program. A path that ends in `/` is a folder. Linux and macOS paths stand
+# together, and a place that a machine lacks costs nothing. Each path comes from the program's own
+# documentation or source code, read on 2026-12-27. They are the default places: a variable can move some.
+# Left out on purpose:
+#   ~/.ssh, ~/.gnupg                       Git needs files in them, so a layer decides those one by one
+#   pip, Gradle, NuGet, Bundler, pnpm's rc settings that a build reads, where a login is only possible
+#   Opera, Safari, the macOS keychain      no source of the maker for the path, or a deny there was never tried
+# tests/test-overlay-checks.py keeps the skeleton's fragment the same as this list.
+
+# --- cloud tools
+~/.aws/	AWS CLI
+~/.config/gcloud/	Google Cloud CLI
+~/.azure/	Azure CLI
+~/.config/.wrangler/	Cloudflare Wrangler
+~/.wrangler/	Cloudflare Wrangler, older
+~/Library/Preferences/.wrangler/	Cloudflare Wrangler
+~/.config/doctl/config.yaml	DigitalOcean doctl
+~/Library/Application Support/doctl/config.yaml	DigitalOcean doctl
+~/.fly/config.yml	Fly.io flyctl
+~/.local/share/com.vercel.cli/	Vercel CLI
+~/Library/Application Support/com.vercel.cli/	Vercel CLI
+~/.config/netlify/config.json	Netlify CLI
+~/Library/Preferences/netlify/config.json	Netlify CLI
+~/.netlify/config.json	Netlify CLI, older
+~/.terraform.d/credentials.tfrc.json	Terraform
+~/.terraformrc	Terraform
+~/.pulumi/credentials.json	Pulumi
+~/.kube/config	kubectl
+~/.docker/config.json	Docker
+~/.config/containers/auth.json	Podman
+~/.vault-token	HashiCorp Vault
+~/.okta/okta.yaml	Okta CLI
+~/.config/op/	1Password CLI
+~/.op/	1Password CLI, older
+~/.config/rclone/rclone.conf	rclone
+~/.rclone.conf	rclone, older
+~/.oci/	Oracle Cloud CLI
+~/.bluemix/config.json	IBM Cloud CLI
+~/.ibmcloud/config.json	IBM Cloud CLI
+~/.config/linode-cli	Linode CLI
+~/.linode-cli	Linode CLI, older
+~/.config/hcloud/cli.toml	Hetzner Cloud CLI
+
+# --- Git hosts and the network
+~/.config/gh/hosts.yml	GitHub CLI
+~/.config/glab-cli/config.yml	GitLab CLI
+~/Library/Application Support/glab-cli/config.yml	GitLab CLI
+~/.git-credentials	Git's credential store
+~/.config/git/credentials	Git's credential store
+~/.netrc	curl, Heroku CLI and others
+
+# --- package registries
+~/.npmrc	npm
+~/.config/pnpm/auth.ini	pnpm
+~/Library/Preferences/pnpm/auth.ini	pnpm
+~/.yarnrc.yml	Yarn
+~/.pypirc	PyPI uploads
+~/.local/share/uv/credentials/	uv
+~/.config/pypoetry/auth.toml	Poetry
+~/Library/Application Support/pypoetry/auth.toml	Poetry
+~/.cargo/credentials.toml	Cargo
+~/.cargo/credentials	Cargo, older
+~/.gem/credentials	RubyGems
+~/.local/share/gem/credentials	RubyGems
+~/.composer/auth.json	Composer
+~/.config/composer/auth.json	Composer
+~/.m2/settings.xml	Maven
+~/.m2/settings-security.xml	Maven
+~/.hex/hex.config	Hex
+~/.cache/huggingface/token	Hugging Face
+~/.cache/huggingface/stored_tokens	Hugging Face
+
+# --- browsers: the profile, and the cache of what a signed-in page showed
+~/.mozilla/	Firefox
+~/.config/mozilla/	Firefox
+~/.cache/mozilla/	Firefox
+~/Library/Application Support/Firefox/	Firefox
+~/Library/Caches/Firefox/	Firefox
+~/.config/google-chrome/	Chrome
+~/.cache/google-chrome/	Chrome
+~/Library/Application Support/Google/Chrome/	Chrome
+~/Library/Caches/Google/Chrome/	Chrome
+~/.config/chromium/	Chromium
+~/.cache/chromium/	Chromium
+~/Library/Application Support/Chromium/	Chromium
+~/Library/Caches/Chromium/	Chromium
+~/.config/BraveSoftware/	Brave
+~/.cache/BraveSoftware/	Brave
+~/Library/Application Support/BraveSoftware/	Brave
+~/Library/Caches/BraveSoftware/	Brave
+~/.config/microsoft-edge/	Edge
+~/Library/Application Support/Microsoft Edge/	Edge
+~/.config/vivaldi/	Vivaldi
+~/Library/Application Support/Vivaldi/	Vivaldi
+
+# --- keyrings
+~/.local/share/keyrings/	GNOME Keyring
+~/.local/share/kwalletd/	KWallet

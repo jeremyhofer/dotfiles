@@ -25,7 +25,9 @@ These stubs are optional. Keep one, or delete it with everything on its line:
 - `dot_dotlocal/skill-externals.yaml` and `run_onchange_after_sync-skill-externals.sh.tmpl`: skills
   installed from this domain's own repositories.
 - `dot_dotlocal/claude/executable_settings-declared` and
-  `run_onchange_after_merge-claude-settings.sh.tmpl`: this domain's Claude Code settings.
+  `run_onchange_after_merge-claude-settings.sh.tmpl`: this domain's Claude Code settings. The doctor's
+  checks login-files and sending-and-running read the denies there, so a layer without them leaves both
+  out in `CHECKS-LEFT-OUT`.
 - `dot_dotlocal/claude/CLAUDE.md`: this domain's own rules for every Claude Code session.
 - `dot_dotlocal/claude/seats/` and `dot_config/fleet-canonicals/`: only for long-running seats.
 - `private_dot_local/bin/executable_ensure-keys`: it loads the commit-signing key. It is required
@@ -50,6 +52,11 @@ gate for this repository, and `dot-githooks-pre-commit.example`. That one is a t
 `.githooks/pre-commit` that refuses a commit leaving an input without its trigger (`overlay-doctor --triggers`). Adopt
 them by hand where the machine allows it. Which trigger each input needs: the base's `docs/reference/private-layer.md`, "Triggers".
 
+Two files at the root are for the doctor and don't deploy. `LEAK-EXAMPLES` holds made-up lines that the
+leak patterns must catch or let pass. `CHECKS-LEFT-OUT` names each of the doctor's four checks that this
+layer leaves out on purpose, with a reason. The base's `docs/reference/private-layer.md`, "The checks every
+layer gets", describes the four.
+
 ## Setting up
 
 Run both commands from the base checkout.
@@ -68,11 +75,13 @@ Run both commands from the base checkout.
 After a `MISSING` or `PLACEHOLDER` line: edit the layer, commit, and apply again in that order. The
 last command fails while the Claude settings lack what the layer's fragment declares.
 
-## Optional: the leak-guard
+## The leak-guard
 
 The base wires `~/.local/bin/leak-guard` into every commit and push, and it passes everything until
-this domain says what to keep out. It is deliberately not scaffolded: a placeholder pattern would
-start refusing commits. To turn it on, add to the overlay's `dot_dotlocal/`:
+this domain says what to keep out. The first two files below are stubs in `dot_dotlocal/`, and the doctor
+fails until each has a pattern of this domain's own. Keep both or neither: with only one of them, the guard
+refuses every commit in a strict repository. A domain with nothing to keep out deletes both, and
+says so in `CHECKS-LEFT-OUT` (`leak-patterns`). The last two are yours to add:
 
 - `git-leak-markers`: one extended regex on the first non-comment line. Identifiers that must stay
   in this domain's notes repository (its program ids, paths into that repository). Blocked in every

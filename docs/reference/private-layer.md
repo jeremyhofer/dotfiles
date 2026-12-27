@@ -1157,8 +1157,9 @@ are what make a broad allowance visible; review the file as you would the code i
 `leak-guard` runs on every commit and push and passes everything until the domain says what to keep
 out. Its four files under `~/.dotlocal/` (`git-leak-markers`, `git-leak-sensitive`,
 `git-leak-policy`, `git-leak-allow`) are described in the
-[skeleton README](../../overlay-skeleton/README.md#optional-the-leak-guard); they are not stubbed,
-because a placeholder pattern would start refusing commits. In short:
+[skeleton README](../../overlay-skeleton/README.md#the-leak-guard). The skeleton has stubs for the first
+two, and `overlay-doctor` fails a layer that has no pattern (check `leak-patterns`, under
+[The checks every layer gets](#the-checks-every-layer-gets)). In short:
 
 - **Markers** are identifiers that belong only in the domain's notes repository: its program ids
   (a register entry such as `ABC-0012`) and paths into that repository. Blocked everywhere except
@@ -1175,7 +1176,8 @@ unchanged. A changed line counts as added, so do not list a name the public repo
 carries. With no list, the guard says nothing about names.
 
 Each pattern file holds ONE extended regex on its first non-comment line; put alternatives in it
-with `|`. Test a pattern before relying on it:
+with `|`. Write made-up lines for it in the layer's `LEAK-EXAMPLES`, which `overlay-doctor` runs through
+the real guard. To try one line by hand:
 
 ```sh
 printf 'a line that mentions build.internal.example.com\n' \
@@ -1764,6 +1766,7 @@ applying.
 | Check | Run | Tells you |
 | --- | --- | --- |
 | `setup/overlay-doctor` | from the base checkout, after changing either layer | required private pieces present and filled, the trigger for every input the layer ships (Tier T), every private file has a recorded reason, no file owned by both layers, the manifest's schema |
+| the same run, its four checks | from the base checkout, after changing the leak patterns, the Claude settings fragment or a base update | the leak patterns work, no deny is lost in the merge, and no listed login place or way to send is open ([below](#the-checks-every-layer-gets)) |
 | `setup/overlay-doctor --triggers` | on every commit to the layer, where it opts in (above) | Tier T alone, from the source: each input the layer ships has a trigger that hashes it (exit 1 if not) |
 | `setup/skill-page-check <checkout>` | from the layer's commit hook or a test | each skill page is within its limit, and the list only shrinks |
 | `setup/overlay-doctor --machine` | on a machine | git, tools and Claude Code on that machine |
@@ -1773,6 +1776,43 @@ applying.
 | `claude-trust-check` | on a new machine, before launching background sessions | which manifest directories still need Claude Code's workspace-trust prompt accepted (exit 3: state unknown) |
 | `hook-doctor check` | after configuring the guard | each configured git hook is live, and the guard refuses a planted marker |
 | `chezmoi diff`, `chezmoi-overlay diff` | before applying | what an apply would change |
+
+### The checks every layer gets
+
+**The rule.** A check that any private layer needs lives in the base, and the skeleton brings the files that
+it reads. The layer holds only its own content: its patterns, its paths, its names. A check of one domain's
+own content stays in that domain's layer.
+
+`setup/overlay-doctor` makes four such checks. Each one fails the run:
+
+| Check | Fails when | Reads in the layer |
+| --- | --- | --- |
+| `leak-patterns` | neither or only one of the two pattern files holds a pattern, or the real `leak-guard` judges a made-up line otherwise than the layer says | `dot_dotlocal/git-leak-markers`, `git-leak-sensitive`, `git-leak-allow`; `LEAK-EXAMPLES` |
+| `settings-merge` | the settings fragment can't be used, or a deny of the base or the fragment is missing after the base's real merge | `dot_dotlocal/claude/settings-declared` |
+| `login-files` | a place listed in the base's `setup/login-places` exists on this machine, and the merged settings don't deny it | the same fragment |
+| `sending-and-running` | a deny listed in the base's `setup/outside-denies` is not in the merged settings | the same fragment |
+
+- They read the two source trees and work in a scratch folder. So they say what the next apply would bring,
+  and they change nothing. They render with this machine's chezmoi data.
+- **`LEAK-EXAMPLES`**, at the layer's root: one line each, `catch` or `pass`, a tab, a made-up line. It needs
+  at least one of each. Put `[+]` inside a term, and the doctor takes it out before the run. Without it,
+  `leak-guard` refuses the commit of this file in a strict repository. The doctor names a line that goes the
+  wrong way by its number, and never prints its text.
+- **The two lists** are to copy. The base denies none of it itself, since the layer decides. A login place
+  counts as denied with two entries: the path or a folder above it in `sandbox.filesystem.denyRead`, for
+  commands, and a `Read(...)` rule in `permissions.deny`, for the file tools. A folder needs `Read(~/x)` and
+  `Read(~/x/**)`; one `/**` rule on a folder above covers both. A rule with another `*` in it isn't counted.
+  The doctor asks only whether a place exists. It opens and lists none.
+- **What the lists leave out.** They name default places only, so a login that a variable such as
+  `XDG_CONFIG_HOME` moves is not looked for. The head of `setup/login-places` names the programs left out on
+  purpose, with the reason, `~/.ssh` and `~/.gnupg` among them. Managed settings are not read.
+- **`CHECKS-LEFT-OUT`**, at the layer's root, says no: one line each, the check's name, a tab, the reason. The
+  doctor prints that line and doesn't fail for that check. A line without a reason, or with an unknown name,
+  fails the run. A fragment that can't be used fails it while any of the last three checks is wanted.
+- What a check can't look at, for want of `chezmoi` or `jq` say, is named in the run's last line after
+  `NOT CHECKED`, and doesn't fail it.
+- List `LEAK-EXAMPLES` and `CHECKS-LEFT-OUT` in the layer's `.chezmoiignore`, so that they don't deploy. The
+  skeleton's has them.
 
 ### Seeing each point at work
 

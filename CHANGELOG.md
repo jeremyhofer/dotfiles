@@ -30,6 +30,25 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (overlay-doctor makes four checks on every private layer; ACTION: your layer needs new files)
+
+`sh setup/overlay-doctor` now fails a layer whose guards are empty. The four checks are `leak-patterns`,
+`settings-merge`, `login-files` and `sending-and-running`. What each one reads:
+`docs/reference/private-layer.md`, "The checks every layer gets". An apply changes nothing for you.
+
+ACTION, in a layer that exists already. The stubs are in `overlay-skeleton/`, with `.example` at the end:
+
+1. Give `dot_dotlocal/git-leak-markers` and `dot_dotlocal/git-leak-sensitive` a pattern each. With only one
+   of the two, `leak-guard` refuses every commit in a strict repository.
+2. Add `LEAK-EXAMPLES` at the layer's root: made-up lines that your patterns must catch, and some that they
+   must let pass.
+3. Run the doctor. For each `login files` and `sending and running elsewhere` line, add the entries that it
+   names to `dot_dotlocal/claude/settings-declared`. The lists to copy are `setup/login-places` and
+   `setup/outside-denies`.
+4. To leave a check out on purpose, add `CHECKS-LEFT-OUT` at the layer's root, with the check, a tab and the
+   reason.
+5. Name `LEAK-EXAMPLES` and `CHECKS-LEFT-OUT` in the layer's `.chezmoiignore`, so that they don't deploy.
+
 ## 2026-12-27 (an alert that reached no phone is said in the logs; ACTION if your private layer has an alert hook)
 
 `~/.config/dotfiles/alert` may now exit 3: no phone alert went out, and the hook tried the notice on this

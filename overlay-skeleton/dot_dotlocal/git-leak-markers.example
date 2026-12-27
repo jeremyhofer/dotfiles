@@ -1,0 +1,7 @@
+# FIXME(overlay-doctor): put this domain's own identifiers in the pattern below, then delete this line.
+# Identifiers that must stay in this domain's notes repository: its register's entry ids, its decision
+# records' ids, paths into that repository. leak-guard refuses them in every repository except those the
+# manifest declares `leakPolicy: notes` or `internal`.
+# ONE extended regex (`grep -E`, case counts), on the first line that is no comment; put alternatives in
+# it with `|`. The one below matches XMPL-0012 and XMPL-ADR-0012. Try each alternative in LEAK-EXAMPLES.
+\bXMPL-(ADR-)?[0-9]{4}\b

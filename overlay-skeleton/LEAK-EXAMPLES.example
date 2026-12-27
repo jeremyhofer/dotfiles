@@ -1,0 +1,15 @@
+# FIXME(overlay-doctor): write lines for this domain's own patterns, then delete this line.
+# Made-up lines that `setup/overlay-doctor` runs through the real leak-guard, with this layer's
+# git-leak-markers and git-leak-sensitive. It reports a line that goes the wrong way by its number, and
+# never prints its text. Not deployed (.chezmoiignore).
+#
+# One line each: `catch` or `pass`, a tab, the made-up line.
+#   catch  a pattern must refuse it. Write one for each alternative of the two patterns.
+#   pass   no pattern may refuse it. Write the near misses: ordinary text that looks like a term.
+# Put [+] inside a term. The doctor takes it out before the run. Without it, leak-guard refuses the commit
+# of this file, unless the manifest declares this repository `internal`.
+catch	the plan is in XMPL[+]-0012
+catch	see XMPL-ADR[+]-0003 for the reason
+catch	the build runs on build.corp[+].example.com
+pass	the word XMPL alone names no entry
+pass	the documentation is on www.example.com
