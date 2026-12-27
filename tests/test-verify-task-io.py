@@ -219,8 +219,8 @@ def test_the_marker_wait_returns_only_once_the_marker_is_written(tmp_path):
         with open(events, "a") as f:
             f.write(MARKER_LINE)
 
+    start = time.monotonic()            # before the thread, whose wait may begin at once
     threading.Thread(target=later).start()
-    start = time.monotonic()
     vti.wait_for_marker(events, _Watcher(), "t", timeout=10)
     assert time.monotonic() - start >= 0.3
 
