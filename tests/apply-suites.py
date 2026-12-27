@@ -2958,9 +2958,17 @@ def declared_settings(fragment: Path):
     ensureAllow rules as allow rules. The rest (a hook the machine switches off, an env value the
     merge refuses) can be left out by design. None where the fragment cannot be read, as
     modify_settings.json.tmpl reads it, and the names of the keys, a string, where one holds a wrong type."""
+    env = dict(os.environ)
+    # As the merge does: the fragment's fleet-decl is the installed one, also off PATH, else the source's.
+    if not env.get("FLEET_DECL_CMD") and not shutil.which("fleet-decl"):
+        for decl in (Path.home() / ".local/bin/fleet-decl",
+                     Path(__file__).resolve().parent.parent / "private_dot_local/bin/executable_fleet-decl"):
+            if os.access(decl, os.X_OK):
+                env["FLEET_DECL_CMD"] = str(decl)
+                break
     try:
         done = subprocess.run(["bash", str(fragment)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=120)
+                              stderr=subprocess.DEVNULL, timeout=120, env=env)
         said = json.loads(done.stdout)
         declared = said.get("declared")
         # As the merge reads it: nothing, null and false declare nothing; any other non-object fails.

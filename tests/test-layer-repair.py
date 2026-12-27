@@ -24,6 +24,8 @@ What is held:
   layer.
 * The gate passes a fragment that is as it was after the layer's last apply, and refuses it with a byte
   changed, as a link, through a linked folder, or with no readable record. It does not look at modes.
+* A first install merges a fragment that asks fleet-decl for a fact of the fleet record. An installed
+  fleet-decl wins over the source's own. Without a record the install is not exit 0.
 * An installed machine whose layer has no fragment keeps the overlay's config, byte for byte.
 * The early script runs no `run_` script of the layer.
 * A fragment with a wrong shape is repaired by the same two routes, and each run before the repair
@@ -55,7 +57,7 @@ BASE_FILES = (EARLY, "run_once_after_setup-overlay.sh.tmpl", "dot_claude/modify_
               "private_dot_local/bin/executable_chezmoi-overlay", "private_dot_local/bin/executable_apply-status",
               "private_dot_local/bin/executable_repo-read", "setup/chezmoi-safe-apply", "setup/adopt-audit",
               "tests/apply-suites.py", "tests/pre-apply.sh", "tests/post-apply.sh", "tests/small_env.py",
-              "tests/seed-uv-cache.py")
+              "tests/seed-uv-cache.py", "private_dot_local/bin/executable_fleet-decl")
 TRIGGER = "overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example"
 
 FRAGMENT = "dot_dotlocal/claude/executable_settings-declared"
@@ -116,6 +118,7 @@ class Machine:
         for name in BASE_FILES:
             if early or name != EARLY:
                 self.write(self.base / name, (ROOT / name).read_text())
+                (self.base / name).chmod((ROOT / name).stat().st_mode & 0o777)
         for part in (".chezmoidata", ".chezmoitemplates"):
             shutil.copytree(ROOT / part, self.base / part)
         for data in ROOT.glob(".chezmoidata.*"):
@@ -221,6 +224,62 @@ def test_a_first_install_with_a_good_fragment_merges_it_and_the_next_apply_is_qu
     assert machine.granted()
     again = machine.apply()
     assert again.returncode == 0 and "NOT MERGED" not in again.stderr, again.stderr
+
+
+# A fragment that takes its denies from the fleet record, and prints nothing where fleet-decl can't answer.
+ASKS = """#!/bin/sh
+live=$("${FLEET_DECL_CMD:-fleet-decl}" --live-data-paths); case $? in 0|1) ;; *) exit 1 ;; esac
+printf '{"declared": {"sandbox": {"filesystem": {"denyWrite": ["%s"]}}}}' "$live"
+"""
+RECORD = "projects:\n  vault:\n    scope: internal/vault\n    leakPolicy: private\n    liveDataPaths: [\"/%s/data\"]\n"
+SHIPPED = ("Devel/mani.yaml", RECORD % "shipped")
+needs_yq = pytest.mark.skipif(shutil.which("yq", path="/usr/bin:/bin:/opt/homebrew/bin") is None,
+                              reason="needs yq, which fleet-decl reads the record with")
+
+
+def denied(machine) -> list:
+    return json.loads(machine.settings.read_text()).get("sandbox", {}).get("filesystem", {}).get("denyWrite", [])
+
+
+def with_yq(machine) -> Machine:
+    (machine.tmp / "tools" / "yq").symlink_to(shutil.which("yq", path="/usr/bin:/bin:/opt/homebrew/bin"))
+    return machine
+
+
+@needs_yq
+@pytest.mark.parametrize("there", ["neither", "the tool", "the record"])
+def test_a_first_install_merges_a_fragment_that_asks_the_fleet_record(tmp_path, there):
+    """The merge runs before ~/.local/bin and the record are written: 127 and 2 from fleet-decl."""
+    machine = with_yq(Machine(tmp_path, fragment=ASKS, extra=(SHIPPED,)))
+    if there == "the tool":
+        tool = machine.home / ".local/bin/fleet-decl"
+        machine.write(tool, (ROOT / "private_dot_local/bin/executable_fleet-decl").read_text())
+        tool.chmod(0o755)
+    if there == "the record":
+        machine.write(machine.home / "Devel/mani.yaml", RECORD % "shipped")
+    done = machine.apply()
+    assert done.returncode == 0, done.stderr
+    assert "/shipped/data" in denied(machine)
+
+
+@pytest.mark.parametrize("on_path", [True, False])
+def test_an_installed_fleet_decl_wins_over_the_sources_own(tmp_path, on_path):
+    machine = Machine(tmp_path, fragment=ASKS, extra=(SHIPPED,))
+    # The base of this rig would replace it with its own: here it is one of the machine's alone.
+    machine.write(machine.base / ".chezmoiignore", "setup/\ntests/\n.local/bin/fleet-decl\n")
+    tool = machine.home / ".local/bin/fleet-decl"
+    machine.write(tool, "#!/bin/sh\necho /installed/data\n")
+    tool.chmod(0o755)
+    path = machine.env["PATH"] if on_path else machine.env["PATH"].split(os.pathsep, 1)[1]
+    done = machine.apply(PATH=path)
+    assert done.returncode == 0, done.stderr
+    assert "/installed/data" in denied(machine) and "/shipped/data" not in denied(machine)
+
+
+def test_a_fragment_that_still_gets_no_answer_fails_the_first_install_and_names_the_command(tmp_path):
+    done = Machine(tmp_path, fragment=ASKS).apply()    # the layer ships no record
+    assert done.returncode != 0
+    assert "NOT MERGED" in done.stderr and SETTINGS_APPLY in done.stderr, done.stderr
 
 
 def test_a_broken_fragment_names_each_command_of_the_repair_in_order(tmp_path):

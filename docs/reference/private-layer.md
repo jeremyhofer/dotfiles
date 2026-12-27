@@ -97,6 +97,11 @@ the layer's source holds a fragment that isn't deployed. It does step 1, and ste
 layer has no config yet: a config that exists is used as it is. It deploys with `--exclude=scripts`,
 so no `run_` script of the layer runs there.
 
+The same step writes the layer's fleet record, `~/Devel/mani.yaml`, where none exists. So a fragment
+can ask `fleet-decl` for a fact of the record on a first install too. It calls
+`"${FLEET_DECL_CMD:-fleet-decl}"`: while none is installed, the merge sets that variable to the source's
+own copy. An installed one always wins.
+
 A template or a `modify_` script under `dot_dotlocal/` is
 still evaluated. Where the layer holds no fragment, it writes no config and applies nothing.
 The layer's `hooks.apply.pre` and `.post` apply hooks run in that early step, before the base's tools

@@ -86,6 +86,8 @@ def test_the_config_keeps_an_existing_dpi(tmp_path):
 
 # --- the script before the base's files -------------------------------------------------------------
 
+RECORD = "Devel/mani.yaml"
+
 # Records each call; `source-path` fails where the layer manages no fragment.
 LAYER_CHEZMOI = """#!/usr/bin/env python3
 import json, os, sys
@@ -104,7 +106,7 @@ if command[0] == "apply" and os.environ.get("FAKE") == "fail":
 
 def before_script(tmp_path: Path, overlay="https://host.invalid/layer.git", deployed=False,
                   template=True, fragment="dot_dotlocal/claude/executable_settings-declared",
-                  config=False, root="", **extra):
+                  config=False, root="", record=None, **extra):
     home = tmp_path / "home"
     layer = home / ".local" / "share" / "chezmoi-overlay"
     (layer / ".git").mkdir(parents=True)
@@ -118,6 +120,9 @@ def before_script(tmp_path: Path, overlay="https://host.invalid/layer.git", depl
     if config:
         (home / ".config" / "chezmoi" / "overlay").mkdir(parents=True)
         (home / ".config" / "chezmoi" / "overlay" / "chezmoi.toml").write_text("[data]\n")
+    if record:
+        (home / RECORD).parent.mkdir()
+        (home / RECORD).symlink_to("nowhere") if record == "link" else (home / RECORD).write_text(record)
     if deployed:
         (home / ".dotlocal" / "claude").mkdir(parents=True)
         (home / ".dotlocal" / "claude" / "settings-declared").write_text("")
@@ -150,8 +155,17 @@ def test_the_layers_dotlocal_is_deployed_before_the_bases_files(tmp_path, templa
     assert done.returncode == 0, done.stderr
     fragment = str(home / ".dotlocal" / "claude" / "settings-declared")
     assert calls == ([["init"]] if template else []) + [
-        ["source-path", fragment], ["apply", "--exclude=scripts", str(home / ".dotlocal")]]
+        ["source-path", fragment], ["apply", "--exclude=scripts", str(home / ".dotlocal")],
+        ["source-path", str(home / RECORD)], ["apply", "--exclude=scripts", str(home / RECORD)]]
     assert "is expected" in done.stdout
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("record", ["projects: {}\n", "link"])
+def test_a_fleet_record_that_exists_is_never_written(tmp_path, record):
+    done, calls, home = before_script(tmp_path, record=record)
+    assert done.returncode == 0, done.stderr
+    assert str(home / RECORD) not in json.dumps(calls)
 
 
 @needs_chezmoi
@@ -177,14 +191,14 @@ def test_a_layer_with_no_fragment_is_left_to_its_own_apply(tmp_path):
 ])
 def test_the_fragment_is_found_under_any_prefix_and_suffix(tmp_path, how):
     _, calls, _ = before_script(tmp_path, **how)
-    assert [c[0] for c in calls] == ["init", "source-path", "apply"]
+    assert [c[0] for c in calls] == ["init", "source-path", "apply", "source-path", "apply"]
 
 
 @needs_chezmoi
 def test_a_config_that_exists_is_used_as_it_is(tmp_path):
     done, calls, home = before_script(tmp_path, config=True)
     assert done.returncode == 0, done.stderr
-    assert [c[0] for c in calls] == ["source-path", "apply"]
+    assert [c[0] for c in calls] == ["source-path", "apply", "source-path", "apply"]
     assert (home / ".config" / "chezmoi" / "overlay" / "chezmoi.toml").read_text() == "[data]\n"
 
 

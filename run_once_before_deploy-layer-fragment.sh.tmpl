@@ -4,7 +4,9 @@
 # ~/.claude/settings.json merges that fragment, and run_once_after_setup-overlay.sh, which applies the
 # whole layer, runs after the file is written. chezmoi holds its lock for the whole apply, post hook
 # included, so nothing inside this apply can write the file a second time.
-# Only ~/.dotlocal is applied, and no run_ script of the layer runs here: those may need the base's
+# The layer's fleet record, ~/Devel/mani.yaml, is written here too, where none exists: a fragment may
+# ask fleet-decl for a fact of it, and refuses to print without an answer. One that exists is left alone.
+# Only these two are applied, and no run_ script of the layer runs here: those may need the base's
 # tools, and the layer's full apply runs them later. A template or a modify_ script under dot_dotlocal
 # is evaluated, and the layer's apply hooks run here, before the base's tools exist.
 # A layer whose source holds no fragment is left alone, and so is its config. Where the config exists
@@ -16,6 +18,7 @@ SRC="$HOME/.local/share/chezmoi-overlay"
 CFGDIR="$HOME/.config/chezmoi/overlay"
 CACHE="$HOME/.cache/chezmoi/overlay"
 FRAGMENT="$HOME/.dotlocal/claude/settings-declared"
+RECORD="$HOME/Devel/mani.yaml"
 
 [ -n "$OVERLAY_REPO" ] || exit 0
 [ -z "${CLAUDE_SETTINGS_FRAGMENT:-}" ] || exit 0
@@ -48,8 +51,11 @@ deploy() {
     return 1
   fi
   overlay apply --exclude=scripts "$HOME/.dotlocal" || return 1
+  if [ ! -e "$RECORD" ] && [ ! -L "$RECORD" ] && overlay source-path "$RECORD" >/dev/null 2>&1; then
+    mkdir -p "$HOME/Devel" && overlay apply --exclude=scripts "$RECORD" || return 1
+  fi
   echo "overlay: deployed ~/.dotlocal first, so this apply merges the layer's Claude settings. A later line, 'merge-claude-settings: re-applying ~/.claude/settings.json failed', is expected."
 }
 
-deploy || echo "overlay: could not deploy ~/.dotlocal before the base's files. Once this apply has ended, run \`chezmoi-overlay apply\`, then \`chezmoi apply ~/.claude/settings.json\`, and read what they say." >&2
+deploy || echo "overlay: could not deploy ~/.dotlocal and the fleet record before the base's files. Once this apply has ended, run \`chezmoi-overlay apply\`, then \`chezmoi apply ~/.claude/settings.json\`, and read what they say." >&2
 exit 0
