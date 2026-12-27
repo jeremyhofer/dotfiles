@@ -233,7 +233,7 @@ def test_a_layer_without_a_record_is_no_fault_and_one_that_cannot_be_read_is_sai
     assert done.returncode == 0
     assert ["apply", "--exclude=scripts", str(home / ".dotlocal")] in calls
     assert (["apply", "--exclude=scripts", str(home / RECORD)] in calls) == (fake == "record-fail")
-    assert said in done.stderr and ("could not deploy both" in done.stderr) == bool(said)
+    assert said in done.stderr and ("or the layer's fleet record" in done.stderr) == bool(said)
     assert ("deployed ~/.dotlocal first" in done.stdout) == (not said)
 
 
@@ -333,6 +333,7 @@ def test_a_fragment_that_fails_is_loud_and_says_to_repair_it_first(tmp_path):
     rig.fragment.write_text("exit 3\n")
     done = rig.hook()
     assert done.returncode != 0 and "NOT MERGED" in done.stderr
+    assert "in a new terminal" in done.stderr and "mend that instead" in done.stderr
     in_order(done.stderr, "Repair the fragment first", "`chezmoi-overlay apply`",
              "`chezmoi apply ~/.claude/settings.json`")
 

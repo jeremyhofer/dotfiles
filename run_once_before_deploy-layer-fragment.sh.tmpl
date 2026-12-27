@@ -66,5 +66,5 @@ deploy() {
   echo "overlay: deployed ~/.dotlocal first, so this apply merges the layer's Claude settings. A later line, 'merge-claude-settings: re-applying ~/.claude/settings.json failed', is expected."
 }
 
-deploy || echo "overlay: could not deploy both ~/.dotlocal and the fleet record before the base's files. Once this apply has ended, run \`chezmoi-overlay apply\`, then \`chezmoi apply ~/.claude/settings.json\`, and read what they say." >&2
+deploy || echo "overlay: could not deploy ~/.dotlocal, or the layer's fleet record after it, before the base's files. Once this apply has ended, run \`chezmoi-overlay apply\`, then \`chezmoi apply ~/.claude/settings.json\`, and read what they say." >&2
 exit 0

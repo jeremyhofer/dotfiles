@@ -102,7 +102,9 @@ can ask `fleet-decl` for a fact of the record on a first install too. It calls
 `"${FLEET_DECL_CMD:-fleet-decl}"`: while none is installed, the merge sets that variable to the source's
 own copy. An installed one wins over it, and a value that you set yourself wins over both. `fleet-decl`
 reads the record with mikefarah's `yq`, so install that before the first apply (it is in the `Brewfile`).
-Without an answer the settings aren't merged, and the apply says so and doesn't exit 0.
+**The fragment must itself exit non-zero where `fleet-decl` gives no answer** (an exit status other than 0
+or 1). Then the settings aren't merged, and the apply says so and doesn't exit 0. A fragment that ignores the
+status prints a deny list without that fact, and nothing reports it.
 
 A record that is there already is used as it is. Where the layer's apply then replaces it, run
 `chezmoi apply ~/.claude/settings.json` once more, so that the settings follow the new one.

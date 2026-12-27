@@ -3017,9 +3017,9 @@ def check_layer_settings(hook: bool = True) -> int:
     if wanted is None:
         why = ("~/.dotlocal/claude/settings-declared failed, or did not print exactly one JSON object with"
                " an object or nothing at `declared`")
-        first = ("Repair the fragment first, in the private layer: `bash ~/.dotlocal/claude/settings-declared`"
-                 " must exit 0 and print that. An error that it prints itself names the cause, such as a"
-                 " missing tool or fleet record.")
+        first = ("Repair the fragment first, in the private layer: `bash ~/.dotlocal/claude/settings-declared`,"
+                 " in a new terminal, must exit 0 and print that. Where a tool or the fleet record is missing, its"
+                 " own error says so: mend that instead.")
     elif isinstance(wanted, str):
         why = "~/.dotlocal/claude/settings-declared holds the wrong type at " + wanted
         first = f"Repair the fragment first, in the private layer: correct {wanted}."

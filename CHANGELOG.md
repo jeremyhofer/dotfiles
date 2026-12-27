@@ -43,7 +43,8 @@ Entries are newest first.
   `"${FLEET_DECL_CMD:-fleet-decl}"`. A plain `fleet-decl` still fails a first install. `fleet-decl` needs
   mikefarah's `yq`, so install that before a first apply.
 - "Going back" in the catch-up section below names the 7 files that chezmoi asks about, and the command
-  that answers for them alone. It was rehearsed on Linux, in a scratch home with a made-up layer.
+  that answers for them alone. The three apply commands were rehearsed on Linux, in a scratch home with a
+  made-up layer.
 - `tests/test-scratch-apply.py --by-hand` on macOS no longer fails when macOS starts or ends an agent of
   its own, `com.apple.*`, during the run.
 
@@ -596,7 +597,7 @@ So the steps are:
    ```
 
    If Git refuses because of uncommitted changes, stop and commit them on a branch first.
-4. Apply the old version, in both layers. A warning that the config file template has changed is expected. Look first: `ls -A ~/.claude/standards ~/.claude/skills/kb-tier0-writes` must find no file, since the new version deleted them. If it finds one, it was made since: move it into `~/dotfiles-before`. Then:
+4. Apply the old version, in both layers. A warning that the config file template has changed is expected. Look first: `ls -A ~/.claude/standards ~/.claude/skills/kb-tier0-writes` must find no file, since the new version deleted them. If it finds one before the first command below has run, it was made since: move it into `~/dotfiles-before`. Then:
 
    ```sh
    chezmoi apply --force ~/.claude/standards ~/.claude/skills/kb-tier0-writes
@@ -606,7 +607,14 @@ So the steps are:
 
    The first command brings back 7 files that the new version had deleted: `SKILL.md` of the skill `kb-tier0-writes`, and in `~/.claude/standards` the files `autonomy.md`, `corrections.md`, `delegation.md`, `sessions.md`, `verification.md` and `working-style.md`. Without it, `chezmoi apply` stops at each of them and asks, as "has changed since chezmoi last wrote it". `--force` answers for every changed file that its command covers, so give it these two paths only. If it says "not managed", the old version is from before that folder: leave that path out, and run it again.
 
-   If the second or third command asks about another file, open a second terminal. If the file exists, copy it with its path: `cd ~ && mkdir -p dotfiles-before/asked && tar -cf - THE_FILE | tar -C dotfiles-before/asked -xpf -`, with the file's path from the home folder for `THE_FILE`. Then answer `overwrite`.
+   If the second or third command asks about another file, leave the question open. If that file exists, copy it first, in a second terminal. Type its path from the home folder in place of the words in capitals, and keep the quotes:
+
+   ```sh
+   f="PATH FROM HOME"
+   ( cd ~ && mkdir -p "dotfiles-before/asked/$(dirname "$f")" && cp -pR "$f" "dotfiles-before/asked/$f" ) && echo copied
+   ```
+
+   Right: it prints "copied". Only then answer `overwrite`. If it doesn't, stop, and answer `quit`.
 5. List what the old version manages, and move aside what only the new one had. Nothing is deleted: each file goes to `~/dotfiles-before/leftover-files`, under its own path. To undo it, move it back.
 
    ```sh
