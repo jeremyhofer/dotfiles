@@ -175,6 +175,7 @@ tree test-python39-syntax.sh    private_dot_local/bin/** tests/apply-suites.py t
 tree test-portability-lint.sh   private_dot_local/bin/** setup/** tests/*.sh tests/coverage.map tests/fixtures/leak-guard/grep-skips-invalid-utf8 tests/fixtures/fleet-readout/*.svg
 tree test-tooling-inventory.sh  private_dot_local/bin/**
 tree test-repo-hygiene.sh       **
+tree test-named-commits.py     **
 tree test-coverage-map.py      **
 tree test-no-new-shell.py       private_dot_local/bin/** tests/**
 # Its scan for a test file that defines a mutant helper with no line in tests/mutants.map reads them all.
