@@ -10250,14 +10250,19 @@ def resume_stop() -> str:
 
 
 def alert(message: str) -> None:
-    """The machine's alert hook, ~/.config/dotfiles/alert, with one message, where it is set up."""
+    """The machine's alert hook, ~/.config/dotfiles/alert, with one message, where it is set up. It exits 3
+    when no phone alert went out and it tried the notice on this machine's screen."""
     hook = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "dotfiles", "alert")
     if not (os.path.isfile(hook) and os.access(hook, os.X_OK)):
         return
     try:
-        subprocess.run([hook, message], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=300, check=True)
+        status = subprocess.run([hook, message], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=300).returncode
     except (OSError, subprocess.SubprocessError):
+        status = None
+    if status == 3:
+        err("resume-at: no phone alert went out; the alert hook tried the notice on this machine's screen\n")
+    elif status != 0:
         err("resume-at: the alert hook failed, so no alert went out\n")
 
 

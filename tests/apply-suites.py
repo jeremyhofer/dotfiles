@@ -316,10 +316,11 @@ commit and time.
   The unit's ExecStopPost= runs `nightly-ended` after every end: a pass, a failure, the limit at
   TimeoutStartSec (4 h 30 min), a kill, a crash, a failed start. systemd ends the processes itself.
   nightly-audit.mark holds the unit's INVOCATION_ID and how far that run got in reporting. After a
-  pass, or a failure whose alert hook exited 0, the verb does nothing. Otherwise it sends one alert
+  pass, or a failure whose alert hook exited 0 or 3, the verb does nothing. After a 3 the FAIL line
+  ends by saying that no phone alert went out. Otherwise the verb sends one alert
   and writes `FAIL <cause from $SERVICE_RESULT>; no result at <commit>`; a FAIL line the run itself
-  wrote stays as it is. A hook that exits non-zero or takes over 5 minutes did not deliver, so the
-  verb sends again, once. Without systemd's variables it alerts where it cannot tell. Its own time is
+  wrote stays as it is. A hook that exits with another status or takes over 5 minutes did not deliver,
+  so the verb sends again, once. Without systemd's variables it alerts where it cannot tell. Its own time is
   bounded by the unit's TimeoutStopSec (6 min).
   Not covered, each leaving `started` or an unsent alert with nothing to follow: a power loss; a
   user manager that is itself ending; an installed copy that cannot run; an alert that fails in
@@ -346,7 +347,8 @@ ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/pre-apply-<utc time>.log (the new
 from the post logs), and the path printed and recorded is that one, so it survives a reboot. The
 alert hook (below) is also called, with a message beginning `dotfiles pre-apply: apply REFUSED: `
 that names the failing suites and the report: the refusal is the case a person is not watching.
-The alert hook is started detached and never waited for, here and after a post failure.
+Neither this nor a post failure waits for the alert hook: `alert`, a verb of this file's own, runs it
+detached. After an exit of 3 that verb adds a `no-phone-alert` line to the ledger.
 
 The CHEZMOI_* variables chezmoi sets for a hook are removed first, so the suites run as they do at
 commit time rather than inside chezmoi's environment. So is git configuration passed in the
@@ -375,8 +377,9 @@ under ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/:
   apply.log                   the ledger, shared with `pre` and the private layer's hooks
 On a failure ${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/alert, when it is an executable file, is run
 with one argument naming the failing suites and the log (the same hook, with its own message, on a
-`pre` refusal). This base knows no notification service; a private layer supplies the file. A
-failing alert hook is ignored: the status file and the ledger hold the result.
+`pre` refusal). This base knows no notification service; a private layer supplies the file. It exits
+0 once the alert is out, and 3 when no phone alert went out and it tried the notice on this machine's
+screen. Any other failure of it is ignored: the status file and the ledger hold the result.
 
 Exit: `nightly` and `audit` 0 every suite passed uncached and every suite's inputs are declared; 1 anything else.
 `nightly-ended` 0. `pre` 0 the suites passed, or skipped; 1 a suite failed or the suites could not be run (the
@@ -429,6 +432,8 @@ SUITE_BUDGET = 120   # seconds; a post suite longer than this is named in its le
 NIGHTLY_BUSY_WAIT = 3600   # seconds `nightly` waits for the busy hook to answer idle (DOTFILES_NIGHTLY_BUSY_WAIT)
 NIGHTLY_BUSY_POLL = 60     # seconds between its asks, before and during the run (DOTFILES_NIGHTLY_BUSY_POLL)
 NIGHTLY_BUSY_TIMEOUT = 60  # seconds one ask may take (DOTFILES_NIGHTLY_BUSY_TIMEOUT)
+NO_PHONE = 3          # the alert hook's exit status when no phone alert went out
+NO_PHONE_SAID = "no phone alert went out; the alert hook tried the notice on this machine's screen"
 ALERT_WAIT = 300      # seconds a waited-for alert hook may take; the unit's TimeoutStopSec is above it
 LEDGER_TOOL = SRC / "private_dot_local" / "bin" / "executable_apply-status"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -506,25 +511,48 @@ def config_dir() -> Path:
     return Path(base) / "dotfiles"
 
 
-def alert_hook(message: str, wait: bool = False) -> bool:
-    """Start the machine's alert hook with one message, when it is an executable file, and do not
-    wait for it: a slow notifier (fleet-notify's retries on a degraded link take about 90 s) must not
-    hold up a refused apply or the chain behind it. Detached, no descriptors, its failure ignored.
-    `wait` waits for it (up to ALERT_WAIT, 5 minutes) instead: `nightly` runs as a systemd service, and systemd
-    stops every process a service started when its main process exits, a detached one included.
-    False when the hook did not start, or was waited for and did not end with exit 0: the alert may
-    not have gone out. True otherwise, with no hook too: there is nothing to send again."""
+def alert_program() -> Path | None:
+    """The machine's alert hook, or None where it is no executable file."""
     alert = config_dir() / "alert"
-    if alert.is_file() and os.access(alert, os.X_OK):
-        try:
-            proc = subprocess.Popen([str(alert), message], stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    start_new_session=True, close_fds=True)
-            if wait:
-                return proc.wait(timeout=ALERT_WAIT) == 0
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-    return True
+    return alert if alert.is_file() and os.access(alert, os.X_OK) else None
+
+
+def alert_status(message: str) -> int | None:
+    """Run the machine's alert hook with one message and return its exit status: 0, the alert is out;
+    NO_PHONE, no phone alert went out. None when it did not start or did not end within ALERT_WAIT:
+    the alert may not have gone out. 0 with no hook too: there is nothing to send again. `nightly`
+    waits here because systemd stops every process a service started when its main process exits, a
+    detached one included."""
+    alert = alert_program()
+    if alert is None:
+        return 0
+    try:
+        return subprocess.Popen([str(alert), message], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True,
+                                close_fds=True).wait(timeout=ALERT_WAIT)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def alert_detached(message: str, head: str = "") -> None:
+    """Have `alert` run the hook in a session of its own, and do not wait: a slow notifier
+    (fleet-notify's retries on a degraded link take about 90 s) must not hold up a refused apply or
+    the chain behind it. No descriptors, its failure ignored. HEAD is the commit the message is about."""
+    if alert_program() is None:
+        return
+    with contextlib.suppress(OSError):
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "alert", message, head],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+
+
+def alert_told(message: str, head: str) -> int:
+    """`alert`, the detached half of alert_detached: run the hook, and after a NO_PHONE add a line to
+    the ledger. The head is read before the hook runs, which can take minutes."""
+    head = head or source_head()
+    if alert_status(message) == NO_PHONE:
+        ledger("no-phone-alert", f"{NO_PHONE_SAID}: {message}", head)
+    return 0
 
 
 def missing_tools(env: dict) -> list:
@@ -1284,7 +1312,7 @@ def refuse(what: str, report: Path | None, counts: str = "") -> None:
     """Record a refusal in the ledger and announce it through the alert hook."""
     tail = f"; report: {report}" if report else ""
     ledger("refused", f"{what}{tail}" + (f"; {counts}" if counts else ""))
-    alert_hook(f"dotfiles pre-apply: apply REFUSED: {what}{tail}")
+    alert_detached(f"dotfiles pre-apply: apply REFUSED: {what}{tail}")
 
 
 def slow_projects(prefix: list, env: dict):
@@ -2408,11 +2436,26 @@ def nightly_log() -> str:
     return "journalctl --user -u dotfiles-nightly-audit"
 
 
+def nightly_alert(what: str) -> bool:
+    """Send the nightly run's alert. True when it is told: the hook sent it, or said that no phone
+    alert went out, which the line in nightly-audit.last then says too. `nightly-ended` sends nothing
+    after either."""
+    status = alert_status(f"dotfiles nightly audit: {what}{contention_note()}; {nightly_log()}")
+    if status == NO_PHONE:
+        say("nightly", NO_PHONE_SAID)
+        line = read_state("nightly-audit.last")
+        if NO_PHONE_SAID not in line:
+            write_state("nightly-audit.last", f"{line}; {NO_PHONE_SAID}")
+    if status not in (0, NO_PHONE):
+        return False
+    mark_run("done")
+    return True
+
+
 def nightly_fail(what: str) -> int:
     say("nightly", what)
     nightly_status("FAIL", what)
-    if alert_hook(f"dotfiles nightly audit: {what}{contention_note()}; {nightly_log()}", wait=True):
-        mark_run("done")
+    nightly_alert(what)
     return 1
 
 
@@ -2453,9 +2496,7 @@ def nightly_ended() -> int:
         what = f"{cause}; no result at {head or 'an unknown commit'}"
         nightly_status("FAIL", what)
     say("nightly", what)
-    if alert_hook(f"dotfiles nightly audit: {what}{contention_note()}; {nightly_log()}", wait=True):
-        mark_run("done")
-    else:
+    if not nightly_alert(what):
         say("nightly", "the alert hook did not confirm the alert")
     return 0
 
@@ -3096,7 +3137,7 @@ def post_body(env: dict, sd: Path) -> int:
     suites = [suite_file(p) for p in failures(lines)]
     what = ", ".join(suites) or (f"none ran ({refusal})" if refusal else "unknown")
     ledger("post-FAIL", post_detail(f"suites: {what}; log: {logpath}", env), head)
-    alert_hook(f"dotfiles post-apply: suites failed after the apply: {what}; log: {logpath}")
+    alert_detached(f"dotfiles post-apply: suites failed after the apply: {what}; log: {logpath}", head)
     return 1
 
 
@@ -3122,6 +3163,8 @@ def main(argv: list) -> int:
         return audit()
     if argv == ["nightly-ended"]:
         return nightly_ended()
+    if argv[:1] == ["alert"] and len(argv) == 3:
+        return alert_told(argv[1], argv[2])
     if argv[:1] == ["claim"] and len(argv) > 1:
         return claimed_run(argv[1:])
     if argv[:1] == ["run"] and len(argv) > 1:

@@ -507,6 +507,12 @@ os.execvp(args[3], args[3:])
             time.sleep(0.05)
         return path.exists()
 
+    def wait_until(self, check, seconds: float = 20) -> bool:
+        end = time.monotonic() + seconds
+        while not check() and time.monotonic() < end:
+            time.sleep(0.05)
+        return check()
+
     def wait_idle(self, seconds: float = 20) -> None:
         end = time.monotonic() + seconds
         while self.lock.exists() and time.monotonic() < end:
@@ -1716,6 +1722,49 @@ def test_a_refusal_calls_the_alert_hook_naming_the_suites_and_the_report(rig):
     assert "test-broken.sh" in msg and str(report) in msg
 
 
+def ending_alert(rig, body: str) -> Path:
+    """An alert hook that writes its message down, then runs `body`, which ends it."""
+    rec = rig.rec / "alert"
+    stub(rig.root / "cfg" / "dotfiles" / "alert", f"open({str(rec)!r}, 'a').write(sys.argv[1] + '\\n')\n{body}\n")
+    return rec
+
+
+@pytest.mark.parametrize("args, event", [(("pre",), "refused"), (("post", "--run"), "post-FAIL")])
+def test_an_alert_that_reached_no_phone_is_said_in_the_apply_log(rig, args, event):
+    rig.nx_out.write_text(NX_FAIL)
+    alert = ending_alert(rig, "sys.exit(3)")
+    assert rig.run(*args, NX_STUB_RC="1").returncode == 1
+    assert rig.wait_until(lambda: "no-phone-alert" in rig.events()), rig.events()
+    failed, told = rig.ledger()[-2:]
+    assert (failed[1], told[1]) == (event, "no-phone-alert") and told[2] == failed[2], rig.ledger()
+    [message] = alert.read_text().splitlines()
+    assert "no phone alert went out" in told[3] and message in told[3]
+
+
+def test_a_refusal_does_not_wait_for_a_hook_that_will_exit_3(rig):
+    rig.nx_out.write_text(NX_FAIL)
+    release = rig.root / "release"
+    ending_alert(rig, f"for _ in range(12000):\n    if os.path.exists({str(release)!r}): break\n"
+                      f"    time.sleep(0.05)\nsys.exit(3)")
+    assert rig.run("pre", NX_STUB_RC="1").returncode == 1
+    assert rig.wait_for(rig.rec / "alert") and rig.events() == ["start", "refused"]
+    release.touch()
+    assert rig.wait_until(lambda: rig.events() == ["start", "refused", "no-phone-alert"]), rig.events()
+
+
+@pytest.mark.parametrize("status", [0, 1, 2, 4, 77])
+def test_only_an_exit_of_3_adds_a_line_to_the_apply_log(rig, monkeypatch, status):
+    module = runner_module(rig)
+    ending_alert(rig, f"sys.exit({status})")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(rig.root / "cfg"))
+    told = []
+    monkeypatch.setattr(module, "ledger", lambda *a: told.append(a))
+    assert module.main(["alert", "x", "abc1234"]) == 0 and told == []
+    ending_alert(rig, "sys.exit(3)")
+    assert module.main(["alert", "x", "abc1234"]) == 0
+    assert [(t[0], t[2]) for t in told] == [("no-phone-alert", "abc1234")]
+
+
 def test_a_pass_and_a_skip_do_not_call_the_alert_hook(rig):
     alert = rig.alert_stub()
     rig.run("pre")
@@ -1820,7 +1869,7 @@ def test_a_second_run_that_finds_the_lock_held_records_nothing(rig):
 # The two cases below read no clock: the hook blocks until teardown, so a caller that waits for it
 # fails on run()'s 60 s timeout, and one that returns finds the hook still held, however loaded the
 # machine. Their resolution: a wait that gives up in under 60 s is not caught; the code's one
-# waiting form, alert_hook(wait=True), waits up to 300 s and is.
+# waiting form, alert_status, waits up to 300 s and is.
 
 def test_a_slow_alert_hook_does_not_hold_up_a_refusal(rig):
     rig.nx_out.write_text(NX_FAIL)
@@ -2940,16 +2989,42 @@ def test_an_alert_hook_that_fails_is_called_again_after_the_run(rig):
     assert len(alerts(rig)) == 2, "delivered now"
 
 
-@pytest.mark.parametrize("body, sent", [
-    ("sys.exit(0)\n", True), ("sys.exit(1)\n", False), ("time.sleep(30)\n", False)])
-def test_only_a_hook_that_exits_0_in_time_has_delivered(rig, monkeypatch, body, sent):
+@linux_only
+def test_a_nightly_alert_that_reached_no_phone_is_said_in_its_line_and_not_sent_again(rig):
+    land_rig(rig)
+    ending_alert(rig, "sys.exit(3)")
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC="1", **RUN_ID_1)
+    assert out.returncode == 1
+    [line] = last_lines(rig)
+    assert " FAIL " in line and line.count("no phone alert went out") == 1, line
+    ended(rig, "exit-code", "1")
+    assert len(alerts(rig)) == 1 and last_lines(rig) == [line], "told once"
+
+
+def test_after_a_run_was_ended_an_alert_that_reached_no_phone_is_said_in_the_line(rig):
+    ending_alert(rig, "sys.exit(3)")
+    for _ in range(2):
+        ended(rig, "timeout", "TERM")
+        [line] = last_lines(rig)
+        assert "stopped at the time limit" in line and line.count("no phone alert went out") == 1, line
+        assert len(alerts(rig)) == 1, "told once"
+
+
+def runner_module(rig: Rig):
     spec = importlib.util.spec_from_file_location("apply_suites", rig.src / "tests" / "apply-suites.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("body, status", [
+    ("sys.exit(0)\n", 0), ("sys.exit(1)\n", 1), ("sys.exit(3)\n", 3), ("time.sleep(30)\n", None)])
+def test_the_hook_s_own_exit_is_told_and_one_that_is_late_has_none(rig, monkeypatch, body, status):
+    module = runner_module(rig)
     stub(rig.root / "cfg" / "dotfiles" / "alert", body)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(rig.root / "cfg"))
     monkeypatch.setattr(module, "ALERT_WAIT", 1)
-    assert module.alert_hook("x", wait=True) is sent
+    assert module.alert_status("x") == status
 
 
 @linux_only

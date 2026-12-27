@@ -405,6 +405,17 @@ def planted_post(e, *tail):
             (iso(T0 + 60), "base", "post-start", h, ""), *[(iso(t), "base", ev, h, d) for t, ev, d in tail])
 
 
+def test_status_shows_an_alert_that_reached_no_phone_beside_the_refusal(e):
+    src = e.repo()
+    h = e.head(src)
+    e.plant((iso(T0), "base", "start", h, ""), (iso(T0 + 30), "base", "refused", h, "test-x.sh"))
+    out = e.run("append", "--source", str(src), "base", "no-phone-alert", "no phone alert went out: x")
+    assert (out.returncode, out.stderr) == (0, "")
+    said = e.run().stdout
+    assert "refused > no-phone-alert" in said and "no-phone-alert: no phone alert went out: x" in said, said
+    assert status(e)["instances"]["base"]["state"] == "refused"
+
+
 def test_append_accepts_a_post_start_event(e):
     src = e.repo()
     out = e.run("append", "--source", str(src), "base", "post-start")

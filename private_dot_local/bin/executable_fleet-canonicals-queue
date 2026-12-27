@@ -5784,7 +5784,8 @@ def watch_snapshot(t: int, gap: float = SNAPSHOT_SIGHT_GAP):
 def finish_alert(started) -> None:
     """Wait for the hook watch_snapshot started, to its limit. One that fails is left to a later pass. So
     is one that does not finish, once it is ended with what it started: it may have sent, so an outage
-    may alert twice."""
+    may alert twice. An exit of 3 is told: no phone alert went out, and the hook tried the notice on this
+    machine's screen, which a later pass would only repeat."""
     if started is None:
         return
     proc, mark, deadline = started
@@ -5797,7 +5798,10 @@ def finish_alert(started) -> None:
         print(f"snapshot-watch: the alert hook did not finish in {ALERT_SECONDS}s and was ended", flush=True)
         write_mark(mark)
         return
-    if status:
+    if status == 3:
+        print("snapshot-watch: no phone alert went out; the alert hook tried the notice on this machine's screen",
+              flush=True)
+    elif status:
         print(f"snapshot-watch: the alert hook failed (exit {status})", flush=True)
         write_mark(mark)
 

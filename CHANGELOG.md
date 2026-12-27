@@ -30,6 +30,20 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (an alert that reached no phone is said in the logs; ACTION if your private layer has an alert hook)
+
+`~/.config/dotfiles/alert` may now exit 3: no phone alert went out, and the hook tried the notice on this
+machine's screen. Each caller then says so in its log, counts the alert as told and doesn't call the hook again:
+
+- the nightly run, at the end of its line in `~/.local/state/dotfiles/nightly-audit.last`;
+- a refused apply and a failed run after an apply, on a new `no-phone-alert` line that `apply-status` shows;
+- `fleet-canonicals resume-at`, and the request runner's report of a session snapshot that stopped.
+
+An exit of 0, or with any other status, means what it did.
+
+ACTION: if your hook ends with 0 although its push failed, let it exit 3 there. Apply this base first: an
+older one takes a 3 for a failure and calls the hook a second time.
+
 ## 2026-12-27 (the sandbox lock hides 6 more places; nothing to do)
 
 systemd 263 opened new sockets that any user can connect to. The sandbox lock now hides these from every

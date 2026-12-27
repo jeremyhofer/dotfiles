@@ -19,8 +19,8 @@ trim cannot lose a line). One line per event, seven tab-separated columns:
     1 time      UTC, ISO 8601 (2026-11-15T10:09:00Z)
     2 host      the short hostname
     3 instance  base | overlay
-    4 event     start | skipped | refused | deployed | post-start | post-pass | post-FAIL | dry-run |
-                by-hand | targeted
+    4 event     start | skipped | refused | deployed | post-start | post-pass | post-FAIL |
+                no-phone-alert | dry-run | by-hand | targeted
     5 head      the source checkout's short HEAD, `-dirty` appended when its working tree has
                 changes (what an apply deploys; an untracked sandbox placeholder, which holds no
                 work, is not a change, as for `land`), or `unknown` when git cannot say
@@ -32,7 +32,8 @@ why) and the apply goes ahead. `refused`: the suites failed or could not run, so
 the apply (detail names the suites and the report). `deployed`: chezmoi wrote the targets (the
 post-apply hook ran). `post-start`: the after-apply suite run began (before its first suite, so a
 run that is still going is told from one that died). `post-pass`, `post-FAIL`: that run's result
-(detail names the failing suites and the log). The private layer's hooks write only `start` and
+(detail names the failing suites and the log). `no-phone-alert`: the alert of a `refused` or a
+`post-FAIL` reached no phone; the alert hook exited 3 (detail repeats its message). The private layer's hooks write only `start` and
 `deployed`.
 
 HOOKS AND `--hook`. A hook passes --hook, and the tool then reads chezmoi's context from its own
@@ -120,8 +121,8 @@ import sys
 import time
 
 INSTANCES = ("base", "overlay")
-EVENTS = ("start", "skipped", "refused", "deployed", "post-start", "post-pass", "post-FAIL", "dry-run",
-          "by-hand", "targeted")
+EVENTS = ("start", "skipped", "refused", "deployed", "post-start", "post-pass", "post-FAIL",
+          "no-phone-alert", "dry-run", "by-hand", "targeted")
 IGNORED = ("dry-run", "by-hand", "targeted")
 
 # chezmoi's options that take their value as the next word (chezmoi 2.74, `chezmoi apply --help`,
@@ -649,7 +650,7 @@ def human(inst, v):
         out.append("         incomplete: started %ds ago with no deployed or refused after it (still"
                    " running, or aborted for another reason)" % v["age_seconds"])
     for e in v["events"]:
-        if e["event"] in ("refused", "skipped", "post-FAIL") and e["detail"]:
+        if e["event"] in ("refused", "skipped", "post-FAIL", "no-phone-alert") and e["detail"]:
             out.append("         %s: %s" % (e["event"], e["detail"]))
     if v["deployed_head"]:
         if v["source_ahead"]:

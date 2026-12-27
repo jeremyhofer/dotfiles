@@ -417,7 +417,8 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     now. While a stop on
                     everything is on, or the record of stops cannot be read, it starts no seat,
                     says so with the stop and the seats, by the alert hook too where the machine
-                    has one (~/.config/dotfiles/alert), and exits 1. It does not start them when
+                    has one (~/.config/dotfiles/alert), and exits 1. Where that hook exits 3, the
+                    log says that no phone alert went out. It does not start them when
                     the stop ends: `status` names them until they run. Where the fleet record cannot
                     be read, or this machine's name cannot be told, it says that it cannot tell
                     which seats wait, and names none.
@@ -709,7 +710,9 @@ instead, and `serve-requests`, run outside every sandbox, checks and runs it.
                     hook (~/.config/dotfiles/alert), else to the runner's log. The hook gets 30 s. A
                     run that fails or does not finish is tried again at the next pass, three tries in
                     all, then once an hour until one works; one that did not finish may have sent, so
-                    an outage may alert twice. A usable snapshot ends the outage. Two passes more than
+                    an outage may alert twice. A hook that exits 3 sent no phone alert and tried the
+                    notice on this machine's screen: the log says so, and it is not tried again
+                    for that outage. A usable snapshot ends the outage. Two passes more than
                     5 minutes apart (with --loop, more than the interval and 5 minutes) do not add up,
                     so a machine whose passes are that far apart reports nothing.
                     It refuses a request that is stale (10 min),

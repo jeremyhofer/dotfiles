@@ -196,7 +196,8 @@ without `--told-jeremy` stops counting:
 
 Under a stop on everything, or while the record of stops can't be read, `resume-at` starts no seat.
 It names the stop and the seats in its log, and by the alert hook (`~/.config/dotfiles/alert`) where
-the machine has one. `status` names those seats on a `resume-at HELD` line until they run. Ending the
+the machine has one. Where that hook exits 3, the log says that no phone alert went out.
+`status` names those seats on a `resume-at HELD` line until they run. Ending the
 stop starts nothing: start them with `fleet-canonicals up`.
 
 While the fleet record can't be read, or `hostname` can't tell the machine's name, `status` keeps
@@ -893,8 +894,9 @@ minutes ahead of the clock is not usable either. Once no pass saw a usable one f
 message goes out for the outage. So the pass that follows a wake sends nothing. It goes to the alert
 hook (`~/.config/dotfiles/alert`); without a hook the runner's log has the line.
 
-The hook runs beside the queue and is ended after 30 seconds. A run that exits non-zero, or does not
-finish, is a failed try. After three failed tries the hook is tried once an hour until it works. A run
+The hook runs beside the queue and is ended after 30 seconds. An exit of 3 means that no phone alert
+went out and that the hook tried the notice on this machine's screen. The log says so, and the outage
+counts as told. A run that exits with any other status but 0, or does not finish, is a failed try. After three failed tries the hook is tried once an hour until it works. A run
 that did not finish may have sent its message, so an outage may alert twice. The next usable snapshot
 ends the outage.
 

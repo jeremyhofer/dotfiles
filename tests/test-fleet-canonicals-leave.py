@@ -393,12 +393,12 @@ SEATS = ("alpha-canonical", "beta-canonical", "gamma-canonical")
 HELD = "resume-at HELD"
 
 
-def alert_hook(fleet):
-    """An alert hook of the fixture's own, which only writes down what it is given."""
+def alert_hook(fleet, status=0):
+    """An alert hook of the fixture's own, which only writes down what it is given and exits with STATUS."""
     hook = fleet.T / "xdg-config" / "dotfiles" / "alert"
     hook.parent.mkdir(parents=True, exist_ok=True)
     said = fleet.T / "alerted"
-    hook.write_text("#!/bin/sh\nprintf '%%s\\n' \"$1\" >> '%s'\n" % said)
+    hook.write_text("#!/bin/sh\nprintf '%%s\\n' \"$1\" >> '%s'\nexit %d\n" % (said, status))
     hook.chmod(0o755)
     return said
 
@@ -429,6 +429,16 @@ def test_resume_at_starts_no_seat_under_a_stop_on_everything(fleet):
     assert SEAT not in line and "alpha-canonical" in line, line
     fleet.fc("up", "--all")
     assert held_line(fleet) == ""
+
+
+@pytest.mark.parametrize("status, says", [(0, None), (1, "alert hook failed"), (3, "no phone alert went out")])
+def test_resume_at_says_what_became_of_its_alert(fleet, status, says):
+    said = alert_hook(fleet, status)
+    stop(fleet, ASKER, "start", "--covers", "all", "--why", "everything is wrong")
+    r = resume_at(fleet)
+    assert r.status != 0 and len(said.read_text().splitlines()) == 1, r
+    assert [t for t in ("alert hook failed", "no phone alert went out") if t in r.out] == ([says] if says else []), r
+    assert ("this machine's screen" in r.out) is (status == 3), r
 
 
 def test_resume_at_refuses_where_the_record_cannot_be_read(fleet):
