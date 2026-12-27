@@ -19,22 +19,25 @@ cat > "$hook" <<'HOOK'
 # when it has them; this is only the fallback.
 KEY_RE='-----BEGIN[ A-Z]*PRIVATE KEY-----'
 OVERLAY='{{ .overlayRepo }}'
-zero=0000000000000000000000000000000000000000
 block=0
-# Adds what `git grep` finds to $hits. Exit 1 is "no match"; above that git could not read the
-# commit, which is no clean answer, so the push is refused.
+# Adds what `git grep` finds to $hits. Exit 1 is "no match", and also a file that git could not read: then
+# it prints an `error:` line. That and any higher status is no clean answer, so the push is refused.
+# Other text beside a status of 0 or 1 is a warning.
 scan() {
-  found=$(git grep "$@"); rc=$?
-  if [ "$rc" -gt 1 ]; then
+  said=$(LC_ALL=C git grep "$@" 2>&1 >/dev/null); rc=$?
+  if [ "$rc" -gt 1 ] || printf '%s\n' "$said" | grep -Eq '^(error|fatal):'; then
+    printf '%s\n' "$said" >&2
     echo "pre-push BLOCKED: \`git grep\` failed (exit $rc) on $lref, so the push was not scanned." >&2
-    echo "  Git's own message is above. \`git fsck\` names what this clone lacks or has damaged." >&2
+    echo "  Git's own message is above. If this clone lacks an object, or has a damaged one, make a fresh" >&2
+    echo "  clone of the same remote in a new folder, leave this one as it is, and run here:" >&2
+    echo "    GIT_ALTERNATE_OBJECT_DIRECTORIES=<new folder>/.git/objects <your git push command>" >&2
     exit 1
   fi
-  hits="$hits
-$found"
+  [ "$rc" -eq 0 ] && hits="$hits
+$(git grep "$@" 2>/dev/null)"
 }
 while read -r lref lsha rref rsha; do
-  [ "$lsha" = "$zero" ] && continue
+  case $lsha in *[!0]*) ;; *) continue ;; esac     # all zeros: a deletion
   hits=
   scan -nIE -e "$KEY_RE" "$lsha"
   [ -n "$OVERLAY" ] && scan -nIF -e "$OVERLAY" "$lsha"

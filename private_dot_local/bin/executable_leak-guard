@@ -658,16 +658,53 @@ def walk(args, data):
     return p.stdout
 
 
-def lacks(sha):
-    """True when this clone has no object `sha`. `cat-file -e` exits 1 for that and says nothing;
-    any other failure (a damaged object) is not an absence."""
-    return run(["git", "cat-file", "-e", sha], quiet=True).returncode == 1
-
-
-def shown_remote(remote):
-    """The remote as a message may show it: a user name or a token inside a URL is left out."""
+def shown_address(where):
+    """A remote or an address as a message may show it, with no credential in it, and whether that text
+    can still be used in a command. In doubt about where a credential ends, none of it is shown."""
     import re
-    return re.sub(r"(://)[^/@]*@", r"\1", remote) or "<remote>"
+    m = re.match(r"([A-Za-z][A-Za-z0-9+.-]*)://([^/]*)(.*)$", where, re.S)
+    if m is None:
+        # A path, a remote's name, `user@host:path`; or a form that can hold a password: a helper's
+        # (`gcrypt::https://...`), or a colon somewhere before an "@".
+        if "::" in where or ":" in where.rpartition("@")[0]:
+            return "<the push address>", False
+        return where, True
+    scheme, host, rest = m.groups()
+    if "@" in rest or "?" in where or "#" in where:
+        return "<the push address>", False
+    user, at, host = host.rpartition("@")
+    keep = ""
+    if at and "ssh" in scheme.lower():
+        keep = user.split(":", 1)[0] + "@"      # an SSH login name, which the address needs
+    return "%s://%s%s%s" % (scheme, keep, host, rest), keep == user + at
+
+
+def quoted(word):
+    import shlex
+    return shlex.quote(word)
+
+
+def fetch_address(where):
+    """The address git asks when it is told to read from `where`, a remote's name or an address."""
+    out = lines_of(git_bytes(["ls-remote", "--get-url", "--", where], quiet=True, check=False))
+    return text(out[0]) if out else ""
+
+
+def swapping_setting(address):
+    """The setting that makes git ask another place than `address`, as git picks it (the longest
+    `insteadOf` value that the address starts with, the first one of equals), and where it is set, for
+    a message: no value and no credential is in it. "" when there is none."""
+    best, base, origin = "", "", ""
+    out = git_bytes(["config", "-z", "--show-origin", "--get-regexp", r"^url\..*\.insteadof$"],
+                    quiet=True, check=False).split(b"\0")
+    for place, entry in zip(out[0::2], out[1::2]):
+        key, _sep, value = text(entry).partition("\n")
+        if value and address.startswith(value) and len(value) > len(best):
+            best, base, origin = value, key[len("url."):-len(".insteadof")], text(place)
+    if not best:
+        return ""
+    shown = shown_address(base)[0]
+    return " (`url.%s.insteadOf`, set in %s)" % ("<hidden>" if shown.startswith("<") else shown, origin)
 
 
 def scan_revs(g, revs, bs, msg_label, verb="pushed", merges=False):
@@ -720,28 +757,73 @@ def scan_revs(g, revs, bs, msg_label, verb="pushed", merges=False):
     return hit
 
 
-def new_to_remote(where, lsha):
-    """The rev-list arguments for the commits of `lsha` that the remote is not known to hold: the tip
-    MINUS every commit the remote ALREADY holds (a "^<sha>" line per remote ref we can resolve
-    locally). Without this bound a new-branch push re-walks ALL shared history the remote already
-    has (e.g. the whole default branch) and re-flags content THIS push never introduced.
-    Fail-closed: if the remote is unreachable the exclude set is empty and we scan the full history
-    (over-scan, never under). `where` is the address git pushes to, since a remote can fetch from
-    another one, whose commits say nothing of what the destination holds. It is asked, and this clone's own remote-tracking refs are
-    not: they can still name history that was taken off the remote, to remove a leak for one."""
-    revs = [lsha]
-    ls = git_bytes(["ls-remote", "--", where], quiet=True, check=False)
-    shas = sorted(set(l.split(None, 1)[0] for l in lines_of(ls) if l.split()))
-    if shas:
-        # One cat-file for all of them, not one per sha: a sha this clone lacks (another
-        # machine pushed it) is "missing" and skipped, never an error.
-        chk = git_bytes(["cat-file", "--batch-check"], data=b"\n".join(shas) + b"\n",
-                        quiet=True, check=False)
-        for l in lines_of(chk):
-            parts = l.split()
-            if len(parts) >= 2 and parts[1] != b"missing":
-                revs.append("^" + text(parts[0]))
-    return revs
+class Destination(object):
+    """The place one push goes to: what it holds already, and how a message names it."""
+
+    def __init__(self, remote, dest_url):
+        self.address = dest_url or remote
+        # What to ask: the remote's name where git reads from the address it pushes to, which keeps that
+        # remote's own settings; else the address. "" when git would swap that for another one too.
+        self.ask = ""
+        for where in (remote, self.address):
+            if where and fetch_address(where) == self.address:
+                self.ask = where
+                break
+        self.shown, self.whole = shown_address(self.ask or self.address)
+        self.usable = not self.shown.startswith("<")
+
+    def new_commits(self, lsha):
+        """The rev-list arguments for the commits of `lsha` that the destination is not known to hold: the
+        tip MINUS every commit it ALREADY holds (a "^<sha>" line per ref there that we can resolve
+        locally). Without this bound a new-branch push re-walks ALL shared history the remote already
+        has (e.g. the whole default branch) and re-flags content THIS push never introduced.
+        Fail-closed: when the destination cannot be asked, nothing is left out and we scan the full
+        history (over-scan, never under). It is never asked through an address that git swaps for
+        another (`url.<base>.insteadOf`): what a mirror holds says nothing of what the destination does.
+        This clone's own remote-tracking refs are not used: they can still name history that was taken
+        off the remote, to remove a leak for one."""
+        revs = [lsha]
+        if not self.ask:
+            return revs
+        ls = git_bytes(["ls-remote", "--", self.ask], quiet=True, check=False)
+        shas = sorted(set(l.split(None, 1)[0] for l in lines_of(ls) if l.split()))
+        if shas:
+            # One cat-file for all of them, not one per sha: a sha this clone lacks (another
+            # machine pushed it) is "missing" and skipped, never an error.
+            chk = git_bytes(["cat-file", "--batch-check"], data=b"\n".join(shas) + b"\n",
+                            quiet=True, check=False)
+            for l in lines_of(chk):
+                parts = l.split()
+                if len(parts) >= 2 and parts[1] != b"missing":
+                    revs.append("^" + text(parts[0]))
+        return revs
+
+    def old_word_steps(self, rref, unread_tip):
+        """After a hit in a scan that new_commits bounded: what to do when the word is there already."""
+        if not self.ask:
+            err("leak-guard: a Git setting%s swaps the push address for another one, so the destination "
+                "was not asked what it holds, and the whole history was scanned. If a hit above is there "
+                "already: take that line out, push again, and put it back.\n"
+                % swapping_setting(self.address))
+        if unread_tip:
+            err("leak-guard: this clone could not read the commit that the remote has at %s, so every "
+                "commit the remote is not known to hold was scanned. If a hit above is already there, run "
+                "`git fetch %s%s %s` and push again: then only what the push adds is scanned.%s\n"
+                % (rref, "-- " if self.shown.startswith("-") else "",
+                   quoted(self.shown) if self.usable else self.shown, quoted(rref),
+                   "" if self.whole else " The address is shown without its user name and password: "
+                   "add them where the fetch needs them."))
+
+
+def borrow_steps(command):
+    """What to do when this clone lacks an object, or has a damaged one: git reads the good one from a
+    fresh clone for the length of one command, under the same hooks. Nothing in this clone changes."""
+    return ("  This clone lacks an object, or has a damaged one; `git fsck` names it. Leave this clone as "
+            "it is, and make a fresh, full clone of the same remote in a new folder. Then, here, run:\n"
+            "    GIT_ALTERNATE_OBJECT_DIRECTORIES=<new folder>/.git/objects %s\n"
+            "  Git then reads that object from the fresh clone. If this is refused in the same way, the "
+            "remote does not have it either: copy it from another clone or a backup, or make that commit "
+            "again. Afterwards, work in the fresh clone.\n" % command)
 
 
 def pre_push(g, remote, dest_url, stdin_data):
@@ -749,7 +831,7 @@ def pre_push(g, remote, dest_url, stdin_data):
     hit = False
     refused = False
     unread = False
-    name = shown_remote(remote or dest_url)
+    dest = None      # made at the first ref that needs it: an ordinary update asks nothing
     for rline in lines_of(stdin_data):
         f = text(rline).split(None, 3)
         f += [""] * (4 - len(f))
@@ -762,32 +844,27 @@ def pre_push(g, remote, dest_url, stdin_data):
         # Build the revision set as one arg per LINE (fed to rev-list/log via --stdin), so bounding
         # never depends on a shell splitting a big string:
         #  - update: the single "<old>..<new>" range;
-        #  - new branch (remote sha all-zero): new_to_remote;
-        #  - update whose old tip this clone lacks: git cannot walk that range, so new_to_remote
-        #    too. Asked only once the walk has failed, so an ordinary push starts no extra process.
-        what = "the push of %s" % lref
-        remedy = ("  This clone lacks an object, or has a damaged one. `git fetch --refetch %s` brings "
-                  "back what that remote holds; in a partial clone, name the remote it was cloned from. "
-                  "Then push again. `git fsck` names an object that is on no remote: copy it from "
-                  "another clone or a backup.\n" % name)
+        #  - new branch (remote sha all-zero): Destination.new_commits;
+        #  - update whose old tip this clone lacks: git cannot walk that range, so new_commits too.
+        #    Tried only once the walk has failed, so an ordinary push starts no extra process. A walk
+        #    that failed for another reason fails again there, and is refused.
         try:
-            if is_zero(rsha):
-                found_one = scan_revs(g, new_to_remote(dest_url or remote, lsha), bs, msg_label)
-            else:
+            unread_tip = False
+            if not is_zero(rsha):
                 try:
                     found_one = scan_revs(g, ["%s..%s" % (rsha, lsha)], bs, msg_label)
                 except WalkFailed as e:
-                    if e.call != "rev-list" or not lacks(rsha):
+                    if e.call != "rev-list":
                         raise
-                    found_one = scan_revs(g, new_to_remote(dest_url or remote, lsha), bs, msg_label)
-                    if found_one:
-                        err("leak-guard: this clone lacks the commit that %s has at %s, so every "
-                            "commit the remote is not known to hold was scanned. If a hit above is "
-                            "already there, run `git fetch %s %s` and push again: then only what "
-                            "the push adds is scanned.\n" % (name, rref, name, rref))
+                    unread_tip = True
+            if is_zero(rsha) or unread_tip:
+                dest = dest or Destination(remote, dest_url)
+                found_one = scan_revs(g, dest.new_commits(lsha), bs, msg_label)
+                if found_one:
+                    dest.old_word_steps(rref, unread_tip)
         except WalkFailed as e:
             # The other refs are still read, so that one report names everything there is to mend.
-            e.report(what, remedy)
+            e.report("the push of %s" % lref, borrow_steps("<your git push command>"))
             unread = True
             continue
         if found_one:
@@ -805,8 +882,8 @@ def range_scan(g, base, head, bs):
                         merges=True)
     except WalkFailed as e:
         e.report("%s..%s" % (base, head),
-                 "  Give a base and a head that this clone holds. If it holds both, an object is missing "
-                 "or damaged: `git fetch --refetch <remote>` brings back what the remote holds.\n")
+                 "  Give a base and a head that this clone holds. If it holds both:\n"
+                 + borrow_steps("leak-guard range %s %s" % (quoted(base), quoted(head))))
         raise Exit(1)
     return hit or refused
 

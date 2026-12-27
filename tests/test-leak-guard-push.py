@@ -196,15 +196,55 @@ class UnknownTip(Fixture):
                 self.assertIn("hush-term", p.stderr)
         self.assertEqual((self.tip(private), self.tip(remote)), (sha, theirs))
 
-    def test_a_token_in_an_address_is_never_printed(self):
+    def test_the_fetch_it_names_works_where_a_remote_pushes_elsewhere(self):
+        remote, mine, theirs = self.overtaken("an old hush-term")
+        sha = self.commit(mine, "f.txt", "clean")
+        first = os.path.join(self.tmp, "first.git")
+        self.git(self.tmp, "clone", "-q", "--bare", mine, first)
+        self.git(mine, "remote", "set-url", "origin", first)
+        for urls in ([remote], [first, remote]):
+            with self.subTest(urls=len(urls)):
+                self.git(remote, "update-ref", "refs/heads/main", theirs)
+                self.run_in(mine, "git", "config", "--unset-all", "remote.origin.pushurl")
+                for url in urls:
+                    self.git(mine, "config", "--add", "remote.origin.pushurl", url)
+                if len(urls) == 1:
+                    p = self.run_in(mine, "git", "push", "--force", "origin", "main")
+                    self.assertNotEqual(p.returncode, 0, p.stderr)
+                    self.assertIn("`git fetch %s refs/heads/main`" % remote, p.stderr)
+                    self.git(mine, "fetch", "-q", remote, "refs/heads/main")
+                p = self.run_in(mine, "git", "push", "--force", "origin", "main")
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(self.tip(remote), sha)
+
+    def test_no_credential_in_an_address_is_printed(self):
         _remote, mine, theirs = self.overtaken()
         sha = self.commit(mine, "f.txt", "has hush-term in it")
-        url = "https://user:made-up-token@public.example/x"
         refs = "refs/heads/main %s refs/heads/main %s\n" % (sha, theirs)
-        p = self.guard(mine, "pre-push", url, url, refs=refs)
-        self.assertEqual(p.returncode, 1, p.stderr)
-        self.assertIn("https://public.example/x", p.stderr)
-        self.assertNotIn("made-up-token", p.stderr)
+        for url, shown in (("https://user:made-up@public.example/x", "`git fetch https://public.example/x "),
+                           ("https://made-up@public.example/x", "`git fetch https://public.example/x "),
+                           ("https://user:a@made-up@public.example/x", "`git fetch https://public.example/x "),
+                           ("ssh://git:made-up@public.example/x", "`git fetch ssh://git@public.example/x "),
+                           ("ssh://git@public.example/x", "`git fetch ssh://git@public.example/x "),
+                           ("https://user:made-up/a@public.example/x", "`git fetch <the push address> "),
+                           ("https://public.example/x?token=made-up", "`git fetch <the push address> "),
+                           ("gcrypt::https://user:made-up@public.example/x", "`git fetch <the push address> "),
+                           ("user:made-up@public.example:x", "`git fetch <the push address> "),
+                           ("git@public.example:x", "`git fetch git@public.example:x ")):
+            with self.subTest(url=url):
+                p = self.guard(mine, "pre-push", url, url, refs=refs)
+                self.assertEqual(p.returncode, 1, p.stderr)
+                self.assertIn(shown, p.stderr)
+                self.assertNotIn("made-up", p.stderr)
+
+    def test_an_address_with_a_space_is_quoted(self):
+        remote, mine, _theirs = self.overtaken("an old hush-term")
+        spaced = os.path.join(self.tmp, "a remote.git")
+        os.rename(remote, spaced)
+        self.commit(mine, "f.txt", "clean")
+        p = self.run_in(mine, "git", "push", "--force", spaced, "main")
+        self.assertNotEqual(p.returncode, 0, p.stderr)
+        self.assertIn("`git fetch '%s' refs/heads/main`" % spaced, p.stderr)
 
     def test_a_remote_that_does_not_answer_means_the_whole_history(self):
         _remote, mine, theirs = self.overtaken("an old hush-term")
@@ -224,6 +264,96 @@ class UnknownTip(Fixture):
         self.assertNotEqual(p.returncode, 0, p.stderr)
         self.assertIn("g.txt", p.stderr)
         self.assertEqual(self.tip(remote), theirs)
+
+
+class Destination(Fixture):
+    """What the push goes to is asked what it holds, and never another place in its stead."""
+
+    def swapped(self, body):
+        """A mirror that holds `body`, and a public remote whose address git swaps for the mirror's."""
+        public, mirror = os.path.join(self.tmp, "public.git"), os.path.join(self.tmp, "mirror.git")
+        for path in (public, mirror):
+            self.git(self.tmp, "init", "-q", "--bare", "-b", "main", path)
+        mine = self.repo("mine")
+        self.commit(mine, "f.txt", body)
+        self.git(mine, "push", "-q", mirror, "main")
+        self.git(mine, "remote", "add", "origin", public)
+        self.git(mine, "config", "url.%s.insteadOf" % mirror, public)
+        self.guarded(mine)
+        return public, mirror, mine
+
+    def test_a_mirror_is_not_asked(self):
+        public, mirror, mine = self.swapped("has hush-term in it")
+        self.git(mine, "config", "url.%s.pushInsteadOf" % public, public)
+        self.git(mine, "config", "--add", "url.%s.pushInsteadOf" % public, "short:")
+        self.git(mine, "config", "remote.chained.url", "short:")
+        for remote in ("origin", "chained"):
+            with self.subTest(remote=remote):
+                p = self.run_in(mine, "git", "push", remote, "main:refs/heads/new")
+                self.assertNotEqual(p.returncode, 0, p.stderr)
+                self.assertIn("hush-term", p.stderr)
+                self.assertIn("`url.%s.insteadOf`, set in file:.git/config" % mirror, p.stderr)
+                self.assertEqual(self.git(public, "for-each-ref"), "")
+
+    def test_the_step_it_names_gets_a_clean_push_through(self):
+        public, mirror, mine = self.swapped("an old hush-term")
+        self.git(mine, "config", "url.%s.pushInsteadOf" % public, public)
+        self.git(public, "fetch", "-q", mine, "main:main")
+        sha = self.commit(mine, "g.txt", "clean")
+        p = self.run_in(mine, "git", "push", "origin", "main:refs/heads/new")
+        self.assertNotEqual(p.returncode, 0, p.stderr)
+        self.assertIn("`url.%s.insteadOf`, set in file:.git/config" % mirror, p.stderr)
+        self.git(mine, "config", "--unset", "url.%s.insteadOf" % mirror)
+        p = self.run_in(mine, "git", "push", "origin", "main:refs/heads/new")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.tip(public, "refs/heads/new"), sha)
+
+    def test_the_setting_it_names_is_the_one_git_uses_with_no_credential(self):
+        mine = self.repo("mine")
+        sha = self.commit(mine, "f.txt", "has hush-term in it")
+        self.git(mine, "config", "url.https://wrong.example/.insteadOf", "https://pub")
+        self.git(mine, "config", "url.https://user:made-up@right.example/.insteadOf", "https://public.example/")
+        self.git(mine, "config", "url.https://also-wrong.example/.insteadOf", "https://public")
+        url = "https://public.example/x"
+        p = self.guard(mine, "pre-push", url, url, refs="refs/heads/n %s refs/heads/n %s\n" % (sha, "0" * 40))
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("`url.https://right.example/.insteadOf`, set in file:", p.stderr)
+        self.assertNotIn("made-up", p.stderr)
+        self.git(mine, "config", "url.gcrypt::https://user:made-up@far.example/.insteadOf", url)
+        p = self.guard(mine, "pre-push", url, url, refs="refs/heads/n %s refs/heads/n %s\n" % (sha, "0" * 40))
+        self.assertIn("`url.<hidden>.insteadOf`", p.stderr)
+        self.assertNotIn("made-up", p.stderr)
+
+    def test_a_remotes_own_settings_are_used(self):
+        public = os.path.join(self.tmp, "public.git")
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", public)
+        mine = self.repo("mine")
+        self.commit(mine, "f.txt", "an old hush-term")
+        self.git(mine, "push", "-q", public, "main")
+        self.commit(mine, "g.txt", "clean")
+        used = os.path.join(self.tmp, "used")
+        self.script(os.path.join(self.tmp, "up"), '#!/bin/sh\n: >"%s"\nexec git-upload-pack "$@"\n' % used)
+        self.git(mine, "remote", "add", "origin", public)
+        self.git(mine, "config", "remote.origin.uploadpack", os.path.join(self.tmp, "up"))
+        self.guarded(mine)
+        p = self.run_in(mine, "git", "push", "origin", "main:refs/heads/new")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(os.path.exists(used))
+
+    def test_a_remote_named_like_an_option_is_asked_and_runs_nothing(self):
+        public = os.path.join(self.tmp, "public.git")
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", public)
+        mine = self.repo("mine")
+        old = self.commit(mine, "f.txt", "an old hush-term")
+        self.git(mine, "push", "-q", public, "main")
+        sha = self.commit(mine, "g.txt", "clean")
+        ran = os.path.join(self.tmp, "ran")
+        name = "--upload-pack=touch %s;" % ran
+        self.git(mine, "config", "remote.%s.url" % name, public)
+        self.assertNotEqual(old, sha)
+        p = self.guard(mine, "pre-push", name, public, refs="refs/heads/n %s refs/heads/n %s\n" % (sha, "0" * 40))
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.assertFalse(os.path.exists(ran))
 
 
 class UnreadableRange(Fixture):
@@ -254,24 +384,44 @@ class UnreadableRange(Fixture):
         self.refused(p, "rev-list")
         self.assertIn("git fsck", p.stderr)
 
-    def mended_by_its_step(self, sha):
-        """Drop an object that the remote still holds, and take the step that the refusal names."""
-        remote = os.path.join(self.tmp, "remote.git")
-        self.git(self.tmp, "clone", "-q", "--bare", self.mine, remote)
-        self.git(self.mine, "remote", "add", "origin", remote)
-        self.drop(self.mine, sha)
-        p = self.push()
-        self.assertEqual(p.returncode, 1, p.stderr)
-        self.assertIn("`git fetch --refetch origin`", p.stderr)
-        self.git(self.mine, "fetch", "-q", "--refetch", "origin")
-        p = self.push()
+    def mended_by_its_step(self, spec, kind, *command):
+        """In a copy of the clone, take away or damage an object that the remote still holds, on a branch
+        that a clone of one branch would not fetch, and take the step that the refusal names."""
+        sha = self.git(self.mine, "rev-parse", spec)
+        case = tempfile.mkdtemp(dir=self.tmp)
+        remote, fresh, broken = (os.path.join(case, n) for n in ("remote.git", "fresh", "broken"))
+        self.git(self.tmp, "clone", "-q", "--bare", "--no-local", self.mine, remote)
+        self.git(remote, "branch", "-m", "main", "elsewhere")
+        self.git(remote, "branch", "main", self.shas[0])
+        shutil.copytree(self.mine, broken)
+        self.git(broken, "remote", "add", "origin", remote)
+        self.drop(broken, sha)
+        if kind != "missing":
+            self.write(os.path.join(broken, ".git", "objects", sha[:2], sha[2:]),
+                       "junk" if kind == "damaged" else "")
+        p = self.run_in(broken, *command)
+        self.assertNotEqual(p.returncode, 0, p.stderr)
+        self.assertIn("GIT_ALTERNATE_OBJECT_DIRECTORIES=<new folder>/.git/objects", p.stderr)
+        self.git(self.tmp, "clone", "-q", "--no-local", remote, fresh)
+        p = self.run_in(broken, *command,
+                        env=dict(self.env, GIT_ALTERNATE_OBJECT_DIRECTORIES=fresh + "/.git/objects"))
         self.assertEqual(p.returncode, 0, p.stderr)
+        return remote
 
-    def test_the_step_it_names_mends_a_missing_commit(self):
-        self.mended_by_its_step(self.shas[1])
+    def test_the_step_it_names_mends_a_clone(self):
+        """A missing commit is not here: git's own look at the two tips stops that push before a hook runs."""
+        self.guarded(self.mine)
+        for kind in ("missing", "damaged", "empty"):
+            for spec in (self.shas[2] + ":f.txt", self.shas[2] + "^{tree}"):
+                with self.subTest(kind=kind, spec=spec):
+                    remote = self.mended_by_its_step(spec, kind, "git", "push", "origin", "main")
+                    self.assertEqual(self.tip(remote), self.shas[3])
 
-    def test_the_step_it_names_mends_a_missing_blob(self):
-        self.mended_by_its_step(self.git(self.mine, "rev-parse", self.shas[2] + ":f.txt"))
+    def test_the_step_it_names_mends_a_range(self):
+        for kind in ("missing", "damaged", "empty"):
+            with self.subTest(kind=kind):
+                self.mended_by_its_step(self.shas[1], kind, sys.executable, GUARD, "range", self.shas[0],
+                                        self.shas[3])
 
     def test_an_unreadable_ref_hides_no_finding_in_the_next(self):
         self.git(self.mine, "checkout", "-q", "--orphan", "side")
@@ -379,6 +529,54 @@ class FallbackHook(Fixture):
                            input="refs/heads/main %s refs/heads/main %s\n" % (sha, "0" * 40))
         self.assertEqual(p.returncode, 1, p.stderr)
         self.assertIn("`git grep` failed (exit 71)", p.stderr)
+
+    def test_a_file_that_cannot_be_searched_is_refused(self):
+        """`git grep` prints an error for it and exits 1, as it does for no match."""
+        sha = self.commit(self.mine, "k.txt", KEY_LINE)
+        self.drop(self.mine, self.git(self.mine, "rev-parse", "HEAD:k.txt"))
+        p = subprocess.run([os.path.join(self.hooks, "pre-push"), "origin", self.remote], cwd=self.mine,
+                           env=self.env, capture_output=True, text=True,
+                           input="refs/heads/main %s refs/heads/main %s\n" % (sha, "0" * 40))
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("`git grep` failed (exit 1)", p.stderr)
+
+    def test_a_warning_beside_a_clean_search_refuses_nothing(self):
+        self.commit(self.mine, "f.txt", "clean")
+        self.commit(self.mine, ".gitattributes", "!f.txt text\n*.x a*b")
+        sha = self.git(self.mine, "rev-parse", "HEAD")
+        self.git(self.mine, "branch", sha)
+        p = self.push(env=dict(self.env, GIT_TRACE="1"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.tip(self.remote), sha)
+
+    def test_the_step_it_names_ends_a_refusal(self):
+        self.commit(self.mine, "f.txt", "clean")
+        self.git(self.mine, "push", "-q", "--no-verify", self.remote, "main:elsewhere")
+        fresh = os.path.join(self.tmp, "fresh")
+        self.git(self.tmp, "clone", "-q", "--no-local", self.remote, fresh)
+        self.drop(self.mine, self.git(self.mine, "rev-parse", "HEAD:f.txt"))
+        p = self.push()
+        self.assertNotEqual(p.returncode, 0, p.stderr)
+        self.assertIn("GIT_ALTERNATE_OBJECT_DIRECTORIES=<new folder>/.git/objects", p.stderr)
+        p = self.push(env=dict(self.env, GIT_ALTERNATE_OBJECT_DIRECTORIES=fresh + "/.git/objects"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_a_finding_is_named_for_its_own_ref_only(self):
+        self.commit(self.mine, "k.txt", KEY_LINE)
+        self.git(self.mine, "checkout", "-q", "--orphan", "side")
+        self.git(self.mine, "rm", "-rqf", ".")
+        self.commit(self.mine, "f.txt", "clean")
+        p = self.run_in(self.mine, "git", "push", self.remote, "main:refs/heads/a", "side:refs/heads/b")
+        self.assertNotEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stderr.count("content leak:"), 1, p.stderr)
+        self.nothing_arrived()
+
+    def test_a_deletion_is_not_searched(self):
+        for zeros in ("0" * 40, "0" * 64):
+            p = subprocess.run([os.path.join(self.hooks, "pre-push"), "origin", self.remote], cwd=self.mine,
+                               env=self.env, capture_output=True, text=True,
+                               input="(delete) %s refs/heads/main %s\n" % (zeros, "1" * len(zeros)))
+            self.assertEqual((p.returncode, p.stderr), (0, ""))
 
 
 if __name__ == "__main__":

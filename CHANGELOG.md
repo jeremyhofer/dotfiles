@@ -38,9 +38,13 @@ Nothing to do after the apply. Two kinds of push that went out unscanned no long
   new branch is: every commit that the remote is not known to hold. If it names a word that is on the
   remote already, run the `git fetch` that the message gives, and push again. Then only what the push adds is scanned.
 - A push, or a `leak-guard range` (which `land check` runs), whose commits git cannot list or read is
-  refused. The message names the git call that failed, gives git's own words, and says what to run.
+  refused. The message names the git call that failed, and gives git's own words. Its step makes a fresh
+  clone, and lends that clone's objects to the same command in the old one.
+- For a new branch, the guard asks the place that the push goes to what it holds already. It used to ask
+  the place that the remote fetches from. When a Git setting (`url.<base>.insteadOf`) swaps the push
+  address for another one, neither is asked: the whole history is scanned. A refusal then names the setting.
 - The fallback push hook in the base's own clone never searched for private keys: git took the pattern for
-  an option, and the hook hid the error. It searches now, and refuses a push when the search itself fails.
+  an option, and the hook hid the error. It searches now, and refuses a push when git could not search a file.
   An older push from a clone with no `leak-guard` patterns was not searched for keys.
 
 ## 2026-12-26 (one request that cannot be judged holds only itself; nothing to do)
