@@ -45,7 +45,8 @@ commands:
 
 configuration (git config; nothing is committed):
   land.gate     the gate command, run by the shell in the repository root (required)
-  land.recheck  a command run like land.gate, for the checks whose answer depends on history
+  land.recheck  a command for the checks whose answer depends on history, run by the shell in the
+                repository root as land.gate is, but without waiting for the timing slot
                 (optional; see below)
   land.branch   the integration branch (default: main)
   land.merge    ff (default: fast-forward) or no-ff (a merge commit; its tree must equal HEAD's,
@@ -59,7 +60,8 @@ leak-guard is found on PATH, else beside land itself; $LAND_LEAK_CMD replaces th
 is refused again.
 
 A pass is kept by tree, so it still counts after an amend or a rebase that leaves the tree and gives
-new commit ids. A check that reads history can then answer otherwise. With land.recheck set,
+new commit ids. A check that reads history can then answer otherwise. `check` records the commit
+that HEAD was when the gate started, and says so when HEAD moved meanwhile. With land.recheck set,
 `merge` runs it when no recorded pass of this tree was made on HEAD itself, or the pass names no
 commit. It runs after everything else allows the merge. If it fails, nothing lands. If it passes,
 `merge` judges the tree and the branches again, then lands. It records nothing. `status` does not
@@ -184,10 +186,10 @@ class Repo:
             return "the recorded pass names no commit"
         return f"the recorded pass was made on another commit ({known[-1][:12]}) with the same tree"
 
-    def record(self, tree):
+    def record(self, tree, head):
+        """`head` is the commit the gate started on, which HEAD may no longer be."""
         os.makedirs(os.path.dirname(self.ledger), exist_ok=True)
         now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-        head = out(self.root, "rev-parse", "HEAD")
         with open(self.ledger, "a") as f:
             f.write(f"{tree} {now} {head}\n")
 
@@ -400,7 +402,8 @@ def cmd_check(repo):
     if leak:
         raise Refused(leak)
     wait_for_slot()
-    tree = repo.tree()
+    head = out(repo.root, "rev-parse", "HEAD")
+    tree = out(repo.root, "rev-parse", f"{head}^{{tree}}")
     print(f"land: running the gate on tree {tree[:12]}: {repo.gate}", flush=True)
     code = subprocess.run(repo.gate, shell=True, cwd=repo.root).returncode
     if code != 0:
@@ -411,7 +414,11 @@ def cmd_check(repo):
         raise Refused("the gate changed the working tree (generated or modified files), so the pass "
                       "is not about HEAD's tree and was not recorded. Make the gate leave the tree "
                       "clean, or commit what it produces, then run `land check` again.")
-    repo.record(tree)
+    repo.record(tree, head)
+    now = out(repo.root, "rev-parse", "HEAD")
+    if now != head:
+        print(f"land: HEAD moved while the gate ran. The pass is recorded on {head[:12]}, the commit it "
+              f"started on. HEAD ({now[:12]}) has the same tree, so the pass counts for it.")
     print(f"land: gate passed; tree {tree[:12]} recorded. Next: land")
     return 0
 
@@ -419,8 +426,8 @@ def cmd_check(repo):
 def plan(repo):
     """Returns (problems, info). No problems means merge would proceed."""
     problems = []
-    tree = repo.tree()
     head = out(repo.root, "rev-parse", "HEAD")
+    tree = out(repo.root, "rev-parse", f"{head}^{{tree}}")  # of that commit, should HEAD move now
     if git(repo.root, "rev-parse", "--verify", "-q", f"refs/heads/{repo.branch}", check=False).returncode:
         return [f"the integration branch '{repo.branch}' does not exist (set land.branch)"], {}
     tip = out(repo.root, "rev-parse", f"refs/heads/{repo.branch}")
@@ -501,6 +508,19 @@ def cmd_status(repo):
     return 0
 
 
+def recheck_failure(code):
+    """How land.recheck ended, and what to do then. A signal reaches here as -N from the shell
+    itself, or as 128+N from a command the shell ran."""
+    if code < 0 or code > 128:
+        return (f"was killed (signal {-code if code < 0 else code - 128})",
+                "Run `land` again, or `land check`.")
+    if code in (126, 127):
+        return f"could not be run (exit {code})", "Correct `git config land.recheck`, or run `land check`."
+    return (f"failed (exit {code})",
+            "If its output shows a finding, fix it and commit, then run `land check`. If it could not "
+            "run (an unknown subcommand, a full core queue), `land check` alone is enough.")
+
+
 def run_recheck(repo, head, why):
     """Run land.recheck for `merge`, then plan again: the command takes time, and it or another session
     can have changed the tree or a branch. Returns the new plan's info; raises Refused when nothing
@@ -508,13 +528,13 @@ def run_recheck(repo, head, why):
     print(f"land: {why}, so running land.recheck first: {repo.recheck}", flush=True)
     code = subprocess.run(repo.recheck, shell=True, cwd=repo.root).returncode
     if code != 0:
-        raise Refused(f"land.recheck failed (exit {code}) on {head[:12]}, so nothing was landed. It ran "
-                      f"because {why}, and a check that reads history can answer otherwise there. Fix "
-                      "what the command reports and commit it, run `land check` (a pass on the commit "
-                      "that lands needs no recheck), then `land`.")
-    if out(repo.root, "rev-parse", "HEAD") != head:
-        raise Refused("HEAD moved while land.recheck ran, so nothing was landed; run `land` again")
+        how, way = recheck_failure(code)
+        raise Refused(f"land.recheck {how} on {head[:12]}, so nothing was landed. It ran because {why}. "
+                      f"{way} A pass on the commit that lands needs no recheck.")
     problems, info = plan(repo)
+    # the commit this plan would land, which is read once: no later move can slip past
+    if info.get("head", head) != head:
+        raise Refused("HEAD moved while land.recheck ran, so nothing was landed; run `land` again")
     if problems:
         raise Refused("; ".join(problems))
     return info

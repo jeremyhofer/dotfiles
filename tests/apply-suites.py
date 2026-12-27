@@ -15,9 +15,9 @@
                                                DOTFILES_LAND_MACOS_JOB names, if any, then both tiers,
                                                cached, without the mutant tests: the landing gate
                                                (`land.gate`)
-    python3 tests/apply-suites.py recheck      the suites whose verdict depends on Git's history, uncached:
-                                               what `land` runs at a merge whose pass was made on
-                                               another commit (`land.recheck`)
+    python3 tests/apply-suites.py recheck      the changelog check, then the suites whose verdict depends
+                                               on Git's history, uncached: what `land` runs at a merge
+                                               whose pass was made on another commit (`land.recheck`)
     python3 tests/apply-suites.py nightly      every suite uncached with the mutant tests, then the
                                                input audit of every suite (Linux only), in a fresh
                                                clone of main (the user timer dotfiles-nightly-audit,
@@ -55,7 +55,8 @@ setup/publish-check runs `check --all`. Set the landing gate once per clone, fro
 publish remote too (`git config dotfiles.publishRemote <name>`) and fetch it once, or the gate's
 changelog check refuses. Set the recheck beside the gate:
 `git config land.recheck 'python3 tests/apply-suites.py recheck'`. A pass is kept by tree, so it
-outlives a reworded commit; `land` then runs `recheck` before it merges. It runs the suites Nx tags
+outlives a reworded commit; `land` then runs `recheck` before it merges. It runs the changelog
+check as `land` does (it judges each commit), then the suites Nx tags
 `judges:history` (those tools/nx/suites.js marks `byHistory`), and fails when Nx names none. A machine whose private layer supplies a macOS job names it in the same
 line, `git config land.gate 'DOTFILES_LAND_MACOS_JOB=<command> python3 tests/apply-suites.py land'`
 (LAND'S JOB ON ANOTHER SYSTEM, below).
@@ -1284,12 +1285,18 @@ def run_named(names: list) -> int:
 
 
 def recheck() -> int:
-    """`recheck`, what `land` runs for `land.recheck`: the suites tagged HISTORY_TAG, uncached. 1 when
-    one fails, or when Nx cannot name them, since a pass with nothing run would let the merge through."""
+    """`recheck`, what `land` runs for `land.recheck`: what `land` judges that reads history. That is
+    the changelog check, then the suites tagged HISTORY_TAG, uncached. 1 when one fails, or when Nx
+    cannot name them, since a pass with nothing run would let the merge through.
+
+    The rest of `land` stays out. Its other suites are cached by their files, so none may read
+    history. The macOS job runs those suites on another system, where history reads the same."""
     env = hook_env()
     try:
         prefix, node, env = select_node(env)
         require_install(prefix)
+        if not changelog_step(env, "recheck"):
+            return 1
         projects = tagged_projects(prefix, env, HISTORY_TAG)
         if not projects:
             say("recheck", f"Nx names no suite tagged {HISTORY_TAG}, so nothing ran.")
@@ -2328,7 +2335,17 @@ def macos_job(env: dict) -> int:
     return 0
 
 
-def changelog_check(env: dict) -> int:
+def changelog_step(env: dict, tag: str) -> bool:
+    """`land`'s and `recheck`'s changelog check, which judges each commit of the range: False when it
+    refuses. A job testing for a landing elsewhere (SUITE_SESSION_VAR) skips it."""
+    if env.get(SUITE_SESSION_VAR):
+        say(tag, f"changelog check skipped ({SUITE_SESSION_VAR} set): the machine that lands"
+            " runs it.")
+        return True
+    return changelog_check(env, tag) == 0
+
+
+def changelog_check(env: dict, tag: str) -> int:
     """`publish-check --changelog-only` on this tree; 0 when it passes or the tree has no
     publish-check."""
     tool = SRC / "setup" / "publish-check"
@@ -2337,7 +2354,7 @@ def changelog_check(env: dict) -> int:
     sys.stdout.flush()
     if subprocess.run(["sh", str(tool), "--changelog-only"], cwd=SRC, env=env).returncode == 0:
         return 0
-    say("land", "publish-check's changelog check did not pass (its lines above); no suite ran.")
+    say(tag, "publish-check's changelog check did not pass (its lines above); no suite ran.")
     return 1
 
 
@@ -2353,10 +2370,7 @@ def land() -> int:
     except Refused as e:
         say("land", f"{e}.")
         return 1
-    if env.get(SUITE_SESSION_VAR):
-        say("land", f"changelog check skipped ({SUITE_SESSION_VAR} set): the machine that lands"
-            " runs it.")
-    elif changelog_check(env) != 0:
+    if not changelog_step(env, "land"):
         return 1
     if macos_job(env) != 0:
         return 1

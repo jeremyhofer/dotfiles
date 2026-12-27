@@ -368,6 +368,122 @@ def test_what_changes_while_land_recheck_runs_is_judged_again(repo, tmp_path, th
     assert not (main / "a.txt").exists()
 
 
+# The gate rewords HEAD while it runs: another commit id, the same tree.
+REWORD_DURING = "git commit -q --amend -m reworded"
+
+
+def test_a_pass_is_recorded_on_the_commit_that_the_gate_started_on(repo, tmp_path):
+    main, feat = repo
+    ran = counted(main, tmp_path, "false")
+    git(main, "config", "land.gate", REWORD_DURING)
+    commit(feat, "a.txt")
+    judged = git(feat, "rev-parse", "HEAD")
+    r = land(feat, "check")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert git(feat, "rev-parse", "HEAD") != judged
+    assert ledger(main).read_text().split()[2] == judged
+    assert "HEAD moved" in r.stdout and judged[:12] in r.stdout, r.stdout
+    r = land(feat)
+    assert r.returncode == 1 and "land.recheck failed" in r.stderr, r.stdout + r.stderr
+    assert ran.exists()
+
+
+def test_check_says_nothing_of_a_move_when_head_stays(repo):
+    main, feat = repo
+    commit(feat, "a.txt")
+    r = land(feat, "check")
+    assert r.returncode == 0 and "HEAD moved" not in r.stdout + r.stderr, r.stdout
+
+
+def test_a_commit_made_as_merge_reads_head_again_does_not_land_unrechecked(repo, tmp_path, monkeypatch):
+    """Another session commits, with the same tree, just after land first reads HEAD following the
+    recheck. A stand-in git makes that moment."""
+    main, feat = repo
+    counted(main, tmp_path)
+    ran = tmp_path / "recheck-ran"
+    passed_then_amended(main, feat)
+    rechecked = git(feat, "rev-parse", "HEAD")
+    real = shutil.which("git")
+    moved = tmp_path / "moved"
+    stand_in = tmp_path / "bin" / "git"
+    stand_in.parent.mkdir()
+    stand_in.write_text(f"""#!/bin/sh
+if [ "$*" = "rev-parse HEAD" ] && [ -e '{ran}' ] && [ ! -e '{moved}' ]; then
+  : > '{moved}'
+  '{real}' "$@"
+  exec '{real}' commit -q --allow-empty -m late
+fi
+exec '{real}' "$@"
+""")
+    stand_in.chmod(0o755)
+    with monkeypatch.context() as m:
+        m.setenv("PATH", f"{stand_in.parent}{os.pathsep}{os.environ['PATH']}")
+        r = land(feat)
+    assert moved.exists(), "the moment never came"
+    late = git(feat, "rev-parse", "HEAD")
+    assert late != rechecked
+    assert subprocess.run(["git", "-C", str(main), "merge-base", "--is-ancestor", late, "main"]).returncode == 1, \
+        "the commit that no recheck saw landed: " + r.stdout + r.stderr
+
+
+# What the refusal says to do, by how the command ended.
+@pytest.mark.parametrize("then,code,said", [
+    ("exit 1", "exit 1", "fix it and commit"),
+    ("exit 2", "exit 2", "`land check` alone"),
+    ("exit 127", "exit 127", "git config land.recheck"),
+    ("exit 126", "exit 126", "git config land.recheck"),
+    ("no-such-command-here", "exit 127", "git config land.recheck"),
+    ("kill -9 $$", "signal 9", "`land` again"),
+    ("sh -c 'kill -15 $$'", "signal 15", "`land` again"),
+], ids=["finding", "usage", "not-found", "not-executable", "unknown", "killed", "child-killed"])
+def test_a_recheck_that_ends_badly_lands_nothing_and_says_what_to_do(repo, tmp_path, then, code, said):
+    main, feat = repo
+    counted(main, tmp_path, then)
+    passed_then_amended(main, feat)
+    before, passes = git(main, "rev-parse", "main"), ledger(main).read_text()
+    r = land(feat)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert git(main, "rev-parse", "main") == before
+    assert ledger(main).read_text() == passes
+    assert code in r.stderr and said in r.stderr and "nothing was landed" in r.stderr, r.stderr
+    assert "land check" in r.stderr, r.stderr
+
+
+def test_a_new_check_on_head_is_the_way_past_a_command_that_cannot_run(repo, tmp_path):
+    main, feat = repo
+    counted(main, tmp_path, "exit 2")
+    passed_then_amended(main, feat)
+    assert land(feat).returncode == 1
+    assert land(feat, "check").returncode == 0
+    r = land(feat)
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_recheck_records_no_pass(repo, tmp_path):
+    main, feat = repo
+    counted(main, tmp_path)
+    passed_then_amended(main, feat)
+    passes = ledger(main).read_text()
+    assert land(feat).returncode == 0
+    assert ledger(main).read_text() == passes
+
+
+def test_status_names_the_recheck_under_no_ff_too(repo, tmp_path):
+    main, feat = repo
+    git(main, "config", "land.merge", "no-ff")
+    counted(main, tmp_path, "false")
+    passed_then_amended(main, feat)
+    r = land(feat, "status")
+    assert r.returncode == 0 and "would run land.recheck first" in r.stdout, r.stdout
+    assert "by no-ff" in r.stdout, r.stdout
+
+
+def test_the_help_says_that_merge_does_not_wait_for_the_slot_before_the_recheck(repo):
+    main, feat = repo
+    said = " ".join(land(feat, "--help").stdout.split())
+    assert "without waiting for the timing slot" in said, said
+
+
 def slot_stub(tmp_path, rc, text, wait_rc=0):
     """A stand-in fleet-slot: `check` prints text and exits rc; `wait` exits wait_rc. Every call is
     logged, one line of arguments each, to the returned log, which the gate below also appends to,

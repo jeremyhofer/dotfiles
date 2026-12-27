@@ -2341,6 +2341,47 @@ def publish_land(rig: Rig):
     return rig.run("land", PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
 
 
+def publish_recheck(rig: Rig, **extra: str):
+    rig.slow_list.write_text(json.dumps(["suite-h"]))
+    return rig.run("recheck", PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin", **extra)
+
+
+def add_then_delete(rig: Rig) -> None:
+    """Two commits that together change no file: the tree of the second is the tree before both."""
+    commit_change(rig, "dot_brief", "x\n")
+    rig.git("rm", "-q", "dot_brief")
+    rig.git("commit", "-q", "-m", "delete dot_brief")
+
+
+def test_recheck_judges_each_commit_by_the_changelog_check_as_land_does(rig):
+    publish_rig(rig)
+    out = publish_recheck(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    tree = rig.git("rev-parse", "HEAD^{tree}")
+    add_then_delete(rig)
+    assert rig.git("rev-parse", "HEAD^{tree}") == tree
+    ran = len(rig.nx_calls())
+    out = publish_recheck(rig)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "dot_brief" in out.stdout
+    assert len(rig.nx_calls()) == ran, "refused before any suite, as land is"
+
+
+def test_recheck_leaves_the_changelog_check_to_the_machine_that_lands(rig):
+    publish_rig(rig)
+    add_then_delete(rig)
+    out = publish_recheck(rig, DOTFILES_SUITE_SESSION="job")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "changelog check skipped" in out.stderr, out.stderr
+
+
+def test_recheck_starts_no_macos_job(rig):
+    publish_rig(rig)
+    out = publish_recheck(rig, DOTFILES_LAND_MACOS_JOB=macos_job(rig))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert not (rig.rec / "job.calls").exists()
+
+
 def test_land_refuses_a_deployed_file_the_changelog_does_not_name(rig):
     publish_rig(rig)
     commit_change(rig, "dot_new", "x\n")

@@ -34,15 +34,18 @@ Entries are newest first.
 
 - `land` records a pass by the tree alone. A reworded or rebased commit with the same tree keeps it,
   though a check that reads history can then answer otherwise. A new Git setting, `land.recheck`,
-  names a command for such checks, run like `land.gate`. `land merge` runs it first when no pass of
-  the tree was made on the commit that lands, or the pass names no commit. A failure lands nothing.
-
-  `land status` says when it would run. Without the setting, `land` behaves as before.
-- This repository's command is `python3 tests/apply-suites.py recheck`: the suites whose verdict
-  depends on Git's history, uncached. To use it, set it once in the base's clone, from a terminal:
+  names a command for such checks. The shell runs it as it runs `land.gate`, but `land` doesn't wait
+  for the timing slot first. `land merge` runs it when no pass of the tree was made on the commit
+  that lands, or the pass names none. A failure lands nothing.
+- `land status` says when it would run. `land check` now records the commit that HEAD was when the
+  gate started. Without the setting, `land` otherwise behaves as before.
+- This repository's command is `python3 tests/apply-suites.py recheck`: the changelog check, then
+  the suites whose verdict depends on Git's history, uncached. To use it, set it once in the base's
+  clone, from a terminal:
   `git -C ~/.local/share/chezmoi config land.recheck 'python3 tests/apply-suites.py recheck'`.
-  Set it after the apply that brings the new `land`. A branch cut before this change has no
-  `recheck` command, so the recheck fails there until the branch is rebased.
+  Set it after the apply that brings the new `land`.
+- A branch cut before this change has no `recheck` command, so the recheck fails there. A new
+  `land check` on its HEAD is enough. It needs no rebase.
 
 ## 2026-12-27 (a first install merges a settings fragment that asks the fleet record; ACTION if your fragment calls `fleet-decl`)
 
