@@ -26,9 +26,19 @@ What is held:
 * a merge resolved with a marker left in is refused at push; a merge that only brings in a
   marker-shaped line already pushed on the other side is not;
 * a commit a remote already holds is not checked again, so an old one does not block every push;
-* git's own failure refuses (fail closed).
+* git's own failure refuses (fail closed);
+* Git's output is read as bytes: binary files that Git takes for text (made-up `.age` files), a
+  path, a commit subject and an error text that are not UTF-8 are no crash, under a UTF-8 and a C
+  locale, and a real marker beside them is still refused;
+* no line of `--check` is skipped, so a finding after one with no echoed line, or at a path holding
+  or ending in a newline, counts; a line Git only echoes that looks like a finding refuses too;
+* a branch name holding a Unicode space or line end does not hide its push, and a pre-push line
+  with fewer than four parts refuses; a source written with spaces is checked;
+* a ref name that is not UTF-8, a root commit and a branch pushed behind a deletion are checked; a
+  commit the remote's branch already holds is not, even with no tracking ref for it.
 """
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -217,6 +227,261 @@ def test_git_failure_refuses(env):
                        input="refs/heads/main " + "1" * 40 + " refs/heads/main " + "0" * 40 + "\n",
                        capture_output=True)
     assert p.returncode == 1 and "could not check" in p.stderr, p.stderr
+
+
+# Fixed: with it, `git diff --check` prints lines of the made-up files that are not UTF-8.
+SEED = 14
+AGE_FILES = 95
+
+
+def made_up_age(rng):
+    """Bytes shaped like an age file: its text first line, then binary, short enough that many hold
+    no NUL, so Git takes them for text."""
+    size = rng.randrange(100, 400)
+    return b"age-encryption.org/v1\n" + bytes(rng.getrandbits(8) for _ in range(size))
+
+
+def stage_age_files(e, w, rng):
+    for i in range(AGE_FILES):
+        (w / f"s{i:02}.age").write_bytes(made_up_age(rng))
+    run(e, w, "add", "-A")
+
+
+def not_utf8(data):
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+def check_output(e, w):
+    return subprocess.run(["git", "diff", "--cached", "--check"], cwd=w, env=e,
+                          capture_output=True).stdout
+
+
+def git_bytes(e, w, *args, data=None):
+    return subprocess.run(["git", *args], cwd=w, env=e, input=data, capture_output=True)
+
+
+@pytest.fixture(params=["C.UTF-8", "C"])
+def located(env, request):
+    tmp, e = env
+    e.update(LC_ALL=request.param)
+    return tmp, e
+
+
+def test_binary_files_commit_and_push(located):
+    tmp, e = located
+    w = repo(tmp, e)
+    rng = random.Random(SEED)
+    for round_ in range(4):
+        stage_age_files(e, w, rng)
+        assert any(not_utf8(line) for line in check_output(e, w).split(b"\n")), \
+            "the seed no longer makes `git diff --check` print a line that is not UTF-8"
+        p = git_bytes(e, w, "commit", "-qm", f"round {round_}")
+        assert p.returncode == 0, p.stderr.decode("utf-8", "replace")
+    p = git_bytes(e, w, "push", "-q", "origin", "main")
+    assert p.returncode == 0, p.stderr.decode("utf-8", "replace")
+
+
+def test_marker_beside_binary_files_refused_at_commit(located):
+    tmp, e = located
+    w = repo(tmp, e)
+    (w / "f.md").write_text(f"a\n{MID}\nc\n")
+    stage_age_files(e, w, random.Random(SEED))
+    p = git_bytes(e, w, "commit", "-qm", "m")
+    assert p.returncode != 0, "a staged marker line was committed"
+    assert b"  f.md:2\n" in p.stderr, p.stderr.decode("utf-8", "replace")
+
+
+def test_marker_beside_binary_files_refused_at_push(located):
+    tmp, e = located
+    w = repo(tmp, e)
+    (w / "f.md").write_text(f"a\n{MID}\nc\n")
+    stage_age_files(e, w, random.Random(SEED))
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    p = git_bytes(e, w, "push", "origin", "main")
+    assert p.returncode != 0, "a commit holding a marker line was pushed"
+    assert b"  f.md:2  in " in p.stderr and b"planted" in p.stderr, \
+        p.stderr.decode("utf-8", "replace")
+
+
+def test_path_that_is_not_utf8(located):
+    tmp, e = located
+    w = repo(tmp, e)
+    blob = git_bytes(e, w, "hash-object", "-w", "--stdin", data=(MID + "\n").encode())
+    # Through the index, since not every filesystem takes such a name.
+    info = b"100644 " + blob.stdout.strip() + b"\tx\xe9.txt\n"
+    assert git_bytes(e, w, "update-index", "--index-info", data=info).returncode == 0
+    p = git_bytes(e, w, "commit", "-qm", "m")
+    assert p.returncode != 0 and b"  x\\xe9.txt:1\n" in p.stderr, p.stderr
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    p = git_bytes(e, w, "push", "origin", "main")
+    assert p.returncode != 0 and b"x\\xe9.txt:1  in " in p.stderr, p.stderr
+
+
+def test_subject_that_is_not_utf8(located):
+    tmp, e = located
+    w = repo(tmp, e)
+    # Git rewrites a message that is not UTF-8 as it commits, but can print one in another encoding.
+    run(e, w, "config", "i18n.logOutputEncoding", "latin1")
+    stage(e, w, f"a\n{MID}\nc\n")
+    run(e, w, "commit", "-qm", "sujet d\u00e9j\u00e0 vu", "--no-verify")
+    p = git_bytes(e, w, "push", "origin", "main")
+    assert p.returncode != 0, "a commit holding a marker line was pushed"
+    assert b"f.md:2  in " in p.stderr and b"sujet d\\xe9j\\xe0 vu" in p.stderr, p.stderr
+
+
+@pytest.mark.parametrize("color", ["false", "always"])
+def test_an_echoed_line_that_looks_like_a_finding_is_refused(env, color):
+    """Known, and on the safe side: a line `--check` only echoes, under a whitespace finding, can
+    look like a marker finding and refuses. Skipping echoed lines let real markers through."""
+    tmp, e = env
+    w = repo(tmp, e)
+    run(e, w, "config", "color.diff", color)
+    # Each is a whitespace error (space before tab; a carriage return), so --check echoes it. The
+    # carriage return stays on its line, which therefore does not look like a finding.
+    (w / "s.age").write_bytes(b"age-encryption.org/v1\n \tx:1: leftover conflict marker\n"
+                              b"x:1: leftover conflict marker\r\n")
+    run(e, w, "add", "s.age")
+    assert check_output(e, w).count(b"leftover conflict marker") == 2, "nothing was echoed"
+    p = run(e, w, "commit", "-qm", "m", check=False)
+    assert p.returncode != 0 and "  + \tx:1\n" in p.stderr, p.stderr
+    assert "+x:1" not in p.stderr, p.stderr
+
+
+def test_a_finding_after_one_with_no_echoed_line_counts(env):
+    tmp, e = env
+    w = repo(tmp, e)
+    (w / ".gitattributes").write_text("* whitespace\n")
+    (w / "!a").write_text("x")
+    (w / "+b").write_text(MID + "\n")
+    run(e, w, "add", "-A")
+    assert b"!a:1: no newline at the end of file.\n+b:1: " in check_output(e, w), \
+        "git no longer prints the finding that has no echoed line: the case shows nothing"
+    p = run(e, w, "commit", "-qm", "m", check=False)
+    assert p.returncode != 0 and "  +b:1\n" in p.stderr, p.stderr
+
+
+@pytest.mark.parametrize("path, named", [
+    # The first line reads as a whitespace finding, the second as an echoed line.
+    (b"q:1: x.\n+b", "+b"),
+    (b"n\n", "(a path that ends in a newline)"),
+    (b"\n", "(a path that ends in a newline)"),
+], ids=["inside", "at-the-end", "alone"])
+def test_a_path_with_a_newline_does_not_hide_its_finding(env, path, named):
+    tmp, e = env
+    w = repo(tmp, e)
+    blob = git_bytes(e, w, "hash-object", "-w", "--stdin", data=(MID + "\n").encode())
+    info = b"100644 " + blob.stdout.strip() + b"\t" + path + b"\0"
+    assert git_bytes(e, w, "update-index", "-z", "--index-info", data=info).returncode == 0
+    p = run(e, w, "commit", "-qm", "m", check=False)
+    assert p.returncode != 0 and f"  {named}:1\n" in p.stderr, p.stderr
+
+
+def test_git_error_text_that_is_not_utf8(located):
+    tmp, e = located
+    e["GIT_DIR"] = os.fsdecode(b"/nonexistent-\xff")
+    p = subprocess.run([sys.executable, str(TOOL), "pre-push"], cwd=tmp, env=e,
+                       input=b"refs/heads/main " + b"1" * 40 + b" refs/heads/main " + b"0" * 40,
+                       capture_output=True)
+    assert p.returncode == 1 and b"could not check" in p.stderr, p.stderr
+    assert b"nonexistent-\\xff" in p.stderr, p.stderr
+
+
+@pytest.mark.parametrize("odd", ["\u00a0", "\u2028"], ids=["no-break-space", "line-separator"])
+def test_push_of_a_branch_named_with_a_unicode_space_is_checked(located, odd):
+    tmp, e = located
+    w = repo(tmp, e)
+    branch = f"one{odd}two"
+    run(e, w, "checkout", "-qb", branch)
+    stage(e, w, f"a\n{MID}\nc\n")
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    p = git_bytes(e, w, "push", "origin", branch)
+    assert p.returncode != 0, "a commit holding a marker line was pushed"
+    assert b"  f.md:2  in " in p.stderr, p.stderr.decode("utf-8", "replace")
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["marker", "clean"])
+def test_push_of_a_source_written_with_spaces_is_checked(env, marked):
+    tmp, e = env
+    w = repo(tmp, e)
+    stage(e, w, f"a\n{MID if marked else 'B'}\nc\n")
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    # Git hands the hook the source as typed, so the first field of its line holds spaces.
+    p = git_bytes(e, w, "push", "origin", "HEAD@{0 seconds ago}:refs/heads/x")
+    if marked:
+        assert p.returncode != 0, "a commit holding a marker line was pushed"
+        assert b"  f.md:2  in " in p.stderr, p.stderr.decode("utf-8", "replace")
+    else:
+        assert p.returncode == 0, p.stderr.decode("utf-8", "replace")
+
+
+@pytest.mark.parametrize("line", [b"refs/heads/main " + b"1" * 40 + b" refs/heads/main\n",
+                                  b"abc\n"], ids=["three-parts", "one-part"])
+def test_a_line_with_fewer_than_four_parts_refuses(env, line):
+    tmp, e = env
+    w = repo(tmp, e)
+    p = subprocess.run([sys.executable, str(TOOL), "pre-push"], cwd=w, env=e, input=line,
+                       capture_output=True)
+    assert p.returncode == 1 and b"could not check" in p.stderr, p.stderr
+
+
+ZEROS = "0" * 40
+
+
+def pre_push(e, w, *lines):
+    """The tool run on made-up pre-push lines, each (ref, local commit, remote commit)."""
+    data = b"".join(b"%s %s %s %s\n" % (ref, new.encode(), ref, old.encode())
+                    for ref, new, old in lines)
+    return subprocess.run([sys.executable, str(TOOL), "pre-push"], cwd=w, env=e, input=data,
+                          capture_output=True)
+
+
+def planted(e, w):
+    stage(e, w, f"a\n{MID}\nc\n")
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    return run(e, w, "rev-parse", "HEAD").stdout.strip()
+
+
+# Given as a line, not pushed: macOS can't store a branch under a name that is not UTF-8.
+@pytest.mark.parametrize("ref", [b"refs/heads/a\xffb", b"refs/heads/ab"], ids=["not-utf8", "plain"])
+@pytest.mark.parametrize("deletion_first", [True, False], ids=["behind-a-deletion", "alone"])
+def test_a_pushed_ref_is_checked(located, ref, deletion_first):
+    tmp, e = located
+    w = repo(tmp, e)
+    gone = [(b"refs/heads/old", ZEROS, "1" * 40)] if deletion_first else []
+    p = pre_push(e, w, *gone, (ref, planted(e, w), ZEROS))
+    assert p.returncode == 1 and b"  f.md:2  in " in p.stderr, p.stderr
+
+
+def test_a_root_commit_is_checked(env):
+    tmp, e = env
+    w = repo(tmp, e)
+    run(e, w, "checkout", "-q", "--orphan", "other")
+    p = pre_push(e, w, (b"refs/heads/other", planted(e, w), ZEROS))
+    assert p.returncode == 1 and b"  f.md:2  in " in p.stderr, p.stderr
+
+
+def test_a_commit_the_remote_branch_holds_is_not_rechecked_without_a_tracking_ref(env):
+    tmp, e = env
+    w = repo(tmp, e)
+    old = planted(e, w)
+    stage(e, w, "a\nc\n")
+    run(e, w, "commit", "-qm", "clean")
+    new = run(e, w, "rev-parse", "HEAD").stdout.strip()
+    assert pre_push(e, w, (b"refs/heads/main", new, ZEROS)).returncode == 1
+    p = pre_push(e, w, (b"refs/heads/main", new, old))
+    assert p.returncode == 0, p.stderr
+
+
+def test_a_failure_of_the_check_itself_refuses(env):
+    tmp, e = env
+    w = repo(tmp, e)
+    (w / ".git/index").write_bytes(b"not an index, and long enough to be read as one")
+    p = subprocess.run([sys.executable, str(TOOL), "pre-commit"], cwd=w, env=e, capture_output=True)
+    assert p.returncode == 1 and b"could not check" in p.stderr, p.stderr
 
 
 if __name__ == "__main__":

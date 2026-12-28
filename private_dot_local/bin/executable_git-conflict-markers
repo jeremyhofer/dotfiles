@@ -30,7 +30,16 @@ merges, a setext heading of exactly seven `=`) gives its path a longer marker si
 `--no-verify` skips both, as it does every hook.
 
 It REFUSES when git itself fails (a status other than 0 or 2 from `--check`): a check that did not
-run must not read as a pass. Python 3.9 or later, standard library only; it runs through
+run must not read as a pass.
+
+BYTES. Git's output is read as bytes and split at newlines only: paths, file content and commit
+subjects need not be UTF-8 (an age-encrypted file that holds no NUL is text to Git). A byte that
+does not decode prints as `\\xNN`. No line of the output is skipped: a line Git only echoes, under a
+whitespace finding, can look like a marker finding and refuses. That false refusal is rare, and no
+rule that skips echoes is safe: some findings echo nothing, and a path may hold a newline. Of such a
+path only the part after its last newline is named.
+
+Python 3.9 or later, standard library only; it runs through
 hook-launcher, like the other basic Python tools the global hooks run.
 """
 from __future__ import annotations
@@ -39,43 +48,48 @@ import re
 import subprocess
 import sys
 
-FINDING = re.compile(r"^(?P<path>.+):(?P<line>\d+): leftover conflict marker$")
+# The path may be empty here: one that ends in a newline leaves its finding's last line starting at
+# the colon.
+FINDING = re.compile(rb"(?P<path>.*):(?P<line>\d+): leftover conflict marker\Z")
 ZERO = re.compile(r"^0+$")
 NAME = "git-conflict-markers"
+NEWLINE_PATH = b"(a path that ends in a newline)"
 
 
 class GitFailed(Exception):
     pass
 
 
-def git(*args: str, ok: tuple = (0,)) -> str:
-    p = subprocess.run(["git", *args], capture_output=True, text=True)
+def text(raw: bytes) -> str:
+    """Git's bytes as text: what is not UTF-8 shows as `\\xNN`. Control characters stay raw."""
+    return raw.decode("utf-8", "backslashreplace")
+
+
+def git(*args: str, ok: tuple = (0,), data: bytes = b"") -> bytes:
+    p = subprocess.run(["git", *args], input=data, capture_output=True)
     if p.returncode not in ok:
-        raise GitFailed(f"git {' '.join(args)} exited {p.returncode}: {p.stderr.strip()}")
+        raise GitFailed(f"git {' '.join(args)} exited {p.returncode}: {text(p.stderr.strip())}")
     return p.stdout
 
 
-def markers(*diff_args: str) -> list[tuple[str, int]]:
+def markers(*diff_args: str) -> list[tuple[bytes, int]]:
     """(path, line) of each conflict-marker line `git diff --check <diff_args>` reports."""
-    out = git("diff", "--check", *diff_args, ok=(0, 2))
+    # --no-color: a `color.diff=always` would put escape codes into the output read here.
+    out = git("diff", "--check", "--no-color", *diff_args, ok=(0, 2))
     found = []
-    for line in out.splitlines():
+    for line in out.split(b"\n"):
         m = FINDING.match(line)
         if m:
-            found.append((m.group("path"), int(m.group("line"))))
+            found.append((m.group("path") or NEWLINE_PATH, int(m.group("line"))))
     return found
 
 
 def empty_tree() -> str:
-    p = subprocess.run(["git", "hash-object", "-t", "tree", "--stdin"], input="",
-                       capture_output=True, text=True)
-    if p.returncode != 0:
-        raise GitFailed(f"git hash-object exited {p.returncode}: {p.stderr.strip()}")
-    return p.stdout.strip()
+    return text(git("hash-object", "-t", "tree", "--stdin")).strip()
 
 
-def commit_markers(sha: str) -> list[tuple[str, int]]:
-    parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
+def commit_markers(sha: str) -> list[tuple[bytes, int]]:
+    parents = text(git("rev-list", "--parents", "-n", "1", sha)).split()[1:]
     if not parents:
         return markers(empty_tree(), sha)
     if len(parents) == 1:
@@ -88,10 +102,18 @@ def commit_markers(sha: str) -> list[tuple[str, int]]:
 
 def pushed_commits(stdin_text: str) -> list[str]:
     seen: list[str] = []
-    for line in stdin_text.splitlines():
-        parts = line.split()
-        if len(parts) != 4:
+    # Git ends a line with a newline and separates its fields with a space. A ref name may hold a
+    # Unicode space or line end (U+00A0, U+2028), so `splitlines()` or a bare `split()` would break
+    # its line apart.
+    # The first field is the source as typed (`HEAD@{1 second ago}`) and may hold spaces; the other
+    # three hold none, so each line is split from the right. It can hold a newline too: its
+    # push may then be refused though it is clean, and hides no marker.
+    for line in stdin_text.split("\n"):
+        if not line:
             continue
+        parts = line.rsplit(" ", 3)
+        if len(parts) < 4:
+            raise GitFailed(f"a pre-push line has fewer than four parts: {line!r}")
         _local_ref, local_sha, _remote_ref, remote_sha = parts
         if ZERO.match(local_sha):
             continue  # a deletion pushes no commit
@@ -101,7 +123,7 @@ def pushed_commits(stdin_text: str) -> list[str]:
                                  capture_output=True)
             if has.returncode == 0:
                 args.append(remote_sha)
-        for sha in git(*args).split():
+        for sha in text(git(*args)).split():
             if sha not in seen:
                 seen.append(sha)
     return seen
@@ -123,12 +145,13 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         if argv[0] == "pre-commit":
-            found = [f"{p}:{n}" for p, n in markers("--cached")]
+            found = [f"{text(p)}:{n}" for p, n in markers("--cached")]
             return refuse("the staged change", found) if found else 0
         found = []
-        for sha in pushed_commits(sys.stdin.read()):
-            subject = git("log", "-1", "--format=%h %s", sha).strip()
-            found += [f"{p}:{n}  in {subject}" for p, n in commit_markers(sha)]
+        # A ref name need not be UTF-8 either.
+        for sha in pushed_commits(text(sys.stdin.buffer.read())):
+            subject = text(git("log", "-1", "--format=%h %s", sha).strip())
+            found += [f"{text(p)}:{n}  in {subject}" for p, n in commit_markers(sha)]
         return refuse("a commit being pushed", found) if found else 0
     except GitFailed as e:
         print(f"{NAME}: could not check for conflict markers, so refused: {e}", file=sys.stderr)
