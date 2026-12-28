@@ -30,6 +30,14 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (the brightness keys run `brightnessctl`; ACTION before the apply)
+
+**ACTION:** the sway and i3 brightness keys now run `brightnessctl` in place of `light`.
+
+1. Install `brightnessctl` before the apply. Without it, the keys do nothing.
+2. Reload the window manager after the apply.
+3. Then `light` may be removed.
+
 ## 2026-12-27 (a first install merges a settings fragment that asks the fleet record; ACTION if your fragment calls `fleet-decl`)
 
 - **A first install left the private layer's Claude settings out, its denies too, where the fragment asks
