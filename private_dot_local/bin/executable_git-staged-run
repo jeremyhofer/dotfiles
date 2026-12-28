@@ -31,9 +31,10 @@
 # asked one at a time, as before.
 #
 # NO UNSTAGED EDIT IS DROPPED UNSEEN. The copy is removed only when every edit is known to be back: a git
-# call that fails, is cut off or gives no usable answer counts as "not back". From the first copy on,
+# call that fails, is cut off or gives no usable answer is never read as "back". The copy then stays,
+# unless a later call puts the edits back. From the first copy to the last check,
 # a signal (HUP, INT, TERM) is held: the command is not started or is left to end, the edits are put
-# back and the exit is 1. The git calls that copy, set aside and put back run in a session of their
+# back and the exit is not 0. The git calls that copy, set aside and put back run in a session of their
 # own, so a signal to the tool's process group (Ctrl-C, a tool timeout) does not cut them off in the
 # middle of a file.
 from __future__ import annotations
@@ -56,8 +57,10 @@ changes meanwhile, the command runs once more on the new staged state.
 
   exit  the command's own status (of its second run, if there was one); 1 if the edits could not
         be put back (the copy is kept and named); 1 if they could not be copied or set aside, in
-        which case the command did not run; 1 if what is staged changed again in the second run;
-        never 0 if a signal came (HUP, INT, TERM).
+        which case the command did not run; 1 if what is staged changed again in the second run.
+        A HUP, INT or TERM is held from the first copy of unstaged edits: one that comes between then
+        and the last check makes the exit not 0. One that comes after that check can leave the exit at
+        0. So can one that the caller ignores (HUP under nohup), when it comes before any copy.
 
 WHY. A commit gate reads files from disk, but a commit is made from the index. Whenever a staged
 file has further edits on disk, the gate judges the wrong version, and passes or refuses a commit
@@ -104,27 +107,29 @@ WHAT THIS CANNOT SEE.
   - An edit made on disk during a run, before the command reads that file. The command then judges
     the edit, and not what is staged.
   - A change that another session makes to a file during the run, when git is killed with SIGKILL
-    while it puts your edits back into that file. git removes a file before it writes it, and the
-    copy holds your edits, not that change.
+    or SIGTERM while it puts your edits back into that file. git removes a file before it writes it,
+    and the copy holds your edits, not that change.
   - A write by another session to a file at the instant git rewrites it, to set your edits aside or
     put them back. No copy may hold that write.
 
 THE COPY. Before anything changes, the patch is written as unstaged.patch in a commit under
 refs/git-staged-run/<time>-<unique end>; if it cannot be written, nothing is changed and the command
-does not run. The ref is removed when every edit is known to be back and no change was undone. A
-conflict, a git call that fails or a killed run leaves it, and nothing removes it later.
+does not run. The ref is removed when every edit is known to be back and no change was undone. It
+stays after a conflict, after a killed run, and wherever an edit is not known to be back. Nothing
+removes it later.
 
-A KILLED RUN prints nothing (SIGKILL cannot be caught, as at the end of a tool's timeout). Each edit
-is then on disk or in a copy. To find a copy and put it back:
+A KILLED RUN prints nothing: SIGKILL cannot be caught (the end of a tool's timeout), and SIGQUIT is
+not caught (Ctrl-\ in a terminal). Each edit is then on disk or in a copy. To find a copy and put it
+back, from any folder of the repository:
   git for-each-ref refs/git-staged-run
   git show REF:unstaged.patch          the edits that were set aside
   git diff                             what is on disk now
-  git show REF:unstaged.patch | git apply --include=FILE
+  git show REF:unstaged.patch | git -C "$(git rev-parse --show-toplevel)" apply --include=FILE
                                        for each FILE whose edits are not on disk
   git show REF:rewrite.patch           if there is one: a change that was undone
   git update-ref -d REF                when nothing in it is missing
-If a file is gone or half written, `git checkout -- FILE` first writes it as staged; that discards
-what is on disk there.
+FILE is the path from the top of the repository, as `git diff` shows it. If a file is gone or half
+written, `git checkout -- :/FILE` first writes it as staged; that discards what is on disk there.
 
 The copy holds your unstaged edits, and after a conflict the undone change, so it can hold text
 nobody reviewed (a password typed into a file, say). A plain push does not send it;
@@ -133,10 +138,12 @@ nobody reviewed (a password typed into a file, say). A plain push does not send 
 A CONFLICT. A file may change while the command runs, by the command or by another session working
 in the same tree. If the patch then will not go back, ONLY the files that conflict are undone: their
 change is added to the copy as rewrite.patch and reversed off, then the edits are applied. Every
-other change made meanwhile stays on disk. The message names each file undone and prints the
+other change made meanwhile stays on disk. The message names the files undone and prints the
 commands that show the copy, put the undone change back and delete the ref. A file that cannot be
-put back is named, and its edits stay in the copy. A change that was undone is named and kept even
-when it is the same text as your edit. A command that writes the same text on every run, into a file
+put back is named, and its edits stay in the copy. A change that was undone is kept even when it is
+the same text as your edit. The files named are those that had changed when the change was first
+read. A file that another session writes while it is being read can be undone without being named,
+and the printed commands then leave it out: read rewrite.patch whole. A command that writes the same text on every run, into a file
 with that text unstaged, leaves a copy and a message each time.
 
 Everything here writes the working tree only, never the index. `git apply --3way` is not used: it

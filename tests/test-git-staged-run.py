@@ -33,6 +33,7 @@ reaches the tool's process group or one git child, at any of the tool's git laun
 import contextlib
 import os
 import random
+import re
 import signal
 import sys
 import subprocess
@@ -958,6 +959,86 @@ def test_a_command_that_cannot_be_reported_still_gets_the_edits_back(rig):
     assert c.read_text() == TEN + "mine-c\n" and kept(rig) == []
 
 
+def test_a_put_back_that_fails_although_its_check_passes_keeps_the_copy(rig):
+    c, d = two_edits(rig)
+    rig.gate("exit 0")
+    clean = dict(rig.env)
+    # Every `git apply` that writes the edits back fails; --numstat, --check and --reverse answer.
+    shim_git(rig, '''case " $* " in
+  *" --numstat "* | *" --check "* | *" --reverse "*) ;;
+  " apply "*) exit 1 ;;
+esac''')
+    not_back(rig, rig.direct())
+    assert "\n    c.txt\n" in rig.out and "\n    d.txt\n" in rig.out
+    rig.env = clean
+    r = sh(rig, printed(rig, "Put it back:"))
+    assert r.returncode == 0, r.stderr
+    assert c.read_text() == TEN + "mine-c\n" and d.read_text() == TEN + "mine-d\n"
+
+
+# The listing of names is itself a `diff`, so the change's pattern has to step over it.
+@pytest.mark.parametrize("call", ['*" --name-only "*', '*" --name-only "*) ;; *" --literal-pathspecs diff "*'],
+                         ids=["the names", "the change"])
+def test_a_change_that_cannot_be_read_is_left_on_disk_and_said(rig, call):
+    # The call answers in full and then fails, so only its status says that the answer is not whole.
+    c, _ = two_edits(rig)
+    rig.gate("echo theirs >> c.txt")
+    shim_git(rig, f'''case " $* " in {call}) "$REAL" "$@"; exit 1 ;; esac''')
+    not_back(rig, rig.direct())
+    assert "could not read what changed" in rig.out
+    assert c.read_text() == TEN + "theirs\n"
+    [ref] = kept(rig)
+    assert rig.git("show", f"{ref}:rewrite.patch").returncode != 0
+
+
+def test_a_copy_that_git_cannot_delete_is_said(rig):
+    rig.git("config", "core.logAllRefUpdates", "always")     # so git deletes the ref, not an unlink
+    c, _ = two_edits(rig)
+    rig.gate("exit 0")
+    shim_git(rig, '''case " $* " in " update-ref -d "*) exit 1 ;; esac''')
+    assert rig.direct() == 0, rig.out
+    [ref] = kept(rig)
+    assert f"could not delete {ref}" in rig.out
+    assert c.read_text() == TEN + "mine-c\n"
+
+
+# Each git call names itself, then sends WINCH to the tool's process group and notes whether it got
+# the signal itself. The tool and its command ignore WINCH, so nothing else changes.
+LOG_GROUP = '''call="$*"
+trap 'echo "$call" >> "{tmp}/reached"' WINCH
+echo "$call" >> "{tmp}/calls"
+kill -WINCH -- -$PPID'''
+
+# What a signal to the group may cut off: the calls that only read, before the first copy and in the
+# last check. Everything that copies, sets aside, puts back or deletes is out of its reach.
+ONLY_READ = ["rev-parse", "ls-files", "diff", "rev-parse", "ls-files"]
+
+
+@pytest.mark.parametrize("case, fail, away", [
+    ("a conflict", "", {"fast-import": 2, "apply": 7, "diff": 2}),
+    ("a put-back that fails", 'case " $* " in *" --numstat "* | *" --check "* | *" --reverse "*) ;; '
+                              '" apply "*) exit 1 ;; esac', {"fast-import": 1, "apply": 9}),
+    ("a ref that git deletes", "", {"fast-import": 1, "apply": 2, "update-ref": 1}),
+    ("edits that cannot be set aside", 'case " $* " in " apply "*" --reverse "*) exit 1 ;; esac',
+     {"fast-import": 1, "apply": 1, "diff": 1, "update-ref": 1}),
+], ids=["conflict", "put-back fails", "git deletes the ref", "not set aside"])
+def test_a_signal_to_the_group_reaches_no_git_call_that_writes(rig, case, fail, away):
+    if "update-ref" in away:
+        rig.git("config", "core.logAllRefUpdates", "always")
+    two_edits(rig)
+    rig.gate("echo theirs >> c.txt" if case == "a conflict" else "exit 0")
+    shim_git(rig, LOG_GROUP.format(tmp=rig.tmp) + "\n" + fail)
+    finish(rig, start(rig))
+
+    def verbs(name):
+        return [next(w for w in line.split() if not w.startswith("--literal"))
+                for line in (rig.tmp / name).read_text().splitlines()]
+    reached, calls = verbs("reached"), verbs("calls")
+    last = [] if case == "edits that cannot be set aside" else ONLY_READ[3:]
+    assert reached == ONLY_READ[:3] + last, ((rig.tmp / "reached").read_text(), rig.out)
+    assert {v: calls.count(v) - reached.count(v) for v in set(calls) if calls.count(v) > reached.count(v)} == away
+
+
 # --- signals ---------------------------------------------------------------------------------------
 @pytest.mark.parametrize("sig", ["HUP", "INT", "TERM"])
 @pytest.mark.parametrize("n", [2, 3], ids=["last check", "last check of two runs"])
@@ -1085,6 +1166,40 @@ def test_a_signal_to_the_group_while_the_gate_runs(rig, sig):
         assert rc == 1 and refs == [] and c.read_text() == TEN + "mine-c\n"
 
 
+def help_text(rig):
+    return subprocess.run(["git-staged-run", "--help"], env=rig.env, capture_output=True, text=True).stdout
+
+
+def test_the_help_commands_after_a_kill_work_from_a_subfolder(rig):
+    c, s = seed(rig, "c.txt"), seed(rig, "sub/s.txt")
+    c.write_text(TEN + "mine-c\n")
+    s.write_text(TEN + "mine-s\n")
+    (rig.repo / "sub" / "c.txt").write_text("another file of the same name\n")
+    rig.git("add", "sub/c.txt")
+    (rig.repo / "sub" / "c.txt").write_text("its own edit\n")
+    rig.gate("kill -KILL 0")
+    assert finish(rig, start(rig)) == -9
+    [ref] = [r for r in kept(rig)]
+    assert c.read_text() == TEN and s.read_text() == TEN
+    lines = [x.strip() for x in help_text(rig).splitlines()]
+    [apply] = [x for x in lines if x.startswith("git show REF:unstaged.patch |")]
+    [checkout] = re.findall(r"`(git checkout [^`]*FILE)`", help_text(rig))
+
+    def run(command, name):
+        r = subprocess.run(["sh", "-c", command.replace("REF", ref).replace("FILE", name)], cwd=rig.repo / "sub",
+                           env=rig.env, capture_output=True, text=True)
+        assert r.returncode == 0, (command, r.stderr)
+
+    for name in ("c.txt", "sub/s.txt", "sub/c.txt"):
+        run(apply, name)
+    assert c.read_text() == TEN + "mine-c\n" and s.read_text() == TEN + "mine-s\n"
+    assert (rig.repo / "sub" / "c.txt").read_text() == "its own edit\n"
+    c.unlink()      # "if a file is gone or half written"
+    run(checkout, "c.txt")
+    assert c.read_text() == TEN
+    assert (rig.repo / "sub" / "c.txt").read_text() == "its own edit\n"
+
+
 # --- an announced file that is on disk -------------------------------------------------------------
 def announced(rig):
     (rig.repo / "e.txt").write_text("announced\n")
@@ -1161,9 +1276,13 @@ def test_help_says_only_what_the_tool_does(rig):
                                   text=True).stdout.split())
     assert "no copy stays and none is named" not in out and "git holds the index lock" not in out
     assert "A command that writes the same text on every run" in out
-    assert "With the file on disk" in out and "never 0 if a signal came" in out
+    assert "With the file on disk" in out and "never 0 if a signal came" not in out
+    assert "A HUP, INT or TERM is held from the first copy" in out and "can leave the exit at 0" in out
     assert "git for-each-ref refs/git-staged-run" in out and "apply --include=" in out
-    assert "SIGKILL" in out and "at the instant git rewrites it" in out
+    assert "SIGKILL or SIGTERM while it puts your edits back" in out and "at the instant git rewrites it" in out
+    assert "SIGQUIT is not caught" in out
+    assert "a git call that fails or a killed run leaves it" not in out
+    assert "A change that was undone is named" not in out and "read rewrite.patch whole" in out
 
 
 # --- each watched item --------------------------------------------------------------------------
