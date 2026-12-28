@@ -31,6 +31,7 @@ whole, a given map read in place of the tree's own, and a refused map as exit 2.
 hook, tests/apply-suites.py `check`, runs those): the suite whose line claims a path, the `tree` suites that
 match it, every suite for a `core` path, nothing of its own for `exempt` or an unclaimed path.
 """
+import fnmatch
 import json
 import os
 import re
@@ -85,26 +86,60 @@ def test_an_edit_to_a_file_a_suite_reads_runs_it(path, suite):
     assert suite in out.stdout.split(), f"{path} does not run {suite}"
 
 
-# Two root files that few suites read. Each was `core`, so an apply that changed one ran every
-# suite. A suite that reads one claims it in the map; these name one and read neither.
-NAMED_ONLY = {
-    "dot_gitconfig": {
-        "test-coverage-map.py": "asks the map about it by name",
-        "test-pre-commit-trigger.sh": "stages a file of that name in a fixture repository",
-    },
-    "run_onchange_install-git-hooks.sh.tmpl": {
-        "test-coverage-map.py": "asks the map about it by name",
-    },
-}
+# Two root files that few suites read. Neither is `core`, so a suite that reads one has to claim it,
+# or an edit to the file replays that suite's old pass.
+NARROW = ["dot_gitconfig", "run_onchange_install-git-hooks.sh.tmpl"]
 
 
-@pytest.mark.parametrize("path", ["dot_gitconfig", "run_onchange_install-git-hooks.sh.tmpl"])
-def test_a_change_to_a_narrow_root_file_runs_the_suites_that_name_it_and_no_more(path):
+def names(text: str, path: str) -> bool:
+    """Whether TEXT spells PATH, whole or as a `dot_...` or `run_...` pattern that matches it."""
+    head = path[:path.index("_") + 1]
+    words = re.findall(r"(?<![\w.*?-])" + head + r"[\w.*?-]*", text)
+    return path in text or any(("*" in w or "?" in w) and fnmatch.fnmatchcase(path, w) for w in words)
+
+
+def map_entries() -> list:
+    """(kind, suite, tracked paths matched) for each glob of the real tree's map."""
+    js = ("const m=require(process.argv[1]).readMap(process.argv[2]);process.stdout.write(JSON.stringify("
+          "m.entries.map(e=>[e.kind,e.owner,m.tracked.filter(p=>e.re.test(p))])))")
+    env = {k: v for k, v in os.environ.items() if k != "NX_SUITES_MAP_FOR_TESTS"}
+    out = subprocess.run([node(), "-e", js, str(PLUGIN), str(ROOT)], capture_output=True, text=True,
+                         env=env, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@pytest.mark.parametrize("path", NARROW)
+def test_a_narrow_root_file_runs_the_suites_that_name_it_and_is_claimed_by_no_other(path):
+    """A suite's text is its file and the helpers under tests/ that its lines or `core` claim. One
+    whose text names PATH, as `names` reads it, is run by an edit to PATH, or has a `refs` line
+    saying that it names the file and does not read it. One that claims PATH names it. PATH is not
+    `core`.
+
+    What text cannot show, so this cannot see: a read by the tool under test, a name built from
+    parts, a pattern that starts with `*`, a walk of the whole tree, and a helper outside tests/.
+    Of a `refs` suite it refuses only the name written after a `/` or inside `join(...)`, so a read
+    spelled another way passes. The nightly input audit (`verify-task-io`) records what each suite
+    opens, and catches those."""
+    entries = map_entries()
+    assert not any(kind == "core" and path in hit for kind, _, hit in entries), f"{path} is `core`"
+    core = {p for kind, _, hit in entries if kind == "core" for p in hit}
     chosen = set(suites_for(ROOT, path).stdout.split())
-    naming = {"suite-" + re.sub(r"\.(sh|py)$", "", p.name[len("test-"):]) for p in HERE.glob("test-*")
-              if p.suffix in (".sh", ".py") and p.name not in NAMED_ONLY[path] and path in p.read_text()}
-    assert naming and naming <= chosen, f"named {path} and not run by its edit: {sorted(naming - chosen)}"
-    assert "suite-alert-digest" not in chosen, f"{path} runs a suite that does not read it: is it `core`?"
+    spelled_as_read = re.compile(r"""(?:/\s*["']?|join\([^)\n]*["'])""" + re.escape(path))
+    for suite in sorted(p.name for p in HERE.glob("test-*") if p.suffix in (".sh", ".py")):
+        mine = [(kind, hit) for kind, owner, hit in entries if owner == suite]
+        claimed = core | {p for kind, hit in mine if kind == "suite" for p in hit}
+        helpers = [p for p in claimed if p.startswith("tests/") and p != "tests/coverage.map"
+                   and not p.startswith("tests/test-")]
+        texts = [(ROOT / p).read_text(errors="replace") for p in ["tests/" + suite, *helpers]]
+        named = any(names(text, path) for text in texts)
+        assert path not in claimed or named, f"{suite} claims {path} and never names it"
+        if any(kind == "refs" and path in hit for kind, hit in mine):
+            assert not any(spelled_as_read.search(text) for text in texts), \
+                f"{suite} has a `refs` line for {path} and spells it as a path to read"
+        elif named:
+            project = "suite-" + re.sub(r"\.(sh|py)$", "", suite[len("test-"):])
+            assert project in chosen, f"{suite} names {path} and an edit to it does not run the suite"
 
 
 MAP = """\
