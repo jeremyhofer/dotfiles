@@ -32,7 +32,7 @@ What is held:
   locale, and a real marker beside them is still refused;
 * a line Git only echoes, under a whitespace finding, is not taken for a finding;
 * a branch name holding a Unicode space or line end does not hide its push, and a pre-push line
-  without four parts refuses.
+  with fewer than four parts refuses; a source written with spaces is checked.
 """
 import os
 import random
@@ -377,9 +377,24 @@ def test_push_of_a_branch_named_with_a_unicode_space_is_checked(located, odd):
     assert b"  f.md:2  in " in p.stderr, p.stderr.decode("utf-8", "replace")
 
 
+@pytest.mark.parametrize("marked", [True, False], ids=["marker", "clean"])
+def test_push_of_a_source_written_with_spaces_is_checked(env, marked):
+    tmp, e = env
+    w = repo(tmp, e)
+    stage(e, w, f"a\n{MID if marked else 'B'}\nc\n")
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    # Git hands the hook the source as typed, so the first field of its line holds spaces.
+    p = git_bytes(e, w, "push", "origin", "HEAD@{0 seconds ago}:refs/heads/x")
+    if marked:
+        assert p.returncode != 0, "a commit holding a marker line was pushed"
+        assert b"  f.md:2  in " in p.stderr, p.stderr.decode("utf-8", "replace")
+    else:
+        assert p.returncode == 0, p.stderr.decode("utf-8", "replace")
+
+
 @pytest.mark.parametrize("line", [b"refs/heads/main " + b"1" * 40 + b" refs/heads/main\n",
-                                  b"a b c d e\n"], ids=["three-parts", "five-parts"])
-def test_a_line_without_four_parts_refuses(env, line):
+                                  b"abc\n"], ids=["three-parts", "one-part"])
+def test_a_line_with_fewer_than_four_parts_refuses(env, line):
     tmp, e = env
     w = repo(tmp, e)
     p = subprocess.run([sys.executable, str(TOOL), "pre-push"], cwd=w, env=e, input=line,

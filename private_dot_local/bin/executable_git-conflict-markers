@@ -108,12 +108,14 @@ def pushed_commits(stdin_text: str) -> list[str]:
     seen: list[str] = []
     # Git separates with a newline and a space only. A ref name may hold any other space or line
     # end (U+00A0, U+2028), so `splitlines()` or a bare `split()` would break its line apart.
+    # The first field is the source as typed (`HEAD@{1 second ago}`) and may hold spaces; the other
+    # three hold none, so each line is split from the right.
     for line in stdin_text.split("\n"):
         if not line:
             continue
-        parts = line.split(" ")
-        if len(parts) != 4:
-            raise GitFailed(f"a pre-push line has not four parts: {line!r}")
+        parts = line.rsplit(" ", 3)
+        if len(parts) < 4:
+            raise GitFailed(f"a pre-push line has fewer than four parts: {line!r}")
         _local_ref, local_sha, _remote_ref, remote_sha = parts
         if ZERO.match(local_sha):
             continue  # a deletion pushes no commit
