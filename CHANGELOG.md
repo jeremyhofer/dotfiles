@@ -30,6 +30,31 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
+
+- A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its
+  start. The file tools (Edit, Write) could, and one changed file there runs code outside the sandbox. The
+  base's `permissions.deny` now has a rule for each, on Linux and macOS:
+  - the shell: `~/.zshenv`, `~/.zshrc`, `~/.oh-my-zsh`, `~/.local/state/oh-my-zsh`;
+  - the private layer's part: `~/.dotlocal/zshenv`, `~/.dotlocal/zshrc`, `~/.dotlocal/claude`,
+    `~/.dotlocal/hooks`;
+  - Claude Code: `shell-snapshots`, `session-env`, `rm-guard`, `hooks`, `plugins` and
+    `statusline-command.sh`, all in `~/.claude`;
+  - programs and their settings: `~/.local/bin`, `~/.local/share/mise`, `~/.config/mise`,
+    `~/.config/chezmoi`, `~/.config/systemd/user`, `~/Library/LaunchAgents`.
+- `fleet-canonicals` denies each seat's file tools `.claude/settings.json`, `.claude/settings.local.json`
+  and `.mcp.json`, also where the file does not exist yet. The rules cover each repository the seat writes
+  or starts in. A record in which no seat declares `canonicalWrites` or `canonicalData` adds none. A seat
+  gets them at its next start.
+- **What differs in a session:** it changes the source, and an apply writes the file. A person changes a
+  repository's own `.claude/settings.json` or `.mcp.json` from a terminal. A sandboxed merge or checkout
+  that has to replace one of the three files fails, so do that one from a terminal too.
+- **Read these files with the Read tool.** A rule can refuse a command that only reads, such as `sed -n` on
+  a file in `~/.local/bin`.
+- A private layer has nothing to change for the rules to work. If its own texts tell a session to edit one
+  of these files, correct them. `docs/reference/sandbox-grants.md`, "Files that start outside the sandbox",
+  says who changes each.
+
 ## 2026-12-27 (`land` can recheck at the merge when its pass was made on another commit)
 
 - `land` records a pass by the tree alone. A reworded or rebased commit with the same tree keeps it,

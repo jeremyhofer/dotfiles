@@ -108,12 +108,14 @@ Brewfile and the manifest check come first.
 **If `~/.claude/CLAUDE.md.before-base` appears after the apply,** the base has replaced a hand-kept
 global `CLAUDE.md`. Move what belongs to this machine's domain into `~/.dotlocal/claude/CLAUDE.md`
 (through the overlay, if there is one), which the base file imports, then delete the copy. Until then
-those instructions are not loaded.
+those instructions are not loaded. Without an overlay the human writes that file: a session's file
+tools are denied `~/.dotlocal/claude`.
 
 **Who runs what, when an agent is helping.** Claude Code's sandbox normally write-protects its own
 configuration (`~/.claude/settings.json`, `~/.claude/CLAUDE.md` and similar), which the apply writes. So
-an agent session reads the changelog, runs the read-only checks, reads the diffs and drafts the domain
-fragments; the human runs `brew bundle`, both applies and the two probes in an ordinary terminal.
+an agent session reads the changelog, runs the read-only checks and reads the diffs. It drafts the domain
+fragments in the overlay's source. The human runs `brew bundle`, both applies and the two probes in an
+ordinary terminal.
 
 **Why the assessment runs twice:** before the apply it shows what the machine brings (which git runs,
 whether its configured hooks fire, which tools are missing); after, it confirms the apply changed what

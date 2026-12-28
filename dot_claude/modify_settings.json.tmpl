@@ -116,6 +116,14 @@
 # Every session's file tools are denied this settings file and the sandbox lock's state folder (THE WAY
 # BACK), so none can change what the way back leaves behind. These are Edit rules only: Claude Code
 # matches no Write(path) rule, and Edit(path) covers the Write tool.
+# Every session's file tools are also denied what a shell, a hook, Claude Code, mise, chezmoi or a login
+# reads or runs at its start, outside every sandbox: ~/.zshenv, ~/.local/bin, ~/.claude/hooks and the
+# rest of the list. One changed file there would run a session's code outside the sandbox. A command
+# could not write them before either, since no grant covers them. Each is changed in its source, and an
+# apply writes it. Of ~/.dotlocal only the parts that run are listed: sessions read the private halves of
+# the skills there, and an Edit rule can refuse a command that only reads.
+# ~/.claude/skills and ~/.claude/agents are left out on purpose.
+# The same files of a repository come from fleet-canonicals, for each seat (START_FILES there).
 # The fragment's deny list is joined after the base's, a rule both declare kept once, and
 # the join replaces the live list as any declared array does. A fragment that declares no deny list
 # gets the base's rules followed by the live list's, so a machine whose fragment declares none keeps
@@ -290,7 +298,27 @@ base=$(cat <<EOF
       "Edit(~/.cache/pre-commit/**)",
       "Edit(~/.claude/settings.json)",
       "Edit(~/.local/state/sandbox-lock)",
-      "Edit(~/.local/state/sandbox-lock/**)"
+      "Edit(~/.local/state/sandbox-lock/**)",
+      "Edit(~/.zshenv)",
+      "Edit(~/.zshrc)",
+      "Edit(~/.dotlocal/zshenv)",
+      "Edit(~/.dotlocal/zshrc)",
+      "Edit(~/.dotlocal/claude/**)",
+      "Edit(~/.dotlocal/hooks/**)",
+      "Edit(~/.claude/shell-snapshots/**)",
+      "Edit(~/.claude/session-env/**)",
+      "Edit(~/.claude/rm-guard/**)",
+      "Edit(~/.claude/hooks/**)",
+      "Edit(~/.claude/statusline-command.sh)",
+      "Edit(~/.claude/plugins/**)",
+      "Edit(~/.config/chezmoi/**)",
+      "Edit(~/.local/bin/**)",
+      "Edit(~/.local/share/mise/**)",
+      "Edit(~/.config/mise/**)",
+      "Edit(~/.oh-my-zsh/**)",
+      "Edit(~/.local/state/oh-my-zsh/**)",
+      "Edit(~/.config/systemd/user/**)",
+      "Edit(~/Library/LaunchAgents/**)"
     ]
   },
   "skipWorkflowUsageWarning": true,

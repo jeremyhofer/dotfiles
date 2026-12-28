@@ -154,8 +154,9 @@ destDir   = "/home/alex"
 
 ## Machine data (chezmoi `[data]`)
 
-Set once by `chezmoi init` and kept in `~/.config/chezmoi/chezmoi.toml`. Change a value by editing that
-file, then apply.
+Set once by `chezmoi init` and kept in `~/.config/chezmoi/chezmoi.toml`. A person changes a value by
+editing that file from a terminal, then applies. A Claude Code session's file tools are denied it,
+because it names programs that each apply runs.
 
 | Key | Values | Effect |
 | --- | --- | --- |
@@ -533,12 +534,17 @@ Rules the merge imposes:
   live file is reverted on the next apply ([`sandbox-grants.md`](sandbox-grants.md)). `sandbox-grants
   check` reports as `EXPOSED` a write entry here that reaches a path marked `keptOut` in
   `.chezmoidata/sandbox-grants.toml`. Narrow it here. Delete a file-tool allow rule, such as
-  `Edit(...)` or `Write(...)`, from the live file as well, because the apply only appends to it.
+  `Edit(...)` or `Write(...)`, from the live file as well, because the apply only appends to it. A
+  person does that from a terminal: every session is denied that file.
 - **`permissions.deny` is joined with the base's.** The base denies the file tools every `.jsonl`
   file under `~/.claude/projects`, the session transcripts, which a resume loads. It also denies
   every session writes to three of the folders under `~/.cache` whose content runs outside the sandbox
   ([`sandbox-grants.md`](sandbox-grants.md#cache-folders-the-base-denies-writes-to)).
-  It denies them `~/.claude/settings.json` and `~/.local/state/sandbox-lock`, the sandbox lock's state, too. Write each
+  It denies them `~/.claude/settings.json` and `~/.local/state/sandbox-lock`, the sandbox lock's state, too.
+  And it denies them the files that start outside the sandbox, `~/.dotlocal/claude`, `~/.dotlocal/hooks`,
+  `~/.dotlocal/zshenv` and `~/.dotlocal/zshrc` among them
+  ([`sandbox-grants.md`](sandbox-grants.md#files-that-start-outside-the-sandbox)). So a session edits this
+  fragment in the layer's source, and the layer's apply deploys it. Write each
   rule as `Edit(...)`: Claude Code matches no `Write(<path>)` rule, and `Edit` covers the Write tool.
   The merge joins the base's rules and the fragment's, base first, a rule both declare kept once, and
   the join replaces the live list. So list only this domain's own rules here. A fragment that declares no
@@ -1238,7 +1244,8 @@ or wrapper, since excluding one would take every command written through it out 
 Run it in the layer's commit gate. `apply` validates, then merges each file into the project's
 `.claude/settings.local.json`: declared keys win, an array replaces the live one, every other key is kept. `check` reports drift.
 The layer runs `apply` through its trigger (below); a sandboxed session cannot, because the sandbox
-protects these files.
+protects these files. A seat's file tools are denied them too, so it changes the declared file in the
+layer's source.
 
 **A session started in a subdirectory of a repository** (several long-running sessions sharing one
 repository, each in its own directory) needs its settings in a different file. Claude Code
@@ -1280,10 +1287,11 @@ directory's grants go only in its own declared file, and the root's `claudeLocal
 what every session in the repository may have. In a project that declares `claudeDirSettings`,
 `check` reports as drift every permission rule in the root's live `settings.local.json`, and any
 `<directory>/.claude/settings.local.json` left over from before v2.1.211 (Claude Code still reads
-one). Resolve the first by declaring a rule a seat needs in that seat's own `claudeDirSettings`
-file and removing each rule from the root's file; `apply` never removes one. A directory's file may
-hold `permissions.allow`, `.ask` and `.deny` lists (`validate --seat` checks one by hand); an allow
-rule that grants a whole tool (`Bash`, `Bash(*)`) or names a protected directory is refused, and the
+one). A person resolves both from a terminal, since a seat's file tools are denied these files.
+Resolve the first by declaring a rule a seat needs in that seat's own `claudeDirSettings` file and
+removing each rule from the root's file; `apply` never removes one. A directory's file may hold
+`permissions.allow`, `.ask` and `.deny` lists (`validate --seat` checks one by hand); an allow rule
+that grants a whole tool (`Bash`, `Bash(*)`) or names a protected directory is refused, and the
 root's file may hold none, because Claude Code saves approvals into the same arrays there. Each rule
 declared is still a change to that session's permissions, approved by a person rule by rule.
 Resolve the second by moving its sandbox grants into

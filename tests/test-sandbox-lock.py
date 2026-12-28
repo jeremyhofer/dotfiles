@@ -516,11 +516,17 @@ def test_permissions_deny_holds_an_edit_rule_for_both_paths_base_first(tmp_path)
     h = tmp_path / "home"
     h.mkdir()
     # The base block's permissions.deny, in its order: the transcript rule, the cache folders' six
-    # (test-cache-denies.py), the lock's three. No Write(path) rule: Claude Code matches none, and
-    # Edit(path) covers the Write tool.
+    # (test-cache-denies.py), the lock's three, what starts outside the sandbox (test-cache-denies.py
+    # too). No Write(path) rule: Claude Code matches none, and Edit(path) covers the Write tool.
     cache = ["Edit(~/.cache/%s%s)" % (d, end) for d in ("yay", "mise/python/pyenv", "pre-commit") for end in ("", "/**")]
     base = ["Edit(~/.claude/projects/**/*.jsonl)"] + cache + ["Edit(%s)" % p for p in (
-        "~/.claude/settings.json", "~/.local/state/sandbox-lock", "~/.local/state/sandbox-lock/**")]
+        "~/.claude/settings.json", "~/.local/state/sandbox-lock", "~/.local/state/sandbox-lock/**",
+        "~/.zshenv", "~/.zshrc", "~/.dotlocal/zshenv", "~/.dotlocal/zshrc", "~/.dotlocal/claude/**",
+        "~/.dotlocal/hooks/**", "~/.claude/shell-snapshots/**", "~/.claude/session-env/**",
+        "~/.claude/rm-guard/**", "~/.claude/hooks/**", "~/.claude/statusline-command.sh",
+        "~/.claude/plugins/**", "~/.config/chezmoi/**", "~/.local/bin/**", "~/.local/share/mise/**",
+        "~/.config/mise/**", "~/.oh-my-zsh/**", "~/.local/state/oh-my-zsh/**",
+        "~/.config/systemd/user/**", "~/Library/LaunchAgents/**")]
     out = merge(tmp_path, h)
     assert out["permissions"]["deny"] == base, out["permissions"]
     # where no domain declares a deny list, the live file's rules follow the base's, each once
