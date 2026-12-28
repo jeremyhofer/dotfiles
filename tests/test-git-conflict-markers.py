@@ -33,7 +33,9 @@ What is held:
 * no line of `--check` is skipped, so a finding after one with no echoed line, or at a path holding
   or ending in a newline, counts; a line Git only echoes that looks like a finding refuses too;
 * a branch name holding a Unicode space or line end does not hide its push, and a pre-push line
-  with fewer than four parts refuses; a source written with spaces is checked.
+  with fewer than four parts refuses; a source written with spaces is checked;
+* a ref name that is not UTF-8, a root commit and a branch pushed behind a deletion are checked; a
+  commit the remote's branch already holds is not, even with no tracking ref for it.
 """
 import os
 import random
@@ -423,6 +425,62 @@ def test_a_line_with_fewer_than_four_parts_refuses(env, line):
     w = repo(tmp, e)
     p = subprocess.run([sys.executable, str(TOOL), "pre-push"], cwd=w, env=e, input=line,
                        capture_output=True)
+    assert p.returncode == 1 and b"could not check" in p.stderr, p.stderr
+
+
+ZEROS = "0" * 40
+
+
+def pre_push(e, w, *lines):
+    """The tool run on made-up pre-push lines, each (ref, local commit, remote commit)."""
+    data = b"".join(b"%s %s %s %s\n" % (ref, new.encode(), ref, old.encode())
+                    for ref, new, old in lines)
+    return subprocess.run([sys.executable, str(TOOL), "pre-push"], cwd=w, env=e, input=data,
+                          capture_output=True)
+
+
+def planted(e, w):
+    stage(e, w, f"a\n{MID}\nc\n")
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    return run(e, w, "rev-parse", "HEAD").stdout.strip()
+
+
+# Given as a line, not pushed: macOS can't store a branch under a name that is not UTF-8.
+@pytest.mark.parametrize("ref", [b"refs/heads/a\xffb", b"refs/heads/ab"], ids=["not-utf8", "plain"])
+@pytest.mark.parametrize("deletion_first", [True, False], ids=["behind-a-deletion", "alone"])
+def test_a_pushed_ref_is_checked(located, ref, deletion_first):
+    tmp, e = located
+    w = repo(tmp, e)
+    gone = [(b"refs/heads/old", ZEROS, "1" * 40)] if deletion_first else []
+    p = pre_push(e, w, *gone, (ref, planted(e, w), ZEROS))
+    assert p.returncode == 1 and b"  f.md:2  in " in p.stderr, p.stderr
+
+
+def test_a_root_commit_is_checked(env):
+    tmp, e = env
+    w = repo(tmp, e)
+    run(e, w, "checkout", "-q", "--orphan", "other")
+    p = pre_push(e, w, (b"refs/heads/other", planted(e, w), ZEROS))
+    assert p.returncode == 1 and b"  f.md:2  in " in p.stderr, p.stderr
+
+
+def test_a_commit_the_remote_branch_holds_is_not_rechecked_without_a_tracking_ref(env):
+    tmp, e = env
+    w = repo(tmp, e)
+    old = planted(e, w)
+    stage(e, w, "a\nc\n")
+    run(e, w, "commit", "-qm", "clean")
+    new = run(e, w, "rev-parse", "HEAD").stdout.strip()
+    assert pre_push(e, w, (b"refs/heads/main", new, ZEROS)).returncode == 1
+    p = pre_push(e, w, (b"refs/heads/main", new, old))
+    assert p.returncode == 0, p.stderr
+
+
+def test_a_failure_of_the_check_itself_refuses(env):
+    tmp, e = env
+    w = repo(tmp, e)
+    (w / ".git/index").write_bytes(b"not an index, and long enough to be read as one")
+    p = subprocess.run([sys.executable, str(TOOL), "pre-commit"], cwd=w, env=e, capture_output=True)
     assert p.returncode == 1 and b"could not check" in p.stderr, p.stderr
 
 

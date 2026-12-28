@@ -61,7 +61,7 @@ class GitFailed(Exception):
 
 
 def text(raw: bytes) -> str:
-    """Git's bytes as printable text: what is not UTF-8 shows as `\\xNN`."""
+    """Git's bytes as text: what is not UTF-8 shows as `\\xNN`. Control characters stay raw."""
     return raw.decode("utf-8", "backslashreplace")
 
 
@@ -102,12 +102,12 @@ def commit_markers(sha: str) -> list[tuple[bytes, int]]:
 
 def pushed_commits(stdin_text: str) -> list[str]:
     seen: list[str] = []
-    # Git ends a line with a newline and separates its fields with a space. A ref name may hold any
-    # other space or line end (U+00A0, U+2028), so `splitlines()` or a bare `split()` would break
+    # Git ends a line with a newline and separates its fields with a space. A ref name may hold a
+    # Unicode space or line end (U+00A0, U+2028), so `splitlines()` or a bare `split()` would break
     # its line apart.
     # The first field is the source as typed (`HEAD@{1 second ago}`) and may hold spaces; the other
-    # three hold none, so each line is split from the right. It can hold a newline too, and such a
-    # push is refused.
+    # three hold none, so each line is split from the right. It can hold a newline too: its
+    # push may then be refused though it is clean, and hides no marker.
     for line in stdin_text.split("\n"):
         if not line:
             continue
