@@ -23,9 +23,10 @@ completely, and it had six new memories three days later, every one with a bette
 
 First, check whether a rule that the session had loaded already covers it.
 
-- **It does, and you noticed the slip yourself and corrected it in the same sitting.** Stop here. Write nothing and build nothing.
-- **It does, and someone else pointed the slip out, or it was found after that sitting.** Don't write the rule anywhere a second time. If a tool could check it, use
-  step 2 below, and no other step. If none could, change a tool's output, a hook or a skill's description, so that it names the moment and points to the rule.
+- **It does, and you or an automated check noticed the slip in the same sitting.** Correct the slip. If you can't, say so in your report. Then stop here:
+  record no learning and build nothing.
+- **It does, and a person or another session pointed the slip out, or it was found after that sitting.** Don't write the rule anywhere a second time. If a tool could check it, use
+  step 2 below, and no other step. If none could, change a tool's output, a hook or a skill's description, so that it points to the rule at the moment when the rule applies.
 - **No loaded rule covers it.** Take the first step below that fits.
 
 The steps:
