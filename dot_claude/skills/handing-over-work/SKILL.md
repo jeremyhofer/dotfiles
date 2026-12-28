@@ -16,7 +16,7 @@ Work passes between sessions, and decisions go to the human, in six forms. Each 
   Before an order runs on another machine or account, list what its answer may carry back. Check each item against the start file's private list.
 - **Plan**: Why, Done when, Left out, Steps.
 - **Report**: Result, Proof, Decisions made, Put off. The answer to a question needs only the first two.
-- **Review**: Verdict, Faults.
+- **Review**: Verdict, Faults. A `critic` puts Options before them.
 - **Handoff**: What follows, Read first, Next step, Not written elsewhere.
 - **Decision**, to the human: What it is, What changes, Choices, Still open, Take first.
 
@@ -124,7 +124,7 @@ projects, the end of a big piece of work, and a message that puts decisions to t
   other sessions follow, use the `cold-reader` instead.
 - The end of a big piece of work: the `checker`. Work is big when more than one seat built it, when it reaches more than one
   project, or when a mistake in it could hurt money, security, the human's data or a public release.
-- A message with two or more decisions for the human, or one that costs them a sitting: the `cold-reader`. "The check", in
+- A message with two or more decisions for the human, one that costs them a sitting, or one with an architecture choice: the `cold-reader`. "The check", in
   "Putting a decision to the human", says what to give it.
 
 Except for such a message, give it the order and the work, and not your opinion of it. Fix what it finds, or

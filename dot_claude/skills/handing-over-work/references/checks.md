@@ -17,7 +17,7 @@ Skill `handing-over-work` points here.
 
 ## What the tools check
 
-A tool sees that a part is there, and not that it is true. The one named session that checks each thing (above) judges that.
+A tool sees that a part is there, and not that it is true. The one named session that checks each thing (the skill's "One check for each thing") judges that.
 
 - `fleet-canonicals stage` refuses a handoff with a part missing or empty, or with more than 40 lines. It also refuses a park with no
   "What follows this park" line that `fleet-canonicals follow` can read (the hub's command that acts on a park). A checkpoint needs no such line.
