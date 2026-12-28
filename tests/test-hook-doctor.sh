@@ -62,7 +62,7 @@ printf 'private-url=private-host\\.example\nprobe-marker=ZZP-9999\n' > "$fh/.dot
 git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(publish-guard|repo-gates)-' > "$tmp/shipped-guard"
 git config --file "$base/dot_gitconfig" --get-regexp '^hook\.secret-scan\.' > "$tmp/shipped-scan"
 git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(large-files|typo-lint|lockfile-lint)-pre-commit\.' > "$tmp/shipped-gates"
-[ "$(wc -l < "$tmp/shipped-guard" | tr -d ' ')" = 12 ] && [ "$(wc -l < "$tmp/shipped-scan" | tr -d ' ')" = 2 ] \
+[ "$(wc -l < "$tmp/shipped-guard" | tr -d ' ')" = 13 ] && [ "$(wc -l < "$tmp/shipped-scan" | tr -d ' ')" = 3 ] \
   || { bad "shipped hook entries" "guard: $(cat "$tmp/shipped-guard") / scan: $(cat "$tmp/shipped-scan")"; exit 1; }
 [ "$(wc -l < "$tmp/shipped-gates" | tr -d ' ')" = 6 ] \
   || { bad "shipped content-check entries" "$(cat "$tmp/shipped-gates")"; exit 1; }
@@ -179,6 +179,22 @@ git_q -C "$k" config hook.lfslike.command 'f() { exit 2; }; f'
 git_q -C "$k" config --add hook.lfslike.event pre-push
 want "P9 another configured hook refusing clean input -> still GUARDED" "GUARDED 1 " "$(run "$tmp/gcfg" check)"
 git_q -C "$k" config --remove-section hook.lfslike
+
+# --- P10: the second read of what is staged, at commit-msg, is probed on its own ------------------
+# An entry that names pre-commit alone, as an older ~/.gitconfig does, leaves what is staged during a
+# repository's gate unread.
+cp "$tmp/gcfg" "$tmp/gcfg-once"
+git config --file "$tmp/gcfg-once" --unset hook.publish-guard-pre-commit.event commit-msg
+git config --file "$tmp/gcfg-once" --unset hook.secret-scan.event commit-msg
+p10=$(run "$tmp/gcfg-once" check)
+want "P10 the guard's second read missing -> DARK, naming it alone" "leak-guard on: commit-msg/staged (planted rc=0, OTHER)" "$p10"
+want "P10 the scan's second run missing -> SCAN-DARK, naming it alone" "git-secret-scan on: commit-msg (rc=0, OTHER)" "$p10"
+git_q -C "$k" config hook.publish-guard-pre-commit.enabled false
+p11=$(run "$tmp/gcfg" check)
+want "P10 one switch: the first read is off" "pre-commit (planted rc=0" "$p11"
+want "P10 one switch: the second read is off" "commit-msg/staged (planted rc=0" "$p11"
+lacks "P10 one switch: the message is still judged" "commit-msg (planted" "$p11"
+git_q -C "$k" config --unset hook.publish-guard-pre-commit.enabled
 
 # --- I1: no configured entries -> refuse to report (exit 2), no per-repo findings ----------------
 # If the fragment is not applied, every repo is dark at once. A tool that prints "N repos DARK"
@@ -328,7 +344,7 @@ want "M2 the dark repo is the one with the disabled entry" "m3 — planted" "$mp
 ms=$(HOOK_DOCTOR_JOBS=1 run "$tmp/gcfg" check)
 [ "$ms" = "$mp" ] && ok "M3 one job and four jobs give the identical report" || bad "M3 report depends on parallelism" "$(printf '%s' "$ms" | tr '\n' ' ' | cut -c1-200) VS $(printf '%s' "$mp" | tr '\n' ' ' | cut -c1-200)"
 
-# --- S1-S5: the global secret scan, probed on pre-commit ------------------------------------------
+# --- S1-S5: the global secret scan, probed on pre-commit and commit-msg ---------------------------
 # Separate from the guard: a planted fake token must be refused BY git-secret-scan, with the guard
 # and the repo's own gates switched off, and a clean input must pass.
 manifest work/k

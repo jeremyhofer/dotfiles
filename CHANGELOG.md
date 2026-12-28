@@ -30,6 +30,24 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-28 (both commit guards read what is staged a second time, at `commit-msg`; nothing to do)
+
+- Git runs `git-secret-scan` and `leak-guard` before a repository's own commit gate. What was staged while
+  that gate ran got into the commit, and neither guard had read it. Now both also read what is staged at
+  `commit-msg`. Their run at `pre-commit` is unchanged.
+- The entries `hook.secret-scan` and `hook.publish-guard-pre-commit` each name both events. One
+  `enabled = false` switches that entry off at both. The commit message keeps its own entry,
+  `hook.publish-guard-commit-msg`.
+- A refusal at `commit-msg` comes after you wrote the message. It says where Git keeps the message, until
+  the next commit.
+- `git-secret-scan` names a project's allowances on every run, so a commit there now shows those lines twice.
+- `git merge` with no conflict runs `commit-msg` and no `pre-commit`, so both guards now read such a merge.
+  At `commit-msg` they judge only the lines that are new against every parent.
+- **Still missed:** `git commit --no-verify`, `git rebase --continue`, `git am`, and a cherry-pick or
+  revert with no conflict. Git runs neither event there. A line that is staged during the gate and
+  unstaged again before `commit-msg` is missed too.
+- `hook-doctor` probes both events. It names the leak guard's second read `commit-msg/staged`.
+
 ## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
 
 - A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its

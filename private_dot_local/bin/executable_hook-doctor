@@ -9,7 +9,8 @@
 # accident during unrelated work.
 #
 # THE MECHANISM IT CHECKS. The leak-guard runs as git CONFIGURED hooks (git 2.54+): three entries,
-# hook.publish-guard-<event>, in the base ~/.gitconfig, one per guarded event. A
+# hook.publish-guard-<event>, in the base ~/.gitconfig, one per guarded event; the pre-commit entry
+# also names commit-msg, where it reads what is staged a second time, and so does hook.secret-scan. A
 # repository's own core.hooksPath cannot remove them -- the failure that caused both outages under
 # the dispatcher this replaced -- but a repository CAN switch one off deliberately, per event, with
 # local config. So every guarded event is probed separately, by execution: a single probe proves
@@ -76,6 +77,8 @@ OVERLAY_SRC = _env("HOOK_DOCTOR_OVERLAY_SRC", HOME + "/.local/share/chezmoi-over
 GIT = shutil.which("git") or "git"
 
 CFG_EVENTS = ["commit-msg", "pre-commit", "pre-push"]
+# The leak-guard's second read of what is staged: its pre-commit entry, run at commit-msg.
+SECOND_READ = "commit-msg/staged"
 
 # The token is assembled at runtime so that this file never holds a whole one: the scan it probes
 # would otherwise refuse this file's own commit.
@@ -561,7 +564,7 @@ class WtInfo:
         """-> the file an included GLOBAL or system config switched the guard's entry for this event
         off in, or "". A switch at any other scope (the repository's own config, a worktree's, the
         command line) is not a policy: it is the hole DARK reports."""
-        scope, origin, val = self.guard_enabled.get("publish-guard-" + event, ("", "", ""))
+        scope, origin, val = self.guard_enabled.get(guard_entry(event), ("", "", ""))
         if scope not in ("global", "system") or val.strip().lower() not in ("false", "no", "off", "0"):
             return ""
         return origin[len("file:"):] if origin.startswith("file:") else origin
@@ -671,7 +674,11 @@ class Scratch:
             shutil.rmtree(self.dir, True)
 
 
-def cfg_hook_run(info, ev, tostdin, hook_args, env=None):
+def guard_entry(probe):
+    return "publish-guard-" + ("pre-commit" if probe == SECOND_READ else probe)
+
+
+def cfg_hook_run(info, probe, tostdin, hook_args, env=None):
     """-> (rc, SIG): SIG is GUARD when the leak-guard's refusal text appears on stderr, WARN when it
     reported the plant and let it through (the domain's warn mode, not a hole), else OTHER.
     `git hook run` gives the hook an EMPTY stdin unless told otherwise (--to-stdin), so a pre-push
@@ -682,9 +689,10 @@ def cfg_hook_run(info, ev, tostdin, hook_args, env=None):
     # since the probe's remote name is not a real remote). Each refuses for reasons of its own, and
     # a refusal of the CLEAN input would otherwise read as the guard being broken. The guard's
     # entry is left as configured, so a disabled or replaced guard still shows.
+    ev = probe.partition("/")[0]
     off = []
     for name, evt in info.events:
-        if evt != ev or name == "publish-guard-" + ev:
+        if evt != ev or name == guard_entry(probe):
             continue
         off += ["-c", "hook.%s.enabled=false" % name]
     cmd = [GIT, "-c", "core.hooksPath=" + empty_hooks()] + off + ["hook", "run"]
@@ -714,6 +722,15 @@ def probe_commit_msg(info, sc):
 def probe_pre_commit(info, sc):
     crc, _ = cfg_hook_run(info, "pre-commit", "", [], sc.env(sc.fresh_index(sc.base())))
     prc, psig = cfg_hook_run(info, "pre-commit", "", [], sc.env(sc.fresh_index(sc.guard_plant())))
+    return crc, prc, psig
+
+
+def probe_second_read(info, sc):
+    msg = sc.root() + "/second-read-msg"
+    with open(msg, "w") as f:
+        f.write("chore: hook-doctor probe (no commit is created)\n")
+    crc, _ = cfg_hook_run(info, SECOND_READ, "", ["--", msg], sc.env(sc.fresh_index(sc.base())))
+    prc, psig = cfg_hook_run(info, SECOND_READ, "", ["--", msg], sc.env(sc.fresh_index(sc.guard_plant())))
     return crc, prc, psig
 
 
@@ -786,11 +803,12 @@ def classify(wt, info, sc, scan_future=None):
     if disabled in ("true", "1", "yes"):
         exempt = "leakDisable=" + disabled
     empty_hooks()
-    # The three events are independent -- each reads only the repository -- so they run
-    # concurrently, and nothing is read until all three have finished.
-    probes = {"commit-msg": probe_commit_msg, "pre-commit": probe_pre_commit, "pre-push": probe_pre_push}
+    # The four probes are independent -- each reads only the repository -- so they run
+    # concurrently, and nothing is read until all four have finished.
+    probes = {"commit-msg": probe_commit_msg, SECOND_READ: probe_second_read,
+              "pre-commit": probe_pre_commit, "pre-push": probe_pre_push}
     results = {}
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=len(probes)) as ex:
         futs = {ev: ex.submit(fn, info, sc) for ev, fn in probes.items()}
         for ev, f in futs.items():
             try:
@@ -798,7 +816,7 @@ def classify(wt, info, sc, scan_future=None):
             except Exception:
                 results[ev] = ("x", "x", "OTHER")
     dark, blocked, unknown, warned, off = [], [], [], [], []
-    for ev in CFG_EVENTS:
+    for ev in probes:
         c, p, s = results[ev]
         c, p = str(c), str(p)
         if c != "0" and p != "0":
@@ -830,24 +848,28 @@ def classify(wt, info, sc, scan_future=None):
     if warned:
         return "WARN-ONLY", ("the leak-guard reported a planted %s and let it through on: %s (git-leak-policy mode=warn)"
                              % (PLANT_MARKER, ", ".join(warned)))
-    return "GUARDED", "commit-msg, pre-commit and pre-push each refused a planted %s" % PLANT_MARKER
+    return "GUARDED", ("commit-msg, pre-commit and pre-push each refused a planted %s, and commit-msg refused a "
+                       "staged one too" % PLANT_MARKER)
 
 
-# --- the global secret scan, probed on pre-commit ------------------------------------------------
+# --- the global secret scan, probed on pre-commit and commit-msg ---------------------------------
 # A second configured hook, hook.secret-scan, ships from the PUBLIC base's ~/.gitconfig and runs
 # git-secret-scan (gitleaks) on every commit in every repository. A repository can switch it off
 # with one local setting, exactly as it can the guard, so it is probed the same way: a clean input
 # must pass and a planted fake token must be refused BY the scan, with the guard, the repo's own
-# gates and its traditional hooks all switched off. Nothing in the repository changes.
+# gates and its traditional hooks all switched off. Its one entry names two events, so each is probed.
+# Nothing in the repository changes.
 
 def scan_configured():
     return git_global().has("hook.secret-scan.command", "global")
 
 
-def scan_run(info, env):
-    cmd = [GIT, "-c", "core.hooksPath=" + empty_hooks(),
-           "-c", "hook.publish-guard-pre-commit.enabled=false", "-c", "hook.repo-gates-pre-commit.enabled=false",
-           "hook", "run", "pre-commit"]
+def scan_run(info, ev, env):
+    off = ["publish-guard-pre-commit", "repo-gates-pre-commit"]
+    if ev == "commit-msg":   # every other entry there judges a message, and this probe has none
+        off = [name for name, evt in info.events if evt == ev and name != "secret-scan"]
+    cmd = [GIT, "-c", "core.hooksPath=" + empty_hooks(), "hook", "run", ev]
+    cmd[3:3] = [x for name in off for x in ("-c", "hook.%s.enabled=false" % name)]
     rc, _, stderr = run(cmd, cwd=info.wt, env=env)
     return rc, ("SCAN" if "git-secret-scan:" in stderr else "OTHER")
 
@@ -862,13 +884,20 @@ def scan_probe(info, sc):
     if not scan_configured():
         return "SCAN-OFF", "no hook.secret-scan entry in global config"
     empty_hooks()
-    crc, _ = scan_run(info, sc.env(sc.fresh_index(sc.base())))
-    prc, psig = scan_run(info, sc.env(sc.fresh_index(sc.scan_plant())))
-    if crc != 0:
-        return "SCAN-BLOCKED", "the scan refused a clean input (rc=%s)" % crc
-    if prc == 0 or psig != "SCAN":
-        return "SCAN-DARK", "planted token not refused by git-secret-scan (rc=%s, %s)" % (prc, psig)
-    return "SCANNED", "a planted token was refused by git-secret-scan"
+
+    def probe(ev):
+        crc, _ = scan_run(info, ev, sc.env(sc.fresh_index(sc.base())))
+        return (ev, crc) + scan_run(info, ev, sc.env(sc.fresh_index(sc.scan_plant())))
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        results = list(ex.map(probe, ("pre-commit", "commit-msg")))
+    blocked = ["%s (rc=%s)" % (ev, c) for ev, c, _p, _s in results if c != 0]
+    dark = ["%s (rc=%s, %s)" % (ev, p, s) for ev, c, p, s in results if c == 0 and (p == 0 or s != "SCAN")]
+    if dark:
+        return "SCAN-DARK", "planted token not refused by git-secret-scan on: %s" % ", ".join(dark)
+    if blocked:
+        return "SCAN-BLOCKED", "the scan refused a clean input on: %s" % ", ".join(blocked)
+    return "SCANNED", "a planted token was refused by git-secret-scan on pre-commit and commit-msg"
 
 
 # --- the base's two content checks, probed on pre-commit ------------------------------------------
@@ -1385,8 +1414,9 @@ def cmd_check(one_path, only_repo, quiet):
 
 
 EXPLAIN = {
-    "GUARDED": "GUARDED — on commit-msg, pre-commit and pre-push the leak-guard's configured hook passed a clean input and refused a planted marker, each probed with the repo's own hooks switched off. Nothing to do.",
+    "GUARDED": "GUARDED — on commit-msg, pre-commit and pre-push the leak-guard's configured hook passed a clean input and refused a planted marker, and the pre-commit entry did so at commit-msg too, for what is staged; each probed with the repo's own hooks switched off. Nothing to do.",
     "DARK": """DARK — FAIL-OPEN on the named event(s): a planted marker was not refused by the leak-guard. Commits land unguarded there.
+  commit-msg/staged is the second read of what is staged: the entry publish-guard-pre-commit, run at commit-msg.
   Causes, most likely first: the repo disables or redefines the entry in its own config (git config --show-origin --get-regexp '^hook\\.' names the file and scope -- remove it there); the base ~/.gitconfig is stale on this machine (apply it); some other config redefines the entry's command or turns off every hook on the event.
   A disable written in an included GLOBAL or system config file is a policy and reads OFF instead (hook-doctor explain OFF), so a DARK here is never explained by one.
   A refusal by something other than the leak-guard is still DARK: that gate is not the guard and can change without anyone noticing.""",
@@ -1411,8 +1441,8 @@ EXPLAIN = {
     "NOT-CONFIGURED": """NOT-CONFIGURED — neither ~/.dotlocal/git-leak-markers nor ~/.dotlocal/git-leak-sensitive exists, so the leak-guard passes every commit on this machine by design: the domain has declared nothing to keep out. A domain enables it by supplying those files from its overlay, with git-leak-policy (private-url= and probe-marker=); the base's overlay skeleton has examples.
   If this machine's domain DOES supply them, its overlay is not applied here.""",
     "EXTERNAL": "EXTERNAL — an upstream clone tagged 'upstream' in the manifest. Not ours to change and not probed. Nothing to do.",
-    "SCANNED": "SCANNED — the global secret scan (hook.secret-scan, from the public base) passed a clean commit and refused a planted fake token, probed on pre-commit with the guard and the repo's own hooks switched off. Nothing to do.",
-    "SCAN-DARK": """SCAN-DARK — FAIL-OPEN: a planted fake token was not refused by git-secret-scan, so commits here are not scanned for secrets.
+    "SCANNED": "SCANNED — the global secret scan (hook.secret-scan, from the public base) passed a clean commit and refused a planted fake token, probed on pre-commit and on commit-msg with the guard and the repo's own hooks switched off. Nothing to do.",
+    "SCAN-DARK": """SCAN-DARK — FAIL-OPEN on the named event(s): a planted fake token was not refused by git-secret-scan. On pre-commit, commits here are not scanned for secrets. On commit-msg alone, what is staged while a gate runs is not scanned: usually the base ~/.gitconfig is stale on this machine (apply it).
   Causes, most likely first: the repo disables or redefines the entry locally (git config --show-origin --get-regexp '^hook\\.' names it -- remove it); hook.pre-commit.enabled=false switches off every pre-commit hook.
   A refusal by some other hook is still SCAN-DARK: that hook is not the scan and can change without anyone noticing.""",
     "SCAN-BLOCKED": "SCAN-BLOCKED — FAIL-CLOSED: the secret scan refuses even a clean commit, so nothing commits here. Usually gitleaks is not on PATH or ~/.config/gitleaks/floor.toml is missing: install gitleaks and apply the public base.",
@@ -1447,7 +1477,8 @@ USAGE = """usage: hook-doctor <command>
   check --path <dir> --quiet
                           print nothing and exit 0 when clean; a check that speaks every time
                           becomes wallpaper, which is "report loud" failing in a new costume
-  check [--repo <substr>] every worktree: commit-msg, pre-commit and pre-push each probed
+  check [--repo <substr>] every worktree: commit-msg, pre-commit and pre-push each probed,
+                          and what is staged at commit-msg too
   explain <verdict>       what GUARDED/DARK/OFF/BLOCKED/EXEMPT/WARN-ONLY/UNKNOWN/EXTERNAL/HOOKSPATH-LOCAL mean,
                           and SCANNED/SCAN-DARK/SCAN-BLOCKED/SCAN-OFF for the global secret scan, and
                           SIZE-GATED/-DARK/-BLOCKED/-OFF and TYPO-GATED/-DARK/-BLOCKED/-OFF for the

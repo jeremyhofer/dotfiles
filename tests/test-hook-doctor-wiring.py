@@ -59,7 +59,7 @@ def fx(tmp_path):
     shipped = subprocess.run(["git", "config", "--file", str(ROOT / "dot_gitconfig"), "--get-regexp",
                               r"^hook\.(publish-guard|repo-gates)-"], capture_output=True, text=True,
                              check=True).stdout.splitlines()
-    assert len(shipped) == 12, shipped
+    assert len(shipped) == 13, shipped
     for line in shipped:
         key, _, val = line.partition(" ")
         subprocess.run(["git", "config", "--file", str(gcfg), "--add", key, val], check=True)

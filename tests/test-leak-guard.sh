@@ -485,7 +485,7 @@ cp "$base/private_dot_local/bin/executable_hook-launcher" "$tmp/.local/bin/hook-
 cp "$base/private_dot_local/bin/executable_git-staged-run" "$tmp/.local/bin/git-staged-run"   # deployed beside the runner
 : > "$tmp/gcfg"
 git config --file "$base/dot_gitconfig" --get-regexp '^hook\.(publish-guard|repo-gates)-' > "$tmp/shipped-hooks"
-[ "$(wc -l < "$tmp/shipped-hooks" | tr -d ' ')" = 12 ] || { echo "FAIL: expected 12 shipped hook lines (6 entries x command+event), got: $(cat "$tmp/shipped-hooks")"; exit 1; }
+[ "$(wc -l < "$tmp/shipped-hooks" | tr -d ' ')" = 13 ] || { echo "FAIL: expected 13 shipped hook lines (6 entries x command+event, and pre-commit's second event), got: $(cat "$tmp/shipped-hooks")"; exit 1; }
 while IFS= read -r line; do
   git config --file "$tmp/gcfg" --add "${line%% *}" "${line#* }"
 done < "$tmp/shipped-hooks"

@@ -54,8 +54,12 @@
     # of gitleaks' default rules and the base's own, which no repository config can weaken, then the
     # repository's own .gitleaks.toml. Refuses when gitleaks is missing. Like every configured hook, it needs git
     # 2.54+, and older git skips it silently, so an old git means no scan at all.
+    # It runs at both events: a repository's own gate runs after it at pre-commit, and what is staged
+    # while that gate runs is in the commit, so commit-msg scans again. One `enabled = false` switches
+    # both off. Still missed: `git commit --no-verify` and `git rebase --continue`, which run neither.
     command = sh "$HOME/.local/bin/git-secret-scan"
     event = pre-commit
+	event = commit-msg
 # Refuses a commit that adds a British spelling (staged markdown lines, and the commit message),
 # only in a repository the fleet manifest lists and does not tag `upstream`; any other repository,
 # and a machine with no manifest, passes untouched. Refuses when codespell is missing. Needs
@@ -79,6 +83,9 @@
 # domain supplies none; run-repo-gates runs only for repositories the fleet manifest lists.
 # A repository's own core.hooksPath does not bypass configured hooks; `hook-doctor` reports whether
 # each one is live. Needs git 2.54+, like every configured hook.
+# The guard's pre-commit entry also names commit-msg, where it reads what was staged while those gates
+# ran; one `enabled = false` on it switches both reads off, and publish-guard-commit-msg judges the
+# message alone. Still missed: `git commit --no-verify` and `git rebase --continue`, which run neither.
 # The guard is a basic Python tool, run through hook-launcher like us-spelling-lint: where mise's
 # `python3` will not start in a repository, the launcher runs it on the machine's own Python rather
 # than refusing every commit there. `python3` must still be on the PATH git runs hooks with (the
@@ -88,6 +95,7 @@
 [hook "publish-guard-pre-commit"]
 	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/leak-guard\" pre-commit
 	event = pre-commit
+	event = commit-msg
 [hook "publish-guard-commit-msg"]
 	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/leak-guard\" commit-msg
 	event = commit-msg
