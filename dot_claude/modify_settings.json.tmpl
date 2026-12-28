@@ -116,14 +116,18 @@
 # Every session's file tools are denied this settings file and the sandbox lock's state folder (THE WAY
 # BACK), so none can change what the way back leaves behind. These are Edit rules only: Claude Code
 # matches no Write(path) rule, and Edit(path) covers the Write tool.
-# Every session's file tools are also denied what a shell, a hook, Claude Code, mise, chezmoi or a login
-# reads or runs at its start, outside every sandbox: ~/.zshenv, ~/.local/bin, ~/.claude/hooks and the
-# rest of the list. One changed file there would run a session's code outside the sandbox. A command
-# could not write them before either, since no grant covers them. Each is changed in its source, and an
-# apply writes it. Of ~/.dotlocal only the parts that run are listed: sessions read the private halves of
-# the skills there, and an Edit rule can refuse a command that only reads.
-# ~/.claude/skills and ~/.claude/agents are left out on purpose.
-# The same files of a repository come from fleet-canonicals, for each seat (START_FILES there).
+# Every session's file tools are also denied files that a shell, a hook, git, ssh, Claude Code, mise,
+# chezmoi, a unit or a login reads or runs at its start, outside every sandbox: ~/.zshenv, ~/.local/bin,
+# ~/.local/libexec, ~/.claude/hooks and the rest of the list. One changed file there would run a
+# session's code outside the sandbox. A command could not write them before either, since no grant covers
+# them. Of ~/.dotlocal only the parts that run are listed: sessions read the private halves of the skills
+# there, and an Edit rule can refuse a command that only reads. tests/test-start-rows.py checks that a
+# rule covers each program that the base's units, LaunchAgents and hook commands start from the home folder,
+# and each home folder on the PATH that those units and LaunchAgents set.
+# THE LIST IS NOT COMPLETE. Left open: ~/.claude/skills and ~/.claude/agents, on purpose; the files of a
+# SUBFOLDER of a repository from which Claude Code starts programs; and, for a repository's files, every
+# session that is no seat. docs/reference/sandbox-grants.md, "What stays open", has the rest. The files
+# of a repository come from fleet-canonicals (START_FILES there).
 # The fragment's deny list is joined after the base's, a rule both declare kept once, and
 # the join replaces the live list as any declared array does. A fragment that declares no deny list
 # gets the base's rules followed by the live list's, so a machine whose fragment declares none keeps
@@ -318,7 +322,25 @@ base=$(cat <<EOF
       "Edit(~/.oh-my-zsh/**)",
       "Edit(~/.local/state/oh-my-zsh/**)",
       "Edit(~/.config/systemd/user/**)",
-      "Edit(~/Library/LaunchAgents/**)"
+      "Edit(~/Library/LaunchAgents/**)",
+      "Edit(~/.local/libexec/**)",
+      "Edit(~/.local/share/claude/versions/**)",
+      "Edit(~/.local/share/git-secret-scan/**)",
+      "Edit(~/.local/share/uv-tools/**)",
+      "Edit(~/.local/share/pipx/**)",
+      "Edit(~/.claude.json)",
+      "Edit(~/.claude/.config.json)",
+      "Edit(~/.gitconfig)",
+      "Edit(~/.dotlocal/gitconfig)",
+      "Edit(~/.zprofile)",
+      "Edit(~/.dotlocal/zprofile)",
+      "Edit(~/.ssh/config)",
+      "Edit(~/.dotlocal/ssh/config)",
+      "Edit(~/.config/autostart/**)",
+      "Edit(~/.config/environment.d/**)",
+      "Edit(~/.config/sway/**)",
+      "Edit(~/.config/i3/**)",
+      "Edit(~/.local/share/fnm/**)"
     ]
   },
   "skipWorkflowUsageWarning": true,

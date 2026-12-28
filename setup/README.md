@@ -41,8 +41,8 @@ checkout **before** anything is applied (they're plain scripts here on purpose).
   via the standard public methods.
 - **`false`** — does **not** install them. If missing, it stops and tells you to install CLT + Homebrew **via the
   managed/bespoke method for that machine**, then re-run. (Managed machines install these their own way; bootstrap
-  only verifies they're present.) On a new managed machine, write the file with `[data]` and
-  `installFoundation = false` before the first run; `chezmoi init` keeps the value.
+  only verifies they're present.) On a new managed machine, write the file yourself, from a
+  terminal, with `[data]` and `installFoundation = false` before the first run; `chezmoi init` keeps the value.
 
 ## The ordered flow
 

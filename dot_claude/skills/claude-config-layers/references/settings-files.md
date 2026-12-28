@@ -15,11 +15,14 @@ sandbox. The launcher denies a seat three more in each repository it writes or s
 | File | Its source | What writes it |
 | --- | --- | --- |
 | `~/.claude/settings.json` | the `modify_` script, and the private layer's fragment | `chezmoi apply` |
-| `~/.dotlocal/claude/`, `~/.dotlocal/hooks/`, `~/.dotlocal/zshenv`, `~/.dotlocal/zshrc` | the private layer | `chezmoi-overlay apply` |
-| `~/.zshenv`, `~/.zshrc`, `~/.local/bin/`, `~/.claude/statusline-command.sh` | the base, or the private layer for a file of its own | the apply of that layer |
+| `~/.dotlocal/claude/`, `~/.dotlocal/hooks/`, `~/.dotlocal/zshenv`, `zprofile`, `zshrc`, `gitconfig`, `ssh/config` | the private layer | `chezmoi-overlay apply` |
+| `~/.zshenv`, `~/.zprofile`, `~/.zshrc`, `~/.gitconfig`, `~/.ssh/config`, `~/.local/bin/`, `~/.local/libexec/`, `~/.claude/statusline-command.sh` | the base, or the private layer for a file of its own | the apply of that layer |
 | `~/.claude/hooks/` | the private layer | `chezmoi-overlay apply` |
+| `~/.claude.json`, `~/.claude/.config.json` | none | Claude Code |
 | `<repo>/.claude/settings.local.json` | the file that `claudeLocalSettings` names, in the private layer | `claude-project-settings apply`, run by that layer's apply. Claude Code adds approvals itself |
 | `<repo>/.claude/settings.json`, `<repo>/.mcp.json` | the repository | a person, from a terminal. In a subdirectory named by `claudeDirSettings`, `claude-project-settings apply` |
+
+`docs/reference/sandbox-grants.md` has every denied path, and what stays open.
 
 A session changes the source and hands over the apply where the person runs it. For a file whose source
 is the repository itself, it gives the person the change to make. It reads the deployed files with the

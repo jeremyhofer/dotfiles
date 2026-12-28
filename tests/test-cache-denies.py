@@ -9,7 +9,7 @@ the base denies every session's writes to: the permissions.deny rules in the com
 (run_after_create-sandbox-deny-dirs.sh.tmpl). pre-commit writes its folder itself, so ~/.zshenv gives a
 sandboxed command another one (dot_zshenv.tmpl).
 
-It also covers the rows that deny every session's file tools (Edit, Write) the files that a shell, a hook,
+It also covers the rows that deny every session's file tools (Edit, Write) files that a shell, a hook,
 Claude Code or a login reads or runs outside every sandbox.
 
 Each case renders a template with chezmoi from a copy of this source and runs the result under a
@@ -32,7 +32,8 @@ MERGE = REPO / "dot_claude" / "modify_settings.json.tmpl"
 ZSHENV = REPO / "dot_zshenv.tmpl"
 DIRS = REPO / "run_after_create-sandbox-deny-dirs.sh.tmpl"
 YAY, PYENV, HOOKS = ".cache/yay", ".cache/mise/python/pyenv", ".cache/pre-commit"
-# What a shell, a hook, Claude Code, mise, chezmoi or a login reads or runs at its start, under the home folder.
+# What a shell, a hook, git, ssh, Claude Code, mise, chezmoi, a unit or a login reads or runs at its start,
+# under the home folder.
 START_ROWS = (
     ".zshenv", ".zshrc",
     ".dotlocal/zshenv", ".dotlocal/zshrc", ".dotlocal/claude/**", ".dotlocal/hooks/**",
@@ -42,6 +43,11 @@ START_ROWS = (
     ".local/bin/**", ".local/share/mise/**", ".config/mise/**",
     ".oh-my-zsh/**", ".local/state/oh-my-zsh/**",
     ".config/systemd/user/**", "Library/LaunchAgents/**",
+    ".local/libexec/**", ".local/share/claude/versions/**", ".local/share/git-secret-scan/**",
+    ".local/share/uv-tools/**", ".local/share/pipx/**", ".claude.json", ".claude/.config.json",
+    ".gitconfig", ".dotlocal/gitconfig", ".zprofile", ".dotlocal/zprofile", ".ssh/config",
+    ".dotlocal/ssh/config", ".config/autostart/**", ".config/environment.d/**", ".config/sway/**",
+    ".config/i3/**", ".local/share/fnm/**",
 )
 pytestmark = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
 

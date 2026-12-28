@@ -526,7 +526,12 @@ def test_permissions_deny_holds_an_edit_rule_for_both_paths_base_first(tmp_path)
         "~/.claude/rm-guard/**", "~/.claude/hooks/**", "~/.claude/statusline-command.sh",
         "~/.claude/plugins/**", "~/.config/chezmoi/**", "~/.local/bin/**", "~/.local/share/mise/**",
         "~/.config/mise/**", "~/.oh-my-zsh/**", "~/.local/state/oh-my-zsh/**",
-        "~/.config/systemd/user/**", "~/Library/LaunchAgents/**")]
+        "~/.config/systemd/user/**", "~/Library/LaunchAgents/**", "~/.local/libexec/**",
+        "~/.local/share/claude/versions/**", "~/.local/share/git-secret-scan/**", "~/.local/share/uv-tools/**",
+        "~/.local/share/pipx/**", "~/.claude.json", "~/.claude/.config.json", "~/.gitconfig",
+        "~/.dotlocal/gitconfig", "~/.zprofile", "~/.dotlocal/zprofile", "~/.ssh/config",
+        "~/.dotlocal/ssh/config", "~/.config/autostart/**", "~/.config/environment.d/**", "~/.config/sway/**",
+        "~/.config/i3/**", "~/.local/share/fnm/**")]
     out = merge(tmp_path, h)
     assert out["permissions"]["deny"] == base, out["permissions"]
     # where no domain declares a deny list, the live file's rules follow the base's, each once

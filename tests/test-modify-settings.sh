@@ -460,7 +460,11 @@ for p in '.zshenv' '.zshrc' '.dotlocal/zshenv' '.dotlocal/zshrc' \
          '.dotlocal/claude/**' '.dotlocal/hooks/**' '.claude/shell-snapshots/**' '.claude/session-env/**' \
          '.claude/rm-guard/**' '.claude/hooks/**' '.claude/statusline-command.sh' '.claude/plugins/**' \
          '.config/chezmoi/**' '.local/bin/**' '.local/share/mise/**' '.config/mise/**' \
-         '.oh-my-zsh/**' '.local/state/oh-my-zsh/**' '.config/systemd/user/**' 'Library/LaunchAgents/**'; do
+         '.oh-my-zsh/**' '.local/state/oh-my-zsh/**' '.config/systemd/user/**' 'Library/LaunchAgents/**' \
+         '.local/libexec/**' '.local/share/claude/versions/**' '.local/share/git-secret-scan/**' \
+         '.local/share/uv-tools/**' '.local/share/pipx/**' '.claude.json' '.claude/.config.json' \
+         '.gitconfig' '.dotlocal/gitconfig' '.zprofile' '.dotlocal/zprofile' '.ssh/config' \
+         '.dotlocal/ssh/config' '.config/autostart/**' '.config/environment.d/**' '.config/sway/**' '.config/i3/**' '.local/share/fnm/**'; do
   base_deny="$base_deny,\"Edit(~/$p)\""
 done
 out=$(run '' "$TMP/absent")

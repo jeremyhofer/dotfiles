@@ -34,14 +34,24 @@ Entries are newest first.
 
 - A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its
   start. The file tools (Edit, Write) could, and one changed file there runs code outside the sandbox. The
-  base's `permissions.deny` now has a rule for each, on Linux and macOS:
-  - the shell: `~/.zshenv`, `~/.zshrc`, `~/.oh-my-zsh`, `~/.local/state/oh-my-zsh`;
-  - the private layer's part: `~/.dotlocal/zshenv`, `~/.dotlocal/zshrc`, `~/.dotlocal/claude`,
-    `~/.dotlocal/hooks`;
+  base's `permissions.deny` now has rules for these, on Linux and macOS. **The list is not complete.**
+  - the shell: `~/.zshenv`, `~/.zprofile`, `~/.zshrc`, `~/.oh-my-zsh`, `~/.local/state/oh-my-zsh`;
+  - git and ssh: `~/.gitconfig`, `~/.ssh/config`, `~/.local/share/git-secret-scan`;
+  - the private layer's part: `~/.dotlocal/zshenv`, `zprofile`, `zshrc`, `gitconfig`, `ssh/config`,
+    `claude` and `hooks`, all in `~/.dotlocal`;
   - Claude Code: `shell-snapshots`, `session-env`, `rm-guard`, `hooks`, `plugins` and
-    `statusline-command.sh`, all in `~/.claude`;
-  - programs and their settings: `~/.local/bin`, `~/.local/share/mise`, `~/.config/mise`,
-    `~/.config/chezmoi`, `~/.config/systemd/user`, `~/Library/LaunchAgents`.
+    `statusline-command.sh`, all in `~/.claude`, with `~/.claude.json`, `~/.claude/.config.json` and
+    `~/.local/share/claude/versions`;
+  - programs and their settings: `~/.local/bin`, `~/.local/libexec`, `~/.local/share/mise`,
+    `~/.local/share/uv-tools`, `~/.local/share/pipx`, `~/.local/share/fnm`,
+    `~/.config/mise`, `~/.config/chezmoi`;
+  - what starts at a login or on a timer: `~/.config/systemd/user`, `~/Library/LaunchAgents`, and in
+    `~/.config`, `autostart`, `environment.d`, `sway` and `i3`.
+- **Still open to the file tools:** `~/.claude/skills` and `~/.claude/agents`. So are a repository's three
+  start files (below) in a subfolder of it, and every session that is no seat.
+  `docs/reference/sandbox-grants.md`, "What stays open", has the rest.
+- A seat may start inside a repository that another seat may write. It is now denied that repository's
+  `.git/hooks` and `.git/config` too. So a sandboxed command there can't change its Git config.
 - `fleet-canonicals` denies each seat's file tools `.claude/settings.json`, `.claude/settings.local.json`
   and `.mcp.json`, also where the file does not exist yet. The rules cover each repository the seat writes
   or starts in. A record in which no seat declares `canonicalWrites` or `canonicalData` adds none. A seat

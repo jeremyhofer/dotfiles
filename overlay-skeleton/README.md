@@ -62,7 +62,8 @@ Run both commands from the base checkout.
    filled. If this layer is not at `~/.local/share/chezmoi-overlay`, put `OVERLAY_SRC=<dir>` before it.
 4. `git init`, commit, add your private remote and push, before the first apply.
 5. Name the remote in `overlayRepo` and apply. On a new base, `chezmoi init --apply` asks for it. On a
-   base that is already applied, set it under `[data]` in `~/.config/chezmoi/chezmoi.toml`, then run
+   base that is already applied, set it yourself, from a terminal. It goes under `[data]` in
+   `~/.config/chezmoi/chezmoi.toml`, which a session's file tools are denied. Then run
    `chezmoi apply`, `chezmoi-overlay apply` and `chezmoi apply ~/.claude/settings.json`.
 
 After a `MISSING` or `PLACEHOLDER` line: edit the layer, commit, and apply again in that order. The

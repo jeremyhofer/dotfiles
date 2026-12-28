@@ -541,8 +541,8 @@ Rules the merge imposes:
   every session writes to three of the folders under `~/.cache` whose content runs outside the sandbox
   ([`sandbox-grants.md`](sandbox-grants.md#cache-folders-the-base-denies-writes-to)).
   It denies them `~/.claude/settings.json` and `~/.local/state/sandbox-lock`, the sandbox lock's state, too.
-  And it denies them the files that start outside the sandbox, `~/.dotlocal/claude`, `~/.dotlocal/hooks`,
-  `~/.dotlocal/zshenv` and `~/.dotlocal/zshrc` among them
+  And it denies them files that start outside the sandbox: of `~/.dotlocal`, `claude`, `hooks`, `zshenv`,
+  `zprofile`, `zshrc`, `gitconfig` and `ssh/config`, among others
   ([`sandbox-grants.md`](sandbox-grants.md#files-that-start-outside-the-sandbox)). So a session edits this
   fragment in the layer's source, and the layer's apply deploys it. Write each
   rule as `Edit(...)`: Claude Code matches no `Write(<path>)` rule, and `Edit` covers the Write tool.
