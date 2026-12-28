@@ -34,8 +34,9 @@ Entries are newest first.
 
 Nothing to do. In skill `recording-what-you-learn`, a list replaces the table of where each kind of
 learning goes. It first asks whether a rule the session had loaded already covers the learning. If none
-does, the reader takes the first line that fits: the docs, a tool, a skill, a repository's context
-file or the user's `CLAUDE.md`.
+does, the reader takes the first step that fits: the docs, a tool, a skill, a repository's context
+file or the user's `CLAUDE.md`. A reader whose tool step is not built in that sitting also
+takes the first of the last three steps that fits.
 
 ## 2026-12-27 (`land` can recheck at the merge when its pass was made on another commit)
 

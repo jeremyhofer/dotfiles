@@ -23,17 +23,19 @@ completely, and it had six new memories three days later, every one with a bette
 
 First, check whether a rule that the session had loaded already covers it.
 
-- If it does, and the slip was seen and corrected in the same sitting, stop here. Write nothing and build nothing.
-- If it does, and the slip was not seen in time, don't write the rule a second time. If a tool could check it, use line 2. If none could, make a tool's output, a hook or
-  a skill's description bring it up at the moment it is needed.
+- **It does, and you corrected the slip yourself in the same sitting.** Stop here. Write nothing and build nothing.
+- **It does, and the slip was found after that sitting, or by someone else.** Don't write the rule anywhere a second time. If a tool could check it, use
+  step 2 below, and no other step. If none could, change a tool's output, a hook or a skill's description, so that it names the moment and points to the rule.
+- **No loaded rule covers it.** Take the first step below that fits.
 
-If no loaded rule covers it, take the first line that fits.
+The steps:
 
-1. **It is only a fact about a tool, a machine or an incident.** Use the docs of the repository that owns it.
-2. **A tool could do the action, or check it,** today or after a small change. Put it in the tool the work already passes through: its output, a warning
-   or a refusal. If no tool is in the way, use a hook, a lint or a test. Until that is built, use the first line below that fits.
-3. **The moment that needs it is easy to recognize:** a tool's name, an error, a type of document, a release. Use the skill for that task, and name the moment in its
-   description. If only one repository needs it, use that repository's skill for the task. If it has none, use its docs.
+1. **It is only a fact about a tool, a machine or an incident.** Put it in the docs of the repository that owns it.
+2. **A program could do the action, or check it,** today or after a small change. Put it in the tool that the work already passes through: its
+   output, a warning or a refusal. If the work passes through no tool, use a hook, a lint or a test. If you build it in this sitting, you are done.
+   If you don't, name it in your report as work still to do. If no loaded rule covers the learning, also take the first of steps 3 to 5 that fits.
+3. **The moment that needs it is easy to recognize:** a tool's name, an error, a type of document, a release. Put it in the skill for that task, and
+   name the moment in its description. If only one repository needs it, use that repository's skill for the task. If it has none, use its docs.
 4. **Nothing in the work would remind a session, in one repository.** Use that repository's context file: `AGENTS.md`, or `CLAUDE.md` if it has no `AGENTS.md`.
 5. **Nothing in the work would remind a session, in any repository.** Use the user's own `CLAUDE.md`. Every session pays for each line there. If the user didn't ask
    for the rule to hold everywhere, ask first.
