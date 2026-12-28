@@ -346,9 +346,10 @@ def test_check_says_it_once_where_nothing_answers(tool, server, capsys):
     assert out.count("\n") == 1 and "not checked" in out and "404" in out, out
 
 
-def test_check_does_not_wait_for_a_slow_answer(tool, server, capsys, monkeypatch):
+def test_check_does_not_wait_for_an_answer_that_no_timeout_ends(tool, capsys, monkeypatch):
+    """A name lookup obeys no socket timeout, so the questions themselves hang here."""
     released = threading.Event()
-    server.answers = {HEAD: lambda: released.wait(30) and b"", LATEST: b'{"tag_name": "v1.2.3"}'}
+    monkeypatch.setattr(tool, "newest", lambda pin, seconds: released.wait(20) and pin.version)
     monkeypatch.setattr(tool, "LIMIT", 0.5)
     start = time.monotonic()
     try:
@@ -356,7 +357,7 @@ def test_check_does_not_wait_for_a_slow_answer(tool, server, capsys, monkeypatch
         assert time.monotonic() - start < 10
     finally:
         released.set()
-    assert capsys.readouterr().out.count("not checked") == 3
+    assert "not checked (no answer in 0.5 seconds)" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name, version, address", [
