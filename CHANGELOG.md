@@ -82,6 +82,8 @@ the settings in the same file. This follows from what each file holds; not every
 - Terraform: no registry login, and no provider mirror that `~/.terraformrc` sets.
 - Git over HTTPS and curl: no login from `~/.git-credentials` or `~/.netrc`.
 - `aws`, `gcloud`, `az` and the other cloud tools: logged out.
+- `claude` and `ant`: inferred, no login or profile from `~/.claude/.credentials.json` or `~/.config/anthropic/`.
+  `overlay-skeleton/README.md`, "What a login deny stops", says what Anthropic's page says about these two.
 
 Where a session needs one of them, don't deny that place, and leave it out as in step 5. Every session can
 then read that login.

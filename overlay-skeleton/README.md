@@ -71,6 +71,19 @@ same file. This follows from what each file holds; not every program was tried.
 - Terraform: no registry login, and no provider mirror that `~/.terraformrc` sets.
 - Git over HTTPS and curl: no login from `~/.git-credentials` or `~/.netrc`.
 - `aws`, `gcloud`, `az` and the other cloud tools: logged out.
+- Claude Code and `ant`, Anthropic's command line tool: see below.
+
+Anthropic's [authentication page](https://code.claude.com/docs/en/authentication) says where these two logins are:
+
+- Claude Code's is in `~/.claude/.credentials.json` on Linux. On macOS it is in the Keychain, or in that file
+  when the Keychain rejects the write.
+- `~/.config/anthropic/` holds profiles: named credential files that `ant` and Claude Code read.
+
+The page says nothing about a deny. The rest is inferred:
+
+- A `claude` or `ant` command that a session runs finds no login or profile in these two places.
+- A login from an environment variable or the Keychain still works.
+- The session's own Claude Code keeps its login.
 
 Where a session needs one of them, leave that place out:
 

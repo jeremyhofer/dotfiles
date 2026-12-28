@@ -38,6 +38,7 @@
 #   Terraform                 no registry login, and no provider mirror that ~/.terraformrc sets
 #   git over HTTPS, curl      no login from ~/.git-credentials or ~/.netrc
 #   aws, gcloud, az, others   logged out
+#   claude, ant               inferred: no login or profile from the two places (the skeleton's README)
 # Where a session needs one of them, delete its denyRead line and its Read(...) lines below. Then write why in
 # CHECKS-LEFT-OUT: `login-files ~/.npmrc`, a tab, the reason. Every session can then read that login.
 cat <<EOF
@@ -88,6 +89,9 @@ cat <<EOF
         "Read(~/.config/linode-cli)",
         "Read(~/.linode-cli)",
         "Read(~/.config/hcloud/cli.toml)",
+        "Read(~/.claude/.credentials.json)",
+        "Read(~/.config/anthropic)",
+        "Read(~/.config/anthropic/**)",
         "Read(~/.config/gh/hosts.yml)",
         "Read(~/.config/glab-cli/config.yml)",
         "Read(~/Library/Application Support/glab-cli/config.yml)",
@@ -221,6 +225,8 @@ cat <<EOF
           "~/.config/linode-cli",
           "~/.linode-cli",
           "~/.config/hcloud/cli.toml",
+          "~/.claude/.credentials.json",
+          "~/.config/anthropic",
           "~/.config/gh/hosts.yml",
           "~/.config/glab-cli/config.yml",
           "~/Library/Application Support/glab-cli/config.yml",
