@@ -175,6 +175,7 @@ tree test-python39-syntax.sh    private_dot_local/bin/** tests/apply-suites.py t
 tree test-portability-lint.sh   private_dot_local/bin/** setup/** tests/*.sh tests/coverage.map tests/fixtures/leak-guard/grep-skips-invalid-utf8 tests/fixtures/fleet-readout/*.svg
 tree test-tooling-inventory.sh  private_dot_local/bin/**
 tree test-repo-hygiene.sh       **
+tree test-named-commits.py     **
 tree test-coverage-map.py      **
 tree test-no-new-shell.py       private_dot_local/bin/** tests/**
 # Its scan for a test file that defines a mutant helper with no line in tests/mutants.map reads them all.
@@ -393,7 +394,7 @@ test-agent-context-keys.py          dot_claude/agents/*
 # --- setup/, run from the checkout -------------------------------------------------------------
 test-adopt-audit.sh                 setup/adopt-audit
 # Real chezmoi over a scratch base and a made-up layer, and the pages that give the routes.
-test-layer-repair.py                run_once_before_deploy-layer-fragment.sh.tmpl run_once_after_setup-overlay.sh.tmpl dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** private_dot_local/bin/executable_chezmoi-overlay private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_repo-read setup/chezmoi-safe-apply setup/adopt-audit tests/apply-suites.py tests/pre-apply.sh tests/post-apply.sh tests/small_env.py tests/seed-uv-cache.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example overlay-skeleton/README.md README.md docs/reference/private-layer.md docs/reference/starting-an-organization.md docs/reference/architecture.md dot_claude/skills/dotfiles-update/SKILL.md setup/README.md
+test-layer-repair.py                run_once_before_deploy-layer-fragment.sh.tmpl run_once_after_setup-overlay.sh.tmpl dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** private_dot_local/bin/executable_chezmoi-overlay private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_fleet-decl setup/chezmoi-safe-apply setup/adopt-audit tests/apply-suites.py tests/pre-apply.sh tests/post-apply.sh tests/small_env.py tests/seed-uv-cache.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example overlay-skeleton/README.md README.md docs/reference/private-layer.md docs/reference/starting-an-organization.md docs/reference/architecture.md dot_claude/skills/dotfiles-update/SKILL.md setup/README.md
 test-brew-inventory.sh              setup/brew-inventory
 test-check-required-brew-tools.sh   setup/check-required-brew-tools
 test-overlay-doctor.sh              setup/overlay-doctor setup/skill-page-check overlay-skeleton/dot_gitignore_global.example private_dot_local/bin/executable_fleet-decl
@@ -441,6 +442,7 @@ test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_c
 test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land tools/nx/suites.js
 test-mise-base.py                   dot_config/mise/** run_before_create-mise-state-dir.sh .chezmoiignore .chezmoi.toml.tmpl tests/source_copy.py
 test-first-install.py             .chezmoi.toml.tmpl run_once_before_deploy-layer-fragment.sh.tmpl tests/apply-suites.py tests/post-apply.sh tests/seed-uv-cache.py private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_repo-read tests/source_copy.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example CHANGELOG.md docs/reference/private-layer.md dot_claude/modify_settings.json.tmpl
+refs test-first-install.py          private_dot_local/bin/executable_fleet-decl
 test-update-refusal.py             .chezmoi.toml.tmpl tests/source_copy.py overlay-skeleton/dot-chezmoi.toml.tmpl.example docs/reference/private-layer.md
 test-mise-literals.py               .chezmoidata.yaml .chezmoiignore
 test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* .chezmoiignore .chezmoitemplates/zprofile.linux .chezmoitemplates/zshrc.* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/*

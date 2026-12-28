@@ -9,6 +9,8 @@ Covers leak-guard's walk of a pushed range (a forced push over a commit this clo
 missing object, a failing git call), its `range` mode, and the fallback pre-push hook that
 run_onchange_install-git-hooks.sh.tmpl writes. Each push goes between throwaway repositories in this
 test's own folder, through a real `git push`, with an invented vocabulary: `hush-term` and `ZZQ-<n>`."""
+import importlib.machinery
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -406,6 +408,82 @@ class HiddenPlaces(Fixture):
         self.merged("one\nboth\nthree\n", {"new.txt": "has hush-term\n"})
         self.assertIn("new.txt", self.refused("main").stderr)
 
+    def test_a_word_after_a_nul_that_only_a_merge_adds_is_refused(self):
+        """Git's combined diff cuts a line at its first NUL."""
+        self.commit(self.mine, ".gitattributes", "*.log diff")
+        self.merged("one\nboth\nthree\n", {"a.log": "clean\nx\0y hush-term\n\0ZZQ-7\n"})
+        said = self.refused("main").stderr
+        self.assertRegex(said, r"a\.log @[0-9a-f]+:2:")
+        self.assertRegex(said, r"a\.log @[0-9a-f]+:3:")
+
+    def test_a_word_after_a_nul_far_into_a_file_that_a_merge_settles_is_refused(self):
+        """Git calls a file text when its first 8000 bytes hold no NUL. The real binary file beside it
+        makes the guard ask git a second time."""
+        self.merged("one\nboth\n" + "clean\n" * 2000 + "x\0y hush-term\n", {"p.png": "PNG\0"})
+        self.assertRegex(self.refused("main").stderr, r"f\.txt @[0-9a-f]+:2003:")
+
+    def test_an_old_word_after_a_nul_passes_in_a_merge_that_changes_another_line(self):
+        self.commit(self.mine, ".gitattributes", "*.txt diff")
+        old = "\nx\0y hush-term"
+        self.commit(self.mine, "f.txt", "one\ntwo\nthree" + old)
+        self.git(self.mine, "push", "-q", "--no-verify", "origin", "main")
+        self.git(self.mine, "checkout", "-q", "-b", "side")
+        self.commit(self.mine, "f.txt", "one\nside\nthree" + old)
+        self.git(self.mine, "checkout", "-q", "main")
+        self.commit(self.mine, "f.txt", "one\nmain\nthree" + old)
+        self.run_in(self.mine, "git", "merge", "-q", "side")
+        self.commit(self.mine, "f.txt", "one\nboth\nthree" + old)
+        self.assertEqual(len(self.git(self.mine, "log", "-1", "--format=%P").split()), 2)
+        self.passes("main")
+
+    def under_a_removed_line(self, kept, added, tail=""):
+        """A merge that drops the line above `kept` and settles the line below it as `added`. Git hangs the
+        dropped line on `kept`, and counts from there."""
+        def body(*lines):
+            return "\n".join(lines) + "\n" + tail
+        self.commit(self.mine, "f.txt", body("gone", kept, "zero"))
+        self.git(self.mine, "push", "-q", "--no-verify", "origin", "main")
+        self.git(self.mine, "checkout", "-q", "-B", "side")
+        self.commit(self.mine, "f.txt", body("gone", kept, "one"))
+        self.git(self.mine, "checkout", "-q", "main")
+        self.commit(self.mine, "f.txt", body("gone", kept, "two"))
+        self.run_in(self.mine, "git", "merge", "-q", "side")
+        self.commit(self.mine, "f.txt", body(kept, added))
+        self.assertEqual(len(self.git(self.mine, "log", "-1", "--format=%P").split()), 2)
+
+    def test_a_word_that_a_merge_adds_under_a_removed_line_is_refused(self):
+        self.commit(self.mine, ".gitattributes", "*.txt diff")
+        for tail in ("", "x\0y\n"):
+            for added in ("has hush-term", "x\0y hush-term", "x\0y hush-term\r"):
+                with self.subTest(added=added, tail=tail):
+                    self.under_a_removed_line("keep", added, tail)
+                    self.assertRegex(self.refused("main").stderr, r"f\.txt @[0-9a-f]+:2:")
+
+    def test_an_old_word_under_a_line_that_a_merge_removes_passes(self):
+        self.under_a_removed_line("an old hush-term", "clean", "clean\n" * 2000 + "x\0y\n")
+        self.passes("main")
+
+    def test_the_line_number_counts_a_blank_line_that_git_shows_empty(self):
+        self.git(self.mine, "config", "diff.suppressBlankEmpty", "true")
+        self.commit(self.mine, "f.txt", "a\n\nzero")
+        self.commit(self.mine, "f.txt", "a\n\nhas hush-term")
+        self.assertRegex(self.refused("main").stderr, r"f\.txt @[0-9a-f]+:3:")
+
+    def test_a_line_that_is_not_the_one_git_showed_is_an_error(self):
+        loader = importlib.machinery.SourceFileLoader("leak_guard", GUARD)
+        guard = importlib.util.module_from_spec(importlib.util.spec_from_loader("leak_guard", loader))
+        loader.exec_module(guard)
+        self.commit(self.mine, "f.txt", "one\nx\0y")
+        blob = self.git(self.mine, "rev-parse", "HEAD:f.txt")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.mine)
+        recs = [(2, b"x")]
+        guard.past_the_nul([(recs, blob)])
+        self.assertEqual(recs, [(2, b"x\0y")])
+        for number in (1, 9):
+            with self.assertRaises(ValueError):
+                guard.past_the_nul([([(number, b"x")], blob)])
+
     def test_a_merge_of_three_branches_is_read(self):
         for name in ("a", "b"):
             self.git(self.mine, "checkout", "-q", "-b", name, "main")
@@ -700,7 +778,6 @@ class HiddenPlaces(Fixture):
 
     def test_a_merge_that_settles_a_submodule_passes_and_its_files_are_read(self):
         """Git doesn't say that it is a submodule when every side has one there."""
-        self.git(self.mine, "config", "diff.default.binary", "true")
         base = self.git(self.mine, "rev-parse", "HEAD")
 
         def made(digit, body, *parents):
@@ -711,8 +788,11 @@ class HiddenPlaces(Fixture):
                             *[a for p in parents for a in ("-p", p)])
 
         one, two = made("1", "one\n", base), made("2", "two\n", base)
-        self.passes(made("3", "both\n", one, two) + ":refs/heads/clean")
-        self.assertIn("z.dat", self.refused(made("3", "has hush-term\n", one, two) + ":refs/heads/bad").stderr)
+        for binary in ("false", "true"):
+            with self.subTest(binary=binary):
+                self.git(self.mine, "config", "diff.default.binary", binary)
+                self.passes(made("3", "both\n", one, two) + ":refs/heads/clean-" + binary)
+                self.assertIn("z.dat", self.refused(made("3", "has hush-term\n", one, two) + ":refs/heads/bad-" + binary).stderr)
 
     def test_a_text_conversion_hides_nothing_from_the_commit_hook(self):
         self.commit(self.mine, ".gitattributes", "*.dat diff=shout")

@@ -11,7 +11,7 @@
 # this was found on 2026-08-29 -- a generated installer script came out with a chezmoi error
 # as its first line and failed with "chezmoi:: command not found".
 #
-# It is also a textbook stale pointer. The one instance had been dangling since 30b1fb2,
+# It is also a textbook stale pointer. The one instance had been dangling since the commit
 # "Move naming-build-tasks skill to the private layer": the move itself was deliberate and
 # correct, and the base's pointer AT the moved thing was simply not updated with it. Nothing
 # noticed, because the only symptom was an error line on a command nobody was capturing.

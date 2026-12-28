@@ -30,6 +30,24 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (a first install merges a settings fragment that asks the fleet record; ACTION if your fragment calls `fleet-decl`)
+
+- **A first install left the private layer's Claude settings out, its denies too, where the fragment asks
+  `fleet-decl` for a fact of the fleet record.** The settings are written before `~/.local/bin` and before
+  the record, so the fragment got no answer. The apply said so and did not exit 0. A layer named later,
+  on an applied base, met the same where it had no record yet. A machine whose layer is applied did not.
+- The step before the base's files now also writes the layer's `~/Devel/mani.yaml`, only where none
+  exists. While no `fleet-decl` is installed, the merge gives the fragment the source's own one, in
+  `$FLEET_DECL_CMD`. An installed one wins over it, also where `~/.local/bin` is not on `PATH` yet.
+- ACTION, only where your layer's settings fragment calls `fleet-decl`: call it as
+  `"${FLEET_DECL_CMD:-fleet-decl}"`. A plain `fleet-decl` still fails a first install. `fleet-decl` needs
+  mikefarah's `yq`, so install that before a first apply.
+- "Going back" in the catch-up section below names the 7 files that chezmoi asks about, and the command
+  that answers for them alone. The three apply commands were rehearsed on Linux, in a scratch home with a
+  made-up layer.
+- `tests/test-scratch-apply.py --by-hand` on macOS no longer fails when macOS starts or ends an agent of
+  its own, `com.apple.*`, during the run.
+
 ## 2026-12-27 (overlay-doctor makes four checks on every private layer; ACTION: your layer needs new files)
 
 `sh setup/overlay-doctor` now fails a layer whose guards are empty. The four checks are `leak-patterns`,
@@ -601,7 +619,24 @@ So the steps are:
    ```
 
    If Git refuses because of uncommitted changes, stop and commit them on a branch first.
-4. Apply the old version, in both layers: `chezmoi apply`, then `chezmoi-overlay apply`. A warning that the config file template has changed is expected.
+4. Apply the old version, in both layers. A warning that the config file template has changed is expected. Look first: `ls -A ~/.claude/standards ~/.claude/skills/kb-tier0-writes` must find no file, since the new version deleted them. If it finds one before the first command below has run, it was made since: move it into `~/dotfiles-before`. Then:
+
+   ```sh
+   chezmoi apply --force ~/.claude/standards ~/.claude/skills/kb-tier0-writes
+   chezmoi apply
+   chezmoi-overlay apply
+   ```
+
+   The first command brings back 7 files that the new version had deleted: `SKILL.md` of the skill `kb-tier0-writes`, and in `~/.claude/standards` the files `autonomy.md`, `corrections.md`, `delegation.md`, `sessions.md`, `verification.md` and `working-style.md`. Without it, `chezmoi apply` stops at each of them and asks, as "has changed since chezmoi last wrote it". `--force` answers for every changed file that its command covers, so give it these two paths only. If it says "not managed", the old version is from before that folder: leave that path out, and run it again.
+
+   If the second or third command asks about another file, leave the question open. If that file exists, copy it first, in a second terminal. Type its path from the home folder in place of the words in capitals, and keep the quotes:
+
+   ```sh
+   f="PATH FROM HOME"
+   ( cd ~ && mkdir -p "dotfiles-before/asked/$(dirname "$f")" && cp -pR "$f" "dotfiles-before/asked/$f" ) && echo copied
+   ```
+
+   Right: it prints "copied". Only then answer `overwrite`. If it doesn't, stop, and answer `quit`.
 5. List what the old version manages, and move aside what only the new one had. Nothing is deleted: each file goes to `~/dotfiles-before/leftover-files`, under its own path. To undo it, move it back.
 
    ```sh
@@ -631,7 +666,7 @@ So the steps are:
 8. Start each seat. The old tool may refuse a handoff that the new one placed. It dates that file by its first commit. If it does, record the file again: `fleet-canonicals handoff <seat> --set <its handoff file>`.
 9. Check: one commit in a repository of the user's own, one session, and `apply-status`.
 
-What stays, and does no harm: the packages from the Brewfile, and the new tools' records under `~/.local/state`. The answers in `asks` stay there too, and the old version can't read them.
+What stays, and does no harm: empty folders of the new version, the packages from the Brewfile, and the new tools' records under `~/.local/state`. The answers in `asks` stay there too, and the old version can't read them.
 
 To try again on another day: `git switch main` in both sources, give `~/dotfiles-before` another name, and start from part 1.
 

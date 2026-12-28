@@ -144,10 +144,10 @@ for i in sh bash "zsh -f" "uv run --script"; do
   grep -qF " $i tests/" "$tmp/targets" && ok "an interpreter in use: $i" || bad "no target runs under $i" "the check above may be running on nothing"
 done
 
-# Every suite is cached but the four no input can describe at all (tools/nx/suites.js, UNCACHED):
+# Every suite is cached but the five no input can describe at all (tools/nx/suites.js, UNCACHED):
 # test-mise-installed.py and test-mise-strict.py check this machine's mise and files under $HOME,
-# test-cache-deny-rename.py measures what its kernel and bwrap do, and test-fleet-repo-contain.py what
-# bwrap or sandbox-exec lets git write.
+# test-cache-deny-rename.py measures what its kernel and bwrap do, test-fleet-repo-contain.py what
+# bwrap or sandbox-exec lets git write, and test-named-commits.py judges by the history of HEAD.
 # A suite that asks for a variable also hashes it, so a pass recorded without it, a skip among its
 # tests perhaps, never replays where it is set.
 nenv=0
@@ -166,9 +166,11 @@ done
   || bad "suite-cache-deny-rename is cached" "a recorded skip or an older kernel's result would stand in for a run"
 [ "$(field suite-fleet-repo-contain 3)" = false ] && ok "suite-fleet-repo-contain runs every time (cache false)" \
   || bad "suite-fleet-repo-contain is cached" "a recorded skip or an older bwrap's result would stand in for a run"
+[ "$(field suite-named-commits 3)" = false ] && ok "suite-named-commits runs every time (cache false)" \
+  || bad "suite-named-commits is cached" "a pass on another history would stand in for a run"
 ncached=$(awk -F '\t' '$3 == "true"' "$tmp/targets" | wc -l | tr -d ' ')
-[ "$ncached" = $((nwant - 4)) ] && ok "every other suite target is cached ($ncached)" \
-  || bad "cached suite targets" "$ncached of $((nwant - 4))"
+[ "$ncached" = $((nwant - 5)) ] && ok "every other suite target is cached ($ncached)" \
+  || bad "cached suite targets" "$ncached of $((nwant - 5))"
 niso=$(grep -cF '"GIT_CONFIG_NOSYSTEM":"1","TEST_GIT_ISOLATED":"1","PYTEST_ADDOPTS":"-p no:cacheprovider","FORCE_COLOR":"0","NO_COLOR":"1","PY_COLORS":"0","FLEET_SLOT_STATE":"/nonexistent/fleet-slot-for-suites"' "$tmp/targets")
 [ "$niso" = "$nwant" ] && ok "all $nwant suite targets get the isolating environment" || bad "suite targets with the isolating environment" "$niso of $nwant"
 

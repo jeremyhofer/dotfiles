@@ -626,7 +626,8 @@ def loaded_state(home, platform, path):
     found = {}
     if platform == "darwin":
         for row in listed("launchctl", "list")[1:]:
-            if len(row) == 3 and not row[2].startswith("application."):
+            # macOS starts and ends its own agents at any time (a Spotlight worker, say). Ours are never com.apple.
+            if len(row) == 3 and not row[2].startswith(("application.", "com.apple.")):
                 found["agent " + row[2]] = "loaded"
         for app in BROWSERS:
             found["setting " + app] = read("defaults", "read", app, "AppleShowScrollBars")
@@ -1145,7 +1146,7 @@ def fake_programs(folder, **programs):
 @pytest.mark.parametrize("platform, programs, changed", [
     ("linux", {"systemctl": 'echo "a.timer $(cat "$HOME/state") x y"', "gsettings": 'cat "$HOME/state"'},
      ["setting startup-mode", "timer a.timer", "unit file a.timer"]),
-    ("darwin", {"launchctl": 'printf "PID Status Label\\n- 0 local.%s\\n" "$(cat "$HOME/state")"',
+    ("darwin", {"launchctl": 'printf "PID Status Label\\n- 0 local.%s\\n- 0 com.apple.%s\\n" "$(cat "$HOME/state")" "$(cat "$HOME/state")"',
                 "defaults": 'cat "$HOME/state"'},
      ["agent local.one", "agent local.two", *("setting " + app for app in BROWSERS)]),
 ])

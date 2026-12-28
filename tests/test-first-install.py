@@ -86,6 +86,8 @@ def test_the_config_keeps_an_existing_dpi(tmp_path):
 
 # --- the script before the base's files -------------------------------------------------------------
 
+RECORD = "Devel/mani.yaml"
+
 # Records each call; `source-path` fails where the layer manages no fragment.
 LAYER_CHEZMOI = """#!/usr/bin/env python3
 import json, os, sys
@@ -93,18 +95,21 @@ home = os.environ["HOME"]
 command = [a for a in sys.argv[1:] if a in ("init", "source-path", "apply")]
 with open(home + "/calls.jsonl", "a") as log:
     log.write(json.dumps(sys.argv[sys.argv.index(command[0]):]) + "\\n")
-if command[0] == "source-path" and os.environ.get("FAKE") in ("ignored", "broken"):
-    print("chezmoi: x: not managed" if os.environ["FAKE"] == "ignored" else "chezmoi: bad template",
+fake = os.environ.get("FAKE", "")
+if fake.startswith("record-"):
+    fake = fake[len("record-"):] if sys.argv[-1].endswith("mani.yaml") else ""
+if command[0] == "source-path" and fake in ("ignored", "broken"):
+    print("chezmoi: x: not managed" if fake == "ignored" else "chezmoi: bad template",
           file=sys.stderr)
     sys.exit(1)
-if command[0] == "apply" and os.environ.get("FAKE") == "fail":
+if command[0] == "apply" and fake == "fail":
     sys.exit(1)
 """
 
 
 def before_script(tmp_path: Path, overlay="https://host.invalid/layer.git", deployed=False,
                   template=True, fragment="dot_dotlocal/claude/executable_settings-declared",
-                  config=False, root="", **extra):
+                  config=False, root="", record=None, **extra):
     home = tmp_path / "home"
     layer = home / ".local" / "share" / "chezmoi-overlay"
     (layer / ".git").mkdir(parents=True)
@@ -118,6 +123,9 @@ def before_script(tmp_path: Path, overlay="https://host.invalid/layer.git", depl
     if config:
         (home / ".config" / "chezmoi" / "overlay").mkdir(parents=True)
         (home / ".config" / "chezmoi" / "overlay" / "chezmoi.toml").write_text("[data]\n")
+    if record:
+        (home / RECORD).parent.mkdir()
+        (home / RECORD).symlink_to("nowhere") if record == "link" else (home / RECORD).write_text(record)
     if deployed:
         (home / ".dotlocal" / "claude").mkdir(parents=True)
         (home / ".dotlocal" / "claude" / "settings-declared").write_text("")
@@ -150,8 +158,17 @@ def test_the_layers_dotlocal_is_deployed_before_the_bases_files(tmp_path, templa
     assert done.returncode == 0, done.stderr
     fragment = str(home / ".dotlocal" / "claude" / "settings-declared")
     assert calls == ([["init"]] if template else []) + [
-        ["source-path", fragment], ["apply", "--exclude=scripts", str(home / ".dotlocal")]]
+        ["source-path", fragment], ["apply", "--exclude=scripts", str(home / ".dotlocal")],
+        ["source-path", str(home / RECORD)], ["apply", "--exclude=scripts", str(home / RECORD)]]
     assert "is expected" in done.stdout
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("record", ["projects: {}\n", "link"])
+def test_a_fleet_record_that_exists_is_never_written(tmp_path, record):
+    done, calls, home = before_script(tmp_path, record=record)
+    assert done.returncode == 0, done.stderr
+    assert str(home / RECORD) not in json.dumps(calls)
 
 
 @needs_chezmoi
@@ -177,14 +194,14 @@ def test_a_layer_with_no_fragment_is_left_to_its_own_apply(tmp_path):
 ])
 def test_the_fragment_is_found_under_any_prefix_and_suffix(tmp_path, how):
     _, calls, _ = before_script(tmp_path, **how)
-    assert [c[0] for c in calls] == ["init", "source-path", "apply"]
+    assert [c[0] for c in calls] == ["init", "source-path", "apply", "source-path", "apply"]
 
 
 @needs_chezmoi
 def test_a_config_that_exists_is_used_as_it_is(tmp_path):
     done, calls, home = before_script(tmp_path, config=True)
     assert done.returncode == 0, done.stderr
-    assert [c[0] for c in calls] == ["source-path", "apply"]
+    assert [c[0] for c in calls] == ["source-path", "apply", "source-path", "apply"]
     assert (home / ".config" / "chezmoi" / "overlay" / "chezmoi.toml").read_text() == "[data]\n"
 
 
@@ -207,6 +224,17 @@ def test_a_deploy_that_fails_is_said_and_does_not_fail_the_apply(tmp_path, fake)
 def in_order(text, *parts):
     at = [text.find(part) for part in parts]
     assert -1 not in at and at == sorted(at), (parts, text)
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("fake,said", [("record-ignored", ""), ("record-broken", "bad template"), ("record-fail", "could not deploy")])
+def test_a_layer_without_a_record_is_no_fault_and_one_that_cannot_be_read_is_said(tmp_path, fake, said):
+    done, calls, home = before_script(tmp_path, FAKE=fake)
+    assert done.returncode == 0
+    assert ["apply", "--exclude=scripts", str(home / ".dotlocal")] in calls
+    assert (["apply", "--exclude=scripts", str(home / RECORD)] in calls) == (fake == "record-fail")
+    assert said in done.stderr and ("or the layer's fleet record" in done.stderr) == bool(said)
+    assert ("deployed ~/.dotlocal first" in done.stdout) == (not said)
 
 
 # --- the check after an apply -------------------------------------------------------------------------
@@ -279,11 +307,33 @@ def test_what_the_one_command_mends_is_said_with_nothing_to_repair_first(tmp_pat
     assert "first" not in done.stderr, done.stderr
 
 
+@pytest.mark.parametrize("where", ["the source", "installed"])
+def test_the_check_finds_fleet_decl_as_the_merge_does(tmp_path, where):
+    """With none on PATH: the one in ~/.local/bin, else the source's own. An answer makes the fragment readable."""
+    rig = Home(tmp_path, live={"model": "kept"})
+    rig.fragment.write_text("""said=$("${FLEET_DECL_CMD:-fleet-decl}") || exit 1
+[ "$said" = "$(cat "$HOME/wanted")" ] || exit 1
+printf '{"declared": {"sandbox": {"filesystem": {"denyWrite": ["%s"]}}}}' "$said"
+""")
+    (rig.home / "wanted").write_text(where)
+    tools = {"the source": rig.src / "private_dot_local/bin/executable_fleet-decl"}
+    if where == "installed":
+        tools["installed"] = rig.home / ".local/bin/fleet-decl"
+    for name, tool in tools.items():
+        tool.parent.mkdir(parents=True, exist_ok=True)
+        tool.write_text("#!/bin/sh\necho '%s'\n" % name)
+        tool.chmod(0o755)
+    path = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if not (Path(p) / "fleet-decl").exists())
+    done = rig.hook(PATH=path)
+    assert "it lacks entries of " in done.stderr and MEND in done.stderr, done.stderr
+
+
 def test_a_fragment_that_fails_is_loud_and_says_to_repair_it_first(tmp_path):
     rig = Home(tmp_path, live=COMPLETE)
     rig.fragment.write_text("exit 3\n")
     done = rig.hook()
     assert done.returncode != 0 and "NOT MERGED" in done.stderr
+    assert "in a new terminal" in done.stderr and "mend that instead" in done.stderr
     in_order(done.stderr, "Repair the fragment first", "`chezmoi-overlay apply`",
              "`chezmoi apply ~/.claude/settings.json`")
 

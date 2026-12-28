@@ -357,6 +357,7 @@ function parseMap(mapPath, suites, hint) {
 // A suite whose verdict depends on something no input can name at all runs every time, with its
 // reason here.
 const UNCACHED = {
+  'test-named-commits.py': "judges by HEAD's history and the commits this clone holds, which no input names",
   'test-cache-deny-rename.py': "measures what this machine's kernel and bwrap do, which no input names",
   'test-fleet-repo-contain.py': "shows what this machine's bwrap or sandbox-exec lets git write, or skips in a sandbox",
   'test-mise-installed.py': "checks this machine's mise, its mise configuration and files under $HOME, which no input names",

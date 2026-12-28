@@ -2520,7 +2520,7 @@ LONG_ID = "20261221T000000Z-" + "a" * 150      # 167 characters
 
 
 def test_a_withdrawn_file_with_an_id_over_128_characters_is_recorded_once_in_three_passes(fleet):
-    # 63dd831 matched the whole id but wrote the cut one, so each pass found no line for the file and
+    # An earlier form matched the whole id but wrote the cut one, so each pass found no line for the file and
     # wrote another (3 passes, 3 lines).
     fleet.plant(LONG_ID, "up", "gamma-canonical", "gamma-canonical")
     os.replace(fleet.qp(LONG_ID, "request"), fleet.qp(LONG_ID, "cancelled"))
