@@ -56,19 +56,37 @@ Entries are newest first.
 
 ACTION, in a layer that exists already. The stubs are in `overlay-skeleton/`, with `.example` at the end:
 
-1. Give `dot_dotlocal/git-leak-markers` and `dot_dotlocal/git-leak-sensitive` a pattern each. With only one
-   of the two, `leak-guard` refuses every commit in a strict repository.
-2. Add `LEAK-EXAMPLES` at the layer's root: made-up lines that your patterns must catch, and some that they
-   must let pass.
+1. Give `dot_dotlocal/git-leak-markers` and `dot_dotlocal/git-leak-sensitive` a pattern each, on one line. With
+   only one of the two, `leak-guard` refuses every commit in a strict repository.
+2. Add `LEAK-EXAMPLES` at the layer's root. It holds made-up lines that your patterns must catch, and some that
+   they must let pass. Each of the two patterns must catch one.
 3. Run the doctor. For each `login files` and `sending and running elsewhere` line, add the entries that it
    names to `dot_dotlocal/claude/settings-declared`. The lists to copy are `setup/login-places` and
-   `setup/outside-denies`. A mail or calendar rule with a `*` needs the exact name for each account's server
-   too.
+   `setup/outside-denies`. A mail or calendar rule with a `*` needs exact names too: one for each account's
+   server. The plain server's name is always needed. Write a path in a `Read(...)` rule with `~/` or `//`. The layer must
+   declare `"enabled": true` under `sandbox`.
 4. If your fleet record declares the layer's own repository `leakPolicy: strict`, change that to `internal` or
    `private`.
 5. To leave a check out on purpose, add `CHECKS-LEFT-OUT` at the layer's root. Write the check, a tab and the
    reason. One login place or one rule: `login-files ~/.npmrc`, a tab, the reason.
 6. Name `LEAK-EXAMPLES` and `CHECKS-LEFT-OUT` in the layer's `.chezmoiignore`, so that they don't deploy.
+
+**A login deny stops its program in a sandboxed command.** The program acts as logged out, or fails, and loses
+the settings in the same file. This follows from what each file holds; not every program was tried.
+
+- `gh` and `glab`: no call to the Git host as you.
+- npm and Yarn: no private package, and no registry or proxy that `~/.npmrc` or `~/.yarnrc.yml` sets.
+- Docker and Podman: no pull or push that needs a login. Docker loses its contexts too.
+- `kubectl`: no cluster.
+- Maven: no server login, mirror or proxy that `~/.m2/settings.xml` sets.
+- Terraform: no registry login, and no provider mirror that `~/.terraformrc` sets.
+- Git over HTTPS and curl: no login from `~/.git-credentials` or `~/.netrc`.
+- `aws`, `gcloud`, `az` and the other cloud tools: logged out.
+
+Where a session needs one of them, don't deny that place, and leave it out as in step 5. Every session can
+then read that login.
+
+The four checks read neither managed settings nor the live `~/.claude/settings.json`, and the doctor says so.
 
 ## 2026-12-27 (an alert that reached no phone is said in the logs; ACTION if your private layer has an alert hook)
 

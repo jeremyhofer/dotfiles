@@ -57,6 +57,28 @@ leak patterns must catch or let pass. `CHECKS-LEFT-OUT` names what this layer le
 reason: one of the doctor's four checks, or one entry of its two lists. The base's `docs/reference/private-layer.md`, "The checks every
 layer gets", describes the four.
 
+## What a login deny stops
+
+`dot_dotlocal/claude/executable_settings-declared` denies sessions each place where a common program keeps a
+login. In a sandboxed command that program acts as logged out, or fails. It also loses the settings in the
+same file. This follows from what each file holds; not every program was tried.
+
+- `gh` and `glab`: no call to the Git host as you.
+- npm and Yarn: no private package, and no registry or proxy that `~/.npmrc` or `~/.yarnrc.yml` sets.
+- Docker and Podman: no pull or push that needs a login. Docker loses its contexts too.
+- `kubectl`: no cluster.
+- Maven: no server login, mirror or proxy that `~/.m2/settings.xml` sets.
+- Terraform: no registry login, and no provider mirror that `~/.terraformrc` sets.
+- Git over HTTPS and curl: no login from `~/.git-credentials` or `~/.netrc`.
+- `aws`, `gcloud`, `az` and the other cloud tools: logged out.
+
+Where a session needs one of them, leave that place out:
+
+1. Delete its `denyRead` line and its `Read(...)` lines from the fragment.
+2. Add a line to `CHECKS-LEFT-OUT`: `login-files ~/.npmrc`, a tab, the reason.
+
+Every session can then read that login. The doctor prints the line each time.
+
 ## Setting up
 
 Run both commands from the base checkout.

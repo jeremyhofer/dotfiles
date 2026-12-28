@@ -137,6 +137,10 @@ slow test-seam-probe-deny-missing.py
 slow test-fleet-canonicals-update-order.py test-fleet-canonicals-place.sh
 slow test-layer-repair.py test-settings-shapes.py test-nested-data-cli.py
 slow test-first-seats.py test-fleet-wait.py
+# overlay-checks: 106 s at 4 workers on the workstation, beside other seats' suites (2026-12-27); not measured
+# alone, so `nightly` may print that it measured fast. Nearly every case runs the doctor, with a real merge.
+# Not critical: a failure stops no commit, launch or apply, and it runs in post-apply.
+slow test-overlay-checks.py
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are

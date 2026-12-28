@@ -6,13 +6,32 @@
 # place open on purpose, write a line for it in the layer's CHECKS-LEFT-OUT.
 #
 # One line each: the path, a tab, the program. A path that ends in `/` is a folder. Linux and macOS paths stand
-# together, and a place that a machine lacks costs nothing. Each path comes from the program's own
+# together, and a place that a machine lacks costs nothing. Each path below comes from the program's own
 # documentation or source code, read on 2026-12-27. They are the default places: a variable can move some.
+#
+# A deny stops the program in a sandboxed command: it acts as logged out, or fails. What each one loses, and
+# how a layer leaves one out with a reason: overlay-skeleton/README.md, "What a login deny stops".
+#
 # Left out on purpose:
-#   ~/.ssh, ~/.gnupg                       Git needs files in them, so a layer decides those one by one. So
-#                                          the check says nothing about the private keys there
-#   pip, Gradle, NuGet, Bundler, pnpm's rc settings that a build reads, where a login is only possible
-#   Opera, Safari, the macOS keychain      no source of the maker for the path, or a deny there was never tried
+#   ~/.ssh, ~/.gnupg                  Git needs files in them, so a layer decides those one by one. So the
+#                                     check says nothing about the private keys there
+#   pip's settings file               pip writes no login there. One can only stand inside an index address
+#                                     that a person wrote into it: a layer that has such an address denies it.
+#                                     (~/.npmrc, ~/.yarnrc.yml, ~/.m2/settings.xml and ~/.terraformrc are
+#                                     listed, since each is a place where its program keeps a login)
+#   pnpm's rc                         its login is in auth.ini, which is listed
+#   Gradle, NuGet, Bundler            not weighed yet: their settings file can hold a login too, so a layer
+#                                     whose people keep one there denies it itself
+#   Opera, Safari, the macOS keychain no source of the maker for the path, or a deny there was never tried
+#   Podman's own login file on Linux  $XDG_RUNTIME_DIR/containers/auth.json (its containers-auth.json(5) page).
+#                                     It isn't under the home, as each path here is. The base hides that folder
+#                                     from commands (sandbox-lock), but not from the file tools
+# Not confirmed: the program's own documentation wasn't read for these, so they aren't listed, and the check
+# says nothing about them. Look on the machine, and deny in the layer what is there:
+#   Claude Code's own login on Linux  ~/.claude/.credentials.json
+#   the cache of Edge and Vivaldi     ~/.cache/microsoft-edge, ~/.cache/vivaldi, and on macOS a folder of each
+#                                     under ~/Library/Caches
+#   a browser from Flatpak or Snap    its profile is under ~/.var/app or ~/snap, not at the path listed here
 # tests/test-overlay-checks.py keeps the skeleton's fragment the same as this list.
 
 # --- cloud tools

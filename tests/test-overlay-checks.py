@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.15"
-# dependencies = ["pytest==8.4.2"]
+# dependencies = ["pytest==8.4.2", "pytest-xdist==3.8.0"]
 # ///
 """The four checks that `setup/overlay-doctor` makes on every private layer: leak-patterns, settings-merge,
 login-files and sending-and-running. Each is seen green on the filled skeleton and red on a planted fault.
@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,11 @@ SENSITIVE = "dot_dotlocal/git-leak-sensitive"
 MERGE = "dot_claude/modify_settings.json.tmpl"
 CHECKS = ("leak-patterns", "settings-merge", "login-files", "sending-and-running")
 KEYS = (("permissions", "deny"), ("sandbox", "filesystem", "denyRead"))
+
+
+# What the doctor, the merge, leak-guard and the fragments of these tests start.
+PROGRAMS = ("sh bash env python3 git jq yq chezmoi grep sed awk sort uniq head tail cut tr cat cp mv rm mkdir mktemp "
+            "chmod date dirname basename readlink stat uname id wc tee").split()
 
 
 def rows(path):
@@ -83,6 +89,22 @@ class Layer:
         change(said["declared"])
         (self.src / FRAGMENT).write_text("cat <<'EOF'\n%s\nEOF\n" % json.dumps(said))
 
+    def tools(self, without=None, shims=(), needs='[ "$HOME" = "%s" ]'):
+        """A PATH with PROGRAMS alone, less WITHOUT. Each of SHIMS is a stand-in for mise's shim: it
+        starts its program only where the shell test NEEDS holds, by default under the real home alone."""
+        plain, shim = self.home.parent / "plain", self.home.parent / "shims"
+        for made in (plain, shim):
+            made.mkdir()
+        for name in PROGRAMS:
+            found = shutil.which(name, path=self.env["PATH"])
+            if found and name != without:
+                (plain / name).symlink_to(found)
+        for name in shims:
+            (shim / name).write_text("#!/bin/sh\n%s || exit 1\nexec '%s' \"$@\"\n" % (
+                needs.replace("%s", str(self.home)), sys.executable if name == "python3" else shutil.which(name, path=self.env["PATH"])))
+            (shim / name).chmod(0o755)
+        return "%s:%s" % (shim, plain)
+
     def leave_out(self, *names):
         with open(self.src / "CHECKS-LEFT-OUT", "a") as f:
             f.writelines("%s\tan invented reason\n" % name for name in names)
@@ -109,7 +131,8 @@ def test_the_filled_skeleton_passes_and_each_check_ran(layer):
     rc, out, red = layer.doctor()
     assert rc == 0 and not red, out
     for line in ("OK          leak patterns: the guard judges each of the 5 made-up lines",
-                 "OK          settings: each deny", "OK          login files: 0 listed", "OK          sending and running"):
+                 "OK          settings: each deny", "OK          login files: 0 listed", "OK          sending and running",
+                 "NOT READ    settings: what managed settings set, and "):
         assert line in out, line
     assert "NOT CHECKED" not in out and "LEFT OUT" not in out
 
@@ -192,7 +215,62 @@ def test_warn_mode_does_not_hide_a_line_that_goes_wrong(layer):
     (layer.src / "dot_dotlocal" / "git-leak-policy").write_text("mode=warn\n")
     assert layer.doctor()[0] == 0
     layer.edit(MARKERS, "\\bXMPL-", "\\bXMPM-")
-    assert len(layer.doctor()[2]) == 2
+    assert len([x for x in layer.doctor()[2] if "is to be caught" in x]) == 2
+
+
+@pytest.mark.parametrize("rel,text", [(MARKERS, "XMPL"), (SENSITIVE, "corp[+]")])
+def test_a_pattern_that_no_line_tries_is_red_though_the_other_one_works(layer, rel, text):
+    file = layer.src / "LEAK-EXAMPLES"
+    file.write_text("".join(x for x in file.read_text().splitlines(keepends=True)
+                            if not (x.startswith("catch\t") and text in x)))
+    _, _, [red] = layer.doctor()
+    assert "leak patterns: %s catches none of the `catch` lines" % Path(rel).name in red
+
+
+@pytest.mark.parametrize("rel", [MARKERS, SENSITIVE])
+def test_a_second_pattern_line_is_red_because_the_guard_reads_only_the_first(layer, rel):
+    with open(layer.src / rel, "a") as f:
+        f.write("# a comment\n\nZQX-[0-9]+\n")
+    _, out, [red] = layer.doctor()
+    assert "%s holds 2 pattern lines, and leak-guard reads only the first" % Path(rel).name in red and "ZQX" not in out
+
+
+@pytest.mark.parametrize("hidden", [(MARKERS,), (SENSITIVE,), (MARKERS, SENSITIVE)])
+def test_an_encrypted_pattern_file_is_not_checked_and_not_red(layer, hidden):
+    for rel in hidden:
+        file = layer.src / rel
+        file.rename(file.with_name("encrypted_private_%s.age" % file.name))
+    rc, out, _ = layer.doctor()
+    assert rc == 0 and "NOT CHECKED: leak-patterns." in out.splitlines()[-1], out
+    assert "NOT CHECKED leak-patterns: encrypted in the source: %s" % " ".join(Path(x).name for x in hidden) in out
+
+
+def test_an_encrypted_file_that_is_no_pattern_file_hides_nothing(layer):
+    (layer.src / "dot_dotlocal/encrypted_git-leak-policy.age").write_text("an invented cipher\n")
+    assert "OK          leak patterns" in layer.doctor()[1]
+    for rel in (MARKERS, SENSITIVE):
+        (layer.src / rel).unlink()
+    assert "leak patterns: neither" in layer.doctor()[2][0]
+
+
+def test_the_layers_allowed_lines_are_used(layer):
+    with open(layer.src / "LEAK-EXAMPLES", "a") as f:
+        f.write("pass\tthe mirror is mirror.corp.example.com\n")
+    assert "is to pass, and the guard refuses it" in layer.doctor()[2][0]
+    (layer.src / "dot_dotlocal/git-leak-allow").write_text("[^:]*:the mirror is mirror\\.corp\\.example\\.com\n")
+    assert layer.doctor()[0] == 0
+
+
+def test_without_yq_the_patterns_are_not_checked(layer):
+    _, out, [red] = layer.doctor(PATH=layer.tools(without="yq"))
+    assert "manifest: " in red and "NOT CHECKED leak-patterns: needs yq" in out, out
+
+
+def test_the_scratch_git_reads_no_configuration(layer):
+    """A mise shim of git starts under the real home, so there only the two variables keep the real settings out."""
+    path = layer.tools(shims=["git"], needs='[ "$GIT_CONFIG_GLOBAL $GIT_CONFIG_NOSYSTEM" = "/dev/null 1" ]')
+    _, out, _ = layer.doctor(PATH=path)
+    assert "OK          leak patterns" in out, out
 
 
 @pytest.mark.parametrize("policy,wrong", [("strict", 1), ("internal", 0), ("private", 0)])
@@ -252,6 +330,18 @@ def test_a_template_of_the_patterns_is_rendered(layer):
     assert rc == 0 and "OK          leak patterns" in out, out
 
 
+def test_a_template_of_the_patterns_gets_the_layers_own_data_and_its_error_is_printed(layer):
+    (layer.src / MARKERS).rename(layer.src / (MARKERS + ".tmpl"))
+    layer.edit(MARKERS + ".tmpl", "\\bXMPL-", "\\b{{ .shortname }}-")
+    rc, out, _ = layer.doctor()
+    [said] = [x for x in out.splitlines() if "NOT CHECKED leak-patterns: chezmoi could not render" in x]
+    assert rc == 0 and "git-leak-markers" in said and 'no entry for key "shortname"' in said
+    config = layer.home / ".config/chezmoi/overlay/chezmoi.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('[data]\n  shortname = "XMPL"\n')
+    assert "OK          leak patterns" in layer.doctor()[1]
+
+
 # --- settings-merge -------------------------------------------------------------------------------
 
 def another_base(layer, tmp_path, old, new):
@@ -282,12 +372,13 @@ def test_a_merge_that_loses_the_bases_deny_is_red_and_names_it(layer, tmp_path):
 
 
 @pytest.mark.parametrize("key,path", [("permissions.deny", ("permissions",)),
-                                      ("sandbox.filesystem.denyRead", ("sandbox", "filesystem"))])
+                                      ("sandbox.filesystem.denyRead", ("sandbox", "filesystem")),
+                                      ("sandbox.filesystem.denyWrite", ("sandbox", "filesystem"))])
 def test_a_deny_list_that_the_merge_drops_is_red(layer, key, path):
     def blank(declared):
         for part in path:
             declared = declared[part]
-        declared[key.rpartition(".")[2]].append("")
+        declared.setdefault(key.rpartition(".")[2], ["~/example"]).append("")
     layer.declare(blank)
     layer.leave_out("login-files", "sending-and-running")
     _, _, red = layer.doctor()
@@ -309,6 +400,68 @@ def test_the_fragment_runs_in_a_scratch_home(layer):
     (layer.src / FRAGMENT).write_text('mkdir -p "$HOME/made-by-the-fragment"\n' + text)
     assert layer.doctor()[0] == 0
     assert not (layer.home / "made-by-the-fragment").exists()
+
+
+@pytest.mark.parametrize("shims", [(), ("python3",)])
+def test_a_program_of_the_fragment_has_the_scratch_home_too(layer, shims):
+    text = (layer.src / FRAGMENT).read_text()
+    (layer.src / FRAGMENT).write_text(
+        "python3 -c 'import os; open(os.environ[\"HOME\"] + \"/made-by-python\", \"w\")' || exit 1\n" + text)
+    rc, out, _ = layer.doctor(PATH=layer.tools(shims=shims))
+    assert rc == 0, out
+    assert not (layer.home / "made-by-python").exists()
+
+
+def test_a_fragment_that_writes_out_the_home_means_the_real_one(layer):
+    (layer.home / ".netrc").write_text("")
+    layer.edit(FRAGMENT, '"~/.netrc"', '"$HOME/.netrc"')
+    layer.edit(FRAGMENT, '"Read(~/.netrc)"', '"Read(/$HOME/.netrc)"')
+    rc, out, _ = layer.doctor()
+    assert rc == 0 and "login files: 1 listed" in out, out
+    layer.edit(FRAGMENT, '"Read(/$HOME/.netrc)"', '"Read($HOME/.netrc)"')
+    [red] = login_red(layer)
+    assert red.endswith("lack permissions.deny Read(~/.netrc)"), "a rule with one slash is no absolute path"
+
+
+def test_a_fragment_that_reads_the_home_is_told_which_home_it_had(layer):
+    (layer.home / "a-file").write_text("")
+    text = (layer.src / FRAGMENT).read_text()
+    (layer.src / FRAGMENT).write_text('cat "$HOME/a-file" || exit 1\n' + text)
+    _, _, [red] = layer.doctor()
+    assert "the layer's settings fragment fails" in red and "It ran with an empty scratch folder as $HOME" in red
+
+
+def test_a_fragment_that_asks_the_record_without_yq_is_told_so(layer):
+    text = (layer.src / FRAGMENT).read_text()
+    (layer.src / FRAGMENT).write_text('"${FLEET_DECL_CMD:-fleet-decl}" --check >/dev/null || exit 1\n' + text)
+    assert layer.doctor()[0] == 0
+    _, _, [manifest, red] = layer.doctor(PATH=layer.tools(without="yq"))
+    assert "manifest: " in manifest and "the layer's settings fragment fails" in red and "yq is not on PATH, and fleet-decl needs it" in red
+
+
+@pytest.mark.parametrize("when,said", [("exit 1", "the base's own settings merge failed"),
+                                       ('[ ! -f "$CLAUDE_SETTINGS_FRAGMENT" ] || exit 1',
+                                        "the base's settings merge failed with the layer's fragment")])
+def test_a_merge_that_fails_is_red(layer, tmp_path, when, said):
+    shebang = "#!/usr/bin/env bash\n"
+    _, _, [red] = layer.doctor(another_base(layer, tmp_path, shebang, shebang + when + "\n"))
+    assert said in red
+
+
+def test_a_fragment_that_chezmoi_cannot_render_is_not_checked_and_its_error_is_printed(layer):
+    (layer.src / FRAGMENT).rename(layer.src / (FRAGMENT + ".tmpl"))
+    layer.edit(FRAGMENT + ".tmpl", "cat <<EOF", "# {{ .nokey }}\ncat <<EOF")
+    trigger = layer.src / "run_onchange_after_merge-claude-settings.sh.tmpl"
+    trigger.write_text(trigger.read_text().replace(FRAGMENT, FRAGMENT + ".tmpl"))
+    rc, out, _ = layer.doctor()
+    [said] = [x for x in out.splitlines() if "chezmoi could not render the layer's settings fragment" in x]
+    assert rc == 0 and "NOT CHECKED" in said and 'no entry for key "nokey"' in said
+    assert "settings-merge, login-files, sending-and-running" in out.splitlines()[-1]
+
+
+def test_without_jq_the_settings_are_not_checked(layer):
+    rc, out, _ = layer.doctor(PATH=layer.tools(without="jq"))
+    assert rc == 0 and "settings-merge, login-files, sending-and-running): needs jq" in out, out
 
 
 def test_a_machine_that_cannot_render_the_merge_says_what_was_not_checked(layer, tmp_path):
@@ -353,6 +506,21 @@ def test_a_link_to_nowhere_is_there(layer):
     assert len(login_red(layer)) == 1
 
 
+def test_a_place_that_cannot_be_asked_about_counts_as_there(layer):
+    if os.geteuid() == 0:
+        pytest.skip("root may ask about every path")
+    layer.declare(deny_nothing)
+    layer.leave_out("sending-and-running")
+    folder = layer.home / ".docker"
+    folder.mkdir()
+    folder.chmod(0)
+    try:
+        [red] = login_red(layer)
+    finally:
+        folder.chmod(0o700)
+    assert "~/.docker/config.json" in red
+
+
 @pytest.mark.parametrize("read,rules,lacking", [
     (["~/.mozilla"], ["Read(~/.mozilla)", "Read(~/.mozilla/**)"], None),
     (["~/.mozilla/"], ["Read(~/.mozilla)", "Read(~/.mozilla/**)"], None),
@@ -363,6 +531,8 @@ def test_a_link_to_nowhere_is_there(layer):
     (["~/.mozilla"], ["Read(~/.mozilla/**)"], "permissions.deny Read(~/.mozilla)"),
     (["~/.mozilla"], ["Read(~/.mozilla)"], "permissions.deny Read(~/.mozilla/**)"),
     (["~/.mozilla/firefox"], ["Read"], "sandbox.filesystem.denyRead ~/.mozilla"),
+    (["~/.mozilla"], ["Read(HOME/.mozilla)", "Read(HOME/.mozilla/**)"],
+     "permissions.deny Read(~/.mozilla), permissions.deny Read(~/.mozilla/**)"),
     (["~/.mozill"], ["Read"], "sandbox.filesystem.denyRead ~/.mozilla"),
     (["~/.mozilla"], ["Edit(~/.mozilla)", "Edit(~/.mozilla/**)"],
      "permissions.deny Read(~/.mozilla), permissions.deny Read(~/.mozilla/**)"),
@@ -379,11 +549,55 @@ def test_what_counts_as_denied(layer, read, rules, lacking):
     assert red == [] if lacking is None else red[0].endswith("lack " + lacking), red
 
 
-def test_a_place_that_the_settings_open_again_is_red(layer):
+@pytest.mark.parametrize("deny,allow", [("~", "~/.mozilla"), ("~/.mozilla", "~/.mozilla/firefox/logins.json"),
+                                        ("~/.mozilla", "~/.mozilla/**"), ("~/.mozilla", "~/.moz*")])
+def test_a_place_that_the_settings_open_again_is_red(layer, deny, allow):
     (layer.home / ".mozilla").mkdir()
-    layer.declare(lambda d: d["sandbox"]["filesystem"].update(denyRead=["~"], allowRead=["~/.mozilla"]))
+    layer.declare(lambda d: d["sandbox"]["filesystem"].update(denyRead=[deny], allowRead=[allow]))
     [red] = login_red(layer)
-    assert red.endswith("lack sandbox.filesystem.denyRead ~/.mozilla")
+    assert red.endswith("open it again, in whole or in part, by sandbox.filesystem.allowRead %s" % allow)
+
+
+def test_an_open_folder_above_a_denied_place_is_not_red(layer):
+    (layer.home / ".mozilla").mkdir()
+    layer.declare(lambda d: d["sandbox"]["filesystem"].update(allowRead=["~", "~/.mozilla-of-another-name"]))
+    assert layer.doctor()[0] == 0
+
+
+def set_sandbox(**keys):
+    def change(declared):
+        for key, value in keys.items():
+            node = declared["sandbox"]["filesystem"] if key == "disabled" else declared["sandbox"]
+            node[key] = value
+            if value is None:
+                del node[key]
+    return change
+
+
+@pytest.mark.parametrize("keys,said", [
+    (dict(enabled=False), "sandbox.enabled is false"), (dict(enabled=None), "sandbox.enabled is not set"),
+    (dict(enabled="true"), 'sandbox.enabled is "true"'), (dict(disabled=True), "sandbox.filesystem.disabled is true"),
+    (dict(disabled="true"), 'sandbox.filesystem.disabled is "true"'),
+    (dict(excludedCommands=["*"]), "sandbox.excludedCommands holds *"),
+    (dict(excludedCommands=["git *", " ** "]), "sandbox.excludedCommands holds **"),
+])
+@pytest.mark.parametrize("there", [True, False])
+def test_a_sandbox_that_keeps_no_command_out_is_red(layer, keys, said, there):
+    if there:
+        (layer.home / ".netrc").write_text("")
+    layer.declare(set_sandbox(**keys))
+    _, out, [red] = layer.doctor()
+    assert "login files: no denyRead keeps a command out of a login place: " + said in red
+    assert "OK          login files" not in out
+
+
+def test_a_command_outside_the_sandbox_is_named_and_the_run_does_not_end_as_a_plain_pass(layer):
+    layer.declare(set_sandbox(excludedCommands=["cat *", "example-tool *"]))
+    rc, out, _ = layer.doctor()
+    [said] = [x for x in out.splitlines() if "example-tool" in x]
+    assert rc == 0 and said.startswith("  NOT CHECKED login-files for sandbox.excludedCommands: ")
+    assert "cat *; example-tool *" in said and "can print every login on this machine" in said
+    assert "NOT CHECKED: login-files for sandbox.excludedCommands." in out.splitlines()[-1]
 
 
 # --- sending-and-running --------------------------------------------------------------------------
@@ -415,6 +629,25 @@ def test_a_wider_rule_covers_a_listed_one_and_a_narrower_one_does_not(layer):
     assert layer.doctor()[2] == [], "an exact rule for a whole server covers each of its tools"
     layer.declare(only(*exact, "Agent(isolation:remote)"))
     assert len(layer.doctor()[2]) == len(mail)
+
+
+@pytest.mark.parametrize("rule,wide", [("RemoteTrigger", "Remote*"), ("RemoteTrigger", "*"),
+                                       ("Agent(isolation:remote)", "Agent*"), ("Agent(isolation:remote)", "Agent(*)")])
+def test_a_pattern_alone_never_counts_for_a_plain_rule(layer, rule, wide):
+    layer.declare(lambda d: d["permissions"].update(deny=[wide if x == rule else x for x in d["permissions"]["deny"]]))
+    _, out, [red] = layer.doctor()
+    assert "lack permissions.deny %s (" % rule in red
+    assert ("a `*` pattern alone isn't counted" in out) == (wide != "Agent(*)")
+
+
+def test_the_plain_server_is_asked_for_beside_a_second_account(layer):
+    """With exact names for a second account only, the first account's server stays open."""
+    mail = [r for r, _ in rows(layer.base / "setup" / "outside-denies") if "Gmail*" in r]
+    layer.declare(lambda d: d["permissions"].update(deny=[
+        x.replace("Gmail__", "Gmail_an_invented_account__") for x in d["permissions"]["deny"]]))
+    red = layer.doctor()[2]
+    assert len(red) == len(mail)
+    assert all("lack permissions.deny %s (" % x.replace("*", "") in "\n".join(red) for x in mail)
 
 
 def test_a_pattern_alone_is_not_counted_and_the_doctor_says_so(layer):
@@ -460,6 +693,8 @@ def test_each_check_can_be_left_out_with_a_reason_that_is_printed(layer):
 @pytest.mark.parametrize("line,said", [("login-files\n", "without a reason"), ("login-files\t \n", "without a reason"),
                                        ("login-file\ta reason\n", "names no check"),
                                        ("login-files ~/.netrc\n", "without a reason"),
+                                       ("login-files ~/.npmrc it holds settings only\n", "a space isn't one"),
+                                       ("settings-merge an invented reason\n", "a space isn't one"),
                                        ("login-files ~/.netrcs\ta reason\n", "not in the base's setup/login-places"),
                                        ("login-files RemoteTrigger\ta reason\n", "not in the base's setup/login-places"),
                                        ("sending-and-running mcp__claude_ai_Gmail*\ta reason\n", "setup/outside-denies"),
@@ -518,4 +753,11 @@ def test_the_lists_are_well_formed_and_the_skeleton_denies_just_what_they_name(l
 
 
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))
+    workers = os.environ.get("DOTFILES_SUITE_WORKERS") or str(min(8, os.cpu_count() or 2))
+    # A folder of its own, deleted at the end: pytest keeps three, and /tmp can run out of inodes.
+    made = tempfile.mkdtemp(prefix="overlay-checks-")
+    try:
+        done = pytest.main([__file__, "-q", "-p", "no:cacheprovider", "--basetemp", made, "-n", workers, *sys.argv[1:]])
+    finally:
+        shutil.rmtree(made, ignore_errors=True)
+    sys.exit(done)

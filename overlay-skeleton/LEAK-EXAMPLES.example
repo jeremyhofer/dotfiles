@@ -5,6 +5,7 @@
 #
 # One line each: `catch` or `pass`, a tab, the made-up line.
 #   catch  a pattern must refuse it. Write one for each alternative of the two patterns.
+#          Each of the two files needs at least one line that its own pattern catches.
 #   pass   no pattern may refuse it. Write the near misses: ordinary text that looks like a term.
 # Put [+] inside a term. The doctor takes it out before the run. Without it, leak-guard refuses the commit
 # of this file, unless the manifest declares this repository `internal`.

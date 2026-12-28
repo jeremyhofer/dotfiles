@@ -4,4 +4,5 @@
 # manifest declares `leakPolicy: notes` or `internal`.
 # ONE extended regex (`grep -E`, case counts), on the first line that is no comment; put alternatives in
 # it with `|`. The one below matches XMPL-0012 and XMPL-ADR-0012. Try each alternative in LEAK-EXAMPLES.
+# The doctor fails for a second pattern line, and for a pattern that catches no line there.
 \bXMPL-(ADR-)?[0-9]{4}\b

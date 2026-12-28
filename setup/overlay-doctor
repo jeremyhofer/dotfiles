@@ -1495,8 +1495,11 @@ def check_leak_guard():
 #   settings-merge      no deny of the base or of the layer's fragment is lost in the real merge
 #   login-files         no listed login place on this machine is open to a session (setup/login-places)
 #   sending-and-running the listed denies for mail, cloud tasks and remote agents (setup/outside-denies)
-# They read the two SOURCES and work in a scratch folder with a home of its own, so they say what the next
-# apply would bring, and they change nothing. What one of them can't look at is named in the last line.
+# They read the two SOURCES and work in a scratch folder with a home of its own. The merge starts from an
+# empty settings file there, so its result is what the layer declares, not what this machine ends up with:
+# the live settings (an allowRead that stands there stays) and the managed settings are not read, and a line
+# says so. The checks write in the scratch folder only. The layer's fragment is a program, which they run.
+# What one of them can't look at is named in the last line.
 # ============================================================================================
 
 CHECKS = ("leak-patterns", "settings-merge", "login-files", "sending-and-running")
@@ -1527,6 +1530,9 @@ def left_out():
         if name not in CHECKS:
             miss("CHECKS-LEFT-OUT line %d names no check (one of: %s; then a tab and the reason)"
                  % (n, " ".join(CHECKS)))
+        elif not reason.strip() and entry and entry not in listed.get(name, ()):
+            miss("CHECKS-LEFT-OUT line %d has no tab with a reason after it (write: %s, a tab, the reason; for one "
+                 "entry of a list: the check, a space, the entry, a tab, the reason; a space isn't one)" % (n, name))
         elif entry and name not in listed:
             miss("CHECKS-LEFT-OUT line %d names one entry of %s, which has no list to leave one out of" % (n, name))
         elif entry and entry not in listed[name]:
@@ -1544,24 +1550,29 @@ def unchecked(name, why):
     note("NOT CHECKED %s: %s" % (name, why))
 
 
+def quoted(word):
+    return "'" + word.replace("'", "'\\''") + "'"
+
+
 def scratch_env(scratch):
     """The environment of a program run in the scratch home: a few of the caller's variables, and the
-    base's own fleet-decl first on PATH. A mise shim fails under another HOME, so it gets the real one."""
+    base's own fleet-decl first on PATH. A mise shim fails under another HOME, so it gets the real one, and
+    only it does: python3 behind one is started as the interpreter of this run instead, with the scratch HOME."""
     bindir = scratch + "/bin"
     home = scratch + "/home"
     if not os.path.isdir(bindir):
         os.mkdir(bindir)
         os.mkdir(home)
         os.symlink(FD_PATH, bindir + "/fleet-decl")
-        wrap = {"python3": sys.executable}
-        for tool in ("yq", "jq", "git", "bash", "grep"):
+        for tool in ("python3", "yq", "jq", "git", "bash", "grep"):
             found = which(tool)
-            if found and "/shims/" in found:
-                wrap[tool] = found
-        for tool, prog in wrap.items():
-            quoted = ["'" + x.replace("'", "'\\''") + "'" for x in (HOME, prog)]
+            if not found or "/shims/" not in found:
+                continue
+            real = "HOME=%s " % quoted(HOME)
+            if tool == "python3" and "/shims/" not in sys.executable:
+                real, found = "", sys.executable
             with open(bindir + "/" + tool, "w") as f:
-                f.write('#!/bin/sh\nHOME=%s exec %s "$@"\n' % tuple(quoted))
+                f.write('#!/bin/sh\n%sexec %s "$@"\n' % (real, quoted(found)))
             os.chmod(bindir + "/" + tool, 0o755)
     env = {k: v for k, v in os.environ.items()
            if k in ("TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME") or k.startswith("MISE_")}
@@ -1589,19 +1600,26 @@ def layer_file(folder, name):
 
 
 def render(source, path, scratch, config=None):
-    """What chezmoi makes of the template PATH of the tree SOURCE, or None. It renders and applies nothing."""
+    """(what chezmoi makes of the template PATH of the tree SOURCE, or None; chezmoi's error). It renders and
+    applies nothing. The error goes without the piece of the template that it quotes, which may be a pattern."""
     argv = ["chezmoi", "--source", source, "--persistent-state", scratch + "/state.boltdb",
             "--cache", scratch + "/cache"]
     if config and isf(config):
         argv += ["--config", config]
-    rc, text = spawn(argv + ["execute-template", "--file", path], stdin=os.devnull)
-    return text if rc == 0 else None
+    argv += ["execute-template", "--file", path]
+    rc, text = spawn(argv, stdin=os.devnull)
+    if rc == 0:
+        return text, ""
+    if not which("chezmoi"):
+        return None, "chezmoi is not on PATH"
+    said = [ln.strip() for ln in lines_of(spawn(argv, stdin=os.devnull, merge_err=True)[1]) if ln.strip()]
+    return None, re.sub(r"executing .*? at <.*?>: ", "", said[-1])[:400] if said else "it gave no error text"
 
 
 def layer_text(path, scratch):
-    """The text that an apply gives the layer's file PATH, or None where chezmoi can't render it."""
+    """(the text that an apply gives the layer's file PATH, or None where chezmoi can't render it; its error)"""
     if not path.endswith(".tmpl"):
-        return read_text(path)
+        return read_text(path), ""
     return render(OSRC, path, scratch, HOME + "/.config/chezmoi/overlay/chezmoi.toml")
 
 
@@ -1610,8 +1628,9 @@ def write_text(path, text):
         f.write(_bytes(text))
 
 
-def has_pattern(text):
-    return any(not re.match(SP + r"*(#|$)", ln) for ln in lines_of(text))
+def pattern_lines(text):
+    """How many lines of a pattern file are no comment and not blank. leak-guard reads the first one only."""
+    return sum(not re.match(SP + r"*(#|$)", ln) for ln in lines_of(text))
 
 
 def leak_examples():
@@ -1652,9 +1671,9 @@ def check_leak_patterns(scratch):
         path = layer_file("dot_dotlocal", name)
         if path is None:
             continue
-        text = layer_text(path, scratch)
+        text, why = layer_text(path, scratch)
         if text is None:
-            return unchecked("leak-patterns", "chezmoi could not render the template of %s" % name)
+            return unchecked("leak-patterns", "chezmoi could not render the template of %s: %s" % (name, why))
         if STUB_MARK in text:
             stubs.append("dot_dotlocal/" + name)
         files[name] = text
@@ -1663,18 +1682,25 @@ def check_leak_patterns(scratch):
     if stubs:
         return None
     pair = ("git-leak-markers", "git-leak-sensitive")
-    if not any(has_pattern(files.get(n, "")) for n in pair):
-        if any("encrypted_" in n for n in leak_files()):
-            return unchecked("leak-patterns", "the pattern files are encrypted in the source")
+    hidden = [n for n in pair if n not in files and any("encrypted_" in x and n in x for x in leak_files())]
+    if not hidden and not any(pattern_lines(files.get(n, "")) for n in pair):
         return miss("leak patterns: neither dot_dotlocal/git-leak-markers nor dot_dotlocal/git-leak-sensitive "
                     "holds one, so nothing private is kept out of a public place (examples: overlay-skeleton/dot_dotlocal/)")
     if isf(FD_PATH) and cmd_out(fleet_decl([OSRC, "leakPolicy"])[1]) == "strict":
         miss("leak patterns: the fleet record declares this layer's own repository strict (leakPolicy), but the "
              "layer holds the private patterns themselves; declare it internal or private")
-    empty = [n for n in pair if not has_pattern(files.get(n, ""))]
+    empty = [n for n in pair if n not in hidden and not pattern_lines(files.get(n, ""))]
     if empty:
         return miss("leak patterns: %s holds none, so leak-guard refuses every commit in every strict "
                     "repository; give each of the two files a pattern" % empty[0])
+    more = [n for n in pair if pattern_lines(files.get(n, "")) > 1]
+    for name in more:
+        miss("leak patterns: %s holds %d pattern lines, and leak-guard reads only the first; join them into one "
+             "with `|`" % (name, pattern_lines(files[name])))
+    if more:
+        return None
+    if hidden:
+        return unchecked("leak-patterns", "encrypted in the source: %s" % " ".join(hidden))
     lines = leak_examples()
     if lines is None:
         return None
@@ -1700,8 +1726,14 @@ def check_leak_patterns(scratch):
     rc, said = spawn([sys.executable, guard, "pre-commit"], env=env, merge_err=True, stdin=os.devnull, cwd=repo)
     if not (rc == 0 or (rc == 1 and "\nleak-guard: BLOCKED" in "\n" + said)):
         return miss("leak patterns: leak-guard could not run them (exit %d); is each pattern a valid `grep -E` one?" % rc)
-    caught = {int(n) for n in re.findall(r"(?m)^leak-guard: staged leak-examples:([0-9]+):", said)}
+    # {line number: what the guard says of it}: "  marker: ..." for git-leak-markers, "  sensitive: ..." for the other.
+    caught = {int(n): what for n, what in re.findall(r"(?m)^leak-guard: staged leak-examples:([0-9]+):(.*)", said)}
     wrong = 0
+    for name, word in zip(pair, ("  marker: ", "  sensitive: ")):
+        if not any(want and word in caught.get(n, "") for n, (want, _) in lines.items()):
+            miss("leak patterns: %s catches none of the `catch` lines of LEAK-EXAMPLES, so nothing shows that its "
+                 "pattern works; mend the pattern, or add a line that it must catch" % name)
+            wrong += 1
     for n in sorted(lines):
         if lines[n][0] and n not in caught:
             miss("leak patterns: LEAK-EXAMPLES line %d is to be caught, and the guard lets it pass" % n)
@@ -1710,7 +1742,8 @@ def check_leak_patterns(scratch):
             miss("leak patterns: LEAK-EXAMPLES line %d is to pass, and the guard refuses it" % n)
             wrong += 1
     if not wrong:
-        note("OK          leak patterns: the guard judges each of the %d made-up lines as LEAK-EXAMPLES says"
+        note("OK          leak patterns: the guard judges each of the %d made-up lines as LEAK-EXAMPLES says, and each "
+             "of the two patterns catches one"
              % len(lines))
     return None
 
@@ -1738,6 +1771,19 @@ def nest(key, value):
     return value
 
 
+def real_home(value, scratch):
+    """VALUE with the real home wherever a fragment wrote out the scratch one ($HOME). Not `~`: the rule
+    Read($HOME/.netrc), with one slash, denies nothing there, and `~` would turn it into one that does."""
+    if isinstance(value, dict):
+        return {k: real_home(v, scratch) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(real_home(v, scratch) for v in value)
+    if isinstance(value, str):
+        for home in (os.path.realpath(scratch + "/home"), scratch + "/home"):      # the first may hold the second
+            value = value.replace(home, HOME)
+    return value
+
+
 def merge(script, fragment, env):
     """The settings that the base's merge writes on a machine that has none yet, or None."""
     import json
@@ -1758,24 +1804,27 @@ def merged_settings(scratch, gate):
     lacking = [t for t in ("chezmoi", "jq", "bash") if not which(t)]
     if lacking or not isf(template) or not isf(FD_PATH):
         return unchecked(names, "needs %s" % (" and ".join(lacking) or "the base's settings merge and fleet-decl"))
-    text = render(BSRC, template, scratch)
+    text, why = render(BSRC, template, scratch)
     if text is None:
-        return unchecked(names, "chezmoi could not render the base's settings merge")
+        return unchecked(names, "chezmoi could not render the base's settings merge: %s" % why)
     script = scratch + "/merge"
     write_text(script, text)
     env = scratch_env(scratch)
     env["FLEET_RECORD"] = REC
-    base = merge(script, scratch + "/no-fragment", env)
+    base = real_home(merge(script, scratch + "/no-fragment", env), scratch)
     if base is None:
         return miss("settings: the base's own settings merge failed on an empty settings file")
+    note("NOT READ    settings: what managed settings set, and what this machine's ~/.claude/settings.json holds already. The "
+         "lines below judge what the base and the layer declare. A managed setting can cancel the layer's denies, and "
+         "an allowRead in the live file stays")
     source = layer_file("dot_dotlocal/claude", "settings-declared")
     if source is None:
         if gate:
             note("info        settings: the layer declares none, so only the base's denies apply")
         return base
-    text = layer_text(source, scratch)
+    text, why = layer_text(source, scratch)
     if text is None:
-        return unchecked(names, "chezmoi could not render the layer's settings fragment")
+        return unchecked(names, "chezmoi could not render the layer's settings fragment: %s" % why)
     fragment = scratch + "/settings-declared"
     write_text(fragment, text)
     tool = apply_suites()
@@ -1783,7 +1832,7 @@ def merged_settings(scratch, gate):
     try:
         os.environ.clear()
         os.environ.update(env)
-        said = tool.declared_settings(Path(fragment))
+        said = real_home(tool.declared_settings(Path(fragment)), scratch)
     finally:
         os.environ.clear()
         os.environ.update(saved)
@@ -1791,8 +1840,13 @@ def merged_settings(scratch, gate):
         why = ("holds the wrong type at %s" % said if said else
                "fails, or doesn't print one JSON object with an object at `declared`")
         # Red whichever of the three is wanted: with no fragment to read, no deny of the layer is there.
-        return miss("settings: the layer's settings fragment %s, so the merge leaves it out with every deny in it" % why)
-    merged = merge(script, fragment, env)
+        hint = "" if isinstance(said, str) else (
+            ". It ran with an empty scratch folder as $HOME, so a file that it reads there is missing")
+        if hint and not which("yq"):
+            hint += "; yq is not on PATH, and fleet-decl needs it"
+        return miss("settings: the layer's settings fragment %s, so the merge leaves it out with every deny in it%s"
+                    % (why, hint))
+    merged = real_home(merge(script, fragment, env), scratch)
     if merged is None:
         return miss("settings: the base's settings merge failed with the layer's fragment")
     if gate:
@@ -1809,7 +1863,8 @@ def merged_settings(scratch, gate):
                         miss("settings: the merge loses a deny of the %s: %s %s" % (whose, ".".join(key), entry))
                         lost += 1
         if not lost:
-            note("OK          settings: each deny of the base and of the layer's fragment is in the merged settings")
+            note("OK          settings: each deny of the base and of the layer's fragment is in what the merge makes of an empty "
+                 "settings file")
     return merged
 
 
@@ -1846,21 +1901,29 @@ def is_there(path):
 
 
 def open_ways(place, settings):
-    """What the settings lack to keep sessions out of PLACE (a folder ends in `/`): the entries to add."""
+    """(what the settings lack to keep sessions out of PLACE, a folder where it ends in `/`: the entries to add;
+    the allowRead entries that open it again, in whole or in part)"""
+    from fnmatch import fnmatchcase
     folder = place.endswith("/")
     name = place.rstrip("/")
     ups = above(full_path(place))
     lacking = []
     files = at(settings, ("sandbox", "filesystem"))
     files = files if isinstance(files, dict) else {}
-    nearest = {}
-    for key in ("denyRead", "allowRead"):
-        entries = {full_path(x) for x in files.get(key) or [] if isinstance(x, str)}
-        nearest[key] = max([len(u) for u in ups if u in entries] or [0])
-    if nearest["denyRead"] <= nearest["allowRead"]:        # 0 and 0: no entry at all
+    denied = {full_path(x) for x in files.get("denyRead") or [] if isinstance(x, str)}
+    nearest = max([len(u) for u in ups if u in denied] or [0])
+    if not nearest:
         lacking.append("sandbox.filesystem.denyRead %s" % name)
+    opened = []
+    for entry in files.get("allowRead") or []:
+        path = full_path(entry) if isinstance(entry, str) else ""
+        # At or above the place, the longer of the two entries decides. One inside the place opens that part.
+        if (path in ups and len(path) >= nearest) or path.startswith(ups[0] + "/") or (
+                "*" in path and fnmatchcase(ups[0], path)):
+            opened.append("sandbox.filesystem.allowRead %s" % entry)
     rules = [r for r in at(settings, ("permissions", "deny")) or [] if isinstance(r, str)]
-    asked = [r[5:-1] for r in rules if r.startswith("Read(") and r.endswith(")")]
+    # In a file tool's rule only `//x` and `~/x` are absolute: `/x` starts at the settings file's folder.
+    asked = [r[5:-1] for r in rules if r.startswith(("Read(//", "Read(~/")) and r.endswith(")")]
     exact = {full_path(r) for r in asked if not r.endswith("/**")}
     below = {full_path(r[:-3]) for r in asked if r.endswith("/**")}
     if "Read" not in rules and not any(u in below for u in ups[1:]):
@@ -1868,32 +1931,62 @@ def open_ways(place, settings):
             lacking.append("permissions.deny Read(%s)" % name)
         if folder and ups[0] not in below:
             lacking.append("permissions.deny Read(%s/**)" % name)
-    return lacking
+    return lacking, opened
+
+
+def sandbox_off(settings):
+    """Why no denyRead of the settings holds for any command, each cause in words; and the commands that
+    sandbox.excludedCommands lets run outside the sandbox, where none holds either."""
+    import json
+    box = at(settings, ("sandbox",))
+    box = box if isinstance(box, dict) else {}
+    causes = []
+    # Claude Code's default is off, and a quoted "true" isn't shown to turn it on (sandbox-lock's header).
+    if box.get("enabled") is not True:
+        causes.append("sandbox.enabled is %s (declare true)"
+                      % (json.dumps(box["enabled"]) if "enabled" in box else "not set"))
+    disabled = at(box, ("filesystem", "disabled"))
+    if disabled is True or disabled == "true":
+        causes.append("sandbox.filesystem.disabled is %s (take it out)" % json.dumps(disabled))
+    outside = [x.strip() for x in box.get("excludedCommands") or [] if isinstance(x, str) and x.strip()]
+    every = [x for x in outside if "*" in x and not x.strip("* \t:")]
+    causes += ["sandbox.excludedCommands holds %s, which is every command (take it out)" % x for x in every]
+    return causes, [x for x in outside if x not in every]
 
 
 def check_login_files(settings, skipped):
     """Each place of setup/login-places that exists here is denied to a session's commands and file tools."""
-    there = bad = 0
+    there = 0
+    causes, outside = sandbox_off(settings)
+    for cause in causes:
+        miss("login files: no denyRead keeps a command out of a login place: %s" % cause)
+    bad = len(causes)
     for _, place, program in tab_rows(HERE + "/login-places"):
         if ("login-files", place.rstrip("/")) in skipped or not is_there(full_path(place)):
             continue
         there += 1
-        lacking = open_ways(place, settings)
-        if lacking:
-            miss("login files: %s (%s) is on this machine, and a session may read it; the layer's settings lack %s"
-                 % (place, program.strip(), ", ".join(lacking)))
+        lacking, opened = open_ways(place, settings)
+        said = ["lack " + ", ".join(lacking)] if lacking else []
+        said += ["open it again, in whole or in part, by " + ", ".join(opened)] if opened else []
+        if said:
+            miss("login files: %s (%s) is on this machine, and a session may read it; the layer's settings %s"
+                 % (place, program.strip(), ", and ".join(said)))
             bad += 1
     if not bad:
-        note("OK          login files: %d listed place(s) on this machine, each denied to sessions" % there)
+        note("OK          login files: %d listed place(s) on this machine, each denied by the layer's settings to "
+             "the file tools and to commands in the sandbox" % there)
+    if outside:
+        unchecked("login-files for sandbox.excludedCommands", "these commands run outside the sandbox, where no "
+                  "denyRead holds. One that can print a file, or start another program, can print every login on "
+                  "this machine, so read the list: %s" % "; ".join(outside))
 
 
 def check_outside(settings, skipped):
-    """Each deny of setup/outside-denies is there. A rule covers a listed one when it is the same, when its
-    `*` reaches it, or when it denies the whole tool.
+    """Each deny of setup/outside-denies is there. A rule covers a listed one when it is the same or when it
+    denies the whole tool. A rule with a `*` never counts alone, since nobody has yet seen one refuse a call.
 
-    A listed deny with a `*` needs exact names too, since nobody has yet seen such a pattern refuse a call.
-    Which accounts a domain has, only its layer knows: each server that any exact rule of the layer names
-    needs the exact name of each listed tool, and there must be one such server."""
+    So a listed deny with a `*` needs a pattern that reaches it, and exact names too: for the plain server, and
+    for each server that any exact rule of the layer names. Which other accounts there are, only the layer knows."""
     from fnmatch import fnmatchcase
     rules = [r for r in at(settings, ("permissions", "deny")) or [] if isinstance(r, str)]
     exact = {r for r in rules if "*" not in r and "(" not in r}
@@ -1905,24 +1998,24 @@ def check_outside(settings, skipped):
         if ("sending-and-running", want) in skipped:
             continue
         lacking = []
-        if not any(r == want or r == want.split("(")[0] or ("(" not in r and "(" not in want and fnmatchcase(want, r))
-                   for r in rules):
+        tool = want.split("(")[0]
+        reached = any("*" in r and "(" not in r and fnmatchcase(tool, r) for r in rules)
+        if not (want in rules or tool in rules or ("*" in want and reached)):
             lacking.append(want)
         if "*" in want:
             server, _, tool = want.rpartition("__")
-            mine = {s for s in named if fnmatchcase(s, server)}
+            mine = {s for s in named if fnmatchcase(s, server)} | {server.replace("*", "")}
             servers |= mine
-            # With no server named, the plain name shows the form.
-            lacking += [s + "__" + tool for s in sorted(mine or {server.replace("*", "")})
+            lacking += [s + "__" + tool for s in sorted(mine)
                         if s not in exact and s + "__" + tool not in exact]
         if lacking:
             miss("%sthe layer's settings lack permissions.deny %s (%s)" % (where, ", ".join(lacking), what.strip()))
             bad += 1
-            if "*" in want and lacking != [want]:
+            if reached and lacking != [want] or reached and "*" not in want:
                 note("            a `*` pattern alone isn't counted, since nobody has seen one refuse a call: give "
-                     "the exact name for each account's server")
+                     "the exact name%s" % (" for each account's server" if "*" in want else ""))
     if not bad:
-        note("OK          %severy listed deny that isn't left out is in the merged settings" % where)
+        note("OK          %severy listed deny that isn't left out is in the layer's settings" % where)
         if servers:
             note("            by exact name for %d server(s): %s. Another account's server has a name of its own, "
                  "and only this layer can name it" % (len(servers), " ".join(sorted(servers))))

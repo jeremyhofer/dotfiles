@@ -27,6 +27,19 @@
 # another machine. `setup/overlay-doctor` names each one that is missing here (a login place only where it
 # exists on the machine). A login place needs both: denyRead for commands, Read(...) for the file tools. Add
 # this domain's own. To leave one of the two checks out, give the reason in CHECKS-LEFT-OUT at this layer's root.
+#
+# WHAT A LOGIN DENY STOPS. In a sandboxed command the program acts as logged out, or fails. It also loses
+# the settings in the same file. This follows from what each file holds; not every program was tried.
+#   gh, glab                  no call to the Git host as you
+#   npm, Yarn                 no private package, and no registry or proxy that ~/.npmrc or ~/.yarnrc.yml sets
+#   Docker, Podman            no pull or push that needs a login; Docker loses its contexts too
+#   kubectl                   no cluster
+#   Maven                     no server login, mirror or proxy that ~/.m2/settings.xml sets
+#   Terraform                 no registry login, and no provider mirror that ~/.terraformrc sets
+#   git over HTTPS, curl      no login from ~/.git-credentials or ~/.netrc
+#   aws, gcloud, az, others   logged out
+# Where a session needs one of them, delete its denyRead line and its Read(...) lines below. Then write why in
+# CHECKS-LEFT-OUT: `login-files ~/.npmrc`, a tab, the reason. Every session can then read that login.
 cat <<EOF
 {
   "declared": {
