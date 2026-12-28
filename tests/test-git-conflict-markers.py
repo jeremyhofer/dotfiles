@@ -30,7 +30,9 @@ What is held:
 * Git's output is read as bytes: binary files that Git takes for text (made-up `.age` files), a
   path, a commit subject and an error text that are not UTF-8 are no crash, under a UTF-8 and a C
   locale, and a real marker beside them is still refused;
-* a line Git only echoes, under a whitespace finding, is not taken for a finding.
+* a line Git only echoes, under a whitespace finding, is not taken for a finding;
+* a branch name holding a Unicode space or line end does not hide its push, and a pre-push line
+  without four parts refuses.
 """
 import os
 import random
@@ -360,6 +362,29 @@ def test_git_error_text_that_is_not_utf8(located):
                        capture_output=True)
     assert p.returncode == 1 and b"could not check" in p.stderr, p.stderr
     assert b"nonexistent-\\xff" in p.stderr, p.stderr
+
+
+@pytest.mark.parametrize("odd", ["\u00a0", "\u2028"], ids=["no-break-space", "line-separator"])
+def test_push_of_a_branch_named_with_a_unicode_space_is_checked(located, odd):
+    tmp, e = located
+    w = repo(tmp, e)
+    branch = f"one{odd}two"
+    run(e, w, "checkout", "-qb", branch)
+    stage(e, w, f"a\n{MID}\nc\n")
+    run(e, w, "commit", "-qm", "planted", "--no-verify")
+    p = git_bytes(e, w, "push", "origin", branch)
+    assert p.returncode != 0, "a commit holding a marker line was pushed"
+    assert b"  f.md:2  in " in p.stderr, p.stderr.decode("utf-8", "replace")
+
+
+@pytest.mark.parametrize("line", [b"refs/heads/main " + b"1" * 40 + b" refs/heads/main\n",
+                                  b"a b c d e\n"], ids=["three-parts", "five-parts"])
+def test_a_line_without_four_parts_refuses(env, line):
+    tmp, e = env
+    w = repo(tmp, e)
+    p = subprocess.run([sys.executable, str(TOOL), "pre-push"], cwd=w, env=e, input=line,
+                       capture_output=True)
+    assert p.returncode == 1 and b"could not check" in p.stderr, p.stderr
 
 
 if __name__ == "__main__":

@@ -106,10 +106,14 @@ def commit_markers(sha: str) -> list[tuple[bytes, int]]:
 
 def pushed_commits(stdin_text: str) -> list[str]:
     seen: list[str] = []
-    for line in stdin_text.splitlines():
-        parts = line.split()
-        if len(parts) != 4:
+    # Git separates with a newline and a space only. A ref name may hold any other space or line
+    # end (U+00A0, U+2028), so `splitlines()` or a bare `split()` would break its line apart.
+    for line in stdin_text.split("\n"):
+        if not line:
             continue
+        parts = line.split(" ")
+        if len(parts) != 4:
+            raise GitFailed(f"a pre-push line has not four parts: {line!r}")
         _local_ref, local_sha, _remote_ref, remote_sha = parts
         if ZERO.match(local_sha):
             continue  # a deletion pushes no commit
