@@ -30,7 +30,8 @@ What is held:
 * Git's output is read as bytes: binary files that Git takes for text (made-up `.age` files), a
   path, a commit subject and an error text that are not UTF-8 are no crash, under a UTF-8 and a C
   locale, and a real marker beside them is still refused;
-* a line Git only echoes, under a whitespace finding, is not taken for a finding;
+* no line of `--check` is skipped, so a finding after one with no echoed line, or at a path holding
+  or ending in a newline, counts; a line Git only echoes that looks like a finding refuses too;
 * a branch name holding a Unicode space or line end does not hide its push, and a pre-push line
   with fewer than four parts refuses; a source written with spaces is checked.
 """
@@ -331,27 +332,50 @@ def test_subject_that_is_not_utf8(located):
 
 
 @pytest.mark.parametrize("color", ["false", "always"])
-def test_an_echoed_line_is_not_a_finding(env, color):
+def test_an_echoed_line_that_looks_like_a_finding_is_refused(env, color):
+    """Known, and on the safe side: a line `--check` only echoes, under a whitespace finding, can
+    look like a marker finding and refuses. Skipping echoed lines let real markers through."""
     tmp, e = env
     w = repo(tmp, e)
     run(e, w, "config", "color.diff", color)
-    # Each is a whitespace error (space before tab; a carriage return), so --check echoes it.
+    # Each is a whitespace error (space before tab; a carriage return), so --check echoes it. The
+    # carriage return stays on its line, which therefore does not look like a finding.
     (w / "s.age").write_bytes(b"age-encryption.org/v1\n \tx:1: leftover conflict marker\n"
                               b"x:1: leftover conflict marker\r\n")
     run(e, w, "add", "s.age")
     assert check_output(e, w).count(b"leftover conflict marker") == 2, "nothing was echoed"
-    run(e, w, "commit", "-qm", "m")
-    run(e, w, "push", "-q", "origin", "main")
+    p = run(e, w, "commit", "-qm", "m", check=False)
+    assert p.returncode != 0 and "  + \tx:1\n" in p.stderr, p.stderr
+    assert "+x:1" not in p.stderr, p.stderr
 
 
-def test_a_finding_after_one_with_no_echo_counts(env):
+def test_a_finding_after_one_with_no_echoed_line_counts(env):
     tmp, e = env
     w = repo(tmp, e)
-    (w / "!a").write_text("a\n\n")
+    (w / ".gitattributes").write_text("* whitespace\n")
+    (w / "!a").write_text("x")
     (w / "+b").write_text(MID + "\n")
     run(e, w, "add", "-A")
+    assert b"!a:1: no newline at the end of file.\n+b:1: " in check_output(e, w), \
+        "git no longer prints the finding that has no echoed line: the case shows nothing"
     p = run(e, w, "commit", "-qm", "m", check=False)
     assert p.returncode != 0 and "  +b:1\n" in p.stderr, p.stderr
+
+
+@pytest.mark.parametrize("path, named", [
+    # The first line reads as a whitespace finding, the second as an echoed line.
+    (b"q:1: x.\n+b", "+b"),
+    (b"n\n", "(a path that ends in a newline)"),
+    (b"\n", "(a path that ends in a newline)"),
+], ids=["inside", "at-the-end", "alone"])
+def test_a_path_with_a_newline_does_not_hide_its_finding(env, path, named):
+    tmp, e = env
+    w = repo(tmp, e)
+    blob = git_bytes(e, w, "hash-object", "-w", "--stdin", data=(MID + "\n").encode())
+    info = b"100644 " + blob.stdout.strip() + b"\t" + path + b"\0"
+    assert git_bytes(e, w, "update-index", "-z", "--index-info", data=info).returncode == 0
+    p = run(e, w, "commit", "-qm", "m", check=False)
+    assert p.returncode != 0 and f"  {named}:1\n" in p.stderr, p.stderr
 
 
 def test_git_error_text_that_is_not_utf8(located):

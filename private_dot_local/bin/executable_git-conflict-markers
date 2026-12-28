@@ -34,8 +34,10 @@ run must not read as a pass.
 
 BYTES. Git's output is read as bytes and split at newlines only: paths, file content and commit
 subjects need not be UTF-8 (an age-encrypted file that holds no NUL is text to Git). A byte that
-does not decode prints as `\\xNN`. Under a whitespace finding Git echoes the offending line, `+`
-first; that echo is file content, so it is skipped, never read as a finding.
+does not decode prints as `\\xNN`. No line of the output is skipped: a line Git only echoes, under a
+whitespace finding, can look like a marker finding and refuses. That false refusal is rare, and no
+rule that skips echoes is safe: some findings echo nothing, and a path may hold a newline. Of such a
+path only the part after its last newline is named.
 
 Python 3.9 or later, standard library only; it runs through
 hook-launcher, like the other basic Python tools the global hooks run.
@@ -46,12 +48,12 @@ import re
 import subprocess
 import sys
 
-FINDING = re.compile(rb"(?P<path>.+):(?P<line>\d+): leftover conflict marker\Z")
-# Any other finding of `--check`. All but the blank line at the end of a file echo their line.
-WHITESPACE = re.compile(rb".+:\d+: [^:]+\.\Z")
-NO_ECHO = b": new blank line at EOF."
+# The path may be empty here: one that ends in a newline leaves its finding's last line starting at
+# the colon.
+FINDING = re.compile(rb"(?P<path>.*):(?P<line>\d+): leftover conflict marker\Z")
 ZERO = re.compile(r"^0+$")
 NAME = "git-conflict-markers"
+NEWLINE_PATH = b"(a path that ends in a newline)"
 
 
 class GitFailed(Exception):
@@ -72,19 +74,13 @@ def git(*args: str, ok: tuple = (0,), data: bytes = b"") -> bytes:
 
 def markers(*diff_args: str) -> list[tuple[bytes, int]]:
     """(path, line) of each conflict-marker line `git diff --check <diff_args>` reports."""
-    # --no-color: a `color.diff=always` would wrap the echoed line in escapes and hide its `+`.
+    # --no-color: a `color.diff=always` would put escape codes into the output read here.
     out = git("diff", "--check", "--no-color", *diff_args, ok=(0, 2))
     found = []
-    echo_next = False
     for line in out.split(b"\n"):
-        echoed, echo_next = echo_next and line.startswith(b"+"), False
-        if echoed:
-            continue
         m = FINDING.match(line)
         if m:
-            found.append((m.group("path"), int(m.group("line"))))
-        elif WHITESPACE.match(line):
-            echo_next = not line.endswith(NO_ECHO)
+            found.append((m.group("path") or NEWLINE_PATH, int(m.group("line"))))
     return found
 
 
@@ -106,10 +102,12 @@ def commit_markers(sha: str) -> list[tuple[bytes, int]]:
 
 def pushed_commits(stdin_text: str) -> list[str]:
     seen: list[str] = []
-    # Git separates with a newline and a space only. A ref name may hold any other space or line
-    # end (U+00A0, U+2028), so `splitlines()` or a bare `split()` would break its line apart.
+    # Git ends a line with a newline and separates its fields with a space. A ref name may hold any
+    # other space or line end (U+00A0, U+2028), so `splitlines()` or a bare `split()` would break
+    # its line apart.
     # The first field is the source as typed (`HEAD@{1 second ago}`) and may hold spaces; the other
-    # three hold none, so each line is split from the right.
+    # three hold none, so each line is split from the right. It can hold a newline too, and such a
+    # push is refused.
     for line in stdin_text.split("\n"):
         if not line:
             continue
