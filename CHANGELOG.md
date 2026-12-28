@@ -46,6 +46,16 @@ Entries are newest first.
 - Only that gate runs again. A hook that ran before it, such as a secret scan, does not judge what was
   staged meanwhile. `git-staged-run --help` lists what else the tool cannot see.
 - A path added to the index, or dropped from it, is still refused at once.
+- **A change that was undone is always named, and its copy kept**, even when it is the same text as
+  your own edit. A gate that writes the same text on every run, into a file with that text unstaged,
+  leaves a copy and a message each time. Delete old copies when you have looked:
+  `git for-each-ref refs/git-staged-run`.
+- The copy is removed only when every edit is known to be back. When a git call fails or is cut off,
+  the copy stays, the message names it with its commands, and the exit is not 0.
+- A signal (HUP, INT, TERM) from the first copy to the last check now refuses the commit, after the
+  edits are put back. A Ctrl-C or a timeout's SIGTERM no longer cuts off the git calls that set the
+  edits aside and put them back. SIGKILL cannot be caught: `git-staged-run --help`, under A KILLED
+  RUN, says how to find the copy and put it back.
 
 ## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
 

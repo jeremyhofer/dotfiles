@@ -25,14 +25,21 @@ staged state, and the commit is refused if that run fails or if the state change
 process, not the gate, changes the repository at a fixed point of each run (`meanwhile`).
 
 Held too: a copy of the unstaged edits is under refs/git-staged-run/ before anything changes; only a
-conflict or a killed run leaves it; a conflict undoes only the conflicting files.
+conflict, a failed git call or a killed run leaves it; a conflict undoes only the conflicting files.
+
+Held last: no edit is lost when a git call fails or is cut off, nor when SIGINT, SIGTERM or SIGKILL
+reaches the tool's process group or one git child, at any of the tool's git launches.
 """
 import contextlib
 import os
+import random
 import signal
 import sys
 import subprocess
 import threading
+import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 import pytest
@@ -517,6 +524,7 @@ def test_a_state_that_changes_again_in_the_second_run_refuses_the_commit(rig):
     assert runs(rig) == 2 and c.read_text() == "again\n"
     assert "refusing: what is staged changed again" in rig.out and "second run failed" not in rig.out
     assert "\n    c.txt\n" in rig.out.split("changed again")[1]
+    assert "run again on its own result, a gate must change nothing." in rig.out
 
 
 def test_a_gate_that_stages_a_new_change_on_every_run_is_refused(rig):
@@ -839,22 +847,295 @@ def test_the_last_line_says_whose_run_passed(rig):
     assert "A hook that ran before it has not judged the files named above" in rig.out
 
 
-def test_a_file_the_gate_writes_again_on_every_run_is_no_conflict(rig):
+def test_the_last_line_cuts_the_command_to_one_line_of_80_characters(rig):
+    long = "x" * 200
+    for script, shown in ((f": {long}", f"sh -c : {long}"[:80]), (":\n: second", "sh -c :")):
+        r = subprocess.run(["git-staged-run", "sh", "-c",
+                            f'{script}\ngrep -q "$0" a.txt || {{ echo "$0" >> a.txt; git add a.txt; }}', script[-1]],
+                           cwd=rig.repo, env=rig.env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        assert f"the second run passed: `{shown}`, and that command alone." in r.stderr
+        rig.git("reset", "-q", "--hard", "HEAD")
+        (rig.repo / "a.txt").write_text("a\nmore\n")
+        rig.git("add", "a.txt")
+
+
+# --- a change that was undone is always named and kept ---------------------------------------------
+def test_a_file_the_gate_writes_again_on_every_run_is_named_and_kept_each_time(rig):
     c = seed(rig, "c.txt")
     rig.gate("echo written >> c.txt; grep -q formatted a.txt || echo formatted >> a.txt; git add a.txt")
     assert rig.commit() == 0 and "the second run passed" in rig.out, rig.out
     assert c.read_text() == TEN + "written\n"
-    assert kept(rig) == [] and "conflicted" not in rig.out
+    [ref] = kept(rig)
+    assert "that change was undone" in rig.out and "\n    c.txt\n" in rig.out
+    assert "+written" in blob(rig, ref, "rewrite.patch")
 
 
-def test_the_same_text_with_another_mode_is_still_a_conflict(rig):
+def shim_git(rig, body):
+    """Put a git first on the PATH of a direct run. `body` sees "$@", $REAL and $PPID (the tool)."""
+    shim = rig.tmp / "shim"
+    shim.mkdir()
+    (shim / "git").write_text(f'#!/bin/sh\nREAL="{REAL_GIT}"\n{body}\nexec "$REAL" "$@"\n')
+    (shim / "git").chmod(0o755)
+    rig.env["PATH"] = f"{shim}:{rig.env['PATH']}"
+
+
+def test_another_sessions_write_of_the_same_line_while_the_change_is_read_is_named_and_kept(rig):
     c = seed(rig, "c.txt")
     c.write_text(TEN + "mine\n")
-    rig.gate("echo mine >> c.txt; chmod +x c.txt")
-    assert rig.direct() == 0 and "conflicted" in rig.out, rig.out
-    assert c.read_text() == TEN + "mine\n" and not os.access(c, os.X_OK)
+    rig.gate("echo mine >> c.txt")
+    shim_git(rig, f'case " $* " in *" --name-only "*) echo OTHER >> "{c}" ;; esac')
+    assert rig.direct() == 0, rig.out
+    assert c.read_text() == TEN + "mine\n"
     [ref] = kept(rig)
-    assert "new mode 100755" in blob(rig, ref, "rewrite.patch")
+    assert "+OTHER" in blob(rig, ref, "rewrite.patch") and "\n    c.txt\n" in rig.out
+
+
+# --- the copy is dropped only when every edit is known to be back ----------------------------------
+def two_edits(rig):
+    """Unstaged edits in c.txt and d.txt."""
+    c, d = seed(rig, "c.txt"), seed(rig, "d.txt")
+    c.write_text(TEN + "mine-c\n")
+    d.write_text(TEN + "mine-d\n")
+    return c, d
+
+
+def not_back(rig, rc):
+    """A run that could not put the edits back: says so, names the copy and its commands, and the
+    command to put it back works."""
+    assert rc == 1, rig.out
+    assert "COULD NOT BE PUT BACK" in rig.out
+    [ref] = kept(rig)
+    assert ref in rig.out and "+mine-c" in blob(rig, ref, "unstaged.patch")
+    for label in ("Show the copy:", "Put it back:", "Delete the copy:"):
+        assert ref in printed(rig, label)
+
+
+@pytest.mark.parametrize("act", ["exit 130", "exit 0", '"$REAL" "$@"; exit 1', "kill -9 $$"],
+                         ids=["fails", "names no path", "fails after its answer", "killed"])
+def test_a_numstat_that_does_not_answer_keeps_the_copy(rig, act):
+    c, d = two_edits(rig)
+    rig.gate("echo theirs >> c.txt")
+    shim_git(rig, f'case " $* " in *" --numstat "*) {act} ;; esac')
+    not_back(rig, rig.direct())
+    c.write_text(TEN)     # the gate's line is in the way of the copy
+    r = sh(rig, printed(rig, "Put it back:"))
+    assert r.returncode == 0, r.stderr
+    assert c.read_text() == TEN + "mine-c\n" and d.read_text() == TEN + "mine-d\n"
+
+
+def test_a_gate_that_removes_the_temporary_patch_keeps_the_copy(rig):
+    two_edits(rig)
+    (rig.tmp / "t").mkdir()
+    rig.env["TMPDIR"] = str(rig.tmp / "t")
+    rig.gate('rm "$TMPDIR"/git-staged-run-unstaged.*')
+    not_back(rig, rig.direct())
+    assert "Traceback" not in rig.out
+
+
+def test_a_check_that_fails_after_edits_could_not_be_set_aside_keeps_the_copy(rig):
+    # The edits are all in place, but the call that would say so fails: not known, so kept.
+    c, _ = two_edits(rig)
+    rig.gate("exit 0")
+    shim_git(rig, f'''case "$1" in
+  apply) exit 1 ;;
+  diff) echo x >> "{rig.tmp}/diffs"; [ "$(grep -c x "{rig.tmp}/diffs")" != 2 ] || {{ "$REAL" "$@"; exit 1; }} ;;
+esac''')
+    assert rig.direct() == 1 and not rig.ran.exists(), rig.out
+    [ref] = kept(rig)
+    assert c.read_text() == TEN + "mine-c\n"
+    for label in ("Show the copy:", "Put it back:", "Delete the copy:"):
+        assert ref in printed(rig, label)
+
+
+def test_a_command_that_cannot_be_reported_still_gets_the_edits_back(rig):
+    # The message "command not found" cannot be written: the tool raises, and must restore first.
+    c, _ = two_edits(rig)
+    with open(os.devnull, "rb") as readonly:
+        r = subprocess.run(["git-staged-run", "no-such-command-here"], cwd=rig.repo, env=rig.env,
+                           stderr=readonly)
+    assert r.returncode != 0
+    assert c.read_text() == TEN + "mine-c\n" and kept(rig) == []
+
+
+# --- signals ---------------------------------------------------------------------------------------
+@pytest.mark.parametrize("sig", ["HUP", "INT", "TERM"])
+@pytest.mark.parametrize("n", [2, 3], ids=["last check", "last check of two runs"])
+def test_a_signal_during_the_last_check_refuses_the_commit(rig, sig, n):
+    c, _ = two_edits(rig)
+    at_listing(rig, n, f"kill -{sig} $PPID")
+    with meanwhile(rig, {1: stage(rig, "b.txt", "b\ntheirs\n")} if n == 3 else {}):
+        assert rig.direct() == 1, rig.out
+    assert "a signal came" in rig.out
+    assert c.read_text() == TEN + "mine-c\n" and kept(rig) == []
+
+
+@pytest.mark.parametrize("sig", ["HUP", "INT", "TERM"])
+@pytest.mark.parametrize("moment", ["fast-import", "apply"], ids=["copying", "setting aside"])
+def test_a_signal_while_the_edits_are_set_aside_puts_them_back(rig, sig, moment):
+    c, d = two_edits(rig)
+    rig.gate("exit 0")
+    shim_git(rig, f'''if [ "$1" = {moment} ] && [ ! -e "{rig.tmp}/sent" ]; then
+  touch "{rig.tmp}/sent"; "$REAL" "$@"; rc=$?; kill -{sig} $PPID; exit $rc
+fi''')
+    assert rig.direct() == 1 and not rig.ran.exists(), rig.out
+    assert c.read_text() == TEN + "mine-c\n" and d.read_text() == TEN + "mine-d\n" and kept(rig) == []
+
+
+def start(rig):
+    """The tool in a process group of its own, so that a signal to the group spares the tests."""
+    return subprocess.Popen(["git-staged-run", "sh", str(rig.gate_path)], cwd=rig.repo, env=rig.env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+
+
+def finish(rig, p):
+    # communicate() also waits for any git child that outlives the tool: it holds the pipe.
+    rig.out = p.communicate(timeout=WAIT)[0].decode()
+    return p.returncode
+
+
+def nothing_lost(rig, rc):
+    """Each edit, the user's and the gate's once it has run, is on disk or in a kept copy."""
+    refs = kept(rig)
+    copies = "".join(blob(rig, r, "unstaged.patch") + blob(rig, r, "rewrite.patch") for r in refs)
+    edits = [("c.txt", "mine-c"), ("d.txt", "mine-d")]
+    if (rig.tmp / "wrote").exists():
+        edits.append(("c.txt", "theirs"))
+    for name, word in edits:
+        path = rig.repo / name
+        on_disk = path.exists() and f"{word}\n" in path.read_text()
+        assert on_disk or f"+{word}\n" in copies, (name, word, rc, refs, rig.out)
+    return refs
+
+
+def conflicting_gate(rig):
+    rig.gate(f'echo theirs >> c.txt; touch "{rig.tmp}/wrote"')
+
+
+# A clean conflicting run launches git 16 times. "group" signals the tool's process group, "child"
+# kills the one git call.
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("sig", ["INT", "TERM", "KILL", "child"])
+@pytest.mark.parametrize("n", range(1, 17))
+def test_nothing_is_lost_when_a_git_launch_is_hit(rig, n, sig, when):
+    two_edits(rig)
+    conflicting_gate(rig)
+    act = "kill -9 $$" if sig == "child" else f"kill -{sig} -- -$PPID"
+    run = '"$REAL" "$@"; rc=$?; ' if when == "after" else "rc=0; "
+    shim_git(rig, f'''echo x >> "{rig.tmp}/launches"
+if [ "$(grep -c x "{rig.tmp}/launches")" = {n} ]; then {run}{act}; {"exit $rc" if when == "after" else ":"}; fi''')
+    rc = finish(rig, start(rig))
+    assert len((rig.tmp / "launches").read_text().splitlines()) >= min(n, 2), rig.out
+    refs = nothing_lost(rig, rc)
+    if sig in ("INT", "TERM"):
+        # The tool is told: it refuses. Only a call that never came leaves it at 0.
+        assert rc != 0 or len((rig.tmp / "launches").read_text().splitlines()) < n, rig.out
+    if sig != "KILL" and refs:
+        assert all(r in rig.out for r in refs), rig.out
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("n", range(1, 17))
+def test_another_sessions_write_between_any_two_git_calls_is_on_disk_or_kept(rig, n, when):
+    two_edits(rig)
+    conflicting_gate(rig)
+    write = f'echo OTHER >> "{rig.repo}/c.txt"; touch "{rig.tmp}/other"'
+    body = f'{write}' if when == "before" else f'"$REAL" "$@"; rc=$?; {write}; exit $rc'
+    shim_git(rig, f'''echo x >> "{rig.tmp}/launches"
+if [ "$(grep -c x "{rig.tmp}/launches")" = {n} ]; then {body}; fi''')
+    rc = rig.direct()
+    refs = nothing_lost(rig, rc)
+    if (rig.tmp / "other").exists():
+        copies = "".join(blob(rig, r, "unstaged.patch") + blob(rig, r, "rewrite.patch") for r in refs)
+        assert "OTHER\n" in (rig.repo / "c.txt").read_text() or "+OTHER\n" in copies, rig.out
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGKILL], ids=["INT", "TERM", "KILL"])
+def test_nothing_is_lost_when_a_signal_comes_at_a_random_moment(rig, sig):
+    two_edits(rig)
+    conflicting_gate(rig)
+    moments = random.Random(int(sig))
+    for _ in range(25):
+        for name, word in (("c.txt", "mine-c"), ("d.txt", "mine-d")):
+            (rig.repo / name).write_text(TEN + word + "\n")
+        rig.ran.unlink(missing_ok=True)
+        (rig.tmp / "wrote").unlink(missing_ok=True)
+        p = start(rig)
+        while not rig.ran.exists() and p.poll() is None:
+            time.sleep(0.001)
+        time.sleep(moments.random() * 0.03)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, sig)
+        for ref in nothing_lost(rig, finish(rig, p)):
+            rig.git("update-ref", "-d", ref)
+
+
+@pytest.mark.parametrize("sig", ["INT", "TERM", "KILL"])
+def test_a_signal_to_the_group_while_the_gate_runs(rig, sig):
+    c, d = two_edits(rig)
+    rig.gate(f"kill -{sig} 0; sleep 5")
+    rc = finish(rig, start(rig))
+    refs = nothing_lost(rig, rc)
+    if sig == "KILL":
+        [ref] = refs
+        assert rc == -9 and c.read_text() == TEN
+        r = sh(rig, f"git -C '{rig.repo}' show {ref}:unstaged.patch | git -C '{rig.repo}' apply --include=c.txt")
+        assert r.returncode == 0 and c.read_text() == TEN + "mine-c\n" and d.read_text() == TEN, r.stderr
+    else:
+        assert rc == 1 and refs == [] and c.read_text() == TEN + "mine-c\n"
+
+
+# --- an announced file that is on disk -------------------------------------------------------------
+def announced(rig):
+    (rig.repo / "e.txt").write_text("announced\n")
+    rig.git("add", "-N", "e.txt")
+
+
+def test_an_announced_file_on_disk_is_set_aside_and_adding_it_then_drops_the_path(rig):
+    announced(rig)
+    with meanwhile(rig, {1: lambda: rig.git("add", "--", "e.txt")}):
+        rc = rig.direct()
+    assert rc == 1 and runs(rig) == 1 and "index paths:" in rig.out and "< e.txt" in rig.out, rig.out
+    assert (rig.repo / "e.txt").read_text() == "announced\n"
+
+
+def test_an_announced_file_written_and_added_during_the_run_keeps_the_copy(rig):
+    announced(rig)
+    with meanwhile(rig, {1: stage(rig, "e.txt", "theirs\n")}):
+        rc = rig.direct()
+    assert rc == 1 and "COULD NOT BE PUT BACK" in rig.out, rig.out
+    [ref] = kept(rig)
+    assert "+announced" in blob(rig, ref, "unstaged.patch")
+
+
+# --- what is read from `git ls-files -s --debug` ---------------------------------------------------
+def tool_module():
+    loader = SourceFileLoader("git_staged_run", str(TOOL))
+    module = module_from_spec(spec_from_loader("git_staged_run", loader))
+    loader.exec_module(module)
+    return module
+
+
+E1 = f"100644 {'a' * 40} 0\tone"
+E2 = f"100644 {'b' * 40} 0\ttwo"
+FLAGS = "  size: 1\tflags: 0"
+
+
+def test_a_whole_listing_is_read():
+    out = tool_module().entries("\n".join([E1, "  ctime: 1", FLAGS, E2, "  size: 1\tflags: 20000000"]))
+    assert out == [E1, "announced " + E2]
+
+
+@pytest.mark.parametrize("lines", [
+    [E1, E2, FLAGS, FLAGS],                     # an entry starts before the last one has its flags
+    ["warning:\tx", FLAGS],                    # a line that only looks like an entry by its tab
+    ["  ctime: 1", E1, FLAGS],                  # a line of an entry, before any entry
+    [E1, "  ctime: 1"],                         # the last entry has no flags
+    [E1, FLAGS, FLAGS],                         # one entry with two
+], ids=["no flags, then two", "not an entry", "before any entry", "no flags at the end", "two flags"])
+def test_a_listing_that_does_not_fit_is_not_read(lines, capfd):
+    assert tool_module().entries("\n".join(lines)) is None
+    assert "printed something this tool does not know" in capfd.readouterr().err
 
 
 def test_help_names_the_rule_for_a_gate_and_what_the_tool_cannot_see(rig):
@@ -873,6 +1154,16 @@ def test_help_says_when_the_command_runs_again(rig):
     out = " ".join(subprocess.run(["git-staged-run", "--help"], env=rig.env, capture_output=True,
                                   text=True).stdout.split())
     assert "THE SECOND RUN" in out and "changes again" in out
+
+
+def test_help_says_only_what_the_tool_does(rig):
+    out = " ".join(subprocess.run(["git-staged-run", "--help"], env=rig.env, capture_output=True,
+                                  text=True).stdout.split())
+    assert "no copy stays and none is named" not in out and "git holds the index lock" not in out
+    assert "A command that writes the same text on every run" in out
+    assert "With the file on disk" in out and "never 0 if a signal came" in out
+    assert "git for-each-ref refs/git-staged-run" in out and "apply --include=" in out
+    assert "SIGKILL" in out and "at the instant git rewrites it" in out
 
 
 # --- each watched item --------------------------------------------------------------------------
