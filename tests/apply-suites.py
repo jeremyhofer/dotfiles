@@ -261,8 +261,12 @@ whether a machine sets it is that machine's configuration, never a test of which
 
 NIGHTLY: THE FULL PROOF, OFF THE LANDING PATH. `nightly` deletes and re-clones
 ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nightly-audit from this checkout's integration branch
-(no hooks run). It runs that clone's code outside every sandbox, so the clone is not under ~/.cache,
-which sessions write; the base grants no session the state folder, and `sandbox-grants check` reports
+(the clone command reads no global or system git configuration, so no hook or filter one of them names
+runs in it, and core.hooksPath keeps hook files from running). The clone is made with --no-local, as
+from a remote: it shares no object file with the checkout, so nothing written in the clone can corrupt
+the checkout's history, and it holds no commit that never landed. It runs that clone's code outside
+every sandbox, so the clone is not under ~/.cache, which sessions write; the base grants no session
+the state folder, and `sandbox-grants check` reports
 a grant over the clone. A clone still at its old place, ~/.cache/dotfiles/nightly-audit, is removed
 first. It then runs that clone's own copy of this script as `audit`: install what package-lock.json
 names (`npm ci`), seed uv's cache, then two steps, both run even when the first fails:
@@ -2719,10 +2723,15 @@ def nightly() -> int:
         scratch.parent.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         return nightly_fail(f"no scratch directory ({e})")
-    # No hooks: a global core.hooksPath would otherwise run its post-checkout hook in the clone.
-    rc = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--branch",
-                         branch, "--single-branch", str(source), str(scratch)],
-                        env=env, stdin=subprocess.DEVNULL).returncode
+    # The clone runs no program the user's or the system's git configuration names (a hook it declares, a
+    # filter the branch's attributes pick), so both are turned off for this command alone.
+    # core.hooksPath stops hook files only; it keeps any such file out as well.
+    # --no-local: a plain local clone hard-links the object files, so a test writing in the clone
+    # could corrupt the source's history, and it copies every object, unlanded commits included.
+    rc = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--no-local",
+                         "--branch", branch, "--single-branch", str(source), str(scratch)],
+                        env=dict(env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"),
+                        stdin=subprocess.DEVNULL).returncode
     if rc != 0:
         return nightly_fail(f"git clone of {branch} from {source} failed (exit {rc})")
     cloned = git_out(env, "rev-parse", "--short", "HEAD", root=scratch)

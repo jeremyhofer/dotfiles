@@ -2604,6 +2604,105 @@ def test_nightly_removes_the_clone_it_used_to_keep_in_the_cache(rig, link):
     assert (real / "gate-passed").read_text() == "kept"
 
 
+def object_links(repo: Path) -> dict:
+    """The link count of each file under a repository's .git/objects."""
+    return {str(f.relative_to(repo)): f.stat().st_nlink for f in (repo / ".git" / "objects").rglob("*") if f.is_file()}
+
+
+def has_object(rig: Rig, repo: Path, sha: str) -> bool:
+    return subprocess.run(["git", "-C", str(repo), "cat-file", "-e", sha], env=rig.env(),
+                          capture_output=True).returncode == 0
+
+
+def test_nightly_s_clone_shares_no_object_file_with_its_source(rig):
+    # A hard-linked object is one file in both: a test writing it in the clone writes the source's.
+    land_rig(rig)
+    rig.alert_stub()
+    plain = rig.root / "plain"
+    rig.git("clone", "-q", str(rig.src), str(plain))
+    assert max(object_links(plain).values()) > 1, \
+        "a plain local clone does not hard-link here, so this test cannot tell the two clones apart"
+    shutil.rmtree(plain)
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
+    assert out.returncode == 0, out.stdout + out.stderr
+    links = object_links(rig.root / "state" / "dotfiles" / "nightly-audit")
+    assert links, "the clone holds its objects"
+    assert {name: n for name, n in links.items() if n > 1} == {}
+
+
+def test_nightly_s_clone_holds_nothing_that_never_landed(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    unlanded = rig.git("commit-tree", "-p", "main", "-m", "never landed", "main^{tree}").strip()
+    rig.git("update-ref", "refs/git-snapshot/x", unlanded)
+    plain = rig.root / "plain"
+    rig.git("clone", "-q", "--branch", "main", "--single-branch", str(rig.src), str(plain))
+    assert has_object(rig, plain, unlanded), "the control: a plain local clone takes every object"
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
+    assert out.returncode == 0, out.stdout + out.stderr
+    clone = rig.root / "state" / "dotfiles" / "nightly-audit"
+    assert has_object(rig, clone, rig.git("rev-parse", "main").strip()), "main is there"
+    assert not has_object(rig, clone, unlanded)
+
+
+def marker_program(rig: Rig, name: str) -> Path:
+    """A program that leaves the file <name>.ran when started, and passes its input through, as a filter must."""
+    program = rig.root / name
+    stub(program, f"open({str(rig.root / (name + '.ran'))!r}, 'w').close()\n"
+                  "sys.stdout.buffer.write(sys.stdin.buffer.read())\n")
+    return program
+
+
+@pytest.mark.parametrize("case", ["filter", "named-hook"])
+def test_nightly_s_clone_runs_no_program_of_the_global_git_config(rig, case):
+    # core.hooksPath stops hook files only: a filter the source's attributes name, and a hook that the
+    # configuration itself declares, both start during a clone's checkout.
+    land_rig(rig)
+    rig.alert_stub()
+    program = marker_program(rig, case)
+    ran = rig.root / f"{case}.ran"
+    if case == "filter":
+        rig.git("checkout", "-q", "main")   # the nightly clones main
+        (rig.src / ".gitattributes").write_text("tests/test-good.sh filter=planted\n")
+        rig.git("add", ".gitattributes")
+        rig.git("commit", "-q", "-m", "attributes")
+        rig.git("checkout", "-q", "work")
+        config = f'[filter "planted"]\n\tsmudge = {program}\n'
+    else:
+        config = f'[hook "planted"]\n\tcommand = {program} </dev/null\n\tevent = post-checkout\n'
+    (rig.root / "home" / ".gitconfig").write_text(config)
+    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "-q", "--no-local", "--branch", "main",
+                    str(rig.src), str(rig.root / "control")], env=rig.env(GIT_CONFIG_GLOBAL=None), check=True,
+                   capture_output=True)
+    assert ran.exists(), "the control: with the global config read, the program starts"
+    ran.unlink()
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert not ran.exists()
+
+
+def test_nightly_turns_the_global_and_system_git_config_off_for_the_clone_alone(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    real = shutil.which("git")
+    (rig.bin / "git").unlink()
+    stub(rig.bin / "git", f"""
+if "clone" in sys.argv:
+    with open(os.path.join({str(rig.rec)!r}, "clone.env"), "w") as f:
+        f.write(json.dumps(dict(os.environ)))
+os.execv({real!r}, ["git", *sys.argv[1:]])
+""")
+    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0",
+                  GIT_CONFIG_NOSYSTEM=None)
+    assert out.returncode == 0, out.stdout + out.stderr
+    clone_env = json.loads((rig.rec / "clone.env").read_text())
+    assert clone_env.get("GIT_CONFIG_GLOBAL") == os.devnull
+    assert clone_env.get("GIT_CONFIG_NOSYSTEM") == "1"
+    [audit] = audit_calls(rig)
+    assert "GIT_CONFIG_GLOBAL" not in audit["env"]
+    assert "GIT_CONFIG_NOSYSTEM" not in audit["env"]
+
+
 def render(rig: Rig, template: str, data: str = "") -> str:
     """A base template rendered by chezmoi against this checkout, with a scratch config and state."""
     config = rig.root / "chezmoi.toml"

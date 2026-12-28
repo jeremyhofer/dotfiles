@@ -30,6 +30,15 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-28 (the nightly run's clone shares no object file with the checkout; nothing to do)
+
+- `apply-suites.py nightly` now clones `main` with `git clone --no-local`. A plain local clone
+  hard-links the object files, so a test that wrote in the clone could corrupt the checkout's history.
+  It also copied every object, commits that never landed included. The clone now takes its own disk
+  space for the history of `main`.
+- The clone command also reads no global or system git configuration. A filter or a hook that one of
+  them declares no longer runs in the clone.
+
 ## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
 
 - A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its
