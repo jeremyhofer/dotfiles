@@ -30,20 +30,24 @@ sops_age_key_file: "${XDG_RUNTIME_DIR}/sops-age-key.txt"
 # The third-party archives .chezmoiexternal.toml.tmpl downloads, each at one commit. `sha256` is the
 # checksum of https://github.com/<repo>/archive/<commit>.tar.gz, and chezmoi installs no archive that
 # differs from it. A pin that names a branch, or has no sum, stops the apply. Move one with
-# `python3 setup/external-pins bump <name>`, which writes `commit` and `sha256` together; the same tool's
-# `check`, which every apply runs, says when a newer version is out.
+# `python3 setup/external-pins bump <name>`, which writes `commit`, `date` and `sha256` together. `date` is
+# the commit's own. The same tool's `check`, which every apply runs, counts from it: it says when a commit
+# is out that is 30 days or more newer.
 external_archives:
   oh-my-zsh:
     repo: ohmyzsh/ohmyzsh
     commit: "85eb471f60886ff4344dc7ede65b247640ccb287"
+    date: "2026-12-22"
     sha256: "ce7c42a5ae3fdc5fc5942e2eb5cd6934c8263932bd0ce7ea56058285c5faa721"
   nx-completion:
     repo: jscutlery/nx-completion
     commit: "dad95d9c9ffaa8bf7278048d66671c7d387f7535"
+    date: "2025-06-12"
     sha256: "177d30a569e74e84ae39af3e0cc8656cbdcda076ffff13947d714c3f794f40b5"
   tpm:
     repo: tmux-plugins/tpm
     commit: "e261deb1b47614eed3400089ce7197dc68acc4eb"
+    date: "2026-05-17"
     sha256: "72d92c512270d4857e27519ac97b92a52cf149afe4d92f26860c710f60bbbe37"
 
 # Pinned third-party SKILL externals. Stated once here and consumed by BOTH

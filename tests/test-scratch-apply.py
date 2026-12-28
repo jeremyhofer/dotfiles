@@ -25,7 +25,10 @@ with a layer made from overlay-skeleton/ by setup/scaffold-overlay and completed
 
 NO NETWORK. chezmoi takes an external from its cache where the file there has the pin's checksum, so small
 archives of the test's own are planted there, and the scratch clone's pins get their sums (own_pins). Its
-template is the real one, and checks them. `--download` leaves both out and fetches the real ones.
+template is the real one, and checks them. The clone's setup/external-pins, which asks GitHub on every apply,
+is a stand-in. `--download` leaves all three out, fetches the real ones and asks. A listener of the test's own
+stands as the proxy of every step, refuses each request and writes it down: one request fails the test. It
+can't see a program that takes no proxy from its environment. `--download` and `--overlay` have no such proxy.
 
 Stand-ins come first on PATH and write down every call; a call outside the known list fails the test.
 A stand-in can't catch a program run by its full path.
@@ -38,6 +41,7 @@ import argparse
 import contextlib
 import functools
 import hashlib
+import http.server
 import importlib.util
 import io
 import json
@@ -51,6 +55,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -281,6 +286,44 @@ class StandIns:
         return [" ".join(row["call"]) for row in self.calls() if not row["known"]]
 
 
+def stand_in_for_the_pins_check(source, standins):
+    """The clone's setup/external-pins writes its call down, as the programs above do, and asks nobody."""
+    tool = source / "setup" / "external-pins"
+    assert tool.is_file(), "the tool that the apply runs has moved"
+    tool.write_text("import json, sys\nwith open({!r}, 'a') as log:\n    log.write(json.dumps({{'call': ['external-pins'] "
+                    "+ sys.argv[1:], 'known': sys.argv[1:] == ['check']}}) + '\\n')\n".format(str(standins.log)))
+
+
+class NoNetwork:
+    """The proxy of every step: it answers no request, and keeps each one's method and address in `asked`."""
+
+    NAMES = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+
+    def __init__(self):
+        self.asked = asked = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def refuse(self):
+                asked.append("{} {}".format(self.command, self.path))
+                self.send_error(502, "the test lets no request out")
+
+            do_CONNECT = do_GET = do_HEAD = do_POST = do_PUT = refuse
+
+            def log_message(self, *args):
+                pass
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.http.daemon_threads = True
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def env(self):
+        return dict.fromkeys(self.NAMES, "http://127.0.0.1:{}".format(self.http.server_port))
+
+    def close(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
 def assert_only_known_calls(standins, address=None):
     found = redact("\n".join(standins.unknown()), address)
     if found:    # raised, not asserted: pytest would print the calls as they are
@@ -377,6 +420,7 @@ class Scratch:
 
     def __init__(self, root):
         self.root = root
+        self.network = None    # a NoNetwork, where one watches
         self.home, self.tmp, self.managed = root / "home", root / "tmp", root / "managed"
         for folder in (self.home, self.tmp, self.managed):
             folder.mkdir()
@@ -396,7 +440,7 @@ class Scratch:
             "DOTFILES_SKIP_POST_APPLY": "1",
             # An empty folder: the machine's managed settings are not read.
             "SANDBOX_LOCK_MANAGED_DIR": str(self.managed),
-        }
+        } | (self.network.env() if self.network else {})
 
     def run(self, *argv, extra=None, timeout=600):
         """One step: the apply's, and the git and scaffold steps before it, all within what is left."""
@@ -567,7 +611,7 @@ def own_pins(text, archives):
     for url, data in archives.items():
         version = re.search(r"/archive/(?:refs/tags/v)?(.+)\.tar\.gz$", url)[1]
         repo = "/".join(url.split("/")[3:5])
-        text, count = re.subn(r'(    repo: {}\n    (?:commit|version): "{}"\n    sha256: )"[0-9a-f]{{64}}"'.format(
+        text, count = re.subn(r'(    repo: {}\n    (?:commit|version): "{}"\n(?:    date: .*\n)?    sha256: )"[0-9a-f]{{64}}"'.format(
             re.escape(repo), re.escape(version)), r'\g<1>"{}"'.format(hashlib.sha256(data).hexdigest()), text)
         assert count == 1, "no pin with a sha256 for " + url
     return text
@@ -727,9 +771,10 @@ def assert_archives_stand(home, download):
 class Applied:
     """A scratch home with the base applied, and a private layer where LAYERED."""
 
-    def __init__(self, root, chezmoi, options, layered, spoil=None):
+    def __init__(self, root, chezmoi, options, layered, spoil=None, network=None):
         self.chezmoi, self.options, self.layered = chezmoi, options, layered
         self.scratch = scratch = Scratch(root)
+        scratch.network = network
         home = scratch.home
         self.real_before = outside_state(real_home(), options.by_hand, sys.platform)
         self.steps = {}
@@ -737,6 +782,8 @@ class Applied:
         self.archives = {} if options.download else planted_archives()
         pins = source / ".chezmoidata.yaml"
         pins.write_text(own_pins(pins.read_text(), self.archives))
+        if not options.download:
+            stand_in_for_the_pins_check(source, scratch.standins)
         scratch.must("git", "-C", str(source), "-c", "user.name=Scratch", "-c", "user.email=scratch@example.invalid",
                      "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty",
                      "-am", "the test's own pins")
@@ -848,8 +895,9 @@ def applied(options, layered, spoil=None):
     chezmoi = find_chezmoi()
     if not chezmoi:
         pytest.fail("chezmoi is not installed, so --by-hand has nothing to run", pytrace=False)
-    with scratch_root() as root:
-        yield Applied(root, chezmoi, options, layered, spoil)
+    with contextlib.closing(NoNetwork()) as network, scratch_root() as root:
+        watched = not (options.download or options.overlay)
+        yield Applied(root, chezmoi, options, layered, spoil, network if watched else None)
 
 
 @pytest.fixture(scope="module")
@@ -1562,6 +1610,27 @@ def test_one_switch_leaves_out_the_made_up_layers_tests(monkeypatch, capsys, on,
     assert ("APPLY_THE_MADE_UP_LAYER" in capsys.readouterr().out) is (not on and not argv)
 
 
+# --- no request leaves ------------------------------------------------------------------------------
+
+def test_a_request_that_would_leave_is_seen_and_refused(scratch):
+    """The real check of the pins, which the applies here have a stand-in for, is the request."""
+    with contextlib.closing(NoNetwork()) as network:
+        scratch.network = network
+        done = scratch.run("python3", str(ROOT / "setup" / "external-pins"), "check", timeout=60)
+    assert done.returncode == 0 and "not checked" in done.stdout, done.stderr
+    assert network.asked == ["CONNECT api.github.com:443"] * (len(pinned_archives()) + len(pinned_skills()))
+
+
+def test_the_stand_in_for_the_pins_check_writes_its_call_down(scratch):
+    (scratch.root / "setup").mkdir()
+    (scratch.root / "setup" / "external-pins").touch()
+    stand_in_for_the_pins_check(scratch.root, scratch.standins)
+    for word in ("check", "bump"):
+        assert call(scratch, "python3", str(scratch.root / "setup" / "external-pins"), word).returncode == 0
+    assert [row["call"] for row in scratch.standins.calls()] == [["external-pins", "check"], ["external-pins", "bump"]]
+    assert scratch.standins.unknown() == ["external-pins bump"]
+
+
 # --- the planted archives ---------------------------------------------------------------------------
 
 def test_an_archive_is_planted_for_every_external(tmp_path):
@@ -1784,6 +1853,17 @@ def test_apply_takes_the_planted_archives(request, kind):
         return
     found = {p.name: p.read_bytes() for p in (run.scratch.home / ".cache/chezmoi/external").iterdir()}
     assert found == {hashlib.sha256(url.encode()).hexdigest(): data for url, data in run.archives.items()}
+
+
+@both
+def test_apply_sends_no_request(request, kind):
+    run = request.getfixturevalue(kind)
+    if not run.scratch.network:
+        pytest.skip("--download and --overlay may send requests")
+    assert not run.failures("init", "apply"), run.failures("init", "apply")
+    run.second    # both applies are judged
+    assert run.scratch.network.asked == []
+    assert ["external-pins", "check"] in [row["call"] for row in run.scratch.standins.calls()]
 
 
 ADDED = "Edit(~/.local/state/example-domain-tool/added/**)"

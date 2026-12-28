@@ -109,9 +109,12 @@ folder holds, so the bare rule covers the name.
 
 A deny on a folder does not cover the folders above it. On Linux, pyenv's rule is a read-only mount
 inside the writable `~/.cache`. So a command may be able to rename `~/.cache/mise` or
-`~/.cache/mise/python`, and then make a new `pyenv` at the old path. `tests/test-cache-deny-rename.py`
-measures that rename on scratch mounts. Its recorded result is that the rename works, a prediction until
-its first run outside a sandbox. It fails on a machine that measures otherwise. It skips in a session's sandbox, so run it from a terminal:
+`~/.cache/mise/python`, and then make a new `pyenv` at the old path.
+
+`tests/test-cache-deny-rename.py`
+measures that rename on scratch mounts. Its recorded result is that the rename works. Runs outside a
+session measured that on Linux on 2026-12-27 and 2026-12-28. It fails on a machine that measures otherwise.
+It skips in a session's sandbox, so run it from a terminal:
 
 ```sh
 python3 tests/apply-suites.py run cache-deny-rename
@@ -144,7 +147,17 @@ The deny is on `~/.cache/chezmoi` and not only on `external`, where the archives
 otherwise rename the folder above `external` and make a new one. The private layer's cache, `overlay`,
 lies in it too, and an apply of that layer installs from there.
 
-The deny is the second guard. The first is the checksum of each pin
+Whether a command can still rename a folder above this one depends on the system:
+
+- **Linux:** `~/.cache` is a mount of its own in a session's sandbox, as its list of mounts shows. The deny
+  makes `~/.cache/chezmoi` another. No folder lies between the two, and the kernel refuses to rename a mount
+  point. `tests/test-cache-deny-rename.py` tries both renames on scratch mounts, but only where bwrap starts,
+  so not in a session. That case has not run there yet. It is a prediction until its first run after an apply
+  or in the nightly.
+- **macOS:** the sandbox makes no mounts, so that reason doesn't hold there. Nobody has measured whether a
+  command can rename `~/.cache` and put another `chezmoi` in a new one.
+
+So the deny is only the second guard, on both systems. The first is the checksum of each pin
 ([`private-layer.md`](private-layer.md#third-party-archives)): chezmoi refuses an archive that differs,
 whoever wrote it.
 

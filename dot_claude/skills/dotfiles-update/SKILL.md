@@ -177,10 +177,13 @@ what makes them safe to move off it.
   `chezmoi init` once; until then its apply runs no suite. For the cache, the report log,
   `apply-status`'s time formats, or another machine's ledger, read `references/apply-suites.md`.
 - **A failing external stops the whole apply, before it changes anything.** `--exclude=externals` doesn't
-  get past it. On "SHA256 mismatch", run `chezmoi apply --refresh-externals=always` from a terminal. If it
-  fails again, stop and report: never change the pin's sum to pass. In a session, `chezmoi diff` can fail to
-  write `~/.cache/chezmoi`: add `--cache "$TMPDIR/chezmoi-cache"`. For the rest, and an error that names SSH,
-  read `references/apply-suites.md`.
+  get past it.
+- **On "SHA256 mismatch", or `file exists` or `permission denied` in `~/.cache/chezmoi`, report first:**
+  something may have changed that cache. Then, from a terminal, run
+  `mv ~/.cache/chezmoi ~/.cache/chezmoi-refused-$(date +%s)` and the same apply. If it fails again, stop:
+  never change the pin's sum to pass.
+- **In a session, `chezmoi diff` can fail to write `~/.cache/chezmoi`:** add `--cache "$TMPDIR/chezmoi-cache"`.
+  For the rest, and an error that names SSH, read `references/apply-suites.md`.
 - **Never edit the deployed file to "fix" an update.** Edit the source and re-apply, or the next
   apply silently reverts you.
 - **A machine that has been dormant a long time** should not trust the changelog to be complete for

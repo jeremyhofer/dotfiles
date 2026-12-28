@@ -109,8 +109,9 @@
 # `/**` leaves out of a file tool's match. run_after_create-sandbox-deny-dirs.sh.tmpl makes the
 # folders.
 # chezmoi's rule names the whole folder and not only `external`, where the downloads are: a command
-# could rename the folder above `external` and make a new one. `chezmoi diff` and `status` need no write
-# there, except to fetch an archive that is not in it yet (docs/reference/sandbox-grants.md).
+# could rename the folder above `external` and make a new one. On Linux the folder above chezmoi's is a mount
+# of the sandbox, which can't be renamed. On macOS that rename isn't measured. `chezmoi diff` and `status`
+# need no write there, except to fetch an archive that is not in it yet (docs/reference/sandbox-grants.md).
 # A rule on pyenv does not cover the folders above it. tests/test-cache-deny-rename.py measures
 # whether a command can rename one and make a new pyenv at the old path.
 # pre-commit writes to its folder itself, so ~/.zshenv gives a sandboxed command a hook folder of its

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Say, on every apply, which pinned third-party archive has a newer version (setup/external-pins).
-# The pins in .chezmoidata.yaml never move by themselves, so this line is what shows that one is behind.
+# The pins in .chezmoidata.yaml never move by themselves, so this line is what shows that one is behind:
+# a skill's release at once, and a commit when it is 30 days or more newer than the pinned one.
 # It writes nothing, waits a few seconds at most, and never fails the apply.
 command -v python3 >/dev/null 2>&1 || { echo "external-pins: not checked (python3 is not installed)"; exit 0; }
 python3 "{{ .chezmoi.sourceDir }}/setup/external-pins" check 2>&1 || echo "external-pins: not checked (see above)"

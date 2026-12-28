@@ -12,11 +12,14 @@ renames a folder above the read-only one, and tries to write a new pyenv at the 
 the folder directly above, then, as a separate case, the folder above that. It never touches the
 real ~/.cache.
 
-RECORDED RESULT, a prediction until its first run where bwrap starts: "replaced". The rename works and the new pyenv is writable, so the deny stops a
+RECORDED RESULT: "replaced". The rename works and the new pyenv is writable, so the deny stops a
 write into pyenv and does not stop a command from putting another pyenv at its path. The suite fails
-when a machine measures anything else. The record was written from the kernel's rule (only the mount
-point itself refuses a rename) before any measurement, because bwrap can't start where it was
-written. A run where bwrap starts is the measurement.
+when a machine measures anything else. Runs outside a session measured it on Linux on 2026-12-27 and
+2026-12-28, for both folders above pyenv. On macOS it isn't measured.
+
+test_the_read_only_folder_itself_refuses_a_rename has not run where bwrap starts. It follows from the
+kernel's rule that a mount point refuses a rename, and is a prediction until its first run after an
+apply or in the nightly.
 
 It measures these two mounts alone, not whatever else a session's sandbox mounts.
 
@@ -130,8 +133,9 @@ def test_a_rename_above_the_read_only_folder(tmp_path, levels):
 
 
 def test_the_read_only_folder_itself_refuses_a_rename(tmp_path):
-    """Why the deny for chezmoi's downloads names ~/.cache/chezmoi and not the folder `external` in it: the
-    folder above that one is ~/.cache, the session's own mount, so nothing between the two can be renamed."""
+    """Why the deny for chezmoi's downloads names ~/.cache/chezmoi and not the folder `external` in it. On Linux
+    the folder above that one is ~/.cache, a mount of its own in a session's sandbox, so nothing between the two
+    can be renamed. This stands for Linux only: macOS makes no mounts, and there the rename isn't measured."""
     bwrap = shutil.which("bwrap")
     reason = skip_reason(sys.platform, bwrap)
     if reason:
