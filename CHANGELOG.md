@@ -68,6 +68,37 @@ Entries are newest first.
 - Every session is denied writes into `~/.cache/chezmoi`, by a command or a file tool. `chezmoi diff` and
   `status` still work there. After a pin moved they need `--cache "$TMPDIR/chezmoi-cache"` until the next apply.
 
+## 2026-12-28 (a commit's checks run again when what is staged changes, `git-staged-run`)
+
+- **The checks may run twice.** When what is staged changes while a commit's gate runs, the gate runs
+  once more on the new staged state. The change may be the gate's own fix or another session's
+  `git add`. Before, such a change went into the commit unjudged.
+- The terminal names each file that changed, and says that it is now part of the commit. The commit is
+  refused if the second run fails, or if what is staged changes again during it. The message says which.
+- **Run again on its own result, a gate must change nothing.** Check each gate of yours that stages a
+  fix. A formatter that leaves a formatted file alone is not affected. A gate that stages something new
+  on every run, such as a timestamp, is now refused each time.
+- **A less plain case: a gate that reads the staged diff, or that a file was moved.** Both are still
+  there in the second run, so it can repeat its fix on text that is already fixed, and get it wrong. It
+  has to look at the file's present text first.
+- Only that gate runs again. A hook that ran before it, such as a secret scan, does not judge what was
+  staged meanwhile. `git-staged-run --help` lists what else the tool cannot see.
+- A path added to the index, or dropped from it, is still refused at once.
+- **A change that was undone is kept in the copy**, even when it is the same text as your own edit.
+  The message names its file. The exception is a file that another session writes while the
+  change is read. It can be missing from the names and the printed commands. Read
+  `rewrite.patch` whole.
+- A gate that writes the same text on every run, into a file with that text unstaged, leaves a copy
+  and a message each time. Delete old copies when you have looked:
+  `git for-each-ref refs/git-staged-run`.
+- The copy is removed only when every edit is known to be back. Where an edit is not known to be
+  back, the copy stays, the message names it with its commands, and the exit is not 0. A git call
+  that fails or is cut off is not by itself such a case. Another call may still put every edit back.
+- A signal (HUP, INT, TERM) from the first copy to the last check now refuses the commit, after the
+  edits are put back. A Ctrl-C or a timeout's SIGTERM no longer cuts off the git calls that set the
+  edits aside and put them back. SIGKILL cannot be caught, and SIGQUIT is not:
+  `git-staged-run --help`, under A KILLED RUN, says how to find the copy and put it back.
+
 ## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
 
 - A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its
