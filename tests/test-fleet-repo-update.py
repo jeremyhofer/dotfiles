@@ -1798,7 +1798,7 @@ class Killed(Fixture):
             if not os.path.exists(lock):
                 break
             time.sleep(0.05)
-        time.sleep(1)
+        self.wait_until_let_go()
         self.tool(how="noruntime")
         self.assertEqual(os.listdir(self.state), [])
 
