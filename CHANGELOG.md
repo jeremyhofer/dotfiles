@@ -30,6 +30,13 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (`recording-what-you-learn` places a learning by a new procedure; nothing to do)
+
+Nothing to do. In skill `recording-what-you-learn`, a list replaces the table of where each kind of
+learning goes. It first asks whether a rule the session had loaded already covers the learning. If none
+does, the reader takes the first line that fits: the docs, a tool, a skill, a repository's context
+file or the user's `CLAUDE.md`.
+
 ## 2026-12-27 (`land` can recheck at the merge when its pass was made on another commit)
 
 - `land` records a pass by the tree alone. A reworded or rebased commit with the same tree keeps it,
