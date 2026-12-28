@@ -30,6 +30,21 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (a new seat role `assistant`; use it only once this base is applied)
+
+`canonicalRole` takes a new value, `assistant`: a seat whose owner drives its project.
+
+- A record may use the role only once this base is applied. An older launcher refuses an unknown role, so
+  the seat does not start.
+- The owner alone orders such a seat's work. The director may set its standards, and may refresh, start or
+  stop it, but never orders what it builds.
+- `seat-lines.md` has a new `@@ assistant` section, with its own lines 1 to 7. The shared lines are not added.
+- `fleet-canonicals` fills it from `canonicalWrites`, `canonicalData` and the one director. A launch of an
+  assistant seat with no `canonicalWrites`, or with a `canonicalManager`, is refused.
+- An assistant seat takes no default `canonicalManager` from `canonicalDefaults`. `fleet-decl --check`
+  reports `[canonicalManager-role]` for one that its own entry declares.
+- An existing record is unchanged: no seat of it has the new role, and `independent` still loads no lines.
+
 ## 2026-12-27 (`land` can recheck at the merge when its pass was made on another commit)
 
 - `land` records a pass by the tree alone. A reworded or rebased commit with the same tree keeps it,
