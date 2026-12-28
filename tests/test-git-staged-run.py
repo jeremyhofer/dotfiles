@@ -20,12 +20,19 @@ paths the index lists is refused, by whatever route (a variable, `git -C .` from
 sessions' `branch.*` and `worktrunk.state.*` config keys are not a breach, and every other key is; a fingerprint that cannot be read, before or
 after, fails the gate saying so; a gate's own failing status is kept; unstaged edits come back.
 
+Held as well: when what is staged changes while the gate runs, the gate runs once more on the new
+staged state, and the commit is refused if that run fails or if the state changes again. There a second
+process, not the gate, changes the repository at a fixed point of each run (`meanwhile`).
+
 Held too: a copy of the unstaged edits is under refs/git-staged-run/ before anything changes; only a
 conflict or a killed run leaves it; a conflict undoes only the conflicting files.
 """
+import contextlib
 import os
+import signal
 import sys
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -138,8 +145,9 @@ def test_partial_commit_passes(rig):
 
 
 def test_lint_staged_style_rewrite_and_readd_passes(rig):
-    rig.gate("echo formatted >> a.txt; git add a.txt")
-    assert rig.commit() == 0 and rig.committed
+    # As a formatter does, it changes nothing in a file that is already formatted.
+    rig.gate("grep -q formatted a.txt || echo formatted >> a.txt; git add a.txt")
+    assert rig.commit() == 0 and rig.committed, rig.out
     assert rig.git("show", "HEAD:a.txt").stdout.splitlines()[-1] == "formatted"
 
 
@@ -399,11 +407,347 @@ def test_git_launches(rig, edit, launches):
     assert len((rig.tmp / "launches").read_text().splitlines()) == launches
 
 
+@pytest.mark.parametrize("edit, launches", [(False, 8), (True, 14)], ids=["clean tree", "unstaged edit"])
+def test_git_launches_of_two_runs(rig, edit, launches):
+    shim = rig.tmp / "shim"
+    shim.mkdir()
+    (shim / "git").write_text(f'#!/bin/sh\necho "$*" >> "{rig.tmp}/launches"\nexec "{REAL_GIT}" "$@"\n')
+    (shim / "git").chmod(0o755)
+    if edit:
+        (rig.repo / "b.txt").write_text("b\nmine\n")
+    # The gate's own `git add` does not go through the shim.
+    rig.gate(f'grep -q formatted a.txt || {{ echo formatted >> a.txt; "{REAL_GIT}" add a.txt; }}')
+    rig.env["PATH"] = f"{shim}:{rig.env['PATH']}"
+    assert rig.direct() == 0 and "the second run passed" in rig.out, rig.out
+    assert len((rig.tmp / "launches").read_text().splitlines()) == launches
+
+
 def test_help_says_what_the_copy_can_hold_and_what_sends_it(rig):
     out = " ".join(subprocess.run(["git-staged-run", "--help"], env=rig.env, capture_output=True,
                                   text=True).stdout.split())
     assert "nobody reviewed" in out and "A plain push does not send it" in out
     assert "git push --mirror" in out
+
+
+# --- what is staged changes while the gate runs ---------------------------------------------------
+JUDGE = 'if grep -n FAULT *.txt; then echo "gate: FAULT"; exit 7; fi'
+WAIT = 60
+
+
+@contextlib.contextmanager
+def meanwhile(rig, acts, judge=JUDGE):
+    """The gate judges the files first, then waits while this process does acts[n] in its n-th run. So
+    nothing an act changes is judged by the run it is made in. An act gets no variable of the hook's."""
+    d = rig.tmp / "meanwhile"
+    d.mkdir()
+    for n in acts:
+        (d / f"act-{n}").touch()
+    rig.gate(f"""n=$(($(cat "{d}/runs" 2>/dev/null || echo 0) + 1)); echo $n > "{d}/runs"
+{judge}
+[ -e "{d}/act-$n" ] || exit 0
+touch "{d}/at-$n"; i=0
+until [ -e "{d}/go-$n" ]; do i=$((i + 1)); [ $i -lt {WAIT * 20} ] || exit 9; sleep 0.05; done""")
+    stop, errors = threading.Event(), []
+
+    def other():
+        try:
+            for n in sorted(acts):
+                while not (d / f"at-{n}").exists():
+                    if stop.wait(0.01):
+                        return
+                try:
+                    acts[n]()
+                finally:
+                    (d / f"go-{n}").touch()
+        except BaseException as e:
+            errors.append(e)
+
+    t = threading.Thread(target=other)
+    t.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        t.join()
+    assert not errors, errors
+
+
+def runs(rig):
+    return int((rig.tmp / "meanwhile" / "runs").read_text())
+
+
+def stage(rig, name, text, tree=None):
+    """What the other session does: write a tracked file and `git add` it."""
+    def act():
+        ((tree or rig.repo) / name).write_text(text)
+        r = rig.git("add", "--", name, cwd=tree)
+        assert r.returncode == 0, r.stderr
+    return act
+
+
+def both(*acts):
+    return lambda: [a() for a in acts]
+
+
+def test_a_fault_staged_while_the_gate_runs_refuses_the_commit(rig):
+    with meanwhile(rig, {1: stage(rig, "b.txt", "b\nFAULT\n")}):
+        rc = rig.commit()
+    assert rc != 0 and not rig.committed, rig.out
+    assert runs(rig) == 2
+    assert "\n    b.txt\n" in rig.out and "now part of this commit" in rig.out
+    assert "refusing: the second run failed" in rig.out and "changed again" not in rig.out
+    assert "a.txt" not in rig.out
+
+
+def test_a_good_change_staged_while_the_gate_runs_is_judged_named_and_committed(rig):
+    with meanwhile(rig, {1: both(stage(rig, "b.txt", "b\ntheirs\n"), stage(rig, "a.txt", "a\ntheirs\n"))}):
+        rc = rig.commit()
+    assert rc == 0 and rig.committed, rig.out
+    assert runs(rig) == 2
+    assert rig.git("show", "HEAD:b.txt").stdout == "b\ntheirs\n"
+    assert "\n    a.txt\n    b.txt\n" in rig.out and "now part of this commit" in rig.out
+    assert "the second run passed" in rig.out and "refusing" not in rig.out
+
+
+def test_a_state_that_changes_again_in_the_second_run_refuses_the_commit(rig):
+    c = seed(rig, "c.txt")
+    with meanwhile(rig, {1: stage(rig, "b.txt", "b\ntheirs\n"), 2: stage(rig, "c.txt", "again\n")}):
+        rc = rig.commit()
+    assert rc != 0 and rig.git("log", "--format=%s", "-1").stdout == "file\n", rig.out
+    assert runs(rig) == 2 and c.read_text() == "again\n"
+    assert "refusing: what is staged changed again" in rig.out and "second run failed" not in rig.out
+    assert "\n    c.txt\n" in rig.out.split("changed again")[1]
+
+
+def test_a_gate_that_stages_a_new_change_on_every_run_is_refused(rig):
+    rig.gate("echo formatted >> a.txt; git add a.txt")
+    assert rig.commit() != 0 and not rig.committed
+    assert "changed again" in rig.out and "\n    a.txt\n" in rig.out
+
+
+def test_a_change_of_mode_alone_is_judged(rig):
+    def act():
+        (rig.repo / "b.txt").chmod(0o755)
+        rig.git("add", "b.txt")
+    with meanwhile(rig, {1: act}, judge='[ ! -x b.txt ] || { echo "gate: mode"; exit 7; }'):
+        rc = rig.commit()
+    assert rc != 0 and not rig.committed and runs(rig) == 2, rig.out
+    assert "\n    b.txt\n" in rig.out and "second run failed" in rig.out
+
+
+def test_an_empty_file_that_was_only_announced_and_is_then_added_is_judged(rig):
+    # `git add -N` lists the path with the empty blob and keeps it out of the commit; `git add` of the
+    # empty file leaves mode, blob and path the same, and puts it in.
+    (rig.repo / "e.txt").touch()
+    rig.git("add", "-N", "e.txt")
+    (rig.repo / "e.txt").unlink()
+    with meanwhile(rig, {1: stage(rig, "e.txt", "")}):
+        rc = rig.commit()
+    assert rc == 0 and runs(rig) == 2, rig.out
+    assert "\n    e.txt\n" in rig.out and "e.txt" in rig.git("ls-tree", "--name-only", "HEAD").stdout
+
+
+def test_a_refresh_of_the_index_is_no_change(rig):
+    def act():
+        os.utime(rig.repo / "b.txt", (1, 1))
+        rig.git("update-index", "--refresh")
+    with meanwhile(rig, {1: act}):
+        assert rig.commit() == 0, rig.out
+    assert runs(rig) == 1 and "staged" not in rig.out
+
+
+def test_a_first_run_that_fails_is_not_repeated_and_keeps_its_status(rig):
+    rig.gate(f'echo x >> "{rig.tmp}/count"; echo fixed >> b.txt; git add b.txt; exit 3')
+    assert rig.direct() == 3
+    assert (rig.tmp / "count").read_text() == "x\n"
+    assert "\n    b.txt\n" in rig.out and "part of this commit" not in rig.out
+
+
+def test_the_second_run_does_not_read_an_unstaged_edit_made_during_the_first(rig):
+    seed(rig, "c.txt")
+    act = both(stage(rig, "b.txt", "b\ntheirs\n"), lambda: (rig.repo / "c.txt").write_text(TEN + "FAULT\n"))
+    with meanwhile(rig, {1: act}):
+        rc = rig.commit()
+    assert rc == 0 and runs(rig) == 2, rig.out
+    assert (rig.repo / "c.txt").read_text() == TEN + "FAULT\n"
+    assert rig.git("show", "HEAD:c.txt").stdout == TEN and kept(rig) == []
+
+
+def test_a_fault_that_is_staged_and_already_mended_on_disk_refuses_the_commit(rig):
+    act = both(stage(rig, "b.txt", "b\nFAULT\n"), lambda: (rig.repo / "b.txt").write_text("b\nmended\n"))
+    with meanwhile(rig, {1: act}):
+        rc = rig.commit()
+    assert rc != 0 and not rig.committed and runs(rig) == 2, rig.out
+    assert "second run failed" in rig.out
+    assert (rig.repo / "b.txt").read_text() == "b\nmended\n" and kept(rig) == []
+
+
+def test_edits_made_before_and_during_both_runs_are_all_there_afterwards(rig):
+    for name in ("c.txt", "d.txt", "e.txt"):
+        seed(rig, name)
+    (rig.repo / "a.txt").write_text("a\nmore\nmine\n")
+    (rig.repo / "c.txt").write_text(TEN.replace("line2\n", "mine\n"))
+    copies = []
+
+    def edit(name, old, new):
+        path = rig.repo / name
+        path.write_text(path.read_text().replace(old, new))
+
+    def first():
+        copies.append(blob(rig, kept(rig)[0], "unstaged.patch"))
+        edit("c.txt", "line9\n", "theirs\n")
+        edit("d.txt", "line1\n", "theirs\n")
+        stage(rig, "b.txt", "b\ntheirs\n")()
+
+    def second():
+        copies.append(blob(rig, kept(rig)[0], "unstaged.patch"))
+        assert (rig.repo / "c.txt").read_text() == (rig.repo / "d.txt").read_text() == TEN
+        edit("d.txt", "line9\n", "again\n")
+        edit("e.txt", "line5\n", "again\n")
+    with meanwhile(rig, {1: first, 2: second}):
+        rc = rig.commit()
+    assert rc == 0 and runs(rig) == 2, rig.out
+    assert (rig.repo / "a.txt").read_text() == "a\nmore\nmine\n"
+    assert (rig.repo / "c.txt").read_text() == TEN.replace("line2\n", "mine\n").replace("line9\n", "theirs\n")
+    assert (rig.repo / "d.txt").read_text() == TEN.replace("line1\n", "theirs\n").replace("line9\n", "again\n")
+    assert (rig.repo / "e.txt").read_text() == TEN.replace("line5\n", "again\n")
+    assert "+theirs" not in copies[0] and copies[1].count("+theirs") == 2 and "+mine" in copies[1]
+    assert kept(rig) == []
+
+
+@pytest.mark.parametrize("run", [1, 2])
+def test_an_edit_that_conflicts_in_either_run_is_undone_and_kept(rig, run):
+    seed(rig, "c.txt").write_text(TEN + "mine\n")
+    acts = {1: stage(rig, "b.txt", "b\ntheirs\n")}
+    acts[run] = both(acts.get(run, lambda: None), lambda: (rig.repo / "c.txt").write_text(TEN + "theirs\n"))
+    with meanwhile(rig, acts):
+        rc = rig.commit()
+    assert rc == 0 and runs(rig) == 2, rig.out
+    assert (rig.repo / "c.txt").read_text() == TEN + "mine\n"
+    assert "your unstaged edits are back" in rig.out and "\n    c.txt\n" in rig.out
+    [ref] = kept(rig)
+    assert "+mine" in blob(rig, ref, "unstaged.patch") and "+theirs" in blob(rig, ref, "rewrite.patch")
+
+
+def test_edits_that_cannot_go_back_after_the_first_run_stop_there(rig):
+    (rig.repo / "b.txt").write_text("b\nmine\n")
+    with meanwhile(rig, {1: stage(rig, "b.txt", "b\ntheirs\n")}):
+        rc = rig.commit()
+    assert rc != 0 and not rig.committed and runs(rig) == 1
+    assert "COULD NOT BE PUT BACK" in rig.out
+    [ref] = kept(rig)
+    assert "+mine" in blob(rig, ref, "unstaged.patch")
+
+
+@pytest.mark.parametrize("run", [1, 2])
+@pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGINT, signal.SIGTERM])
+def test_a_signal_in_either_run_puts_the_edits_back_and_ends_there(rig, run, sig):
+    seed(rig, "c.txt").write_text(TEN + "mine\n")
+    tool = []
+
+    def send():
+        tool[0].send_signal(sig)
+    acts = {1: stage(rig, "b.txt", "b\ntheirs\n")}
+    acts[run] = both(acts.get(run, lambda: None), send)
+    with meanwhile(rig, acts):
+        tool.append(subprocess.Popen(["git-staged-run", "sh", str(rig.gate_path)], cwd=rig.repo, env=rig.env))
+        rc = tool[0].wait(timeout=WAIT)
+    assert rc == 1 and runs(rig) == run
+    assert (rig.repo / "c.txt").read_text() == TEN + "mine\n" and kept(rig) == []
+
+
+def test_a_kill_in_the_second_run_leaves_the_copy(rig):
+    c = seed(rig, "c.txt")
+    c.write_text(TEN + "mine\n")
+    with meanwhile(rig, {1: stage(rig, "b.txt", "b\ntheirs\n")}, judge='[ $n = 1 ] || kill -9 $PPID'):
+        assert rig.direct() != 0
+    [ref] = kept(rig)
+    assert "+mine" in blob(rig, ref, "unstaged.patch") and c.read_text() == TEN
+
+
+@pytest.mark.parametrize("text, ok", [("a\ntheirs\n", True), ("a\nFAULT\n", False)], ids=["good", "fault"])
+def test_a_commit_of_named_paths_compares_the_index_git_made_for_it(rig, text, ok):
+    # Git holds the lock of the usual index here, so only a process that has the hook's variables can
+    # stage: the change is made by the gate itself, after it has judged.
+    (rig.repo / "b.txt").write_text("staged, and not in this commit\n")
+    rig.git("add", "b.txt")
+    (rig.tmp / "text").write_text(text)
+    with meanwhile(rig, {}, judge=f'{JUDGE}\n[ $n != 1 ] || {{ cp "{rig.tmp}/text" a.txt; git add a.txt; }}'):
+        rc = rig.commit("--", "a.txt")
+    assert runs(rig) == 2 and (rc == 0) == ok == rig.committed, rig.out
+    assert "\n    a.txt\n" in rig.out and "b.txt" not in rig.out
+    assert ok or "second run failed" in rig.out
+    if ok:
+        assert rig.git("show", "HEAD:a.txt").stdout == text
+        assert rig.git("show", "--format=", "--name-only", "HEAD").stdout == "a.txt\n"
+
+
+@pytest.mark.parametrize("text, ok", [("b\ntheirs\n", True), ("b\nFAULT\n", False)], ids=["good", "fault"])
+def test_a_merge_is_judged_again_on_the_working_tree_as_it_is(rig, text, ok):
+    c = seed(rig, "c.txt")
+    rig.git("commit", "-qm", "ours", "--no-verify")
+    rig.git("checkout", "-q", "-b", "side", "HEAD~1")
+    (rig.repo / "side.txt").write_text("side\n")
+    rig.git("add", "side.txt")
+    rig.git("commit", "-qm", "side", "--no-verify")
+    rig.git("checkout", "-q", "-")
+    assert rig.git("merge", "-q", "--no-commit", "--no-ff", "side").returncode == 0
+    c.write_text(TEN + "mine\n")
+    with meanwhile(rig, {1: stage(rig, "b.txt", text)}, judge=f'cp c.txt "{rig.tmp}/seen-$n"\n{JUDGE}'):
+        rc = rig.commit()
+    assert runs(rig) == 2 and (rc == 0) == ok, rig.out
+    assert (rig.tmp / "seen-2").read_text() == c.read_text() == TEN + "mine\n"
+    assert "\n    b.txt\n" in rig.out and (ok or "second run failed" in rig.out)
+    parents = rig.git("log", "-1", "--format=%P").stdout.split()
+    assert len(parents) == (2 if ok else 1)
+
+
+@pytest.mark.parametrize("text, ok", [("b\ntheirs\n", True), ("b\nFAULT\n", False)], ids=["good", "fault"])
+def test_a_linked_worktree_is_judged_again(rig, text, ok):
+    tree = rig.tmp / "linked"
+    assert rig.git("worktree", "add", "-q", "-b", "side", str(tree)).returncode == 0
+    (tree / "a.txt").write_text("a\nlinked\n")
+    rig.git("add", "a.txt", cwd=tree)
+    with meanwhile(rig, {1: stage(rig, "b.txt", text, tree)}):
+        r = rig.git("commit", "-qm", "linked", cwd=tree)
+    out = r.stdout + r.stderr
+    assert runs(rig) == 2 and (r.returncode == 0) == ok, out
+    assert "\n    b.txt\n" in out and (ok or "second run failed" in out)
+    assert rig.git("log", "-1", "--format=%s", "side").stdout == ("linked\n" if ok else "seed\n")
+
+
+@pytest.mark.parametrize("text, status", [("b\ntheirs\n", 0), ("b\nFAULT\n", 7)], ids=["good", "fault"])
+def test_a_direct_run_is_judged_again_and_exits_with_the_second_status(rig, text, status):
+    with meanwhile(rig, {1: stage(rig, "b.txt", text)}):
+        assert rig.direct() == status, rig.out
+    assert runs(rig) == 2 and "\n    b.txt\n" in rig.out
+
+
+def test_a_breach_in_the_second_run_is_refused(rig):
+    with meanwhile(rig, {1: stage(rig, "b.txt", "b\ntheirs\n")}, judge="[ $n = 1 ] || git config core.bare true"):
+        assert rig.commit() != 0
+    assert runs(rig) == 2 and "config:" in rig.out and "second run passed" not in rig.out
+
+
+def test_a_path_added_beside_a_staged_change_is_refused_with_no_second_run(rig):
+    with meanwhile(rig, {1: both(stage(rig, "b.txt", "b\ntheirs\n"), stage(rig, "new.txt", "n\n"))}):
+        assert rig.commit() != 0 and not rig.committed
+    assert runs(rig) == 1 and "> new.txt" in rig.out
+
+
+@pytest.mark.parametrize("name, args", [("new.txt", ("add", "new.txt")), ("b.txt", ("rm", "-q", "--cached", "b.txt"))],
+                         ids=["added", "dropped"])
+def test_a_path_added_or_dropped_in_the_second_run_is_refused(rig, name, args):
+    (rig.repo / "new.txt").write_text("n\n")
+    with meanwhile(rig, {1: stage(rig, "a.txt", "a\ntheirs\n"), 2: lambda: rig.git(*args)}):
+        assert rig.commit() != 0 and not rig.committed
+    assert runs(rig) == 2 and "index paths:" in rig.out and name in rig.out.split("index paths:")[1]
+
+
+def test_help_says_when_the_command_runs_again(rig):
+    out = " ".join(subprocess.run(["git-staged-run", "--help"], env=rig.env, capture_output=True,
+                                  text=True).stdout.split())
+    assert "THE SECOND RUN" in out and "changes again" in out
 
 
 # --- each watched item --------------------------------------------------------------------------
@@ -529,6 +873,12 @@ def test_fingerprint_after_the_gate_unreadable_is_refused_saying_so(rig):
     rig.gate("exit 0")
     assert rig.shim_commit(2) != 0 and not rig.committed and rig.ran.exists()
     assert "could not run" in rig.out and "after" in rig.out
+
+
+def test_fingerprint_after_the_second_run_unreadable_is_refused_saying_so(rig):
+    rig.gate("grep -q formatted a.txt || echo formatted >> a.txt; git add a.txt")
+    assert rig.shim_commit(3) != 0 and not rig.committed
+    assert "could not run" in rig.out and "second run passed" not in rig.out
 
 
 def test_fingerprint_before_the_gate_unreadable_refuses_without_running_it(rig):

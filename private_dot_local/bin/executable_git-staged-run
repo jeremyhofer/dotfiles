@@ -11,13 +11,20 @@
 #   - the shared .git/config is compared by its bytes, in process. Only when the bytes differ is
 #     `git config --file F --list` run (on the file, and on a copy of the earlier bytes), because the
 #     report names the lines that differ and the keys of LEFT_OUT are not compared;
-#   - the set of index paths is `git ls-files`, once before and once after, as it always was;
+#   - what is staged is one `git ls-files -s --debug` before and one after: mode, blob, stage and
+#     path of every entry, and the flag of a path that was only announced (`git add -N`);
 #   - the unstaged edits are `git diff`, put aside and back with `git apply`;
 #   - their copy under refs/git-staged-run/ is ONE `git fast-import` (blob, tree, commit and ref,
 #     with no identity and no signature read from config), and it is removed by unlinking the loose
 #     ref file, so git is launched for that only when the ref is not one (packed, or a reftable).
 # A clean tree is five git launches, an unstaged edit eight; the temporary names and the comparison
-# of lines are in process. Only a conflict launches more, about one for each patched file.
+# of lines are in process. A conflict launches more, about one for each patched file. So does a
+# second run: one for a clean tree (a new `git diff`) and four with an unstaged edit, and two for the
+# state after it.
+#
+# TWO RUNS AT MOST. Each is a whole pass of `gated`: the unstaged edits are copied, set aside and put
+# back before the next one starts. So the second pass treats the edits made during the first as any
+# other unstaged edit, and needs no recovery rules of its own.
 #
 # WHAT IT KEEPS ON PURPOSE. The exit statuses and the rule that nothing here writes the index. A
 # signal (HUP, INT, TERM) is held until the command ends, then the edits are put back and the exit
@@ -36,12 +43,14 @@ import sys
 import time
 
 HELP = r"""git-staged-run -- run a command against what is STAGED: the unstaged edits to tracked files are
-set aside for the command's run and put back afterwards, whatever its result.
+set aside for the command's run and put back afterwards, whatever its result. If what is staged
+changes meanwhile, the command runs once more on the new staged state.
 
   git-staged-run <command> [args...]
 
-  exit  the command's own status; 1 if the edits could not be put back (the copy is kept and
-        named); 1 if they could not be copied or set aside, in which case the command did not run.
+  exit  the command's own status (of its second run, if there was one); 1 if the edits could not
+        be put back (the copy is kept and named); 1 if they could not be copied or set aside, in
+        which case the command did not run; 1 if what is staged changed again in the second run.
 
 WHY. A commit gate reads files from disk, but a commit is made from the index. Whenever a staged
 file has further edits on disk, the gate judges the wrong version, and passes or refuses a commit
@@ -55,6 +64,20 @@ HOW, as the pre-commit framework does: the unstaged edits are saved as a binary 
 the working tree, and applied again after the command. Untracked files are not touched, so a
 command that reads one still sees it. During a merge the command runs on the working tree as it
 is, because a half-resolved merge is no state to patch.
+
+THE SECOND RUN. Two sessions can work in one checkout, and a `git add` by the other one during the
+command's run goes into this commit unjudged. A gate that formats a file and stages it leaves the
+same state, so the two cannot be told apart. Whenever the command passed and what is staged is not
+what it was before the run, the files that changed are named and the command runs once more, on
+what is staged now. Everything staged is compared: content, file mode, and a path announced with
+`git add -N` that is then added. The unstaged edits, with those made during the first run, are set
+aside again for the second. The run is refused if the second run fails, or if what is staged
+changes again during it: the message says which. There is no third run and no setting. A command
+that stages something new each time it runs is therefore refused; a formatter, which leaves a
+formatted file alone, passes. Each run makes its own copy (below), so two conflicts leave two.
+
+What this cannot see: a `git add` after the last comparison, while git or another hook goes on with
+the commit; and one made during another hook, which judged what was staged when it ran.
 
 THE COPY. Before anything changes, the patch is written as unstaged.patch in a commit under
 refs/git-staged-run/<time>-<unique end>; if it cannot be written, nothing is changed and the command
@@ -82,9 +105,9 @@ suite it runs) takes to git, if it acts on the REAL repository, which a fixture'
 after it, this takes a fingerprint of: the shared .git/config (by content, without the keys under
 `branch.` and `worktrunk.state.`, which other sessions write mid-commit); this worktree's HEAD
 (symbolic ref or detached) and the commit the current branch points at; the SET of paths the index
-lists (names only, in index order, so a gate that formats a staged file and `git add`s it again
-passes). Other branches' refs, the worktree list, index content and objects are not watched: other
-sessions move them mid-commit. If any differs, this exits 1 after putting the unstaged edits back,
+lists (a path added to or dropped from the index is refused at once; new content of a listed path
+gets the second run above). Other branches' refs, the worktree list and objects are not watched:
+other sessions move them mid-commit. If any differs, this exits 1 after putting the unstaged edits back,
 and says which item changed. It repairs nothing. If a fingerprint cannot be taken, the gate fails
 saying so: it never skips the check. A gate that failed on its own keeps its own status.
 
@@ -163,7 +186,7 @@ def head_state():
 
 
 def snap(cfgfile, pre=None):
-    """The fingerprint: (config bytes, head, ref, index paths); None if any part cannot be read."""
+    """The fingerprint: (config bytes, head, ref, staged entries); None if any part cannot be read."""
     if not cfgfile:
         return None
     try:
@@ -174,10 +197,38 @@ def snap(cfgfile, pre=None):
     hr = pre or head_state()
     if hr is None:
         return None
-    rc, out = run_git("ls-files")
+    rc, out = run_git("ls-files", "-s", "--debug")
     if rc != 0:
         return None
-    return cfg, hr[0], hr[1], text_of(out)
+    return cfg, hr[0], hr[1], entries(text_of(out))
+
+
+ANNOUNCED = 0x20000000  # git's in-memory flag for `git add -N`: the path is listed but not committed
+
+
+def entries(listing):
+    """The index as ["mode blob stage<TAB>path"], in index order, from `git ls-files -s --debug`. An
+    entry's own lines there start with two spaces; only the flag of an announced path is kept."""
+    out = []
+    for line in listing.split("\n"):
+        if not line.startswith("  "):
+            if line:
+                out.append(line)
+            continue
+        flags = line.partition("flags: ")[2]
+        if re.match(r"[0-9a-f]{8}$", flags) and int(flags, 16) & ANNOUNCED:
+            out[-1] = "announced " + out[-1]
+    return out
+
+
+def paths_of(staged):
+    return [x.split("\t", 1)[1] for x in staged]
+
+
+def restaged(before, now):
+    """The paths whose staged entries differ between two states, in index order."""
+    diff = set(before) ^ set(now)
+    return list(dict.fromkeys(paths_of(x for x in [*now, *before] if x in diff)))
 
 
 # The config keys other sessions write mid-commit: branch.* (an upstream) and worktrunk.state.* (what
@@ -222,7 +273,8 @@ def differing(a, b, limit):
 
 
 def tripwire(cmdname, cfgfile, base):
-    """Compare the fingerprint now with the one before; the status to exit with (non-zero on a hit)."""
+    """Compare the fingerprint now with the one before. Returns the staged entries now, or None on a
+    hit, which is a refusal and has been reported."""
     now = snap(cfgfile)
     cfg_before = cfg_now = None
     if now is not None and now[0] != base[0]:
@@ -231,7 +283,7 @@ def tripwire(cmdname, cfgfile, base):
             now = None
     if now is None:
         err("git-staged-run: could not take the repository fingerprint after `%s`; the check could not run -- refusing.\n" % cmdname)
-        return 1
+        return None
     hit = []
 
     def note():
@@ -250,11 +302,12 @@ def tripwire(cmdname, cfgfile, base):
     if now[2] != base[2]:
         note()
         err("  branch ref: the commit HEAD points at was %s, now %s. Repair: git update-ref <branch> %s.\n" % (base[2], now[2], base[2]))
-    if now[3] != base[3]:
+    was, are = paths_of(base[3]), paths_of(now[3])
+    if was != are:
         note()
         err("  index paths: the set of paths the index lists changed. Differing paths (< before, > now):\n")
-        err(differing(base[3], now[3], 10))
-    return 1 if hit else 0
+        err(differing("\n".join(was), "\n".join(are), 10))
+    return None if hit else now[3]
 
 
 DIFF = ("diff", "--binary", "--no-color", "--no-ext-diff", "--no-renames", "--ignore-submodules")
@@ -422,6 +475,68 @@ def logical_cwd():
     return cwd
 
 
+def gated(argv, marker, top, common, caught):
+    """One run of the command on what is staged: set the unstaged edits aside, run, put them back.
+    (the command's status, are the edits back), or None when it must end here with exit 1: the edits
+    could not be set aside (reported), or a signal came, which is held in `caught` until they are back."""
+    def held():
+        """The command's status; not started once a signal is held."""
+        return 1 if caught else run_cmd(argv)
+
+    if marker and os.path.exists(marker):   # a merge: the working tree as it is
+        rc = held()
+        return None if caught else (rc, True)
+
+    import tempfile
+    try:
+        fd, patch = tempfile.mkstemp(prefix="git-staged-run-unstaged.", dir=tmp_dir())
+    except OSError:
+        err("git-staged-run: no temp file for the unstaged edits; not run -- refusing.\n")
+        return None
+    try:
+        rc = run_git(*DIFF, stdout=fd, stderr=None)[0]
+        size = os.fstat(fd).st_size
+    finally:
+        os.close(fd)
+    if rc != 0:
+        os.unlink(patch)
+        err("git-staged-run: could not read the unstaged edits; not run -- refusing.\n")
+        return None
+    if size == 0:
+        os.unlink(patch)
+        rc = held()
+        return None if caught else (rc, True)
+    ref = "refs/git-staged-run/%s-%s" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), os.urandom(6).hex())
+    with open(patch, "rb") as f:
+        edits = f.read()
+    problem = write_copy(ref, {"unstaged.patch": edits})
+    if problem is not None:
+        os.unlink(patch)
+        err("git-staged-run: could not keep a copy of the unstaged edits at %s;\n" % ref)
+        err("  nothing was changed and the command did not run. git said:\n%s\n" % problem)
+        return None
+    if run_git(*APPLY, "--reverse", patch, stdout=None, stderr=None)[0] != 0:
+        os.unlink(patch)
+        err("git-staged-run: could not set the unstaged edits aside; not run -- refusing.\n")
+        if run_git(*DIFF)[1] == edits:
+            drop_copy(ref, common)
+            err("  Stage or stash them, then try again.\n")
+        else:
+            err("  Some files were changed on the way. The edits are kept: git show %s:unstaged.patch\n" % ref)
+        return None
+
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda n, f: caught.append(n))
+    try:
+        rc = held()
+    except BaseException:
+        restore(patch, top, ref, common)
+        raise
+    # The signals are held until the command is done, as the shell's trap held them.
+    back = restore(patch, top, ref, common)
+    return None if caught else (rc, back)
+
+
 def main(argv):
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
@@ -437,7 +552,7 @@ def main(argv):
     if found is None:
         return run_cmd(argv)
     top, marker, common, pre = found
-    merging = bool(marker) and os.path.exists(marker)
+    start = os.getcwd()
     cfgfile = cdir = ""
     if common:
         cdir = os.path.normpath(os.path.join(logical_cwd(), common))
@@ -453,67 +568,45 @@ def main(argv):
         err("git-staged-run: could not take the repository fingerprint before the gate; not run -- refusing.\n")
         return 1
     cmdname = argv[0]
-
-    def finish(status):
-        if tripwire(cmdname, cfgfile, base) != 0 and status == 0:
-            status = 1
-        return status
-
-    if merging:
-        return finish(run_cmd(argv))
-
-    import tempfile
-    try:
-        fd, patch = tempfile.mkstemp(prefix="git-staged-run-unstaged.", dir=tmp_dir())
-    except OSError:
-        err("git-staged-run: no temp file for the unstaged edits; not run -- refusing.\n")
-        return 1
-    try:
-        rc = run_git(*DIFF, stdout=fd, stderr=None)[0]
-        size = os.fstat(fd).st_size
-    finally:
-        os.close(fd)
-    if rc != 0:
-        os.unlink(patch)
-        err("git-staged-run: could not read the unstaged edits; not run -- refusing.\n")
-        return 1
-    if size == 0:
-        os.unlink(patch)
-        return finish(run_cmd(argv))
-    ref = "refs/git-staged-run/%s-%s" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), os.urandom(6).hex())
-    with open(patch, "rb") as f:
-        edits = f.read()
-    problem = write_copy(ref, {"unstaged.patch": edits})
-    if problem is not None:
-        os.unlink(patch)
-        err("git-staged-run: could not keep a copy of the unstaged edits at %s;\n" % ref)
-        err("  nothing was changed and the command did not run. git said:\n%s\n" % problem)
-        return 1
-    if run_git(*APPLY, "--reverse", patch, stdout=None, stderr=None)[0] != 0:
-        os.unlink(patch)
-        err("git-staged-run: could not set the unstaged edits aside; not run -- refusing.\n")
-        if run_git(*DIFF)[1] == edits:
-            drop_copy(ref, cdir)
-            err("  Stage or stash them, then try again.\n")
-        else:
-            err("  Some files were changed on the way. The edits are kept: git show %s:unstaged.patch\n" % ref)
-        return 1
-
+    marker = os.path.join(start, marker) if marker else ""
     caught = []
-    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda n, f: caught.append(n))
-    try:
-        rc = run_cmd(argv)
-    except BaseException:
-        restore(patch, top, ref, cdir)
-        raise
-    # The signals are held until the command is done, as the shell's trap held them.
-    if caught:
-        restore(patch, top, ref, cdir)
+
+    done = gated(argv, marker, top, cdir, caught)
+    if done is None:
         return 1
-    if not restore(patch, top, ref, cdir) and rc == 0:
-        rc = 1
-    return finish(rc)
+    status, back = done
+    staged = tripwire(cmdname, cfgfile, base)
+    if staged is None:
+        return status or 1
+    changed = restaged(base[3], staged)
+    if changed:
+        err("git-staged-run: what is staged changed while `%s` ran, by it or by another session:\n" % cmdname)
+        err(names(changed))
+    if status or not back:
+        return status or 1
+    if not changed:
+        return 0
+
+    err("  That is now part of this commit, and the run did not judge it. Running once more, on what is staged now.\n")
+    base = (*base[:3], staged)
+    done = gated(argv, marker, top, cdir, caught)
+    if done is None:
+        return 1
+    status, back = done
+    if status:
+        err("git-staged-run: refusing: the second run failed (exit %d). It judged the files named above as they\n" % status)
+        err("  are staged now.\n")
+    staged = tripwire(cmdname, cfgfile, base)
+    if status or not back or staged is None:
+        return status or 1
+    changed = restaged(base[3], staged)
+    if changed:
+        err("git-staged-run: refusing: what is staged changed again, during the second run:\n" + names(changed))
+        err("  No run has judged that. Look at `git diff --cached`, and try again when nothing else is staging here.\n")
+        err("  If `%s` stages something new each time it runs, it can never pass.\n" % cmdname)
+        return 1
+    err("git-staged-run: the second run passed, with the files named above.\n")
+    return 0
 
 
 if __name__ == "__main__":

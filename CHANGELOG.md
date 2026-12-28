@@ -30,6 +30,17 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-28 (a commit's checks run again when what is staged changes, `git-staged-run`)
+
+- **The checks may run twice.** When what is staged changes while a commit's gate runs, the gate runs
+  once more on the new staged state. The change may be the gate's own fix or another session's
+  `git add`. Before, such a change went into the commit unjudged.
+- The terminal names each file that changed, and says that it is now part of the commit. The commit is
+  refused if the second run fails, or if what is staged changes again during it. The message says which.
+- **A gate that stages a fix must leave a fixed file alone.** One that stages something new on every
+  run, such as a timestamp, is now refused each time. A formatter is not affected.
+- A path added to the index, or dropped from it, is still refused at once.
+
 ## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
 
 - A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its
