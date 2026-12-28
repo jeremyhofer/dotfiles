@@ -13,6 +13,8 @@ deleted, as its README says. The base is a copy of this checkout, with the real 
 and the real chezmoi. The home is a new folder, so no login place of the machine is looked at.
 """
 import fnmatch
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -20,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 import pytest
@@ -132,9 +135,19 @@ def test_the_filled_skeleton_passes_and_each_check_ran(layer):
     assert rc == 0 and not red, out
     for line in ("OK          leak patterns: the guard judges each of the 5 made-up lines",
                  "OK          settings: each deny", "OK          login files: 0 listed", "OK          sending and running",
-                 "NOT READ    settings: what managed settings set, and "):
+                 "NOT READ    settings: what managed settings set, "):
         assert line in out, line
-    assert "NOT CHECKED" not in out and "LEFT OUT" not in out
+    # The skeleton leaves allowUnsandboxedCommands to the layer, so just this one line stands.
+    [said] = [x for x in out.splitlines() if x.startswith("  NOT CHECKED ")]
+    assert said.startswith("  NOT CHECKED login-files for sandbox.allowUnsandboxedCommands: it is not set, ")
+    assert out.splitlines()[-1].endswith(" NOT CHECKED: login-files for sandbox.allowUnsandboxedCommands.")
+    assert "LEFT OUT" not in out
+
+
+def test_the_line_of_what_is_not_read_names_each_source(layer):
+    [said] = [x for x in layer.doctor()[1].splitlines() if x.startswith("  NOT READ ")]
+    for source in ("managed settings", "~/.claude/settings.json", "a project's own settings", "a seat's launch settings"):
+        assert source in said, source
 
 
 def test_the_filled_skeleton_passes_with_every_listed_login_place_there(layer):
@@ -241,7 +254,7 @@ def test_an_encrypted_pattern_file_is_not_checked_and_not_red(layer, hidden):
         file = layer.src / rel
         file.rename(file.with_name("encrypted_private_%s.age" % file.name))
     rc, out, _ = layer.doctor()
-    assert rc == 0 and "NOT CHECKED: leak-patterns." in out.splitlines()[-1], out
+    assert rc == 0 and "NOT CHECKED: leak-patterns, " in out.splitlines()[-1], out
     assert "NOT CHECKED leak-patterns: encrypted in the source: %s" % " ".join(Path(x).name for x in hidden) in out
 
 
@@ -534,6 +547,11 @@ def test_a_place_that_cannot_be_asked_about_counts_as_there(layer):
     (["~/.mozilla"], ["Read(HOME/.mozilla)", "Read(HOME/.mozilla/**)"],
      "permissions.deny Read(~/.mozilla), permissions.deny Read(~/.mozilla/**)"),
     (["~/.mozill"], ["Read"], "sandbox.filesystem.denyRead ~/.mozilla"),
+    (["../.mozilla"], ["Read"], None),
+    (["~/.claude/../.mozilla"], ["Read"], None),
+    ([".mozilla"], ["Read"], "sandbox.filesystem.denyRead ~/.mozilla"),
+    (["~/.moz*"], ["Read"], "sandbox.filesystem.denyRead ~/.mozilla"),
+    ([""], ["Read"], "sandbox.filesystem.denyRead ~/.mozilla"),
     (["~/.mozilla"], ["Edit(~/.mozilla)", "Edit(~/.mozilla/**)"],
      "permissions.deny Read(~/.mozilla), permissions.deny Read(~/.mozilla/**)"),
 ])
@@ -549,19 +567,179 @@ def test_what_counts_as_denied(layer, read, rules, lacking):
     assert red == [] if lacking is None else red[0].endswith("lack " + lacking), red
 
 
+@pytest.mark.parametrize("end", ["/", "/**"])
+@pytest.mark.parametrize("entry", ["sandbox.filesystem.denyRead", "permissions.deny"])
+def test_an_ending_for_a_folder_is_no_deny_of_a_file(layer, entry, end):
+    """For a folder `/**` is the folder itself to the sandbox. Nothing here shows the same for a file."""
+    (layer.home / ".netrc").write_text("")
+    if entry == "permissions.deny":
+        layer.edit(FRAGMENT, '"Read(~/.netrc)"', '"Read(~/.netrc%s)"' % end)
+    else:
+        layer.edit(FRAGMENT, '"~/.netrc"', '"~/.netrc%s"' % end)
+    [red] = login_red(layer)
+    assert red.endswith("lack %s" % (entry + (" Read(~/.netrc)" if entry == "permissions.deny" else " ~/.netrc")))
+
+
+def test_a_deny_is_followed_through_a_link(layer):
+    """A deny of a link hides what it leads to. A deny of a folder hides no file that a link in it leads out to."""
+    (layer.home / ".mozilla").mkdir()
+    (layer.home / "lnk").symlink_to(".mozilla")
+    (layer.home / "elsewhere").write_text("")
+    (layer.home / ".fly").mkdir()
+    (layer.home / ".fly/config.yml").symlink_to("../elsewhere")
+    layer.edit(FRAGMENT, '"~/.mozilla"', '"~/lnk"')
+    assert login_red(layer) == []
+    layer.edit(FRAGMENT, '"~/.fly/config.yml"', '"~/.fly"')
+    [red] = login_red(layer)
+    assert red.endswith("lack sandbox.filesystem.denyRead ~/.fly/config.yml")
+
+
 @pytest.mark.parametrize("deny,allow", [("~", "~/.mozilla"), ("~/.mozilla", "~/.mozilla/firefox/logins.json"),
-                                        ("~/.mozilla", "~/.mozilla/**"), ("~/.mozilla", "~/.moz*")])
+                                        ("~/.mozilla", "~/.mozilla/**"), ("~/.mozilla", "~/.moz*"),
+                                        ("~/.mozilla", "~"), ("~/.mozilla", "~/.moz*/firefox/logins.json"),
+                                        ("~/.mozilla", "~/.mozill?"), ("~/.mozilla", "../.mozilla"),
+                                        ("~/.mozilla", "~/.claude/../.mozilla"), ("~/.mozilla", "~/lnk")])
 def test_a_place_that_the_settings_open_again_is_red(layer, deny, allow):
     (layer.home / ".mozilla").mkdir()
+    (layer.home / ".claude").mkdir()
+    (layer.home / "lnk").symlink_to(".mozilla")
     layer.declare(lambda d: d["sandbox"]["filesystem"].update(denyRead=[deny], allowRead=[allow]))
     [red] = login_red(layer)
     assert red.endswith("open it again, in whole or in part, by sandbox.filesystem.allowRead %s" % allow)
 
 
-def test_an_open_folder_above_a_denied_place_is_not_red(layer):
+def test_an_open_folder_beside_a_denied_place_is_not_red(layer):
     (layer.home / ".mozilla").mkdir()
-    layer.declare(lambda d: d["sandbox"]["filesystem"].update(allowRead=["~", "~/.mozilla-of-another-name"]))
+    layer.declare(lambda d: d["sandbox"]["filesystem"].update(
+        allowRead=["~/.mozilla-of-another-name", "~/notes", "~/notes/*.txt", ".mozilla", "~/.mozilla?"]))
     assert layer.doctor()[0] == 0
+
+
+# Is an `allowRead` entry red beside an exact deny of the place? One answer of sandbox-lock (`cancels()`), one of
+# the doctor. The two are the same, except where the last field names a difference that is known:
+RELATIVE = "relative"   # a fault of sandbox-lock: it skips the entry, which starts at ~/.claude (sandbox-grants.md)
+PATTERN = "pattern"     # sandbox-lock takes the entry for a plain path; the doctor is red wherever it may reach
+INSIDE = "inside"       # sandbox-lock: that path alone is open, which cancels nothing. A login place open in part is red
+MOZILLA, LINKED = "~/.mozilla/", "~/linked/"      # the second one is a link to the folder ~/real
+ENTRIES = [
+    # place, entry, sandbox-lock, doctor, the known difference
+    (MOZILLA, "~/.mozilla", True, True, None),
+    (MOZILLA, "~/.mozilla/", True, True, None),
+    (MOZILLA, "HOME/.mozilla", True, True, None),
+    (MOZILLA, "/HOME/.mozilla", True, True, None),
+    (MOZILLA, "~/.mozilla/*", True, True, None),
+    (MOZILLA, "~/.mozilla/**", True, True, None),
+    (MOZILLA, "~", True, True, None),
+    (MOZILLA, "~/", True, True, None),
+    (MOZILLA, "~/*", True, True, None),
+    (MOZILLA, "/", True, True, None),
+    (MOZILLA, "", True, True, None),
+    (MOZILLA, "~/d/../.mozilla", True, True, None),
+    (MOZILLA, "~/.mozilla/firefox/..", True, True, None),
+    (MOZILLA, "~/lnk", True, True, None),
+    (MOZILLA, "~/d/up", True, True, None),
+    (MOZILLA, "~/d/up/.mozilla", True, True, None),
+    (LINKED, "~/linked", True, True, None),
+    (LINKED, "~/real", True, True, None),
+    (MOZILLA, "~/other", False, False, None),
+    (MOZILLA, "~/.mozilla-other", False, False, None),
+    (MOZILLA, "~/.mozilla/../other", False, False, None),
+    (MOZILLA, "~/other/*.txt", False, False, None),
+    (MOZILLA, "~/.mozill[a]-other", False, False, None),
+    (MOZILLA, ".mozilla", False, False, None),
+    (MOZILLA, "../.mozilla", False, True, RELATIVE),
+    (MOZILLA, "..", False, True, RELATIVE),
+    (MOZILLA, "../lnk", False, True, RELATIVE),
+    (MOZILLA, "~/.moz*", False, True, PATTERN),
+    (MOZILLA, "~/.mozill?", False, True, PATTERN),
+    (MOZILLA, "~/.mozill[a]", False, True, PATTERN),
+    (MOZILLA, "~/.{mozilla,other}", False, True, PATTERN),
+    (MOZILLA, "HOM?/.mozilla", False, True, PATTERN),
+    (MOZILLA, "HOM?", False, True, PATTERN),
+    (MOZILLA, "/**/logins.json", False, True, PATTERN),
+    (MOZILLA, "~/.moz*/firefox/logins.json", False, True, PATTERN),
+    (MOZILLA, "~/.mozill?/firefox", False, True, PATTERN),
+    (MOZILLA, "~/.mozilla/fire*", False, True, PATTERN),
+    (MOZILLA, "~/lnk/*.json", False, True, PATTERN),
+    # Both follow the `..` through the name `o*` as written, and land on the place. A sandbox that matched the
+    # pattern to the folder `other` would land there too.
+    (MOZILLA, "~/o*/../.mozilla", True, True, None),
+    (MOZILLA, "~/.mozill[[:alpha:]]", False, True, PATTERN),
+    (MOZILLA, r"~/\.mozilla*", False, True, PATTERN),
+    (MOZILLA, r"~/\.mozilla", False, True, PATTERN),
+    (MOZILLA, "../.moz*", False, True, PATTERN),
+    (LINKED, "~/link*", False, True, PATTERN),
+    (LINKED, "~/rea?", False, True, PATTERN),
+    (MOZILLA, "~/.mozilla/firefox", False, True, INSIDE),
+    (MOZILLA, "~/lnk/firefox", False, True, INSIDE),
+]
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def two_tools(tmp_path, base, monkeypatch):
+    """(sandbox-lock's answer, the doctor's answer) for a place and an `allowRead` entry, from their own functions, in
+    a made-up home with no managed settings."""
+    home = tmp_path / "home"
+    for folder in (".claude", ".mozilla/firefox", "d", "other", "real"):
+        (home / folder).mkdir(parents=True)
+    (home / "lnk").symlink_to(".mozilla")
+    (home / "linked").symlink_to("real")
+    (home / "d/up").symlink_to("..")
+    (tmp_path / "managed").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SANDBOX_LOCK_MANAGED_DIR", str(tmp_path / "managed"))
+    lock = load("sandbox_lock", base / "private_dot_local/bin/executable_sandbox-lock")
+    doctor = load("overlay_doctor", base / "setup/overlay-doctor")
+    files = {"settings": str(home / ".claude/settings.json"), "list": str(tmp_path / "list.json")}
+
+    def ask(place, entry):
+        where = str(home) + place[1:].rstrip("/")
+        entry = entry.replace("HOME", str(home)).replace("HOM?", str(home)[:-1] + "?")
+        settings = {"sandbox": {"enabled": True, "filesystem": {"denyRead": [where], "allowRead": [entry]}}}
+        for name, said in (("settings", settings), ("list", {"entries": [where]})):
+            Path(files[name]).write_text(json.dumps(said))
+            os.chmod(files[name], 0o600)
+        lacking, opened = doctor.open_ways(place, settings)
+        assert not [x for x in lacking if "denyRead" in x], "the place isn't denied, so the table asks nothing"
+        return bool(lock.cancels(files)), bool(opened)
+    return ask
+
+
+@pytest.mark.parametrize("place,entry,lock,doctor,differs", ENTRIES)
+def test_the_doctor_and_sandbox_lock_read_an_entry_the_same_way(two_tools, place, entry, lock, doctor, differs):
+    assert (lock != doctor) == (differs in (RELATIVE, PATTERN, INSIDE)), "a row that differs needs its reason, and no other"
+    said_lock, said_doctor = two_tools(place, entry)
+    assert said_doctor == doctor, "the doctor"
+    assert said_lock == lock, ("sandbox-lock reads this entry otherwise now. Where it is mended, make the row's two "
+                               "answers the same and take the mark %s out" % differs)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_on_macos_an_open_path_in_another_case_is_red_and_a_deny_in_another_case_is_none(tmp_path, base, monkeypatch,
+                                                                                       platform):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    doctor = load("overlay_doctor", base / "setup/overlay-doctor")
+    monkeypatch.setattr(doctor, "sys", types.SimpleNamespace(platform=platform))
+
+    def ways(place, deny, allow, rules):
+        return doctor.open_ways(place, {"permissions": {"deny": rules}, "sandbox": {"filesystem": {
+            "denyRead": deny, "allowRead": allow}}})
+
+    for place, entry in ((MOZILLA, "~/.MOZILLA"), (MOZILLA, "~/.Mozilla/Firefox"), (MOZILLA, "~/.MOZ*"),
+                         (MOZILLA, "~/.Mozill?/firefox"), (MOZILLA, "../.Mozilla"), (MOZILLA, "~/.MOZ{ILLA,x}"),
+                         ("~/.config/gh/hosts.yml", "~/.CONFIG"), ("~/Library/Caches/Firefox/", "~/library/c*")):
+        lacking, opened = ways(place, [place.rstrip("/")], [entry], ["Read"])
+        assert not lacking and bool(opened) == (platform == "darwin"), entry
+    assert not ways(MOZILLA, ["~/.mozilla"], ["~/.MOZILLA-other", "~/Other/*.txt"], ["Read"])[1]
+    assert ways(MOZILLA, ["~/.MOZILLA"], [], ["Read(~/.Mozilla)", "Read(~/.Mozilla/**)"])[0] == [
+        "sandbox.filesystem.denyRead ~/.mozilla", "permissions.deny Read(~/.mozilla)", "permissions.deny Read(~/.mozilla/**)"]
 
 
 def set_sandbox(**keys):
@@ -592,12 +770,25 @@ def test_a_sandbox_that_keeps_no_command_out_is_red(layer, keys, said, there):
 
 
 def test_a_command_outside_the_sandbox_is_named_and_the_run_does_not_end_as_a_plain_pass(layer):
-    layer.declare(set_sandbox(excludedCommands=["cat *", "example-tool *"]))
+    layer.declare(set_sandbox(excludedCommands=["cat *", "example-tool *"], allowUnsandboxedCommands=False))
     rc, out, _ = layer.doctor()
     [said] = [x for x in out.splitlines() if "example-tool" in x]
     assert rc == 0 and said.startswith("  NOT CHECKED login-files for sandbox.excludedCommands: ")
     assert "cat *; example-tool *" in said and "can print every login on this machine" in said
     assert "NOT CHECKED: login-files for sandbox.excludedCommands." in out.splitlines()[-1]
+
+
+@pytest.mark.parametrize("value,said", [(None, "not set"), (True, "true"), ("false", '"false"'), (False, None)])
+def test_a_session_that_may_ask_to_leave_the_sandbox_is_named(layer, value, said):
+    layer.declare(lambda d: d["sandbox"].update({} if value is None else {"allowUnsandboxedCommands": value}))
+    rc, out, _ = layer.doctor()
+    lines = [x for x in out.splitlines() if x.startswith("  NOT CHECKED login-files for sandbox.allowUnsandboxedCommands: ")]
+    assert rc == 0 and len(lines) == (said is not None), out
+    if said:
+        assert "it is %s, so a session may ask" % said in lines[0]
+        assert out.splitlines()[-1].endswith(" login-files for sandbox.allowUnsandboxedCommands.")
+    else:
+        assert "NOT CHECKED" not in out
 
 
 # --- sending-and-running --------------------------------------------------------------------------

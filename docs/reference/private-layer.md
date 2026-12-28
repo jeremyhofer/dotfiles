@@ -1807,11 +1807,13 @@ own content stays in that domain's layer.
 - They read the two source trees, and render with this machine's chezmoi data.
 - The merge starts from an empty settings file. So the checks judge what the two layers declare, not what this
   machine ends up with.
-- **Two things they don't read,** and a `NOT READ` line of the doctor says so:
+- **Four things they don't read,** and a `NOT READ` line of the doctor says so:
   - The live `~/.claude/settings.json`: the real merge keeps what stands there, such as an `allowRead` that
     opens a login place again;
   - managed settings, which can cancel the layer's denies: with `allowManagedPermissionRulesOnly`, only the
-    managed permission rules count.
+    managed permission rules count;
+  - a project's own settings, `.claude/settings.json` and `.claude/settings.local.json`;
+  - a seat's launch settings. A project's or a seat's settings can add an `allowRead`.
 - **The checks write in the scratch folder only, but they run the layer's settings fragment,** as an apply does:
   - its `$HOME` is an empty scratch folder, so a file that it reads there is missing;
   - a path that it prints under `$HOME` counts as one under the real home;
@@ -1825,17 +1827,41 @@ own content stays in that domain's layer.
 - **What counts as a login deny.** A place needs two entries. For commands: the path, or a folder above it, in
   `sandbox.filesystem.denyRead`. For the file tools: a `Read(...)` rule in `permissions.deny`. A folder needs
   `Read(~/x)` and `Read(~/x/**)`; one `/**` rule on a folder above covers both. A rule with another `*` in it
-  isn't counted.
+  isn't counted. An entry for a file that ends in `/` or `/**` isn't counted either, in both lists.
+- **How a path in the sandbox's lists is read:** a relative one starts at `~/.claude`. The doctor follows each
+  `..` and each link. So a deny of a folder doesn't count for a file that a link in it leads out to.
+- **Case:** on macOS an `allowRead` is compared without regard to case, since the file system there ignores it by
+  default. A deny in another case than the list's isn't counted, on both systems.
 - **Write `~/` or `//` in a `Read(...)` rule.** `Read(/home/x/...)` isn't counted, since one slash there doesn't
-  start an absolute path. In the sandbox's lists one slash is right.
+  start an absolute path. In the sandbox's lists one slash is right. For `Read(/.credentials.json)`, write
+  `Read(~/.claude/.credentials.json)`.
 - The doctor asks only whether a login place exists. It opens and lists none.
 - **What cancels a login deny** is red too:
-  - an `allowRead` entry on the place, inside it, or on a folder between it and its deny;
+  - an `allowRead` entry on the place, inside it, or on any folder above it, such as `~`;
+  - an `allowRead` pattern that can reach one of these three. In doubt it can;
+  - any `allowRead` entry with a backslash, whatever it names;
   - `sandbox.enabled` that is anything but `true`, or `sandbox.filesystem.disabled`;
   - `sandbox.excludedCommands` with a `*` alone.
 - **Any other `excludedCommands` entry is `NOT CHECKED`.** Those commands run outside the sandbox, where no
   `denyRead` holds, so `cat *` there opens every login. The doctor names them, and its last line says that
   this part was not checked. Read the list yourself.
+- **`sandbox.allowUnsandboxedCommands` is `NOT CHECKED` too, unless it is `false`.** A session may then ask to run
+  a command outside the sandbox. The skeleton doesn't declare it, so a new layer gets this line. Declare `false` to
+  close that way.
+- **Three reds that a sound layer can get,** and what to write instead:
+  - `~/.claude/*` in `allowRead` opens the login file there, also beside an exact deny. Name each path that a
+    command needs, such as `~/.claude/skills`.
+  - A folder above a login place in `allowRead`, such as `~/.config`: name the folders inside it that a command needs.
+  - `sandbox.enabled` missing, because another settings file turns the sandbox on: declare `true` in the fragment
+    too. It can't be left out alone. A layer without a sandbox leaves out the whole of `login-files`.
+- **The doctor is stricter than `sandbox-lock status`** about an `allowRead`. `sandbox-lock` passes over a relative
+  path, a pattern other than `/*` or `/**` at the end, and a path inside a place.
+- **What it still misses:**
+  - A link that a pattern matches isn't followed. With `~/l*` in `allowRead` and a link `~/lnk` to a login place, the
+    doctor says nothing.
+  - A `Read(...)` rule is compared as written. Where a login file is a link, the doctor doesn't ask for a `Read`
+    deny of the file that it leads to. Add that deny in the layer.
+  - Not known: whether Claude Code reads a `..` after a link as the doctor does, from the folder that the link leads to.
 - **A login deny stops its program** in a sandboxed command: `gh`, npm, Docker and `kubectl` act as logged out,
   or fail. What each one loses, and how to leave one out with a reason:
   [the skeleton's README](../../overlay-skeleton/README.md#what-a-login-deny-stops).
@@ -1845,7 +1871,8 @@ own content stays in that domain's layer.
   `mcp__claude_ai_Gmail`. It takes the others from the layer's own exact rules, and says which it found. It
   can't know an account that no rule names.
 - **What the lists leave out.** They name default places only, so a login that a variable such as
-  `XDG_CONFIG_HOME` moves is not looked for. The head of `setup/login-places` names the programs left out on
+  `XDG_CONFIG_HOME` or `CLAUDE_CONFIG_DIR` moves is not looked for. `CLAUDE_CONFIG_DIR` moves Claude Code's own login
+  file. Deny the new place in the layer. The head of `setup/login-places` names the programs left out on
   purpose, with the reason, and the places that aren't confirmed.
 - **`~/.ssh` and `~/.gnupg` are off the list,** because Git needs files in them: the host list, the public
   keys and the signing setup. A deny of the whole folder would stop fetches and signed commits. So the layer

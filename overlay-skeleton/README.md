@@ -73,13 +73,13 @@ same file. This follows from what each file holds; not every program was tried.
 - `aws`, `gcloud`, `az` and the other cloud tools: logged out.
 - Claude Code and `ant`, Anthropic's command line tool: see below.
 
-Anthropic's [authentication page](https://code.claude.com/docs/en/authentication) says where these two logins are:
+Anthropic's [authentication page](https://code.claude.com/docs/en/authentication) names these two places:
 
-- Claude Code's is in `~/.claude/.credentials.json` on Linux. On macOS it is in the Keychain, or in that file
-  when the Keychain rejects the write.
-- `~/.config/anthropic/` holds profiles: named credential files that `ant` and Claude Code read.
+- Claude Code's login is in `~/.claude/.credentials.json` on Linux. On macOS it is in the Keychain, or in that file
+  when the Keychain rejects the write. `CLAUDE_CONFIG_DIR` moves the file.
+- Anthropic profiles, with OAuth tokens, are in `~/.config/anthropic/` by default, on Linux and macOS.
 
-The page says nothing about a deny. The rest is inferred:
+The rest is inferred, also that `ant` reads those profiles:
 
 - A `claude` or `ant` command that a session runs finds no login or profile in these two places.
 - A login from an environment variable or the Keychain still works.

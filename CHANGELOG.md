@@ -71,6 +71,12 @@ ACTION, in a layer that exists already. The stubs are in `overlay-skeleton/`, wi
    reason. One login place or one rule: `login-files ~/.npmrc`, a tab, the reason.
 6. Name `LEAK-EXAMPLES` and `CHECKS-LEFT-OUT` in the layer's `.chezmoiignore`, so that they don't deploy.
 
+**An `allowRead` entry that can reach a login place, or a folder above one, is red.** Name the folders that a
+command needs instead. `docs/reference/private-layer.md` says how to rewrite such an entry.
+
+**A `NOT CHECKED` line on `sandbox.allowUnsandboxedCommands` stands** until the layer declares
+`"allowUnsandboxedCommands": false` under `sandbox`. It fails nothing.
+
 **A login deny stops its program in a sandboxed command.** The program acts as logged out, or fails, and loses
 the settings in the same file. This follows from what each file holds; not every program was tried.
 
@@ -88,7 +94,8 @@ the settings in the same file. This follows from what each file holds; not every
 Where a session needs one of them, don't deny that place, and leave it out as in step 5. Every session can
 then read that login.
 
-The four checks read neither managed settings nor the live `~/.claude/settings.json`, and the doctor says so.
+The four checks don't read managed settings, the live `~/.claude/settings.json`, a project's settings or a seat's
+launch settings, and the doctor says so.
 
 ## 2026-12-27 (an alert that reached no phone is said in the logs; ACTION if your private layer has an alert hook)
 

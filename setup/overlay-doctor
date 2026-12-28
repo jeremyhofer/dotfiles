@@ -1497,8 +1497,8 @@ def check_leak_guard():
 #   sending-and-running the listed denies for mail, cloud tasks and remote agents (setup/outside-denies)
 # They read the two SOURCES and work in a scratch folder with a home of its own. The merge starts from an
 # empty settings file there, so its result is what the layer declares, not what this machine ends up with:
-# the live settings (an allowRead that stands there stays) and the managed settings are not read, and a line
-# says so. The checks write in the scratch folder only. The layer's fragment is a program, which they run.
+# the live settings (an allowRead that stands there stays), the managed settings, a project's settings and a
+# seat's launch settings are not read, and a line says so. The checks write in the scratch folder only. The layer's fragment is a program, which they run.
 # What one of them can't look at is named in the last line.
 # ============================================================================================
 
@@ -1814,9 +1814,10 @@ def merged_settings(scratch, gate):
     base = real_home(merge(script, scratch + "/no-fragment", env), scratch)
     if base is None:
         return miss("settings: the base's own settings merge failed on an empty settings file")
-    note("NOT READ    settings: what managed settings set, and what this machine's ~/.claude/settings.json holds already. The "
-         "lines below judge what the base and the layer declare. A managed setting can cancel the layer's denies, and "
-         "an allowRead in the live file stays")
+    note("NOT READ    settings: what managed settings set, what this machine's ~/.claude/settings.json holds already, "
+         "a project's own settings, and a seat's launch settings. The lines below judge what the base and the layer "
+         "declare. A managed setting can cancel the layer's denies, an allowRead in the live file stays, and a "
+         "project's or a seat's settings can add one")
     source = layer_file("dot_dotlocal/claude", "settings-declared")
     if source is None:
         if gate:
@@ -1869,14 +1870,103 @@ def merged_settings(scratch, gate):
 
 
 def full_path(p):
-    """A path of a settings entry as an absolute one, with no `/` at its end."""
+    """A place of setup/login-places, or the path of a `Read(...)` rule, as an absolute path with no `/` at its
+    end. As written: no link and no `..` is followed."""
     if p == "~" or p.startswith("~/"):
         p = HOME + p[1:]
     elif p.startswith("//"):
         p = p[1:]
-    if p.endswith("/**"):       # in the sandbox's lists, the folder itself
-        p = p[:-3]
     return p.rstrip("/")
+
+
+def sandbox_path(text):
+    """A path of the sandbox's own lists, from the root: there `/x` and `//x` are both absolute, and a relative
+    path starts at the settings file's folder (docs/reference/sandbox-grants.md)."""
+    if text == "~" or text.startswith("~/"):
+        text = HOME + text[1:]
+    elif not text.startswith("/"):
+        text = HOME + "/.claude/" + text
+    return "/" + text.lstrip("/")
+
+
+def real(path):
+    """PATH with each link and `..` followed, as sandbox-lock does. It opens nothing. None for a path that can't be
+    one, such as one with a NUL."""
+    try:
+        return os.path.realpath(path)
+    except ValueError:
+        return None
+
+
+def holds(folder, path):
+    """Is PATH the folder FOLDER, or inside it?"""
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+def denies(entry, place):
+    """Does the denyRead ENTRY keep a command out of the whole of PLACE? A pattern doesn't count, except `/**` at the
+    end, which is the folder itself. Nor does `/` or `/**` at the end of an entry that names a file."""
+    if not entry.strip():
+        return False
+    path, target = real(sandbox_path(re.sub(r"/\*\*$", "", entry) or "/")), real(full_path(place))
+    if path is None or target is None or (path == target and entry.endswith(("/", "/**")) and not place.endswith("/")):
+        return False
+    return holds(path, target)
+
+
+WILD = r"[*?\[{]"
+
+
+def may_reach(parts, names):
+    """Can a pattern, given as its folder names PARTS, match the path NAMES, a folder above it or a path inside it?
+    `*`, `?` and `[...]` stay within one name. In doubt it can: `[...]` counts as any character, and `**`,
+    `{...}` and `[[...]]` as any number of folders."""
+    from fnmatch import fnmatchcase
+    if fnmatchcase("/".join(names), "/".join(parts)):       # should a `*` match a `/` after all
+        return True
+    for part, name in zip(parts, names):
+        if "**" in part or "{" in part or "[[" in part:    # fnmatch reads no class inside a class
+            return name.startswith(re.split(WILD, part)[0])
+        if not fnmatchcase(name, re.sub(r"\[.[^\]]*\]", "?", part)):
+            return False
+    return True
+
+
+def any_case(path):
+    """PATH as an allowRead is compared: on macOS, whose file system ignores case by default, without regard to case.
+    A deny is always compared exactly, so that a doubt is red on both sides."""
+    return path.casefold() if path is not None and sys.platform == "darwin" else path
+
+
+def opens(entry, place):
+    """Can the allowRead ENTRY open PLACE again, in whole or in part? It can where it leads to the place, to a folder
+    above it, or to a path inside it. A plain path is read as `cancels()` of sandbox-lock reads it, which leaves out
+    a relative path, a pattern, and a path inside the place. A link that a pattern matches isn't followed. An entry
+    with a backslash may reach any place, since what it escapes isn't worked out here."""
+    if "\\" in entry:
+        return True
+    text = re.sub(r"(/\*{1,2})+$", "", entry) or "/"
+    target = any_case(real(full_path(place)))
+    path = any_case(real(sandbox_path(text)))
+    if path is None or target is None:
+        return False
+    if holds(path, target) or holds(target, path):
+        return True
+    names = text.split("/")
+    first = next((i for i, name in enumerate(names) if re.search(WILD, name)), None)
+    if first is None:
+        return False
+    rest = [any_case(name) for name in names[first:] if name not in ("", ".")]
+    if ".." in rest:            # where it leads depends on what the pattern matches
+        return True
+    start = sandbox_path("/".join(names[:first]) or ("/" if text.startswith("/") else ""))
+    for folder in (any_case(os.path.normpath(start)), any_case(real(start))):
+        for goal in (any_case(full_path(place)), target):
+            if holds(goal, folder):
+                return True
+            if holds(folder, goal) and may_reach(rest, goal[len(folder.rstrip("/")) + 1:].split("/")):
+                return True
+    return False
 
 
 def above(path):
@@ -1903,28 +1993,21 @@ def is_there(path):
 def open_ways(place, settings):
     """(what the settings lack to keep sessions out of PLACE, a folder where it ends in `/`: the entries to add;
     the allowRead entries that open it again, in whole or in part)"""
-    from fnmatch import fnmatchcase
     folder = place.endswith("/")
     name = place.rstrip("/")
     ups = above(full_path(place))
     lacking = []
     files = at(settings, ("sandbox", "filesystem"))
     files = files if isinstance(files, dict) else {}
-    denied = {full_path(x) for x in files.get("denyRead") or [] if isinstance(x, str)}
-    nearest = max([len(u) for u in ups if u in denied] or [0])
-    if not nearest:
+    if not any(denies(x, place) for x in files.get("denyRead") or [] if isinstance(x, str)):
         lacking.append("sandbox.filesystem.denyRead %s" % name)
-    opened = []
-    for entry in files.get("allowRead") or []:
-        path = full_path(entry) if isinstance(entry, str) else ""
-        # At or above the place, the longer of the two entries decides. One inside the place opens that part.
-        if (path in ups and len(path) >= nearest) or path.startswith(ups[0] + "/") or (
-                "*" in path and fnmatchcase(ups[0], path)):
-            opened.append("sandbox.filesystem.allowRead %s" % entry)
+    opened = ["sandbox.filesystem.allowRead %s" % x for x in files.get("allowRead") or []
+              if isinstance(x, str) and opens(x, place)]
     rules = [r for r in at(settings, ("permissions", "deny")) or [] if isinstance(r, str)]
     # In a file tool's rule only `//x` and `~/x` are absolute: `/x` starts at the settings file's folder.
     asked = [r[5:-1] for r in rules if r.startswith(("Read(//", "Read(~/")) and r.endswith(")")]
-    exact = {full_path(r) for r in asked if not r.endswith("/**")}
+    # A rule that ends in `/` matches a folder only, so it is no deny of a file.
+    exact = {full_path(r) for r in asked if not r.endswith("/**") and (folder or not r.endswith("/"))}
     below = {full_path(r[:-3]) for r in asked if r.endswith("/**")}
     if "Read" not in rules and not any(u in below for u in ups[1:]):
         if ups[0] not in exact:
@@ -1935,8 +2018,9 @@ def open_ways(place, settings):
 
 
 def sandbox_off(settings):
-    """Why no denyRead of the settings holds for any command, each cause in words; and the commands that
-    sandbox.excludedCommands lets run outside the sandbox, where none holds either."""
+    """Why no denyRead of the settings holds for any command, each cause in words; the commands that
+    sandbox.excludedCommands lets run outside the sandbox, where none holds either; and what
+    sandbox.allowUnsandboxedCommands is, unless it is false."""
     import json
     box = at(settings, ("sandbox",))
     box = box if isinstance(box, dict) else {}
@@ -1951,13 +2035,15 @@ def sandbox_off(settings):
     outside = [x.strip() for x in box.get("excludedCommands") or [] if isinstance(x, str) and x.strip()]
     every = [x for x in outside if "*" in x and not x.strip("* \t:")]
     causes += ["sandbox.excludedCommands holds %s, which is every command (take it out)" % x for x in every]
-    return causes, [x for x in outside if x not in every]
+    key = "allowUnsandboxedCommands"
+    asks = "" if box.get(key) is False else json.dumps(box[key]) if key in box else "not set"
+    return causes, [x for x in outside if x not in every], asks
 
 
 def check_login_files(settings, skipped):
     """Each place of setup/login-places that exists here is denied to a session's commands and file tools."""
     there = 0
-    causes, outside = sandbox_off(settings)
+    causes, outside, asks = sandbox_off(settings)
     for cause in causes:
         miss("login files: no denyRead keeps a command out of a login place: %s" % cause)
     bad = len(causes)
@@ -1979,6 +2065,9 @@ def check_login_files(settings, skipped):
         unchecked("login-files for sandbox.excludedCommands", "these commands run outside the sandbox, where no "
                   "denyRead holds. One that can print a file, or start another program, can print every login on "
                   "this machine, so read the list: %s" % "; ".join(outside))
+    if asks:
+        unchecked("login-files for sandbox.allowUnsandboxedCommands", "it is %s, so a session may ask to run a "
+                  "command outside the sandbox, where no denyRead holds. Declare false to close that way" % asks)
 
 
 def check_outside(settings, skipped):

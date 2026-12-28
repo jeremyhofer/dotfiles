@@ -7,7 +7,9 @@
 #
 # One line each: the path, a tab, the program. A path that ends in `/` is a folder. Linux and macOS paths stand
 # together, and a place that a machine lacks costs nothing. They are the default places: a variable can move
-# some. Four paths below are inferred: the profile folders of Edge and Vivaldi, since no vendor page names them.
+# some, and the check doesn't look where it leads. `CLAUDE_CONFIG_DIR` moves Claude Code's own login file, and
+# `XDG_CONFIG_HOME` moves a login of other programs. A layer that sets one denies the new place itself.
+# Four paths below are inferred: the profile folders of Edge and Vivaldi, since no vendor page names them.
 # They follow Chromium's rule, which gives the folder above each one. Every other path comes from the program's
 # own documentation or source code, read on 2026-12-27.
 #
