@@ -30,6 +30,11 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (`handing-over-work` reads a domain fragment; nothing to do)
+
+Nothing to do. Skill `handing-over-work` now leaves out of the human's steps what is always so on their
+machines. A private layer may name those things in `~/.dotlocal/skills/handing-over-work.md`.
+
 ## 2026-12-27 (a first install merges a settings fragment that asks the fleet record; ACTION if your fragment calls `fleet-decl`)
 
 - **A first install left the private layer's Claude settings out, its denies too, where the fragment asks
