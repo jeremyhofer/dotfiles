@@ -30,6 +30,11 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (`handing-over-work` reads a domain fragment; nothing to do)
+
+Nothing to do. Skill `handing-over-work` now leaves out of the human's steps what is always so on their
+machines. A private layer may name those things in `~/.dotlocal/skills/handing-over-work.md`.
+
 ## 2026-12-27 (`land` can recheck at the merge when its pass was made on another commit)
 
 - `land` records a pass by the tree alone. A reworded or rebased commit with the same tree keeps it,
