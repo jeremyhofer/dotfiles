@@ -30,6 +30,19 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-28 (critic: it questions the options; claude-dispatch-hook asks its order for them; nothing to do)
+
+- The `critic` agent now lists a design's options itself before it reads the proposal. It reports them
+  under a third heading, **Options**, before its verdict.
+- Where a private layer runs `claude-dispatch-hook require-model --order`, the hook now checks a
+  `critic`'s order. The order needs "Options: open" with a "Read first" and a "Then open" list, or
+  "Options: settled by" and a record or a path. The refusal says what to write. An older list of work
+  forms, without these names, skips the check.
+- An architecture choice now reaches the human only after a `critic` with open options. A technical
+  design or decision names its specifics. Skill `handing-over-work` and the start file say so.
+- The skill's parts on automated checks moved to `dot_claude/skills/handing-over-work/references/checks.md`,
+  to keep its page within the size limit.
+
 ## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
 
 - A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its

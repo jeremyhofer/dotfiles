@@ -9,5 +9,6 @@
     "decision": {"parts": ["What it is", "What changes", "Choices", "Still open", "Take first"]}
   },
   "required": {"dispatch": "Done when", "active_entry": "Done when", "closed_entry": "Proof"},
-  "roles": {"handoff_next": "Next step"}
+  "roles": {"handoff_next": "Next step"},
+  "critic_order": {"line": "Options", "open": "open", "settled": "settled by", "lists": ["Read first", "Then open"]}
 }

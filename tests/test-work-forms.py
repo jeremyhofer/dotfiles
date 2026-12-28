@@ -31,6 +31,8 @@ HANDS_BACK = {
     "finder": ("report", 2), "researcher": ("report", 2), "builder": ("report", 4),
     "checker": ("review", 2), "critic": ("review", 2), "cold-reader": ("review", 2),
 }
+# The headings an agent hands back ahead of its form's parts.
+EXTRA_HEADINGS = {"critic": ["Options"]}
 
 
 def problems(data, page):
@@ -65,11 +67,28 @@ def problems(data, page):
     return found
 
 
+def critic_problems(data, page, definition):
+    """What differs between the names of a critic's order in the list, the page and the definition."""
+    names = data.get("critic_order", {})
+    want = [names.get("line", "") + ":", names.get("open"), names.get("settled")] + names.get("lists", [])
+    section = page.partition("## Giving work to a subagent\n")[2].split("\n## ", 1)[0]
+    rule = re.search(r"^- An order to a `critic`.*(?:\n  .*)*", section, re.M)
+    quoted = re.findall(r'"([^"]+)"', " ".join(rule.group(0).split())) if rule else []
+    found = [] if quoted == want else ["the page's rule quotes %r, the list has %r" % (quoted, want)]
+    words = " ".join(definition.split())
+    for value in want[1:3]:
+        if '"%s %s' % (want[0], value) not in words:
+            found.append("the critic's definition does not name %r" % ("%s %s" % (want[0], value)))
+    if '"%s"' % (names.get("lists") or [""])[0] not in words:
+        found.append("the critic's definition does not name the first list")
+    return found
+
+
 def agent_problems(data, name, text):
     """What is wrong with one agent's file: the parts it asks for, or its own model."""
     form, count = HANDS_BACK[name]
     asked = re.findall(r"^- \*\*([^*]+)\*\*: ", text, re.M)
-    want = data["forms"][form]["parts"][:count]
+    want = EXTRA_HEADINGS.get(name, []) + data["forms"][form]["parts"][:count]
     found = [] if asked == want else ["%s: asks for %r, the list has %r" % (name, asked, want)]
     if not re.search(r"^model: (haiku|sonnet|opus)$", text.split("\n---\n", 1)[0], re.M):
         found.append("%s: its definition names no model" % name)
@@ -122,6 +141,18 @@ class WorkForms(unittest.TestCase):
     def test_another_length_is_found(self):
         self.data["forms"]["handoff"]["max_lines"] = 50
         self.assertEqual(len(problems(self.data, self.page)), 1)
+
+    def test_the_names_of_a_critics_order_agree(self):
+        definition = (AGENTS / "critic.md").read_text(encoding="utf-8")
+        self.assertEqual(critic_problems(self.data, self.page, definition), [])
+        for key in ("line", "open", "settled"):
+            data = copy.deepcopy(self.data)
+            data["critic_order"][key] = "Other"
+            self.assertTrue(critic_problems(data, self.page, definition), key)
+        for index in (0, 1):
+            data = copy.deepcopy(self.data)
+            data["critic_order"]["lists"][index] = "Other"
+            self.assertTrue(critic_problems(data, self.page, definition), index)
 
     def test_each_agent_asks_for_its_form(self):
         self.assertEqual({p.stem for p in AGENTS.glob("*.md")}, set(HANDS_BACK))

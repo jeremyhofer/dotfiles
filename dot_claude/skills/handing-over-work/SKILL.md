@@ -52,7 +52,7 @@ Use the decision form for a choice that is the human's, a plan that needs a yes,
 The message has this form's parts only. A plan keeps its own form where it is filed. Write the message for someone who has nothing else.
 Every session uses it when it talks to the human itself, and not only through a coordinating session.
 
-- **What it is**: the thing in plain words, how it stands today, and what that costs or risks for the human now.
+- **What it is**: the thing in plain sentences, how it stands today, and what that costs or risks for the human now.
 - **What changes**: what would be built or changed, in concrete steps, in order, with who does each. Then what it takes from the human: sittings (times they must be at the machine), time, keys, money.
 - **Choices**: each decision by itself, with four things. What it decides. Every real option, with what it costs the human in practice. The recommendation, with its reason. What silence means, and the date or event after which it holds.
 - **Still open**: what is untested, assumed or unknown, and which choice it could change.
@@ -72,6 +72,7 @@ Rules:
 - Leave out how the thing was made, reviewed or numbered, unless a choice turns on it.
 - In steps for the human, leave out what is always so on their machines, such as a key that is always plugged in. `~/.dotlocal/skills/handing-over-work.md` names those, where it exists. Check what you can, such as the power, and speak only when something is off.
 - Keep every PIN, touch, password and unlock that a step asks for, and what to do when a login fails.
+- In a technical design or decision, give the specifics, read from the code first: the files, tables, libraries, algorithms, key handling and failure modes. Say what is built, and what is only proposed. A general word in place of a fact is a fault. The sentences stay plain.
 
 In a register review, put one entry at a time. "What it is" says what the entry is for and where it stands. "What changes" says what its work would change. "Choices" are its goals, its open questions, or dropping it. Agreeing to the goals, each open question, and dropping the entry each count as one decision. Leave out each one that isn't open. If the human decides which entry goes first too, say what the entry would go ahead of, and what then waits.
 
@@ -81,6 +82,14 @@ On a goals page, "What it is" has the human's own dated words. Each goal answers
 3. Does it rule out a task? Name one.
 
 **The check.** A `cold-reader` reads a message with two or more decisions, or one that costs the human a sitting, before it goes to them. Give it the whole draft, before you split it. Its order gives no background. The "Done when" is only this: "For each choice, say what changes for the human and what each option costs them. Say what you had to guess." A guess is a fault: fix it before you send. If the fix changed a choice, a fresh `cold-reader` reads the draft once more. If that read still finds a guess, the message isn't ready: rewrite that part.
+
+An architecture choice goes to the human only after a `critic` with "Options: open" has read it. The `cold-reader` reads the message after that.
+
+This holds for a chat message too. When you change a recommendation after the `critic` has read it, a `critic` reads the new one. If the human asks for your view before that, say it in these words: "This is my first thought. No critic has read it, and I haven't compared other options."
+
+The message names the strongest other option, what speaks for it, and the fact that decided against it.
+
+"Architecture choice" means: how data is stored or separated; keys and secrets; who may reach what; which program or host a service depends on; how it is deployed, backed up and restored.
 
 ## The four places
 
@@ -109,6 +118,7 @@ A fresh subagent that didn't do the work reads four things, and nothing else: a 
 projects, the end of a big piece of work, and a message that puts decisions to the human, where "The check" above asks for it.
 
 - A major design, before it goes to the human or is built: the `critic`. A design is major when it needs a decision record filed in `docs/adr/` (skill `project-documentation`).
+  So is a choice between architectures, whether or not it needs a decision record.
   An old decision that is only written again in a new form needs no reader.
 - A change that alters how something works for other projects, before it lands: the `critic`. If the change is only text that
   other sessions follow, use the `cold-reader` instead.
@@ -128,6 +138,7 @@ names the fault, and goes to whoever ordered the work.
 
 - Use the agent made for the job: `finder`, `researcher`, `builder`, `checker`, `critic` or `cold-reader`. It already has its
   instructions, its model and its form, so give it only an order.
+- An order to a `critic` has a line that starts "Options:". It says "open", or "settled by" and the record with its point. With open options it has two lists. "Read first" names the goal in the human's words, the code and the records. "Then open" names the proposal. Don't say in the order which option you prefer, or why.
 - An order names no co-author line, and no model for one: a builder uses the line that its own reminder gives.
 - If none of them fits, or the work needs no judgment, use a general agent and name its model. Use Haiku for work that needs no
   judgment, such as renaming. Use Sonnet for most work. Use Opus to make a design, or for a fault that nobody can explain.
@@ -139,27 +150,6 @@ names the fault, and goes to whoever ordered the work.
 - When it has reported, stop anything it left running, unless the report says why that must go on. If it ends without a report,
   check what it changed before you start another.
 
-## Adding an automated check
+## Automated checks
 
-- See an automated check fail once: when you build it, or when it is first used on something new. Break the thing it guards, watch the
-  check fail, and undo the break. Its test keeps that proof, so nobody does it again.
-  - A small change whose result you can see directly needs no deliberate break.
-  - Security, data that could be lost, money and releases need more. There, break it yourself before you rely on the check, in the
-    smallest way that it has to catch.
-- A check that takes under 60 seconds runs at every commit. One that takes longer runs before the change lands. A check too
-  slow for that waits for the nightly run. In the dotfiles base, those are the mutant tests and the input audit. Where there
-  is no nightly run, the slow check runs before the change lands, with the others.
-  Don't make one check wait behind another: when the first fails, the second doesn't run, and nobody
-  is told.
-
-## What the tools check
-
-A tool sees that a part is there, and not that it is true. The one named session that checks each thing (above) judges that.
-
-- `fleet-canonicals stage` refuses a handoff with a part missing or empty, or with more than 40 lines. It also refuses a park with no
-  "What follows this park" line that `fleet-canonicals follow` can read (the hub's command that acts on a park). A checkpoint needs no such line.
-- `register-lint` refuses an active entry with no real "done when", and a closed one with no real proof, from the date on the register README's line
-  `Done when and proof required from: YYYY-MM-DD`. Text that is only `none`, `TBD` or `n/a` is not real.
-- `claude-dispatch-hook` refuses a dispatch whose prompt lacks the words "Done when", where the domain's settings turn that on.
-  It does not see the prompts that a Workflow script starts, or a later message to a running subagent.
-- `fleet-readout` shows each seat's "Next step", for a handoff that has every part.
+Before you add an automated check, or when you need to know what a tool refuses, read `references/checks.md`, beside this page.

@@ -226,7 +226,7 @@ test-claude-hooks-switch.py         dot_claude/modify_settings.json.tmpl .chezmo
 test-claude-context-probe.sh        private_dot_local/bin/executable_claude-context-probe
 test-claude-context-probe-fleet.sh  private_dot_local/bin/executable_claude-context-probe
 test-claude-context-probe-subagent.py  private_dot_local/bin/executable_claude-context-probe private_dot_local/bin/executable_claude-dispatch-hook dot_config/handing-over-work/forms.json
-test-claude-dispatch-hook.sh        private_dot_local/bin/executable_claude-dispatch-hook
+test-claude-dispatch-hook.sh        private_dot_local/bin/executable_claude-dispatch-hook dot_config/handing-over-work/forms.json
 test-claude-mask-sweep.sh           private_dot_local/bin/executable_claude-mask-sweep
 test-claude-project-settings.sh     private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read
 test-claude-project-settings-inert.py private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_sandbox-grants private_dot_local/bin/executable_repo-read

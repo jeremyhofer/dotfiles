@@ -2,7 +2,8 @@
 # claude-dispatch-hook -- Claude Code hook on subagent dispatch: refuses a dispatch that names no
 # model, so every subagent's tier is a decision rather than an inheritance, and a dispatch that names
 # Fable unless the session was started with the opt-in. With --order it also refuses a dispatch whose
-# prompt says nothing of what will be true when the work is done.
+# prompt says nothing of what will be true when the work is done, and an order to a `critic` that does
+# not say whether the options are open.
 #
 # SUBCOMMANDS (the hook's JSON input on stdin):
 #
@@ -29,6 +30,19 @@
 #                    named by HANDING_OVER_WORK_FORMS (the tests' override); the hook holds no copy
 #                    of its names. With the list missing or unreadable the check is skipped.
 #
+#                    With --order, a call to the type `critic` is also refused unless its prompt says
+#                    whether the options are open. The names come from `critic_order` in the same
+#                    list, here as it gives them. The first line that starts "Options:" counts, after
+#                    an optional list mark and bold marks, in any case. It is refused when there is no
+#                    such line; when what follows is neither "open" alone nor "settled by" and more;
+#                    when "settled by" names no record and no path on that line; and when "open" comes
+#                    without a line that starts "Read first" and one that starts "Then open" (a list,
+#                    heading or bold mark may precede either). A record is an id such as ADR-0007, or
+#                    "ADR", "record" or "decision" and a number; a path holds a slash or ends in a
+#                    document's extension. The hook does not open either. The --exempt list does not
+#                    lift this check, and a fork passes. A list without these names, or with one of
+#                    another type, skips it.
+#
 #                    Also matcher "Workflow". Refuses an Agent call whose `model` names Fable
 #                    (any case, any id containing it, such as claude-fable-5-2), and a Workflow
 #                    whose script mentions Fable anywhere (inline `script`, or the file at
@@ -49,7 +63,7 @@
 #
 # NOT SEEN. The prompts of the agents a Workflow script starts, which only the script holds, and a
 # later message to a running subagent: neither is a dispatch this hook receives, so neither is
-# checked for a "Done when". A Workflow started by `name` (a saved workflow; its script is not in the input), a
+# checked for a "Done when" or a critic's "Options:". A Workflow started by `name` (a saved workflow; its script is not in the input), a
 # Workflow script that builds the model name at run time, an agent type whose own definition sets
 # Fable (dispatched with no `model`, under --exempt), and a session itself running on Fable, whose
 # forks inherit it. The script check over-matches instead: a script that only mentions Fable in a
@@ -61,7 +75,7 @@
 #
 # FAIL OPEN. A hook that breaks a session is worse than one that misses a case: without jq, with
 # unreadable input, or on any internal error, it exits 0 and prints nothing. A missing or unreadable
-# list of work forms skips the --order check alone; the model check still runs.
+# list of work forms skips the --order checks alone; the model check still runs.
 # Portable: bash 3.2 and BSD userland.
 set -u
 
@@ -105,12 +119,15 @@ fi
 
 # The name and parts come from the list of work forms, never from here: tools that read the same
 # list cannot disagree with this one. Any trouble reading it leaves $need empty, and no check.
-need=; count=; parts=
+need=; count=; parts=; critic=null
+nl=$'\n'
 if [ -n "$order" ]; then
   list=${HANDING_OVER_WORK_FORMS:-${HOME:-}/.config/handing-over-work/forms.json}
   [ -r "$list" ] && lf=$(jq -r '
-    [(.required.dispatch | if type == "string" then . else "" end),
-     (.forms.order.parts // [] | length), (.forms.order.parts // [] | join(", "))] | @tsv' "$list" 2>/dev/null) &&
+    ([(.required.dispatch | if type == "string" then . else "" end),
+      (.forms.order.parts // [] | length), (.forms.order.parts // [] | join(", "))] | @tsv),
+    (.critic_order | tojson)' "$list" 2>/dev/null) && [ -n "$lf" ] &&
+  critic=${lf#*"$nl"} && lf=${lf%%"$nl"*} &&
   need=${lf%%	*} && lf=${lf#*	} && count=${lf%%	*} && parts=${lf#*	}
   [ -n "$parts" ] || need=
 fi
@@ -119,20 +136,56 @@ fi
 # break included), and no letter, digit or underscore touching either end (a lookbehind cannot hold a
 # Unicode class, so the edges are consumed instead), except underscores that are markdown emphasis. So
 # "done\nwhen" and "_Done when_" pass, and "done whenever" and "done when_x" do not. The pattern is built here, in the one jq process the hook already starts.
-fields=$(printf '%s' "$input" | jq -r --arg n "$need" '
+# The critic's check is in the same process: its refusal is a field of the output, empty when it passes
+# and on any trouble inside it.
+fields=$(printf '%s' "$input" | jq -r --arg n "$need" --argjson c "$critic" '
   def sp: "[\\s\\p{Z}]+";
   def edge: "[^\\p{L}\\p{N}_]";
-  ($n | [splits(sp) | select(. != "") | gsub("(?<c>[^A-Za-z0-9_])"; "\\\(.c)")] | join(sp)) as $words
-  | select(.tool_name == "Agent" or .tool_name == "Task")
-  | [(.tool_input.subagent_type // "general-purpose"),
+  def words($s): [$s | splits(sp) | select(. != "") | gsub("(?<c>[^A-Za-z0-9_])"; "\\\(.c)")] | join(sp);
+  def usable:
+    type == "object"
+    and ([.line, .open, .settled] + (.lists | if type == "array" then . else [] end)
+         | length == 5 and all(.[]; type == "string" and test("[^\\s]")));
+  def fault($prompt):
+    "[\\s*_`\"\u0027]*" as $marks
+    | "(?![\\p{L}\\p{N}])" as $end
+    | "^[ \\t]*(?:(?:[-*+]|[0-9]+[.)]" as $list_mark
+    | [$prompt | splits("\r?\n")] as $lines
+    | ([$lines[] | capture($list_mark + ")[ \\t]+)?[*_]*" + words($c.line) + "[*_]*:(?<v>.*)$"; "i") | .v][0]) as $v
+    | ($marks + words($c.settled) + $end) as $settled
+    | (if $v == null then "has no line that starts \"\($c.line):\"."
+       elif ($v | test("^" + $marks + words($c.open) + "[\\s*_`\"\u0027.]*$"; "i")) then
+         if all($c.lists[]; words(.) as $name
+                | any($lines[]; test($list_mark + "|#{1,6})[ \\t]+)?[*_]*" + $name + $end; "i")))
+         then empty
+         else "says \"\($c.open)\" and lacks a line that starts \"\($c.lists[0])\" or \"\($c.lists[1])\"."
+         end
+       elif ($v | test("^" + $settled; "i")) then
+         ($v | sub("^" + $settled; ""; "i")) as $named
+         | if ($named | test("(^|[^A-Za-z0-9])[A-Z][A-Z0-9]*-[0-9]+"))
+              or ($named | test("\\b(adr|record|decision)[ -]?#?[0-9]+"; "i"))
+              or ($named | test("[\\w.~-]/[\\w.-]|[\\w-]\\.(md|txt|toml|json|ya?ml)\\b"; "i"))
+           then empty
+           else "says \"\($c.settled)\" and names no record and no path on that line."
+           end
+       else "has a \"\($c.line):\" line that says neither \"\($c.open)\" nor \"\($c.settled)\" and a record."
+       end)
+    | "This order to a critic \(.) Write one line, \"\($c.line): \($c.open)\" or \"\($c.line): \($c.settled) <record id or path, and its point>\". With open options, add two lists, each under a line of its own: \"\($c.lists[0])\" (the goal, the code, the records) and \"\($c.lists[1])\" (the proposal). The skill handing-over-work has the rest.";
+  select(.tool_name == "Agent" or .tool_name == "Task")
+  | (.tool_input.subagent_type // "general-purpose") as $type
+  | (.tool_input.prompt // "" | if type == "string" then . else "" end) as $prompt
+  | [$type,
      (if $n == "" then "1"
-      elif ((.tool_input.prompt // "" | if type == "string" then . else "" end) | test("(^|" + edge + ")_*" + $words + "_*($|" + edge + ")"; "i"))
+      elif ($prompt | test("(^|" + edge + ")_*" + words($n) + "_*($|" + edge + ")"; "i"))
       then "1" else "0" end),
+     (if $type == "critic" then (try ($c | if usable then fault($prompt) else "" end) catch "") else "" end) // "",
      (.tool_input.model // "")] | @tsv' 2>/dev/null) || exit 0
 [ -n "$fields" ] || exit 0
 type=${fields%%	*}
 rest=${fields#*	}
 has=${rest%%	*}
+rest=${rest#*	}
+fault=${rest%%	*}
 model=${rest#*	}
 
 # A fork has the whole conversation, and ignores `model`: nothing here applies to it.
@@ -156,6 +209,10 @@ To use opus, name it. A fork (subagent_type \"fork\") inherits your model and ne
 if [ "$has" = 0 ]; then
   [ -n "$reason" ] && reason="$reason "
   reason="${reason}This dispatch's prompt does not say what will be true when the work is done: it has no \"$need\". Write the prompt as an order with $count parts, in this order: $parts. \"$need\" is what will be true at the end, so that someone can check it; the skill handing-over-work has the rest."
+fi
+if [ -n "$fault" ]; then
+  [ -n "$reason" ] && reason="$reason "
+  reason="$reason$fault"
 fi
 [ -n "$reason" ] && deny "$reason"
 exit 0
