@@ -30,6 +30,60 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (`recording-what-you-learn` places a learning by a new procedure; nothing to do)
+
+Nothing to do. In skill `recording-what-you-learn`, a list replaces the table of where each kind of
+learning goes. It first asks whether a rule the session had loaded already covers the learning. If none
+does, the reader takes the first step that fits: the docs, a tool, a skill, a repository's context
+file or the user's `CLAUDE.md`. A reader whose tool step is not built in that sitting also
+takes the first of the last three steps that fits.
+
+## 2026-12-27 (a new seat role `assistant`; use it only once this base is applied)
+
+`canonicalRole` takes a new value, `assistant`: a seat whose owner drives its project.
+
+- A record may use the role only once this base is applied. An older launcher refuses an unknown role, so
+  the seat does not start.
+- The owner alone orders such a seat's work. The director may set its standards, and may refresh, start or
+  stop it, but never orders what it builds.
+- `seat-lines.md` has a new `@@ assistant` section, with its own lines 1 to 7. The shared lines are not added.
+- `fleet-canonicals` fills it from `canonicalWrites`, `canonicalData` and the one director. A launch of an
+  assistant seat with no `canonicalWrites`, or with a `canonicalManager`, is refused.
+- An assistant seat takes no default `canonicalManager` from `canonicalDefaults`. `fleet-decl --check`
+  reports `[canonicalManager-role]` for one that its own entry declares.
+- An existing record is unchanged: no seat of it has the new role, and `independent` still loads no lines.
+
+## 2026-12-27 (the brightness keys run `brightnessctl`; ACTION before the apply)
+
+**ACTION:** the sway and i3 brightness keys now run `brightnessctl` in place of `light`.
+
+1. Install `brightnessctl` before the apply. Without it, the keys do nothing.
+2. Reload the window manager after the apply.
+3. Then `light` may be removed.
+
+## 2026-12-27 (`handing-over-work` reads a domain fragment; nothing to do)
+
+Nothing to do. Skill `handing-over-work` now leaves out of the human's steps what is always so on their
+machines. A private layer may name those things in `~/.dotlocal/skills/handing-over-work.md`.
+
+## 2026-12-27 (`land` can recheck at the merge when its pass was made on another commit)
+
+- `land` records a pass by the tree alone. A reworded or rebased commit with the same tree keeps it,
+  though a check that reads history can then answer otherwise. A new Git setting, `land.recheck`,
+  names a command for such checks. The shell runs it as it runs `land.gate`, but `land` doesn't wait
+  for the timing slot first. `land merge` runs it when no pass of the tree was made on the commit
+  that lands, or the pass names none. A failure lands nothing.
+- `land status` says when it would run. `land check` now records the commit that HEAD was when the
+  gate started. When HEAD moved meanwhile, the pass names no commit, so the recheck runs for it.
+  Without the setting, `land` otherwise behaves as before.
+- This repository's command is `python3 tests/apply-suites.py recheck`: the changelog check, then
+  the suites whose verdict depends on Git's history, uncached. To use it, set it once in the base's
+  clone, from a terminal:
+  `git -C ~/.local/share/chezmoi config land.recheck 'python3 tests/apply-suites.py recheck'`.
+  Set it after the apply that brings the new `land`.
+- A branch cut before this change has no `recheck` command, so the recheck fails there. A new
+  `land check` on its HEAD is enough. It needs no rebase.
+
 ## 2026-12-27 (a first install merges a settings fragment that asks the fleet record; ACTION if your fragment calls `fleet-decl`)
 
 - **A first install left the private layer's Claude settings out, its denies too, where the fragment asks

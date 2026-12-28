@@ -1918,6 +1918,34 @@ def test_the_post_result_records_the_head_from_before_the_run(rig):
 
 # --- check: the commit gate and publish-check -------------------------------------------------------
 
+# --- recheck: what land.recheck runs -------------------------------------------------------------
+
+def test_recheck_runs_uncached_the_suites_nx_tags_as_judging_history(rig):
+    rig.slow_list.write_text(json.dumps(["suite-h", "suite-i"]))
+    out = rig.run("recheck")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert json.loads((rig.rec / "nx.show.calls").read_text()) == [
+        "show", "projects", "--projects", "tag:judges:history", "--json"]
+    [call] = rig.nx_calls()
+    assert call["argv"] == ["run-many", "-t", "test", "--outputStyle=static",
+                            "--projects=suite-h,suite-i", "--skip-nx-cache"]
+
+
+@pytest.mark.parametrize("answer,rc", [("[]", "0"), ('["suite-h"]', "1"), ("not json", "0")])
+def test_recheck_that_cannot_name_a_suite_fails_and_runs_nothing(rig, answer, rc):
+    rig.slow_list.write_text(answer)
+    out = rig.run("recheck", NX_STUB_SHOW_RC=rc)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "nothing ran" in out.stderr, out.stderr
+    assert not (rig.rec / "nx.calls").exists()
+
+
+def test_recheck_fails_when_a_suite_fails(rig):
+    rig.slow_list.write_text(json.dumps(["suite-h"]))
+    out = rig.run("recheck", NX_STUB_RC="1")
+    assert out.returncode == 1, out.stdout + out.stderr
+
+
 def test_check_runs_the_fast_tier_cached_under_the_pinned_node(rig):
     out = rig.run("check")
     assert out.returncode == 0, out.stderr
@@ -2311,6 +2339,47 @@ def publish_rig(rig: Rig) -> None:
 
 def publish_land(rig: Rig):
     return rig.run("land", PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+
+def publish_recheck(rig: Rig, **extra: str):
+    rig.slow_list.write_text(json.dumps(["suite-h"]))
+    return rig.run("recheck", PATH=f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin", **extra)
+
+
+def add_then_delete(rig: Rig) -> None:
+    """Two commits that together change no file: the tree of the second is the tree before both."""
+    commit_change(rig, "dot_brief", "x\n")
+    rig.git("rm", "-q", "dot_brief")
+    rig.git("commit", "-q", "-m", "delete dot_brief")
+
+
+def test_recheck_judges_each_commit_by_the_changelog_check_as_land_does(rig):
+    publish_rig(rig)
+    out = publish_recheck(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    tree = rig.git("rev-parse", "HEAD^{tree}")
+    add_then_delete(rig)
+    assert rig.git("rev-parse", "HEAD^{tree}") == tree
+    ran = len(rig.nx_calls())
+    out = publish_recheck(rig)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "dot_brief" in out.stdout
+    assert len(rig.nx_calls()) == ran, "refused before any suite, as land is"
+
+
+def test_recheck_leaves_the_changelog_check_to_the_machine_that_lands(rig):
+    publish_rig(rig)
+    add_then_delete(rig)
+    out = publish_recheck(rig, DOTFILES_SUITE_SESSION="job")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "changelog check skipped" in out.stderr, out.stderr
+
+
+def test_recheck_starts_no_macos_job(rig):
+    publish_rig(rig)
+    out = publish_recheck(rig, DOTFILES_LAND_MACOS_JOB=macos_job(rig))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert not (rig.rec / "job.calls").exists()
 
 
 def test_land_refuses_a_deployed_file_the_changelog_does_not_name(rig):

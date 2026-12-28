@@ -45,6 +45,8 @@ No task runner beyond Nx; the commands are plain.
     `land` merges only a tree that passed. It first runs publish-check's changelog check, so an
     unnamed file is refused before `main` moves; set `dotfiles.publishRemote` and fetch it once. With
     `DOTFILES_SUITE_SESSION` set, a job testing for a landing elsewhere, `land` skips it.
+    Set `git config land.recheck 'python3 tests/apply-suites.py recheck'` beside the gate: `land`
+    runs it before a merge whose pass was made on another commit of the same tree.
   - Where `fleet-slot` is on `PATH`, `check`, `run` and `land` claim their cores with it (job
     `dotfiles suites: <kind>`, listed by `fleet-slot status`); an apply claims nothing. Where the
     tool enforces shares they queue, and after its limit run nothing: run the command again.

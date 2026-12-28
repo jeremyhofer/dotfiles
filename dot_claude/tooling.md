@@ -20,7 +20,8 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   `portability-lint` (GNU-only shell spellings) · `lint-tasknames` (task names against skill
   `naming-build-tasks`) · `register` (read a work register; skill `register-standard`) ·
   `register-lint` (a register against its README's contract).
-- Git: `land` (the landing gate: `land check`, then `land` moves the integration branch) ·
+- Git: `land` (the landing gate: `land check`, then `land` moves the integration branch; `land.recheck`
+  names what it runs first where the pass was made on another commit) ·
   `worktree-removable` (list the linked worktrees that may be removed, read-only; it prints no removal command, since every form of removal can start a filter that the repository names) ·
   `git-branch-gone` (delete a merged, or superseded via `--into`, branch from every remote) ·
   `git-secret-scan` (gitleaks on staged changes) · `git-conflict-markers` (refuses a commit or push
