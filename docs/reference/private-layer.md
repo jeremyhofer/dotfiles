@@ -538,7 +538,7 @@ Rules the merge imposes:
   person does that from a terminal: every session is denied that file.
 - **`permissions.deny` is joined with the base's.** The base denies the file tools every `.jsonl`
   file under `~/.claude/projects`, the session transcripts, which a resume loads. It also denies
-  every session writes to three of the folders under `~/.cache` whose content runs outside the sandbox
+  every session writes to four of the folders under `~/.cache` whose content runs outside the sandbox
   ([`sandbox-grants.md`](sandbox-grants.md#cache-folders-the-base-denies-writes-to)).
   It denies them `~/.claude/settings.json` and `~/.local/state/sandbox-lock`, the sandbox lock's state, too.
   And it denies them files that start outside the sandbox: of `~/.dotlocal`, `claude`, `hooks`, `zshenv`,
@@ -670,11 +670,11 @@ change unreviewed. There are two lists, one per layer, and they work the same wa
 
 | List | Fetched by | Holds |
 | --- | --- | --- |
-| `skill_externals` in the base's `.chezmoidata.yaml` | chezmoi, as a release archive from public GitHub, checked by `run_onchange_after_verify-skill-externals.sh` | public third-party skills every machine gets |
+| `skill_externals` in the base's `.chezmoidata.yaml` | chezmoi, as a release archive from public GitHub, held to the row's `sha256` and checked by `run_onchange_after_verify-skill-externals.sh` | public third-party skills every machine gets |
 | `~/.dotlocal/skill-externals.yaml` | `skill-externals-sync`, with plain git and this machine's own credentials | the domain's own skills, private repositories included |
 
-The private list uses the same fields, plus `url` and `ref` for a repository that is not on GitHub or
-a tag not named `v<version>`:
+The private list uses the same fields, without `sha256`. It also takes `url` and `ref`, for a repository
+that is not on GitHub or a tag not named `v<version>`:
 
 ```yaml
 skill_externals:
@@ -706,6 +706,46 @@ One failed entry never stops the others or fails the apply. It runs after every 
 the private layer applies after the base, the overlay also re-runs it when its list changes
 (`run_onchange_after_sync-skill-externals.sh.tmpl` in the skeleton). Run it by hand with
 `skill-externals-sync`, and `skill-externals-sync --status` lists what it installed.
+
+### Third-party archives
+
+An apply of the base downloads four archives: oh-my-zsh, its nx-completion plugin, tmux's plugin
+manager, and the public skill above. `.chezmoidata.yaml` pins each to one version and to the SHA-256 of
+its archive (`external_archives` and `skill_externals`). chezmoi installs no archive that differs,
+whether the download or the copy in its cache changed. A pin that names a branch, or has no whole
+checksum, stops the apply before it writes anything.
+
+**When a checksum fails.** The apply stops with this line, and exit status 1:
+
+```text
+chezmoi: .oh-my-zsh: SHA256 mismatch: expected <the pin's sum>, got <another sum>
+```
+
+No target was changed, and no apply script ran. `chezmoi diff` and `status` stop the same way. Run this
+from a terminal. It downloads each archive again and installs only what matches its pin:
+
+```sh
+chezmoi apply --refresh-externals=always
+```
+
+If that fails with the same line, GitHub itself sends another archive for that version. Don't change the
+sum to make it pass. Compare the archive with a Git checkout of the pinned version first.
+
+**When a download fails,** as without a network, the apply also stops before it changes anything.
+`--exclude=externals` doesn't get past it. An archive that is in the cache is not downloaded again.
+
+**When a newer version is out.** Each apply prints a line for each pin that is behind, with the page that
+compares the two versions. To move a pin, in a checkout of the base:
+
+```sh
+python3 setup/external-pins bump oh-my-zsh
+```
+
+It downloads the newest version and writes the version and its checksum. Read the page it prints before
+you commit. For a skill, read the new skill text too.
+
+**A layer with a `.chezmoiexternal` file of its own** gives each entry a fixed version and a
+`checksum.sha256`. The base checks only its own entries.
 
 ## Tool configuration: `~/.config/<tool>/`
 

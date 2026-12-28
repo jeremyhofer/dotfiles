@@ -26,7 +26,13 @@ a suite whose inputs did not change since it
   command. A machine whose config
   predates these hooks needs `chezmoi init` once; until then its apply runs no suite.
 
-## An external that fails: the history
+## An external that fails
+
+Each third-party archive is pinned to a version and its SHA-256. chezmoi reads every archive before it
+writes a file or runs a script. So a failed download or a wrong sum changes nothing. The base's
+`docs/reference/private-layer.md`, "Third-party archives", has the messages and how to move a pin.
+
+### The history
 
 The historical worst case — the global
   HTTPS→SSH git rewrite turning external refreshes into key-requiring fetches that failed on any

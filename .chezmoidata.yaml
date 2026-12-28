@@ -27,10 +27,30 @@ mise_shims_dir: ".local/share/mise/shims"
 # SSH_AUTH_SOCK above is. macOS keeps its key in no file, so nothing there renders this.
 sops_age_key_file: "${XDG_RUNTIME_DIR}/sops-age-key.txt"
 
+# The third-party archives .chezmoiexternal.toml.tmpl downloads, each at one commit. `sha256` is the
+# checksum of https://github.com/<repo>/archive/<commit>.tar.gz, and chezmoi installs no archive that
+# differs from it. A pin that names a branch, or has no sum, stops the apply. Move one with
+# `python3 setup/external-pins bump <name>`, which writes `commit` and `sha256` together; the same tool's
+# `check`, which every apply runs, says when a newer version is out.
+external_archives:
+  oh-my-zsh:
+    repo: ohmyzsh/ohmyzsh
+    commit: "85eb471f60886ff4344dc7ede65b247640ccb287"
+    sha256: "ce7c42a5ae3fdc5fc5942e2eb5cd6934c8263932bd0ce7ea56058285c5faa721"
+  nx-completion:
+    repo: jscutlery/nx-completion
+    commit: "dad95d9c9ffaa8bf7278048d66671c7d387f7535"
+    sha256: "177d30a569e74e84ae39af3e0cc8656cbdcda076ffff13947d714c3f794f40b5"
+  tpm:
+    repo: tmux-plugins/tpm
+    commit: "e261deb1b47614eed3400089ce7197dc68acc4eb"
+    sha256: "72d92c512270d4857e27519ac97b92a52cf149afe4d92f26860c710f60bbbe37"
+
 # Pinned third-party SKILL externals. Stated once here and consumed by BOTH
 # .chezmoiexternal.toml.tmpl (which builds the download) and the verifier script (which checks
-# what actually landed). Only these four fields are hand-maintained: the archive root, the
-# include glob and stripComponents are DERIVED, because each hand-copied positional number is a
+# what actually landed). `sha256` is the checksum of the release's archive, and `version` and `sha256`
+# move together (`python3 setup/external-pins bump <name>`). The rest is DERIVED: the archive root, the
+# include glob and stripComponents, because each hand-copied positional number is a
 # way for a version bump to desync and install something subtly wrong.
 #
 # `subtree` is the path INSIDE the upstream repo that holds SKILL.md. If upstream repackages,
@@ -39,4 +59,5 @@ skill_externals:
   - name: avoid-ai-writing
     repo: conorbronsdon/avoid-ai-writing
     version: "3.36.0"
+    sha256: "f4db41322210cd31a38993e1b1b7da75cb5d0a3945efc64939cdfff745354e56"
     subtree: plugins/avoid-ai-writing/skills/avoid-ai-writing

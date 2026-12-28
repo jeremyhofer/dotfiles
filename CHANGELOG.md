@@ -30,6 +30,28 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-28 (an apply installs no third-party archive that differs from its pin; ACTION if your layer has a `.chezmoiexternal` file)
+
+- **ACTION, only for a private layer with a `.chezmoiexternal` file of its own.** Give each entry a fixed
+  version and a `checksum.sha256`. Until then, that layer's apply installs whatever stands in
+  `~/.cache/chezmoi/overlay/external`, which every session could write before this apply. Apply it once with
+  `chezmoi-overlay apply --refresh-externals=always`.
+- An apply installs oh-my-zsh, nx-completion, tmux's plugin manager and a skill from `~/.cache/chezmoi`.
+  Sessions could write that folder, and none of the four had a checksum. Three of them followed a branch.
+  Now each is pinned to one version and its SHA-256 in `.chezmoidata.yaml`. The first apply downloads the three
+  again, so it must reach `github.com` and `codeload.github.com`. It puts back every file of the four
+  that differs.
+- **If an apply stops with "SHA256 mismatch"**, nothing was changed. Run
+  `chezmoi apply --refresh-externals=always` from a terminal. If that fails the same way, don't change the pin:
+  `docs/reference/private-layer.md`, "Third-party archives", says what to do.
+- **`--exclude=externals` never got past a failed download.** Skill `dotfiles-update` and an entry below said
+  that it did. Both are corrected.
+- The three that followed a branch are no longer fetched again each week. Each apply prints a line for each
+  pin that is behind, or "not checked" where GitHub doesn't answer (`run_after_check-external-pins.sh`).
+  `python3 setup/external-pins bump <name>` moves a pin.
+- Every session is denied writes into `~/.cache/chezmoi`, by a command or a file tool. `chezmoi diff` and
+  `status` still work there. After a pin moved they need `--cache "$TMPDIR/chezmoi-cache"` until the next apply.
+
 ## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
 
 - A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its
@@ -708,7 +730,7 @@ The user runs each command, steps 1 to 6 in one terminal, with every Claude sess
 When to go back, and when not:
 
 - If the apply was refused before it wrote anything, there is nothing to take back. Mend what it names.
-- If it stopped at a download, run `chezmoi apply --exclude=externals`. The rest then lands.
+- If it stopped at a download, nothing was changed. Run it again once GitHub can be reached. `--exclude=externals` doesn't get past it.
 - If one piece is broken, propose to switch it off, and report it.
 - If commits, sessions or the shell don't work, go back.
 

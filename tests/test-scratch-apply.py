@@ -23,8 +23,9 @@ shallow clone at the source's normal place in the scratch home; once with no pri
 with a layer made from overlay-skeleton/ by setup/scaffold-overlay and completed as its README says.
 `--overlay <address>` names a real layer instead.
 
-NO NETWORK. chezmoi takes an external from its cache while the cached file is fresh, so small archives
-of the test's own are planted there. `--download` leaves them out and fetches the real ones.
+NO NETWORK. chezmoi takes an external from its cache where the file there has the pin's checksum, so small
+archives of the test's own are planted there, and the scratch clone's pins get their sums (own_pins). Its
+template is the real one, and checks them. `--download` leaves both out and fetches the real ones.
 
 Stand-ins come first on PATH and write down every call; a call outside the known list fails the test.
 A stand-in can't catch a program run by its full path.
@@ -532,13 +533,19 @@ def archive(files):
     return buffer.getvalue()
 
 
+def pinned_archives():
+    """[(repo, commit)] of .chezmoidata.yaml's external_archives."""
+    block = re.search(r"^external_archives:\n((?: .*\n)+)", (ROOT / ".chezmoidata.yaml").read_text(), re.M)
+    return re.findall(r'^    repo: (\S+)\n    commit: "([0-9a-f]{40})"$', block.group(1), re.M)
+
+
 def planted_archives():
-    """{address: bytes} for every download .chezmoiexternal.toml.tmpl names."""
-    template = (ROOT / ".chezmoiexternal.toml.tmpl").read_text()
+    """{address: bytes} for every download that .chezmoidata.yaml pins."""
     out = {}
-    for url, repo, branch in re.findall(
-            r'^\s*url = "(https://github\.com/[^/"{]+/([^/"{]+)/archive/([^/"{]+)\.tar\.gz)"', template, re.M):
-        out[url] = archive({"{}-{}/{}".format(repo, branch, ARCHIVE_FILES[repo]): "# planted\n"})
+    for repo, commit in pinned_archives():
+        name = repo.split("/")[1]
+        out["https://github.com/{}/archive/{}.tar.gz".format(repo, commit)] = archive(
+            {"{}-{}/{}".format(name, commit, ARCHIVE_FILES[name]): "# planted\n"})
     for skill in pinned_skills():
         root = "{}-{}".format(skill["repo"].split("/")[1], skill["version"])
         page = "---\nname: {name}\nversion: \"{version}\"\ndescription: planted\n---\n".format(**skill)
@@ -553,6 +560,17 @@ def plant(archives, cache):
     folder.mkdir(parents=True, exist_ok=True)
     for url, data in archives.items():
         (folder / hashlib.sha256(url.encode()).hexdigest()).write_bytes(data)
+
+
+def own_pins(text, archives):
+    """TEXT, a .chezmoidata.yaml, with each pin's sum that of the archive planted for it. Versions stay."""
+    for url, data in archives.items():
+        version = re.search(r"/archive/(?:refs/tags/v)?(.+)\.tar\.gz$", url)[1]
+        repo = "/".join(url.split("/")[3:5])
+        text, count = re.subn(r'(    repo: {}\n    (?:commit|version): "{}"\n    sha256: )"[0-9a-f]{{64}}"'.format(
+            re.escape(repo), re.escape(version)), r'\g<1>"{}"'.format(hashlib.sha256(data).hexdigest()), text)
+        assert count == 1, "no pin with a sha256 for " + url
+    return text
 
 
 # --- what changed, and what must not ----------------------------------------------------------------------
@@ -716,6 +734,12 @@ class Applied:
         self.real_before = outside_state(real_home(), options.by_hand, sys.platform)
         self.steps = {}
         source = clone_base(scratch)
+        self.archives = {} if options.download else planted_archives()
+        pins = source / ".chezmoidata.yaml"
+        pins.write_text(own_pins(pins.read_text(), self.archives))
+        scratch.must("git", "-C", str(source), "-c", "user.name=Scratch", "-c", "user.email=scratch@example.invalid",
+                     "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty",
+                     "-am", "the test's own pins")
         overlay = ""
         if layered and options.overlay:
             overlay = options.overlay
@@ -725,7 +749,6 @@ class Applied:
             if spoil:
                 spoil(scratch, Path(overlay))
         self.address = options.overlay if layered else None    # a real layer's: kept out of the output
-        self.archives = {} if options.download else planted_archives()
         plant(self.archives, home / ".cache" / "chezmoi")
 
         # The README's one command for a fresh machine: chezmoi runs the apply, and its hooks, from init.
@@ -1544,8 +1567,8 @@ def test_one_switch_leaves_out_the_made_up_layers_tests(monkeypatch, capsys, on,
 def test_an_archive_is_planted_for_every_external(tmp_path):
     archives = planted_archives()
     template = (ROOT / ".chezmoiexternal.toml.tmpl").read_text()
-    assert len(re.findall(r"^\s*url = ", template, re.M)) == 3 + 2  # three archives, one skill entry twice
-    assert len(archives) == 3 + len(pinned_skills())
+    assert len(re.findall(r'^\[".*"\]$', template, re.M)) == 3 + 2  # three archives, one skill entry twice
+    assert len(archives) == 3 + len(pinned_skills()) == (ROOT / ".chezmoidata.yaml").read_text().count("\n    sha256: ")
     plant(archives, tmp_path)
     for url, data in archives.items():
         assert (tmp_path / "external" / hashlib.sha256(url.encode()).hexdigest()).read_bytes() == data

@@ -73,8 +73,9 @@ The chezmoi features this setup depends on:
 2. `run_` scripts before and after an apply. The tests and the service reloads hook in there.
 3. `modify_` scripts, which merge into a file an app also writes, like Claude Code's
    `settings.json`.
-4. Externals fetched as pinned archives (oh-my-zsh, the tmux plugin manager). Archives and not git
-   clones, so a failed fetch or a git URL rewrite can't break an apply halfway through.
+4. Externals fetched as archives (oh-my-zsh, the tmux plugin manager, a skill), each pinned to one version
+   and its SHA-256. chezmoi installs from a cache folder, and without a checksum it installs whatever
+   stands there. Archives and not git clones, so a git URL rewrite can't make a fetch need a key.
 5. A second instance with its own source, config and state. That's the private layer (next section).
 
 What it costs: chezmoi copies files into place, so I edit the source and apply. An edit to a

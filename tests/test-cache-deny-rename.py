@@ -129,6 +129,23 @@ def test_a_rename_above_the_read_only_folder(tmp_path, levels):
     assert sorted(os.listdir(denied)) == ["new"] and sorted(os.listdir(moved)) == ["old"]
 
 
+def test_the_read_only_folder_itself_refuses_a_rename(tmp_path):
+    """Why the deny for chezmoi's downloads names ~/.cache/chezmoi and not the folder `external` in it: the
+    folder above that one is ~/.cache, the session's own mount, so nothing between the two can be renamed."""
+    bwrap = shutil.which("bwrap")
+    reason = skip_reason(sys.platform, bwrap)
+    if reason:
+        pytest.skip(reason)
+    cache = tmp_path / "cache"
+    denied = cache / "chezmoi"
+    (denied / "external").mkdir(parents=True)
+    for above in (denied, cache):
+        done = attempt(denied, above, [bwrap, "--die-with-parent", "--ro-bind", "/", "/", "--bind", str(cache), str(cache),
+                                       "--ro-bind", str(denied), str(denied), "--"])
+        assert done["control"] == "EROFS" and done["rename"] in ("EBUSY", "EROFS"), (str(above), done)
+    assert sorted(os.listdir(denied)) == ["external"]
+
+
 # The cases below run everywhere: they hold the logic above where bwrap can't start.
 
 def outcome(control="EROFS", rename="ok", write="ok"):
