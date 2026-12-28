@@ -744,6 +744,131 @@ def test_a_path_added_or_dropped_in_the_second_run_is_refused(rig, name, args):
     assert runs(rig) == 2 and "index paths:" in rig.out and name in rig.out.split("index paths:")[1]
 
 
+def at_listing(rig, n, script):
+    """Run the tool with a git that does this first at the n-th listing of the index, so at a fixed
+    point between two runs. $PPID is the tool there."""
+    shim = rig.tmp / "shim"
+    shim.mkdir()
+    (shim / "git").write_text(f"""#!/bin/sh
+if [ "$1" = ls-files ]; then
+  echo x >> "{rig.tmp}/listings"
+  [ "$(grep -c x "{rig.tmp}/listings")" != {n} ] || {{ {script}; }}
+fi
+exec "{REAL_GIT}" "$@"
+""")
+    (shim / "git").chmod(0o755)
+    rig.env["PATH"] = f"{shim}:{rig.env['PATH']}"
+
+
+def test_a_signal_between_the_runs_starts_no_second_run(rig):
+    seed(rig, "c.txt").write_text(TEN + "mine\n")
+    at_listing(rig, 2, "kill -TERM $PPID")
+    with meanwhile(rig, {1: stage(rig, "b.txt", "b\ntheirs\n")}):
+        assert rig.direct() == 1
+    assert runs(rig) == 1 and "second run passed" not in rig.out
+    assert (rig.repo / "c.txt").read_text() == TEN + "mine\n" and kept(rig) == []
+
+
+def test_a_signal_in_a_second_run_with_no_unstaged_edit_left_ends_there(rig):
+    # The first run had an edit to put back, so a signal is held from then on. Another session has
+    # dropped the edit before the second run.
+    seed(rig, "c.txt").write_text(TEN + "mine\n")
+    at_listing(rig, 2, f'"{REAL_GIT}" checkout -q -- c.txt')
+    with meanwhile(rig, {1: stage(rig, "b.txt", "b\ntheirs\n")}, judge='[ $n = 1 ] || kill -TERM $PPID'):
+        assert rig.direct() == 1
+    assert runs(rig) == 2 and "second run passed" not in rig.out
+
+
+def test_a_signal_in_a_second_run_in_a_merge_ends_there(rig):
+    # As above, and another session has started a merge meanwhile.
+    seed(rig, "c.txt").write_text(TEN + "mine\n")
+    head = rig.git("rev-parse", "HEAD").stdout
+    act = both(stage(rig, "b.txt", "b\ntheirs\n"), lambda: (rig.repo / ".git" / "MERGE_HEAD").write_text(head))
+    with meanwhile(rig, {1: act}, judge='[ $n = 1 ] || kill -TERM $PPID'):
+        assert rig.direct() == 1
+    assert runs(rig) == 2 and "this is a merge" in rig.out and "second run passed" not in rig.out
+    assert (rig.repo / "c.txt").read_text() == TEN + "mine\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write into a directory with no write bit")
+def test_edits_that_cannot_go_back_after_the_second_run_are_refused(rig):
+    seed(rig, "c.txt").write_text(TEN + "mine\n")
+    judge = '[ $n = 1 ] || { echo rewritten >> c.txt; chmod a-w .; }'
+    try:
+        with meanwhile(rig, {1: stage(rig, "b.txt", "b\ntheirs\n")}, judge=judge):
+            rc = rig.direct()
+    finally:
+        rig.repo.chmod(0o755)
+    assert rc == 1 and runs(rig) == 2, rig.out
+    assert "COULD NOT BE PUT BACK" in rig.out and "second run passed" not in rig.out
+    [ref] = kept(rig)
+    assert "+mine" in blob(rig, ref, "unstaged.patch")
+
+
+def test_a_merge_is_seen_from_a_subfolder(rig):
+    seed(rig, "sub/c.txt").write_text(TEN + "mine\n")
+    (rig.repo / ".git" / "MERGE_HEAD").write_text(rig.git("rev-parse", "HEAD").stdout)
+    rig.gate(f'cp sub/c.txt "{rig.tmp}/seen"')
+    r = subprocess.run(["git-staged-run", "sh", str(rig.gate_path)], cwd=rig.repo / "sub", env=rig.env)
+    assert r.returncode == 0 and (rig.tmp / "seen").read_text() == TEN + "mine\n"
+
+
+@pytest.mark.parametrize("text, ok", [("b\ntheirs\n", True), ("b\nFAULT\n", False)], ids=["good", "fault"])
+def test_in_a_merge_the_message_says_the_working_tree_is_judged(rig, text, ok):
+    (rig.repo / ".git" / "MERGE_HEAD").write_text(rig.git("rev-parse", "HEAD").stdout)
+    with meanwhile(rig, {1: stage(rig, "b.txt", text)}):
+        assert (rig.direct() == 0) == ok
+    said = " ".join(rig.out.split())
+    assert runs(rig) == 2 and "Running once more, on the working tree as it is, because this is a merge." in said
+    assert "staged now" not in said and "aside" not in said
+    assert ok or "as they are on disk now" in said
+
+
+def test_outside_a_merge_the_message_says_what_is_staged_is_judged(rig):
+    with meanwhile(rig, {1: stage(rig, "b.txt", "b\nFAULT\n")}):
+        assert rig.direct() == 7
+    said = " ".join(rig.out.split())
+    assert "Running once more, on what is staged now." in said and "as they are staged now" in said
+    assert "merge" not in said
+
+
+def test_the_last_line_says_whose_run_passed(rig):
+    with meanwhile(rig, {1: stage(rig, "b.txt", "b\ntheirs\n")}):
+        assert rig.direct() == 0
+    assert f"the second run passed: `sh {rig.gate_path}`"[:90] in rig.out
+    assert "A hook that ran before it has not judged the files named above" in rig.out
+
+
+def test_a_file_the_gate_writes_again_on_every_run_is_no_conflict(rig):
+    c = seed(rig, "c.txt")
+    rig.gate("echo written >> c.txt; grep -q formatted a.txt || echo formatted >> a.txt; git add a.txt")
+    assert rig.commit() == 0 and "the second run passed" in rig.out, rig.out
+    assert c.read_text() == TEN + "written\n"
+    assert kept(rig) == [] and "conflicted" not in rig.out
+
+
+def test_the_same_text_with_another_mode_is_still_a_conflict(rig):
+    c = seed(rig, "c.txt")
+    c.write_text(TEN + "mine\n")
+    rig.gate("echo mine >> c.txt; chmod +x c.txt")
+    assert rig.direct() == 0 and "conflicted" in rig.out, rig.out
+    assert c.read_text() == TEN + "mine\n" and not os.access(c, os.X_OK)
+    [ref] = kept(rig)
+    assert "new mode 100755" in blob(rig, ref, "rewrite.patch")
+
+
+def test_help_names_the_rule_for_a_gate_and_what_the_tool_cannot_see(rig):
+    out = " ".join(subprocess.run(["git-staged-run", "--help"], env=rig.env, capture_output=True,
+                                  text=True).stdout.split())
+    assert "Run again on its own result, a gate must change nothing." in out
+    assert "reads the staged diff, or that a file was moved" in out
+    assert "In a merge nothing is set aside" in out
+    unseen = out.split("WHAT THIS CANNOT SEE.")[1].split("THE COPY.")[0]
+    for text in ("the hooks that ran before it, such as a secret scan", "--skip-worktree", "--assume-unchanged",
+                 "before the command reads that file"):
+        assert text in unseen
+
+
 def test_help_says_when_the_command_runs_again(rig):
     out = " ".join(subprocess.run(["git-staged-run", "--help"], env=rig.env, capture_output=True,
                                   text=True).stdout.split())
@@ -885,6 +1010,17 @@ def test_fingerprint_before_the_gate_unreadable_refuses_without_running_it(rig):
     rig.gate("exit 0")
     assert rig.shim_commit(1) != 0 and not rig.committed and not rig.ran.exists()
     assert "before the gate" in rig.out
+
+
+@pytest.mark.parametrize("n", [1, 2], ids=["before", "after"])
+@pytest.mark.parametrize("change", [r"s/\tflags: .*//", r"s/^  //", r"s/flags: /flags: 0x/", r"/^  /d"],
+                         ids=["no flags field", "not indented", "flags in another form", "no lines of its own"])
+def test_a_listing_the_tool_does_not_know_is_refused_in_plain_words(rig, change, n):
+    rig.gate("exit 0")
+    at_listing(rig, n, f'"{REAL_GIT}" "$@" | sed "{change}"; exit 0')
+    assert rig.direct() == 1 and rig.ran.exists() == (n == 2), rig.out
+    assert "printed something this tool does not know" in rig.out and "Traceback" not in rig.out
+    assert "could not take the repository fingerprint " + ("before" if n == 1 else "after") in rig.out
 
 
 if __name__ == "__main__":

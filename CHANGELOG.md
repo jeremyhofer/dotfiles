@@ -37,8 +37,14 @@ Entries are newest first.
   `git add`. Before, such a change went into the commit unjudged.
 - The terminal names each file that changed, and says that it is now part of the commit. The commit is
   refused if the second run fails, or if what is staged changes again during it. The message says which.
-- **A gate that stages a fix must leave a fixed file alone.** One that stages something new on every
-  run, such as a timestamp, is now refused each time. A formatter is not affected.
+- **Run again on its own result, a gate must change nothing.** Check each gate of yours that stages a
+  fix. A formatter that leaves a formatted file alone is not affected. A gate that stages something new
+  on every run, such as a timestamp, is now refused each time.
+- **A less plain case: a gate that reads the staged diff, or that a file was moved.** Both are still
+  there in the second run, so it can repeat its fix on text that is already fixed, and get it wrong. It
+  has to look at the file's present text first.
+- Only that gate runs again. A hook that ran before it, such as a secret scan, does not judge what was
+  staged meanwhile. `git-staged-run --help` lists what else the tool cannot see.
 - A path added to the index, or dropped from it, is still refused at once.
 
 ## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)

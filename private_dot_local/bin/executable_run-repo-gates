@@ -137,7 +137,7 @@ fi
 # commit is made from the index, so a staged file with further edits on disk would be judged in the
 # wrong version. git-staged-run sets the unstaged edits aside for the gate's run and puts them back
 # (its header has the measured case and the recovery rules). When what is staged changes during the
-# run, it runs the gate a second time, so a gate that stages its fix must leave a fixed file alone.
+# run, it runs the gate a second time: run again on its own result, a gate must change nothing.
 # It is a sibling of this script, or on PATH; without it the gate is refused rather than run on the
 # wrong version.
 if [ "$event" = pre-commit ]; then
