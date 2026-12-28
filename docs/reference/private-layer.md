@@ -637,7 +637,8 @@ subscription with `claude-usage-override set`; a private layer supplies nothing 
 Some base skills end by pointing at a fragment with this domain's specifics (its hosts, layout,
 incidents). Currently: `brew-and-brewfiles`, `canonical-takeover`, `claude-config-layers`,
 `cross-platform-tooling`, `dotfiles-layout-and-bootstrap`, `dotfiles-update`, `fault-isolation`,
-`fleet-messaging`, `naming-build-tasks`, `overlay-doctor`, `parking-and-handoff`,
+`fleet-messaging`, `handing-over-work`, `naming-build-tasks`, `overlay-doctor`,
+`parking-and-handoff`,
 `register-standard`, `seam-review`, `spellcheck-standard`, `vetting-tooling`, `visual-baselines`,
 `working-in-worktrees`. A missing
 fragment means the generic skill stands alone. Write it as plain

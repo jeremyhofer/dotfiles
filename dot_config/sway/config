@@ -144,9 +144,9 @@ input type:touchpad {
     # that stacking bug came from.
     bindsym $mod+Ctrl+l exec loginctl lock-session
 
-    # Brightness (light writes sysfs, so it works under Wayland). --locked = also on the lock screen.
-    bindsym --locked XF86MonBrightnessDown exec light -U 5
-    bindsym --locked XF86MonBrightnessUp exec light -A 5
+    # Brightness (brightnessctl writes sysfs where the user may, else asks logind). --locked = also on the lock screen.
+    bindsym --locked XF86MonBrightnessDown exec brightnessctl --class=backlight set 5%-
+    bindsym --locked XF86MonBrightnessUp exec brightnessctl --class=backlight set +5%
 
     # Screenshots — grim + slurp (Wayland equivalents of i3's maim + slop) + swappy (annotate).
     # Human-readable timestamps. Save to disk OR copy to clipboard (clipboard = paste into chats/AI). mako notifies.

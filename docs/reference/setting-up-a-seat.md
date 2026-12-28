@@ -82,7 +82,7 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
 
 | The lines say | Key |
 | --- | --- |
-| its role | `canonicalRole`: `director`, `program-manager`, `project`, `builder` or `independent` |
+| its role | `canonicalRole`: `director`, `program-manager`, `project`, `builder`, `assistant` or `independent` |
 | its program manager | `canonicalManager`: another declared seat |
 | the repositories it may write | `canonicalWrites`: project names of the record, one seat each |
 | the data folders it looks after | `canonicalData`: directories, one seat each, none of them a live-data path or inside one |
@@ -94,6 +94,12 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
 duties file, if it declares one. Once any seat of the record has a role,
 every seat needs one, and a launch of a seat without one is refused. The director's line 5 names the repository
 that holds its launch directory, with the text of `canonicalOwnFiles`. Its approvals come from its duties file.
+An `assistant` seat is one whose owner drives its project. Its lines say that Jeremy makes the creative work. The
+seat builds the tooling and does the other work. It builds creative work only where he tells it to. Jeremy
+alone orders its work. The director may set its standards, and may refresh, start or stop it, but never orders what
+it builds. It needs `canonicalWrites`, may have `canonicalData`, and has no `canonicalManager`: a launch with one is
+refused, and `fleet-decl --check` reports `[canonicalManager-role]`. Its lines are its own text, as the director's are,
+so the shared lines 5 to 7 are not added. The record still needs one director, which line 5 names.
 `fleet-canonicals list` shows the roles, and the launcher's `--help` names the file it writes.
 
 ## A builder seat's lines, filled in

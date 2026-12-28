@@ -5889,13 +5889,13 @@ def prepare_context(name: str):
 
 # ---- the lines a seat loads: its role's text, filled in from the fleet record ----
 # THE TEXT is a data file, seat-lines.md, deployed beside this tool's other shared data (FLEET_SEAT_LINES
-# names another): `@@ <role>` starts each role's lines 1 to 4 (the director's whole text), `@@ shared` is
-# lines 5 to 7 that every role but the director adds. Each `<...>` in it is filled from the fleet record,
+# names another): `@@ <role>` starts each role's lines 1 to 4 (the whole text of the director and of the
+# assistant, whose lines 5 to 7 are its own), `@@ shared` is lines 5 to 7 that every other role adds. Each `<...>` in it is filled from the fleet record,
 # and a launch is refused rather than start a seat whose text still holds one. THE RULE FOR WHEN IT
 # APPLIES: a record in which no seat has a canonicalRole behaves as it always did; in a record where any
 # seat has one, every seat needs one (`independent` is the role of a seat that loads none of these lines).
 
-SEAT_ROLES = ("director", "program-manager", "project", "builder", "independent")
+SEAT_ROLES = ("director", "program-manager", "project", "builder", "assistant", "independent")
 
 
 def seat_lines_file() -> str:
@@ -5998,9 +5998,10 @@ def fill_seat_lines(name: str, role: str, tab):
     tpl, why = seat_lines_template()
     if why:
         return None, why
-    if role not in tpl or (role != "director" and "shared" not in tpl):
+    standalone = role in ("director", "assistant")
+    if role not in tpl or (not standalone and "shared" not in tpl):
         return None, "the seat lines text %s has no section for the %s role" % (seat_lines_file(), role)
-    text = tpl[role] if role == "director" else tpl[role] + "\n" + tpl["shared"]
+    text = tpl[role] if standalone else tpl[role] + "\n" + tpl["shared"]
     subs = [("`<seat>`", "`%s`" % name)]
     directors = sorted(s for s, r in tab.role.items() if r == "director")
     if len(directors) != 1:
@@ -6025,6 +6026,8 @@ def fill_seat_lines(name: str, role: str, tab):
             return None, seat_lines_refusal(name, "canonicalWrites", "is not declared in the fleet record, and its %s lines need it" % role)
         subs.append(("`<its repositories>`", and_list(["`%s`" % w for w in writes])))
         manager = tab.manager.get(name)
+        if role == "assistant" and manager is not None:
+            return None, seat_lines_refusal(name, "canonicalManager", "is declared, and an assistant seat is not managed")
         if manager is not None and manager not in tab.project:
             return None, seat_lines_refusal(name, "canonicalManager", "names %s, which is not a seat of the fleet record" % manager)
         if role == "builder" and manager is None:
@@ -6032,7 +6035,7 @@ def fill_seat_lines(name: str, role: str, tab):
         subs += [("`<Jeremy and the director, or those two and the program manager>`",
                   "Jeremy, the director and `%s`" % manager if manager else "Jeremy and the director"),
                  ("`<the director, or the program manager>`", "`%s`" % manager if manager else "the director")]
-        if role in ("project", "builder"):
+        if role in ("project", "builder", "assistant"):
             data, why = seat_items(name, "canonicalData")
             if why:
                 return None, why
@@ -6048,7 +6051,7 @@ def fill_seat_lines(name: str, role: str, tab):
                 return None, seat_lines_refusal(name, "canonicalManager", "is named by no builder seat, and the program "
                                                 "manager lines need one to name")
             subs.append(("`<its builder seats>`", and_list(["`%s`" % b for b in builders])))
-        if role == "project":
+        if role in ("project", "assistant"):
             subs.append(("`<project>`", "`%s`" % tab.project[name]))
         if role == "builder":
             subs.append(("`<program manager>`", "`%s`" % manager))
