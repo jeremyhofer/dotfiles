@@ -13,6 +13,7 @@ marker only writes a file inside the fixture. A case with a hook or a filter is 
 so it also runs `update` with the hold taken out, which shows that the private git folder alone runs
 nothing. OLD_BIN names a folder with another copy of the tools, under their source names, to see the
 cases fail there."""
+import fcntl
 import hashlib
 import http.server
 import importlib.machinery
@@ -1715,6 +1716,28 @@ class Killed(Fixture):
         # The request runner stops a run that takes too long by its whole process group.
         os.killpg(p.pid, signal.SIGKILL) if group else p.kill()
         p.wait()
+        if group:
+            self.wait_until_let_go()
+
+    def wait_until_let_go(self, limit=20):
+        """Waits until no process of the killed run holds a private folder, by the lock that sweep() takes.
+        wait() covers only the run itself: the rest of its group may still be ending, with the descriptor
+        open, and sweep() rightly keeps such a folder."""
+        end = time.monotonic() + limit
+        for name in os.listdir(self.state):
+            fd = os.open(os.path.join(self.state, name), os.O_RDONLY)
+            try:
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() > end:
+                            self.fail("waited %s s for the killed run's last process to let go of %s: it still "
+                                      "cannot be locked exclusively, as sweep() locks it" % (limit, name))
+                        time.sleep(0.05)
+            finally:
+                os.close(fd)
 
     def test_during_the_fetch(self):
         slow = self.slow()
