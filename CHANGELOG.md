@@ -30,6 +30,14 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (the brightness keys run `brightnessctl`; ACTION before the apply)
+
+**ACTION:** the sway and i3 brightness keys now run `brightnessctl` in place of `light`.
+
+1. Install `brightnessctl` before the apply. Without it, the keys do nothing.
+2. Reload the window manager after the apply.
+3. Then `light` may be removed.
+
 ## 2026-12-27 (`handing-over-work` reads a domain fragment; nothing to do)
 
 Nothing to do. Skill `handing-over-work` now leaves out of the human's steps what is always so on their
