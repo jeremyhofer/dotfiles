@@ -25,7 +25,9 @@ These stubs are optional. Keep one, or delete it with everything on its line:
 - `dot_dotlocal/skill-externals.yaml` and `run_onchange_after_sync-skill-externals.sh.tmpl`: skills
   installed from this domain's own repositories.
 - `dot_dotlocal/claude/executable_settings-declared` and
-  `run_onchange_after_merge-claude-settings.sh.tmpl`: this domain's Claude Code settings.
+  `run_onchange_after_merge-claude-settings.sh.tmpl`: this domain's Claude Code settings. The doctor's
+  checks login-files and sending-and-running read the denies there, so a layer without them leaves both
+  out in `CHECKS-LEFT-OUT`.
 - `dot_dotlocal/claude/CLAUDE.md`: this domain's own rules for every Claude Code session.
 - `dot_dotlocal/claude/seats/` and `dot_config/fleet-canonicals/`: only for long-running seats.
 - `private_dot_local/bin/executable_ensure-keys`: it loads the commit-signing key. It is required
@@ -50,6 +52,46 @@ gate for this repository, and `dot-githooks-pre-commit.example`. That one is a t
 `.githooks/pre-commit` that refuses a commit leaving an input without its trigger (`overlay-doctor --triggers`). Adopt
 them by hand where the machine allows it. Which trigger each input needs: the base's `docs/reference/private-layer.md`, "Triggers".
 
+Two files at the root are for the doctor and don't deploy. `LEAK-EXAMPLES` holds made-up lines that the
+leak patterns must catch or let pass. `CHECKS-LEFT-OUT` names what this layer leaves out on purpose, with a
+reason: one of the doctor's four checks, or one entry of its two lists. The base's `docs/reference/private-layer.md`, "The checks every
+layer gets", describes the four.
+
+## What a login deny stops
+
+`dot_dotlocal/claude/executable_settings-declared` denies sessions each place where a common program keeps a
+login. In a sandboxed command that program acts as logged out, or fails. It also loses the settings in the
+same file. This follows from what each file holds; not every program was tried.
+
+- `gh` and `glab`: no call to the Git host as you.
+- npm and Yarn: no private package, and no registry or proxy that `~/.npmrc` or `~/.yarnrc.yml` sets.
+- Docker and Podman: no pull or push that needs a login. Docker loses its contexts too.
+- `kubectl`: no cluster.
+- Maven: no server login, mirror or proxy that `~/.m2/settings.xml` sets.
+- Terraform: no registry login, and no provider mirror that `~/.terraformrc` sets.
+- Git over HTTPS and curl: no login from `~/.git-credentials` or `~/.netrc`.
+- `aws`, `gcloud`, `az` and the other cloud tools: logged out.
+- Claude Code and `ant`, Anthropic's command line tool: see below.
+
+Anthropic's [authentication page](https://code.claude.com/docs/en/authentication) names these two places:
+
+- Claude Code's login is in `~/.claude/.credentials.json` on Linux. On macOS it is in the Keychain, or in that file
+  when the Keychain rejects the write. `CLAUDE_CONFIG_DIR` moves the file.
+- Anthropic profiles, with OAuth tokens, are in `~/.config/anthropic/` by default, on Linux and macOS.
+
+The rest is inferred, also that `ant` reads those profiles:
+
+- A `claude` or `ant` command that a session runs finds no login or profile in these two places.
+- A login from an environment variable or the Keychain still works.
+- The session's own Claude Code keeps its login.
+
+Where a session needs one of them, leave that place out:
+
+1. Delete its `denyRead` line and its `Read(...)` lines from the fragment.
+2. Add a line to `CHECKS-LEFT-OUT`: `login-files ~/.npmrc`, a tab, the reason.
+
+Every session can then read that login. The doctor prints the line each time.
+
 ## Setting up
 
 Run both commands from the base checkout.
@@ -69,11 +111,13 @@ Run both commands from the base checkout.
 After a `MISSING` or `PLACEHOLDER` line: edit the layer, commit, and apply again in that order. The
 last command fails while the Claude settings lack what the layer's fragment declares.
 
-## Optional: the leak-guard
+## The leak-guard
 
 The base wires `~/.local/bin/leak-guard` into every commit and push, and it passes everything until
-this domain says what to keep out. It is deliberately not scaffolded: a placeholder pattern would
-start refusing commits. To turn it on, add to the overlay's `dot_dotlocal/`:
+this domain says what to keep out. The first two files below are stubs in `dot_dotlocal/`, and the doctor
+fails until each has a pattern of this domain's own. Keep both or neither: with only one of them, the guard
+refuses every commit in a strict repository. A domain with nothing to keep out deletes both, and
+says so in `CHECKS-LEFT-OUT` (`leak-patterns`). The last two are yours to add:
 
 - `git-leak-markers`: one extended regex on the first non-comment line. Identifiers that must stay
   in this domain's notes repository (its program ids, paths into that repository). Blocked in every

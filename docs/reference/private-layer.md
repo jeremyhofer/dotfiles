@@ -1176,8 +1176,9 @@ are what make a broad allowance visible; review the file as you would the code i
 `leak-guard` runs on every commit and push and passes everything until the domain says what to keep
 out. Its four files under `~/.dotlocal/` (`git-leak-markers`, `git-leak-sensitive`,
 `git-leak-policy`, `git-leak-allow`) are described in the
-[skeleton README](../../overlay-skeleton/README.md#optional-the-leak-guard); they are not stubbed,
-because a placeholder pattern would start refusing commits. In short:
+[skeleton README](../../overlay-skeleton/README.md#the-leak-guard). The skeleton has stubs for the first
+two, and `overlay-doctor` fails a layer that has no pattern (check `leak-patterns`, under
+[The checks every layer gets](#the-checks-every-layer-gets)). In short:
 
 - **Markers** are identifiers that belong only in the domain's notes repository: its program ids
   (a register entry such as `ABC-0012`) and paths into that repository. Blocked everywhere except
@@ -1194,7 +1195,8 @@ unchanged. A changed line counts as added, so do not list a name the public repo
 carries. With no list, the guard says nothing about names.
 
 Each pattern file holds ONE extended regex on its first non-comment line; put alternatives in it
-with `|`. Test a pattern before relying on it:
+with `|`. Write made-up lines for it in the layer's `LEAK-EXAMPLES`, which `overlay-doctor` runs through
+the real guard. To try one line by hand:
 
 ```sh
 printf 'a line that mentions build.internal.example.com\n' \
@@ -1785,6 +1787,7 @@ applying.
 | Check | Run | Tells you |
 | --- | --- | --- |
 | `setup/overlay-doctor` | from the base checkout, after changing either layer | required private pieces present and filled, the trigger for every input the layer ships (Tier T), every private file has a recorded reason, no file owned by both layers, the manifest's schema |
+| the same run, its four checks | from the base checkout, after changing the leak patterns, the Claude settings fragment or a base update | the leak patterns work, no deny is lost in the merge, and no listed login place or way to send is open ([below](#the-checks-every-layer-gets)) |
 | `setup/overlay-doctor --triggers` | on every commit to the layer, where it opts in (above) | Tier T alone, from the source: each input the layer ships has a trigger that hashes it (exit 1 if not) |
 | `setup/skill-page-check <checkout>` | from the layer's commit hook or a test | each skill page is within its limit, and the list only shrinks |
 | `setup/overlay-doctor --machine` | on a machine | git, tools and Claude Code on that machine |
@@ -1794,6 +1797,106 @@ applying.
 | `claude-trust-check` | on a new machine, before launching background sessions | which manifest directories still need Claude Code's workspace-trust prompt accepted (exit 3: state unknown) |
 | `hook-doctor check` | after configuring the guard | each configured git hook is live, and the guard refuses a planted marker |
 | `chezmoi diff`, `chezmoi-overlay diff` | before applying | what an apply would change |
+
+### The checks every layer gets
+
+**The rule.** A check that any private layer needs lives in the base, and the skeleton brings the files that
+it reads. The layer holds only its own content: its patterns, its paths, its names. A check of one domain's
+own content stays in that domain's layer.
+
+`setup/overlay-doctor` makes four such checks. Each one fails the run:
+
+| Check | Fails when | Reads in the layer |
+| --- | --- | --- |
+| `leak-patterns` | one of the two pattern files holds no pattern, or more than one line of it. A pattern catches no line of `LEAK-EXAMPLES`. The real `leak-guard` judges a made-up line otherwise than the layer says | `dot_dotlocal/git-leak-markers`, `git-leak-sensitive`, `git-leak-allow`; `LEAK-EXAMPLES` |
+| `settings-merge` | the settings fragment can't be used, or a deny of the base or the fragment is missing after the base's real merge | `dot_dotlocal/claude/settings-declared` |
+| `login-files` | a place listed in the base's `setup/login-places` exists on this machine, and the merged settings don't deny it, or open it again. They don't keep commands in the sandbox | the same fragment |
+| `sending-and-running` | a deny listed in the base's `setup/outside-denies` is not in the merged settings | the same fragment |
+
+- They read the two source trees, and render with this machine's chezmoi data.
+- The merge starts from an empty settings file. So the checks judge what the two layers declare, not what this
+  machine ends up with.
+- **Four things they don't read,** and a `NOT READ` line of the doctor says so:
+  - The live `~/.claude/settings.json`: the real merge keeps what stands there, such as an `allowRead` that
+    opens a login place again;
+  - managed settings, which can cancel the layer's denies: with `allowManagedPermissionRulesOnly`, only the
+    managed permission rules count;
+  - a project's own settings, `.claude/settings.json` and `.claude/settings.local.json`;
+  - a seat's launch settings. A project's or a seat's settings can add an `allowRead`.
+- **The checks write in the scratch folder only, but they run the layer's settings fragment,** as an apply does:
+  - its `$HOME` is an empty scratch folder, so a file that it reads there is missing;
+  - a path that it prints under `$HOME` counts as one under the real home;
+  - `yq`, `jq`, `git`, `bash` or `grep` gets the real home where a mise shim starts it;
+  - what the fragment writes at a full path is written.
+- **`LEAK-EXAMPLES`**, at the layer's root: one line each, `catch` or `pass`, a tab, a made-up line. It needs
+  at least one of each, and a `catch` line for each of the two patterns. Put `[+]` inside a term, and the
+  doctor takes it out before the run. Without it, `leak-guard` refuses the commit of this file in a strict
+  repository. The doctor names a line that goes the wrong way by its number, and never prints its text.
+- **The two lists** are to copy. The base denies none of it itself, since the layer decides.
+- **What counts as a login deny.** A place needs two entries. For commands: the path, or a folder above it, in
+  `sandbox.filesystem.denyRead`. For the file tools: a `Read(...)` rule in `permissions.deny`. A folder needs
+  `Read(~/x)` and `Read(~/x/**)`; one `/**` rule on a folder above covers both. A rule with another `*` in it
+  isn't counted. An entry for a file that ends in `/` or `/**` isn't counted either, in both lists.
+- **How a path in the sandbox's lists is read:** a relative one starts at `~/.claude`. The doctor follows each
+  `..` and each link. So a deny of a folder doesn't count for a file that a link in it leads out to.
+- **Case:** on macOS an `allowRead` is compared without regard to case, since the file system there ignores it by
+  default. A deny in another case than the list's isn't counted, on both systems.
+- **Write `~/` or `//` in a `Read(...)` rule.** `Read(/home/x/...)` isn't counted, since one slash there doesn't
+  start an absolute path. In the sandbox's lists one slash is right. For `Read(/.credentials.json)`, write
+  `Read(~/.claude/.credentials.json)`.
+- The doctor asks only whether a login place exists. It opens and lists none.
+- **What cancels a login deny** is red too:
+  - an `allowRead` entry on the place, inside it, or on any folder above it, such as `~`;
+  - an `allowRead` pattern that can reach one of these three. In doubt it can;
+  - any `allowRead` entry with a backslash, whatever it names;
+  - `sandbox.enabled` that is anything but `true`, or `sandbox.filesystem.disabled`;
+  - `sandbox.excludedCommands` with a `*` alone.
+- **Any other `excludedCommands` entry is `NOT CHECKED`.** Those commands run outside the sandbox, where no
+  `denyRead` holds, so `cat *` there opens every login. The doctor names them, and its last line says that
+  this part was not checked. Read the list yourself.
+- **`sandbox.allowUnsandboxedCommands` is `NOT CHECKED` too, unless it is `false`.** A session may then ask to run
+  a command outside the sandbox. The skeleton doesn't declare it, so a new layer gets this line. Declare `false` to
+  close that way.
+- **Three reds that a sound layer can get,** and what to write instead:
+  - `~/.claude/*` in `allowRead` opens the login file there, also beside an exact deny. Name each path that a
+    command needs, such as `~/.claude/skills`.
+  - A folder above a login place in `allowRead`, such as `~/.config`: name the folders inside it that a command needs.
+  - `sandbox.enabled` missing, because another settings file turns the sandbox on: declare `true` in the fragment
+    too. It can't be left out alone. A layer without a sandbox leaves out the whole of `login-files`.
+- **The doctor is stricter than `sandbox-lock status`** about an `allowRead`. `sandbox-lock` passes over a relative
+  path, a pattern other than `/*` or `/**` at the end, and a path inside a place.
+- **What it still misses:**
+  - A link that a pattern matches isn't followed. With `~/l*` in `allowRead` and a link `~/lnk` to a login place, the
+    doctor says nothing.
+  - A `Read(...)` rule is compared as written. Where a login file is a link, the doctor doesn't ask for a `Read`
+    deny of the file that it leads to. Add that deny in the layer.
+  - Not known: whether Claude Code reads a `..` after a link as the doctor does, from the folder that the link leads to.
+- **A login deny stops its program** in a sandboxed command: `gh`, npm, Docker and `kubectl` act as logged out,
+  or fail. What each one loses, and how to leave one out with a reason:
+  [the skeleton's README](../../overlay-skeleton/README.md#what-a-login-deny-stops).
+- **A rule with a `*` isn't enough,** for any listed deny: `Remote*` doesn't count for `RemoteTrigger`. Nobody
+  has yet seen such a pattern refuse a call. So for each listed mail or calendar rule the layer has the pattern
+  and the exact name, for each account's server. The doctor always asks for the plain server,
+  `mcp__claude_ai_Gmail`. It takes the others from the layer's own exact rules, and says which it found. It
+  can't know an account that no rule names.
+- **What the lists leave out.** They name default places only, so a login that a variable such as
+  `XDG_CONFIG_HOME` or `CLAUDE_CONFIG_DIR` moves is not looked for. `CLAUDE_CONFIG_DIR` moves Claude Code's own login
+  file. Deny the new place in the layer. The head of `setup/login-places` names the programs left out on
+  purpose, with the reason, and the places that aren't confirmed.
+- **`~/.ssh` and `~/.gnupg` are off the list,** because Git needs files in them: the host list, the public
+  keys and the signing setup. A deny of the whole folder would stop fetches and signed commits. So the layer
+  decides file by file. The check therefore doesn't cover the private keys in those folders: a green
+  `login-files` says nothing about them. Deny them in the layer.
+- **The layer's own repository isn't `strict`.** It holds the private patterns, so `leak-patterns` fails where
+  the fleet record declares it `leakPolicy: strict`. Declare it `internal` or `private`.
+- **`CHECKS-LEFT-OUT`**, at the layer's root, says no: one line each, the check's name, a tab, the reason. The
+  doctor prints that line and doesn't fail for that check. For the last two checks, a line can leave out one
+  entry of the list, and every other entry is still checked: `login-files ~/.npmrc`, a tab, the reason. A line
+  without a reason, with an unknown name, or for an entry that isn't in the list fails the run. A fragment that can't be used fails it while any of the last three checks is wanted.
+- What a check can't look at is named in the run's last line after `NOT CHECKED`, and doesn't fail it. Examples:
+  `chezmoi`, `jq` or `yq` is missing, chezmoi can't render a template, or a pattern file is encrypted.
+- List `LEAK-EXAMPLES` and `CHECKS-LEFT-OUT` in the layer's `.chezmoiignore`, so that they don't deploy. The
+  skeleton's has them.
 
 ### Seeing each point at work
 
