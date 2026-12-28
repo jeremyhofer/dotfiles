@@ -2,7 +2,7 @@
 # its size in bytes, which is its limit until it is cut. The list only shrinks: a line goes when its
 # page is within 14,000 bytes or gone, and a figure comes down when its page gets shorter.
 dot_claude/skills/canonical-takeover/SKILL.md 17187
-dot_claude/skills/claude-config-layers/SKILL.md 14583
+dot_claude/skills/claude-config-layers/SKILL.md 14569
 dot_claude/skills/parking-and-handoff/SKILL.md 17190
 dot_claude/skills/running-the-fleet/SKILL.md 27279
 dot_claude/skills/sandbox-grants/SKILL.md 17094

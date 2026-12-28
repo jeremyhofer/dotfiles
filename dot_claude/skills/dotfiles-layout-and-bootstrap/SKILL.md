@@ -16,6 +16,9 @@ chezmoi diff              # what an apply would change
 chezmoi apply             # base only -- see §2
 ```
 
+A session's file tools are denied the deployed files that start programs, such as `~/.zshrc` and
+`~/.local/bin/`. Read those with the Read tool: a `sed -n` there can be refused.
+
 If a config change "didn't take" or reverted, this is nearly always the cause: it was made to the
 deployed copy.
 

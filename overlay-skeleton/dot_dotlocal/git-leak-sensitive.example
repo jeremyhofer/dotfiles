@@ -1,0 +1,10 @@
+# FIXME(overlay-doctor): put this domain's own terms in the pattern below, then delete this line.
+# Terms that must not reach a public place: internal hostnames, service names, a name that isn't
+# published. leak-guard refuses them in every repository except those the manifest declares `private`,
+# `notes` or `internal`, and at a push to a destination that git-leak-policy doesn't call private.
+# ONE extended regex (`grep -E -i`, case doesn't count), on the first line that is no comment; put
+# alternatives in it with `|`. The one below matches any host under corp.example.com. Try each
+# alternative in LEAK-EXAMPLES. This file and git-leak-markers come together: with only one of them,
+# leak-guard refuses every commit in a strict repository. The doctor fails for a second pattern line, and
+# for a pattern that catches no line of LEAK-EXAMPLES.
+\bcorp\.example\.com\b

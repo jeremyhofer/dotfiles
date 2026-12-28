@@ -345,7 +345,14 @@ and `Write` tools ignore it and need a `permissions.deny` rule. So a launch does
 - It never refuses the repository that holds S's own launch directory, because a coordinating seat may start in
   another seat's repository.
 - In each repository S writes it refuses `.git/hooks` and `.git/config` the same two ways. It does this also for
-  a launch directory that is itself listed, since that changes nothing else.
+  a launch directory that is itself listed, since that changes nothing else. It does it too for a repository
+  that another seat may write and that holds S's launch directory. A repository that no seat lists gets no
+  such refusal, even when S starts in it.
+- It refuses the file tools `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`, from which
+  Claude Code starts programs outside the sandbox. The rules cover each repository S writes, S's launch
+  directory and the repository that holds it, so a coordinating seat gets them too. They hold where the file
+  does not exist yet, since making it is the risk. A person changes such a file from a terminal, or the
+  private layer's apply writes it ([`sandbox-grants.md`](sandbox-grants.md#files-that-start-outside-the-sandbox)).
 - It refuses the launch, naming both paths, when a refusal would close a folder S writes, or S's own launch
   directory.
 - It refuses the launch, naming S, the write folder and the live-data path, when a folder S writes (a

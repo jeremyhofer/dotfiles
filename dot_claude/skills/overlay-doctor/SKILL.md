@@ -23,10 +23,11 @@ base checkout.
 | **A** | Generic mechanism, shipped by the **base** | `chezmoi apply` the base. Never hand-copy it into an overlay — auto-propagation is the whole point |
 | **B** | **Private vocabulary**, authored per-domain | Author it from **THIS domain's own** vault/records |
 | **C** | Domain-specific config (role packages, ssh hosts, repo manifest, bootstrap stages) | Author for this machine/domain |
-| **H** | Leak-guard | **Optional and home-only by design.** Reported, never enforced — its absence is not a failure |
+| **H** | How the leak-guard is configured | Reported, never enforced. That the layer has leak patterns, and that they work, is the check `leak-patterns`, which is enforced |
+| four **checks every layer gets** | `leak-patterns`, `settings-merge`, `login-files`, `sending-and-running` | Each line names what to add, in the layer's pattern files, `LEAK-EXAMPLES` or settings fragment. The lists to copy are `setup/login-places` and `setup/outside-denies` in the base. A layer leaves a check out on purpose with a line and a reason in `CHECKS-LEFT-OUT`. Never write that line only to make the run pass: the reason is the person's to give. `docs/reference/private-layer.md`, "The checks every layer gets" |
 | **T** | A **trigger** for each input the layer ships to a base mechanism (manifest → worktrunk config, settings fragment → merge, skill list → install) | Copy the `run_onchange_` example from `overlay-skeleton/`, keep the `include` line for each input you ship. A trigger that exists but does not hash its input is reported too: it fails exactly as silently. So is one that includes a file the layer lacks, which stops the apply: delete that line or add the file. That check leaves alone an include inside an `if`, `with` or `range` block. It also leaves a path built from data, and a template that `.chezmoiignore` keeps from deploying |
 
-Only required A/B/C/T pieces gate the exit code. Two triggers are **opt-in** and never required: the
+Only required A/B/C/T pieces and the four checks gate the exit code. Two triggers are **opt-in** and never required: the
 plugin installer (only where the settings fragment declares plugins) and the commit gate for the
 layer's own repository (reported as a NOTE). Both are in `overlay-skeleton/opt-in/`, which scaffolding
 does not copy, because some machines may not install plugins or run custom git hooks.

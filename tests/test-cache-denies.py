@@ -9,6 +9,9 @@ the base denies every session's writes to: the permissions.deny rules in the com
 (run_after_create-sandbox-deny-dirs.sh.tmpl). pre-commit writes its folder itself, so ~/.zshenv gives a
 sandboxed command another one (dot_zshenv.tmpl).
 
+It also covers the rows that deny every session's file tools (Edit, Write) files that a shell, a hook,
+Claude Code or a login reads or runs outside every sandbox.
+
 Each case renders a template with chezmoi from a copy of this source and runs the result under a
 scratch HOME. The cases skip where chezmoi is not installed.
 """
@@ -29,6 +32,23 @@ MERGE = REPO / "dot_claude" / "modify_settings.json.tmpl"
 ZSHENV = REPO / "dot_zshenv.tmpl"
 DIRS = REPO / "run_after_create-sandbox-deny-dirs.sh.tmpl"
 YAY, PYENV, HOOKS = ".cache/yay", ".cache/mise/python/pyenv", ".cache/pre-commit"
+# What a shell, a hook, git, ssh, Claude Code, mise, chezmoi, a unit or a login reads or runs at its start,
+# under the home folder.
+START_ROWS = (
+    ".zshenv", ".zshrc",
+    ".dotlocal/zshenv", ".dotlocal/zshrc", ".dotlocal/claude/**", ".dotlocal/hooks/**",
+    ".claude/shell-snapshots/**", ".claude/session-env/**", ".claude/rm-guard/**", ".claude/hooks/**",
+    ".claude/statusline-command.sh", ".claude/plugins/**",
+    ".config/chezmoi/**",
+    ".local/bin/**", ".local/share/mise/**", ".config/mise/**",
+    ".oh-my-zsh/**", ".local/state/oh-my-zsh/**",
+    ".config/systemd/user/**", "Library/LaunchAgents/**",
+    ".local/libexec/**", ".local/share/claude/versions/**", ".local/share/git-secret-scan/**",
+    ".local/share/uv-tools/**", ".local/share/pipx/**", ".claude.json", ".claude/.config.json",
+    ".gitconfig", ".dotlocal/gitconfig", ".zprofile", ".dotlocal/zprofile", ".ssh/config",
+    ".dotlocal/ssh/config", ".config/autostart/**", ".config/environment.d/**", ".config/sway/**",
+    ".config/i3/**", ".local/share/fnm/**",
+)
 pytestmark = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
 
 
@@ -44,11 +64,11 @@ def render(tmp: Path, template: Path, os_name: str = "linux", release: dict = No
     return done.stdout
 
 
-@pytest.mark.skipif(shutil.which("jq") is None, reason="jq not installed")
-@pytest.mark.parametrize("fragment", [None, ["Edit(~/domain-only/**)"]])
-def test_the_composed_settings_deny_each_folder_and_what_it_holds(tmp_path, fragment):
+def composed_deny(tmp_path: Path, fragment, os_name: str = "linux") -> list:
+    """permissions.deny of the settings the merge writes from an empty file on OS_NAME, with a domain's
+    fragment that declares the deny list FRAGMENT, or with no fragment (None)."""
     script = tmp_path / "merge.sh"
-    script.write_text(render(tmp_path, MERGE))
+    script.write_text(render(tmp_path, MERGE, os_name))
     frag = tmp_path / "settings-declared"
     if fragment is not None:
         out = json.dumps({"declared": {"permissions": {"deny": fragment}}})
@@ -58,11 +78,27 @@ def test_the_composed_settings_deny_each_folder_and_what_it_holds(tmp_path, frag
            "CLAUDE_CONTEXT_CAP_FILE": str(tmp_path / "no-cap")}
     done = subprocess.run(["bash", str(script)], input="", capture_output=True, text=True, env=env, timeout=60)
     assert done.returncode == 0, done.stderr
-    deny = json.loads(done.stdout)["permissions"]["deny"]
+    return json.loads(done.stdout)["permissions"]["deny"]
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq not installed")
+@pytest.mark.parametrize("fragment", [None, ["Edit(~/domain-only/**)"]])
+def test_the_composed_settings_deny_each_folder_and_what_it_holds(tmp_path, fragment):
+    deny = composed_deny(tmp_path, fragment)
     for folder in (YAY, PYENV, HOOKS):
         # `/**` covers what the folder holds; the bare path covers the name itself.
         assert "Edit(~/%s/**)" % folder in deny and "Edit(~/%s)" % folder in deny, deny
     assert set(fragment or []) <= set(deny), deny
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq not installed")
+@pytest.mark.parametrize("os_name", ["linux", "darwin"])
+@pytest.mark.parametrize("fragment", [None, ["Edit(~/domain-only/**)"]])
+def test_the_composed_settings_deny_what_starts_outside_the_sandbox(tmp_path, os_name, fragment):
+    deny = composed_deny(tmp_path, fragment, os_name)
+    assert [row for row in START_ROWS if "Edit(~/%s)" % row not in deny] == []
+    # Sessions read the private halves of the skills there all day, and a rule can refuse a reading command.
+    assert "Edit(~/.dotlocal/**)" not in deny and "Edit(~/.dotlocal)" not in deny, deny
 
 
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not installed")

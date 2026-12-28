@@ -30,6 +30,41 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
+
+- A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its
+  start. The file tools (Edit, Write) could, and one changed file there runs code outside the sandbox. The
+  base's `permissions.deny` now has rules for these, on Linux and macOS. **The list is not complete.**
+  - the shell: `~/.zshenv`, `~/.zprofile`, `~/.zshrc`, `~/.oh-my-zsh`, `~/.local/state/oh-my-zsh`;
+  - git and ssh: `~/.gitconfig`, `~/.ssh/config`, `~/.local/share/git-secret-scan`;
+  - the private layer's part: `~/.dotlocal/zshenv`, `zprofile`, `zshrc`, `gitconfig`, `ssh/config`,
+    `claude` and `hooks`, all in `~/.dotlocal`;
+  - Claude Code: `shell-snapshots`, `session-env`, `rm-guard`, `hooks`, `plugins` and
+    `statusline-command.sh`, all in `~/.claude`, with `~/.claude.json`, `~/.claude/.config.json` and
+    `~/.local/share/claude/versions`;
+  - programs and their settings: `~/.local/bin`, `~/.local/libexec`, `~/.local/share/mise`,
+    `~/.local/share/uv-tools`, `~/.local/share/pipx`, `~/.local/share/fnm`,
+    `~/.config/mise`, `~/.config/chezmoi`;
+  - what starts at a login or on a timer: `~/.config/systemd/user`, `~/Library/LaunchAgents`, and in
+    `~/.config`, `autostart`, `environment.d`, `sway` and `i3`.
+- **Still open to the file tools:** `~/.claude/skills` and `~/.claude/agents`. So are a repository's three
+  start files (below) in a subfolder of it, and every session that is no seat.
+  `docs/reference/sandbox-grants.md`, "What stays open", has the rest.
+- A seat may start inside a repository that another seat may write. It is now denied that repository's
+  `.git/hooks` and `.git/config` too. So a sandboxed command there can't change its Git config.
+- `fleet-canonicals` denies each seat's file tools `.claude/settings.json`, `.claude/settings.local.json`
+  and `.mcp.json`, also where the file does not exist yet. The rules cover each repository the seat writes
+  or starts in. A record in which no seat declares `canonicalWrites` or `canonicalData` adds none. A seat
+  gets them at its next start.
+- **What differs in a session:** it changes the source, and an apply writes the file. A person changes a
+  repository's own `.claude/settings.json` or `.mcp.json` from a terminal. A sandboxed merge or checkout
+  that has to replace one of the three files fails, so do that one from a terminal too.
+- **Read these files with the Read tool.** A rule can refuse a command that only reads, such as `sed -n` on
+  a file in `~/.local/bin`.
+- A private layer has nothing to change for the rules to work. If its own texts tell a session to edit one
+  of these files, correct them. `docs/reference/sandbox-grants.md`, "Files that start outside the sandbox",
+  says who changes each.
+
 ## 2026-12-27 (`recording-what-you-learn` places a learning by a new procedure; nothing to do)
 
 Nothing to do. In skill `recording-what-you-learn`, a list replaces the table of where each kind of
@@ -101,6 +136,55 @@ machines. A private layer may name those things in `~/.dotlocal/skills/handing-o
   made-up layer.
 - `tests/test-scratch-apply.py --by-hand` on macOS no longer fails when macOS starts or ends an agent of
   its own, `com.apple.*`, during the run.
+
+## 2026-12-27 (overlay-doctor makes four checks on every private layer; ACTION: your layer needs new files)
+
+`sh setup/overlay-doctor` now fails a layer whose guards are empty. The four checks are `leak-patterns`,
+`settings-merge`, `login-files` and `sending-and-running`. What each one reads:
+`docs/reference/private-layer.md`, "The checks every layer gets". An apply changes nothing for you.
+
+ACTION, in a layer that exists already. The stubs are in `overlay-skeleton/`, with `.example` at the end:
+
+1. Give `dot_dotlocal/git-leak-markers` and `dot_dotlocal/git-leak-sensitive` a pattern each, on one line. With
+   only one of the two, `leak-guard` refuses every commit in a strict repository.
+2. Add `LEAK-EXAMPLES` at the layer's root. It holds made-up lines that your patterns must catch, and some that
+   they must let pass. Each of the two patterns must catch one.
+3. Run the doctor. For each `login files` and `sending and running elsewhere` line, add the entries that it
+   names to `dot_dotlocal/claude/settings-declared`. The lists to copy are `setup/login-places` and
+   `setup/outside-denies`. A mail or calendar rule with a `*` needs exact names too: one for each account's
+   server. The plain server's name is always needed. Write a path in a `Read(...)` rule with `~/` or `//`. The layer must
+   declare `"enabled": true` under `sandbox`.
+4. If your fleet record declares the layer's own repository `leakPolicy: strict`, change that to `internal` or
+   `private`.
+5. To leave a check out on purpose, add `CHECKS-LEFT-OUT` at the layer's root. Write the check, a tab and the
+   reason. One login place or one rule: `login-files ~/.npmrc`, a tab, the reason.
+6. Name `LEAK-EXAMPLES` and `CHECKS-LEFT-OUT` in the layer's `.chezmoiignore`, so that they don't deploy.
+
+**An `allowRead` entry that can reach a login place, or a folder above one, is red.** Name the folders that a
+command needs instead. `docs/reference/private-layer.md` says how to rewrite such an entry.
+
+**A `NOT CHECKED` line on `sandbox.allowUnsandboxedCommands` stands** until the layer declares
+`"allowUnsandboxedCommands": false` under `sandbox`. It fails nothing.
+
+**A login deny stops its program in a sandboxed command.** The program acts as logged out, or fails, and loses
+the settings in the same file. This follows from what each file holds; not every program was tried.
+
+- `gh` and `glab`: no call to the Git host as you.
+- npm and Yarn: no private package, and no registry or proxy that `~/.npmrc` or `~/.yarnrc.yml` sets.
+- Docker and Podman: no pull or push that needs a login. Docker loses its contexts too.
+- `kubectl`: no cluster.
+- Maven: no server login, mirror or proxy that `~/.m2/settings.xml` sets.
+- Terraform: no registry login, and no provider mirror that `~/.terraformrc` sets.
+- Git over HTTPS and curl: no login from `~/.git-credentials` or `~/.netrc`.
+- `aws`, `gcloud`, `az` and the other cloud tools: logged out.
+- `claude` and `ant`: inferred, no login or profile from `~/.claude/.credentials.json` or `~/.config/anthropic/`.
+  `overlay-skeleton/README.md`, "What a login deny stops", says what Anthropic's page says about these two.
+
+Where a session needs one of them, don't deny that place, and leave it out as in step 5. Every session can
+then read that login.
+
+The four checks don't read managed settings, the live `~/.claude/settings.json`, a project's settings or a seat's
+launch settings, and the doctor says so.
 
 ## 2026-12-27 (an alert that reached no phone is said in the logs; ACTION if your private layer has an alert hook)
 

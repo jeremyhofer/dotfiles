@@ -137,6 +137,10 @@ slow test-seam-probe-deny-missing.py
 slow test-fleet-canonicals-update-order.py test-fleet-canonicals-place.sh
 slow test-layer-repair.py test-settings-shapes.py test-nested-data-cli.py
 slow test-first-seats.py test-fleet-wait.py
+# overlay-checks: 106 s at 4 workers on the workstation, beside other seats' suites (2026-12-27); not measured
+# alone, so `nightly` may print that it measured fast. Nearly every case runs the doctor, with a real merge.
+# Not critical: a failure stops no commit, launch or apply, and it runs in post-apply.
+slow test-overlay-checks.py
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are
@@ -213,6 +217,7 @@ test-alert-digest.sh                private_dot_local/bin/executable_alert-diges
 test-bing-webmaster.py              private_dot_local/bin/executable_bing-webmaster
 test-cache-denies.py                dot_claude/modify_settings.json.tmpl run_after_create-sandbox-deny-dirs.sh.tmpl dot_zshenv.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-cache-deny-rename.py           dot_claude/modify_settings.json.tmpl
+test-start-rows.py                  dot_claude/modify_settings.json.tmpl dot_config/systemd/user/** private_Library/LaunchAgents/* .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 refs test-cache-deny-rename.py      tools/nx/suites.js
 test-chezmoi-overlay.sh             private_dot_local/bin/executable_chezmoi-overlay dot_zshrc.tmpl
 test-pre-commit-sandbox-sync.py     private_dot_local/bin/executable_pre-commit-sandbox-sync
@@ -401,6 +406,7 @@ test-overlay-doctor.sh              setup/overlay-doctor setup/skill-page-check 
 test-preserve-claude-md.sh          setup/preserve-claude-md
 test-publish-check.sh               setup/publish-check .chezmoiignore
 test-publish-pre-push.sh           .githooks/pre-push setup/publish-check
+test-overlay-checks.py              setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies setup/scaffold-overlay overlay-skeleton/** private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_sandbox-lock dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/apply-suites.py tests/source_copy.py
 test-scaffold-overlay.sh            setup/scaffold-overlay overlay-skeleton/**
 
 # --- deployed configuration with a suite ---------------------------------------------------------
@@ -435,7 +441,7 @@ tree test-chezmoiremove.py          **
 # It applies a clone of the whole checkout, so every path can change its verdict; the lines name what it
 # reads by its own path.
 test-scratch-apply.py               .chezmoiexternal.toml.tmpl .chezmoidata.yaml run_onchange_after_verify-skill-externals.sh.tmpl
-test-scratch-apply.py               overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check private_dot_local/bin/executable_fleet-decl
+test-scratch-apply.py               overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies private_dot_local/bin/executable_fleet-decl
 tree test-scratch-apply.py          **
 test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_claude/CLAUDE.md.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land tools/nx/suites.js

@@ -446,8 +446,9 @@ out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | HOME=
 # L) permissions.deny: the base declares that no session's file tools write a transcript under
 # ~/.claude/projects (a forged line there would reach a resumed session as a typed prompt); a
 # session's memory folder there stays writable, so every base rule under that folder names .jsonl
-# files only. It then denies three cache folders, and the settings file and the sandbox lock's state
-# (tests/test-sandbox-lock.py); $base_deny is the base's list in its order. The fragment's deny
+# files only. It then denies three cache folders, the settings file and the sandbox lock's state
+# (tests/test-sandbox-lock.py), and what starts outside the sandbox (tests/test-cache-denies.py, on both
+# systems); $base_deny is the base's list in its order. The fragment's deny
 # list is JOINED after the base's, a rule both declare kept once, and the join replaces the live
 # list, as the grant arrays do. A fragment that declares no deny list leaves the base's rules in
 # place and keeps the live list's rules after them, so a machine whose fragment declares none loses
@@ -455,6 +456,17 @@ out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | HOME=
 transcripts='Edit(~/.claude/projects/**/*.jsonl)'
 # every base rule, as the list reads in JSON (test-cache-denies.py says why the cache folders are there)
 base_deny="\"$transcripts\",\"Edit(~/.cache/yay)\",\"Edit(~/.cache/yay/**)\",\"Edit(~/.cache/mise/python/pyenv)\",\"Edit(~/.cache/mise/python/pyenv/**)\",\"Edit(~/.cache/pre-commit)\",\"Edit(~/.cache/pre-commit/**)\",\"Edit(~/.claude/settings.json)\",\"Edit(~/.local/state/sandbox-lock)\",\"Edit(~/.local/state/sandbox-lock/**)\""
+for p in '.zshenv' '.zshrc' '.dotlocal/zshenv' '.dotlocal/zshrc' \
+         '.dotlocal/claude/**' '.dotlocal/hooks/**' '.claude/shell-snapshots/**' '.claude/session-env/**' \
+         '.claude/rm-guard/**' '.claude/hooks/**' '.claude/statusline-command.sh' '.claude/plugins/**' \
+         '.config/chezmoi/**' '.local/bin/**' '.local/share/mise/**' '.config/mise/**' \
+         '.oh-my-zsh/**' '.local/state/oh-my-zsh/**' '.config/systemd/user/**' 'Library/LaunchAgents/**' \
+         '.local/libexec/**' '.local/share/claude/versions/**' '.local/share/git-secret-scan/**' \
+         '.local/share/uv-tools/**' '.local/share/pipx/**' '.claude.json' '.claude/.config.json' \
+         '.gitconfig' '.dotlocal/gitconfig' '.zprofile' '.dotlocal/zprofile' '.ssh/config' \
+         '.dotlocal/ssh/config' '.config/autostart/**' '.config/environment.d/**' '.config/sway/**' '.config/i3/**' '.local/share/fnm/**'; do
+  base_deny="$base_deny,\"Edit(~/$p)\""
+done
 out=$(run '' "$TMP/absent")
 [ "$(printf '%s' "$out" | jq -c '.permissions.deny')" = "[$base_deny]" ] \
   || { echo "FAIL: with no fragment the base must deny the file tools the transcripts: $(printf '%s' "$out" | jq -c '.permissions')"; fail=1; }

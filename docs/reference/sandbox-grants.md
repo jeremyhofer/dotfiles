@@ -136,6 +136,63 @@ chezmoi execute-template < "$(chezmoi source-path)/run_after_create-sandbox-deny
 macOS rules a path by name and needs no folder. mise keeps its cache under `~/Library/Caches`
 there, so the pyenv rule does not cover its clone on a Mac.
 
+### Files that start outside the sandbox
+
+A shell, a hook, git or ssh reads some files at its start and runs what they hold, outside every sandbox.
+So do Claude Code, mise, chezmoi, a unit and a login. No grant of the base lets a command write them. The file tools
+(Edit, Write) are not bound by the sandbox, so the base's `permissions.deny` holds an `Edit(...)` rule for
+each file in this table. The list is not complete: [what stays open](#what-stays-open).
+
+| Denied to every session's file tools | Who changes it |
+| :- | :- |
+| `~/.zshenv`, `~/.zshrc`, `~/.zprofile`, `~/.gitconfig`, `~/.ssh/config`, `~/.claude/statusline-command.sh`, `~/.local/share/git-secret-scan/` | the base's source, then `chezmoi apply` |
+| `~/.dotlocal/zshenv`, `~/.dotlocal/zshrc`, `~/.dotlocal/claude/`, `~/.dotlocal/hooks/`, `~/.dotlocal/zprofile`, `~/.dotlocal/gitconfig`, `~/.dotlocal/ssh/config`, `~/.claude/hooks/` | the private layer's source, then `chezmoi-overlay apply` |
+| `~/.local/bin/`, `~/.local/libexec/`, `~/.config/sway/`, `~/.config/i3/`, `~/.config/autostart/`, `~/.config/environment.d/`, `~/.config/mise/`, `~/.config/systemd/user/`, `~/Library/LaunchAgents/` | the source of the layer that has the file, then that layer's apply |
+| `~/.config/chezmoi/` | `chezmoi init`, or a person from a terminal |
+| `~/.claude/plugins/`, `~/.local/share/claude/versions/`, `~/.local/share/uv-tools/`, `~/.local/share/pipx/`, `~/.local/share/fnm/`, `~/.local/share/mise/`, `~/.oh-my-zsh/`, `~/.local/state/oh-my-zsh/` | the tool itself, run by an apply or by a person |
+| `~/.claude/shell-snapshots/`, `~/.claude/session-env/`, `~/.claude/rm-guard/`, `~/.claude.json`, `~/.claude/.config.json` | Claude Code and its hooks only |
+
+Of `~/.dotlocal` only the parts that run are listed, because sessions read the private halves of the
+skills there.
+
+`fleet-canonicals` adds three rules for each seat, for `.claude/settings.json`,
+`.claude/settings.local.json` and `.mcp.json`. They hold in each repository that the seat writes or
+starts in ([`fleet-sessions.md`](fleet-sessions.md#what-a-seat-can-reach-access)).
+
+#### What stays open
+
+The file tools can still write these, among others that nobody has found yet:
+
+- **`~/.claude/skills/` and `~/.claude/agents/`.**
+- **A denied name written in another case on a Mac**, such as `~/.ZSHENV`. The file system there ignores
+  case by default, so it names the same file. Nobody has tried whether the rule refuses it. A real session
+  needs a login, so the suites can't try it.
+- **The three files above in a subfolder of a repository.** The seat rules name the repository's root and
+  the launch directory.
+- **A repository's files, for a session that is no seat.** It has only the rules of the shared settings.
+- **A folder that is only on the `PATH` of a hook, or of a unit that sets none.** A test reads the commands
+  and the `PATH` that the base's units and LaunchAgents set, not those. Find such a folder by hand.
+- **Homebrew's folder `/opt/homebrew` on a Mac.** It lies outside the home folder and its owner can write
+  it, so the file tools can too. No rule covers it.
+- **`.git/hooks` and `.git/config` of the repository a seat starts in, when no seat's record lists it.**
+  Claude Code itself protects them for the folder a session starts in, for commands.
+- **A linked worktree's own copies are not covered.** The rules name the checkout, so a file tool can still
+  write the three files in a worktree of it, unless the seat starts there.
+- **A record in which no seat declares `canonicalWrites` or `canonicalData` adds none of the seat rules.** A
+  seat started from such a record has only the rules of the shared settings.
+
+**Read these files with the Read tool.** An `Edit` rule can refuse a command that only reads, such as
+`sed -n` on a file in `~/.local/bin`.
+
+Claude Code adds each rule to the sandbox's `denyWrite`:
+
+- For the paths under the home folder that changes nothing. They lie outside every write grant.
+- In a repository, a sandboxed merge, checkout or rebase that has to replace one of the three files
+  fails. `land` sees it first and refuses. Do such a merge from a terminal. This was so before the
+  rules in the folder a session starts in, where Claude Code protects these names itself. Files that
+  it left behind show the same for added directories.
+- A command outside the sandbox, a hook and an MCP server are not bound.
+
 ### A session's own pre-commit hooks
 
 `pre-commit` writes to its folder on most commits: a saved patch when a file has unstaged changes, a
@@ -451,7 +508,8 @@ sandbox-grants list --all
 
   **Fixing a line.** A hit from `allowWrite` or an added directory in the user settings: change it where the settings are made,
   the domain's settings fragment or the base's data file, because the apply overwrites the arrays it
-  declares in `~/.claude/settings.json`. A `permissions.allow` rule: also delete it from the live file (and
+  declares in `~/.claude/settings.json`. A `permissions.allow` rule: a person also
+  deletes it from the live file, in a terminal (and
   from the fragment's `ensureAllow` if it is listed), because the apply only appends to
   `permissions.allow` and never removes a rule. In another `--settings` file, the line says to change that
   file itself, which the apply does not write. In a repository file, it says to change the entry where that

@@ -327,8 +327,8 @@ action deletes the directory without checks.
   would pull `.worktrees/` into the project.
 
 **Claude Code**, if you use it there: a background session moves itself into a new worktree before
-its first edit by default. A repository where it should edit the checkout it was started in can set
-that in `.claude/settings.local.json`, which is never committed:
+its first edit by default. To let it edit the checkout it was started in, set this yourself, from a
+terminal, in `.claude/settings.local.json`, which is never committed:
 
 ```json
 { "worktree": { "bgIsolation": "none" } }

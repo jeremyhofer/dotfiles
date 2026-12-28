@@ -468,6 +468,9 @@ def edit(file, old, new):
     file.write_text(text.replace(old, new))
 
 
+DENY = '"deny": ['      # where the skeleton's settings fragment starts its deny rules
+
+
 def make_layer(scratch, source):
     """A private layer from the skeleton, completed as overlay-skeleton/README.md directs, committed."""
     layer = scratch.root / "layer"
@@ -484,8 +487,8 @@ def make_layer(scratch, source):
     edit(gitconfig, "<your-signing-key>", "scratch")
     edit(gitconfig, "gpgsign = true", "gpgsign = false")    # no key can be reached here
     # A deny of the layer's own, so that the settings test has one to look for.
-    edit(layer / "dot_dotlocal" / "claude" / "executable_settings-declared", '"declared": {',
-         '"declared": {\n    "permissions": {"deny": ["Edit(~/.local/state/example-domain-tool/keys/**)"]},')
+    edit(layer / "dot_dotlocal" / "claude" / "executable_settings-declared", DENY,
+         DENY + '\n        "Edit(~/.local/state/example-domain-tool/keys/**)",')
     # "delete both if the domain has none."
     (layer / "dot_dotlocal" / "skill-externals.yaml").unlink()
     (layer / "run_onchange_after_sync-skill-externals.sh.tmpl").unlink()
@@ -1761,7 +1764,6 @@ def test_apply_takes_the_planted_archives(request, kind):
 
 
 ADDED = "Edit(~/.local/state/example-domain-tool/added/**)"
-DENY = '"permissions": {"deny": ['
 
 
 def test_a_changed_declaration_reaches_the_settings_without_a_question(layer_apply):

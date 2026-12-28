@@ -41,8 +41,8 @@ checkout **before** anything is applied (they're plain scripts here on purpose).
   via the standard public methods.
 - **`false`** — does **not** install them. If missing, it stops and tells you to install CLT + Homebrew **via the
   managed/bespoke method for that machine**, then re-run. (Managed machines install these their own way; bootstrap
-  only verifies they're present.) On a new managed machine, write the file with `[data]` and
-  `installFoundation = false` before the first run; `chezmoi init` keeps the value.
+  only verifies they're present.) On a new managed machine, write the file yourself, from a
+  terminal, with `[data]` and `installFoundation = false` before the first run; `chezmoi init` keeps the value.
 
 ## The ordered flow
 
@@ -86,8 +86,10 @@ An overlay created earlier can lack pieces added since. Bring it current without
    `chezmoi --source <overlay> … add`/commit it. Never copy another domain's private values.
 4. **Re-run** `overlay-doctor` until it reports `compliant`.
 
-The leak-guard ships in the base and is off until a domain supplies its own pattern files; the
-overlay skeleton's README shows how. `overlay-doctor` reports it as Tier H, never as required.
+The leak-guard ships in the base and passes everything until a domain supplies its own pattern files; the
+overlay skeleton's README shows how. `overlay-doctor` fails without them, unless the layer leaves that check
+out with a reason. It is one of four such checks: `docs/reference/private-layer.md`, "The checks every layer
+gets". `login-places` and `outside-denies`, in this folder, are the lists that two of them read, to copy from.
 
 ## Safety guarantees
 
