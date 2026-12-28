@@ -30,6 +30,14 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-27 (`recording-what-you-learn` places a learning by a new procedure; nothing to do)
+
+Nothing to do. In skill `recording-what-you-learn`, a list replaces the table of where each kind of
+learning goes. It first asks whether a rule the session had loaded already covers the learning. If none
+does, the reader takes the first step that fits: the docs, a tool, a skill, a repository's context
+file or the user's `CLAUDE.md`. A reader whose tool step is not built in that sitting also
+takes the first of the last three steps that fits.
+
 ## 2026-12-27 (a new seat role `assistant`; use it only once this base is applied)
 
 `canonicalRole` takes a new value, `assistant`: a seat whose owner drives its project.
