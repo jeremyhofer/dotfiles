@@ -468,6 +468,7 @@ test-first-install.py             .chezmoi.toml.tmpl run_once_before_deploy-laye
 refs test-first-install.py          private_dot_local/bin/executable_fleet-decl
 refs test-catching-up-section.py     setup/login-places setup/overlay-doctor
 test-update-refusal.py             .chezmoi.toml.tmpl tests/source_copy.py overlay-skeleton/dot-chezmoi.toml.tmpl.example docs/reference/private-layer.md
+test-apply-database-stop.py         tests/test-apply-database-stop.py
 test-mise-literals.py               .chezmoidata.yaml .chezmoiignore
 test-mise-path.py                   .chezmoidata.yaml .chezmoidata/* .chezmoiignore .chezmoitemplates/zprofile.linux .chezmoitemplates/zshrc.* dot_zshenv.tmpl dot_zprofile.tmpl dot_zshrc.tmpl dot_config/environment.d/session-env.conf.tmpl dot_config/systemd/user/*.service* private_Library/LaunchAgents/*
 test-zshrc-omz-cache.py             .chezmoidata.yaml .chezmoidata/* dot_zshrc.tmpl .chezmoitemplates/zshrc.* tests/source_copy.py
