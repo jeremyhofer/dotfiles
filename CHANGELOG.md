@@ -30,6 +30,14 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-29 (a test holds that chezmoi's state database stops an apply in a sandbox; nothing to do)
+
+- chezmoi opens its state database in `~/.config/chezmoi` for writing before it reads the source. The
+  sandbox lets no session write there, so an apply in a sandboxed command stops before it changes a file.
+- No rule is new. `tests/test-apply-database-stop.py` holds the stop, and `docs/reference/sandbox-grants.md`
+  says what it needs: a running sandbox, and a database that already exists.
+- **The limit:** an apply that names another database or configuration passes it.
+
 ## 2026-12-29 (`apply-status` shows the time of an apply's checks apart from the rest)
 
 - **A new ledger event, `checked`.** The pre-apply hook writes it when its suites pass, with their
@@ -38,8 +46,8 @@ Entries are newest first.
   to the end, or says that the split isn't known. `--json` has them in each instance's `budgets` as
   `split`, with the keys `checks_seconds` and `after_checks_seconds`.
 - **The time limit is as before.** It covers the whole wait, from `start` to `deployed` or `refused`.
-  An apply that stops after its checks is now reported too, unless the apply before it has no end
-  either: the ledger then can't tell whose `checked` line it is.
+  An apply that stops after its checks is now reported too. The exception is where the apply before
+  it has no end either. The ledger then can't tell whose `checked` line it is.
 - **There is nothing to do.**
 
 ## 2026-12-29 (an apply no longer asks about `~/.config/nvim/lazyvim.json`)
@@ -83,9 +91,9 @@ BLIND: the file held with the `denyWrite` line left out. Claude Code holds an ex
 
 An older Python:
 
-- `deny-missing` and `overlap-lists` read TOML, which takes Python 3.11. Where the `python3` first on
-  `PATH` is older, as macOS's is, or does not start, every arm now reads SKIPPED and says why. Before,
-  the case built its fixture and then read INCONCLUSIVE.
+- `deny-missing` and `overlap-lists` read TOML, which takes Python 3.11. The `python3` first on
+  `PATH` can be older, as macOS's is, or not start. Every arm then reads SKIPPED and says why.
+  Before, the case built its fixture and then read INCONCLUSIVE.
 - `python39-lint` refused a top-level `import tomllib` only. It now refuses each standard module that
   Python 3.9 lacks, wherever the import runs as the file loads. An import guarded by
   `except ImportError`, `suppress(ImportError)`, `TYPE_CHECKING` or a test of `sys.version_info` passes.
@@ -125,12 +133,12 @@ on the human. `asks replace <old> <new>` now closes the old one and names the ne
   `critic`'s order. The order needs "Options: open" with a "Read first" and a "Then open" list, or
   "Options: settled by" and a record's id or the path of a file. Words may follow "open". A line in a
   code block doesn't count, and a line in a quote block does.
-  The refusal quotes the line it read and says what to write. An older list of work forms, without
+- That refusal quotes the line it read and says what to write. An older list of work forms, without
   these names, skips the check. One refusal now names every fault, a refused Fable model among them.
 - The hook also refuses a `critic`'s order with no line that starts "Reaches:". The line names each
   project, machine and service that the choice reaches, and each one left out with the reason, after
-  the colon. A placeholder such as "TBD" doesn't count. The
-  `critic` first asks if the question is the right one, and lists the reach itself.
+  the colon. A placeholder such as "TBD" doesn't count.
+- The `critic` first asks if the question is the right one, and lists the reach itself.
 - A page with a choice names its reach, in its head too. A reader's "too small a question" widens the
   page, or goes into the message to the human. Skill `handing-over-work` says so.
 - Where the record that an order names doesn't settle the choice, the `critic` treats the options as
@@ -1145,7 +1153,7 @@ When to go back, and when not:
 - If one piece is broken, propose to switch it off, and report it.
 - If commits, sessions or the shell don't work, go back.
 
-An apply of the old commit is not enough. It leaves 110 new files on a Mac, and one more for each of `nightlyAudit` and `miseActive` that is on. In `~/.claude/settings.json` it leaves the base's fixed compaction window of 400,000 tokens, and it can leave the 55 new deny rules. Two faults follow: a session can't commit in a project that uses `pre-commit`, and an old `context-cap-percent` makes sessions compact too early.
+An apply of the old commit is not enough. It leaves 112 new files on a Mac, and one more for each of `nightlyAudit` and `miseActive` that is on. In `~/.claude/settings.json` it leaves the base's fixed compaction window of 400,000 tokens, and it can leave the 55 new deny rules. Two faults follow: a session can't commit in a project that uses `pre-commit`, and an old `context-cap-percent` makes sessions compact too early.
 
 So the steps are:
 
