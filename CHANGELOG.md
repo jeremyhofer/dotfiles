@@ -30,6 +30,28 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-29 (`apply-status` shows the time of an apply's checks apart from the rest)
+
+- **A new ledger event, `checked`.** The pre-apply hook writes it when its suites pass, with their
+  counts.
+- **Two new times, with no limit of their own.** `status` shows `start` to `checked`, and `checked`
+  to the end, or says that the split isn't known. `--json` has them in each instance's `budgets` as
+  `split`, with the keys `checks_seconds` and `after_checks_seconds`.
+- **The time limit is as before.** It covers the whole wait, from `start` to `deployed` or `refused`.
+  An apply that stops after its checks is now reported too, unless the apply before it has no end
+  either: the ledger then can't tell whose `checked` line it is.
+- **There is nothing to do.**
+
+## 2026-12-29 (an apply no longer asks about `~/.config/nvim/lazyvim.json`)
+
+- **LazyVim writes that file itself, so chezmoi asked at an apply whether to overwrite it.** Its source
+  is now `dot_config/nvim/create_lazyvim.json`: an apply writes it only where it is missing, and keeps
+  an existing one as it is. A machine that has the file needs nothing.
+- **Extras no longer travel between machines through the source.** A change to the source file reaches
+  only a machine without `lazyvim.json`, and the Neovim autocmd now re-adds only `lazy-lock.json`. To
+  give new machines one machine's extras, copy its file over the source file and commit that. To take
+  the source's file on an existing machine, delete `~/.config/nvim/lazyvim.json` and apply.
+
 ## 2026-12-29 (`seam-probe` removes only listed names, and `python39-lint` refuses more; ACTION for your own suite, or a repository that runs `python39-lint`)
 
 What `seam-probe` may remove:

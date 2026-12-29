@@ -126,12 +126,17 @@ generated chezmoi config carries a `hooks.apply.pre` that runs `tests/pre-apply.
 `mise.toml` (a `.nvmrc` beside it, if one is ever added back, must agree). It runs through
 `mise exec` where mise is active (`DOTFILES_MISE_SHIMS` set) and `mise` is on `PATH`, else through
 `fnm exec`, else a `node` on `PATH` of the pin's major; nothing is installed on the apply path.
+
 Both hooks also append to the machine's apply ledger (`~/.local/state/dotfiles/apply.log`, owned by the `apply-status` tool), so a
-session that cannot watch the terminal can read whether an apply started, was refused, deployed and
-how the after-apply run ended; a private layer's own apply hooks may append to the same file. A
-`start` and a `deployed` line hold the commit's full id only where the files on disk are that commit's.
-Their content decides it, not git's index. The nightly run tests the commit of the last `deployed` line,
-even where an apply broke off after it.
+session that cannot watch the terminal can read what happened. It shows whether an apply started, was
+refused, passed its checks or deployed, and how the after-apply run ended. Its time limit for an apply
+covers the whole wait, from `start` to `deployed` or `refused`. It also shows the time of the checks and
+the time after them, where the ledger can tell. A private layer's own apply hooks may append to the same
+file.
+
+A `start` and a `deployed` line hold the commit's full id only where the files on disk are that
+commit's. Their content decides it, not git's index. The nightly run tests the commit of the last
+`deployed` line, even where an apply broke off after it.
 
 `chezmoi update` applies without either hook, so the config also carries a
 `hooks.read-source-state.pre` that refuses it and names the two steps: `chezmoi update --apply=false`,

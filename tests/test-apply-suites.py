@@ -1294,10 +1294,11 @@ def test_post_skips_loudly(rig, why):
 
 # --- the apply ledger ------------------------------------------------------------------------------
 
-def test_a_passing_pre_records_only_a_start_with_the_source_head(rig):
+def test_a_passing_pre_records_its_start_and_its_end_with_the_source_head(rig):
     out = rig.run("pre")
     assert out.returncode == 0, out.stderr
-    assert rig.ledger() == [("base", "start", rig.git("rev-parse", "--short", "HEAD").strip(), "")]
+    head = rig.git("rev-parse", "--short", "HEAD").strip()
+    assert rig.ledger() == [("base", "start", head, ""), ("base", "checked", head, "pre: 0 ran, 0 replayed")]
 
 
 def test_a_dirty_source_is_recorded_dirty(rig):
@@ -1911,8 +1912,8 @@ def test_a_slow_alert_hook_does_not_hold_up_post_run(rig):
 def test_a_dry_run_is_recorded_as_a_dry_run_not_an_apply(rig, args):
     rig.run("pre", CHEZMOI_ARGS=args)
     rig.run("post", "--run", CHEZMOI_ARGS=args)
-    assert rig.events() == ["dry-run", "dry-run", "dry-run"]
-    assert [r[3] for r in rig.ledger()] == ["start", "post-start",
+    assert rig.events() == ["dry-run", "dry-run", "dry-run", "dry-run"]
+    assert [r[3] for r in rig.ledger()] == ["start", "checked: pre: 0 ran, 0 replayed", "post-start",
                                             "post-pass: log: " + rig.status.read_text().split()[3]
                                             + "; over 120s: none; " + SLOWEST]
 
@@ -4315,6 +4316,26 @@ def test_a_skipped_pre_leaves_no_counts_and_never_the_last_runs(rig, why):
     rig.run("post", DOTFILES_SKIP_POST_APPLY="1")
     [deployed] = [r for r in rig.ledger() if r[1] == "deployed"]
     assert deployed[3] == "" and not old.exists(), deployed
+
+
+def test_pre_writes_checked_when_the_suites_have_passed_and_not_before(rig):
+    assert rig.run("pre").returncode == 0
+    assert rig.events() == ["start", "checked"]
+    [call] = rig.nx_calls()
+    assert "\tchecked\t" not in call["ledger"], "the line was written before the suites ran"
+
+
+def test_checked_carries_the_counts_so_an_apply_with_no_end_has_its_limit(rig):
+    rig.nx_profile.write_text(json.dumps(MIXED))
+    assert rig.run("pre").returncode == 0
+    [checked] = [r for r in rig.ledger() if r[1] == "checked"]
+    assert checked[3] == "pre: 2 ran, 3 replayed", checked
+
+
+def test_a_refused_pre_writes_no_checked(rig):
+    rig.nx_out.write_text(NX_FAIL)
+    assert rig.run("pre", NX_STUB_RC="1").returncode == 1
+    assert rig.events() == ["start", "refused"]
 
 
 @pytest.mark.parametrize("rc", ["0", "1"])

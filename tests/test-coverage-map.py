@@ -31,6 +31,7 @@ whole, a given map read in place of the tree's own, and a refused map as exit 2.
 hook, tests/apply-suites.py `check`, runs those): the suite whose line claims a path, the `tree` suites that
 match it, every suite for a `core` path, nothing of its own for `exempt` or an unclaimed path.
 """
+import fnmatch
 import json
 import os
 import re
@@ -115,6 +116,62 @@ def test_a_suite_that_runs_the_overlay_doctor_claims_what_it_reads_beside_itself
     lacking = [f"{suite}: {path}" for suite in sorted(runs - set(DOCTOR_PARTIAL)) for path in sorted(beside)
                if "{workspaceRoot}/" + path not in claims[suite]]
     assert not lacking, "declare these in tests/coverage.map:\n" + "\n".join(lacking)
+
+
+# Two root files that few suites read. Neither is `core`, so a suite that reads one has to claim it,
+# or an edit to the file replays that suite's old pass.
+NARROW = ["dot_gitconfig", "run_onchange_install-git-hooks.sh.tmpl"]
+
+
+def names(text: str, path: str) -> bool:
+    """Whether TEXT spells PATH, whole or as a `dot_...` or `run_...` pattern that matches it."""
+    head = path[:path.index("_") + 1]
+    words = re.findall(r"(?<![\w.*?-])" + head + r"[\w.*?-]*", text)
+    return path in text or any(("*" in w or "?" in w) and fnmatch.fnmatchcase(path, w) for w in words)
+
+
+def map_entries() -> list:
+    """(kind, suite, tracked paths matched) for each glob of the real tree's map."""
+    js = ("const m=require(process.argv[1]).readMap(process.argv[2]);process.stdout.write(JSON.stringify("
+          "m.entries.map(e=>[e.kind,e.owner,m.tracked.filter(p=>e.re.test(p))])))")
+    env = {k: v for k, v in os.environ.items() if k != "NX_SUITES_MAP_FOR_TESTS"}
+    out = subprocess.run([node(), "-e", js, str(PLUGIN), str(ROOT)], capture_output=True, text=True,
+                         env=env, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@pytest.mark.parametrize("path", NARROW)
+def test_a_narrow_root_file_runs_the_suites_that_name_it_and_is_claimed_by_no_other(path):
+    """A suite's text is its file and the helpers under tests/ that its lines or `core` claim. One
+    whose text names PATH, as `names` reads it, is run by an edit to PATH, or has a `refs` line
+    saying that it names the file and does not read it. One that claims PATH names it. PATH is not
+    `core`.
+
+    What text cannot show, so this cannot see: a read by the tool under test, a name built from
+    parts, a pattern that starts with `*`, a walk of the whole tree, and a helper outside tests/.
+    Of a `refs` suite it refuses only the name written after a `/` or inside `join(...)`, so a read
+    spelled another way passes. The nightly input audit (`verify-task-io`) records what each suite
+    opens, and catches those."""
+    entries = map_entries()
+    assert not any(kind == "core" and path in hit for kind, _, hit in entries), f"{path} is `core`"
+    core = {p for kind, _, hit in entries if kind == "core" for p in hit}
+    chosen = set(suites_for(ROOT, path).stdout.split())
+    spelled_as_read = re.compile(r"""(?:/\s*["']?|join\([^)\n]*["'])""" + re.escape(path))
+    for suite in sorted(p.name for p in HERE.glob("test-*") if p.suffix in (".sh", ".py")):
+        mine = [(kind, hit) for kind, owner, hit in entries if owner == suite]
+        claimed = core | {p for kind, hit in mine if kind == "suite" for p in hit}
+        helpers = [p for p in claimed if p.startswith("tests/") and p != "tests/coverage.map"
+                   and not p.startswith("tests/test-")]
+        texts = [(ROOT / p).read_text(errors="replace") for p in ["tests/" + suite, *helpers]]
+        named = any(names(text, path) for text in texts)
+        assert path not in claimed or named, f"{suite} claims {path} and never names it"
+        if any(kind == "refs" and path in hit for kind, hit in mine):
+            assert not any(spelled_as_read.search(text) for text in texts), \
+                f"{suite} has a `refs` line for {path} and spells it as a path to read"
+        elif named:
+            project = "suite-" + re.sub(r"\.(sh|py)$", "", suite[len("test-"):])
+            assert project in chosen, f"{suite} names {path} and an edit to it does not run the suite"
 
 
 MAP = """\
@@ -366,7 +423,7 @@ def test_a_tree_star_star_suite_is_assigned_by_any_path(fixture):
 def test_the_real_tree_core_path_maps_to_every_suite_and_a_tool_to_its_own():
     suites = sorted("suite-" + re.sub(r"\.(sh|py)$", "", p.name[len("test-"):])
                     for p in (HERE).glob("test-*") if p.suffix in (".sh", ".py"))
-    assert sorted(suites_for(ROOT, "dot_gitconfig").stdout.split()) == suites
+    assert sorted(suites_for(ROOT, "tests/git-isolated.gitconfig").stdout.split()) == suites
     tool = suites_for(ROOT, "private_dot_local/bin/executable_alert-digest").stdout.split()
     assert "suite-alert-digest" in tool and "suite-adr-lint" not in tool
     assert "suite-coverage-map" in tool, "a `tree **` suite is assigned by any path"
