@@ -30,6 +30,38 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-29 (the base's tools know a source folder; ACTION only for a layer that has a `.chezmoiroot`, or before it gets one)
+
+- `overlay-doctor` reads a layer in either form and gives the same lines. `skill-page-check` finds
+  `.skill-page-limits` in `setup/` or at the top; with both, the one at the top is refused.
+- `install-test-gate` ends with 1 on a folder inside a checkout that isn't its top. It used to install
+  nothing and end with 0.
+- Its hook, with `--paths`, refuses each commit while the pattern matches no tracked file in the folder
+  `.chezmoiroot` names. It also refuses while that file holds a path chezmoi refuses.
+- **ACTION** before a private layer moves: in its `install-test-gate` script give
+  `{{ .chezmoi.workingTree }}`, and name the folder in `--paths`, as the skeleton's example does. Apply
+  that before committing the move.
+- `overlay-doctor` no longer reports a `run_` script's name as `exact_` or `remove_`.
+
+## 2026-12-29 (`setup-overlay` no longer applies a private layer that is installed; nothing to do)
+
+- **`setup-overlay` runs once more at the next apply.** On an installed machine it ends at once with
+  "overlay: installed before, so it isn't applied now". To apply the layer, run `chezmoi-overlay apply`.
+- **`deploy-layer-fragment` runs once more too.**
+- **A broken install leaves a mark,** `~/.config/chezmoi/overlay/setup-unfinished`, and goes on at the
+  next apply. If you finish such an install by hand, delete that file.
+- **A record that can't be read ends the script with 1.** `chezmoi-overlay state dump` shows the fault.
+- **Both scripts read `.chezmoiroot` as chezmoi does.** A path that chezmoi refuses, or one that names no
+  folder, is said, and nothing is written from it.
+
+## 2026-12-29 (`publish-check` and `suite-map` know a repository whose files lie in a folder; nothing to do)
+
+- `setup/publish-check` and `suite-map` know a repository whose files lie below the folder that
+  `.chezmoiroot` names.
+- A path that only moved there, or back, needs no changelog line. A rename now needs both names.
+- `publish-check` stops with 2 when its source folder misses a tracked tool or skill.
+- **Nothing to do.**
+
 ## 2026-12-29 (a test holds that chezmoi's state database stops an apply in a sandbox; nothing to do)
 
 - chezmoi opens its state database in `~/.config/chezmoi` for writing before it reads the source. The
