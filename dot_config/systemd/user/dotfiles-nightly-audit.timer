@@ -1,4 +1,5 @@
-# Once a night, at 03:30 local time. Persistent=true runs a missed night at the next start.
+# Tests the commit last applied on this machine, once a night, at 03:30 local time. Persistent=true
+# runs a missed night at the next start.
 # Enabled by hand, once; see dotfiles-nightly-audit.service.
 [Unit]
 Description=Run and audit every dotfiles suite, nightly

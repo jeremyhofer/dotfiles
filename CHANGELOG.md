@@ -30,14 +30,43 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-28 (the nightly run's clone shares no object file with the checkout; nothing to do)
+## 2026-12-28 (the nightly run tests the commit last applied, never what landed since; it needs git 2.32)
 
-- `apply-suites.py nightly` now clones `main` with `git clone --no-local`. A plain local clone
-  hard-links the object files, so a test that wrote in the clone could corrupt the checkout's history.
-  It also copied every object, commits that never landed included. The clone now takes its own disk
-  space for the history of `main`.
-- The clone command also reads no global or system git configuration. A filter or a hook that one of
-  them declares no longer runs in the clone.
+This is for a machine that runs `apply-suites.py nightly`, by the Linux timer or the LaunchAgent.
+
+- The run has no sandbox. It took whatever `main` held, so landed code ran on the machine before any
+  apply. It now takes only the commit of the last whole apply there. An apply that broke off since then
+  leaves that older commit as the one tested.
+- **Still open:** the run uses your uv cache, which a sandboxed session can write. A package planted
+  there would run.
+- `land.branch` in the checkout counts only as a plain branch name. Any other value counts as `main`, and
+  the result says that it was refused. A `land.branch` set only in your global git configuration is not
+  read by this run.
+- **Check `git --version` on such a machine.** Below 2.32 the run fails, says so in its alert and tests
+  nothing. An older git ignores the setting that leaves the user's git configuration out.
+- The apply ledger holds that commit. A `start` and a `deployed` line can now have an eighth column, the
+  commit's full id. A `start` can have a ninth, the chezmoi process of its apply, so that two applies at
+  once don't mix. Older lines stay readable. The new `apply-status applied <checkout>` prints the id.
+- The id is recorded only where the files on disk are the commit's. The new `repo-read holds <checkout> <id>`
+  hashes them and trusts neither git's index nor a file time. A submodule, or a file that git converts at
+  checkout, counts as different. A source with one of these never gets an id.
+- A run with no such commit fails, alerts with the reason and tests nothing.
+- **When to apply again:** when that alert says that the last apply recorded no full id, had uncommitted
+  changes, or could not name its commit. `apply-status applied <checkout>` says it too. Commit or undo what differs,
+  then run the whole `chezmoi apply` and leave the checkout alone while it runs. An apply of named files
+  doesn't count. If nothing went wrong, the apply that installs this is enough: its hooks run from the
+  checkout and already record the id.
+- Every session's file tools (Edit, Write) are denied `~/.local/state/dotfiles`, the ledger's folder. A
+  sandboxed command could not write there before either. Read the ledger with `apply-status`.
+- `nightly-audit.last`, `nightly-audit.suites` and the alert name the commit tested by its first 12 digits,
+  and the number of commits that `main` is ahead of it. `nightly-audit.last` ends with the full id.
+- `nightly-audit.suites` reads `none` from the start of a run until its suites end. A night that tested
+  nothing no longer leaves the `pass` of an earlier one. A script that reads the file has to know the word.
+- The clone holds that commit and its ancestors only, and shares no object file with the checkout. A
+  plain local clone hard-links those files, so a test that wrote in the clone could corrupt the
+  checkout's history. The clone takes its own disk space.
+- The commands that make the clone read no global or system git configuration. A filter or a hook that
+  one of them declares does not run.
 
 ## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
 

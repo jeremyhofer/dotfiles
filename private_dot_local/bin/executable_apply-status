@@ -11,10 +11,11 @@ cannot watch the terminal reads the ledger instead: `apply-status` for this mach
     apply-status [status] [--json]
     apply-status wait --since <time> [--instances base[,overlay]] [--timeout D] [--interval D]
     apply-status head DIR
+    apply-status applied DIR
 
 LEDGER. ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/apply.log, newest last, trimmed to its
 newest 1000 lines on each append (under an flock on apply.log.lock, so concurrent appends and the
-trim cannot lose a line). One line per event, seven tab-separated columns:
+trim cannot lose a line). One line per event, seven tab-separated columns, and up to two more:
 
     1 time      UTC, ISO 8601 (2026-11-15T10:09:00Z)
     2 host      the short hostname
@@ -26,6 +27,36 @@ trim cannot lose a line). One line per event, seven tab-separated columns:
                 work, is not a change, as for `land`), or `unknown` when git cannot say
     6 source    the source checkout's directory (so `status` can compare its HEAD now)
     7 detail    free text; tabs and newlines are replaced by spaces
+    8 commit    the full id of the commit at HEAD, on a `start` and a `deployed` alone, and only where
+                the files on disk are that commit's (THE FULL ID, below). A `deployed` gets it only
+                where the `start` of the same apply holds the same id: the line is written after the
+                apply, and a checkout that moved meanwhile has another commit at HEAD than the one
+                applied. Absent elsewhere, on a line with --head, and on every line from before this
+                column
+    9 apply     on a `start` with column 8 alone: the chezmoi process whose hook wrote the line, as
+                <pid>/<when it began>, so an end finds the start of its own apply
+
+THE FULL ID says more than column 5. Column 5 is git's answer, which comes from the checkout's index,
+and every session that works in the checkout can write that: a file marked `assume-unchanged`, or an
+index made to fit, hides a change. The nightly run takes the full id as the commit whose code has run
+here (tests/apply-suites.py), so `repo-read holds` compares the files themselves: it hashes the commit,
+its trees and every file, and trusts no index, file time or object that does not match its own name. It
+has 20 seconds. Where it finds a difference or gives no answer, the line has no full id and is written
+all the same, and column 5 stays git's answer. A file that git converts at checkout (a filter, line
+ends) and a submodule count as different.
+  What stays open: a session that changes the files after the read at `start` and puts them back before
+the one at `deployed`. The id then names a commit whose files were there at both ends, but not the ones
+that chezmoi read. A file beside the commit's own that an ignore rule hides is deployed too, and shows
+in no column.
+  An apply with --exclude or --include leaves entries of the source out, and its `deployed` counts like
+any other. That is sound because the id claims that the files on disk were the commit's while the apply
+ran, not that each target was written: the code that the nightly run takes is then the checkout's own,
+which the apply's hooks ran from.
+  Two applies of one source can overlap. chezmoi 2.75.0 opens its state file, whose lock it waits one
+second for, only when it first reads or writes it, and that is after the pre hook (read in its source:
+persistentPreRunRootE and BoltPersistentState.open; not tried). So a second apply can begin while the
+first one's suites run, and deploy after it. Column 9 keeps their starts apart, and an apply that was
+broken off costs the next one nothing. A hook that finds no chezmoi above it writes no column 9.
 
 EVENTS. `start`: the pre-apply hook began. `skipped`: the pre-apply suites did not run (detail says
 why) and the apply goes ahead. `refused`: the suites failed or could not run, so chezmoi aborted
@@ -41,10 +72,19 @@ environment: with CHEZMOI unset the hook script was run by hand, so the event is
 `by-hand`; with CHEZMOI_ARGS holding --dry-run (or --dry-run=true, or a short-flag cluster with n,
 as -n or -vn) the apply is a preview, recorded as `dry-run`; with targets named on it (`chezmoi apply
 <file>`) only those files were applied, recorded as `targeted`. Each way the real event moves into
-the detail ("deployed: ...") and `status` and `wait` ignore the line. A targeted apply can run inside
+the detail ("deployed: ...") and `status`, `wait` and `applied` ignore the line. A targeted apply can run inside
 a full one: the private layer's settings merge applies one base file while the overlay applies. Without --hook the event is
 recorded as given. --head H records H instead of reading the checkout's head (a hook that wants the
 head from before a long run). `apply-status head DIR` prints the head string a line would carry.
+
+APPLIED. Prints the full id of the commit that the last whole apply of the base from the checkout DIR
+deployed: column 8 of the last `deployed` line of the instance `base` whose source is DIR (links
+resolved). The nightly run of the suites tests that commit (tests/apply-suites.py). It answers from
+`deployed` lines alone: a later apply that broke off (a `start` with no `deployed` after it), or a lost
+line, leaves the older commit as the answer. It never answers with a short id or a branch's commit, and
+never passes over the last `deployed` line for an earlier one. With no such line, or a last one that is
+`-dirty`, `unknown` or without a full id, it prints the reason on stderr and exits 1. It asks git
+nothing, so it does not say whether DIR still has the commit.
 
 STATUS. For each instance: the events since its latest `start`, the deployed head, whether the
 source checkout's HEAD now differs from it ("source is ahead of what is deployed"), and the latest
@@ -92,7 +132,7 @@ Mac) and builds in no ssh: a session reaches another machine by running
 `ssh <host> apply-status wait --since T` as the WHOLE command (a sandbox exempts only a bare ssh,
 nothing piped or redirected around it).
 
-EXIT. append: 0 always, including when the ledger cannot be written (one line on stderr says so, so
+EXIT. applied: 0 the id is printed, 1 the ledger gives none; 2 usage. append: 0 always, including when the ledger cannot be written (one line on stderr says so, so
 a hook can never abort an apply); 2 a usage error. status: 0. wait: 0, 1, 3 as above; 2 usage.
 
 WHAT IT CANNOT TELL. The ledger records what the hooks saw, not that the owner ran the full
@@ -135,7 +175,9 @@ VALUE_LONG = frozenset((
     "--use-builtin-git", "--working-tree"))
 VALUE_SHORT = frozenset("xicDoSW")
 MAX_LINES = 1000
-COLUMNS = 7
+COLUMNS = 7                    # of a line without a commit's full id (the eighth) and its apply (the ninth)
+HOLDS_LIMIT = 20               # seconds to compare a checkout's files with its commit
+FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 DEFAULT_TIMEOUT = 30 * 60
 DEFAULT_INTERVAL = 30
 # The base apply's time budgets, in seconds: a pre with one suite or more replayed, and a pre with
@@ -210,7 +252,7 @@ def parse_duration(text):
     return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
 
 
-def repo_read(args, timeout=30):
+def repo_read(args, timeout=30, whole=None):
     """(exit status, stdout bytes, stderr text) of `repo-read ARGS`, the one program that asks git here: this
     tool runs outside a sandbox, in checkouts whose config a sandboxed session may have written."""
     here = os.path.dirname(os.path.realpath(__file__))
@@ -219,10 +261,10 @@ def repo_read(args, timeout=30):
     if tool is None:
         return 127, b"", "repo-read is not beside this program"
     # repo-read ends each git command at the time given, and removes its private folder; the longer
-    # limit here is only for one that hangs.
+    # limit here, WHOLE where it is given, is only for one that hangs.
     p = subprocess.run([sys.executable, "-I", tool, args[0], "--timeout", str(timeout)] + args[1:],
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                       timeout=10 * timeout)
+                       timeout=whole or 10 * timeout)
     return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace").strip()
 
 
@@ -238,16 +280,67 @@ def checkout_of(source):
 
 
 def git_head(source):
+    return head_and_commit(source)[0]
+
+
+def head_and_commit(source):
+    """(column 5, the id of the commit at HEAD) for the checkout at SOURCE; the id is "" where git says that
+    the tree has changes, or cannot say. It is git's word alone: files_of() has the files'."""
     try:
         source = checkout_of(source)
         rc, out, _said = repo_read(["head", source])
-        head = json.loads(out)["short"] if rc == 0 else None
+        said = json.loads(out) if rc == 0 else {}
+        head, commit = said.get("short"), said.get("commit")
         dirty = changes(source)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return "unknown"
+        return "unknown", ""
     if not head or dirty is None:
-        return "unknown"
-    return head + "-dirty" if dirty else head
+        return "unknown", ""
+    return (head + "-dirty", "") if dirty else (head, commit or "")
+
+
+def files_of(source, commit):
+    """COMMIT where the files on disk at SOURCE are that commit's, else ""."""
+    if not commit:
+        return ""
+    try:
+        rc, out, _said = repo_read(["holds", checkout_of(source), commit], HOLDS_LIMIT, 2 * HOLDS_LIMIT)
+        return commit if rc == 0 and json.loads(out).get("holds") is True else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def process(pid):
+    """(name, parent, when it began) of a process, or None. The name may be cut to 15 bytes on Linux."""
+    if sys.platform.startswith("linux"):
+        with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f:
+            said = f.read()
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+            boot = f.read().strip()             # the time below counts from the machine's own start
+        name, rest = said[said.index("(") + 1:said.rindex(")")], said[said.rindex(")") + 1:].split()
+        return name, int(rest[1]), "%s/%s" % (rest[19], boot)
+    out = subprocess.run(["/bin/ps", "-o", "ppid=,lstart=,comm=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={"LC_ALL": "C"}, timeout=10)
+    words = out.stdout.decode("utf-8", "replace").split(None, 6)    # ppid, five words of a date, the program
+    return (os.path.basename(words[6].strip()), int(words[0]), "-".join(words[1:6])) if len(words) == 7 else None
+
+
+def this_apply():
+    """Column 9: the nearest chezmoi above this process, "" where there is none."""
+    wanted = os.path.basename(os.environ.get("CHEZMOI_EXECUTABLE") or "chezmoi")
+    pid = os.getppid()
+    try:
+        while pid > 1:
+            found = process(pid)
+            if found is None:
+                return ""
+            name, parent, began = found
+            if name in (wanted, wanted[:15]):
+                return "%d/%s" % (pid, began)
+            pid = parent
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        pass
+    return ""
 
 
 def changes(source):
@@ -317,8 +410,25 @@ def read_ledger():
             continue
         cols += [""] * (COLUMNS - len(cols))
         rows.append({"at": at, "time": cols[0], "host": cols[1], "instance": cols[2],
-                     "event": cols[3], "head": cols[4], "source": cols[5], "detail": cols[6]})
+                     "event": cols[3], "head": cols[4], "source": cols[5], "detail": cols[6],
+                     "commit": cols[7] if len(cols) > COLUMNS and FULL_ID.fullmatch(cols[7]) else "",
+                     "apply": cols[8] if len(cols) > COLUMNS + 1 else ""})
     return rows
+
+
+def same_folder(a, b):
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+def commit_at_start(instance, source):
+    """The full id on the `start` line that the apply which is ending now wrote, or "": it has none, or this
+    program does not run under chezmoi."""
+    apply = this_apply()
+    for r in reversed(read_ledger()):
+        if apply and r["apply"] == apply and r["event"] == "start" and r["instance"] == instance \
+                and same_folder(r["source"], source):
+            return r["commit"]
+    return ""
 
 
 # --- append ----------------------------------------------------------------------------------------
@@ -409,8 +519,16 @@ def write_line(args):
     event, detail = args.event, " ".join(args.detail)
     if args.hook:
         event, detail = hook_context(event, detail)
-    line = "\t".join([iso(now()), host, args.instance, event, args.head or git_head(args.source),
-                      flat(args.source), flat(detail)]) + "\n"
+    head, commit = (args.head, "") if args.head else head_and_commit(args.source)
+    more = []
+    if event == "start":
+        commit = files_of(args.source, commit)
+        more = [commit, this_apply()] if commit else []
+    elif event == "deployed" and commit and commit == commit_at_start(args.instance, args.source):
+        # Another id at the start: the checkout moved during the apply.
+        more = [files_of(args.source, commit)]
+    more = more[:len(more) if all(more) else more.index("")]
+    line = "\t".join([iso(now()), host, args.instance, event, head, flat(args.source), flat(detail)] + more) + "\n"
     lock = os.open(path + ".lock", os.O_WRONLY | os.O_CREAT, 0o644)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one append-and-trim at a time: a trim must not eat a line
@@ -435,6 +553,34 @@ def cmd_head(argv):
         raise Usage("head takes one directory")
     print(git_head(argv[0]))
     return 0
+
+
+# --- applied ---------------------------------------------------------------------------------------
+
+def cmd_applied(argv):
+    if len(argv) != 1:
+        raise Usage("applied takes one directory")
+    source = argv[0]
+    mine = [r for r in read_ledger() if r["instance"] == "base" and r["event"] == "deployed"
+            and same_folder(r["source"], source)]
+    if not mine:
+        why = "no apply of the base from %s is on record in %s" % (source, ledger_path())
+    else:
+        last = mine[-1]
+        which = "the last apply (%s, head %s)" % (last["time"], last["head"])
+        if last["head"] == "unknown":
+            why = which + " could not name its commit"
+        elif last["head"].endswith("-dirty"):
+            why = which + " deployed uncommitted changes, so no commit is what it applied"
+        elif not last["commit"]:
+            why = (which + " recorded no full id: it is older than that record, its checkout moved while"
+                   " it ran, or the files on disk were not the commit's; an apply from a checkout whose"
+                   " files are its commit's records one")
+        else:
+            print(last["commit"])
+            return 0
+    print("apply-status: " + why, file=sys.stderr)
+    return 1
 
 
 # --- status ----------------------------------------------------------------------------------------
@@ -751,13 +897,15 @@ def main(argv):
             return cmd_append(argv[1:])
         if argv and argv[0] == "head":
             return cmd_head(argv[1:])
+        if argv and argv[0] == "applied":
+            return cmd_applied(argv[1:])
         if argv and argv[0] == "wait":
             return cmd_wait(argv[1:])
         if argv and argv[0] == "status":
             return cmd_status(argv[1:])
         if not argv or argv[0].startswith("-"):
             return cmd_status(argv)
-        raise Usage("unknown subcommand %r (append, head, status, wait)" % argv[0])
+        raise Usage("unknown subcommand %r (append, applied, head, status, wait)" % argv[0])
     except Usage as e:
         print("apply-status: %s" % e, file=sys.stderr)
         return 2

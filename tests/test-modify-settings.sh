@@ -447,8 +447,8 @@ out=$(printf '%s' '{"sandbox":{"filesystem":{"allowWrite":["~/live"]}}}' | HOME=
 # ~/.claude/projects (a forged line there would reach a resumed session as a typed prompt); a
 # session's memory folder there stays writable, so every base rule under that folder names .jsonl
 # files only. It then denies three cache folders, the settings file and the sandbox lock's state
-# (tests/test-sandbox-lock.py), and what starts outside the sandbox (tests/test-cache-denies.py, on both
-# systems); $base_deny is the base's list in its order. The fragment's deny
+# (tests/test-sandbox-lock.py), and what starts outside the sandbox and the apply ledger's folder
+# (tests/test-cache-denies.py, on both systems); $base_deny is the base's list in its order. The fragment's deny
 # list is JOINED after the base's, a rule both declare kept once, and the join replaces the live
 # list, as the grant arrays do. A fragment that declares no deny list leaves the base's rules in
 # place and keeps the live list's rules after them, so a machine whose fragment declares none loses
@@ -460,7 +460,7 @@ for p in '.zshenv' '.zshrc' '.dotlocal/zshenv' '.dotlocal/zshrc' \
          '.dotlocal/claude/**' '.dotlocal/hooks/**' '.claude/shell-snapshots/**' '.claude/session-env/**' \
          '.claude/rm-guard/**' '.claude/hooks/**' '.claude/statusline-command.sh' '.claude/plugins/**' \
          '.config/chezmoi/**' '.local/bin/**' '.local/share/mise/**' '.config/mise/**' \
-         '.oh-my-zsh/**' '.local/state/oh-my-zsh/**' '.config/systemd/user/**' 'Library/LaunchAgents/**' \
+         '.oh-my-zsh/**' '.local/state/oh-my-zsh/**' '.local/state/dotfiles' '.local/state/dotfiles/**' '.config/systemd/user/**' 'Library/LaunchAgents/**' \
          '.local/libexec/**' '.local/share/claude/versions/**' '.local/share/git-secret-scan/**' \
          '.local/share/uv-tools/**' '.local/share/pipx/**' '.claude.json' '.claude/.config.json' \
          '.gitconfig' '.dotlocal/gitconfig' '.zprofile' '.dotlocal/zprofile' '.ssh/config' \

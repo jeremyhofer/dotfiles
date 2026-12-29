@@ -123,7 +123,7 @@ On Linux the sandbox holds a deny for a missing path with a placeholder, an empt
 killed command can leave on disk. So `run_after_create-sandbox-deny-dirs.sh.tmpl` makes the folders
 on each apply and replaces an empty file left there. It makes pyenv's and pre-commit's on every
 Linux machine, and yay's on Arch and the systems built on it. It makes `~/.local/state/sandbox-lock`,
-the folder of `sandbox-lock`, for the same reason. After a cleared cache the placeholder
+the folder of `sandbox-lock`, for the same reason, and `~/.local/state/dotfiles`. After a cleared cache the placeholder
 can come back until the next apply. yay, mise or pre-commit may then fail to make its folder.
 
 This runs the apply's folder step alone, from a terminal. It touches only those paths, and it removes
@@ -158,6 +158,22 @@ skills there.
 `fleet-canonicals` adds three rules for each seat, for `.claude/settings.json`,
 `.claude/settings.local.json` and `.mcp.json`. They hold in each repository that the seat writes or
 starts in ([`fleet-sessions.md`](fleet-sessions.md#what-a-seat-can-reach-access)).
+
+#### The apply ledger's folder
+
+`~/.local/state/dotfiles` has the rules `Edit(~/.local/state/dotfiles)` and `Edit(~/.local/state/dotfiles/**)`.
+The ledger in it, `apply.log`, names the commit of the last whole apply on the machine. The nightly run starts that
+commit's suites outside every sandbox. A line changed there could pick another commit that the checkout holds.
+
+- **What the rules bind.** The file tools, and commands in a sandbox. No grant of the base let a sandboxed
+  command write there before, so for commands nothing changes.
+- **What they don't bind.** A command outside a sandbox, on Linux and on macOS. The apply's hooks and the
+  nightly run write there that way.
+- **What a session doesn't keep.** `tests/apply-suites.py` copies each run's Nx profile and CPU seconds to
+  `nx-profiles` in that folder. A sandbox refuses that write for a `check` or a
+  `run` that a session starts. The script goes on without a word, and no copy is kept. The latest profile stays in the
+  checkout's `.nx/`.
+- **How to read it.** Use `apply-status`, or the Read tool for a log.
 
 #### What stays open
 

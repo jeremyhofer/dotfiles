@@ -124,6 +124,10 @@
 # there, and an Edit rule can refuse a command that only reads. tests/test-start-rows.py checks that a
 # rule covers each program that the base's units, LaunchAgents and hook commands start from the home folder,
 # and each home folder on the PATH that those units and LaunchAgents set.
+# Every session's file tools are denied ~/.local/state/dotfiles too, by the bare path and `/**`. Its apply
+# ledger names the commit whose suites the nightly run starts outside every sandbox, so a changed line there
+# would pick another commit of the checkout. No grant lets a sandboxed command write the folder. A command
+# outside a sandbox is bound by neither.
 # THE LIST IS NOT COMPLETE. Left open: ~/.claude/skills and ~/.claude/agents, on purpose; the files of a
 # SUBFOLDER of a repository from which Claude Code starts programs; and, for a repository's files, every
 # session that is no seat. docs/reference/sandbox-grants.md, "What stays open", has the rest. The files
@@ -321,6 +325,8 @@ base=$(cat <<EOF
       "Edit(~/.config/mise/**)",
       "Edit(~/.oh-my-zsh/**)",
       "Edit(~/.local/state/oh-my-zsh/**)",
+      "Edit(~/.local/state/dotfiles)",
+      "Edit(~/.local/state/dotfiles/**)",
       "Edit(~/.config/systemd/user/**)",
       "Edit(~/Library/LaunchAgents/**)",
       "Edit(~/.local/libexec/**)",

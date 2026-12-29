@@ -231,7 +231,7 @@ file no line claims is refused at commit.
 | landing on `main` | every suite, cached |
 | before each apply | the fast suites, plus the slow ones a working machine can't do without (the apply itself and launching agent sessions). A failure refuses the apply |
 | after each apply | the other slow suites, uncached, in the background. A failure raises an alert |
-| nightly | every suite uncached, plus mutation tests and an audit of each suite's declared inputs |
+| nightly | on the commit last applied there: every suite uncached, plus mutation tests and an audit of each suite's declared inputs |
 
 Until December 1 every suite ran before every apply and again after it. Over two weeks in late
 November the median wait before an apply was 1.4 minutes on my Linux workstation and 1.8 on my home
@@ -259,7 +259,7 @@ services anyway.
 
 What I gave up: a failure in a suite that runs after the apply is found after deploying. A break
 across tools shows up at landing instead of at commit. And a suite that reads a file it didn't
-declare can replay a stale pass until the nightly audit catches it, within a day. I judged that risk
+declare can replay a stale pass. The nightly audit catches that the night after the commit is applied. I judged that risk
 low.
 
 ## 7. mise for runtimes and project environments

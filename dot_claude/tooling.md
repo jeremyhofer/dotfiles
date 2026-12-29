@@ -75,7 +75,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   between two runs, only the last is kept. So the release line of an entry flagged as written to by it
   says HEAD may hold a lost text, to compare with the history of the private layer's text, and what stays; of any
   other entry, that HEAD may hold some or all of the tool's text. It gives no step on the file.
-- `apply-status`: the dotfiles apply ledger (`wait --since T`). `launchagent-status`: on macOS, agents
+- `apply-status`: the dotfiles apply ledger (`wait --since T`; `applied DIR`, the full id last applied). `launchagent-status`: on macOS, agents
   not loaded or stale (`reload`). `chezmoi-overlay`: runs the private chezmoi instance.
 - Claude Code: `claude-usage-report` (where tokens went; `--sessions` per session, `--phases` per sitting's phases) ·
   `claude-usage-override` (one temporary override of usage throttles) · `context-footprint` (bytes

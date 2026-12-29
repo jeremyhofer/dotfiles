@@ -9,6 +9,9 @@ the base denies every session's writes to: the permissions.deny rules in the com
 (run_after_create-sandbox-deny-dirs.sh.tmpl). pre-commit writes its folder itself, so ~/.zshenv gives a
 sandboxed command another one (dot_zshenv.tmpl).
 
+It also covers the rule on ~/.local/state/dotfiles, the apply ledger's folder: the ledger names the commit
+that the nightly run of the suites takes outside every sandbox.
+
 It also covers the rows that deny every session's file tools (Edit, Write) files that a shell, a hook,
 Claude Code or a login reads or runs outside every sandbox.
 
@@ -32,6 +35,7 @@ MERGE = REPO / "dot_claude" / "modify_settings.json.tmpl"
 ZSHENV = REPO / "dot_zshenv.tmpl"
 DIRS = REPO / "run_after_create-sandbox-deny-dirs.sh.tmpl"
 YAY, PYENV, HOOKS = ".cache/yay", ".cache/mise/python/pyenv", ".cache/pre-commit"
+LEDGER = ".local/state/dotfiles"
 # What a shell, a hook, git, ssh, Claude Code, mise, chezmoi, a unit or a login reads or runs at its start,
 # under the home folder.
 START_ROWS = (
@@ -101,6 +105,14 @@ def test_the_composed_settings_deny_what_starts_outside_the_sandbox(tmp_path, os
     assert "Edit(~/.dotlocal/**)" not in deny and "Edit(~/.dotlocal)" not in deny, deny
 
 
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq not installed")
+@pytest.mark.parametrize("os_name", ["linux", "darwin"])
+@pytest.mark.parametrize("fragment", [None, ["Edit(~/domain-only/**)"]])
+def test_the_composed_settings_deny_the_apply_ledgers_folder(tmp_path, os_name, fragment):
+    deny = composed_deny(tmp_path, fragment, os_name)
+    assert "Edit(~/%s)" % LEDGER in deny and "Edit(~/%s/**)" % LEDGER in deny, deny
+
+
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not installed")
 @pytest.mark.parametrize("os_name, marker, pid1, moved", [
     ("linux", "1", "bwrap", True),
@@ -143,25 +155,26 @@ def apply(tmp: Path, os_name: str, release: dict, home: Path) -> subprocess.Comp
 
 
 @pytest.mark.parametrize("os_name, release, made", [
-    ("linux", {"id": "arch"}, {YAY, PYENV, HOOKS}),
-    ("linux", {"id": "derived", "idLike": "arch"}, {YAY, PYENV, HOOKS}),
-    ("linux", {"id": "ubuntu", "idLike": "debian"}, {PYENV, HOOKS}),
-    ("linux", {}, {PYENV, HOOKS}),
+    ("linux", {"id": "arch"}, {YAY, PYENV, HOOKS, LEDGER}),
+    ("linux", {"id": "derived", "idLike": "arch"}, {YAY, PYENV, HOOKS, LEDGER}),
+    ("linux", {"id": "ubuntu", "idLike": "debian"}, {PYENV, HOOKS, LEDGER}),
+    ("linux", {}, {PYENV, HOOKS, LEDGER}),
     ("darwin", {}, set()),
 ])
 def test_the_apply_makes_the_folders_where_they_are_wanted(tmp_path, os_name, release, made):
     home = tmp_path / "home"
     apply(tmp_path, os_name, release, home)
-    assert {f for f in (YAY, PYENV, HOOKS) if (home / f).is_dir()} == made
+    assert {f for f in (YAY, PYENV, HOOKS, LEDGER) if (home / f).is_dir()} == made
 
 
 def test_the_apply_replaces_an_empty_file_left_where_a_folder_belongs(tmp_path):
     home = tmp_path / "home"
-    for folder in (YAY, PYENV, HOOKS):
+    for folder in (YAY, PYENV, HOOKS, LEDGER):
         (home / folder).parent.mkdir(parents=True, exist_ok=True)
         (home / folder).touch(mode=0o400)
     apply(tmp_path, "linux", {"id": "arch"}, home)
-    assert all((home / folder).is_dir() for folder in (YAY, PYENV, HOOKS))
+    assert all((home / folder).is_dir() for folder in (YAY, PYENV, HOOKS, LEDGER))
+    assert (home / LEDGER).stat().st_mode & 0o777 == 0o700, "nobody else reads the apply's logs"
 
 
 def test_the_apply_keeps_a_folder_and_what_it_holds(tmp_path):

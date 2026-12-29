@@ -516,8 +516,8 @@ def test_permissions_deny_holds_an_edit_rule_for_both_paths_base_first(tmp_path)
     h = tmp_path / "home"
     h.mkdir()
     # The base block's permissions.deny, in its order: the transcript rule, the cache folders' six
-    # (test-cache-denies.py), the lock's three, what starts outside the sandbox (test-cache-denies.py
-    # too). No Write(path) rule: Claude Code matches none, and Edit(path) covers the Write tool.
+    # (test-cache-denies.py), the lock's three, what starts outside the sandbox and the apply ledger's
+    # folder (test-cache-denies.py too). No Write(path) rule: Claude Code matches none, and Edit(path) covers the Write tool.
     cache = ["Edit(~/.cache/%s%s)" % (d, end) for d in ("yay", "mise/python/pyenv", "pre-commit") for end in ("", "/**")]
     base = ["Edit(~/.claude/projects/**/*.jsonl)"] + cache + ["Edit(%s)" % p for p in (
         "~/.claude/settings.json", "~/.local/state/sandbox-lock", "~/.local/state/sandbox-lock/**",
@@ -526,6 +526,7 @@ def test_permissions_deny_holds_an_edit_rule_for_both_paths_base_first(tmp_path)
         "~/.claude/rm-guard/**", "~/.claude/hooks/**", "~/.claude/statusline-command.sh",
         "~/.claude/plugins/**", "~/.config/chezmoi/**", "~/.local/bin/**", "~/.local/share/mise/**",
         "~/.config/mise/**", "~/.oh-my-zsh/**", "~/.local/state/oh-my-zsh/**",
+        "~/.local/state/dotfiles", "~/.local/state/dotfiles/**",
         "~/.config/systemd/user/**", "~/Library/LaunchAgents/**", "~/.local/libexec/**",
         "~/.local/share/claude/versions/**", "~/.local/share/git-secret-scan/**", "~/.local/share/uv-tools/**",
         "~/.local/share/pipx/**", "~/.claude.json", "~/.claude/.config.json", "~/.gitconfig",

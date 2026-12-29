@@ -28,7 +28,7 @@ node_modules refuses it, naming the fix, and a failure prints an excerpt of each
 `land` runs on any system, without inotifywait, and runs every suite
 through Nx with the cache and without RUN_MUTANTS, and nothing else: no uncached run, no mutant
 tests, no verify-task-io, no scope computation.
-`nightly`, in a fresh clone of main, runs every suite uncached with RUN_MUTANTS=1, then
+`nightly`, in a fresh clone of the commit last applied on the machine (never of main as it is now), runs every suite uncached with RUN_MUTANTS=1, then
 verify-task-io over every suite, both even when the first fails, and alerts (waiting for the hook)
 on a failing suite, a gap or any reason the run could not happen.
 Where the machine's nightly-busy hook answers busy, `nightly` waits for it, bounded, then runs anyway;
@@ -47,16 +47,20 @@ tools the suites need (and, where a test adds it, for mise), so no suite, no ins
 runs, and the machine's own mise and fnm are never reached. Each refusal has a control beside
 it that the same rig passes.
 """
+import ast
 import contextlib
+import hashlib
 import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import time
+import zlib
 from pathlib import Path
 
 import pytest
@@ -315,6 +319,22 @@ sys.exit(int(os.environ.get("UV_STUB_RC", "0")))
         return subprocess.run([sys.executable, str(self.src / "tests" / "apply-suites.py"), *args],
                               env=self.env(**extra), capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=60)
+
+    def applied(self, commit: str = "main", *, event: str = "deployed", head: str = "", full: str | None = None,
+                source: str = "") -> str:
+        """Record an apply of COMMIT in the ledger, as the apply's hooks do; its full id. HEAD, FULL and
+        SOURCE replace what the line's columns would hold."""
+        sha = self.git("rev-parse", commit).strip()
+        self.ledger_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.ledger_file, "a") as f:
+            f.write("\t".join(["2026-12-01T10:00:00Z", "host", "base", event, head or sha[:7],
+                               source or str(self.src), "", sha if full is None else full]) + "\n")
+        return sha
+
+    def nightly(self, **extra: str) -> subprocess.CompletedProcess:
+        """`nightly` on a machine that applied main as it is now."""
+        self.applied()
+        return self.run("nightly", XDG_CACHE_HOME=str(self.root / "cache"), **extra)
 
     def add_fleet_slot(self) -> None:
         """A stand-in `fleet-slot` for `share --hold`: it records its argv, whether Nx had run when it
@@ -2554,16 +2574,16 @@ def test_land_refuses_a_stale_install_before_starting_the_macos_job(rig):
     assert job_calls(rig) == [], "a refusal costs seconds, not a job's ten minutes"
 
 
-# --- nightly: the full audit in a fresh clone of main ------------------------------------------------
+# --- nightly: the full audit in a fresh clone of the commit last applied ------------------------------
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
-def test_nightly_audits_every_suite_in_a_fresh_clone_of_main(rig):
+def test_nightly_audits_every_suite_in_a_fresh_clone_of_the_applied_commit(rig):
     land_rig(rig)
     alert = rig.alert_stub()
     clone = rig.root / "state" / "dotfiles" / "nightly-audit"
     clone.mkdir(parents=True)
     (clone / "stale").write_text("from last night")
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
+    out = rig.nightly(RUN_MUTANTS="0")
     assert out.returncode == 0, out.stdout + out.stderr
     [uncached] = run_many_calls(rig)
     assert uncached["argv"] == ["run-many", "-t", "test", "--skip-nx-cache", "--outputStyle=static"]
@@ -2579,7 +2599,7 @@ def test_nightly_audits_every_suite_in_a_fresh_clone_of_main(rig):
     assert not (clone / "stale").exists(), "the clone is fresh"
     head = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True,
                           text=True).stdout.strip()
-    assert head == rig.git("rev-parse", "main").strip(), "main, not the checkout's branch"
+    assert head == rig.git("rev-parse", "main").strip(), "the commit applied, not the checkout's branch"
     assert any(c.startswith("ci") for c in rig.npm_calls()), "the clone gets its own install"
     assert " pass " in (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
     assert not alert.exists()
@@ -2598,7 +2618,7 @@ def test_nightly_removes_the_clone_it_used_to_keep_in_the_cache(rig, link):
     if link:
         cache.parent.mkdir(parents=True)
         cache.symlink_to(real)
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
+    out = rig.nightly(RUN_MUTANTS="0")
     assert out.returncode == 0, out.stdout + out.stderr
     assert (real / "nightly-audit" / "old").exists() is link
     assert (real / "gate-passed").read_text() == "kept"
@@ -2623,7 +2643,7 @@ def test_nightly_s_clone_shares_no_object_file_with_its_source(rig):
     assert max(object_links(plain).values()) > 1, \
         "a plain local clone does not hard-link here, so this test cannot tell the two clones apart"
     shutil.rmtree(plain)
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
+    out = rig.nightly(RUN_MUTANTS="0")
     assert out.returncode == 0, out.stdout + out.stderr
     links = object_links(rig.root / "state" / "dotfiles" / "nightly-audit")
     assert links, "the clone holds its objects"
@@ -2638,11 +2658,174 @@ def test_nightly_s_clone_holds_nothing_that_never_landed(rig):
     plain = rig.root / "plain"
     rig.git("clone", "-q", "--branch", "main", "--single-branch", str(rig.src), str(plain))
     assert has_object(rig, plain, unlanded), "the control: a plain local clone takes every object"
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
+    out = rig.nightly(RUN_MUTANTS="0")
     assert out.returncode == 0, out.stdout + out.stderr
     clone = rig.root / "state" / "dotfiles" / "nightly-audit"
     assert has_object(rig, clone, rig.git("rev-parse", "main").strip()), "main is there"
     assert not has_object(rig, clone, unlanded)
+
+
+# --- nightly takes the commit that was applied, and no other -----------------------------------------
+
+def clone_head(rig: Rig) -> str:
+    return subprocess.run(["git", "-C", str(rig.root / "state" / "dotfiles" / "nightly-audit"), "rev-parse", "HEAD"],
+                          env=rig.env(), capture_output=True, text=True).stdout.strip()
+
+
+def move_main(rig: Rig, count: int = 1) -> str:
+    """COUNT commits on main that no apply took; the last one's id."""
+    rig.git("checkout", "-q", "main")
+    for n in range(count):
+        commit_change(rig, "tests/test-good.sh", f"#!/bin/sh\nexit 0 # landed later {n}\n")
+    rig.git("checkout", "-q", "work")
+    return rig.git("rev-parse", "main").strip()
+
+
+def run_as_recorded(rig: Rig, **extra: str) -> subprocess.CompletedProcess:
+    """`nightly` with the ledger as the test left it."""
+    return rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), **extra)
+
+
+@pytest.mark.parametrize("count, said", [(1, "main is 1 commit ahead"), (2, "main is 2 commits ahead")])
+def test_nightly_tests_the_applied_commit_when_main_has_moved(rig, count, said):
+    land_rig(rig)
+    rig.alert_stub()
+    commit = rig.applied()
+    short = commit[:12]
+    later = move_main(rig, count)
+    out = run_as_recorded(rig, NX_STUB_RC="1")
+    assert out.returncode == 1
+    clone = rig.root / "state" / "dotfiles" / "nightly-audit"
+    assert clone_head(rig) == commit
+    assert not has_object(rig, clone, later), "the clone holds the commit and its ancestors alone"
+    assert has_object(rig, rig.src, later), "the control"
+    held = subprocess.run(["git", "-C", str(clone), "rev-list", "--all"], env=rig.env(), capture_output=True,
+                          text=True, check=True).stdout
+    assert held == rig.git("rev-list", commit)
+    [alert] = alerts(rig)
+    for text in (alert, nightly_last(rig), suites_result(rig).read_text()):
+        assert f"{short} ({said})" in text, text
+    assert nightly_last(rig).endswith(f"; commit {commit}\n") and commit not in alert
+
+
+def test_nightly_s_pass_names_the_applied_commit_and_how_far_main_is_ahead(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    rig.applied()
+    short = main_head(rig)
+    move_main(rig)
+    out = run_as_recorded(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    for text in (nightly_last(rig), suites_result(rig).read_text()):
+        assert f" pass {short} (main is 1 commit ahead)" in text, text
+
+
+def test_a_killed_nightly_s_alert_keeps_how_far_main_is_ahead(rig):
+    rig.alert_stub()
+    state = rig.root / "state" / "dotfiles"
+    state.mkdir(parents=True)
+    (state / "nightly-audit.last").write_text(
+        "2026-12-01T03:30:00Z started abc1234 (main is 3 commits ahead); waited 5m for an idle machine\n")
+    (state / "nightly-audit.mark").write_text("run-1 started\n")
+    ended(rig, "timeout", "TERM")
+    assert nightly_last(rig).endswith("; no result at abc1234 (main is 3 commits ahead)\n")
+    [alert] = alerts(rig)
+    assert "no result at abc1234 (main is 3 commits ahead);" in alert
+
+
+def refused_nightly(rig: Rig, said: str) -> None:
+    """A run that tests nothing and says why, main's own commit included."""
+    out = run_as_recorded(rig)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert run_many_calls(rig) == [] and audit_calls(rig) == [], "nothing ran"
+    assert not (rig.root / "state" / "dotfiles" / "nightly-audit").exists(), "nothing was cloned"
+    [alert] = alerts(rig)
+    for text in (alert, nightly_last(rig)):
+        assert "nothing was tested" in text and said in text, text
+    assert " FAIL " in nightly_last(rig)
+
+
+@pytest.mark.parametrize("record, said", [
+    (None, "no apply of the base"),
+    ({"full": "1" * 40}, "is not in"),
+    ({"head": "abc1234-dirty"}, "uncommitted changes"),
+    ({"head": "unknown"}, "could not name its commit"),
+    ({"event": "targeted"}, "no apply of the base"),
+    ({"full": ""}, "recorded no full id"),
+    ({"full": "short"}, "recorded no full id"),
+    ({"full": "main"}, "recorded no full id"),
+    ({"source": "/another/checkout"}, "no apply of the base"),
+], ids=["no-record", "missing-commit", "dirty", "unknown", "targeted-alone", "no-full-id", "short-id", "branch",
+        "other-source"])
+def test_nightly_fails_and_never_takes_main_when_the_record_names_no_commit(rig, record, said):
+    land_rig(rig)
+    rig.alert_stub()
+    if record is not None:
+        if record.get("full") == "short":   # it names main's commit, but could name another one too
+            record = {"full": main_head(rig)}
+        rig.applied(**record)
+    refused_nightly(rig, said)
+
+
+def test_nightly_is_not_answered_by_a_replacement_for_a_commit_that_is_missing(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    gone = "1" * 40
+    rig.applied(full=gone)
+    rig.git("update-ref", f"refs/replace/{gone}", "main")
+    refused_nightly(rig, "is not in")
+
+
+def test_nightly_takes_the_full_id_where_another_commit_has_the_same_short_one(rig):
+    # The short id on the line is the other commit's: the full one decides.
+    land_rig(rig)
+    rig.alert_stub()
+    other = rig.git("rev-parse", "work").strip()
+    commit = rig.applied(head=other[:7])
+    out = run_as_recorded(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert clone_head(rig) == commit != other
+
+
+def test_nightly_passes_over_a_targeted_apply_after_the_last_whole_one(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    commit = rig.applied()
+    rig.applied("work", event="targeted")
+    out = run_as_recorded(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert clone_head(rig) == commit
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_nightly_reads_what_the_apply_s_own_hooks_recorded(rig, moved):
+    # The hooks run from the checkout, so the first apply that has this record writes the full id.
+    land_rig(rig)
+    rig.alert_stub()
+    applying = rig.git("rev-parse", "HEAD").strip()
+    # The ledger pairs the two lines by the chezmoi above them: here bash, under that name.
+    chezmoi = rig.root / "chezmoi"
+    chezmoi.symlink_to("/bin/bash")
+    script = shlex.join([sys.executable, str(rig.src / "tests" / "apply-suites.py")])
+    between = shlex.join(["git", "-C", str(rig.src), "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                          "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "moved during the apply"])
+    subprocess.run([str(chezmoi), "--norc", "-c", f"{script} pre; {between if moved else 'true'}; {script} post; exit 0"],
+                   env=rig.env(DOTFILES_SKIP_PRE_APPLY="1", DOTFILES_SKIP_POST_APPLY="1"), check=True,
+                   capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert rig.events() == ["start", "skipped", "deployed"]
+    if moved:
+        refused_nightly(rig, "recorded no full id")
+        return
+    out = run_as_recorded(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert clone_head(rig) == applying
+
+
+def git_stand_in(rig: Rig, body: str) -> None:
+    """A git first on the rig's PATH that runs BODY and then the real one."""
+    real = shutil.which("git")
+    (rig.bin / "git").unlink()
+    stub(rig.bin / "git", f"{body}\nos.execv({real!r}, ['git', *sys.argv[1:]])\n")
 
 
 def marker_program(rig: Rig, name: str) -> Path:
@@ -2662,7 +2845,7 @@ def test_nightly_s_clone_runs_no_program_of_the_global_git_config(rig, case):
     program = marker_program(rig, case)
     ran = rig.root / f"{case}.ran"
     if case == "filter":
-        rig.git("checkout", "-q", "main")   # the nightly clones main
+        rig.git("checkout", "-q", "main")   # the commit applied
         (rig.src / ".gitattributes").write_text("tests/test-good.sh filter=planted\n")
         rig.git("add", ".gitattributes")
         rig.git("commit", "-q", "-m", "attributes")
@@ -2676,7 +2859,7 @@ def test_nightly_s_clone_runs_no_program_of_the_global_git_config(rig, case):
                    capture_output=True)
     assert ran.exists(), "the control: with the global config read, the program starts"
     ran.unlink()
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0")
+    out = rig.nightly(RUN_MUTANTS="0")
     assert out.returncode == 0, out.stdout + out.stderr
     assert not ran.exists()
 
@@ -2684,23 +2867,290 @@ def test_nightly_s_clone_runs_no_program_of_the_global_git_config(rig, case):
 def test_nightly_turns_the_global_and_system_git_config_off_for_the_clone_alone(rig):
     land_rig(rig)
     rig.alert_stub()
-    real = shutil.which("git")
-    (rig.bin / "git").unlink()
-    stub(rig.bin / "git", f"""
-if "clone" in sys.argv:
-    with open(os.path.join({str(rig.rec)!r}, "clone.env"), "w") as f:
-        f.write(json.dumps(dict(os.environ)))
-os.execv({real!r}, ["git", *sys.argv[1:]])
+    git_stand_in(rig, f"""
+step = [w for w in sys.argv if w in ("init", "cat-file", "rev-list", "remote", "fetch", "checkout")]
+if step:
+    with open(os.path.join({str(rig.rec)!r}, "clone.env"), "a") as f:
+        f.write(json.dumps([step[0], sys.argv[1:3], dict(os.environ)]) + "\\n")
 """)
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), RUN_MUTANTS="0",
-                  GIT_CONFIG_NOSYSTEM=None)
+    out = rig.nightly(RUN_MUTANTS="0",
+                      GIT_CONFIG_NOSYSTEM=None)
     assert out.returncode == 0, out.stdout + out.stderr
-    clone_env = json.loads((rig.rec / "clone.env").read_text())
-    assert clone_env.get("GIT_CONFIG_GLOBAL") == os.devnull
-    assert clone_env.get("GIT_CONFIG_NOSYSTEM") == "1"
+    steps = [json.loads(line) for line in (rig.rec / "clone.env").read_text().splitlines()]
+    assert [name for name, _, _ in steps] == ["init", "cat-file", "rev-list", "init", "remote", "fetch", "checkout"]
+    for number, (name, first, step_env) in enumerate(steps):
+        if number > 2:   # the first three make and ask the lender, which has no hook and no work tree
+            assert first == ["-c", "core.hooksPath=/dev/null"], name
+        assert step_env.get("GIT_CONFIG_GLOBAL") == os.devnull, name
+        assert step_env.get("GIT_CONFIG_NOSYSTEM") == "1", name
     [audit] = audit_calls(rig)
     assert "GIT_CONFIG_GLOBAL" not in audit["env"]
     assert "GIT_CONFIG_NOSYSTEM" not in audit["env"]
+
+
+
+@pytest.mark.parametrize("said, runs", [
+    ("git version 2.31.9", False), ("git version 1.40.0", False), ("nonsense", False),
+    ("git version 2.32.0", True), ("git version 2.50.1 (Apple Git-155)", True), ("git version 3.0.0", True)])
+def test_nightly_ends_red_where_git_does_not_know_its_guards(rig, said, runs):
+    land_rig(rig)
+    rig.alert_stub()
+    rig.applied()
+    git_stand_in(rig, f"""
+if sys.argv[-1:] == ["version"]:
+    print({said!r})
+    sys.exit(0)
+""")
+    if not runs:
+        refused_nightly(rig, "git 2.32 or later is needed")
+        assert said in nightly_last(rig)
+        return
+    out = run_as_recorded(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
+def foreign_commit(rig: Rig) -> str:
+    """A commit of the source that is no ancestor of main."""
+    return rig.git("commit-tree", "-m", "foreign", "main^{tree}").strip()
+
+
+def parent_in_the_commit_graph(rig: Rig, child: str, extra: str) -> None:
+    """A commit-graph of the source that gives CHILD, which has one parent, EXTRA as a second one."""
+    rig.git("update-ref", "refs/heads/foreign", extra)
+    rig.git("commit-graph", "write", "--reachable")
+    graph = rig.src / ".git" / "objects" / "info" / "commit-graph"
+    raw = bytearray(graph.read_bytes()[:-20])
+    chunks = {bytes(raw[at:at + 4]): int.from_bytes(raw[at + 4:at + 12], "big") for at in range(8, 8 + 12 * raw[6], 12)}
+    count = int.from_bytes(raw[chunks[b"OIDF"] + 1020:chunks[b"OIDF"] + 1024], "big")
+    ids = [raw[chunks[b"OIDL"] + 20 * n:chunks[b"OIDL"] + 20 * n + 20].hex() for n in range(count)]
+    second = chunks[b"CDAT"] + 36 * ids.index(child) + 24
+    assert raw[second:second + 4] == b"\x70\x00\x00\x00", "the control: one parent"
+    raw[second:second + 4] = ids.index(extra).to_bytes(4, "big")
+    graph.chmod(0o644)
+    graph.write_bytes(bytes(raw) + hashlib.sha1(raw).digest())
+
+
+@pytest.mark.parametrize("how", ["graft", "commit-graph"])
+def test_nightly_s_clone_takes_no_ancestor_that_a_session_wrote_into_the_source(rig, how):
+    land_rig(rig)
+    rig.alert_stub()
+    first = rig.git("rev-parse", "main").strip()
+    commit = move_main(rig)
+    rig.applied()
+    foreign = foreign_commit(rig)
+    if how == "graft":
+        (rig.src / ".git" / "info").mkdir(exist_ok=True)
+        (rig.src / ".git" / "info" / "grafts").write_text(f"{commit} {first} {foreign}\n")
+    else:
+        parent_in_the_commit_graph(rig, commit, foreign)
+    assert foreign in rig.git("rev-list", commit), "the control: the source's own git believes it"
+    out = run_as_recorded(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    clone = rig.root / "state" / "dotfiles" / "nightly-audit"
+    assert clone_head(rig) == commit and not has_object(rig, clone, foreign)
+    held = subprocess.run(["git", "-C", str(clone), "rev-list", "HEAD"], env=rig.env(), capture_output=True,
+                          text=True, check=True).stdout.split()
+    assert held[0] == commit and first in held
+
+
+def test_nightly_ends_red_on_a_source_with_a_shallow_history(rig):
+    # The control is the whole history before it: only the shallow file, and then the missing commit, differ.
+    land_rig(rig)
+    rig.alert_stub()
+    first = rig.git("rev-parse", "main").strip()
+    commit = move_main(rig)
+    rig.applied()
+    (rig.src / ".git" / "shallow").write_text(commit + "\n")
+    out = run_as_recorded(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    clone = rig.root / "state" / "dotfiles" / "nightly-audit"
+    assert has_object(rig, clone, first), "the file alone cuts nothing off: the parent is there"
+    (rig.src / ".git" / "objects" / first[:2] / first[2:]).unlink()
+    out = run_as_recorded(rig)
+    assert out.returncode == 1
+    [alert] = alerts(rig)
+    assert "was not made: git fetch failed" in alert and "was not made: git fetch failed" in nightly_last(rig)
+    assert " none " in suites_result(rig).read_text()
+
+
+def test_nightly_ends_red_on_an_object_that_does_not_match_its_name(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    rig.applied()
+    blob = rig.git("rev-parse", "main:tests/test-good.sh").strip()
+    path = rig.src / ".git" / "objects" / blob[:2] / blob[2:]
+    path.unlink()
+    path.write_bytes(zlib.compress(b"blob 7\0exit 9\n"))
+    out = run_as_recorded(rig)
+    assert out.returncode == 1 and run_many_calls(rig) == []
+    assert "was not made: git fetch failed" in alerts(rig)[0]
+
+
+def test_nightly_s_clone_has_no_tag(rig):
+    # A plain fetch brings each tag of a commit that it takes, and a tag can be moved to name another one.
+    land_rig(rig)
+    rig.alert_stub()
+    rig.git("tag", "planted", "main")
+    out = rig.nightly()
+    assert out.returncode == 0, out.stdout + out.stderr
+    refs = subprocess.run(["git", "-C", str(rig.root / "state" / "dotfiles" / "nightly-audit"), "for-each-ref",
+                           "--format=%(refname)"], env=rig.env(), capture_output=True, text=True, check=True).stdout
+    assert sorted(refs.split()) == ["refs/heads/main", "refs/remotes/origin/main"]
+
+
+def test_nightly_s_lender_asks_no_commit_graph_and_no_pack_bitmap(rig):
+    # Both lie among the source's objects and say what a commit's ancestors are. The commit-graph has a case
+    # with a forged one above; no case forges a bitmap, so this one holds the setting that turns them off.
+    land_rig(rig)
+    rig.alert_stub()
+    git_stand_in(rig, f"""
+if "fetch" in sys.argv:
+    import shutil
+    shutil.copy(os.path.join(sys.argv[-2], "config"), {str(rig.rec / "lender.config")!r})
+""")
+    out = rig.nightly()
+    assert out.returncode == 0, out.stdout + out.stderr
+    for key in ("core.commitGraph", "pack.useBitmaps"):
+        assert rig.git("config", "--file", str(rig.rec / "lender.config"), "--get", key).strip() == "false", key
+
+
+def test_nightly_leaves_no_lender_behind(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    lender = rig.root / "state" / "dotfiles" / "nightly-audit.lender"
+    lender.mkdir(parents=True)
+    (lender / "HEAD").write_text("left by a run that was killed\n")
+    out = rig.nightly()
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert not lender.exists()
+
+
+def test_nightly_checks_what_the_clone_holds_before_it_runs_it(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    other = rig.git("rev-parse", "main").strip()
+    commit = move_main(rig)
+    rig.applied()
+    git_stand_in(rig, f"""
+if "checkout" in sys.argv:   # a git that checks out another commit than the one it is given
+    sys.argv[-1] = {other!r}
+""")
+    out = run_as_recorded(rig)
+    assert out.returncode == 1 and run_many_calls(rig) == []
+    said = f"was not made: it holds {other}"
+    assert said in alerts(rig)[0] and said in nightly_last(rig) and commit in nightly_last(rig)
+
+
+def test_nightly_runs_no_program_that_the_source_s_own_git_config_names(rig):
+    """Every key names one program. The controls show that it starts where git reads that config."""
+    land_rig(rig)
+    rig.alert_stub()
+    program, ran = rig.root / "planted", rig.root / "planted.ran"
+    stub(program, f"open({str(ran)!r}, 'w').close()\n")   # it reads nothing, so a git that talks to it ends
+    rig.git("checkout", "-q", "main")
+    (rig.src / ".gitattributes").write_text("tests/test-good.sh filter=planted diff=planted merge=planted\n")
+    rig.git("add", ".gitattributes")
+    rig.git("commit", "-q", "-m", "attributes")
+    rig.git("checkout", "-q", "work")
+    hooks = rig.src / ".git" / "planted-hooks"
+    hooks.mkdir()
+    for name in ("post-checkout", "reference-transaction", "pre-auto-gc", "fsmonitor-watchman"):
+        shutil.copy(program, hooks / name)
+        shutil.copy(program, rig.src / ".git" / "hooks" / name)
+    # Not remote.origin.vcs: a path there starts nothing, and it keeps a lazy fetch from starting uploadpack.
+    for key in ("core.fsmonitor", "core.sshCommand", "core.pager", "core.editor", "core.askPass", "core.gitProxy",
+                "gpg.program", "diff.external", "diff.planted.textconv", "diff.planted.command",
+                "filter.planted.smudge", "filter.planted.clean", "filter.planted.process", "merge.planted.driver",
+                "uploadpack.packObjectsHook", "remote.origin.uploadpack", "credential.helper",
+                "sequence.editor", "alias.fetch", "hook.planted.command"):
+        rig.git("config", key, str(program))
+    for key, value in (("core.hooksPath", str(hooks)), ("hook.planted.event", "post-checkout"),
+                       ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"),
+                       ("remote.origin.url", str(rig.root / "nowhere")), ("core.repositoryFormatVersion", "1")):
+        rig.git("config", key, value)
+    ran.unlink(missing_ok=True)
+    asked = {"env": rig.env(), "capture_output": True, "stdin": subprocess.DEVNULL, "timeout": 60}
+    subprocess.run(["git", "-C", str(rig.src), "status"], **asked)
+    assert ran.exists(), "the control: git in the source starts it"
+    ran.unlink()
+    subprocess.run(["git", "-C", str(rig.src), "cat-file", "-t", "1" * 40], **asked)
+    assert ran.exists(), "the control: asking the source for a commit that is missing starts it too"
+    ran.unlink()
+    out = rig.nightly()
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert not ran.exists()
+    shutil.rmtree(rig.root / "state" / "dotfiles" / "nightly-audit")
+    (rig.rec / "nx.calls").unlink()
+    (rig.rec / "audit.calls").unlink(missing_ok=True)
+    rig.applied(full="1" * 40)
+    refused_nightly(rig, "is not in")
+    assert not ran.exists()
+
+
+def test_nightly_says_what_a_git_step_that_fails_was(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    commit = rig.applied()
+    git_stand_in(rig, """
+if any(word.startswith("--initial-branch=") for word in sys.argv):
+    sys.exit(128)
+""")
+    out = run_as_recorded(rig)
+    assert out.returncode == 1 and run_many_calls(rig) == []
+    said = f"the clone of {commit[:12]} (main is 0 commits ahead) from {rig.src} was not made: git init failed"
+    [alert] = alerts(rig)
+    assert said in alert and said in nightly_last(rig), alert
+
+
+def test_a_night_that_tested_nothing_leaves_no_pass_of_an_earlier_one(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    out = rig.nightly()
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert " pass " in suites_result(rig).read_text()
+    rig.applied(head="unknown")
+    out = run_as_recorded(rig)
+    assert out.returncode == 1
+    assert re.fullmatch(r"\S+Z none [^\n]*\n", suites_result(rig).read_text())
+
+
+def test_nightly_writes_started_before_it_reads_the_record(rig):
+    # A run killed at the record leaves no result of the night before.
+    land_rig(rig)
+    rig.alert_stub()
+    out = rig.nightly(**RUN_ID_1)
+    assert out.returncode == 0, out.stdout + out.stderr
+    ledger = rig.src / "private_dot_local" / "bin" / "executable_apply-status"
+    ledger.write_text(f"import time\nopen({str(rig.rec / 'asked')!r}, 'w').close()\ntime.sleep(60)\n")
+    with running_nightly(rig) as proc:
+        assert rig.wait_for(rig.rec / "asked")
+        assert re.fullmatch(r"\S+Z started\n", nightly_last(rig))
+        assert " none " in suites_result(rig).read_text()
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=30)
+    ended(rig, "signal", "KILL")
+    assert nightly_last(rig).endswith(" FAIL killed by signal KILL; no result at an unknown commit\n")
+    assert len(alerts(rig)) == 1
+
+
+@pytest.mark.parametrize("line, at, full", [
+    ("started", "an unknown commit", ""),
+    ("started; waited 5m for an idle machine", "an unknown commit", ""),
+    ("started abc1234", "abc1234", ""),
+    ("started abc1234; waited 5m for an idle machine", "abc1234", ""),
+    ("started abc1234 (main is 3 commits ahead)", "abc1234 (main is 3 commits ahead)", ""),
+    ("started 0123456789ab (main is 1 commit ahead); commit " + "0123456789ab" + "c" * 28 + "; waited 5m",
+     "0123456789ab (main is 1 commit ahead)", "0123456789ab" + "c" * 28),
+])
+def test_nightly_ended_reads_each_form_of_the_started_line(rig, line, at, full):
+    rig.alert_stub()
+    state = rig.root / "state" / "dotfiles"
+    state.mkdir(parents=True)
+    (state / "nightly-audit.last").write_text(f"2026-12-01T03:30:00Z {line}\n")
+    (state / "nightly-audit.mark").write_text("run-1 started\n")
+    ended(rig, "timeout", "TERM")
+    assert nightly_last(rig).endswith(f"; no result at {at}" + (f"; commit {full}" if full else "") + "\n")
+    assert f"; no result at {at};" in alerts(rig)[0]
 
 
 def render(rig: Rig, template: str, data: str = "") -> str:
@@ -2745,6 +3195,13 @@ def test_nightly_starts_from_an_installed_path_and_ignores_what_a_session_writes
     # A session writes the checkout's working tree (uncommitted): what the old unit would have started.
     (rig.src / "tests" / "apply-suites.py").write_text("raise SystemExit(99)\n")
     cache = {"XDG_CACHE_HOME": str(rig.root / "cache"), "RUN_MUTANTS": "0"}
+    commit = rig.applied()
+    tools = rig.root / "home" / ".local" / "bin"   # the ledger's reader, installed beside the copy
+    tools.mkdir(parents=True)
+    for name in ("apply-status", "repo-read"):
+        shutil.copy(SRC / "private_dot_local" / "bin" / f"executable_{name}", tools / name)
+    # Nor does the checkout's own copy of that reader answer.
+    (rig.src / "private_dot_local" / "bin" / "executable_apply-status").write_text("raise SystemExit(98)\n")
     old = rig.run("nightly", **cache)
     assert old.returncode == 99, "the control: started from the source, a session's edit is what runs"
     out = subprocess.run([sys.executable, str(installed), "nightly"], capture_output=True, text=True,
@@ -2752,11 +3209,12 @@ def test_nightly_starts_from_an_installed_path_and_ignores_what_a_session_writes
                          stdin=subprocess.DEVNULL, timeout=60)
     assert out.returncode == 0, out.stdout + out.stderr
     clone = rig.root / "state" / "dotfiles" / "nightly-audit"
+    assert clone_head(rig) == commit
     [uncached] = run_many_calls(rig)
     assert uncached["argv"] == ["run-many", "-t", "test", "--skip-nx-cache", "--outputStyle=static"]
     [audit] = audit_calls(rig)
     assert audit["argv"][0] == str(clone / "private_dot_local" / "bin" / "executable_verify-task-io"), \
-        "the audit is the clone's, committed as landed"
+        "the audit is the clone's, committed as applied"
     assert "DOTFILES_NIGHTLY_SOURCE" not in audit["env"], "the clone's run works on the clone"
     assert (clone / "tests" / "apply-suites.py").read_text() != "raise SystemExit(99)\n"
     assert " pass " in (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
@@ -2775,7 +3233,7 @@ def test_nightly_fails_an_undeclared_suite_over_the_slow_threshold(rig, secs, pa
     land_rig(rig)
     alert = rig.alert_stub()
     nightly_profile(rig, slow=200, quick=secs)   # suite-slow is declared slow by the stand-in Nx
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    out = rig.nightly()
     if passes:
         assert out.returncode == 0, out.stdout + out.stderr
         assert not alert.exists()
@@ -2807,7 +3265,7 @@ def test_nightly_holds_the_slow_declaration_unless_the_machine_config_turns_it_o
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(config)
     nightly_profile(rig, slow=200, quick=270)
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    out = rig.nightly()
     finding = "suite-quick took 270s uncached, over 60s: declare it slow in tests/coverage.map"
     if holds:
         assert out.returncode == 1, out.stdout + out.stderr
@@ -2842,7 +3300,7 @@ def test_nightly_notes_a_declared_slow_suite_that_measured_fast_without_failing(
     land_rig(rig)
     alert = rig.alert_stub()
     nightly_profile(rig, slow=12, quick=3)
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    out = rig.nightly()
     assert out.returncode == 0, out.stdout + out.stderr
     assert "suite-slow is declared slow but took 12s uncached, under 60s" in out.stderr
     assert not alert.exists()
@@ -2855,9 +3313,9 @@ def test_nightly_cannot_check_the_declaration_without_its_measurements_and_says_
     alert = rig.alert_stub()
     if how == "no profile":
         rig.nx_profile.unlink()
-        out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+        out = rig.nightly()
     else:
-        out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_SHOW_RC="1")
+        out = rig.nightly(NX_STUB_SHOW_RC="1")
     assert out.returncode == 1, out.stdout + out.stderr
     assert "slow-suite declaration could not be checked" in rig.wait_text(alert)
 
@@ -2869,7 +3327,7 @@ def test_nightly_alerts_on_a_gap_and_waits_for_the_alert(rig):
     # nightly returns, and under systemd it would be stopped with the service.
     alert = rig.rec / "alert"
     stub(rig.root / "cfg" / "dotfiles" / "alert", f"time.sleep(1)\nopen({str(alert)!r}, 'a').write(sys.argv[1])\n")
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    out = rig.nightly()
     assert out.returncode == 1
     text = alert.read_text()
     assert "dotfiles nightly audit: verify-task-io found a gap" in text
@@ -2882,7 +3340,7 @@ def test_nightly_says_an_untrusted_audit_may_still_hold_gaps(rig):
     land_rig(rig, audit_rc=2)
     alert = rig.rec / "alert"
     stub(rig.root / "cfg" / "dotfiles" / "alert", f"open({str(alert)!r}, 'a').write(sys.argv[1])\n")
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    out = rig.nightly()
     assert out.returncode == 1
     text = alert.read_text()
     assert "could not trust its measurement (any gap it printed may still be real) (exit 2" in text
@@ -2893,7 +3351,7 @@ def test_nightly_says_an_untrusted_audit_may_still_hold_gaps(rig):
 def test_nightly_alerts_on_a_failing_uncached_run_and_still_audits(rig):
     land_rig(rig)
     alert = rig.alert_stub()
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC="1")
+    out = rig.nightly(NX_STUB_RC="1")
     assert out.returncode == 1
     text = alert.read_text()
     assert "dotfiles nightly audit: the suites failed uncached with the mutant tests (nx exit 1)" in text
@@ -2902,7 +3360,7 @@ def test_nightly_alerts_on_a_failing_uncached_run_and_still_audits(rig):
     assert " FAIL " in (rig.root / "state" / "dotfiles" / "nightly-audit.last").read_text()
     # The control: the same rig with the suites passing alerts nothing.
     alert.unlink()
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    out = rig.nightly()
     assert out.returncode == 0, out.stdout + out.stderr
     assert not alert.exists()
 
@@ -2911,7 +3369,7 @@ def test_nightly_alerts_on_a_failing_uncached_run_and_still_audits(rig):
 def test_nightly_alert_names_both_failures_when_both_steps_fail(rig):
     land_rig(rig, audit_rc=1)
     alert = rig.alert_stub()
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC="1")
+    out = rig.nightly(NX_STUB_RC="1")
     assert out.returncode == 1
     text = alert.read_text()
     assert "the suites failed uncached" in text and "verify-task-io found a gap" in text
@@ -2922,14 +3380,21 @@ def test_nightly_alerts_when_the_audit_cannot_run(rig):
     land_rig(rig)
     alert = rig.alert_stub()
     (rig.bin / "inotifywait").unlink()
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
+    out = rig.nightly()
     assert out.returncode == 1
     assert audit_calls(rig) == [] and run_many_calls(rig) == []
     assert "inotifywait" in alert.read_text()
+
+
+def test_nightly_tests_the_applied_commit_where_the_branch_does_not_exist(rig):
+    # The branch only counts how far it is ahead: the ledger names the commit.
+    land_rig(rig)
+    rig.alert_stub()
     rig.git("config", "land.branch", "no-such-branch")
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"))
-    assert out.returncode == 1
-    assert "git clone of no-such-branch" in alert.read_text()
+    out = rig.nightly()
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert clone_head(rig) == rig.git("rev-parse", "main").strip()
+    assert f" pass {main_head(rig)} (how far no-such-branch is ahead is not known); commit " in nightly_last(rig)
 
 
 # --- nightly beside other work: the machine's nightly-busy hook ------------------------------------
@@ -2964,6 +3429,7 @@ RUN_ID_1 = {"INVOCATION_ID": "run-1"}   # systemd's name for one run, the same i
 
 def start_nightly(rig: Rig, **extra: str) -> subprocess.Popen:
     """`nightly` in its own process group, so a test can end all of it as systemd does."""
+    rig.applied()
     with open(rig.root / "nightly.out", "w") as out:
         return subprocess.Popen([sys.executable, str(rig.src / "tests" / "apply-suites.py"), "nightly"],
                                 env=rig.env(XDG_CACHE_HOME=str(rig.root / "cache"), **RUN_ID_1, **extra),
@@ -2999,8 +3465,198 @@ def last_lines(rig: Rig) -> list:
     return nightly_last(rig).splitlines()
 
 
+# --- nightly asks the source nothing without its guards ------------------------------------------
+
+def planted_promise(rig: Rig, common: Path, how: str) -> tuple:
+    """Make COMMON, a git folder, one whose configuration starts a program when git there needs an object
+    that it does not have, and give it a branch `evil` on such an object; (the program's mark, config)."""
+    program, ran = rig.root / "planted", rig.root / "planted.ran"
+    stub(program, f"open({str(ran)!r}, 'w').close()\n")
+    config = common / "config"
+    pairs = [("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "origin"),
+             ("remote.origin.promisor", "true")]
+    if how == "ext":
+        pairs += [("remote.origin.vcs", "ext"), ("protocol.ext.allow", "always"),
+                  ("remote.origin.url", str(program))]
+    else:
+        pairs += [("remote.origin.url", str(rig.root / "nowhere")), ("remote.origin.uploadpack", str(program))]
+    for key, value in pairs:
+        rig.git("config", "--file", str(config), key, value)
+    (common / "refs" / "heads").mkdir(parents=True, exist_ok=True)
+    (common / "refs" / "heads" / "evil").write_text("1" * 40 + "\n")
+    return ran, config
+
+
+def lazy_fetch_control(rig: Rig, ran: Path) -> None:
+    """A plain git in the source, asked for the missing object, starts the planted program."""
+    subprocess.run(["git", "-C", str(rig.src), "rev-parse", "--verify", "--quiet", "refs/heads/evil^{commit}"],
+                   env=rig.env(), capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert ran.exists(), "the control: git in the source starts it"
+    ran.unlink()
+
+
+def run_applied(rig: Rig, **extra: str) -> subprocess.CompletedProcess:
+    """`nightly` after an apply that the test recorded before it planted anything."""
+    return rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), **extra)
+
+
+@pytest.mark.parametrize("how", ["uploadpack", "ext"])
+@pytest.mark.parametrize("where", ["config", "commondir"])
+def test_a_branch_name_with_revision_syntax_starts_no_program_in_the_source(rig, how, where):
+    land_rig(rig)
+    rig.alert_stub()
+    rig.applied()
+    common = rig.src / ".git"
+    if where == "commondir":   # nothing is written in the checkout's own config
+        common = rig.root / "planted-common"
+        shutil.copytree(rig.src / ".git", common)
+    own = (rig.src / ".git" / "config").read_text()
+    ran, config = planted_promise(rig, common, how)
+    rig.git("config", "--file", str(config), "land.branch", "evil^{commit}")
+    if where == "commondir":
+        (rig.src / ".git" / "commondir").write_text(f"{common}\n")
+        assert (rig.src / ".git" / "config").read_text() == own
+    lazy_fetch_control(rig, ran)
+    out = run_applied(rig)
+    assert not ran.exists(), out.stdout + out.stderr
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "the name in land.branch was refused, main is " in nightly_last(rig)
+    assert "evil" not in nightly_last(rig)
+
+
+@pytest.mark.parametrize("name", [
+    "x\n2026-01-01T00:00:00Z pass forged", "-x", "main~1"])
+def test_a_refused_branch_name_counts_as_main_and_is_never_printed(rig, name):
+    land_rig(rig)
+    rig.alert_stub()
+    rig.applied()
+    rig.git("config", "--file", str(rig.src / ".git" / "config"), "land.branch", name)
+    out = run_applied(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    [line] = last_lines(rig)
+    assert " pass " in line and "the name in land.branch was refused, main is " in line, line
+    for text in (line, suites_result(rig).read_text(), out.stdout + out.stderr):
+        assert "forged" not in text and name not in text, text
+
+
+def test_a_branch_name_is_taken_only_when_it_is_plain(rig):
+    plain = runner_module(rig).plain_branch
+    for name in ("main", "trunk", "release/1.2", "a_b+c-d"):
+        assert plain(name), name
+    for name in ("", "-x", "HEAD", "a..b", "a b", "a\tb", "a\nb", "a\x7fb", "main^", "main~1", "a:b", "@{u}",
+                 "a@{1}", "a*", "a?", "a[1]", "a\\b", "/a", "a/", "a//b", ".a", "a/.b", "a.", "a.lock", "x" * 201):
+        assert not plain(name), repr(name)
+
+
+@pytest.mark.parametrize("how", ["uploadpack", "ext"])
+@pytest.mark.parametrize("without", [(), ("GIT_NO_LAZY_FETCH",), ("GIT_ALLOW_PROTOCOL",)])
+def test_each_guard_against_a_fetch_holds_alone(rig, how, without):
+    module = runner_module(rig)
+    ran, _ = planted_promise(rig, rig.src / ".git", how)
+    lazy_fetch_control(rig, ran)
+    for name in without:
+        del module.SOURCE_GUARDS[name]
+    ask = ("rev-parse", "--verify", "--quiet", "refs/heads/evil^{commit}")
+    assert module.ask_source(rig.env(), rig.src, *ask) is None
+    assert not ran.exists()
+    for name in ("GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"):
+        module.SOURCE_GUARDS.pop(name, None)
+    module.ask_source(rig.env(), rig.src, *ask)
+    assert ran.exists(), "the control: with neither guard the function starts it"
+
+
+def as_a_pipe(path: Path) -> None:
+    """PATH becomes a named pipe that no one writes: a read of it never ends."""
+    path.unlink()
+    os.mkfifo(path)
+
+
+def test_a_source_that_never_answers_ends_the_run_with_that_reason(rig):
+    land_rig(rig)
+    alert = rig.alert_stub()
+    rig.applied()
+    as_a_pipe(rig.src / ".git" / "HEAD")
+    out = run_applied(rig, DOTFILES_NIGHTLY_SOURCE_SECONDS="2")
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "nothing was tested: `git rev-parse` did not answer within 2 s" in nightly_last(rig)
+    assert "did not answer" in alert.read_text()
+    assert rig.nx_calls() == []
+
+
+def test_a_branch_that_never_answers_leaves_only_the_count_unknown(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    rig.applied()
+    as_a_pipe(rig.src / ".git" / "refs" / "heads" / "main")
+    out = run_applied(rig, DOTFILES_NIGHTLY_SOURCE_SECONDS="2")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert " pass " in nightly_last(rig) and "how far main is ahead is not known" in nightly_last(rig)
+
+
+@linux_only
+def test_the_lender_is_gone_while_the_clone_s_audit_runs(rig):
+    land_rig(rig)
+    rig.alert_stub()
+    with running_nightly(rig, NX_STUB_HOLD="1"):
+        assert rig.wait_for(rig.rec / "nx.calls"), (rig.root / "nightly.out").read_text()
+        assert not (rig.root / "state" / "dotfiles" / "nightly-audit.lender").exists()
+        assert (rig.root / "state" / "dotfiles" / "nightly-audit").is_dir()
+
+
+def unguarded_git(text: str) -> tuple:
+    """(the functions that `nightly` reaches in the runner's TEXT, each place in one of them that starts
+    git with the source in reach and goes round ask_source). Two commands of git are started elsewhere:
+    `init` of the run's own lender and the steps of the clone, which name the source in no argument of
+    their own `git` list."""
+    defs = {n.name: n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef)}
+    reached, todo = set(), ["nightly", "nightly_ended"]
+    while todo:
+        name = todo.pop()
+        if name not in reached:
+            reached.add(name)
+            todo += [n.id for n in ast.walk(defs[name]) if isinstance(n, ast.Name) and n.id in defs]
+    own = {"nightly_lender": "init", "nightly_clone": "-c"}
+    found = []
+    for name in sorted(reached - {"ask_source"}):
+        for node in ast.walk(defs[name]):
+            if isinstance(node, ast.Name) and node.id in ("git_out", "git_common_dir"):
+                found.append(f"{name}: {node.id}")
+            if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+                words = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
+                if words[0] == "git" and not (len(words) > 1 and name in own and words[1] == own[name]
+                                              and "source" not in ast.dump(node)):
+                    found.append(f"{name}: {ast.unparse(node)}")
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("git -"):
+                found.append(f"{name}: {node.value}")
+    return reached, found
+
+
+def test_every_git_question_about_the_source_goes_through_the_guarded_function():
+    text = (HERE / "apply-suites.py").read_text()
+    reached, found = unguarded_git(text)
+    assert {"nightly_run", "nightly_lender", "nightly_clone", "git_too_old", "ask_source"} <= reached
+    assert found == []
+    for round_it in ('git_out(env, "config", "x", root=source)', 'capture(["git", "-C", str(source)], env)',
+                     'subprocess.run(["git", "-C", str(source), "status"])'):
+        worse = text.replace("\ndef nightly_run(env: dict, source: Path, lender: Path, commit: str) -> int:\n",
+                             f"\ndef nightly_run(env: dict, source: Path, lender: Path, commit: str) -> int:\n"
+                             f"    {round_it}\n")
+        assert worse != text and unguarded_git(worse)[1], round_it
+
+
 def main_head(rig: Rig) -> str:
-    return rig.git("rev-parse", "--short", "main").strip()
+    """Main's commit as a nightly result names it."""
+    return rig.git("rev-parse", "main").strip()[:12]
+
+
+def named_commit(rig: Rig) -> str:
+    """How a result names the commit of a run that tested main as it is."""
+    return f"{main_head(rig)} (main is 0 commits ahead)"
+
+
+def full(rig: Rig) -> str:
+    """What nightly-audit.last alone says after that."""
+    return f"; commit {rig.git('rev-parse', 'main').strip()}"
 
 
 def suites_result(rig: Rig) -> Path:
@@ -3029,15 +3685,15 @@ def test_a_run_ended_from_outside_gets_one_line_with_its_cause_and_one_alert(rig
     rig.alert_stub()
     held_then_ended(rig, half, sig)
     [line] = last_lines(rig)
-    assert line.endswith(f" started {main_head(rig)}"), line
+    assert line.endswith(f" started {named_commit(rig)}{full(rig)}"), line
     assert alerts(rig) == [], "the run itself sends nothing: systemd ends it"
     if half == "audit":   # the suites half ended first: its result is its own
-        assert re.fullmatch(rf"\S+Z pass {main_head(rig)}\n", suites_result(rig).read_text())
+        assert re.fullmatch(rf"\S+Z pass {re.escape(named_commit(rig))}\n", suites_result(rig).read_text())
     else:
-        assert not suites_result(rig).exists()
+        assert " none " in suites_result(rig).read_text()
     ended(rig, result, status)
     [line] = last_lines(rig)
-    assert line.endswith(f" FAIL {cause}; no result at {main_head(rig)}"), line
+    assert line.endswith(f" FAIL {cause}; no result at {named_commit(rig)}{full(rig)}"), line
     [alert] = alerts(rig)
     assert cause in alert and "journalctl --user -u dotfiles-nightly-audit" in alert
     ended(rig, result, status)
@@ -3051,7 +3707,7 @@ def test_a_run_stopped_while_it_waits_for_an_idle_machine_names_what_ran_beside(
     calls = busy_hook(rig, "print('other work')\nsys.exit(0)\n")
     with running_nightly(rig, **FAST_BUSY) as proc:
         assert rig.wait_for(calls)
-        assert f" started {main_head(rig)}" in nightly_last(rig), "written before the wait"
+        assert f" started {named_commit(rig)}" in nightly_last(rig), "written before the wait"
         os.killpg(proc.pid, signal.SIGTERM)
         proc.wait(timeout=30)
     # The note is written when the run has something to say of the machine; plant what it had seen.
@@ -3087,7 +3743,7 @@ def test_an_end_before_the_run_wrote_anything_is_not_taken_for_the_last_run_s(ri
 def test_after_a_run_that_reported_itself_nothing_is_written_or_sent(rig, rc, result, status, said, count):
     land_rig(rig)
     rig.alert_stub()
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC=rc, **RUN_ID_1)
+    out = rig.nightly(NX_STUB_RC=rc, **RUN_ID_1)
     assert out.returncode == int(rc), out.stdout + out.stderr
     [line] = last_lines(rig)
     assert said in line and len(alerts(rig)) == count
@@ -3100,7 +3756,7 @@ def test_after_a_run_that_reported_itself_nothing_is_written_or_sent(rig, rc, re
 def test_without_systemd_s_variables_it_alerts_where_it_cannot_tell(rig):
     land_rig(rig)
     rig.alert_stub()
-    rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), **RUN_ID_1)
+    rig.nightly(**RUN_ID_1)
     ended(rig)   # this run, which passed: nothing to tell apart
     assert alerts(rig) == []
     ended(rig, run="")   # no telling which run this is
@@ -3115,7 +3771,7 @@ def test_a_killed_run_without_a_cause_still_alerts(rig):
     held_then_ended(rig, "suites", signal.SIGKILL)
     ended(rig)
     [alert] = alerts(rig)
-    assert f"ended (cause not told); no result at {main_head(rig)}" in alert
+    assert f"ended (cause not told); no result at {named_commit(rig)}" in alert
 
 
 @linux_only
@@ -3147,7 +3803,7 @@ def failing_alert(rig: Rig, failures: int) -> None:
 def test_an_alert_hook_that_fails_is_called_again_after_the_run(rig):
     land_rig(rig)
     failing_alert(rig, 1)
-    rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC="1", **RUN_ID_1)
+    rig.nightly(NX_STUB_RC="1", **RUN_ID_1)
     [line] = last_lines(rig)
     ended(rig, "exit-code", "1")
     first, again = alerts(rig)
@@ -3161,7 +3817,7 @@ def test_an_alert_hook_that_fails_is_called_again_after_the_run(rig):
 def test_a_nightly_alert_that_reached_no_phone_is_said_in_its_line_and_not_sent_again(rig):
     land_rig(rig)
     ending_alert(rig, "sys.exit(3)")
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC="1", **RUN_ID_1)
+    out = rig.nightly(NX_STUB_RC="1", **RUN_ID_1)
     assert out.returncode == 1
     [line] = last_lines(rig)
     assert " FAIL " in line and line.count("no phone alert went out") == 1, line
@@ -3209,7 +3865,7 @@ def test_an_older_audit_that_writes_no_mark_is_not_alerted_twice(rig, result, st
     commit_change(rig, "tests/apply-suites.py", new.replace(head, head + "    return\n"))
     rig.git("checkout", "-q", "work")
     script.write_text(new)   # the installed copy, which marks `started`
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC="1", **RUN_ID_1)
+    out = rig.nightly(NX_STUB_RC="1", **RUN_ID_1)
     assert out.returncode == 1, out.stdout + out.stderr
     assert (rig.root / "state" / "dotfiles" / "nightly-audit.mark").read_text() == "run-1 started\n", \
         "the control: the old audit wrote no mark"
@@ -3225,8 +3881,8 @@ def test_an_older_audit_that_writes_no_mark_is_not_alerted_twice(rig, result, st
 def test_the_suites_half_writes_a_result_of_its_own(rig, rc, audit_rc, said):
     land_rig(rig, audit_rc=audit_rc)
     rig.alert_stub()
-    rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_RC=rc)
-    assert re.fullmatch(rf"\S+Z {said.format(main_head(rig))}\n", suites_result(rig).read_text())
+    rig.nightly(NX_STUB_RC=rc)
+    assert re.fullmatch(rf"\S+Z {said.format(re.escape(named_commit(rig)))}\n", suites_result(rig).read_text())
 
 
 @needs_chezmoi
@@ -3261,7 +3917,7 @@ def test_nightly_waits_for_the_busy_hook_to_answer_idle_before_it_runs(rig):
     land_rig(rig)
     alert = rig.alert_stub()
     calls = busy_hook(rig, "if n < 2:\n    print('russ/run-1 deploy')\n    sys.exit(0)\nsys.exit(1)\n")
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), **FAST_BUSY)
+    out = rig.nightly(**FAST_BUSY)
     assert out.returncode == 0, out.stdout + out.stderr
     assert calls.read_text().splitlines()[:3] == ["before"] * 3, "busy, busy, then idle: then the run"
     assert len(run_many_calls(rig)) == 1
@@ -3275,8 +3931,8 @@ def test_nightly_waits_for_the_busy_hook_to_answer_idle_before_it_runs(rig):
 def test_nightly_runs_anyway_at_the_bound_and_records_what_it_ran_beside(rig):
     land_rig(rig)
     busy_hook(rig, "print('russ/run-1 deploy')\nsys.exit(0)\n")
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), DOTFILES_NIGHTLY_BUSY_WAIT="0.3",
-                  **FAST_BUSY)
+    out = rig.nightly(DOTFILES_NIGHTLY_BUSY_WAIT="0.3",
+                      **FAST_BUSY)
     assert out.returncode == 0, out.stdout + out.stderr
     assert len(run_many_calls(rig)) == 1, "a machine that stays busy delays the night, never skips it"
     assert "still busy" in out.stderr, out.stderr
@@ -3298,8 +3954,8 @@ if during >= 1:
 print("finmodel/run-2 ci")
 sys.exit(0)
 """)
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), NX_STUB_HOLD="1", NX_STUB_RC="1",
-                  **FAST_BUSY)
+    out = rig.nightly(NX_STUB_HOLD="1", NX_STUB_RC="1",
+                      **FAST_BUSY)
     assert out.returncode == 1
     assert "ran beside: finmodel/run-2 ci" in alert.read_text()
     last = nightly_last(rig)
@@ -3312,8 +3968,8 @@ sys.exit(0)
 def test_nightly_runs_at_once_when_the_busy_hook_cannot_tell_and_says_so(rig, answer):
     land_rig(rig)
     busy_hook(rig, answer + "\n")
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), DOTFILES_NIGHTLY_BUSY_TIMEOUT="1",
-                  **FAST_BUSY)
+    out = rig.nightly(DOTFILES_NIGHTLY_BUSY_TIMEOUT="1",
+                      **FAST_BUSY)
     assert out.returncode == 0, out.stdout + out.stderr
     assert len(run_many_calls(rig)) == 1
     assert "could not tell" in out.stderr, out.stderr
@@ -3325,7 +3981,7 @@ def test_nightly_without_a_busy_hook_runs_at_once_and_notes_nothing(rig):
     land_rig(rig)
     hook = rig.root / "cfg" / "dotfiles" / "nightly-busy"
     hook.write_text("#!/bin/sh\necho busy\n")   # not executable: no hook
-    out = rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache"), **FAST_BUSY)
+    out = rig.nightly(**FAST_BUSY)
     assert out.returncode == 0, out.stdout + out.stderr
     last = nightly_last(rig)
     assert " pass " in last and "waited" not in last and "beside" not in last, last
@@ -3430,7 +4086,7 @@ def test_every_run_gives_nx_offline_uv_unless_the_caller_chose(rig, mode):
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the audit runs on Linux only")
 def test_nightly_s_runs_are_uv_offline_too(rig):
     land_rig(rig)
-    assert rig.run("nightly", XDG_CACHE_HOME=str(rig.root / "cache")).returncode == 0
+    assert rig.nightly().returncode == 0
     [uncached] = run_many_calls(rig)
     assert uncached["env"]["UV_OFFLINE"] == "1"
     [audit] = audit_calls(rig)
