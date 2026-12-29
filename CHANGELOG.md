@@ -785,7 +785,7 @@ private, and the part says which.
 
 ## 2026-12-25
 
-### Catching up from 2026-12-14 in one pass: every ACTION through 2026-12-25, in order
+### Catching up from 2026-12-14 in one pass
 
 #### The words used here
 
@@ -793,6 +793,8 @@ private, and the part says which.
 - **Private layer:** this machine's own dotfiles repository, applied by `chezmoi-overlay`. **Settings fragment:** its script `~/.dotlocal/claude/settings-declared`, which adds to the Claude settings.
 - **Handoff:** what a seat writes for its next session. `fleet-canonicals stage` checks it, `place` commits it, and `refresh` starts the next session on it.
 - **`asks`:** the tool that keeps the seats' questions to the user, and the answers.
+- **`kb`:** the old knowledge tool. The new base has removed it.
+- **Role and duties file:** what the fleet record says a seat is, and a short file of that seat's own duties. The **director** is the role of the seat that coordinates the others.
 
 #### Part 1. Look, and change nothing
 
@@ -804,6 +806,8 @@ The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output ca
    ```sh
    sh <<'EOF'
    b="$HOME/.local/share/chezmoi"
+   apple=yes; if [ "$(uname)" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; then apple=; fi
+   may() { [ -n "$apple" ] || [ "$(command -v "$1")" != /usr/bin/python3 ] || { echo "python3 not started: no Apple command line tools"; return 1; }; }
    echo "== 1 the last apply of each layer"; "$HOME/.local/bin/apply-status" | grep -E 'deployed head|^(base|overlay)'
    echo "== 2 the administrator's rules: files"
    d="/Library/Application Support/ClaudeCode"; k='{allowManagedHooksOnly, allowManagedPermissionRulesOnly, managedSourcesBehavior, sandbox}'
@@ -816,15 +820,27 @@ The session runs steps 2, 3 and 6. The user does steps 1, 4 and 5. The output ca
    echo "== 5 what its settings fragment declares"; grep -nE 'denyRead|"?deny"?:|excludedCommands|"?sandbox"?:|hooks|park' "$HOME/.dotlocal/claude/settings-declared" 2>/dev/null || echo "none"
    echo "== 6 the fleet record"; grep -nE 'canonical(Role|Data|Writes|Context|Duties)?:|kbDomain|liveDataPaths' "$HOME/Devel/mani.yaml" 2>/dev/null || echo "no fleet record at ~/Devel/mani.yaml, or no seat in it"
    echo "== 7 the fleet config"; grep -vE '^[[:space:]]*(#|$)' "$HOME/.config/fleet-canonicals/config" 2>/dev/null || echo "none"
-   echo "== 8 the nested-data guard, from the pulled source"; python3 "$b/tests/apply-suites.py" nested-data; echo "exit $?, and 0 with no line above is clean"
-   echo "== 9 tools"; for t in uv python3 vale jq yq; do printf '%s: ' "$t"; command -v "$t" || echo "missing"; done; python3 --version
+   echo "== 8 the nested-data guard, from the pulled source"; may python3 && { python3 "$b/tests/apply-suites.py" nested-data; echo "exit $?, and 0 with no line above is clean"; }
+   echo "== 9 tools"; for t in uv python3 vale jq yq; do printf '%s: ' "$t"; command -v "$t" || echo "missing"; done; may python3 && python3 --version
+   echo "== 10 the system's Python, Git, and the nightly test"; if [ -n "$apple" ]; then /usr/bin/python3 --version; else echo "/usr/bin/python3 not started: no Apple command line tools"; fi; git --version; grep -n nightlyAudit "$HOME/.config/chezmoi/chezmoi.toml" 2>/dev/null || echo "nightlyAudit: not set"
+   echo "== 11 download lists of the layer's own"; [ -z "$o" ] || find "$o" -name '.chezmoiexternal*' -not -path '*/.git/*' -not -path '*/.claude/*' -not -path '*/node_modules/*'
+   echo "== 12 hooks that use hook-launcher"; [ -z "$o" ] || grep -rnI --exclude-dir=.git --exclude-dir=.claude --exclude-dir=node_modules hook-launcher "$o"
+   echo "== 13 fleet-decl in the settings fragment"; grep -n fleet-decl "$HOME/.dotlocal/claude/settings-declared" 2>/dev/null
+   echo "== 14 a copied trust script"; [ -z "$o" ] || grep -rnIF --exclude-dir=.git --exclude-dir=.claude --exclude-dir=node_modules 'exec "$py" "$tool"' "$o"
+   echo "== 15 the alert hook"; ls "$HOME/.config/dotfiles/alert" 2>/dev/null
+   echo "== 16 commands of the layer that apply it"; [ -z "$o" ] || grep -rnIE --exclude-dir=.git --exclude-dir=.claude --exclude-dir=node_modules 'chezmoi-overlay([[:space:]]+[^|;&[:space:]]+)*[[:space:]]+apply' "$o"
+   echo "== 17 login places that are here, names only"
+   grep -v '^#' "$b/setup/login-places" | while IFS="$(printf '\t')" read -r p n; do [ -n "$p" ] && [ -e "$HOME${p#"~"}" ] && echo "$p ($n)"; done
    EOF
    ```
 
    - Under 1, "deployed head" is the commit to note, for each layer. The base's checkout is already newer, so its `git log` doesn't show it.
-   - This section fits a base whose deployed head is a commit dated before 2026-12-14. First read any entries between that commit and 2026-12-14. If the commit is dated 2026-12-14 or later, skip this section and read the entries after your commit.
+   - This section fits a base whose deployed head is a commit dated before 2026-12-14. `git -C ~/.local/share/chezmoi show -s --format=%cs COMMIT` prints that date, with the deployed head in place of `COMMIT`. First read any entries between that commit and 2026-12-14. If the commit is dated 2026-12-14 or after it, skip this section and read the entries after your commit.
    - Under 8, a line names a worktree or clone that holds chezmoi data. The apply is refused until it has moved.
    - Under 9, Python must be 3.11 or newer for the `pre-commit` rebuild. The new Brewfile brings `uv` and Vale.
+   - Headings 10 to 17 ask what the newer entries need, and each command there only reads. `--version` prints a version. `grep` and `find` read the layer's source, two deployed files and the pulled list of login places. `ls` and `[ -e ]` ask only whether a path is there. From 11 on, nothing under a heading means that none was found.
+   - On a Mac without Apple's command line tools, `/usr/bin/python3` opens an install window. So the block doesn't start it there, and says so. `xcode-select --install` installs them, and the user decides that.
+   - Under 10, a `/usr/bin/python3` older than 3.11 calls for the install of part 3, step 4. Only where `nightlyAudit = true`: the nightly test needs Git 2.45. Below that it tests nothing and alerts (2026-12-28, "the nightly run tests the commit last applied"). `git --version` shows it.
 3. Search the projects, in the folder that holds them. Set `root` to it. Give each kept-out folder as a full path in `skip1` and `skip2`, or leave them empty. For a third, add one more `-o -path` with its path.
 
    ```sh
@@ -877,6 +893,31 @@ Where there is no private layer, do step 1 and go to part 3.
    - **`git-leak-sensitive` under 4:** each person's name that must not be published (2026-12-21).
    - **`commit-gate` under 4:** the gate's installer runs again (2026-12-22).
    - **A private package registry needs a token:** the file `registry-env` (2026-12-22).
+   - **Only where there is a private layer (heading 3): the doctor's four checks** (2026-12-27, "overlay-doctor makes four checks on every private layer"). `setup/overlay-doctor` now fails a layer whose guards are empty. Do the six steps of that entry in this branch. Where no folder is kept out, `sh ~/.local/share/chezmoi/setup/overlay-doctor` shows what is missing, and changes nothing. Where a folder is kept out, don't run it yet: part 3, step 9 does. Fill the lists by hand in `dot_dotlocal/claude/settings-declared`, with `"enabled": true` under `sandbox`:
+     - For each place under heading 17 that the user denies, add the path to `sandbox.filesystem.denyRead`. Add `Read(<path>)` to `permissions.deny`, and for a folder `Read(<path>/**)` too. Write the path with `~/`, with no `/` at its end.
+     - Add each rule of `~/.local/share/chezmoi/setup/outside-denies` to `permissions.deny`. For a rule with `*`, add the exact name for each account's server too.
+   - **Only where there is a private layer: the user decides which logins a session may read.** Heading 17 lists the login places on this machine. For each, the user picks one of two. Deny it, or leave it out with a reason in `CHECKS-LEFT-OUT`, and then every session can read it. A denied login stops its program in a sandboxed command. The program acts as logged out, or fails, and loses the settings in the same file:
+     - `gh` and `glab`: no call to the Git host as the user.
+     - npm and Yarn: no private package, and no registry or proxy that `~/.npmrc` or `~/.yarnrc.yml` sets.
+     - Docker and Podman: no pull or push that needs a login. Docker loses its contexts too.
+     - `kubectl`: no cluster.
+     - Maven: no server login, mirror or proxy that `~/.m2/settings.xml` sets.
+     - Terraform: no registry login, and no provider mirror that `~/.terraformrc` sets.
+     - Git over HTTPS and curl: no login from `~/.git-credentials` or `~/.netrc`.
+     - `aws`, `gcloud`, `az` and the other cloud tools: logged out.
+     - `claude` and `ant`: no login or profile from their files (inferred, not tried). On a Mac, the login of `claude` is normally in the Keychain, which this doesn't close.
+     - Each other program on the list: logged out.
+
+     A deny gives less than it may seem:
+     - Heading 17 looks at a fixed list. It leaves out `~/.ssh`, `~/.gnupg`, the macOS Keychain, Safari, Opera, and the settings of pip, Gradle, NuGet and Bundler. The head of `setup/login-places` names the rest. Unless the layer denies such a place itself, every session may read it.
+     - Where only managed permission rules count (part 1, step 4), a `Read(...)` rule is ignored, so a deny doesn't stop the file tools. Only the administrator can.
+     - A command named in `sandbox.excludedCommands` runs outside the sandbox, and can read each login. Heading 5 shows the layer's, and the base may name more. The doctor prints the whole list.
+   - **Only where heading 11 names a file:** give each entry there a fixed version and a `checksum.sha256` (2026-12-28, "an apply installs no third-party archive that differs from its pin").
+   - **Only where heading 12 shows a hook:** name the tool there by its full path. Its first line names a full path, or is `#!/usr/bin/env python3` (2026-12-28, "`hook-launcher` and `git-lockfile-lint` start no mise shim").
+   - **Only where heading 13 shows a plain `fleet-decl` call:** write it as `"${FLEET_DECL_CMD:-fleet-decl}"` (2026-12-27, the entry on a first install).
+   - **Only where heading 14 shows a line:** in that copy of the trust script, replace the two `py=` lines and `exec "$py" "$tool"` with `exec "$tool"` (2026-12-28, "installed Python tools start with the system's Python").
+   - **Only where heading 15 names a hook that ends with 0 after a failed push:** let it exit 3 there (2026-12-27, "an alert that reached no phone"). The new base must be applied first, since an older one calls such a hook twice. Where the layer doesn't deploy the hook, the user changes it after part 3, step 7.
+   - **Only where a command of the user's own runs both applies** (heading 16 shows the layer's). Ask about one kept elsewhere. A broken settings fragment now fails the base's apply first. The command runs `DOTFILES_LAYER_FOLLOWS=1 chezmoi apply`, then `chezmoi-overlay apply`, then `python3 "$(chezmoi source-path)/tests/apply-suites.py" settings`. Where that check fails, it runs `chezmoi apply ~/.claude/settings.json`, then the check again, and exits with its status (2026-12-25, the entry on a first install).
 3. Show the user the whole diff. When the user says yes, commit it, and fast-forward the layer's `main` to it. Part 3 applies `main`.
 
 #### Part 3. The apply
@@ -884,10 +925,22 @@ Where there is no private layer, do step 1 and go to part 3.
 The user runs each command, in a terminal and not in a session. The session gives one step at a time.
 
 1. Park or close every other session. An apply replaces tools that they use.
-2. Pull the base once more: `git -C ~/.local/share/chezmoi pull --ff-only`. If it brings a changelog entry marked ACTION above this section, read that first.
+2. Pull the base once more: `git -C ~/.local/share/chezmoi pull --ff-only`. If it brings a new changelog entry marked ACTION, read that first.
 3. Make both configs again: `chezmoi init`, then `chezmoi-overlay init`. Put the `startFile*` values, and `claudeHooks = false` where only managed hooks run, under `[data]` in `~/.config/chezmoi/chezmoi.toml`. Then run `chezmoi init` once more. Right: the file keeps the values.
 4. `brew bundle --file ~/.local/share/chezmoi/Brewfile`. Right: it ends with "complete". Then open a new terminal.
-5. Only if a folder is kept out: `chezmoi-overlay apply ~/.dotlocal/sandbox-grants/skip`, for that one file. Until steps 7 and 8 are done, run neither `sandbox-grants check` nor `overlay-doctor` without `--machine`. The tools installed until then would open the folder.
+
+   **Only where `/usr/bin/python3 --version` is older than 3.11** (part 1, heading 10): install mise's Python 3.15 now, before the apply. Without it, the new tools that read TOML refuse to run after the apply (2026-12-25, "nine tools start with the system's Python"). Right: the last line is the path of that Python. If `ls` finds nothing, as where `mise` is missing, stop and report it.
+
+   ```sh
+   py="$HOME/.local/share/mise/installs/python/3.15/bin/python3"
+   [ -x "$py" ] || ( cd ~ && mise install python@3.15 )
+   ls "$py"
+   ```
+5. Only if a folder is kept out: make the folder of the skip file, with this block. Then run `chezmoi-overlay apply ~/.dotlocal/sandbox-grants/skip`, for that one file. Until steps 7 and 8 are done, run neither `sandbox-grants check` nor `overlay-doctor` without `--machine`. The tools installed until then would open the folder.
+
+   ```sh
+   mkdir -p ~/.dotlocal/sandbox-grants
+   ```
 6. Check from the pulled source:
 
    ```sh
@@ -895,17 +948,28 @@ The user runs each command, in a terminal and not in a session. The session give
    sh ~/.local/share/chezmoi/setup/overlay-doctor --machine
    ```
 
-   Right: the first says "record is clean", or that there is no record. The second prints no `CONFLICT`. Only if no folder is kept out, run this too, with the same right result:
+   Right: the first says "record is clean", or that there is no record. The second prints no `CONFLICT`. Only if no folder is kept out, run this too:
 
    ```sh
-   sh ~/.local/share/chezmoi/setup/overlay-doctor
+   sh ~/.local/share/chezmoi/setup/overlay-doctor; echo "exit $?"
    ```
 
-   Mend each `CONFLICT` in the private layer before the apply.
-7. `chezmoi diff`, then `chezmoi apply`. In the diff, look for a file of the user's own that would be replaced. If there is one, here or in step 8's diff, copy it into `~/dotfiles-before` before the apply. Right: `apply-status` says `deployed` for `base`. The suites run after that, and `apply-status` says `post-pass` once they have passed.
-8. `chezmoi-overlay diff`, then `chezmoi-overlay apply`. Right: `deployed` for `overlay`. Then run `chezmoi apply ~/.claude/settings.json`, and read what it says. Right: it ends with exit 0.
-9. `sh ~/.local/share/chezmoi/setup/overlay-doctor`. Right: exit 0, and no `CONFLICT`.
-10. Only where a project uses `pre-commit`: the rebuild of its hook folder, in the order of the entry of 2026-12-22. It downloads about 0.6 GB. **Skip it where part 1, step 4 showed `allowManagedPermissionRulesOnly` true.** The base's deny rules don't count there, so the tool would report a protection that isn't there.
+   Right: it ends with "exit 0". The four checks print `MISSING`, not `CONFLICT`. Mend each `MISSING`, `PLACEHOLDER` and `CONFLICT` line in the private layer before the apply.
+
+   Both commands read the deployed `~/Devel/mani.yaml`, which only step 8 replaces. Where the layer deploys that record, some findings may stand until step 8. These are `[…]` lines of the first command. They are also `MISSING manifest:` lines of the doctor, which then ends with "exit 1".
+7. First compare the four downloads that the apply pins (2026-12-28, "an apply installs no third-party archive that differs from its pin"). This needs GitHub. It downloads into a new folder, and changes nothing in the home folder:
+
+   ```sh
+   chezmoi status --cache "$(mktemp -d)" ~/.oh-my-zsh ~/.oh-my-zsh/custom/plugins/nx-completion \
+     ~/.tmux/plugins/tpm ~/.claude/skills/avoid-ai-writing
+   ```
+
+   No output means that nothing differs. A line that starts ` M` is unchanged since chezmoi wrote it, and the apply updates it. Expect such lines here. ` A` is new, and ` D` is a file that the apply removes. `MM` and `DA` were changed or deleted since chezmoi wrote them: look at those, and at each ` D`. Copy what is the user's own into `~/dotfiles-before`.
+
+   Then `chezmoi diff`, then `chezmoi apply`. In the diff, look for a file of the user's own that would be replaced. If there is one, here or in step 8's diff, copy it into `~/dotfiles-before` before the apply. Right: `apply-status` says `deployed` for `base`. The suites run after that, and `apply-status` says `post-pass` once they have passed. If the apply stops with "SHA256 mismatch", or with `file exists` or `permission denied` on a path in `~/.cache/chezmoi`, no target was changed. Report it first. Then run `mv ~/.cache/chezmoi ~/.cache/chezmoi-refused-$(date +%s)`, and the same apply. If it fails again, stop.
+8. `chezmoi-overlay diff`, then `chezmoi-overlay apply`. Right: `deployed` for `overlay`. Then run `chezmoi apply ~/.claude/settings.json`, and read what it says. Right: it ends with exit 0. Then run `fleet-decl --check` again, where there is a fleet record. Right: it says "record is clean".
+9. `sh ~/.local/share/chezmoi/setup/overlay-doctor`. Right: exit 0, with no `MISSING`, `PLACEHOLDER` or `CONFLICT` line. Where a folder is kept out, this is the first run of the four checks. For a finding, mend it in the layer, commit to its `main`, and repeat steps 8 and 9.
+10. Only where a project uses `pre-commit`: the rebuild of its hook folder, in the order of the entry of 2026-12-22. It downloads about 0.6 GB. **Skip it where part 1, step 4 showed `allowManagedPermissionRulesOnly` true.** The base's deny rules don't count there, so the tool would report a protection that isn't there. The rebuild needs every session closed, the one that guides these steps too. The user then does step 11 alone.
 11. Restart the Claude daemon, at the machine and not over SSH: `claude daemon stop --any`. Then start a session in `~/.local/share/chezmoi`, and paste:
 
    ```text
@@ -922,6 +986,7 @@ The session reports each as works, doesn't work, or can't tell.
 4. One commit in a repository of the user's own. Right: its checks run and it goes through, also where there is no fleet record.
 5. One seat starts, stages a handoff, is placed, and is refreshed. Right: the next session names that handoff, and the commit's message names the seat. Where `allow-self-refresh` is on, the seat asks for this refresh itself. Leave it open in no terminal then: what happens to an open one is not measured. If the old session comes back instead of a new one, turn the setting off.
 6. One seat asks a question with `asks add`. The user answers in that session. Right: `asks show` gives the answer back.
+7. Each configuration point of the private layer is seen at work (2026-12-25, "see each configuration point at work"). The user follows the part "Seeing each point at work" of `~/.local/share/chezmoi/docs/reference/private-layer.md`. It has four blocks to run in a terminal, some small tries, and two questions for a new session. Compare each result with its entry there. Some output is private, and that part says which.
 
 #### Going back
 
@@ -930,11 +995,11 @@ The user runs each command, steps 1 to 6 in one terminal, with every Claude sess
 When to go back, and when not:
 
 - If the apply was refused before it wrote anything, there is nothing to take back. Mend what it names.
-- If it stopped at a download, nothing was changed. Run it again once GitHub can be reached. `--exclude=externals` doesn't get past it.
+- If it stopped at a download, nothing was changed. Run it again once GitHub can be reached. `--exclude=externals` doesn't get past it. For "SHA256 mismatch" or a path in `~/.cache/chezmoi`, see part 3, step 7.
 - If one piece is broken, propose to switch it off, and report it.
 - If commits, sessions or the shell don't work, go back.
 
-An apply of the old commit is not enough. It leaves 109 new files on a Mac. In `~/.claude/settings.json` it leaves the base's fixed compaction window of 400,000 tokens, and it can leave the ten new deny rules. Two faults follow: a session can't commit in a project that uses `pre-commit`, and an old `context-cap-percent` makes sessions compact too early.
+An apply of the old commit is not enough. It leaves 110 new files on a Mac, and one more for each of `nightlyAudit` and `miseActive` that is on. In `~/.claude/settings.json` it leaves the base's fixed compaction window of 400,000 tokens, and it can leave the 55 new deny rules. Two faults follow: a session can't commit in a project that uses `pre-commit`, and an old `context-cap-percent` makes sessions compact too early.
 
 So the steps are:
 
