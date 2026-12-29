@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """sandbox-lock -- take the sandbox lock out, put it back, and say which it is.
 
     sandbox-lock off                 take the lock out

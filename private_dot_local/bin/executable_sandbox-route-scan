@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """sandbox-route-scan -- read-only scan for two routes out of a Claude Code sandbox.
 
     sandbox-route-scan [--since YYYY-MM-DD] [--expected FILE]

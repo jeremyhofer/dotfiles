@@ -1,0 +1,254 @@
+#!/usr/bin/python3 -I
+"""external-pins -- say when a pinned third-party archive has a newer version, and move a pin.
+
+Run: python3 setup/external-pins check
+ or: python3 setup/external-pins bump <name> [<version>]
+
+THE PINS are the rows of `external_archives` and `skill_externals` in .chezmoidata.yaml, from which
+.chezmoiexternal.toml.tmpl builds every download. Each names one version, a commit or a release, and the
+SHA-256 of its archive. An apply installs no archive that differs.
+
+check asks GitHub for the newest version of each pin: the last commit of the default branch, or the
+latest release of a skill. It prints one line for each pin that is behind, with the page that compares the
+two versions, or "not checked" where GitHub gave no answer.
+
+WHAT COUNTS AS BEHIND. A release shows at once, where its number is higher than the pinned one. A commit
+shows only when it is AGE days or more newer than the pinned commit. A busy branch gets commits every day,
+so its line would stand in every apply, and nobody reads a line that is always there. For this, a pin on a
+commit holds the commit's `date` (the committer's, in UTC).
+
+check writes nothing. Every apply runs it (run_after_check-external-pins.sh.tmpl), so it waits at most LIMIT
+seconds in all, and exits 0 whatever it finds. Exit 2: the pins can't be read.
+
+bump moves one pin to the newest version, or to <version>: a full commit id, or a release such as 1.2.3. It
+downloads the archive, writes the version, a commit's date and the sum of what it got to .chezmoidata.yaml,
+and prints the page that compares the two versions. READ THAT PAGE BEFORE YOU COMMIT: the sum proves that the
+archive stays the same, not that its content is good. It goes back to an older release only where you name it.
+An archive whose version did not change but whose sum did is refused. Exit 1: nothing was written.
+
+It runs on Python 3.9, and runs no file of an archive."""
+import datetime
+import hashlib
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.request
+
+DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".chezmoidata.yaml")
+SITE = "https://github.com"
+API = "https://api.github.com"
+LIMIT = 6                      # seconds that all of `check` waits for answers
+AGE = 30                       # days that a commit is newer than the pinned one before `check` shows it
+ANSWER = 1 << 20               # bytes read of an answer
+ARCHIVE = 200 << 20            # bytes of an archive
+COMMIT = re.compile(r"[0-9a-f]{40}")
+RELEASE = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){1,3}")       # bounded: GitHub's answer is printed
+SUM = re.compile(r"[0-9a-f]{64}")
+
+
+class Refused(Exception):
+    pass
+
+
+class Pin:
+    def __init__(self, name, fields):
+        self.name = name
+        self.kind = "commit" if "commit" in fields else "version"
+        self.repo, self.version = fields.get("repo", ""), fields.get(self.kind, "")
+        self.sum = fields.get("sha256", "")
+        if not (re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", self.repo) and self.shape().fullmatch(self.version)
+                and SUM.fullmatch(self.sum)):
+            raise Refused("the pin %s has no repo, version or sha256 that can be read" % name)
+        self.date = None
+        if self.kind == "commit":
+            try:
+                self.date = datetime.date.fromisoformat(fields.get("date", ""))
+            except ValueError:
+                raise Refused("the pin %s has no date such as 2026-01-31 beside its commit" % name)
+
+    def shape(self):
+        return COMMIT if self.kind == "commit" else RELEASE
+
+    def ref(self, version):
+        return version if self.kind == "commit" else "v" + version
+
+    def archive(self, version):
+        ref = version if self.kind == "commit" else "refs/tags/v" + version
+        return "%s/%s/archive/%s.tar.gz" % (SITE, self.repo, ref)
+
+    def compare(self, version):
+        return "%s/%s/compare/%s...%s" % (SITE, self.repo, self.ref(self.version), self.ref(version))
+
+
+def rows(text):
+    """[(name, start, end)] of each pin's lines in TEXT, from both lists."""
+    out = []
+    for key, head in (("external_archives", r"^  ([\w.-]+):[ ]*\n"), ("skill_externals", r"^  - name: *([\w.-]+)[ ]*\n")):
+        block = re.search(r"^%s:[ ]*\n((?:(?:[ #].*)?\n)+)" % key, text, re.M)
+        if not block:
+            raise Refused("%s is not in the pins' file" % key)
+        heads = list(re.finditer(head, block.group(1), re.M))
+        for this, after in zip(heads, heads[1:] + [None]):
+            end = after.start() if after else len(block.group(1))
+            out.append((this.group(1), block.start(1) + this.end(), block.start(1) + end))
+    return out
+
+
+def read_pins(path):
+    """(the file's text, {name: Pin})"""
+    try:
+        with open(path, encoding="utf-8") as file:
+            text = file.read()
+    except (OSError, ValueError) as error:
+        raise Refused("cannot read %s: %s" % (path, error))
+    field = re.compile(r'^    (\w+): *"?([^"\n#]*?)"? *(?:#.*)?$', re.M)
+    pins = {name: Pin(name, dict(field.findall(text[start:end]))) for name, start, end in rows(text)}
+    if not pins:
+        raise Refused("%s holds no pin" % path)
+    return text, pins
+
+
+def fetch(url, accept, seconds, most):
+    request = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "external-pins"})
+    with urllib.request.urlopen(request, timeout=seconds) as answer:
+        data = answer.read(most + 1)
+    if len(data) > most:
+        raise Refused("the answer is larger than %d bytes" % most)
+    return data
+
+
+def newest(pin, seconds, commit=None):
+    """(the newest version of PIN, its date), or those of COMMIT. A release has no date here. What GitHub sends
+    is printed only where it has a version's form."""
+    where = "releases/latest" if pin.kind == "version" else "commits?per_page=1" + ("&sha=" + commit if commit else "")
+    said = json.loads(fetch("%s/repos/%s/%s" % (API, pin.repo, where), "application/vnd.github+json", seconds, ANSWER))
+    if pin.kind == "version":
+        version, date = str(said["tag_name"]), None
+        version = version[1:] if version.startswith("v") else version
+    else:
+        version = str(said[0]["sha"])
+        date = datetime.date.fromisoformat(said[0]["commit"]["committer"]["date"][:10])
+    if not pin.shape().fullmatch(version) or version != (commit or version):
+        raise Refused("GitHub's answer names no version" + (" %s" % commit if commit else ""))
+    return version, date
+
+
+def number(release):
+    """RELEASE as numbers that compare: 1.10 is above 1.9, and 1.2.0 is 1.2."""
+    parts = [int(part) for part in release.split(".")]
+    while parts[-1:] == [0]:
+        parts.pop()
+    return parts
+
+
+def is_behind(pin, version, date):
+    if pin.kind == "version":
+        return number(version) > number(pin.version)
+    return version != pin.version and (date - pin.date).days >= AGE
+
+
+def reason(error):
+    """One printable line for ERROR."""
+    text = str(error) if isinstance(error, Refused) else "%s: %s" % (type(error).__name__, error)
+    return "".join(c if c.isprintable() else " " for c in text)[:200]
+
+
+def short(pin, version, date):
+    return "%s (%s)" % (version[:12], date) if pin.kind == "commit" else version
+
+
+def check(pins):
+    """Print what is behind. Each question has a thread of its own, because a name lookup obeys no timeout."""
+    found = {}
+
+    def ask(pin):
+        try:
+            version, date = newest(pin, LIMIT)
+            found[pin.name] = (version, date, is_behind(pin, version, date), None)
+        except Exception as error:      # whatever it is, an apply goes on
+            found[pin.name] = (None, None, False, reason(error))
+
+    threads = [threading.Thread(target=ask, args=(pin,), daemon=True) for pin in pins.values()]
+    end = time.monotonic() + LIMIT
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0, end - time.monotonic()))
+    late = (None, None, False, "no answer in %s seconds" % LIMIT)
+    answers = {name: found.get(name, late) for name in pins}
+    if not any(answer[0] for answer in answers.values()):
+        print("external-pins: not checked (%s)" % answers[next(iter(pins))][3])
+        return
+    quiet = True
+    for pin in pins.values():
+        version, date, behind, why = answers[pin.name]
+        if why:
+            print("external-pins: %s: not checked (%s)" % (pin.name, why))
+        elif behind:
+            print("external-pins: %s is behind: pinned %s, newest %s. Changes: %s" % (
+                pin.name, short(pin, pin.version, pin.date), short(pin, version, date), pin.compare(version)))
+        quiet = quiet and not (why or behind)
+    if quiet:
+        print("external-pins: no pin is behind")
+
+
+def bump(path, name, version):
+    text, pins = read_pins(path)
+    pin = pins.get(name)
+    if pin is None:
+        raise Refused("no pin is named %s. The pins: %s" % (name, ", ".join(pins)))
+    if version is not None and not pin.shape().fullmatch(version):
+        raise Refused("%s is pinned to %s" % (name, "a full commit id of 40 hex digits" if pin.kind == "commit"
+                                              else "a release such as 1.2.3"))
+    date = None
+    if version is None:
+        version, date = newest(pin, 30)
+        if pin.kind == "version" and number(version) < number(pin.version):
+            raise Refused("the newest release of %s, %s, is older than the pin, %s. To go back, name the release"
+                          % (name, version, pin.version))
+    elif pin.kind == "commit":
+        date = newest(pin, 30, version)[1]
+    got = hashlib.sha256(fetch(pin.archive(version), "*/*", 60, ARCHIVE)).hexdigest()
+    if version == pin.version:
+        if got == pin.sum:
+            print("external-pins: %s stays at %s, and its archive still has the pinned sum" % (name, version))
+            return
+        raise Refused("the archive of %s %s has another sum than the pin: %s, not %s. The version did not change, so "
+                      "compare the archive with a Git checkout of it before you write the new sum by hand"
+                      % (name, version, got, pin.sum))
+    start, end = next((s, e) for n, s, e in rows(text) if n == name)
+    row = text[start:end]
+    for key, value in ((pin.kind, version), ("date", date), ("sha256", got)):
+        row = re.sub(r"^    %s:.*$" % key, '    %s: "%s"' % (key, value), row, flags=re.M)
+    with open(path, "w", encoding="utf-8") as file:
+        file.write(text[:start] + row + text[end:])
+    print("external-pins: %s moved from %s to %s, sha256 %s" % (name, pin.version, version, got))
+    print("Read what changed before you commit: %s" % pin.compare(version))
+
+
+def main(argv):
+    try:
+        if argv == ["check"]:
+            check(read_pins(DATA)[1])
+        elif argv[:1] == ["bump"] and len(argv) in (2, 3) and not argv[1].startswith("-"):
+            try:
+                bump(DATA, argv[1], argv[2] if len(argv) == 3 else None)
+            except Refused:
+                raise
+            except Exception as error:      # GitHub's answer can have any form
+                raise Refused(reason(error))
+        else:
+            asked = argv in (["-h"], ["--help"])
+            print(__doc__, file=sys.stdout if asked else sys.stderr)
+            return 0 if asked else 2
+    except Refused as error:
+        print("external-pins: %s" % error, file=sys.stderr)
+        return 2 if argv == ["check"] else 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))      # a lookup that still hangs is in a daemon thread, which holds no exit

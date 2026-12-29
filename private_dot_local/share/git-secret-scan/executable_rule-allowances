@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """rule-allowances -- git-secret-scan's per-project rule allowances: validate them, write the
 gitleaks config that applies them, and prove the installed gitleaks scopes them to their rules.
 

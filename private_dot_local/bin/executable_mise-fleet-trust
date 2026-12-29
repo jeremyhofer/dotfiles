@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """mise-fleet-trust -- trust the mise configurations the fleet manifest opts in, and nothing else,
 and write the mise settings that bound what mise reads.
 
@@ -273,6 +273,9 @@ def miserc_text(projects, fragment):
     try:
         import tomllib  # Python 3.11 and later; where it is missing, mise is the only parser
     except ImportError:
+        if fragment:
+            say("note: %s was not checked for valid TOML: this Python has no tomllib (3.11); mise "
+                "reads it as it is" % fragment_path())
         return text
     try:
         tomllib.loads(text)

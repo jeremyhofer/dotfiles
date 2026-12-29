@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """worktree-removable -- which linked worktrees of a repository may be removed, and why each other one stays.
 
     worktree-removable [REPO...]    each REPO (default: the repository of the current directory)

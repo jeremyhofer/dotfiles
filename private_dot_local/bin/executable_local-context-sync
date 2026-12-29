@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """local-context-sync -- write CLAUDE.local.md into Git clones from a folder of texts.
 
 Some repositories need private rules for every Claude Code session that works in them, and cannot

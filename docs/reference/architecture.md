@@ -88,10 +88,16 @@ knows where to look.
    replaces it, and, where `miseActive` is set and mise is installed, mise's state directory is
    created at mode 700. The private layer's `~/.dotlocal` is also deployed here, so that the merge
    below finds its settings fragment. That needs `overlayRepo` set and no fragment deployed yet.
-2. **The files**: plain files are copied, `.tmpl` files rendered with chezmoi data, and
-   `dot_claude/modify_settings.json.tmpl` merges into `~/.claude/settings.json` rather than replacing it
-   (below). Third-party content (oh-my-zsh, tmux's plugin manager, a pinned agent skill) comes from
-   `.chezmoiexternal.toml.tmpl` as HTTP archives, so a refresh never needs git or a key.
+2. **The files**: plain files are copied, and `.tmpl` files rendered with chezmoi data.
+   `dot_claude/modify_settings.json.tmpl` merges into `~/.claude/settings.json`, and does not replace it
+   (below).
+
+   Third-party content is oh-my-zsh, tmux's plugin manager and a pinned agent skill. It comes from
+   `.chezmoiexternal.toml.tmpl` as HTTP archives, so a download never needs git or a key.
+   `.chezmoidata.yaml` pins each to one version and its SHA-256
+   ([`private-layer.md`](private-layer.md#third-party-archives)). chezmoi reads them all before step 1.
+   So one that fails stops the apply with nothing changed.
+
    `.chezmoiignore` skips what a machine should not get: the repository's own files, Linux-only
    configuration on macOS, what a machine's switches leave out, and the skills it lists in `skipSkills`.
    `.chezmoiremove` deletes what was retired.
@@ -99,6 +105,7 @@ knows where to look.
    - on every apply: create each directory the base's sandbox grants name
      (`.chezmoidata/sandbox-grants.toml`), and install the private layer's pinned skills with
      `skill-externals-sync`;
+   - on every apply too: say which third-party archive has a newer version (`setup/external-pins`);
    - once: clone and apply the private layer named by `overlayRepo` (skipped when there is none),
      and, where `devTls` is set, provision the local-development TLS certificate with `mkcert`;
    - when their inputs change: regenerate worktrunk's configuration, verify the pinned skill, trust
@@ -121,7 +128,10 @@ generated chezmoi config carries a `hooks.apply.pre` that runs `tests/pre-apply.
 `fnm exec`, else a `node` on `PATH` of the pin's major; nothing is installed on the apply path.
 Both hooks also append to the machine's apply ledger (`~/.local/state/dotfiles/apply.log`, owned by the `apply-status` tool), so a
 session that cannot watch the terminal can read whether an apply started, was refused, deployed and
-how the after-apply run ended; a private layer's own apply hooks may append to the same file.
+how the after-apply run ended; a private layer's own apply hooks may append to the same file. A
+`start` and a `deployed` line hold the commit's full id only where the files on disk are that commit's.
+Their content decides it, not git's index. The nightly run tests the commit of the last `deployed` line,
+even where an apply broke off after it.
 
 `chezmoi update` applies without either hook, so the config also carries a
 `hooks.read-source-state.pre` that refuses it and names the two steps: `chezmoi update --apply=false`,
@@ -151,7 +161,7 @@ later; older git ignores them without a word):
 | --- | --- | --- |
 | `ai-coauthor` | prepare-commit-msg | adds a co-author trailer, naming the model when it can, to a commit made from a Claude Code session; leaves a message that already has one alone |
 | `secret-scan` | pre-commit, commit-msg | gitleaks over the staged changes, with a floor no repository config can weaken. At commit-msg it reads what was staged while a repository's own gate ran. A merge is scanned only for lines new against every parent. Refuses the commit if gitleaks is missing |
-| `us-spelling-pre-commit`, `us-spelling-commit-msg` | pre-commit, commit-msg | `us-spelling-lint`: refuses a commit that adds a British spelling to a staged markdown line or to the commit message; acts only in a repository the fleet manifest lists and does not tag `upstream`, passes any other; refuses when `codespell` is missing. Run through `hook-launcher`, which runs it on the machine's Python, with one stderr line naming the fix, where mise is active (`DOTFILES_MISE_SHIMS` set) and its `python3` will not start |
+| `us-spelling-pre-commit`, `us-spelling-commit-msg` | pre-commit, commit-msg | `us-spelling-lint`: refuses a commit that adds a British spelling to a staged markdown line or to the commit message; acts only in a repository the fleet manifest lists and does not tag `upstream`, passes any other; refuses when `codespell` is missing. Runs on `/usr/bin/python3`, through `hook-launcher` |
 | `publish-guard-pre-commit`, `publish-guard-commit-msg`, `publish-guard-pre-push` | as named; `publish-guard-pre-commit` at commit-msg too, for what was staged while a repository's own gate ran | `leak-guard`: the domain's private terms, outside the repositories allowed them; passes everything where the domain supplies no terms |
 | `repo-gates-pre-commit`, `repo-gates-commit-msg`, `repo-gates-pre-push` | as named | `run-repo-gates`: a manifest repository's own tracked `.githooks/<event>` (or `.husky/<event>`) |
 
@@ -234,7 +244,7 @@ when the rule and the list differ.
 | `tests/post-apply.sh` | every `chezmoi apply` of the base, after it, detached | the slow suites not declared `critical`, through Nx, uncached; a failure calls the machine's alert hook (`~/.config/dotfiles/alert`) and is written to `~/.local/state/dotfiles/post-apply.last`; writes `deployed` (before it detaches), then `post-pass` or `post-FAIL`, to the apply ledger (`apply-status` reads it) |
 | `tests/apply-suites.py land` | `land check`, before a change lands on `main` (`git config land.gate`) | first `setup/publish-check --changelog-only`, which refuses a deployed file added, deleted or renamed since the publish remote's last known `main` that the CHANGELOG does not name, or a publish remote that is unset or never fetched (skipped, with one line, when `DOTFILES_SUITE_SESSION` is set and not empty); then, where the clone's gate names one in `DOTFILES_LAND_MACOS_JOB`, a command that runs the suites on macOS for the head commit and prints its `run-id:` (the private layer's; a failure or no run id refuses the landing before any suite); then every suite through Nx, each replayed from Nx's cache when its inputs did not change (a tree whose commit hook passed replays in seconds), without the mutant tests; no uncached run and no input audit, which run nightly |
 | `tests/apply-suites.py recheck` | `land`, before a merge whose recorded pass was made on another commit of the same tree (`git config land.recheck`) | the changelog check as `land` runs it, then the suites whose verdict depends on Git's history (`byHistory` in `tools/nx/suites.js`), uncached |
-| `apply-suites.py nightly`, started from the copy `chezmoi apply` installs at `~/.local/libexec/dotfiles/apply-suites.py`, not from the checkout | nightly at 03:30, on a Linux machine whose owner enabled the user timer `dotfiles-nightly-audit`; at 05:30 on a Mac whose config sets `nightlyAudit`, by the LaunchAgent `local.dotfiles.nightly-audit` | in a fresh clone of `main` at `~/.local/state/dotfiles/nightly-audit` (not under `~/.cache`, which sessions write, since its code runs outside every sandbox): every suite uncached with the mutant tests (`RUN_MUTANTS=1`), then, on Linux only, `verify-task-io` over every cached suite (all but `test-mise-installed.py`): each run alone under an inotify watch, refusing a read its declared inputs do not cover (a Mac skips it and says so); blocks nothing; where the private layer deploys `~/.config/dotfiles/nightly-busy`, it first waits, at most an hour, while that hook names work loading the machine, and records what the hook names during the run (`ran beside: …`) in its result and alert; a failing suite, a gap, or a run that could not happen calls the alert hook; result in `~/.local/state/dotfiles/nightly-audit.last`. That file reads `started` until there is a result. `nightly-audit.suites` holds the suites' own. On Linux, the unit's `ExecStopPost=` alerts for a run stopped at its limit of 4 h 30 min, killed or crashed. These end with no alert: a power loss, a user manager that is itself ending, an installed copy that cannot run, an alert that fails there too, a run by hand that is interrupted, and on a Mac every run that is stopped or killed |
+| `apply-suites.py nightly`, started from the copy `chezmoi apply` installs at `~/.local/libexec/dotfiles/apply-suites.py`, not from the checkout | nightly at 03:30, on a Linux machine whose owner enabled the user timer `dotfiles-nightly-audit`; at 05:30 on a Mac whose config sets `nightlyAudit`, by the LaunchAgent `local.dotfiles.nightly-audit` | in a fresh clone of the commit last applied on this machine, at `~/.local/state/dotfiles/nightly-audit` (not under `~/.cache`, which sessions write, since its code runs outside every sandbox): every suite uncached with the mutant tests (`RUN_MUTANTS=1`), then, on Linux only, `verify-task-io` over every cached suite (all but `test-mise-installed.py`): each run alone under an inotify watch, refusing a read its declared inputs do not cover (a Mac skips it and says so); blocks nothing; where the private layer deploys `~/.config/dotfiles/nightly-busy`, it first waits, at most an hour, while that hook names work loading the machine, and records what the hook names during the run (`ran beside: …`) in its result and alert; a failing suite, a gap, or a run that could not happen calls the alert hook; result in `~/.local/state/dotfiles/nightly-audit.last`. It names the commit, by 12 digits and at its end in full, and the number of commits that `main` is ahead of it. `apply-status applied` reads the commit's full id from the ledger. Where there is none, or git is older than 2.45, the run fails and tests nothing: it never takes what landed on `main` since. An older git can ignore the setting that leaves the user's git configuration out, or the one that refuses a lazy fetch. That file reads `started` until there is a result. `nightly-audit.suites` holds the suites' own, and `none` until they end. On Linux, the unit's `ExecStopPost=` alerts for a run stopped at its limit of 4 h 30 min, killed or crashed. These end with no alert: a power loss, a user manager that is itself ending, an installed copy that cannot run, an alert that fails there too, a run by hand that is interrupted, and on a Mac every run that is stopped or killed |
 | `secret-scan`, `leak-guard` | every commit and push, in every repository | plaintext secrets; a domain's private terms |
 | `setup/overlay-doctor` | after pulling or changing either layer | the private layer's required pieces, the four checks every layer gets (its leak patterns, its denies), its reasons to be private, both layers owning one file, the manifest's schema; `--machine` assesses git, tools and Claude Code; `--triggers` runs only the trigger check, from the source, for the layer's opt-in commit gate |
 | `hook-doctor` | on entering a worktree, once a day | whether each configured hook is live there |

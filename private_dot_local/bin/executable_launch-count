@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """launch-count -- how many processes does a command launch, and whose are they?
 
     launch-count [--tools DIR]... [--json] [--keep-log PATH] -- CMD [ARGS...]
@@ -46,8 +46,8 @@ WHAT ONE LAUNCH COSTS HERE: --cost. Counting needs strace, so it cannot run on t
 cost is; this form runs anywhere, macOS included, and needs nothing but Python. It times, in this one
 process, launches of two kinds, one after another, each started with posix_spawn and waited for:
   - exec /usr/bin/true, N times: the smallest real launch;
-  - exec python3 -I -S -c pass, N/25 times (at least 5): the python3 first on PATH, as a tool meets
-    it.
+  - exec python3 -I -S -c pass, N/25 times (at least 5): /usr/bin/python3, the Python the base's
+    tools start on.
 Per launch it prints the wall milliseconds, the children's user and system CPU (getrusage
 RUSAGE_CHILDREN), this process's own CPU spent starting and reaping them (RUSAGE_SELF), and WAITING:
 the wall time left over, when no CPU of these processes ran. Waiting is the reading that separates
@@ -423,6 +423,9 @@ def spawner(path, argv):
     return launch
 
 
+SYSTEM_PYTHON = "/usr/bin/python3"
+
+
 def home_safe(p):
     home = os.path.expanduser("~")
     return "~" + p[len(home):] if home and home != "/" and (p == home or p.startswith(home + "/")) else p
@@ -447,7 +450,7 @@ def cost(argv):
     true = "/usr/bin/true" if os.access("/usr/bin/true", os.X_OK) else shutil.which("true")
     if not true:
         die("no `true` program to launch")
-    py = shutil.which("python3")
+    py = SYSTEM_PYTHON if os.access(SYSTEM_PYTHON, os.X_OK) else None
     pn = max(5, n // 25)
     rows = [("true", home_safe(true), n, per_launch(spawner(true, [true]), n))]
     if py:
@@ -475,7 +478,7 @@ def cost(argv):
     out.append("  user and system: the launched program's CPU; own: this process starting and reaping"
                " it; waiting: the rest of the wall time (an agent approving the exec, I/O, the run queue)")
     if not py:
-        out.append("  (no python3 on PATH, so its row is absent)")
+        out.append("  (no /usr/bin/python3, so its row is absent)")
     sys.stdout.write("\n".join(out) + "\n")
     return 0
 

@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 """git-snapshot: save uncommitted work before a command that would discard it.
 
 Usage: git-snapshot [--untracked] [--label TEXT] [-C DIR]

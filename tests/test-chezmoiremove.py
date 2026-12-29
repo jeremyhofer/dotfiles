@@ -25,6 +25,7 @@ archive. Their targets are judged; the files inside a real archive are not.
 
 Skips where chezmoi is not installed.
 """
+import hashlib
 import json
 import re
 import shutil
@@ -61,6 +62,9 @@ def copy_source(tmp):
         tar.add(tmp / "stand-in", "stand-in")
     text, count = re.subn(r'(?m)^(\s*url = ).*$', rf'\1"file://{archive}"', (tree / EXTERNALS).read_text())
     assert count, f"{EXTERNALS} holds no url line, so this copy would download"
+    total = hashlib.sha256(archive.read_bytes()).hexdigest()
+    text, count = re.subn(r'(?m)^(\s*checksum\.sha256 = ).*$', rf'\1"{total}"', text)
+    assert count, f"{EXTERNALS} holds no checksum line, so the stand-in would be refused"
     # A single file taken from an archive becomes a plain file: its path is not in the stand-in.
     (tree / EXTERNALS).write_text(text.replace('type = "archive-file"', 'type = "file"'))
     return tree

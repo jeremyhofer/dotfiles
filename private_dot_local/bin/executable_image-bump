@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """image-bump -- move a service's pinned container image, an image build's pinned inputs, or the
 pinned inputs of an image built from source, to a newer release, with a gate.
 

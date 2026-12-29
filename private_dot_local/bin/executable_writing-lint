@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """writing-lint -- report the writing standard's limits on markdown, with Vale.
 
 WHY THIS EXISTS
