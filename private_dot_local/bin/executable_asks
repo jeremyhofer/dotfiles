@@ -15,6 +15,7 @@ FOLDER, never from the record: a record whose `by` is not its folder is ignored 
   answer    {kind, id, time, at, by, question, words, said_at, how}   how: director | spoke-to-me
   shown     {kind, id, time, at, by, answer}   written by the launcher into the folder of the seat it
             showed `answer` to, so that the seat is shown it once
+  replacement {kind, id, time, at, by, question, new}   `question` is closed, and `new` stands in its place
 An answer counts only when it says how it came: `director` from the seat the fleet record gives the director
 role, for any question, or `spoke-to-me` from the seat that asked the question, which says Jeremy spoke to it.
 A seat records his answer only to its own question: a `spoke-to-me` answer from any other seat counts for
@@ -25,6 +26,19 @@ director may answer after a `--spoke-to-me` answer, and then his counts and `sho
 `answer` say that it replaces the earlier `--spoke-to-me` one; a second director answer, or any answer after a
 director answer, is refused. The reader checks this again, so a hand-written answer by anyone else answers
 nothing.
+
+REPLACED (provisional rule): `replace <old> <new>` closes a question that a better one replaces. It writes a record of
+its own kind, which holds no words and is no answer. Only the seat that asked both questions may, or the director
+for any two. The reader checks this again: a record by anyone else, one in the `jeremy` folder, one that names a
+question that does not exist, and one dated before either question count for nothing. A disputed id (below) is for
+the director only, so a later copy of either question voids a seat's replacement and opens the old question again.
+Of two replacements of one question the director's counts, then the earliest; one that would close a loop counts for
+nothing. Where a question has both an answer that counts and a replacement, whichever came first, the answer stands,
+the replacement counts for nothing and `show` says both. `replace` refuses an answered or replaced old question, a
+replaced new one, and a loop; an answered new one is accepted. `list` and the start texts leave a replaced question
+out. `answer` refuses one and names the question that is open now, at the end of the chain. Each seat that wrote or
+is named in a replaced question counts as named in the question that stands for it, through a chain too: it sees
+that one under `list --mine`, and is shown its answer, with a note of what it replaces.
 
 ONE LINE. Every field a record supplies (id, entry, by, at, the question, searched, the words) is shown
 on one line: in `list`, in `show` and in the launcher's start text, each run of whitespace or control
@@ -60,7 +74,7 @@ THE DIRECTOR is read from the fleet record (the seat whose canonicalRole is dire
 names none, the name the request queue defaults to, director-canonical, is used. $ASKS_DIRECTOR (a seat
 name) overrides both, for tests. When `fleet-decl` fails or the record cannot be read, every verb prints one
 warning naming the command and its error; `add` and `answer` then refuse (exit 2), since the names they check
-are unknown, and `list`, `show` and the launcher go on with that default.
+are unknown, as `replace` does, and `list`, `show` and the launcher go on with that default.
 
 A SEAT'S REPORT. A --spoke-to-me answer is the recording seat's word for what he said. That seat reads it as his
 words to it. Every other reader, in a start text and in `show`, reads "<seat> reports that Jeremy said", with a
@@ -164,6 +178,18 @@ the question names is shown it when it next starts.
         needs a yes asks the director. The line to paste is not changed that way. For a --spoke-to-me
         answer it reads `"<his words>" -- Jeremy, <when>; written down by <seat> (the seat he spoke to),
         <time>`, and whoever reads it in an entry sees no "reports". It is still that seat's word only.
+  replace <old> <new> [--as <seat>]
+        Close the question <old>, because the question <new> replaces it. Add the new one first. Only the
+        seat that asked both may, or the director for any two. It records no words and is no answer.
+        `list` leaves the old one out, and `show <old>` says which question replaced it, who said so and
+        when, and which one is open now. Refused: an id that does not exist, the same id twice, an old
+        question that is answered or already replaced, a new one that is itself replaced, a loop, and a
+        disputed id for anyone but the director. An answered new question is accepted. Each seat that
+        asked the old question, or that it names, sees the new one under `list --mine` and is shown its
+        answer at a start, with a note of what it replaces; a chain works the same way. `answer` refuses a
+        replaced question and names the one that is open now. Where two sessions wrote an answer and a
+        replacement of one question at the same moment, the answer stands, and `show` says both. If a
+        copy of either question is found in a second folder, a seat's replacement no longer counts.
   show <id>
         The question, and its answer if it has one. For a disputed id the entry, search, question and
         "also for" are the earliest copy's, which may be the hand-written one; a "copy:" line prints
@@ -384,6 +410,10 @@ def problem(r):
                 return f"field {k} missing or not a string"
         if not is_str(r.get("words")) or not r["words"].strip():
             return "field words missing or not a string"
+    elif kind == "replacement":
+        for k in ("question", "new"):
+            if not is_str(r.get(k)):
+                return f"field {k} missing or not a string"
     elif kind == "shown":
         if not is_str(r.get("answer")):
             return "field answer missing or not a string"
@@ -495,12 +525,52 @@ def replaces_spoke(rank, time_, spoke_time):
     return rank == 0 and spoke_time is not None and spoke_time <= time_
 
 
+def replacement_rank(r, folder, boss, questions):
+    """0 for a replacement by the director, 1 for one by the seat that asked both questions, None for one that counts
+    for nothing: by anyone else, by a seat where either id is disputed, from Jeremy's own folder, naming one question
+    twice or one that does not exist, or dated before either question."""
+    old, new = questions.get(r["question"]), questions.get(r["new"])
+    if folder == JEREMY or old is None or new is None or r["question"] == r["new"]:
+        return None
+    if r["time"] < max(old["time"], new["time"]):
+        return None
+    if folder == boss:
+        return 0
+    return 1 if old["by"] == new["by"] == folder and not disputed(old) and not disputed(new) else None
+
+
+def open_now(questions, qid):
+    """The question that stands for QID: the end of its chain of replacements, or QID itself. `link` lets no loop in."""
+    while questions[qid]["replaced"] is not None:
+        qid = questions[qid]["replaced"]["new"]
+    return qid
+
+
+def link(questions, answers, records, boss):
+    """Set on each question `replaced` (the replacement that counts, or None), `unused` (the one that an answer
+    leaves without effect, or None) and `stands_for` (the ids it stands for, oldest first). They are set here and
+    nowhere else: a hand-written key of any of these names is overwritten."""
+    for q in questions.values():
+        q.update(replaced=None, unused=None, stands_for=[])
+    ranked = [(replacement_rank(r, f, boss, questions), r) for f, r in records if r["kind"] == "replacement"]
+    for _rank, r in sorted((x for x in ranked if x[0] is not None), key=lambda x: (x[0], x[1]["time"], x[1]["id"])):
+        q = questions[r["question"]]
+        if r["question"] in answers:
+            q["unused"] = q["unused"] or r
+        elif q["replaced"] is None and open_now(questions, r["new"]) != r["question"]:
+            q["replaced"] = r
+    for qid, q in questions.items():
+        if q["replaced"] is not None:
+            questions[open_now(questions, qid)]["stands_for"].append(qid)
+
+
 def state():
     """(questions, answers, shown): questions in time order as {id: record}; answers {question id: the
     answer that counts}; shown {(seat, answer id)}. WHICH ANSWER COUNTS (provisional): an answer from the
     director outranks one from a seat with --spoke-to-me; within each kind the earliest time wins; an
     answer whose time is before its question's time counts for nothing. Each question carries `held_in`, the
-    folders that hold its id, and `copies`, every copy of it; no --spoke-to-me answer counts for a disputed one."""
+    folders that hold its id, and `copies`, every copy of it; no --spoke-to-me answer counts for a disputed one.
+    Each also carries what `link` sets. A replaced question has no answer that counts."""
     boss = director()
     records = read_all()
     questions, where, held, copies = {}, {}, {}, {}
@@ -540,6 +610,7 @@ def state():
         # `replaces` is set here and nowhere else (a hand-written key of that name is overwritten): the
         # director's answer counts over a --spoke-to-me one given at or before its time.
         answers[qid] = dict(r, replaces=replaces_spoke(best[qid][0], r["time"], spoke.get(qid)))
+    link(questions, answers, records, boss)
     shown = {(r["by"], r["answer"]) for _f, r in records if r["kind"] == "shown"}
     return questions, answers, shown
 
@@ -566,6 +637,22 @@ def involves(q, seat):
     used first may be a back-dated plant, and the real asker must still see its question and its answer. A
     second line in the one folder that holds an id is no dispute, and only the line used counts."""
     return any(c["by"] == seat or seat in c["seats"] for c in (q["copies"] if disputed(q) else [q]))
+
+
+def replaced_for(questions, q, seat):
+    """The ids of the questions that Q stands for and that involve SEAT, oldest first."""
+    return [qid for qid in q["stands_for"] if involves(questions[qid], seat)]
+
+
+def concerns(questions, q, seat):
+    """Whether Q involves SEAT, itself or through a question that it stands for."""
+    return involves(q, seat) or bool(replaced_for(questions, q, seat))
+
+
+def where_now(questions, answers, qid):
+    """What `show` and a refusal say of the question that stands for the replaced QID."""
+    end = open_now(questions, qid)
+    return f"none; {flat(end)} is answered (asks show {flat(end)})" if end in answers else flat(end)
 
 
 def asked_by(q):
@@ -635,13 +722,14 @@ def record(seat, kind, **fields):
 
 def unshown_for(seat):
     """[(answer record, question record)] for each counting answer to a question that SEAT asked or that
-    names it, which SEAT has not been shown, oldest answer first."""
+    names it, itself or through a question it replaces, which SEAT has not been shown, oldest answer first. A
+    question that replaces one of SEAT's carries `replaces_note`, the line that says so."""
     questions, answers, shown = state()
     out = []
     for qid, a in answers.items():
         q = questions[qid]
-        if involves(q, seat) and (seat, a["id"]) not in shown:
-            out.append((a, q))
+        if concerns(questions, q, seat) and (seat, a["id"]) not in shown:
+            out.append((a, dict(q, replaces_note=replaces_note(questions, replaced_for(questions, q, seat)))))
     out.sort(key=lambda x: (x[0]["time"], x[0]["id"]))
     return out
 
@@ -651,11 +739,25 @@ def disputed_for(seat):
     oldest first. The launcher shows them at every start while they stay so, since no --spoke-to-me answer
     counts for one and its asker must know it waits for the director."""
     questions, answers, _shown = state()
-    return [q for qid, q in questions.items() if disputed(q) and qid not in answers and involves(q, seat)]
+    return [q for qid, q in questions.items() if disputed(q) and qid not in answers and q["replaced"] is None
+            and concerns(questions, q, seat)]
 
 
 # What stands where an id would, in a start text, for a disputed question whose id `add` could not have made.
 NO_ID = "a question whose id `asks add` cannot make"
+
+
+REPLACES_MAX = 3      # the replaced questions a start text names for one answer; the rest are counted
+
+
+def replaces_note(questions, ids):
+    """What a start text says of the reader's own questions IDS that the answered one replaces, or "". A disputed id
+    that `add` could not have made is not shown, as everywhere in a start text."""
+    if not ids:
+        return ""
+    names = [NO_ID if disputed(questions[i]) and not made_by_add(i) else flat(i) for i in ids[:REPLACES_MAX]]
+    more = f" and {len(ids) - REPLACES_MAX} more" if len(ids) > REPLACES_MAX else ""
+    return f"the question above replaces {', '.join(names)}{more}, which you asked or which names you"
 
 
 def left_out_note(n):
@@ -772,7 +874,7 @@ def cmd_list(a):
     me = writer(a.as_, "list") if a.mine else None
     questions, answers, _shown = state()
     for qid, q in questions.items():
-        if qid in answers or (me is not None and not involves(q, me)):
+        if qid in answers or q["replaced"] is not None or (me is not None and not concerns(questions, q, me)):
             continue
         print(describe(q))
     return 0
@@ -808,6 +910,9 @@ def cmd_answer(a):
     questions, answers, _shown = state()
     if a.id not in questions:
         die(f"no question '{a.id}' (see `asks list`)", 1)
+    if questions[a.id]["replaced"] is not None:
+        die(f"'{a.id}' was replaced by another question, so it takes no answer; open now is "
+            f"{where_now(questions, answers, a.id)}", 1)
     if how == "spoke-to-me" and disputed(questions[a.id]):
         die(f"'{a.id}' may not be answered with --spoke-to-me: its id is held in "
             f"{', '.join(flat(f) for f in questions[a.id]['held_in'])}, so which seat asked it cannot be told; "
@@ -828,6 +933,49 @@ def cmd_answer(a):
     return 0
 
 
+def cmd_replace(a):
+    no_control("--as", a.as_)
+    need_fleet_record()
+    seat = writer(a.as_, "replace")
+    if seat == JEREMY:
+        die("'jeremy' may not replace a question here: only the seat that asked both questions, or the director, "
+            "may", 1)
+    need_declared("--as", seat)
+    boss = director()
+    questions, answers, _shown = state()
+    for qid in (a.old, a.new):
+        if qid not in questions:
+            die(f"no question '{qid}' (see `asks list`)", 1)
+    if a.old == a.new:
+        die(f"'{a.old}' cannot replace itself: give the old question's id, then the new one's", 1)
+    old, new = questions[a.old], questions[a.new]
+    if seat != boss:
+        for q in (old, new):
+            if disputed(q):
+                die(f"'{seat}' may not replace with '{q['id']}': its id is held in "
+                    f"{', '.join(flat(f) for f in q['held_in'])}, so which seat asked it cannot be told; only the "
+                    f"director ({boss}) may", 1)
+        if not old["by"] == new["by"] == seat:
+            die(f"'{seat}' may not replace '{a.old}' with '{a.new}': only the seat that asked both questions may, or "
+                f"the director ({boss}) for any two; they were asked by {flat(old['by'])} and {flat(new['by'])}", 1)
+    if a.old in answers:
+        done = answers[a.old]
+        die(f"'{a.old}' is already answered, by {flat(done['by'])} at {flat(done['at'])}, so nothing replaces it", 1)
+    if old["replaced"] is not None:
+        die(f"'{a.old}' is already replaced, by {flat(old['replaced']['new'])}; open now is "
+            f"{where_now(questions, answers, a.old)}", 1)
+    if open_now(questions, a.new) == a.old:
+        die(f"'{a.new}' is itself replaced by '{a.old}', so this would make a loop with no open question", 1)
+    if new["replaced"] is not None:
+        die(f"'{a.new}' is itself replaced, by {flat(new['replaced']['new'])}; open now is "
+            f"{where_now(questions, answers, a.new)}", 1)
+    if now() < max(old["time"], new["time"]):
+        die("the clock here reads earlier than one of the two questions, so the record would count for nothing", 1)
+    record(seat, "replacement", question=a.old, new=a.new)
+    print(f"{flat(a.old)} is replaced by {flat(a.new)}")
+    return 0
+
+
 def cmd_show(a):
     questions, answers, _shown = state()
     q = questions.get(a.id)
@@ -843,8 +991,12 @@ def cmd_show(a):
     if disputed(q):
         for c in q["copies"]:
             print(f"copy:     by {flat(c['by'])} at {flat(c.get('at', ''))}  entry {flat(c['entry'])}  -- {flat(c['text'])}")
+    if q["stands_for"]:
+        print("replaces: " + ", ".join(flat(x) for x in q["stands_for"]))
     reply = answers.get(a.id)
-    if reply is None:
+    if q["replaced"] is not None:
+        print("answer:   none; another question replaced this one")
+    elif reply is None:
         print("answer:   none yet")
     else:
         reader = reader_name() if reply["how"] == "spoke-to-me" else None
@@ -853,6 +1005,12 @@ def cmd_show(a):
             print("note:     " + not_a_yes())
         if reply.get("replaces"):
             print("note:     " + OVERRIDE_NOTE)
+    moved = q["replaced"] or q["unused"]
+    if moved is not None:
+        print(f"replaced: by {flat(moved['new'])}, as {flat(moved['by'])} recorded at {flat(moved['at'])}"
+              + ("; the answer stands, so this replacement counts for nothing" if q["unused"] else ""))
+    if q["replaced"] is not None:
+        print("open now: " + where_now(questions, answers, a.id))
     return 0
 
 
@@ -885,6 +1043,11 @@ def main(argv):
     an.add_argument("--spoke-to-me", action="store_true")
     an.add_argument("--as", dest="as_")
     an.set_defaults(fn=cmd_answer)
+    rp = sub.add_parser("replace", add_help=False)
+    rp.add_argument("old")
+    rp.add_argument("new")
+    rp.add_argument("--as", dest="as_")
+    rp.set_defaults(fn=cmd_replace)
     sh = sub.add_parser("show", add_help=False)
     sh.add_argument("id")
     sh.set_defaults(fn=cmd_show)

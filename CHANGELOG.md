@@ -30,6 +30,26 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-29 (`asks replace`: a question that a better one replaces leaves the list; nothing to do)
+
+Nothing to do.
+
+A seat that asked a better question could not withdraw the old one, so both stayed on the list of what waits
+on the human. `asks replace <old> <new>` now closes the old one and names the new one.
+
+- Only the seat that asked both questions may do this, or the director for any two. A disputed id is for the
+  director only.
+- It is refused for an id that does not exist, the same id twice, and a loop. So is an old question that is
+  answered or already replaced, and a new one that is itself replaced.
+- `asks list` leaves the old question out, and so do the start texts. `asks show <old>` says which question
+  replaced it, who said so and when, and which one is open now.
+- Each seat that asked the old question, or that it names, sees the new one under `asks list --mine`. At its
+  start it is shown the answer to the new one, with a note of what that one replaces. A chain works the same way.
+- `asks answer` refuses a replaced question and names the one that is open now.
+- Where two sessions wrote an answer and a replacement of one question at the same moment, the answer stands.
+  `asks show` says both.
+- A version of `asks` from before this entry skips the new record with a warning, and still lists the old question.
+
 ## 2026-12-29 (critic: it questions the options; claude-dispatch-hook asks its order for them; nothing to do)
 
 - The `critic` agent now lists a design's options itself before it reads the proposal. It reports them

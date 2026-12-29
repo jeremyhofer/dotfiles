@@ -53,7 +53,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   `land waits` what a branch waits for. `fleet-canonicals-queue`: behind
   `fleet-canonicals request`. `fleet-stop`: the record of stops and holds on repositories, tools or
   everything (`start`, `end`, `hold`, `list`, `check`). `asks`: the questions seats put to the person they work for, and the
-  answers (`add`, `list`, `answer`, `show`). `fleet-slot`: the timing slot, held only for timing
+  answers (`add`, `list`, `answer`, `show`; `replace` closes a question that a better one replaces). `fleet-slot`: the timing slot, held only for timing
   measurements. `fleet-wait`: a coordinating session's heartbeat, at most 55m; the director's also names a seat that is
   idle with no reason or blocked. `machine-snapshot`:
   what is loading the machine.

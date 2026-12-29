@@ -44,6 +44,9 @@ session id unless the case plants one. What it must do, each check seen to fail 
     one start reads the records once, and the `list` line says to read every copy.
   * a --spoke-to-me answer is his words only to the seat that recorded it: every other reader, at a start and in
     `show`, is told that the seat reports them and that this is not his yes; the director's print as before.
+  * `replace` closes a question that another one replaces, for the seat that asked both or for the director; every
+    refusal, a forged record, a loop and a race with an answer are cases; the old question's seats are shown the
+    answer to the new one, through a chain too, and no start text shows the old one as open.
 """
 import importlib.machinery
 import importlib.util
@@ -2052,6 +2055,294 @@ def test_help_and_docs_state_the_fork_rule_the_guarded_block_and_the_whole_id_ru
         for part in ("100 characters", "whitespace", "control character"):
             assert part in flat, (label, part)
     assert "starts the seat without" in " ".join(h.split()), "the guarded block, in the help"
+
+
+# ---- replace: a question that another one replaces ----------------------------------------------
+
+def _r(by, old, new, time=1500, id=None, **kw):
+    return dict({"kind": "replacement", "id": id or f"r-{by}-{old}-{new}-{time}", "time": time, "at": "x", "by": by,
+                 "question": old, "new": new}, **kw)
+
+
+def _replace(asks, seat, old, new):
+    r = asks.as_seat(seat, "replace", old, new)
+    assert r.returncode == 0, r.stderr
+    return r
+
+
+def _refused(asks, seat, old, new, *words):
+    """`replace` by SEAT is refused by the rules with each of WORDS in its reason, and writes nothing."""
+    before = asks.lines(seat)
+    r = asks.as_seat(seat, "replace", old, new)
+    assert r.returncode == 1 and all(w in r.stderr for w in words), (words, r)
+    assert asks.lines(seat) == before, "nothing written"
+
+
+def _line(out, label):
+    found = [ln for ln in out.splitlines() if ln.startswith(label)]
+    assert len(found) == 1, (label, out)
+    return found[0]
+
+
+def test_replace_closes_the_old_question_and_show_says_by_which_who_and_when(asks):
+    old, new, other = asks.add("s1", "old?"), asks.add("s1", "better?"), asks.add("s1", "other?")
+    r = _replace(asks, "s1", old, new)
+    assert old in r.stdout and new in r.stdout
+    rec = asks.lines("s1")[-1]
+    assert set(rec) == {"kind", "id", "time", "at", "by", "question", "new"}, "a record of its own kind, with no words"
+    assert (rec["kind"], rec["question"], rec["new"], rec["by"]) == ("replacement", old, new, "s1")
+    assert set(asks.listed()) == {new, other} == set(asks.listed("--mine", seat="s1"))
+    out = asks.run("show", old).stdout
+    assert _line(out, "replaced:") == f"replaced: by {new}, as s1 recorded at {rec['at']}", out
+    assert _line(out, "open now:") == f"open now: {new}", out
+    assert "Jeremy" not in out and "none yet" not in out, out
+    assert _line(asks.run("show", new).stdout, "replaces:") == f"replaces: {old}"
+    out = asks.run("show", other).stdout
+    assert "replace" not in out and "open now" not in out, "a question no replacement names shows as before"
+
+
+def test_the_director_may_replace_any_two_and_no_other_seat_may(asks):
+    a, b, c = asks.add("s1", "a?", "E-1", "x", "--seat", "s3"), asks.add("s2", "b?"), asks.add("s1", "c?")
+    for seat, old, new in (("s1", a, b), ("s2", a, b), ("s3", a, c), ("s3", a, b)):
+        _refused(asks, seat, old, new, f"'{seat}' may not replace", "asked both", DIRECTOR)
+    for qid in ("q-j", "q-k"):
+        _put(asks, "jeremy", _q(by="jeremy", id=qid))
+    r = asks.run("replace", "q-j", "q-k", as_="jeremy")
+    assert r.returncode == 1 and "'jeremy' may not" in r.stderr and len(asks.lines("jeremy")) == 2, r
+    assert asks.run("replace", a, c, as_="nobody").returncode == 1
+    assert set(asks.listed()) == {"q-j", "q-k", a, b, c}
+    _replace(asks, DIRECTOR, a, b)
+    assert set(asks.listed()) == {"q-j", "q-k", b, c}
+    assert f"as {DIRECTOR} recorded" in asks.run("show", a).stdout
+
+
+def test_a_hand_written_replacement_by_anyone_else_counts_for_nothing(asks):
+    for seat, qid in (("s1", "q-a"), ("s2", "q-b"), ("s1", "q-c"), ("jeremy", "q-j"), ("jeremy", "q-k")):
+        _put(asks, seat, _q(by=seat, id=qid))
+    _put(asks, "s1", _r("s1", "q-a", "q-b"))                       # asked only the old one
+    _put(asks, "s2", _r("s2", "q-a", "q-b"))                       # asked only the new one
+    _put(asks, "s3", _r("s3", "q-a", "q-c"))                       # asked neither
+    _put(asks, "s3", _r("s1", "q-a", "q-c"))                       # its `by` is not its folder
+    _put(asks, "jeremy", _r("jeremy", "q-j", "q-k"))               # his folder holds questions only
+    _put(asks, "s1", _r("s1", "q-a", "q-c", time=900))             # earlier than its questions
+    _put(asks, "s1", _r("s1", "q-a", "q-a"))
+    _put(asks, "s1", _r("s1", "q-a", "nonesuch"))
+    _put(asks, "s1", {k: v for k, v in _r("s1", "q-a", "q-c").items() if k != "new"})
+    r = asks.run("list")
+    assert {ln.split()[0] for ln in r.stdout.splitlines()} == {"q-a", "q-b", "q-c", "q-j", "q-k"}, r
+    assert "field new missing" in r.stderr
+    out = asks.run("show", "q-a").stdout
+    assert "none yet" in out and "replaced" not in out, out
+    _put(asks, "s1", _r("s1", "q-a", "q-c"))
+    assert "q-a" not in asks.listed(), "the control: the asker's own record of the same form counts"
+
+
+def test_replace_refuses_an_unknown_id_and_the_same_id_twice(asks):
+    a = asks.add("s1")
+    _refused(asks, "s1", "nonesuch", a, "no question 'nonesuch'")
+    _refused(asks, "s1", a, "nonesuch", "no question 'nonesuch'")
+    _refused(asks, "s1", a, a, "itself")
+
+
+def test_replace_refuses_an_old_question_that_is_answered_or_already_replaced(asks):
+    a, b, c = (asks.add("s1", t) for t in "abc")
+    _answer_as(asks, "s1", a, "--spoke-to-me")
+    _refused(asks, "s1", a, b, a, "already answered")
+    _refused(asks, DIRECTOR, a, b, a, "already answered")
+    _replace(asks, "s1", b, c)
+    _refused(asks, "s1", b, a, b, "already replaced", c)
+
+
+def test_replace_refuses_a_new_question_that_is_itself_replaced_and_a_loop(asks):
+    a, b, c, d = (asks.add("s1", t) for t in "abcd")
+    _replace(asks, "s1", a, b)
+    _refused(asks, "s1", b, a, "loop")
+    _refused(asks, "s1", d, a, a, "itself replaced", b)
+    _replace(asks, "s1", b, c)
+    _refused(asks, "s1", c, a, "loop")
+    _refused(asks, "s1", d, a, "itself replaced", f"by {b}", f"open now is {c}")
+
+
+def test_a_new_question_that_is_already_answered_may_replace_an_old_one(asks):
+    a, b = asks.add("s1", "a?"), asks.add("s1", "b?")
+    _answer_as(asks, DIRECTOR, b)
+    _replace(asks, "s1", a, b)
+    assert asks.listed() == []
+    assert _line(asks.run("show", a).stdout, "open now:") == f"open now: none; {b} is answered (asks show {b})"
+
+
+def test_a_hand_written_loop_leaves_a_question_open_and_every_verb_ends(asks):
+    for i, qid in enumerate(("q-a", "q-b", "q-c")):
+        _put(asks, "s1", _q(id=qid, time=1000 + i))
+    for old, new, t in (("q-a", "q-b", 1500), ("q-b", "q-c", 1501), ("q-c", "q-a", 1502)):
+        _put(asks, "s1", _r("s1", old, new, time=t))
+    assert asks.listed() == ["q-c"], "the record that would close the loop, the last by time, counts for nothing"
+    assert _line(asks.run("show", "q-a").stdout, "open now:") == "open now: q-c"
+
+
+def test_of_two_replacements_of_one_question_the_directors_counts_then_the_earliest(asks):
+    for qid in ("q-a", "q-b", "q-c", "q-d"):
+        _put(asks, "s1", _q(id=qid))
+    _put(asks, "s1", _r("s1", "q-a", "q-c", time=1501))
+    _put(asks, "s1", _r("s1", "q-a", "q-b", time=1500))
+    assert "by q-b," in _line(asks.run("show", "q-a").stdout, "replaced:")
+    _put(asks, DIRECTOR, _r(DIRECTOR, "q-a", "q-d", time=1502))
+    assert "by q-d," in _line(asks.run("show", "q-a").stdout, "replaced:")
+
+
+def test_replace_with_an_unreadable_fleet_record_writes_nothing_and_exits_two(asks, tmp_path):
+    a, b = asks.add("s1", "a?"), asks.add("s1", "b?")
+    asks.extra["FLEET_RECORD"] = str(tmp_path / "missing.yaml")
+    r = asks.as_seat("s1", "replace", a, b)
+    assert r.returncode == 2 and "nothing written" in r.stderr and len(asks.lines("s1")) == 2, r
+
+
+def test_a_replacement_the_clock_puts_before_a_question_is_refused(asks):
+    a, b = asks.add("s1", "a?"), asks.add("s1", "b?")
+    asks.extra["ASKS_NOW"] = "1000"
+    _refused(asks, "s1", a, b, "clock")
+
+
+@pytest.mark.parametrize("place", ["old", "new"])
+def test_a_seat_may_not_replace_with_a_disputed_id_and_the_director_may(asks, place):
+    qid, _asked = _disputed(asks)
+    other = asks.add("s1", "other?")
+    pair = (qid, other) if place == "old" else (other, qid)
+    for seat in ("s1", "s2"):
+        _refused(asks, seat, *pair, "held in s2, s1", "only the director")
+        _put(asks, seat, _r(seat, *pair, time=asks.lines("s1")[0]["time"] + 10))
+    assert set(asks.listed()) == {qid, other}, "a hand-written one counts for nothing"
+    _replace(asks, DIRECTOR, *pair)
+    assert asks.listed() == [pair[1]]
+
+
+@pytest.mark.parametrize("copied", [0, 1], ids=["old", "new"])
+def test_a_later_copy_of_either_question_opens_the_old_one_again(asks, copied):
+    a, b = asks.add("s1", "a?"), asks.add("s1", "b?")
+    _replace(asks, "s1", a, b)
+    assert asks.listed() == [b]
+    _put(asks, "s2", dict(asks.lines("s1")[copied], by="s2", time=asks.lines("s1")[copied]["time"] + 1,
+                          text="planted"))
+    assert set(asks.listed()) == {a, b}, "which seat asked cannot be told, so the seat's replacement is void"
+
+
+def _answer_as(asks, seat, qid, *flags):
+    r = asks.as_seat(seat, "answer", qid, "--words", "the second", "--at", "2026-12-17T21:30", *flags)
+    assert r.returncode == 0, r.stderr
+
+
+def test_an_answer_to_a_replaced_question_is_refused_and_names_the_open_one(asks):
+    a, b, c = asks.add("s1", "a?"), asks.add("s1", "b?"), asks.add("s2", "c?")
+    _replace(asks, "s1", a, b)
+    _replace(asks, DIRECTOR, b, c)
+    for seat, flags in ((DIRECTOR, ()), ("s1", ("--spoke-to-me",))):
+        for qid in (a, b):
+            r = asks.as_seat(seat, "answer", qid, "--words", "w", "--at", "2026-12-17T21:30", *flags)
+            assert r.returncode == 1 and "replaced" in r.stderr and f"open now is {c}" in r.stderr, r
+    assert not [x for s in (DIRECTOR, "s1") for x in asks.lines(s) if x["kind"] == "answer"]
+    _answer_as(asks, DIRECTOR, c)
+    r = asks.as_seat(DIRECTOR, "answer", a, "--words", "w", "--at", "2026-12-17T21:30")
+    assert r.returncode == 1 and f"open now is none; {c} is answered" in r.stderr, r
+
+
+@pytest.mark.parametrize("by, how", [(DIRECTOR, "director"), ("s1", "spoke-to-me")])
+@pytest.mark.parametrize("later", [-1, 0, 1])
+def test_an_answer_and_a_replacement_of_one_question_leave_the_answer_and_show_says_both(asks, by, how, later):
+    for qid in ("q-a", "q-b"):
+        _put(asks, "s1", _q(id=qid, seats=["s3"]))
+    _put(asks, "s1", _r("s1", "q-a", "q-b", time=1500))
+    _put(asks, by, _a(by, how, question="q-a", time=1500 + later))
+    assert asks.listed() == ["q-b"], "the new question stays open on its own"
+    out = asks.run("show", "q-a").stdout
+    assert f"{by} says yes" in _line(out, "answer:"), out
+    assert _line(out, "replaced:") == ("replaced: by q-b, as s1 recorded at x; the answer stands, so this "
+                                       "replacement counts for nothing"), out
+    assert "open now:" not in out and "replaces:" not in asks.run("show", "q-b").stdout
+
+
+def test_list_mine_shows_the_new_question_to_the_seats_of_the_old_one(asks):
+    a = asks.add("s1", "a?", "E-1", "x", "--seat", "s3")
+    b, c = asks.add("s2", "b?"), asks.add("s2", "c?")
+    _replace(asks, DIRECTOR, a, b)
+    _replace(asks, "s2", b, c)
+    for seat in ("s1", "s2", "s3"):
+        assert asks.listed("--mine", seat=seat) == [c], seat
+    assert asks.listed("--mine", seat="mid") == []
+
+
+def _chain(fleet, length):
+    """gamma asks a question that names beta; the director replaces it LENGTH times, by alpha's questions."""
+    fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
+    ids = [_asks(fleet, "add", "--entry", "E-9", "--searched", "x", "--seat", "beta-canonical", "first?",
+                 as_="gamma-canonical")]
+    for i in range(length):
+        ids.append(_asks(fleet, "add", "--entry", "E-9", "--searched", "x", f"better {i}?", as_="alpha-canonical"))
+        _asks(fleet, "replace", ids[-2], ids[-1], as_=DIRECTOR)
+    return ids
+
+
+@pytest.mark.parametrize("length", [1, 2])
+def test_each_seat_of_the_old_question_is_shown_the_answer_to_the_new_one_once(fleet, length):
+    ids = _chain(fleet, length)
+    for seat in ("gamma-canonical", "beta-canonical"):
+        assert _start(fleet, seat) == "", "nothing to show while the new one is open"
+    _answer(fleet, ids[-1])
+    item = (f"\n\n{HEADING}\n- {ids[-1]} (entry E-9, asked by alpha-canonical): better {length - 1}?\n"
+            f"  Answer: {_paste(fleet)}\n")
+    note = f"  Note: the question above replaces {ids[0]}, which you asked or which names you.\n"
+    for seat in ("gamma-canonical", "beta-canonical"):
+        assert _start(fleet, seat) == f"{item}{note}\n", seat
+        assert _start(fleet, seat) == "", "once"
+    out = _start(fleet, "alpha-canonical")
+    assert out.startswith(item) and ids[0] not in out, "alpha is told only of the ones it asked"
+
+
+def test_the_note_names_three_replaced_questions_and_counts_the_rest(fleet):
+    fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
+    ids = [_asks(fleet, "add", "--entry", "E-9", "--searched", "x", f"q{i}", as_="gamma-canonical") for i in range(6)]
+    for old in ids[:5]:
+        _asks(fleet, "replace", old, ids[5], as_="gamma-canonical")
+    _answer(fleet, ids[5])
+    note = _line(_start(fleet).replace("  Note:", "Note:"), "Note:")
+    assert sum(i in note for i in ids[:5]) == 3 and "and 2 more" in note, note
+
+
+def test_the_note_never_shows_a_disputed_id_that_add_cannot_make(fleet):
+    fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
+    _odd_dispute(fleet)
+    new = _asks(fleet, "add", "--entry", "E-9", "--searched", "x", "new?", as_="gamma-canonical")
+    _asks(fleet, "replace", ODD_ID, new, as_=DIRECTOR)
+    _answer(fleet, new)
+    out = _start(fleet)
+    assert new in out and ODD_ID not in out and f"replaces {NO_ID}" in out, out
+
+
+def test_a_start_text_shows_no_replaced_question_under_disputed_questions(fleet):
+    fleet.mp.setenv("ASKS_DIRECTOR", DIRECTOR)
+    qid = _asks(fleet, "add", "--entry", "E-9", "--searched", "x", "which?", as_="gamma-canonical")
+    _plant(fleet, qid, "alpha-canonical", -100)
+    new = _asks(fleet, "add", "--entry", "E-9", "--searched", "x", "better?", as_="gamma-canonical")
+    assert "Disputed questions:" in _start(fleet)
+    _asks(fleet, "replace", qid, new, as_=DIRECTOR)
+    for seat in ("gamma-canonical", "alpha-canonical"):
+        assert _start(fleet, seat) == "", seat
+
+
+def test_the_help_the_header_and_each_page_say_how_a_question_is_replaced(asks):
+    root = HERE.parent
+    h = " ".join(asks.run("--help").stdout.split())
+    head = " ".join(TOOL.read_text().split('"""')[1].split())
+    for label, text in (("help", h), ("header", head)):
+        for part in ("replace", "the answer stands", "loop", "disputed", "asked both", "open now"):
+            assert part in text, (label, part)
+    assert "replace <old> <new>" in h and "replacement {kind, id, time, at, by, question, new}" in head
+    skill = root / "dot_claude" / "skills" / "fleet-messaging"
+    for page, part in ((root / "dot_claude" / "tooling.md", "`replace`"),
+                       (root / "dot_claude" / "tooling-reference.md", "`replace <old> <new>`"),
+                       (skill / "SKILL.md", "`asks replace <old> <new>`"),
+                       (skill / "references" / "hub-side.md", "`asks replace <old> <new>`")):
+        lines = [ln for ln in page.read_text().splitlines() if part in ln]
+        assert lines, (page.name, part)
 
 
 if __name__ == "__main__":
