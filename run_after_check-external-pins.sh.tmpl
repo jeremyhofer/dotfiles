@@ -3,6 +3,7 @@
 # The pins in .chezmoidata.yaml never move by themselves, so this line is what shows that one is behind:
 # a skill's release at once, and a commit when it is 30 days or more newer than the pinned one.
 # It writes nothing, waits a few seconds at most, and never fails the apply.
-command -v python3 >/dev/null 2>&1 || { echo "external-pins: not checked (python3 is not installed)"; exit 0; }
-python3 "{{ .chezmoi.sourceDir }}/setup/external-pins" check 2>&1 || echo "external-pins: not checked (see above)"
+# The system's Python by its full path: a `python3` on PATH may be a version manager's shim.
+[ -x /usr/bin/python3 ] || { echo "external-pins: not checked, /usr/bin/python3 is not installed"; exit 0; }
+/usr/bin/python3 -I "{{ .chezmoi.sourceDir }}/setup/external-pins" check 2>&1 || echo "external-pins: not checked (see above)"
 exit 0

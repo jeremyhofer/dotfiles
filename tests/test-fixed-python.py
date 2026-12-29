@@ -397,10 +397,6 @@ HARMLESS = {
 HARMLESS_PLACES = {"claude-project-settings": ("SHELLISH",)}   # commands a declaration may not allow
 # The shell programs that name a Python: {tool: (reason, the lines that do)}.
 SHELL_EXCEPTIONS = {
-    "hook-launcher": (
-        "it starts the shim's `python3` to see whether mise refuses it, for a tool that takes it from PATH",
-        ["'#!/usr/bin/env python3'*) ;;", '"$shims/python3") ;;',
-         """err=$(python3 -c '' 2>&1 </dev/null >/dev/null) && exec "$@\""""]),
     "install-test-gate": (
         "the gate it writes runs a repository's own test runner; its change is a separate part of the work",
         ["[0-9]*) claim_first='python3 tests/apply-suites.py claim' ;;",
@@ -462,6 +458,14 @@ def test_every_installed_python_tool_starts_with_the_fixed_python():
     other = {name for name, path in tools.items() if path.read_text().split("\n", 1)[0] != FIXED}
     assert sorted(other - set(EXCEPTIONS)) == [], f"these do not start with {FIXED}"
     assert sorted(set(EXCEPTIONS) - other) == [], "exceptions that no longer need to be"
+
+
+def test_the_pin_check_of_every_apply_starts_with_the_fixed_python():
+    """setup/external-pins is installed nowhere, so the two tests above don't read it, and an apply
+    runs it from the source."""
+    assert (ROOT / "setup" / "external-pins").read_text().split("\n", 1)[0] == FIXED
+    script = (ROOT / "run_after_check-external-pins.sh.tmpl").read_text()
+    assert "/usr/bin/python3 -I " in script and shell_python_starts(script) == []
 
 
 def test_no_installed_tool_starts_a_python_by_a_plain_name_or_without_isolation():
@@ -762,7 +766,7 @@ def test_comment_lint_takes_the_newer_python_where_it_can_and_names_what_it_coul
 
 # A mise file in the working folder names the `python3` that mise's shim starts there, and a module
 # beside a tool or in that folder shadows a standard one. Each test below does a tool's real work
-# with both planted, the shims first on PATH and the launcher's mise fallback armed.
+# with both planted and the shims first on PATH.
 
 GITCONFIG = ROOT / "dot_gitconfig"
 PLANTED_MODULES = ("json.py", "argparse.py", "re.py", "subprocess.py", "pathlib.py", "fnmatch.py")
@@ -878,8 +882,10 @@ def test_planted_the_coauthor_hook_adds_its_trailer(pl):
 def test_planted_a_commit_hook_still_refuses(pl, hook, name, text, said):
     (pl.home / ".config" / "fleet").mkdir(parents=True)
     (pl.home / ".config" / "fleet" / "toolchain.toml").write_text('python_floor = "3.15"\n')
+    # The second line is lockfile-lint's own for a finding, which the hook reads as one.
     script(pl.work / "node_modules" / ".bin" / "lockfile-lint",
-           "#!/bin/sh\necho 'planted lockfile refusal' >&2\nexit 1\n")
+           "#!/bin/sh\necho 'planted lockfile refusal' >&2\n"
+           "echo 'Error: security issues detected!' >&2\nexit 1\n")
     pl.stage(name, text)
     pl.check(pl.hook(hook), 1, said)
 

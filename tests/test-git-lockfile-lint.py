@@ -27,9 +27,13 @@ What is held:
   credential and no other npmrc line appears in the output or the argv;
 * a package's own lockfile-lint configuration (a config file, or a `lockfile-lint` key in
   package.json) gets only `--path` and `--type npm`, and runs from the package directory;
-* a failing lockfile-lint refuses the commit;
+* a finding refuses the commit, and a lockfile-lint that breaks refuses it too and reads as no
+  finding; each lockfile left without a verdict is named;
+* `node` comes from the release folders of mise and fnm, highest first, else from the machine's own
+  folders, never from PATH, and lockfile-lint's PATH takes nothing from the caller's;
+* an exit 0 without lockfile-lint's line for a lockfile that passed is no verdict;
 * a repository not in the fleet, one tagged upstream, and a machine with no manifest are silent; an
-  unreadable manifest refuses; node missing refuses.
+  unreadable manifest refuses; no node at all refuses.
 """
 import json
 import os
@@ -56,7 +60,12 @@ if "--path" in argv:
 with open(os.environ["LOCKLINT_RECORD"], "a") as out:
     out.write(json.dumps({{"argv": argv, "cwd": os.getcwd(), "tool": os.path.abspath(__file__),
                           "content": content}}) + "\\n")
-sys.exit(int(os.environ.get("LOCKLINT_RC", "0")))
+rc = int(os.environ.get("LOCKLINT_RC", "0"))
+if rc:  # lockfile-lint's line for a finding
+    print("Error: security issues detected!", file=sys.stderr)
+else:   # and its line for a lockfile that passed
+    print("No issues detected")
+sys.exit(rc)
 """
 
 # Answers per case from STUB_PROJECT_RC (the --project exit code) and STUB_TAGS (the tags value).
@@ -72,18 +81,22 @@ def env(tmp_path):
     home = tmp_path / "home"
     bindir = home / ".local/bin"
     bindir.mkdir(parents=True)
-    shutil.copy(TOOL, bindir / "git-lockfile-lint")
+    # The machine's own node folders are fixed paths, so the copy names folders of the fixture's.
+    machine = tuple(str(tmp_path / name) for name in ("brew", "machine", "usr"))
+    text = TOOL.read_text()
+    fixed = 'MACHINE_FOLDERS = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")'
+    assert fixed in text or "MACHINE_FOLDERS" not in text, "the tool no longer names the machine's folders as this suite replaces them"
+    (bindir / "git-lockfile-lint").write_text(text.replace(fixed, f"MACHINE_FOLDERS = {machine!r}"))
+    stand_in_node(tmp_path / "machine/node", "machine")
     shutil.copy(LAUNCHER, bindir / "hook-launcher")
     for f in bindir.iterdir():
         f.chmod(0o755)
     # What the hook finds on PATH ahead of the machine's: this interpreter as python3 (so no mise
-    # shim is involved), a node that is never run, and the fleet-decl stub.
+    # shim is involved) and the fleet-decl stub.
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     (stubs / "python3").symlink_to(sys.executable)
-    (stubs / "node").write_text("#!/bin/sh\nexit 0\n")
     (stubs / "fleet-decl").write_text(FLEET_DECL)
-    (stubs / "node").chmod(0o755)
     (stubs / "fleet-decl").chmod(0o755)
     manifest = tmp_path / "mani.yaml"
     manifest.write_text("projects: {}\n")
@@ -97,7 +110,7 @@ def env(tmp_path):
         subprocess.run(["git", "config", "--file", str(cfg), f"hook.{HOOK}.{key}",
                         val.stdout.strip()], check=True)
     e = {k: v for k, v in os.environ.items()
-         if not k.startswith(("GIT_", "NPM_CONFIG", "STUB_", "LOCKLINT_"))}
+         if not k.startswith(("GIT_", "NPM_CONFIG", "STUB_", "LOCKLINT_", "MISE_", "XDG_DATA_"))}
     e.pop("DOTFILES_MISE_SHIMS", None)
     e.update(HOME=str(home), GIT_CONFIG_GLOBAL=str(cfg), GIT_CONFIG_NOSYSTEM="1",
              GIT_EDITOR="true", XDG_CONFIG_HOME=str(home / ".config"),
@@ -192,6 +205,7 @@ def test_missing_lockfile_lint_refuses_and_names_the_fix(env):
     assert p.returncode != 0, "a lockfile was committed with lockfile-lint missing"
     assert "npm install --save-dev lockfile-lint" in p.stderr, p.stderr
     assert "web" in p.stderr, p.stderr
+    assert "the lockfile was not judged" in p.stderr, p.stderr
     assert head(e, w) == before
     assert records(tmp) == []
 
@@ -351,11 +365,16 @@ def test_an_unreadable_manifest_refuses(env):
     p = commit(e, w)
     assert p.returncode != 0
     assert "manifest could not be read" in p.stderr, p.stderr
+    assert "not judged: package-lock.json" in p.stderr, p.stderr
     assert records(tmp) == []
 
 
+def installed(e):
+    return str(Path(e["HOME"]) / ".local/bin/git-lockfile-lint")
+
+
 def direct(tmp, e, w, path, *extra):
-    return subprocess.run([sys.executable, str(TOOL), "--hook", "pre-commit", *extra], cwd=w,
+    return subprocess.run([sys.executable, installed(e), "--hook", "pre-commit", *extra], cwd=w,
                           env={**e, "PATH": path}, capture_output=True, text=True)
 
 
@@ -370,66 +389,206 @@ def test_node_missing_is_an_error_and_no_fleet_tool_is_silent(env):
     p = direct(tmp, e, w, str(bare))
     assert p.returncode == 0 and p.stderr == "", "a machine with no fleet-decl must be silent"
     shutil.copy(tmp / "stubs/fleet-decl", bare / "fleet-decl")
+    (tmp / "machine/node").unlink()
     p = direct(tmp, e, w, str(bare))
     assert p.returncode == 2 and "node is not installed" in p.stderr, (p.returncode, p.stderr)
+    assert "not judged: package-lock.json" in p.stderr, p.stderr
     assert records(tmp) == []
 
 
 # lockfile-lint as npm installs it: a program that `node` runs. The stand-in `node` runs it with sh.
 NODE_ENGINE = """#!/usr/bin/env node
 echo "engine ran on the $STAND_IN_NODE node" >&2
+if [ "${LOCKLINT_RC:-0}" = 0 ]; then echo 'No issues detected'
+else echo 'Error: security issues detected!' >&2; fi
 exit "${LOCKLINT_RC:-0}"
 """
-UNTRUSTED_SHIM = """#!/bin/sh
-echo 'mise ERROR Config files in ./mise.toml are not trusted.' >&2
-exit 1
-"""
 
 
-def node_setup(tmp, e, system_node_starts=True):
-    """A mise shim of `node` that refuses, first on PATH, and a system `node` behind it."""
-    w = repo(tmp, e)
-    engine = w / "node_modules/.bin/lockfile-lint"
-    engine.parent.mkdir(parents=True)
-    engine.write_text(NODE_ENGINE)
-    engine.chmod(0o755)
-    system = '#!/bin/sh\n[ "$1" = -e ] && exit 0\nSTAND_IN_NODE=system exec /bin/sh "$@"\n'
-    for folder, text in (("shims", UNTRUSTED_SHIM),
-                         ("system", system if system_node_starts else UNTRUSTED_SHIM)):
-        (tmp / folder).mkdir()
-        (tmp / folder / "node").write_text(text)
-        (tmp / folder / "node").chmod(0o755)
-    if not system_node_starts:
-        (tmp / "stubs/node").write_text(UNTRUSTED_SHIM)
-    e["DOTFILES_MISE_SHIMS"] = str(tmp / "shims")
-    e["PATH"] = os.pathsep.join([str(tmp / "shims"), str(tmp / "system"), e["PATH"]])
-    stage(e, w, "package-lock.json")
-    return w
+def script(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+def stand_in_node(path, name):
+    return script(path, f'#!/bin/sh\nSTAND_IN_NODE={name} exec /bin/sh "$@"\n')
+
+
+def engine_in(w, text=NODE_ENGINE):
+    return script(w / "node_modules/.bin/lockfile-lint", text)
+
+
+def planted(tmp, path):
+    return script(path, f"#!/bin/sh\necho ran >> '{tmp / 'planted-ran'}'\n")
 
 
 @pytest.mark.parametrize("rc,passes", [("0", True), ("1", False)], ids=["clean", "finding"])
-def test_where_the_shims_node_refuses_the_machines_node_judges(env, rc, passes):
+def test_the_machines_node_judges(env, rc, passes):
     tmp, e = env
-    w = node_setup(tmp, e)
+    w = repo(tmp, e)
+    engine_in(w)
+    stage(e, w, "package-lock.json")
     e["LOCKLINT_RC"] = rc
     p = commit(e, w)
     assert (p.returncode == 0) is passes, p.stderr
-    assert "engine ran on the system node" in p.stderr, p.stderr
-    assert p.stderr.count("node did not start under mise here") == 1 and "mise trust" in p.stderr, p.stderr
+    assert "engine ran on the machine node" in p.stderr, p.stderr
     assert ("refused the staged lockfile" in p.stderr) is not passes, p.stderr
 
 
-@pytest.mark.parametrize("armed", [True, False], ids=["shims", "no-shims"])
-def test_where_no_node_starts_the_lockfile_is_not_judged(env, armed):
+@pytest.mark.parametrize("case", ["main-checkout", "second-repository", "link-into-one",
+                                  "unknown-shim-folder"])
+def test_nothing_on_path_chooses_what_lockfile_lint_starts(env, case):
     tmp, e = env
-    w = node_setup(tmp, e, system_node_starts=False)
-    if not armed:
-        del e["DOTFILES_MISE_SHIMS"]
-    before = head(e, w)
+    w = repo(tmp, e)
+    other = tmp / "other"
+    run(e, tmp, "init", "-q", str(other))
+    if case == "main-checkout":
+        folder = w / "node_modules/.bin"
+        planted(tmp, folder / "node")
+        run(e, w, "worktree", "add", "-q", str(tmp / "linked"))
+        w = tmp / "linked"
+    elif case == "second-repository":
+        folder = other / "bin"
+        planted(tmp, folder / "node")
+    elif case == "link-into-one":
+        folder = tmp / "links"
+        folder.mkdir()
+        (folder / "node").symlink_to(planted(tmp, other / "bin/node"))
+    else:   # a manager's shim folder that holds no node: its other programs
+        folder = tmp / "shims-of-another-manager"
+        planted(tmp, folder / "dirname")
+    engine_in(w, "#!/bin/sh\ndirname /a/b >/dev/null\nexec node \"$0.js\"\n")
+    script(w / "node_modules/.bin/lockfile-lint.js", NODE_ENGINE)
+    stage(e, w, "package-lock.json")
+    e["PATH"] = os.pathsep.join([str(folder), e["PATH"]])
     p = commit(e, w)
-    assert p.returncode != 0 and head(e, w) == before
-    assert "the lockfile was not judged" in p.stderr, p.stderr
+    assert not (tmp / "planted-ran").exists(), p.stderr
+    assert p.returncode == 0 and "engine ran on the machine node" in p.stderr, p.stderr
+
+
+def test_the_engines_path_takes_nothing_from_the_callers(env):
+    tmp, e = env
+    w = repo(tmp, e)
+    engine_in(w, '#!/bin/sh\necho "PATH=$PATH" >&2\necho "No issues detected"\n')
+    stage(e, w, "package-lock.json")
+    p = commit(e, w)
+    assert p.returncode == 0 and f"PATH={tmp / 'machine'}:/usr/bin:/bin\n" in p.stderr, p.stderr
+
+
+RELEASES = {
+    "mise": ".local/share/mise/installs/node/{}/bin",
+    "fnm": ".local/share/fnm/node-versions/v{}/installation/bin",
+    "fnm-macos": "Library/Application Support/fnm/node-versions/v{}/installation/bin",
+    "fnm-old": ".fnm/node-versions/v{}/installation/bin",
+}
+
+
+@pytest.mark.parametrize("low,high", [("mise", "fnm"), ("fnm", "mise"), ("mise", "fnm-macos"),
+                                      ("mise", "fnm-old")])
+def test_the_highest_release_of_mise_and_fnm_judges(env, low, high):
+    tmp, e = env
+    w = repo(tmp, e)
+    engine_in(w)
+    home = tmp / "home"
+    stand_in_node(home / RELEASES[low].format("9.1.0") / "node", "lower")
+    stand_in_node(home / RELEASES[high].format("22.3.0") / "node", "highest")
+    # Neither a link (an alias, a `mise link`) nor a node that cannot be run is a release.
+    link = home / ".local/share/mise/installs/node/99.0.0"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(stand_in_node(tmp / "linked/bin/node", "linked").parent.parent)
+    stand_in_node(home / RELEASES["mise"].format("98.0.0") / "node", "unrunnable").chmod(0o644)
+    stage(e, w, "package-lock.json")
+    p = commit(e, w)
+    assert p.returncode == 0 and "engine ran on the highest node" in p.stderr, p.stderr
+
+
+@pytest.mark.parametrize("first,ran", [("a-node", "first"), ("mise", "machine"),
+                                       ("volta-shim", "machine")])
+def test_the_machines_folders_go_in_order_and_a_link_to_a_shim_does_not_count(env, first, ran):
+    tmp, e = env
+    w = repo(tmp, e)
+    engine_in(w)
+    if first == "a-node":
+        stand_in_node(tmp / "brew/node", "first")
+    else:
+        (tmp / "brew").mkdir()
+        (tmp / "brew/node").symlink_to(planted(tmp, tmp / "managers" / first))
+    stage(e, w, "package-lock.json")
+    p = commit(e, w)
+    assert not (tmp / "planted-ran").exists(), p.stderr
+    assert p.returncode == 0 and f"engine ran on the {ran} node" in p.stderr, p.stderr
+
+
+def test_the_home_folder_as_the_repository_still_has_a_node(env):
+    tmp, e = env
+    home = tmp / "home"
+    run(e, tmp, "init", "-q", str(home))
+    (tmp / "machine/node").unlink()
+    stand_in_node(home / RELEASES["mise"].format("22.3.0") / "node", "release")
+    engine_in(home)
+    stage(e, home, "package-lock.json")
+    p = commit(e, home)
+    assert p.returncode == 0 and "engine ran on the release node" in p.stderr, p.stderr
+
+
+@pytest.mark.parametrize("body,said", [
+    ("exit 0\n", "lockfile-lint did not finish"),                  # a path that matched no file
+    ("echo 'SyntaxError: x' >&2\nexit 1\n", "lockfile-lint did not finish"),
+    ("exit 127\n", "lockfile-lint did not finish"),
+    (None, "cannot run"),
+], ids=["silent-exit-0", "exit-1", "exit-127", "cannot-start"])
+def test_an_engine_that_judges_nothing_is_no_finding_and_each_lockfile_is_named(env, body, said):
+    tmp, e = env
+    w = repo(tmp, e)
+    engine_in(w, "#!/nonexistent/interpreter\n" if body is None else f"#!/bin/sh\n{body}")
+    before = head(e, w)
+    stage(e, w, "a/package-lock.json")
+    stage(e, w, "b/package-lock.json")
+    p = commit(e, w)
+    assert p.returncode != 0 and head(e, w) == before, p.stderr
+    for rel in ("a/package-lock.json", "b/package-lock.json"):
+        assert f"{rel}: {said}" in p.stderr, p.stderr
     assert "refused the staged lockfile" not in p.stderr, p.stderr
+    assert direct(tmp, e, w, e["PATH"]).returncode == 2
+
+
+@pytest.mark.parametrize("said", ["echo 'No issues detected'",
+                                  "echo 'Error: security issues detected!' >&2; exit 1"],
+                         ids=["clean", "finding"])
+def test_a_lockfile_with_a_verdict_is_not_named_as_unjudged(env, said):
+    tmp, e = env
+    w = repo(tmp, e)
+    # Judging the first takes the second out of the index, so reading it ends the run.
+    engine_in(w, f"#!/bin/sh\ngit -C .. rm -q --cached b/package-lock.json\n{said}\n")
+    stage(e, w, "a/package-lock.json")
+    stage(e, w, "b/package-lock.json")
+    p = direct(tmp, e, w, e["PATH"])
+    assert p.returncode == 2 and "not judged: b/package-lock.json" in p.stderr, p.stderr
+
+
+def test_the_engine_writes_to_files_so_that_its_last_line_is_not_lost(env):
+    """A Node program that calls process.exit can lose what a pipe has not taken yet."""
+    tmp, e = env
+    w = repo(tmp, e)
+    engine_in(w, f"#!{sys.executable}\nimport os, stat\n"
+                 "if all(stat.S_ISREG(os.fstat(fd).st_mode) for fd in (1, 2)):\n"
+                 "    print('No issues detected')\n")
+    stage(e, w, "package-lock.json")
+    p = direct(tmp, e, w, e["PATH"])
+    assert p.returncode == 0 and "No issues detected" in p.stdout, p.stderr
+
+
+def test_a_home_that_is_no_full_path_names_no_release(env):
+    tmp, e = env
+    w = repo(tmp, e)
+    engine_in(w)
+    stand_in_node(w / "rel" / RELEASES["mise"].format("22.3.0") / "node", "repository")
+    stage(e, w, "package-lock.json")
+    p = subprocess.run([sys.executable, installed(e)], cwd=w, env={**e, "HOME": "rel"},
+                       capture_output=True, text=True)
+    assert p.returncode == 0 and "engine ran on the machine node" in p.stderr, p.stderr
 
 
 def test_without_the_hook_flag_it_runs_anywhere(env):
@@ -438,7 +597,7 @@ def test_without_the_hook_flag_it_runs_anywhere(env):
     install_fake(w)
     e["STUB_PROJECT_RC"] = "1"  # not a fleet member
     stage(e, w, "package-lock.json")
-    p = subprocess.run([sys.executable, str(TOOL)], cwd=w, env=e, capture_output=True, text=True)
+    p = subprocess.run([sys.executable, installed(e)], cwd=w, env=e, capture_output=True, text=True)
     assert p.returncode == 0, p.stderr
     assert len(records(tmp)) == 1
 

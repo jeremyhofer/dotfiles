@@ -739,9 +739,9 @@ def test_the_tool_refuses_a_release_that_is_no_short_version(tool, server, capsy
 
 @needs_chezmoi
 @pytest.mark.parametrize("program, says", [
-    ('#!/bin/sh\necho "asked: ${1##*/} $2"\n', "asked: external-pins check"),
+    ('#!/bin/sh\necho "asked: $1 ${2##*/} $3"\n', "asked: -I external-pins check"),
     ("#!/bin/sh\necho broken >&2\nexit 3\n", "broken\nexternal-pins: not checked (see above)"),
-    (None, "external-pins: not checked (python3 is not installed)"),
+    (None, "external-pins: not checked, /usr/bin/python3 is not installed"),
 ])
 def test_the_apply_shows_the_check_and_never_fails_for_it(tmp_path, program, says):
     done = Home(tmp_path).chezmoi("execute-template", stdin=SCRIPT.read_text())
@@ -751,9 +751,12 @@ def test_the_apply_shows_the_check_and_never_fails_for_it(tmp_path, program, say
     if program:
         (bin_folder / "python3").write_text(program)
         (bin_folder / "python3").chmod(0o755)
-    ran = subprocess.run([shutil.which("sh"), "-c", done.stdout], env={"PATH": str(bin_folder)}, capture_output=True,
-                         text=True, timeout=60)
-    assert (ran.returncode, ran.stdout.strip()) == (0, says), ran.stderr
+    # The script names the system's Python, so the stand-in takes its place in the text.
+    assert "/usr/bin/python3 -I " in done.stdout, done.stdout
+    system = str(bin_folder / "python3")
+    ran = subprocess.run([shutil.which("sh"), "-c", done.stdout.replace("/usr/bin/python3", system)],
+                         env={"PATH": str(bin_folder)}, capture_output=True, text=True, timeout=60)
+    assert (ran.returncode, ran.stdout.strip()) == (0, says.replace("/usr/bin/python3", system)), ran.stderr
 
 
 if __name__ == "__main__":

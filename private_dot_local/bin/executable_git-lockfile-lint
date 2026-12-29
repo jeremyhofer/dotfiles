@@ -43,8 +43,14 @@ WHAT IT CHECKS, per staged lockfile
     ONLY those lines are parsed. An npmrc also holds auth tokens: no other line is kept, and
     neither a URL (it may carry credentials) nor any npmrc text is ever printed.
 
-    A lockfile-lint exit other than 0 refuses the commit, with lockfile-lint's own report above
-    one line naming the lockfile.
+    lockfile-lint 5 exits 1 both for a finding and for its own failure (a lockfile it cannot parse,
+    a bad option, a `node` too old for it), and can exit 0 having read no file (its `--path` is a
+    pattern). So its own lines decide: exit 0 with `No issues detected` passes, and another exit
+    with `security issues detected!` is a finding (exit 1). Anything else refuses the commit too,
+    and says that lockfile-lint did not finish and the lockfile was not judged (exit 2). Its output
+    goes to files and is printed when it ends: a Node program can lose what a pipe has not taken
+    when it calls process.exit. Every way out that leaves a staged lockfile without a verdict names
+    it.
 
 WHERE IT APPLIES (with `--hook`), exactly as us-spelling-lint decides
     The repository must be listed in the fleet manifest (`fleet-decl --project <toplevel>`
@@ -54,14 +60,33 @@ WHERE IT APPLIES (with `--hook`), exactly as us-spelling-lint decides
     manifest file at $FLEET_RECORD, else ~/Devel/mani.yaml) exits 0 silently: this hook ships
     in the public base to machines that never had a fleet. Without `--hook` it runs anywhere.
 
-    `node` missing from PATH is exit 2 with a message, for a repository the rule applies to and
-    that stages a lockfile (lockfile-lint is a Node program).
+WHICH NODE
+    lockfile-lint is a Node program, and this hook runs from a terminal, outside any sandbox. A
+    version manager's shim of `node` reads the repository's settings file, which a sandboxed session
+    can write and which can run a command. So `node` never comes from PATH. It is the highest
+    release in a release folder of mise or fnm below HOME (links skipped), else the first `node` of
+    /opt/homebrew/bin, /usr/local/bin and /usr/bin whose link, if it is one, ends in a file named
+    as node. lockfile-lint's PATH is that folder, then /usr/bin and /bin, and nothing of the
+    caller's. The node release the repository declares is therefore not always the one used. A
+    MISE_DATA_DIR, FNM_DIR or XDG_DATA_HOME that moves a manager's releases elsewhere is not
+    followed. Where no place has a `node`, the exit is 2 and the lockfile is not judged.
 
-    lockfile-lint names `#!/usr/bin/env node`, so before it runs the hook tests that `node` starts in
-    the lockfile's directory. Where that `node` is mise's shim and does not start (a mise config
-    there that is not trusted, say), the shim directory ($DOTFILES_MISE_SHIMS) is taken off
-    lockfile-lint's PATH and one line names the fix. Where no `node` starts, the exit is 2 and the
-    message says that the lockfile was not judged: that is no finding.
+NOT COVERED
+    * The user can write the release folders, and on macOS /opt/homebrew/bin (on an Intel Mac,
+      often /usr/local/bin). A sandboxed command is not given them. On a Mac no rule covers
+      /opt/homebrew/bin and /usr/local/bin. What else may write the others is for the sandbox's
+      and the file tools' rules.
+    * A link that a person made to a `node`, or to a folder that holds one, is followed anywhere.
+      Only a link in place of a release's own folder is skipped.
+    * An old or broken release of mise or fnm is taken before the machine's own `node`, and can
+      refuse a good commit.
+    * A script named `node` in one of those folders that calls a version manager is run.
+    * A lockfile-lint configuration that it cannot load can make it check nothing and report
+      success. The configuration is read from the working tree.
+    * lockfile-lint and its configuration are the repository's own code, and run as such.
+    * `git` and `fleet-decl` are started by bare names, on the caller's PATH.
+    * A temporary folder whose path holds pattern characters, such as `(` or `{`, can leave
+      lockfile-lint reading no file, which refuses the commit.
 
 USAGE
     git-lockfile-lint --hook pre-commit      the commit gate
@@ -82,6 +107,17 @@ from urllib.parse import urlparse
 
 SCRIPT = "git-lockfile-lint"
 LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json")
+PASSED = b"No issues detected"           # lockfile-lint 5's line for a pass, on stdout
+FINDING = b"security issues detected!"   # and for a finding, on stderr
+# See WHICH NODE. The release folders are below HOME: (their folder, a release's name, its bin).
+RELEASE_FOLDERS = (
+    (".local/share/mise/installs/node", r"(\d+)\.(\d+)\.(\d+)", "bin"),
+    (".local/share/fnm/node-versions", r"v(\d+)\.(\d+)\.(\d+)", "installation/bin"),
+    ("Library/Application Support/fnm/node-versions", r"v(\d+)\.(\d+)\.(\d+)", "installation/bin"),
+    (".fnm/node-versions", r"v(\d+)\.(\d+)\.(\d+)", "installation/bin"),
+)
+MACHINE_FOLDERS = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
+NODE_FILE = re.compile(r"node(js)?(-?\d+)?")    # what a link to a real node ends in
 # lockfile-lint 5's cosmiconfig search places (src/config.js), minus package.json, which counts
 # only when it holds a `lockfile-lint` key.
 CONFIG_FILES = (".lockfile-lintrc", ".lockfile-lintrc.json", ".lockfile-lintrc.yaml",
@@ -238,59 +274,108 @@ def find_engine(root: pathlib.Path, pkg: pathlib.Path) -> pathlib.Path | None:
     return None
 
 
-def mise_fix(said: str) -> str:
-    """What to do about SAID, mise's error text, in hook-launcher's words."""
-    if "not trusted" in said:
-        return ("a mise config here is not trusted: read it, then run `mise trust` (or "
-                "`mise trust --ignore` to leave it unapplied)")
-    if "Tool not installed" in said or "Missing tool version" in said:
-        return "a release mise's config names is not installed: run `mise install`"
-    if "sops command not found" in said:
-        return "a mise config here loads a SOPS file, and `sops` is not installed: install it"
-    if "sops.rops=false" in said:
-        return ("mise's built-in SOPS decrypter cannot read a file (a post-quantum age key): set "
-                "`sops.rops = false`")
-    if any(s in said for s in ("failed to decrypt sops file", "no data key retrieved",
-                               "Failed to get the data key")):
-        return "a SOPS file mise loads could not be decrypted: load the SOPS age key"
-    for line in said.splitlines():
-        if "TOML parse error" in line or "Invalid TOML" in line:
-            return "mise said: " + line.strip()
-    return ("mise's error matched no known case: run `mise trust` for an untrusted config, "
-            "`mise install` for a missing release, or load the SOPS age key")
+def has_node(folder: str) -> bool:
+    node = os.path.join(folder, "node")
+    return os.path.isfile(node) and os.access(node, os.X_OK)
 
 
-def node_fails(cwd: pathlib.Path, env: dict[str, str] | None) -> str | None:
-    """None where `node` starts in CWD with ENV, else what it said."""
-    try:
-        r = subprocess.run(["node", "-e", ""], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, errors="replace")
-    except OSError as e:
-        return e.strerror or "it cannot be started"
-    return None if r.returncode == 0 else r.stderr or f"exit {r.returncode}"
+def release_node() -> str | None:
+    """The folder of the highest node release that mise or fnm installed, or None. Only a
+    release's own folder counts, not a link (an alias, or a `mise link`)."""
+    home = os.path.expanduser("~")
+    if not os.path.isabs(home):
+        return None   # a relative HOME would be read from the repository
+    releases = []
+    for below, name, inside in RELEASE_FOLDERS:
+        try:
+            entries = list(os.scandir(os.path.join(home, below)))
+        except OSError:
+            continue
+        for entry in entries:
+            number = re.fullmatch(name, entry.name)
+            folder = os.path.join(entry.path, inside)
+            if number and entry.is_dir(follow_symlinks=False) and has_node(folder):
+                releases.append((tuple(map(int, number.groups())), folder))
+    return max(releases)[1] if releases else None
 
 
-def engine_env(cwd: pathlib.Path) -> tuple[dict[str, str] | None, str | None]:
-    """-> (the environment for lockfile-lint, the line to print or None). The environment is None
-    where `node` starts as it is. Where mise's shim is that `node` and does not start in CWD, the
-    environment has a PATH without the shim directory. Raises Fail where no `node` starts."""
-    said = node_fails(cwd, None)
-    if said is None:
-        return None, None
-    unjudged = "lockfile-lint did not run and the lockfile was not judged"
-    shims = os.environ.get("DOTFILES_MISE_SHIMS", "").rstrip("/")
-    found = shutil.which("node")
-    if not shims or found is None or os.path.dirname(found).rstrip("/") != shims:
-        first = (said.strip().splitlines() or ["no message"])[0]
-        raise Fail(f"node does not start here, so {unjudged}: {first}")
-    path = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep)
-                           if d.rstrip("/") != shims)
-    env = {**os.environ, "PATH": path}
-    if node_fails(cwd, env) is not None:
-        raise Fail(f"node did not start under mise here, and no other node on PATH starts, so "
-                   f"{unjudged}; {mise_fix(said)}")
-    return env, (f"{SCRIPT}: node did not start under mise here, so lockfile-lint runs on the "
-                 f"machine's node; {mise_fix(said)}")
+def machine_node() -> str | None:
+    """The first of MACHINE_FOLDERS whose `node` is one, not a link to a manager's shim."""
+    for folder in MACHINE_FOLDERS:
+        if has_node(folder) and NODE_FILE.fullmatch(
+                os.path.basename(os.path.realpath(os.path.join(folder, "node")))):
+            return folder
+    return None
+
+
+def engine_env() -> tuple[dict[str, str], str]:
+    """-> (the environment for lockfile-lint, the `node` it will find). See WHICH NODE."""
+    chosen = release_node() or machine_node()
+    if chosen is None:
+        raise Fail("node is not installed in a place this hook takes it from: a release folder of "
+                   f"mise or fnm below HOME, or {', '.join(MACHINE_FOLDERS)}. Install node for the "
+                   "machine, into one of those three folders. Where mise or fnm keeps its releases "
+                   "in its usual folder, `mise install node@lts` from your home folder, or "
+                   "`fnm install --lts`, works too")
+    path = os.pathsep.join([chosen, "/usr/bin", "/bin"])
+    return {**os.environ, "PATH": path}, os.path.join(chosen, "node")
+
+
+def judge(root: pathlib.Path, pending: dict[str, None]) -> int:
+    """Run lockfile-lint on each staged lockfile of PENDING, and take out each one it judges."""
+    env, node = engine_env()
+    refused = broken = False
+    with tempfile.TemporaryDirectory(prefix=SCRIPT + ".") as tmp:
+        for n, rel in enumerate(list(pending)):
+            pkg = (root / rel).parent
+            engine = find_engine(root, pkg)
+            where = os.path.relpath(pkg, root)
+            if engine is None:
+                print(f"{SCRIPT}: {rel}: lockfile-lint is not installed (looked in "
+                      f"{os.path.join(where, 'node_modules/.bin')} and node_modules/.bin at the "
+                      f"repository root), so the lockfile was not judged. Add it as a "
+                      f"devDependency: run `npm install --save-dev lockfile-lint` in {where}.",
+                      file=sys.stderr)
+                refused = True
+                continue
+            # The index's bytes, not the working tree's: that is what the commit records.
+            copy = pathlib.Path(tmp) / str(n) / os.path.basename(rel)
+            copy.parent.mkdir()
+            copy.write_bytes(git("cat-file", "blob", f":{rel}", cwd=root))
+            cmd = [str(engine), "--path", str(copy), "--type", "npm"]
+            if not has_own_config(pkg):
+                cmd += ["--validate-https", "--validate-integrity", "--validate-package-names",
+                        "--allowed-hosts", "npm", *allowed_hosts(root, pkg)]
+            sys.stdout.flush()
+            sys.stderr.flush()
+            out, err = copy.parent / "stdout", copy.parent / "stderr"
+            try:
+                with out.open("wb") as to_out, err.open("wb") as to_err:
+                    r = subprocess.run(cmd, cwd=pkg, env=env, stdout=to_out, stderr=to_err)
+            except OSError as e:
+                print(f"{SCRIPT}: {rel}: cannot run {engine}: {e.strerror}, so the lockfile was "
+                      "not judged", file=sys.stderr)
+                broken = True
+                continue
+            said, complained = out.read_bytes(), err.read_bytes()
+            for stream, text in ((sys.stdout, said), (sys.stderr, complained)):
+                stream.buffer.write(text)
+                stream.buffer.flush()
+            if r.returncode == 0 and PASSED in said:
+                del pending[rel]
+            elif r.returncode != 0 and FINDING in complained:
+                del pending[rel]
+                print(f"{SCRIPT}: {rel}: lockfile-lint refused the staged lockfile "
+                      f"(exit {r.returncode})", file=sys.stderr)
+                refused = True
+            else:
+                print(f"{SCRIPT}: {rel}: lockfile-lint did not finish (exit {r.returncode}, node "
+                      f"{node}), so the lockfile was not judged; what it said is above. If that node "
+                      "is an old or broken release of mise or fnm, install a newer release or "
+                      "remove that one",
+                      file=sys.stderr)
+                broken = True
+    return 1 if refused else 2 if broken else 0
 
 
 def main(argv: list[str]) -> int:
@@ -315,48 +400,14 @@ def main(argv: list[str]) -> int:
     lockfiles = [p for p in staged if p.rsplit("/", 1)[-1] in LOCKFILES]
     if not lockfiles:
         return 0
-    root = pathlib.Path(git("rev-parse", "--show-toplevel", cwd=start).decode().strip())
-    if hook and not applies_here(root):
-        return 0
-    if shutil.which("node") is None:
-        raise Fail("node is not installed or not on PATH; lockfile-lint cannot run without it")
-    refused = False
-    told: set[str] = set()
-    with tempfile.TemporaryDirectory(prefix=SCRIPT + ".") as tmp:
-        for n, rel in enumerate(lockfiles):
-            pkg = (root / rel).parent
-            engine = find_engine(root, pkg)
-            where = os.path.relpath(pkg, root)
-            if engine is None:
-                print(f"{SCRIPT}: {rel}: lockfile-lint is not installed (looked in "
-                      f"{os.path.join(where, 'node_modules/.bin')} and node_modules/.bin at the "
-                      f"repository root). Add it as a devDependency: run "
-                      f"`npm install --save-dev lockfile-lint` in {where}.", file=sys.stderr)
-                refused = True
-                continue
-            # The index's bytes, not the working tree's: that is what the commit records.
-            copy = pathlib.Path(tmp) / str(n) / os.path.basename(rel)
-            copy.parent.mkdir()
-            copy.write_bytes(git("cat-file", "blob", f":{rel}", cwd=root))
-            cmd = [str(engine), "--path", str(copy), "--type", "npm"]
-            if not has_own_config(pkg):
-                cmd += ["--validate-https", "--validate-integrity", "--validate-package-names",
-                        "--allowed-hosts", "npm", *allowed_hosts(root, pkg)]
-            env, note = engine_env(pkg)
-            if note and note not in told:
-                told.add(note)
-                print(note, file=sys.stderr)
-            sys.stdout.flush()
-            sys.stderr.flush()
-            try:
-                r = subprocess.run(cmd, cwd=pkg, env=env)
-            except OSError as e:
-                raise Fail(f"cannot run {engine}: {e.strerror}")
-            if r.returncode != 0:
-                print(f"{SCRIPT}: {rel}: lockfile-lint refused the staged lockfile "
-                      f"(exit {r.returncode})", file=sys.stderr)
-                refused = True
-    return 1 if refused else 0
+    pending = dict.fromkeys(lockfiles)   # those with no verdict yet
+    try:
+        root = pathlib.Path(git("rev-parse", "--show-toplevel", cwd=start).decode().strip())
+        if hook and not applies_here(root):
+            return 0
+        return judge(root, pending)
+    except (Fail, OSError) as e:
+        raise Fail(f"{e}; not judged: {', '.join(pending)}") from None
 
 
 if __name__ == "__main__":

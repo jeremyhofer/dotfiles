@@ -1,130 +1,68 @@
 #!/bin/sh
-# hook-launcher -- run a Python tool from a git hook. One that names `#!/usr/bin/env python3` runs on
-# the machine's own Python when mise's `python3` will not start in the repository; any other tool is
-# run as it is.
+# hook-launcher -- run a Python tool from a git hook, on a Python that no repository chooses.
 #
-# usage: hook-launcher <tool> [arguments...]
+# usage: hook-launcher <tool> [arguments...]        <tool> is a full path
 #
-# WHY. The base's own tools name the system's Python (`#!/usr/bin/python3 -I`), so no file in a
-# repository chooses what they run on, and this launcher starts no `python3` for them. A tool that
-# takes `python3` from PATH is different: where mise's shim directory comes first, `python3` is mise's,
-# and mise refuses to start it, with exit 1 and a `mise ERROR`, when the repository holds a config it
-# cannot apply: a `mise.toml` never trusted, a config that does not parse, a Python release the
-# config names but nobody installed, or a SOPS file whose key is not loaded. A commit hook run
-# through the shim then refuses every commit in that repository for a reason unrelated to the
-# change, which invites `git commit --no-verify` and skips every other hook with it. The tool's
-# result does not depend on which Python runs it, so the launcher runs it on the machine's Python
-# instead and says, in ONE stderr line, what is wrong with mise there and how to fix it.
+# WHY. Git starts hooks in the repository, at a commit from a terminal outside any sandbox. A version
+# manager's shim of a program reads the repository's settings file (mise's `mise.toml`), which a
+# sandboxed session can write, and that file can run a command. So the launcher looks up no program
+# on PATH, where such a shim folder or a folder of the repository may stand.
 #
-# WHY SHELL. Its job is to run a tool when `python3` does not start, which a Python launcher
-# cannot do; so it stays shell (tests/shell-allowlist.txt says the same).
+# WHAT IT DOES. It reads the tool's first line, and starts no program but the tool.
+#   * `#!/usr/bin/env python3`: the tool runs on `/usr/bin/python3 -I`, the system's Python. `-I`
+#     ignores PYTHON* variables, the user's package folder and the tool's own folder, so such a tool
+#     can import the standard library and what is installed for that Python.
+#   * `env` asking for anything else, an interpreter not named by a full path (`#!python3`,
+#     `#!env python3`), or a tool not given by a full path: refused with exit 2, since running it
+#     would take a program from PATH or from the working folder.
+#   * any other first line: run as it is, also where that full path is a shim. The base's own tools
+#     name `/usr/bin/python3 -I`.
+# `env python3` on the system's Python, and the launcher itself, stay so that a private layer's hooks
+# go on working (a provisional choice).
 #
-# WHAT IT DOES. A tool not given by a full path, or whose first line is not `#!/usr/bin/env python3`,
-# is exec'd untouched: the probe below would start the shim's Python in the repository, where a mise
-# file chooses which program that is. For the rest, if mise is not active on this machine, or its shim directory is not on PATH, it
-# execs the tool untouched: a `python3` failure there is not mise's, and the tool reports it for
-# itself. So does a PATH on which another `python3` comes before the shim's: the tool would start
-# that one, which mise cannot refuse. Otherwise it runs `python3 -c ''` with stdin closed. If that starts, it execs the tool untouched. If not, it removes the shim
-# directory from PATH, prints one line naming the fix it matched in mise's error text, and execs the
-# tool, so the tool's exit status is the launcher's. The match: "not trusted" names `mise trust`; a
-# tool not installed names `mise install`; a SOPS file that would not decrypt names loading the key
-# (mise's built-in decrypter's words or the external `sops`'s); `sops` missing names installing it;
-# the built-in decrypter refusing a post-quantum key names `sops.rops = false`; a config that does
-# not parse gets mise's own error line, since none of those fixes applies; anything else names the
-# first three.
+# WHAT IT DOES NOT COVER. The tool gets the caller's PATH unchanged, and what it starts by a bare
+# name is looked up there: the guards start `git`, `codespell`, `gitleaks` and others so. Where such
+# a name is a shim, it reads the repository's file. `git-lockfile-lint` picks its own `node` for that
+# reason. Hooks that do not go through the launcher are not covered either.
+# The tool's exit status is the launcher's. A mise setup that refuses to start in the repository does
+# not stop the launcher, which asks mise nothing.
 #
-# The shim directory is the one the base exports as DOTFILES_MISE_SHIMS (~/.zshenv and the user
-# manager's environment.d), which it does only on a machine whose chezmoi data sets miseActive.
-# Unset or empty, mise is not active here and there is nothing to fall back from, so the tool runs
-# directly. The launcher never works out mise's default directory itself: the base's chezmoi data
-# holds that path once, and every consumer reads it from there.
-#
-# It covers the hooks only. A basic tool run by hand or by a service still fails with mise's error,
-# which is where that breakage should be seen. Tests: tests/test-hook-launcher.py.
+# WHY SHELL. It reads one line and hands over, using the shell's own words only; a Python launcher
+# would cost a second interpreter start at every hook (tests/shell-allowlist.txt says the same).
+# Tests: tests/test-hook-launcher.py.
 
 if [ $# -eq 0 ]; then
   echo "usage: hook-launcher <tool> [arguments...]" >&2
   exit 2
 fi
 
-# Only a tool that takes `python3` from PATH has something to fall back from: one given by a full
-# path whose first line is `#!/usr/bin/env python3`. Any other runs as it is, and no `python3` starts.
 case $1 in
   /*) ;;
-  *) exec "$@" ;;
-esac
-first=
-if [ -f "$1" ]; then IFS= read -r first <"$1"; fi
-case $first in
-  '#!/usr/bin/env python3'*) ;;
-  *) exec "$@" ;;
-esac
-
-# Without mise active, or without its shim directory on PATH, there is nothing to fall back from:
-# the tool runs at no extra cost. With it, the common case costs one interpreter start first.
-shims=${DOTFILES_MISE_SHIMS:-}
-shims=${shims%/}
-[ -n "$shims" ] || exec "$@"
-case ":$PATH:" in
-  *":$shims:"* | *":$shims/:"*) ;;
-  *) exec "$@" ;;
-esac
-# Only mise's shim refuses to start, so probe only when the `python3` this PATH resolves is the shim:
-# with another `python3` ahead of it (a mise install directory, the system's), the tool's own
-# `#!/usr/bin/env python3` resolves to that one too, and a probe would guard nothing. `command -v` is
-# a builtin, so the common case launches nothing extra; with no `python3` at all the tool reports it.
-py=$(command -v python3) || exec "$@"
-case $py in
-  "$shims/python3") ;;
-  *) exec "$@" ;;
-esac
-err=$(python3 -c '' 2>&1 </dev/null >/dev/null) && exec "$@"
-
-rest=
-old_ifs=$IFS
-IFS=:
-set -f
-for dir in $PATH; do
-  case $dir in
-    "$shims" | "$shims/") ;;
-    *) rest=${rest:+$rest:}$dir ;;
-  esac
-done
-set +f
-IFS=$old_ifs
-PATH=$rest
-export PATH
-
-case $err in
-  *"not trusted"*)
-    fix="a mise config here is not trusted: read it, then run \`mise trust\` (or \`mise trust --ignore\` to leave it unapplied)" ;;
-  *"Tool not installed"* | *"Missing tool version"*)
-    fix="a release mise's config names is not installed: run \`mise install\`" ;;
-  *"sops command not found"*)
-    fix="a mise config here loads a SOPS file, and \`sops\` is not installed: install it" ;;
-  *"sops.rops=false"*)
-    fix="mise's built-in SOPS decrypter cannot read this file (a post-quantum age key): set \`sops.rops = false\` (the base's ~/.config/mise/conf.d/20-sops.toml does)" ;;
-  *"failed to decrypt sops file"* | *"no data key retrieved"* | *"Failed to get the data key"*)
-    fix="a SOPS file mise loads could not be decrypted: load the SOPS age key" ;;
-  *"TOML parse error"* | *"Invalid TOML"*)
-    # mise's own report spans several lines; keep its first line that says what failed, and the
-    # file and position from its source excerpt when that line does not name the file.
-    said=$(printf '%s\n' "$err" | awk '
-      loc == "" && index($0, "─[") { s = $0; sub(/^.*─\[/, "", s); sub(/\].*$/, "", s); loc = s }
-      msg == "" && /TOML parse error|Invalid TOML/ {
-        m = $0; sub(/^[[:space:]]*/, "", m); sub(/^×[[:space:]]*/, "", m)
-        sub(/^mise (WARN|ERROR)[[:space:]]*/, "", m); msg = m
-      }
-      END { if (loc != "" && index(msg, "/") == 0) msg = msg " " loc; print msg }')
-    fix="mise said: $said" ;;
   *)
-    fix="mise's error matched no known case: run \`mise trust\` for an untrusted config, \`mise install\` for a missing release, or load the SOPS age key" ;;
+    echo "hook-launcher: $1 is not a full path, so it would be searched for on PATH; not run" >&2
+    exit 2 ;;
 esac
 
-tool=${1##*/}
-if command -v python3 >/dev/null 2>&1; then
-  echo "hook-launcher: python3 did not start under mise here, so $tool ran on the machine's Python; $fix" >&2
-else
-  echo "hook-launcher: python3 did not start under mise here, and no other python3 is on PATH for $tool; $fix" >&2
+# The first line's words: the program the kernel starts, then what it is given. `#! /path` with a
+# space after the mark is the same line.
+program= first= second=
+if [ -f "$1" ]; then read -r program first second <"$1"; fi
+if [ "$program" = '#!' ]; then
+  program="#!$first"
+  read -r _ _ first second <"$1"
 fi
+case $program in
+  '#!'/*) ;;
+  '#!'*)
+    echo "hook-launcher: $1 names its interpreter by no full path, so PATH or the working folder would choose it; not run" >&2
+    exit 2 ;;
+esac
+case $program in
+  '#!'*/env)
+    if [ "$first" = python3 ] && [ -z "$second" ]; then
+      exec /usr/bin/python3 -I "$@"
+    fi
+    echo "hook-launcher: $1 asks env for a program, which is searched for on PATH; not run (name it by its full path)" >&2
+    exit 2 ;;
+esac
 exec "$@"

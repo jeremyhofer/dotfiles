@@ -337,7 +337,14 @@ build on every machine.
 What it costs: an interpreter start per call. Tools have to load on Python 3.9 since a fresh Mac's
 `/usr/bin/python3` is Apple's 3.9, and a test refuses newer syntax. Each installed Python tool
 names that Python, `/usr/bin/python3 -I`, so no `PATH` and no mise file chooses what it runs
-on. The no-new-shell test stopped new scripts, but the old ones weren't ported until the work
+on. A shim on `PATH` reads the repository's mise file, which a session can write. So
+`hook-launcher` looks up no program on `PATH`, and `git-lockfile-lint` takes `node` from known
+folders only.
+The launcher runs a tool that asks `env` for `python3` on the system's Python. It refuses one that
+asks `env` for anything else, one whose interpreter is no full path, and one not named by a full
+path. It stays so that a private layer's hooks go on working, a provisional choice. Hooks still
+start programs by bare names: `sh` in `dot_gitconfig`, `git`, `codespell` and others inside the
+guards, and `python3` in the native `pre-commit`. The no-new-shell test stopped new scripts, but the old ones weren't ported until the work
 Mac's apply ran for 50 minutes.
 
 ## 9. Tools instead of runbooks

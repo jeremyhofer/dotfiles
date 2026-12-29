@@ -186,7 +186,8 @@ each file in this table. The list is not complete: [what stays open](#what-stays
 | `~/.dotlocal/zshenv`, `~/.dotlocal/zshrc`, `~/.dotlocal/claude/`, `~/.dotlocal/hooks/`, `~/.dotlocal/zprofile`, `~/.dotlocal/gitconfig`, `~/.dotlocal/ssh/config`, `~/.claude/hooks/` | the private layer's source, then `chezmoi-overlay apply` |
 | `~/.local/bin/`, `~/.local/libexec/`, `~/.config/sway/`, `~/.config/i3/`, `~/.config/autostart/`, `~/.config/environment.d/`, `~/.config/mise/`, `~/.config/systemd/user/`, `~/Library/LaunchAgents/` | the source of the layer that has the file, then that layer's apply |
 | `~/.config/chezmoi/` | `chezmoi init`, or a person from a terminal |
-| `~/.claude/plugins/`, `~/.local/share/claude/versions/`, `~/.local/share/uv-tools/`, `~/.local/share/pipx/`, `~/.local/share/fnm/`, `~/.local/share/mise/`, `~/.oh-my-zsh/`, `~/.local/state/oh-my-zsh/` | the tool itself, run by an apply or by a person |
+| `~/.config/git/`, whose `config` git reads beside `~/.gitconfig` | a person from a terminal |
+| `~/.claude/plugins/`, `~/.local/share/claude/versions/`, `~/.local/share/uv-tools/`, `~/.local/share/pipx/`, `~/.local/share/fnm/`, `~/Library/Application Support/fnm/`, `~/.fnm/`, `~/.local/share/mise/`, `~/.oh-my-zsh/`, `~/.local/state/oh-my-zsh/` | the tool itself, run by an apply or by a person |
 | `~/.claude/shell-snapshots/`, `~/.claude/session-env/`, `~/.claude/rm-guard/`, `~/.claude.json`, `~/.claude/.config.json` | Claude Code and its hooks only |
 
 Of `~/.dotlocal` only the parts that run are listed, because sessions read the private halves of the
@@ -225,8 +226,8 @@ The file tools can still write these, among others that nobody has found yet:
 - **A repository's files, for a session that is no seat.** It has only the rules of the shared settings.
 - **A folder that is only on the `PATH` of a hook, or of a unit that sets none.** A test reads the commands
   and the `PATH` that the base's units and LaunchAgents set, not those. Find such a folder by hand.
-- **Homebrew's folder `/opt/homebrew` on a Mac.** It lies outside the home folder and its owner can write
-  it, so the file tools can too. No rule covers it.
+- **Homebrew's folder `/opt/homebrew`, and `/usr/local/bin`, on a Mac.** Both lie outside the home folder.
+  Where their owner can write them, the file tools can too. No rule covers either.
 - **`.git/hooks` and `.git/config` of the repository a seat starts in, when no seat's record lists it.**
   Claude Code itself protects them for the folder a session starts in, for commands.
 - **A linked worktree's own copies are not covered.** The rules name the checkout, so a file tool can still

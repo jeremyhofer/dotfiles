@@ -35,7 +35,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   private vocabulary outside its allowed repos) · `run-repo-gates` (a repo's tracked
   `.githooks/<event>`) ·
   `git-staged-run` (run a command against what is staged) · `hook-doctor` (is leak-guard live per
-  worktree) · `hook-launcher` (runs a Python tool from a git hook; one that takes `python3` from PATH still starts where mise refuses) ·
+  worktree) · `hook-launcher` (runs a Python tool from a git hook, and looks up no program on PATH to start it) ·
   `git-ai-coauthor` (adds the Claude co-author trailer) · `git-snapshot` (capture uncommitted work
   before a destructive command) · `git-merge-diff` (the diff a merge would introduce) ·
   `git-clone-worktree` (old name for `fleet-repo clone`).

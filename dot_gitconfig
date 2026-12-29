@@ -59,8 +59,8 @@
 # Refuses a commit that adds a British spelling (staged markdown lines, and the commit message),
 # only in a repository the fleet manifest lists and does not tag `upstream`; any other repository,
 # and a machine with no manifest, passes untouched. Refuses when codespell is missing. Needs
-# git 2.54+; older git skips it silently. Both run through hook-launcher, which starts a tool as it
-# is when the tool names its own Python, as every one of the base does.
+# git 2.54+; older git skips it silently. Both run through hook-launcher, which looks up no program on
+# PATH to start the tool; each tool of the base names its own Python, `/usr/bin/python3 -I`.
 [hook "us-spelling-pre-commit"]
 	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/us-spelling-lint\" --hook pre-commit
 	event = pre-commit

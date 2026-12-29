@@ -30,6 +30,87 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-28 (`hook-launcher` and `git-lockfile-lint` start no mise shim; ACTION for a layer that uses `hook-launcher`, or a machine with no `node` below)
+
+Git starts the hooks in the repository, often outside any sandbox. `hook-launcher` asked the `python3`
+on `PATH` whether it would start. Where that was mise's shim, it read the repository's `mise.toml`,
+which a session can write, and a command in that file ran. The launcher now starts only the tool
+it is given. `git-lockfile-lint` asked that shim for `node`, so it now picks a `node` itself.
+
+- A tool whose first line is `#!/usr/bin/env python3` runs on `/usr/bin/python3 -I`.
+- A tool that asks `env` for any other program is refused with exit 2. So is a tool not given by a
+  full path, and one whose first line names no full path (`#!python3`).
+- The line that named a fix for mise (`mise trust`, `mise install`, the SOPS key) is gone, from the
+  launcher and from `git-lockfile-lint`. Neither asks mise anything.
+- `git-lockfile-lint` no longer takes `node` from `PATH`. It takes the highest release that mise or
+  fnm installed below your home folder. Else it takes `node` from `/opt/homebrew/bin`,
+  `/usr/local/bin` or `/usr/bin`, in that order. That is not always the release your repository
+  declares. lockfile-lint's `PATH` is that folder, `/usr/bin` and `/bin`.
+- Every session's file tools are now denied `~/Library/Application Support/fnm` and `~/.fnm` too,
+  because `git-lockfile-lint` may start a `node` from there. The other release folders were denied before.
+- They are denied `~/.config/git` as well. Git reads `config` there beside `~/.gitconfig`, which was denied
+  before, and a program named in either starts outside the sandbox.
+- **ACTION** where a machine has `node` in none of those places. A commit of a lockfile is refused
+  there. Install `node` for the machine, into `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`.
+  That is the way with nvm, a `mise link`, a moved `MISE_DATA_DIR`, `FNM_DIR` or `XDG_DATA_HOME`,
+  and with neither mise nor fnm. Where mise or fnm keeps its releases in its usual folder,
+  `mise install node@lts` from your home folder, or `fnm install --lts`, works too.
+- A lockfile-lint that breaks, or that reads no file, refuses the commit and says that the lockfile
+  was not judged. It still reports success for a configuration that it cannot load.
+- **Not covered by `git-lockfile-lint`:**
+  - On a Mac, no rule covers `/opt/homebrew/bin` and `/usr/local/bin`.
+  - A link that a person made to a `node`, or to a folder that holds one, is followed anywhere. Only
+    a link in place of a release's own folder is skipped.
+  - An old or broken mise or fnm release is taken before the machine's own `node`, and can refuse a
+    good commit. Install a newer release, or remove the broken one.
+  - lockfile-lint itself is the repository's code, from its `node_modules`.
+- **Still started by a bare name,** and so looked up on your `PATH`:
+  - `sh` in `dot_gitconfig`;
+  - `git`, `codespell`, `gitleaks`, `grep`, `yq` and other programs inside the guards;
+  - `python3` in the native `pre-commit` hook that `install-test-gate` writes.
+
+  Where `python3` is a mise shim, that native hook still reads the repository's mise file.
+  `run-repo-gates` also puts the repository's `node_modules/.bin` first on `PATH`.
+- `setup/external-pins`, which every apply runs, also starts with `/usr/bin/python3 -I`.
+
+**ACTION** where a hook of your private layer runs a tool through `hook-launcher`: name the tool by
+its full path. Start its first line with a full path, or with `#!/usr/bin/env python3`. A Python tool
+there gets the standard library and what is installed for `/usr/bin/python3`, and cannot import a
+file beside it.
+
+## 2026-12-28 (installed Python tools start with the system's Python; ACTION on Python below 3.11, or with a copied trust script)
+
+The Python tools in `~/.local/bin` and `~/.local/share/git-secret-scan` now start with
+`#!/usr/bin/python3 -I`. Before, each took the first `python3` on `PATH`. Where mise's shims come
+first, that shim reads the mise file of the current folder, and a session can write that file. Five
+keep their old first line for now: `alert-digest`, `claude-message-stamp-hook`,
+`claude-mise-path-hook`, `claude-usage-override` and `claude-writing-hook`.
+
+- A tool run this way no longer gets mise's `[env]` for the folder it starts in, and neither does a
+  program that it starts. A private layer that relied on that sets the variable another way.
+- `-I` also ignores `PYTHONPATH` and the user's own package folder. An `image-bump` descriptor can
+  import the standard library and what is installed for `/usr/bin/python3`.
+- `lint-tasknames` reads TOML, so it hands over to the Python 3.15 that the entry of 2026-12-25 names, where
+  `/usr/bin/python3` is older than 3.11. Without it, a run that reads TOML is refused.
+- On such a Python, `mise-fleet-trust` cannot check `~/.dotlocal/mise/miserc.extra.toml` for valid
+  TOML, and says so.
+- `comment-lint` finds docstrings with its Python's own parser. Where that is older than 3.15 and
+  the 3.15 above is there, it hands over to it. It names each file that it could not parse.
+- `git-lockfile-lint` takes `node` from known folders only: see the entry above.
+- `overlay-doctor --machine` reports the tools' `/usr/bin/python3` apart from the `python3` on
+  `PATH`.
+- `hook-launcher` itself looks up nothing on `PATH`: see the entry above.
+- The macOS LaunchAgents name `/usr/bin/python3 -I`. `launch-count --cost` times that Python.
+
+**ACTION** where `/usr/bin/python3 --version` is older than 3.11 and you run `lint-tasknames`: check
+that `~/.local/share/mise/installs/python/3.15/bin/python3` exists, else run
+`mise install python@3.15` from a terminal.
+
+**ACTION** where your private layer copied
+`overlay-skeleton/opt-in/run_onchange_after_trust-mise-configs.sh.tmpl.example`: change your copy.
+It takes `python3` from `PATH` where `/usr/bin/python3` is missing. Replace its two `py=` lines and
+`exec "$py" "$tool"` with `exec "$tool"`.
+
 ## 2026-12-28 (the nightly run tests the commit last applied, never what landed since; it needs git 2.45)
 
 This is for a machine that runs `apply-suites.py nightly`, by the Linux timer or the LaunchAgent.
@@ -323,42 +404,6 @@ sandboxed command too, so its list holds 34 places on Linux:
 
 What you see: after the apply, a new session finds each of the places that exists as a device file or an
 empty folder. `sandbox-lock off` takes all 34 out.
-
-## 2026-12-26 (installed Python tools start with the system's Python; ACTION on Python below 3.11, or with a copied trust script)
-
-The Python tools in `~/.local/bin` and `~/.local/share/git-secret-scan` now start with
-`#!/usr/bin/python3 -I`. Before, each took the first `python3` on `PATH`. Where mise's shims come
-first, that shim reads the mise file of the current folder, and a session can write that file. Five
-keep their old first line for now: `alert-digest`, `claude-message-stamp-hook`,
-`claude-mise-path-hook`, `claude-usage-override` and `claude-writing-hook`.
-
-- A tool run this way no longer gets mise's `[env]` for the folder it starts in, and neither does a
-  program that it starts. A private layer that relied on that sets the variable another way.
-- `-I` also ignores `PYTHONPATH` and the user's own package folder. An `image-bump` descriptor can
-  import the standard library and what is installed for `/usr/bin/python3`.
-- `lint-tasknames` reads TOML, so it hands over to the Python 3.15 that the entry below names, where
-  `/usr/bin/python3` is older than 3.11. Without it, a run that reads TOML is refused.
-- On such a Python, `mise-fleet-trust` cannot check `~/.dotlocal/mise/miserc.extra.toml` for valid
-  TOML, and says so.
-- `comment-lint` finds docstrings with its Python's own parser. Where that is older than 3.15 and
-  the 3.15 above is there, it hands over to it. It names each file that it could not parse.
-- `git-lockfile-lint` runs lockfile-lint with the machine's `node` where mise's shim of `node` does
-  not start, and says so. Where no `node` starts, it refuses and says that the lockfile was not
-  judged.
-- `overlay-doctor --machine` reports the tools' `/usr/bin/python3` apart from the `python3` on
-  `PATH`.
-- `hook-launcher` starts no `python3` for a tool that names its own Python. It still falls back for
-  a tool whose first line is `#!/usr/bin/env python3` and that is given by a full path.
-- The macOS LaunchAgents name `/usr/bin/python3 -I`. `launch-count --cost` times that Python.
-
-**ACTION** where `/usr/bin/python3 --version` is older than 3.11 and you run `lint-tasknames`: check
-that `~/.local/share/mise/installs/python/3.15/bin/python3` exists, else run
-`mise install python@3.15` from a terminal.
-
-**ACTION** where your private layer copied
-`overlay-skeleton/opt-in/run_onchange_after_trust-mise-configs.sh.tmpl.example`: change your copy.
-It takes `python3` from `PATH` where `/usr/bin/python3` is missing. Replace its two `py=` lines and
-`exec "$py" "$tool"` with `exec "$tool"`.
 
 ## 2026-12-26 (the secret scan names a Healthchecks ping key; nothing to do unless you allowed one)
 

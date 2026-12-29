@@ -51,7 +51,8 @@ START_ROWS = (
     ".local/share/uv-tools/**", ".local/share/pipx/**", ".claude.json", ".claude/.config.json",
     ".gitconfig", ".dotlocal/gitconfig", ".zprofile", ".dotlocal/zprofile", ".ssh/config",
     ".dotlocal/ssh/config", ".config/autostart/**", ".config/environment.d/**", ".config/sway/**",
-    ".config/i3/**", ".local/share/fnm/**",
+    ".config/i3/**", ".local/share/fnm/**", "Library/Application Support/fnm/**", ".fnm/**",
+    ".config/git/**",
 )
 pytestmark = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
 

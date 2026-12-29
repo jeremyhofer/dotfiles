@@ -464,7 +464,8 @@ for p in '.zshenv' '.zshrc' '.dotlocal/zshenv' '.dotlocal/zshrc' \
          '.local/libexec/**' '.local/share/claude/versions/**' '.local/share/git-secret-scan/**' \
          '.local/share/uv-tools/**' '.local/share/pipx/**' '.claude.json' '.claude/.config.json' \
          '.gitconfig' '.dotlocal/gitconfig' '.zprofile' '.dotlocal/zprofile' '.ssh/config' \
-         '.dotlocal/ssh/config' '.config/autostart/**' '.config/environment.d/**' '.config/sway/**' '.config/i3/**' '.local/share/fnm/**'; do
+         '.dotlocal/ssh/config' '.config/autostart/**' '.config/environment.d/**' '.config/sway/**' '.config/i3/**' '.local/share/fnm/**' \
+         'Library/Application Support/fnm/**' '.fnm/**' '.config/git/**'; do
   base_deny="$base_deny,\"Edit(~/$p)\""
 done
 out=$(run '' "$TMP/absent")
