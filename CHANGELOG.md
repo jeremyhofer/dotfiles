@@ -33,7 +33,8 @@ Entries are newest first.
 ## 2026-12-29 (critic: it questions the options; claude-dispatch-hook asks its order for them; nothing to do)
 
 - The `critic` agent now lists a design's options itself before it reads the proposal. It reports them
-  under a third heading, **Options**, before its verdict.
+  under the heading **Options**, before its verdict. Its report opens with **Question**: the list of
+  what the question reaches, and the verdict on it.
 - Where a private layer runs `claude-dispatch-hook require-model --order`, the hook now checks a
   `critic`'s order. The order needs "Options: open" with a "Read first" and a "Then open" list, or
   "Options: settled by" and a record's id or the path of a file. Words may follow "open". A line in a

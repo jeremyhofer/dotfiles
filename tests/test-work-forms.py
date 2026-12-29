@@ -33,7 +33,7 @@ HANDS_BACK = {
     "checker": ("review", 2), "critic": ("review", 2), "cold-reader": ("review", 2),
 }
 # The headings an agent hands back ahead of its form's parts.
-EXTRA_HEADINGS = {"critic": ["Options"]}
+EXTRA_HEADINGS = {"critic": ["Question", "Options"]}
 
 
 def problems(data, page):
@@ -102,17 +102,21 @@ def says(text, *words):
 def critic_rule_problems(definition):
     """Which rules of the critic's own steps its definition no longer holds, not their wording."""
     found = []
-    steps = re.findall(r"^\d+\. (.*)$", definition, re.M)
+    # A step is its numbered line and the indented lines under it.
+    steps = [" ".join(t.split()) for t in re.findall(r"^\d+\. (.*(?:\n[ \t]+\S.*)*)", definition, re.M)]
     def step(*words):
         return next((i for i, t in enumerate(steps) if all(w in t.lower() for w in words)), None)
-    question = step("question is the right one")
+    question = step("question is the right one", "before you open the proposal")
     read, own, proposal = step("read first"), step("your own list"), step("open", "proposal", "compare")
     if question is None or read is None or not question < read:
         found.append("the question is not judged before the reading")
-    for name, words in (("the human's own words", ("human's own words", "compare")),
-                        ("the reach", ("project", "machine", "service", "from the code", "mani.yaml")),
+    for name, words in (("the human's own words", ("human's own words", "quote them whole")),
+                        ("the reach", ("project", "machine", "service", "from the code", "mani.yaml",
+                                       "not from the order")),
                         ("no list", ("neither list", "had none")),
-                        ("a smaller question", ("leaves one out", "first fault"))):
+                        ("each one marked", ("in the question", "left out", "with the reason")),
+                        ("a later one", ("comes later", "only if the human said so")),
+                        ("a narrow question", ("less than the human asked", "too narrow", "before anything else"))):
         if step(*words) is None:
             found.append("step 0 does not hold: %s" % name)
     if None in (read, own, proposal) or not read < own < proposal:
@@ -126,7 +130,9 @@ def critic_rule_problems(definition):
         if step(*words) is None:
             found.append("no step for %s" % name)
     flat = "\n".join(definition.split("\n"))
-    for name, words in (("neither is open", ("neither", "open")),
+    for name, words in (("the report lists the reach", ("**question**", "list from step 0", "reason")),
+                        ("the verdict on the question", ("verdict", "only", '"right"', '"too narrow"')),
+                        ("neither is open", ("neither", "open")),
                         ("what holds", ("holds", "beats every")),
                         ("settled and built", ("if it does", "build only")),
                         ("not settled is open", ("doesn't", "treat", "options as open")),
@@ -261,7 +267,10 @@ class WorkForms(unittest.TestCase):
         definition = (AGENTS / "critic.md").read_text(encoding="utf-8")
         self.assertEqual(critic_rule_problems(definition), [])
         for words in ("Read first", "Don't open the proposal", "strongest", "more data", "beats", "verdict",
-                      "right one", "own words", "mani.yaml", "had none", "first fault", "settled options too"):
+                      "right one", "own words", "mani.yaml", "had none", "settled options too",
+                      "before you open the proposal", "quote them whole", "not from the order", "left out",
+                      "comes later", "too narrow", "before anything else", "list from step 0",
+                      'only "right"'):
             self.assertTrue(critic_rule_problems(definition.replace(words, "x")), words)
         swapped = re.sub(r"^1\. ", "8. ", definition, flags=re.M)
         lines = swapped.split("\n")
@@ -285,6 +294,12 @@ class WorkForms(unittest.TestCase):
             self.assertNotEqual(broken, checks, words)
             self.assertTrue(page_rule_problems(self.page, broken), words)
         self.assertTrue(page_rule_problems(self.page, ""))
+
+    def test_the_critics_report_opens_with_the_question(self):
+        text = (AGENTS / "critic.md").read_text(encoding="utf-8")
+        swapped = re.sub(r"^(- \*\*Question\*\*: .*\n)(- \*\*Options\*\*: .*\n)", r"\2\1", text, flags=re.M)
+        self.assertNotEqual(swapped, text)
+        self.assertEqual(len(agent_problems(self.data, "critic", swapped)), 1)
 
     def test_each_agent_asks_for_its_form(self):
         self.assertEqual({p.stem for p in AGENTS.glob("*.md")}, set(HANDS_BACK))
