@@ -47,7 +47,12 @@ Entries are newest first.
 
 - **`setup-overlay` runs once more at the next apply.** On an installed machine it ends at once with
   "overlay: installed before, so it isn't applied now". To apply the layer, run `chezmoi-overlay apply`.
-- **`deploy-layer-fragment` runs once more too.**
+- **Where the layer's clone or its config is gone,** `setup-overlay` names it and gives the steps that
+  bring it back.
+- **`deploy-layer-fragment` runs once more too.** With `~/.dotlocal/claude/settings-declared` there, or
+  `CLAUDE_SETTINGS_FRAGMENT` set, it does nothing. Else it clones the layer if the clone is gone. Where
+  the layer's source holds that file for this machine, it writes a missing config and applies the layer's
+  `~/.dotlocal`, and `~/Devel/mani.yaml` where none exists.
 - **A broken install leaves a mark,** `~/.config/chezmoi/overlay/setup-unfinished`, and goes on at the
   next apply. If you finish such an install by hand, delete that file.
 - **A record that can't be read ends the script with 1.** `chezmoi-overlay state dump` shows the fault.

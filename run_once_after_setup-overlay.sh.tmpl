@@ -74,7 +74,22 @@ if [ ! -e "$MARK" ]; then
     exit 1
   fi
   if [ "$found" = installed ]; then
-    echo "overlay: installed before, so it isn't applied now. To apply it, run \`chezmoi-overlay apply\`."
+    # `chezmoi-overlay` needs the clone and the config. A missing one is not brought back here.
+    gone=
+    [ -d "$SRC" ] || gone="the layer's clone, $SRC"
+    [ -f "$CFGDIR/chezmoi.toml" ] || gone="${gone:+$gone, and }the layer's config, $CFGDIR/chezmoi.toml"
+    if [ -z "$gone" ]; then
+      echo "overlay: installed before, so it isn't applied now. To apply it, run \`chezmoi-overlay apply\`."
+      exit 0
+    fi
+    echo "overlay: installed before, so it isn't applied now. Missing, and not brought back here: $gone."
+    echo "To bring it back and apply the layer, run these in order:"
+    [ -d "$SRC" ] || echo "  \`git clone REPOSITORY ~/.local/share/chezmoi-overlay\`, where REPOSITORY is the private layer's repository, the one that overlayRepo names."
+    if [ ! -f "$CFGDIR/chezmoi.toml" ]; then
+      echo "  \`touch ~/.config/chezmoi/overlay/chezmoi.toml\`"
+      echo "  \`chezmoi-overlay init\`, then add to that file again any value that you had added by hand."
+    fi
+    echo "  \`chezmoi-overlay apply\`"
     exit 0
   fi
   : > "$MARK"

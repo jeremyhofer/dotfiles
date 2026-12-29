@@ -9,9 +9,10 @@ layer's settings in ~/.claude/settings.json when the apply ends.
 Run: python3 tests/apply-suites.py run suite-first-install
  or: uv run --script tests/test-first-install.py [-k <pattern>]
 
-No case here runs a real `apply`, `init` or `update`: templates are rendered with `execute-template`,
-and each script runs by itself in a scratch HOME with a stand-in for chezmoi. The hook after an apply
-runs from a fixture repository, so that it can never start the suites of the checkout under test.
+Templates are rendered with `execute-template`, and each script runs by itself in a scratch HOME with a
+stand-in for chezmoi. The cases for a layer that lost its clone or its config alone run a real `apply` and
+`init`, of a layer in the fixture, into the scratch HOME. The hook after an apply runs from a fixture
+repository, so that it can never start the suites of the checkout under test.
 
 What is held:
 
@@ -23,6 +24,8 @@ What is held:
   fails, are said on stderr after the apply, and the hook does not exit 0.
 * The script after the base's files installs a layer whole on a new machine, and goes on with an install that
   broke. Where the layer was installed before, it applies nothing. A record it can't read stops it with 1.
+* Where an installed layer's clone or config is gone, the script names it, and the steps that it gives end in
+  a `chezmoi-overlay apply` that works.
 * Both scripts find the layer's config template at the top of its source and below its `.chezmoiroot`, which
   they read as chezmoi does. A path there that chezmoi refuses, or a folder that is not there, is said, and neither
   writes a config or applies anything.
@@ -33,6 +36,7 @@ What real chezmoi has to show is in test-layer-repair.py.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -417,6 +421,101 @@ def test_the_script_before_finds_the_config_template_in_both_forms(tmp_path, roo
     _, calls, home = before_script(tmp_path, root=root)
     assert calls[0] == ["init"]
     assert not (home / ".config/chezmoi/overlay/chezmoi.toml").exists(), "written by hand, with no data"
+
+
+# --- an installed layer that lost its clone or its config --------------------------------------------
+
+class Installed:
+    """A machine whose layer the script installed. chezmoi, git and chezmoi-overlay are real. The stand-ins are
+    the home and the layer's repository, a folder of the fixture."""
+    def __init__(self, tmp_path: Path, template: bool):
+        self.tmp, self.home = tmp_path, tmp_path / "home"
+        self.source = self.home / ".local" / "share" / "chezmoi-overlay"
+        self.config = self.home / ".config" / "chezmoi" / "overlay" / "chezmoi.toml"
+        self.written = self.home / ".layerfile"
+        self.template = template
+        self.repository = tmp_path / "layer"
+        bin_ = self.home / ".local" / "bin"
+        bin_.mkdir(parents=True)
+        shutil.copy(ROOT / "private_dot_local/bin/executable_chezmoi-overlay", bin_ / "chezmoi-overlay")
+        (bin_ / "chezmoi-overlay").chmod(0o755)
+        self.env = {"HOME": str(self.home), "PATH": os.pathsep.join(
+            [str(bin_), str(Path(CHEZMOI).parent), os.environ["PATH"]])}
+        self.repository.mkdir()
+        if template:
+            (self.repository / ".chezmoi.toml.tmpl").write_text('[data]\n    role = "from the layer"\n')
+        self.git("init", "-q")
+        self.add(self.repository, "dot_layerfile")
+        done = self.script()
+        assert done.returncode == 0 and self.written.read_text() == "from the layer\n", done.stderr
+
+    def git(self, *command):
+        subprocess.run(["git", "-C", str(self.repository), "-c", "user.name=fixture", "-c",
+                        "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", *command],
+                       check=True, env=self.env)
+
+    def add(self, folder: Path, name: str):
+        """A file of the layer. With a config template, its text comes from the config's data."""
+        if self.template:
+            (folder / f"{name}.tmpl").write_text("{{ .role }}\n")
+        else:
+            (folder / name).write_text("from the layer\n")
+        if folder == self.repository:
+            self.git("add", ".")
+            self.git("commit", "-qm", "fixture")
+
+    def script(self):
+        script = rendered(self.tmp, "run_once_after_setup-overlay.sh.tmpl", str(self.repository), self.home)
+        return self.shell(script)
+
+    def shell(self, command: str):
+        return subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, timeout=60,
+                              env=self.env, stdin=subprocess.DEVNULL)
+
+    def lose(self, what: str):
+        if what in ("clone", "both"):
+            shutil.rmtree(self.source)
+        if what in ("config", "both"):
+            self.config.unlink()
+
+
+CLONE = "git clone REPOSITORY ~/.local/share/chezmoi-overlay"
+CONFIG = ["touch ~/.config/chezmoi/overlay/chezmoi.toml", "chezmoi-overlay init"]
+STEPS = {"clone": [CLONE], "config": CONFIG, "both": [CLONE] + CONFIG}
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("template", [True, False], ids=["a config template", "no config template"])
+@pytest.mark.parametrize("gone", list(STEPS))
+def test_an_installed_layer_that_lost_a_part_is_given_steps_that_work(tmp_path, gone, template):
+    machine = Installed(tmp_path, template)
+    machine.lose(gone)
+    # A file that no apply has written yet, so that the last step shows that it applies.
+    machine.add(machine.repository, "dot_later")
+    if machine.source.exists():
+        machine.add(machine.source, "dot_later")
+    later = machine.home / ".later"
+    done = machine.script()
+    assert (done.returncode, done.stderr) == (0, ""), done.stderr
+    assert "installed before" in done.stdout and str(machine.repository) not in done.stdout, done.stdout
+    assert (str(machine.source) in done.stdout) == (gone != "config"), done.stdout
+    assert (str(machine.config) in done.stdout) == (gone != "clone"), done.stdout
+    assert machine.source.exists() == (gone == "config") and machine.config.exists() == (gone == "clone")
+    assert not later.exists() and not (machine.config.parent / "setup-unfinished").exists()
+    steps = re.findall("`([^`]+)`", done.stdout)
+    assert steps == STEPS[gone] + ["chezmoi-overlay apply"], done.stdout
+    for step in steps:
+        ran = machine.shell(step.replace("REPOSITORY", str(machine.repository)))
+        assert ran.returncode == 0, (step, ran.stdout, ran.stderr)
+    assert later.read_text() == machine.written.read_text() == "from the layer\n"
+
+
+@needs_chezmoi
+def test_an_installed_layer_with_both_parts_is_told_to_apply_it(tmp_path):
+    after = After(tmp_path, record=EARLY_RECORD | {"~/.layerfile": "file"}, config=True)
+    done, calls = after.run()
+    assert (done.returncode, done.stderr, calls) == (0, "", [["state", False]])
+    assert done.stdout == "overlay: installed before, so it isn't applied now. To apply it, run `chezmoi-overlay apply`.\n"
 
 
 # --- .chezmoiroot -------------------------------------------------------------------------------------
