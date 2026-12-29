@@ -97,7 +97,7 @@ def test_the_first_look_prints_each_heading_and_the_rules_it_reads(home):
     text = block("== 1 the last apply")
     # As written first: on macOS this reads the real place, so only its headings are looked at.
     _code, out = home.run(text)
-    for n in range(1, 10):
+    for n in range(1, 18):
         need("== %d " % n in out, "look: heading %d is missing" % n)
     for key in ("allowManagedHooksOnly", "allowManagedPermissionRulesOnly", "managedSourcesBehavior", "sandbox"):
         need(re.search(r"(?m)^%s: \S" % key, out), "look: no profile line for " + key)
@@ -132,6 +132,110 @@ def test_the_search_of_the_projects_prunes_and_keeps_out(home):
     need('skip1=""; skip2=""' in text, "search: the block has no skip1 and skip2 to fill")
     kept = text.replace('skip1=""; skip2=""', 'skip1="$HOME/Devel/kept out"; skip2="$HOME/Devel/other"')
     need(found(kept) == everywhere, "search: a kept-out folder was opened, or another file was lost")
+
+
+def under(out, n):
+    """What the first block printed under heading N."""
+    part = re.split(r"(?m)^== %d [^\n]*\n" % n, out)
+    need(len(part) == 2, "look: heading %d is missing or stands twice" % n)
+    return re.split(r"(?m)^== ", part[1])[0]
+
+
+def test_the_first_look_names_what_the_newer_entries_ask_about(home):
+    home.tool("apply-status", "echo 'base deployed head abc'")
+    home.tool("chezmoi-overlay", '[ "$1" = source-path ] && echo "$HOME/layer src" || echo .dot/a')
+    if sys.platform != "darwin":
+        home.tool("defaults", "exit 1")
+    home.put(".local/share/chezmoi/tests/apply-suites.py", "")
+    home.put(".local/share/chezmoi/setup/login-places",
+             "# a comment\n\n~/.npmrc\tnpm\n~/.config/absent/\tNothing\n~/A b/\tSpaced\n")
+    text = block("== 1 the last apply")
+    _code, out = home.run(text)
+    for n in range(11, 17):
+        need(not under(out, n).strip(), "look: heading %d found something in a home that has nothing" % n)
+    need("nightlyAudit: not set" in under(out, 10), "look: an unset nightlyAudit is not said")
+    home.put(".config/chezmoi/chezmoi.toml", "[data]\n    nightlyAudit = true\n")
+    home.put("layer src/home/.chezmoiexternal.toml", "x")
+    home.put("layer src/.git/.chezmoiexternal", "HIDDEN")
+    home.put("layer src/hooks/pre-commit", "exec hook-launcher /x/tool\n")
+    home.put("layer src/run_onchange_after_trust.sh.tmpl", 'exec "$py" "$tool"\n')
+    home.put("layer src/bin/apply-both", "chezmoi apply && chezmoi-overlay --no-pager apply\n")
+    home.put(".dotlocal/claude/settings-declared", "seats=$(fleet-decl canonicals)\n")
+    home.put(".config/dotfiles/alert", "HIDDEN")
+    home.put(".npmrc", "HIDDEN")
+    home.put("A b/x", "HIDDEN")
+    for skipped in (".claude", "node_modules"):
+        for name in (".chezmoiexternal.toml", "hook", "trust", "both"):
+            home.put("layer src/%s/%s" % (skipped, name),
+                     'hook-launcher /y\nexec "$py" "$tool"\nchezmoi-overlay apply\n')
+    _code, out = home.run(text)
+    for n in (11, 12, 14, 16):
+        need("/.claude/" not in under(out, n) and "/node_modules/" not in under(out, n),
+             "look: heading %d searched a folder that heading 4 leaves out" % n)
+    ten = under(out, 10)
+    need(re.search(r"(?m)^Python 3\.\d+", ten), "look: no version of the system's Python")
+    need(re.search(r"(?m)^git version \d", ten), "look: no version of Git")
+    need("nightlyAudit = true" in ten, "look: the nightly switch is missing")
+    for n, what in ((11, "/home/.chezmoiexternal.toml"), (12, "exec hook-launcher"), (13, "fleet-decl canonicals"),
+                    (14, 'exec "$py" "$tool"'), (15, "/.config/dotfiles/alert"), (16, "chezmoi-overlay --no-pager apply")):
+        need(what in under(out, n), "look: heading %d misses its find" % n)
+    need("/.git/" not in under(out, 11), "look: Git's own folder was searched")
+    need(under(out, 17).split("\n")[:2] == ["~/.npmrc (npm)", "~/A b/ (Spaced)"], "look: the wrong login places")
+    need("HIDDEN" not in out, "look: the content of a file was printed")
+
+
+def test_the_first_look_starts_no_python_of_apple_without_its_tools(home):
+    home.tool("apply-status", "echo 'base deployed head abc'")
+    home.lists([], [".dot/a"])
+    home.tool("defaults", "exit 1")
+    home.tool("uname", "echo Darwin")
+    home.tool("xcode-select", "exit 2")
+    home.put(".local/share/chezmoi/tests/apply-suites.py", "")
+    text = block("== 1 the last apply")
+    _code, out = home.run(text)
+    ten = under(out, 10)
+    need("not started" in ten and not re.search(r"(?m)^Python \d", ten), "look: Apple's Python was started")
+    need(re.search(r"(?m)^git version \d", ten), "look: the rest of heading 10 was lost")
+    home.tool("xcode-select", "exit 0")
+    _code, out = home.run(text)
+    need(re.search(r"(?m)^Python 3\.", under(out, 10)), "look: with the tools, no version of the system's Python")
+
+
+def test_the_one_file_apply_has_its_folder_made_first(home):
+    code, _out = home.run(block("mkdir -p ~/.dotlocal/sandbox-grants"))
+    need(code == 0 and (home.root / ".dotlocal/sandbox-grants").is_dir(), "folder: it was not made")
+
+
+def test_the_newer_python_is_installed_only_where_it_is_missing(home):
+    py = ".local/share/mise/installs/python/3.15/bin/python3"
+    home.tool("mise", 'echo "$PWD: $*" >> "$HOME/mise.log"\nmkdir -p "$HOME/%s" && rmdir "$HOME/%s" && '
+              'printf x > "$HOME/%s" && chmod 755 "$HOME/%s"' % (py, py, py, py))
+    text = block("mise install python@3.15")
+    for _ in range(2):
+        code, out = home.run(text)
+        need(code == 0 and out.rstrip().endswith(py), "newer Python: it did not print the path")
+    need(home.read("mise.log") == "%s: install python@3.15\n" % os.path.realpath(home.root),
+         "newer Python: not installed once, from the home folder")
+
+
+def test_the_downloads_are_compared_before_the_apply(home):
+    home.tool("chezmoi", 'printf "%s\\n" "$@" > "$HOME/asked"; ls -A "$3" > "$HOME/cache"')
+    text = block("chezmoi status --cache")
+    code, _out = home.run(text)
+    need(code == 0, "downloads: the block failed")
+    asked = home.read("asked").split("\n")
+    need(asked[:2] == ["status", "--cache"] and home.read("cache") == "", "downloads: not a status with a new folder")
+    entry = re.search(r"(?ms)chezmoi status --cache \"\$\(mktemp -d\)\" (.*?)\n  ```",
+                      (REPO / "CHANGELOG.md").read_text().split("\n" + TITLE, 1)[0])
+    need(entry, "downloads: the entry's own block is gone")
+    want = entry.group(1).replace("\\\n", " ").replace("~", str(home.root)).split()
+    need(len(want) == 4 and asked[3:-1] == want, "downloads: other targets than the entry names")
+
+
+def test_the_doctor_before_the_apply_says_its_exit_status(home):
+    home.put(".local/share/chezmoi/setup/overlay-doctor", "echo '  MISSING     x'\nexit 1\n")
+    _code, out = home.run(block("setup/overlay-doctor; echo"))
+    need("exit 1" in out, "doctor: a layer that lacks a file did not show its exit status")
 
 
 OLD = [".zshrc", ".local/bin/kb", ".claude/settings.json"]
