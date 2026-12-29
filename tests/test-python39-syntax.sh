@@ -34,15 +34,16 @@ if [ -n "${PY39_FILES:-}" ]; then
   files=$PY39_FILES
 else
   # Both shebangs: a tool that must not resolve python3 through PATH names /usr/bin/python3.
+  # Each `case` pattern below opens with "(": bash 3.2, the Mac's sh, else ends $( ) at its ")".
   files=$(find "$here"/dot_* "$here"/private_* -name __pycache__ -prune -o -type f ! -name '*.tmpl' -print 2>/dev/null |
     while IFS= read -r f; do
       first=$(head -n 1 "$f" 2>/dev/null | LC_ALL=C tr -d '\000')
       case $first in
-        '#!/usr/bin/python3'*|'#!/usr/bin/env python3'*) ;;
-        '#!'*) continue ;;
-        *) case $f in *.py) ;; *) continue ;; esac ;;
+        ('#!/usr/bin/python3'*|'#!/usr/bin/env python3'*) ;;
+        ('#!'*) continue ;;
+        (*) case $f in (*.py) ;; (*) continue ;; esac ;;
       esac
-      case " $except " in *" ${f#"$here"/} "*) ;; *) printf '%s\n' "$f" ;; esac
+      case " $except " in (*" ${f#"$here"/} "*) ;; (*) printf '%s\n' "$f" ;; esac
     done)
   [ -n "$files" ] || { echo "FAIL: no Python tools found to check" >&2; exit 1; }
   files="$files $here/tests/apply-suites.py $here/tests/seed-uv-cache.py $here/tests/small_env.py $here/setup/overlay-doctor $here/setup/skill-page-check $here/setup/external-pins"
