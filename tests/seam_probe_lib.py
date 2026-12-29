@@ -31,11 +31,12 @@ import pytest
 
 import small_env
 from own_process import command_of, signal_if_ours
+from source_dir import source_path  # noqa: E402
 
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_seam-probe"
-SHIPPED = HERE.parent / "private_dot_local" / "share" / "seam-probe" / "suites"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_seam-probe"
+SHIPPED = HERE.parent / source_path("private_dot_local") / "share" / "seam-probe" / "suites"
 
 
 def _load():

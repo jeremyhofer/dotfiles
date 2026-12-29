@@ -51,11 +51,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 ALLOWLIST = "tests/shell-allowlist.txt"
-SCANNED = ("private_dot_local/bin/", "tests/")
+SCANNED = (source_path("private_dot_local/bin/"), "tests/")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 SHELL_SUFFIXES = (".sh", ".bash", ".zsh")
 MARKERS = {"exec-only", "bootstrap"}

@@ -48,15 +48,16 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from source_dir import source_path  # noqa: E402
 
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "private_dot_local" / "bin"
+BIN = ROOT / source_path("private_dot_local") / "bin"
 TOOL = BIN / "executable_writing-lint"
 HOOK = BIN / "executable_claude-writing-hook"
 PRECOMMIT = ROOT / ".githooks" / "pre-commit"
-CONFIG = ROOT / "dot_config" / "writing-standard" / "vale.ini"
+CONFIG = ROOT / source_path("dot_config") / "writing-standard" / "vale.ini"
 
 passed = 0
 failed = 0

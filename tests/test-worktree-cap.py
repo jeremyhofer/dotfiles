@@ -32,11 +32,12 @@ from pathlib import Path
 import pytest
 
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-BIN = ROOT / "private_dot_local" / "bin"
-TEMPLATE = ROOT / "dot_config" / "worktrunk" / "base.toml.tmpl"
+BIN = ROOT / source_path("private_dot_local") / "bin"
+TEMPLATE = ROOT / source_path("dot_config") / "worktrunk" / "base.toml.tmpl"
 STILL = "  (still being set up)"
 CLAIMED = "(claims of creations still running or failed: %d; each ends within 10 minutes)"
 
@@ -586,7 +587,7 @@ def written_by_the_base(tmp_path, grants_text):
     script = subprocess.run(
         ["chezmoi", "--config", str(tmp_path / "lists.toml"), "--source", str(chezmoi_source(ROOT, __file__)),
          "--persistent-state", str(tmp_path / "lists.db"), "execute-template"],
-        input=(ROOT / "dot_claude" / "modify_settings.json.tmpl").read_text(), env=env,
+        input=(ROOT / source_path("dot_claude") / "modify_settings.json.tmpl").read_text(), env=env,
         capture_output=True, text=True, check=True).stdout
     (tmp_path / "merge.sh").write_text(script)
     example = ROOT / "overlay-skeleton" / "dot_dotlocal" / "claude" / "executable_settings-declared.example"
@@ -630,7 +631,7 @@ def test_an_entry_over_a_state_folder_is_found(entry):
 
 def test_no_list_of_writable_folders_reaches_a_state_folder(tmp_path):
     home = tmp_path / "lists-home"
-    grants = (ROOT / ".chezmoidata" / "sandbox-grants.toml").read_text()
+    grants = (ROOT / source_path(".chezmoidata") / "sandbox-grants.toml").read_text()
 
     def over(found):
         return [(where, entry, tool) for where, entry in found for tool in STATE_TOOLS
@@ -646,7 +647,7 @@ def test_no_list_of_writable_folders_reaches_a_state_folder(tmp_path):
 
 
 def test_the_state_folders_are_kept_out_of_every_session():
-    rows = tomllib.loads((ROOT / ".chezmoidata" / "sandbox-grants.toml").read_text())["sandboxGrants"]
+    rows = tomllib.loads((ROOT / source_path(".chezmoidata") / "sandbox-grants.toml").read_text())["sandboxGrants"]
     kept = {row["value"] for row in rows if row.get("keptOut") and not row["inSession"]}
     assert {"~/.local/state/" + t for t in STATE_TOOLS} <= kept
 

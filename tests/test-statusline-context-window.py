@@ -26,8 +26,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
-LINE = Path(__file__).resolve().parent.parent / "dot_claude" / "statusline-command.sh"
+LINE = Path(__file__).resolve().parent.parent / source_path("dot_claude") / "statusline-command.sh"
 SID = "0a1b2c3d-1111-2222-3333-444455556666"
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None or shutil.which("bash") is None, reason="needs jq and bash")

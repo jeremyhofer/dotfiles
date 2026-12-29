@@ -43,11 +43,12 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from source_dir import source_path  # noqa: E402
 
 sys.dont_write_bytecode = True  # loading the generator must not leave a __pycache__ in tools/
 
 ROOT = Path(__file__).resolve().parent.parent
-CONFIG_DIR = ROOT / "dot_config" / "writing-standard"
+CONFIG_DIR = ROOT / source_path("dot_config") / "writing-standard"
 CONFIG = CONFIG_DIR / "vale.ini"
 STYLE = "Writing"
 STYLE_DIR = CONFIG_DIR / "styles" / STYLE

@@ -31,11 +31,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
-MERGE = REPO / "dot_claude" / "modify_settings.json.tmpl"
-UNITS = REPO / "dot_config" / "systemd" / "user"
-AGENTS = REPO / "private_Library" / "LaunchAgents"
+MERGE = REPO / source_path("dot_claude") / "modify_settings.json.tmpl"
+UNITS = REPO / source_path("dot_config") / "systemd" / "user"
+AGENTS = REPO / source_path("private_Library") / "LaunchAgents"
 # A path under the home folder that a command or a PATH names and that no rule covers on purpose:
 # path -> the reason.
 UNCOVERED = {}

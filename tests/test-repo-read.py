@@ -26,10 +26,11 @@ import tomllib
 import unittest
 import zlib
 from unittest import mock
+from source_dir import source_path  # noqa: E402
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
-BIN = os.path.join(HERE, "..", "private_dot_local", "bin")
+BIN = os.path.join(HERE, "..", source_path("private_dot_local"), "bin")
 TOOL = os.path.join(BIN, "executable_repo-read")
 STATUS = ("status", "--porcelain=v1", "-z", "--ignore-submodules=all")
 

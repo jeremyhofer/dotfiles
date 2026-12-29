@@ -28,10 +28,11 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_worktree-removable"
-LAND = HERE.parent / "private_dot_local" / "bin" / "executable_land"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_worktree-removable"
+LAND = HERE.parent / source_path("private_dot_local") / "bin" / "executable_land"
 # A small environment of the suite's own, not a copy of the caller's: a failure's traceback prints the
 # environment that a subprocess call was given.
 class Env(dict):
@@ -1560,5 +1561,5 @@ def test_the_placeholder_names_are_lands() -> None:
         loader.exec_module(mod)
         return mod
 
-    land = load(HERE.parent / "private_dot_local" / "bin" / "executable_land", "land_names")
+    land = load(HERE.parent / source_path("private_dot_local") / "bin" / "executable_land", "land_names")
     assert load(TOOL, "worktree_removable_names").PLACEHOLDER_NAMES == land.PLACEHOLDER_NAMES

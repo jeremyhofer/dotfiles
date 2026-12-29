@@ -37,15 +37,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
-TOOL = SRC / "private_dot_local" / "bin" / "executable_sops-key-loader"
-ZSHRC = SRC / "dot_zshrc.tmpl"
+TOOL = SRC / source_path("private_dot_local") / "bin" / "executable_sops-key-loader"
+ZSHRC = SRC / source_path("dot_zshrc.tmpl")
 LOADER_FILES = (
-    "private_dot_local/bin/executable_sops-key-loader",
-    "dot_config/systemd/user/sops-key-loader.service",
-    "dot_config/systemd/user/default.target.wants/symlink_sops-key-loader.service",
+    source_path("private_dot_local/bin/executable_sops-key-loader"),
+    source_path("dot_config/systemd/user/sops-key-loader.service"),
+    source_path("dot_config/systemd/user/default.target.wants/symlink_sops-key-loader.service"),
 )
 LOADER_TARGETS = (
     ".local/bin/sops-key-loader",

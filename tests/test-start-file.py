@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 CHEZMOI = shutil.which("chezmoi")
@@ -71,7 +72,7 @@ def render(tmp, data):
     return done.stdout
 
 
-TARGET = ROOT / "dot_claude" / "CLAUDE.md.tmpl"
+TARGET = ROOT / source_path("dot_claude") / "CLAUDE.md.tmpl"
 MARKER = "<!-- dotfiles-base: ~/.claude/CLAUDE.md -->\n"
 
 
@@ -189,9 +190,9 @@ def test_the_target_holds_no_other_text():
 
 
 def test_nothing_imports_the_retired_standards_or_the_tool_lists():
-    assert not (ROOT / "dot_claude" / "standards").exists()
+    assert not (ROOT / source_path("dot_claude") / "standards").exists()
     import_line = re.compile(r"^@.*$", re.M)
-    for text in (TARGET.read_text(), (ROOT / ".chezmoitemplates" / "claude-start-file.md").read_text()):
+    for text in (TARGET.read_text(), (ROOT / source_path(".chezmoitemplates") / "claude-start-file.md").read_text()):
         for found in import_line.findall(text):
             assert found.endswith(".dotlocal/claude/CLAUDE.md"), found
 
@@ -246,7 +247,7 @@ def test_the_start_file_fits_its_limit(tmp_path):
 def regenerate(tmp, data):
     base = {"domain": '"personal"', "overlayRepo": '""', "dpi": '"120"'}
     done = chezmoi(tmp, base | data, "execute-template", "--init", "--no-tty",
-                   stdin=(ROOT / ".chezmoi.toml.tmpl").read_text())
+                   stdin=(ROOT / source_path(".chezmoi.toml.tmpl")).read_text())
     assert done.returncode == 0, done.stderr
     return [line.strip() for line in done.stdout.splitlines()]
 

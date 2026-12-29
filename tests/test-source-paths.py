@@ -29,23 +29,6 @@ OWN = ("test-source-paths.py", "source_dir.py", "apply-suites.py")
 LANDS = re.compile(r"(?!\.chezmoiroot\b)(?:(?:dot|private|run|symlink|modify|create|exact|readonly|encrypted|empty|"
                    r"remove)_|\.chezmoi)[^/]*")
 
-# Suites not yet changed to the one name: each lot of that change takes its lines out.
-NOT_YET = (
-    "seam_probe_lib.py", "test-named-commits.py", "test-no-new-shell.py", "test-overlay-checks.py",
-    "test-pre-commit-rebuild.py", "test-pre-commit-sandbox-sync.py", "test-prose-lint.py",
-    "test-register-clean-start.py", "test-register-json.py", "test-register-lint-new-form.py",
-    "test-register-lint-parts.py", "test-register-new-form.py", "test-register-roll-history.py",
-    "test-register-standard-pages.py", "test-repo-read.py", "test-sandbox-grants-wide-glob.py",
-    "test-sandbox-grants.py", "test-sandbox-lock-sockets.py", "test-sandbox-lock.py", "test-sandbox-route-scan.py",
-    "test-scratch-expiring.py", "test-seam-probe-classify.py", "test-settings-shapes.py",
-    "test-skill-page-check.py", "test-sops-key-loader.py", "test-source-copy.py", "test-start-file.py",
-    "test-start-rows.py", "test-start-user-timers.py", "test-statusline-context-window.py", "test-suite-map.py",
-    "test-terminal-clipboard.py", "test-tuicr-config.py", "test-typo-lint.py", "test-update-refusal.py",
-    "test-verify-task-io.py", "test-work-forms.py", "test-worktree-cap.py", "test-worktree-removable.py",
-    "test-worktrees-subvolume.py", "test-writing-lint.py", "test-writing-standard-vale.py",
-    "test-wt-bootstrap-husky.py", "test-wt-bootstrap-registry-env.py", "test-zshrc-omz-cache.py",
-)
-
 # Why a path is typed: it is not this checkout's.
 MADE_UP = "written into the suite's own made-up repository"
 NAME = "a file's own name, compared as a name: moving the folder does not change it"
@@ -293,7 +276,7 @@ def main():
             bad.append("%s was refused: %s" % (name, findings(name, text, names)))
     used = set()
     for suite in sorted((ROOT / "tests").iterdir()):
-        if suite.suffix not in (".py", ".sh") or suite.name in OWN + NOT_YET:
+        if suite.suffix not in (".py", ".sh") or suite.name in OWN:
             continue
         for line, path in findings(suite.name, suite.read_text(encoding="utf-8"), names):
             if path in EXCEPTIONS.get(suite.name, {}):
@@ -304,7 +287,7 @@ def main():
                    else '"$root/${%s}%s" after %s=$(python3 "$root/tests/source_dir.py"%s)' % (var, path, var, arg))
             bad.append("tests/%s:%d types %s: write %s" % (suite.name, line, path, how))
     bad += ["EXCEPTIONS lists %s for %s, which types it no more: drop the line" % (p, s)
-            for s, paths in EXCEPTIONS.items() for p in paths if s not in NOT_YET and (s, p) not in used]
+            for s, paths in EXCEPTIONS.items() for p in paths if (s, p) not in used]
     for line in bad:
         print("FAIL: " + line)
     print("%d finding(s)" % len(bad))

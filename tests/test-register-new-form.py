@@ -28,10 +28,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-REG = os.environ.get("REGISTER_BIN", str(HERE.parent / "private_dot_local/bin/executable_register"))
-LINT = HERE.parent / "private_dot_local" / "bin" / "executable_register-lint"
+REG = os.environ.get("REGISTER_BIN", str(HERE.parent / source_path("private_dot_local/bin/executable_register")))
+LINT = HERE.parent / source_path("private_dot_local") / "bin" / "executable_register-lint"
 
 
 def reg(root, *args, now="2026-12-17T09:05"):

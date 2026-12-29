@@ -19,9 +19,10 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_verify-task-io"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_verify-task-io"
 
 
 def _load():

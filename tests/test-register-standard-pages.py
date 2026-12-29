@@ -21,9 +21,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-SKILL = ROOT / "dot_claude" / "skills" / "register-standard"
+SKILL = ROOT / source_path("dot_claude") / "skills" / "register-standard"
 
 PAGE_CAP = 14000
 DESCRIPTION_CAP = 1000

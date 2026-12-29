@@ -31,10 +31,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from source_copy import chezmoi_source  # noqa: E402
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-GHOSTTY = ROOT / "dot_config/ghostty/config.tmpl"
-CONF = ROOT / "dot_tmux.conf"
+GHOSTTY = ROOT / source_path("dot_config/ghostty/config.tmpl")
+CONF = ROOT / source_path("dot_tmux.conf")
 TMUX = shutil.which("tmux")
 TEXT = "alpha-beta-gamma"
 needs_tmux = pytest.mark.skipif(TMUX is None, reason="tmux not installed")

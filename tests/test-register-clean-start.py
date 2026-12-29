@@ -48,11 +48,12 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-REG = os.environ.get("REGISTER_BIN", str(HERE.parent / "private_dot_local/bin/executable_register"))
-LINT = HERE.parent / "private_dot_local" / "bin" / "executable_register-lint"
-REFS = HERE.parent / "dot_claude" / "skills" / "register-standard" / "references"
+REG = os.environ.get("REGISTER_BIN", str(HERE.parent / source_path("private_dot_local/bin/executable_register")))
+LINT = HERE.parent / source_path("private_dot_local") / "bin" / "executable_register-lint"
+REFS = HERE.parent / source_path("dot_claude") / "skills" / "register-standard" / "references"
 INIT = "docs/initiatives/ABC-0001-alpha"
 TAG = "register-old-form"
 
@@ -1350,7 +1351,7 @@ def test_read6_exit_0_with_no_output_stops_the_run(tmp_path):
 
 
 def test_read2_tooling_reference_names_clean_start():
-    ref = (HERE.parent / "dot_claude" / "tooling-reference.md").read_text()
+    ref = (HERE.parent / source_path("dot_claude") / "tooling-reference.md").read_text()
     entry = next(l for l in ref.splitlines() if l.startswith("`register` ("))
     assert "clean-start" in entry and "its one writing verb" not in entry
 

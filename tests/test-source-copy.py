@@ -31,6 +31,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_copy  # noqa: E402
+from source_dir import source_path  # noqa: E402
 
 CHEZMOI = shutil.which("chezmoi")
 PLUGIN = Path(__file__).resolve().parent.parent / "tools" / "nx" / "suites.js"
@@ -243,7 +244,7 @@ def test_the_placeholder_names_are_lands():
     """The copy leaves out what land passes as a placeholder, so the two lists must not drift."""
     import importlib.machinery
     import importlib.util
-    path = Path(__file__).resolve().parent.parent / "private_dot_local" / "bin" / "executable_land"
+    path = Path(__file__).resolve().parent.parent / source_path("private_dot_local") / "bin" / "executable_land"
     loader = importlib.machinery.SourceFileLoader("land_names", str(path))
     land = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(land)

@@ -44,6 +44,7 @@ from pathlib import Path
 import pytest
 
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -95,7 +96,7 @@ def render_zshrc(tmp: Path, os_name: str) -> str:
     out = subprocess.run([CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT, __file__)),
                           "--refresh-externals=never", "--persistent-state", str(tmp / "state.db"),
                           "--override-data", '{"chezmoi":{"os":"%s"}}' % os_name, "execute-template"],
-                         input=(ROOT / "dot_zshrc.tmpl").read_text(), capture_output=True, text=True,
+                         input=(ROOT / source_path("dot_zshrc.tmpl")).read_text(), capture_output=True, text=True,
                          timeout=60)
     assert out.returncode == 0, out.stderr
     return out.stdout

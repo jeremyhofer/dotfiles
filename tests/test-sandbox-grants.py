@@ -69,13 +69,14 @@ from unittest import mock
 import pytest
 
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
-DATA = REPO / ".chezmoidata" / "sandbox-grants.toml"
-TOOL = REPO / "private_dot_local" / "bin" / "executable_sandbox-grants"
-BIN = REPO / "private_dot_local" / "bin"
-JSON_TMPL = REPO / "private_dot_local" / "share" / "dotfiles" / "sandbox-grants.json.tmpl"
-DIRS_TMPL = REPO / "run_after_create-sandbox-grant-dirs.sh.tmpl"
+DATA = REPO / source_path(".chezmoidata") / "sandbox-grants.toml"
+TOOL = REPO / source_path("private_dot_local") / "bin" / "executable_sandbox-grants"
+BIN = REPO / source_path("private_dot_local") / "bin"
+JSON_TMPL = REPO / source_path("private_dot_local") / "share" / "dotfiles" / "sandbox-grants.json.tmpl"
+DIRS_TMPL = REPO / source_path("run_after_create-sandbox-grant-dirs.sh.tmpl")
 ARRAYS = {"write": ("filesystem", "allowWrite"), "command": ("excludedCommands",),
           "host": ("network", "allowedDomains")}
 needs_chezmoi = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
@@ -923,7 +924,7 @@ def test_the_not_read_lists_name_the_keys_that_run_a_command_outside_the_sandbox
 # --- the texts that describe the check -------------------------------------------------------------------
 
 def test_the_tooling_reference_gives_the_exit_status_as_the_tool_does():
-    line = next(x for x in (REPO / "dot_claude" / "tooling-reference.md").read_text().splitlines() if x.startswith("`sandbox-grants`"))
+    line = next(x for x in (REPO / source_path("dot_claude") / "tooling-reference.md").read_text().splitlines() if x.startswith("`sandbox-grants`"))
     assert "exit 0 clean" not in line, line
     assert "exit 0 nothing to report in what it reads" in line, line
 
@@ -1649,8 +1650,8 @@ def test_the_texts_read_settings_as_a_copy_of_the_user_settings_and_say_the_comp
     assert "it may name a seat's launch file instead" not in helptext, helptext
     for where, text in (("--help", helptext),
                         ("doc", flat((REPO / "docs" / "reference" / "sandbox-grants.md").read_text())),
-                        ("skill", flat((REPO / "dot_claude" / "skills" / "sandbox-grants" / "SKILL.md").read_text())),
-                        ("tooling-reference", flat((REPO / "dot_claude" / "tooling-reference.md").read_text()))):
+                        ("skill", flat((REPO / source_path("dot_claude") / "skills" / "sandbox-grants" / "SKILL.md").read_text())),
+                        ("tooling-reference", flat((REPO / source_path("dot_claude") / "tooling-reference.md").read_text()))):
         assert "composed launch settings" in text, where
         for stale in ("does not read them", "which this check does not read", "a seat's composed launch settings (passed",
                       "composed launch settings (fleet-canonicals compose_settings, passed", "so it cannot see that case"):
@@ -1935,8 +1936,8 @@ def test_a_launch_folder_is_relative_to_devel_in_home_when_fleet_root_is_unset(t
 def round_six_texts():
     return {"--help": flat(subprocess.run([sys.executable, str(TOOL), "--help"], capture_output=True, text=True).stdout),
             "doc": flat((REPO / "docs" / "reference" / "sandbox-grants.md").read_text()),
-            "skill": flat((REPO / "dot_claude" / "skills" / "sandbox-grants" / "SKILL.md").read_text()),
-            "tooling-reference": next(x for x in (REPO / "dot_claude" / "tooling-reference.md").read_text().splitlines()
+            "skill": flat((REPO / source_path("dot_claude") / "skills" / "sandbox-grants" / "SKILL.md").read_text()),
+            "tooling-reference": next(x for x in (REPO / source_path("dot_claude") / "tooling-reference.md").read_text().splitlines()
                                       if x.startswith("`sandbox-grants`"))}
 
 
@@ -2113,8 +2114,8 @@ def test_a_placeholder_git_entry_does_not_stop_the_walk_to_the_root_above(tmp_pa
 # tool's LIMITS holds one line for each class held for a later round.
 def fix_four_texts():
     return {"--help": flat(subprocess.run([sys.executable, str(TOOL), "--help"], capture_output=True, text=True).stdout),
-            "skill": flat((REPO / "dot_claude" / "skills" / "sandbox-grants" / "SKILL.md").read_text()),
-            "tooling-reference": next(x for x in (REPO / "dot_claude" / "tooling-reference.md").read_text().splitlines()
+            "skill": flat((REPO / source_path("dot_claude") / "skills" / "sandbox-grants" / "SKILL.md").read_text()),
+            "tooling-reference": next(x for x in (REPO / source_path("dot_claude") / "tooling-reference.md").read_text().splitlines()
                                       if x.startswith("`sandbox-grants`")),
             "doc": flat((REPO / "docs" / "reference" / "sandbox-grants.md").read_text())}
 
@@ -3142,8 +3143,8 @@ def test_a_list_that_cannot_be_read_stops_the_check_before_any_walk(tmp_path, ho
 
 def test_the_texts_name_the_file_of_folders_not_checked():
     for doc in ("docs/reference/private-layer.md", "docs/reference/sandbox-grants.md",
-                "dot_claude/tooling-reference.md", "dot_claude/skills/sandbox-grants/SKILL.md",
-                "private_dot_local/bin/executable_sandbox-grants"):
+                source_path("dot_claude/tooling-reference.md"), source_path("dot_claude/skills/sandbox-grants/SKILL.md"),
+                source_path("private_dot_local/bin/executable_sandbox-grants")):
         assert "~/.dotlocal/sandbox-grants/skip" in (REPO / doc).read_text(), doc
 
 

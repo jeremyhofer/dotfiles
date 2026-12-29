@@ -23,6 +23,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from source_dir import source_path  # noqa: E402
 
 # Git's own variables, which a hook sets, would point every command below at another repository.
 for name in [n for n in os.environ if n.startswith("GIT_")]:
@@ -38,9 +39,9 @@ NOT_COMMITS = {
     "4b825dc642cb6eb9a060e54bf8d69288fbee4904": "git's id for an empty folder",
 }
 # Files whose ids are other projects' commits: a lock file, and a generated list with its source's version.
-ELSEWHERE = {"dot_config/nvim/lazy-lock.json", "dot_config/writing-standard/styles/Writing/UsSpelling.yml"}
+ELSEWHERE = {source_path("dot_config/nvim/lazy-lock.json"), source_path("dot_config/writing-standard/styles/Writing/UsSpelling.yml")}
 # The one kind of line in PINS that names another project's commit: rule 2 leaves out its id, and rule 1 holds.
-PINS, PIN = ".chezmoidata.yaml", re.compile(r' {4}commit: "[0-9a-f]{40}"')
+PINS, PIN = source_path(".chezmoidata.yaml"), re.compile(r' {4}commit: "[0-9a-f]{40}"')
 ID = re.compile(r"(?<![0-9A-Za-z_#-])[0-9a-f]{7,40}(?![0-9A-Za-z_-])")
 
 

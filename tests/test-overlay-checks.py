@@ -30,12 +30,13 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 import source_copy  # noqa: E402
+from source_dir import source_path  # noqa: E402
 
 MARK = "FIXME(overlay-doctor)"
 FRAGMENT = "dot_dotlocal/claude/executable_settings-declared"
 MARKERS = "dot_dotlocal/git-leak-markers"
 SENSITIVE = "dot_dotlocal/git-leak-sensitive"
-MERGE = "dot_claude/modify_settings.json.tmpl"
+MERGE = source_path("dot_claude/modify_settings.json.tmpl")
 CHECKS = ("leak-patterns", "settings-merge", "login-files", "sending-and-running")
 KEYS = (("permissions", "deny"), ("sandbox", "filesystem", "denyRead"))
 

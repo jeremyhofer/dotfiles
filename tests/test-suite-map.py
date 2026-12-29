@@ -23,11 +23,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL = ROOT / "private_dot_local/bin/executable_suite-map"
+TOOL = ROOT / source_path("private_dot_local/bin/executable_suite-map")
 PARSER = ROOT / "tools/nx/suites.js"
-TEMPLATE = ROOT / "private_dot_local/libexec/dotfiles/suites.cjs.tmpl"
+TEMPLATE = ROOT / source_path("private_dot_local/libexec/dotfiles/suites.cjs.tmpl")
 
 MAP = """\
 core core.sh

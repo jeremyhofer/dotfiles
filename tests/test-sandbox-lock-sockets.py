@@ -42,9 +42,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from source_dir import source_path  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
-FRAGMENT = REPO / ".chezmoitemplates" / "sandbox-lock.linux"
+FRAGMENT = REPO / source_path(".chezmoitemplates") / "sandbox-lock.linux"
 # The lock's folders under /run; every other line of the list under /run is a socket.
 FOLDERS = ("/run/ssh-unix-local", "/run/dbus", "/run/systemd/report", "/run/systemd/resolve.hook")
 # The listed paths that are links, and what each points at.
@@ -349,7 +350,7 @@ def test_the_sockets_are_those_of_the_deployed_list(tmp_path):
     conf.write_text("[data]\n")
     p = subprocess.run(["chezmoi", "--config", str(conf), "--persistent-state", str(tmp_path / "state.boltdb"),
                         "--source", str(source), "--destination", str(tmp_path / "dest"), "execute-template"],
-                       input=(REPO / "private_dot_local" / "share" / "dotfiles" / "sandbox-lock.json.tmpl").read_text(),
+                       input=(REPO / source_path("private_dot_local") / "share" / "dotfiles" / "sandbox-lock.json.tmpl").read_text(),
                        capture_output=True, text=True)
     assert p.returncode == 0, p.stderr
     entries = json.loads(p.stdout)["entries"]

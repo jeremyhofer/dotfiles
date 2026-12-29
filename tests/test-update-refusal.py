@@ -35,6 +35,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 CHEZMOI = shutil.which("chezmoi")
@@ -61,7 +62,7 @@ def render(template_path: Path, tmp: Path) -> str:
 @pytest.fixture(scope="module")
 def rendered(tmp_path_factory) -> str:
     """The base's config, from the checkout's template."""
-    return render(ROOT / ".chezmoi.toml.tmpl", tmp_path_factory.mktemp("render"))
+    return render(ROOT / source_path(".chezmoi.toml.tmpl"), tmp_path_factory.mktemp("render"))
 
 
 @pytest.fixture(scope="module")

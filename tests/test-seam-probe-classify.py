@@ -20,9 +20,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-CLASSIFY = HERE.parent / "private_dot_local/share/seam-probe/suites/session-lifecycle/classify.py"
+CLASSIFY = HERE.parent / source_path("private_dot_local/share/seam-probe/suites/session-lifecycle/classify.py")
 _spec = importlib.util.spec_from_file_location("classify", CLASSIFY)
 classify = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(classify)

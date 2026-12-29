@@ -20,8 +20,9 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
-CONFIG = Path(__file__).resolve().parent.parent / "dot_config" / "tuicr" / "config.toml"
+CONFIG = Path(__file__).resolve().parent.parent / source_path("dot_config") / "tuicr" / "config.toml"
 TYPE_FIELDS = {"id", "label", "definition", "color"}
 FORGE_KEYS = {"comment_type_prefix"}
 

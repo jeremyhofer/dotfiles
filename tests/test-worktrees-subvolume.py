@@ -49,11 +49,12 @@ from pathlib import Path
 import pytest
 
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-TOOL = ROOT / "private_dot_local" / "bin" / "executable_worktrees-subvolume"
-WT_TEMPLATE = ROOT / "dot_config" / "worktrunk" / "base.toml.tmpl"
+TOOL = ROOT / source_path("private_dot_local") / "bin" / "executable_worktrees-subvolume"
+WT_TEMPLATE = ROOT / source_path("dot_config") / "worktrunk" / "base.toml.tmpl"
 
 # The suites' runner points git at this file already; a direct run needs it too, so the machine's own
 # commit hooks and signing never reach a throwaway repository.

@@ -27,9 +27,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TEMPLATE = ROOT / "dot_claude" / "modify_settings.json.tmpl"
+TEMPLATE = ROOT / source_path("dot_claude") / "modify_settings.json.tmpl"
 CHEZMOI = shutil.which("chezmoi")
 
 pytestmark = pytest.mark.skipif(CHEZMOI is None or shutil.which("jq") is None, reason="needs chezmoi and jq")

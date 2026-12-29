@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 sys.dont_write_bytecode = True      # loading the tool must leave no cache beside it
 ROOT = Path(__file__).resolve().parent.parent
@@ -78,7 +79,7 @@ def test_this_checkout_is_within_its_limits():
     status, found, err = check(ROOT)
     assert (status, found, err) == (0, [], "")
     # A pass that read no page would say the same.
-    skills = sorted((ROOT / "dot_claude" / "skills").glob("*/SKILL.md"))
+    skills = sorted((ROOT / source_path("dot_claude") / "skills").glob("*/SKILL.md"))
     assert skills
     loader = importlib.machinery.SourceFileLoader("skill_page_check", str(TOOL))
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("skill_page_check", loader))

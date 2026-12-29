@@ -17,9 +17,10 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
-TOOL = REPO / "private_dot_local" / "bin" / "executable_sandbox-grants"
+TOOL = REPO / source_path("private_dot_local") / "bin" / "executable_sandbox-grants"
 BOUND = 15  # seconds; the capped walk takes well under one on a laptop, the uncapped one about a minute
 
 

@@ -52,16 +52,17 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
-TOOL = REPO / "private_dot_local" / "bin" / "executable_sandbox-lock"
-MODIFY = REPO / "dot_claude" / "modify_settings.json.tmpl"
-JSON_TMPL = REPO / "private_dot_local" / "share" / "dotfiles" / "sandbox-lock.json.tmpl"
-DIRS_TMPL = REPO / "run_after_create-sandbox-deny-dirs.sh.tmpl"
-AFTER_TMPL = REPO / "run_onchange_after_announce-sandbox-lock.sh.tmpl"
-LINUX_FRAGMENT = REPO / ".chezmoitemplates" / "sandbox-lock.linux"
-DARWIN_FRAGMENT = REPO / ".chezmoitemplates" / "sandbox-lock.darwin"
-GRANTS = REPO / ".chezmoidata" / "sandbox-grants.toml"
+TOOL = REPO / source_path("private_dot_local") / "bin" / "executable_sandbox-lock"
+MODIFY = REPO / source_path("dot_claude") / "modify_settings.json.tmpl"
+JSON_TMPL = REPO / source_path("private_dot_local") / "share" / "dotfiles" / "sandbox-lock.json.tmpl"
+DIRS_TMPL = REPO / source_path("run_after_create-sandbox-deny-dirs.sh.tmpl")
+AFTER_TMPL = REPO / source_path("run_onchange_after_announce-sandbox-lock.sh.tmpl")
+LINUX_FRAGMENT = REPO / source_path(".chezmoitemplates") / "sandbox-lock.linux"
+DARWIN_FRAGMENT = REPO / source_path(".chezmoitemplates") / "sandbox-lock.darwin"
+GRANTS = REPO / source_path(".chezmoidata") / "sandbox-grants.toml"
 needs_chezmoi = pytest.mark.skipif(shutil.which("chezmoi") is None or shutil.which("jq") is None,
                                    reason="chezmoi or jq not installed")
 needs_linux = pytest.mark.skipif(sys.platform != "linux", reason="the lock is Linux only")
@@ -562,7 +563,7 @@ def test_the_deny_rules_render_on_macos_too_but_no_entry_does(tmp_path):
 
 @needs_chezmoi
 def test_the_darwin_fragment_is_empty_and_the_deployed_copy_lists_nothing_there(tmp_path):
-    assert render(tmp_path, REPO / ".chezmoitemplates" / "sandbox-lock.darwin", os_name="darwin").strip() == ""
+    assert render(tmp_path, REPO / source_path(".chezmoitemplates") / "sandbox-lock.darwin", os_name="darwin").strip() == ""
     assert json.loads(render(tmp_path, JSON_TMPL, os_name="darwin"))["entries"] == []
 
 
@@ -855,23 +856,23 @@ def test_the_after_script_is_keyed_on_the_fragment_and_empty_on_macos(tmp_path):
 @needs_chezmoi
 @needs_linux
 def test_tmux_tmpdir_is_the_runtime_directory_in_the_shell_and_the_session_environment(tmp_path):
-    zshenv = render(tmp_path, REPO / "dot_zshenv.tmpl")
+    zshenv = render(tmp_path, REPO / source_path("dot_zshenv.tmpl"))
     assert 'export TMUX_TMPDIR="${XDG_RUNTIME_DIR}"' in zshenv, "zshenv"
-    conf = render(tmp_path, REPO / "dot_config" / "environment.d" / "session-env.conf.tmpl")
+    conf = render(tmp_path, REPO / source_path("dot_config") / "environment.d" / "session-env.conf.tmpl")
     assert "TMUX_TMPDIR=${XDG_RUNTIME_DIR}" in conf.splitlines(), "environment.d"
 
 
 # --- the skill names the log tool ---------------------------------------------------------------------
 
 def test_fault_isolation_names_the_log_tool_not_systemctl_at_its_host_rung():
-    text = (REPO / "dot_claude" / "skills" / "fault-isolation" / "SKILL.md").read_text()
+    text = (REPO / source_path("dot_claude") / "skills" / "fault-isolation" / "SKILL.md").read_text()
     row = next(l for l in text.splitlines() if l.startswith("| 2 | **Host**"))
     assert "machine-log" in row and "systemctl" not in row, row
     assert "a session without `machine-log` asks a seat that holds it, through the coordinator" in row, row
 
 
 def test_every_hint_that_named_systemctl_user_names_machine_log_now():
-    bin_ = REPO / "private_dot_local" / "bin"
+    bin_ = REPO / source_path("private_dot_local") / "bin"
     for name in ("fleet-canonicals", "fleet-canonicals-queue", "ntfy-inbox"):
         text = (bin_ / ("executable_" + name)).read_text()
         for line in text.splitlines():

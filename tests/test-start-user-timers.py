@@ -21,11 +21,12 @@ from pathlib import Path
 import pytest
 
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-SCRIPT = ROOT / "run_onchange_after_start-user-timers.sh.tmpl"
-WANTS = ROOT / "dot_config" / "systemd" / "user" / "timers.target.wants"
+SCRIPT = ROOT / source_path("run_onchange_after_start-user-timers.sh.tmpl")
+WANTS = ROOT / source_path("dot_config") / "systemd" / "user" / "timers.target.wants"
 CHEZMOI = shutil.which("chezmoi")
 needs_chezmoi = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
 
@@ -129,7 +130,7 @@ def test_every_retired_timer_is_unlinked_and_removed_by_chezmoiremove():
     retired = stopped
     linked = {p.name.removeprefix("symlink_") for p in WANTS.iterdir()}
     assert not retired & linked, f"retired but still linked: {sorted(retired & linked)}"
-    removed = (ROOT / ".chezmoiremove").read_text().splitlines()
+    removed = (ROOT / source_path(".chezmoiremove")).read_text().splitlines()
     for timer in retired:
         for target in (f".config/systemd/user/{timer}",
                        f".config/systemd/user/timers.target.wants/{timer}"):

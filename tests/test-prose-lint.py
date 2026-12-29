@@ -27,10 +27,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 TOOL = Path(os.environ.get("PROSE_LINT_TOOL")
-            or HERE.parent / "private_dot_local" / "bin" / "executable_prose-lint")
+            or HERE.parent / source_path("private_dot_local") / "bin" / "executable_prose-lint")
 
 
 def load_tool():

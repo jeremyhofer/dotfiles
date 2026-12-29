@@ -22,9 +22,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL = ROOT / "private_dot_local/bin/executable_wt-bootstrap"
+TOOL = ROOT / source_path("private_dot_local/bin/executable_wt-bootstrap")
 MISE = shutil.which("mise")
 SYSTEM_PATH = "/usr/bin:/bin"
 

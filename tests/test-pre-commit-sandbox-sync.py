@@ -18,8 +18,9 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
-TOOL = Path(__file__).resolve().parent.parent / "private_dot_local/bin/executable_pre-commit-sandbox-sync"
+TOOL = Path(__file__).resolve().parent.parent / source_path("private_dot_local/bin/executable_pre-commit-sandbox-sync")
 URL = "https://example.com/hooks"
 
 

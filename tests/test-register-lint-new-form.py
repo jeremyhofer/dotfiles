@@ -13,11 +13,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-TOOL = ROOT / "private_dot_local" / "bin" / "executable_register-lint"
-REFS = ROOT / "dot_claude" / "skills" / "register-standard" / "references"
+TOOL = ROOT / source_path("private_dot_local") / "bin" / "executable_register-lint"
+REFS = ROOT / source_path("dot_claude") / "skills" / "register-standard" / "references"
 NEW_FORM = (REFS / "new-form.md").read_text()
 STANDARD = (REFS.parent / "SKILL.md").read_text()
 CLEAN_START = (REFS / "clean-start.md").read_text()

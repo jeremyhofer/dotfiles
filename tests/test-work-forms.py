@@ -20,11 +20,12 @@ import pathlib
 import re
 import sys
 import unittest
+from source_dir import source_path  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-LIST = ROOT / "dot_config/handing-over-work/forms.json"
-PAGE = ROOT / "dot_claude/skills/handing-over-work/SKILL.md"
-AGENTS = ROOT / "dot_claude/agents"
+LIST = ROOT / source_path("dot_config/handing-over-work/forms.json")
+PAGE = ROOT / source_path("dot_claude/skills/handing-over-work/SKILL.md")
+AGENTS = ROOT / source_path("dot_claude/agents")
 CHECKS = PAGE.parent / "references/checks.md"
 # What each agent hands back: a form, and how many of its parts. The answer to a question is a
 # report's first two parts.
