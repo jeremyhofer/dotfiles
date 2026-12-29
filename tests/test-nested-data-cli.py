@@ -115,6 +115,30 @@ def plain(src: Path, name: str) -> Path:
     return d
 
 
+SYSTEM_PYTHON = "/usr/bin/python3"
+
+
+@pytest.mark.skipif(not os.access(SYSTEM_PYTHON, os.X_OK), reason="no " + SYSTEM_PYTHON)
+def test_the_systems_own_python_gives_the_same_result(src: Path) -> None:
+    """The page that leads a machine through an update starts this command with the python3 on PATH. On a Mac
+    that is Python 3.9, and every other case here runs under the suite's own, newer one."""
+    def with_system() -> tuple:
+        r = subprocess.run([SYSTEM_PYTHON, "-I", str(TOOL), "nested-data", str(src)], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=DEADLINE)
+        return r.returncode, r.stdout, r.stderr
+
+    def with_this() -> tuple:
+        r = nested_raw(src)
+        return r.returncode, r.stdout, r.stderr
+
+    assert with_system() == with_this() and with_system()[:2] == (0, ""), with_system()
+    wt = plain(src, "old")
+    (wt / ".chezmoidata" / "grants.yaml").write_text("grants: [a]\n")
+    (src / "nested" / "link").symlink_to(wt)
+    assert with_system() == with_this(), with_system()
+    assert with_system()[0] == 1 and "nested/old/.chezmoidata/grants.yaml" in with_system()[1]
+
+
 def test_a_differing_nested_file_is_printed_and_exits_1(src: Path) -> None:
     wt = plain(src, "old")
     (wt / ".chezmoidata" / "grants.yaml").write_text("grants: [a]\n")
