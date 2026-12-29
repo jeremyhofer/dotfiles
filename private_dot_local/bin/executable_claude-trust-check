@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"exec" "python3" "$0" "$@"
+#!/usr/bin/python3 -I
+"exec" "/usr/bin/python3" "-I" "$0" "$@"
 # claude-trust-check -- which directories agents will run in still need a Claude Code trust click.
 # Python, standard library only, loadable on Python 3.9. Line 2 is a shell launcher, so
 # `sh claude-trust-check` (an older caller) runs the same file. The text `--help` prints is the HELP

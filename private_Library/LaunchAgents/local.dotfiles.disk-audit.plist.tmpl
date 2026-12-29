@@ -17,10 +17,10 @@
   folders (~/Desktop, ~/Documents, ~/Downloads, ~/Library/Mail, Messages, Safari, and the other
   apps' data in ~/Library/Containers and Group Containers), so that it raises no consent dialog.
   PATH is set outright: a LaunchAgent's PATH is launchd's minimal one, and the audit runs git (the
-  fleet's worktrees) and uv (its cache size), which Homebrew provides. python3 is found on that PATH
-  rather than named.
+  fleet's worktrees) and uv (its cache size), which Homebrew provides. The Python is named outright,
+  /usr/bin/python3 -I (the Command Line Tools'): no file in a folder chooses what runs here.
 {{- if get . "miseActive" }}
-  mise's shims come first, so uv and Python resolve per directory as a terminal does.
+  mise's shims come first, so uv resolves per directory as a terminal does.
 {{- end }}
 {{- if get . "miseActive" }}
   MISE_SOPS_ROPS is true where mise is active: an agent gets no SOPS key, and without one mise's
@@ -35,8 +35,8 @@
   <key>Label</key><string>local.dotfiles.disk-audit</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/bin/env</string>
-    <string>python3</string>
+    <string>/usr/bin/python3</string>
+    <string>-I</string>
     <string>{{ .chezmoi.homeDir }}/.local/bin/disk-audit</string>
     <string>record</string>
   </array>

@@ -9,8 +9,11 @@ Run: python3 tests/apply-suites.py run suite-apply-status
  or: uv run --script tests/test-apply-status.py [-k <pattern>]
 
 What is held: `append` writes one tab-separated line (time, host, instance, event, source head with
-`-dirty` or `unknown`, source dir, detail), keeps the file to its newest 1000 lines, and never exits
-non-zero for a write problem (a usage error is exit 2). `status` shows each instance's latest apply
+`-dirty` or `unknown`, source dir, detail, and on `start` and `deployed` the full id of the commit whose
+files are on disk), keeps
+the file to its newest 1000 lines, and never exits non-zero for a write problem (a usage error is
+exit 2). `applied` prints the full id of the commit last applied from a checkout, or says why the
+ledger cannot give one. `status` shows each instance's latest apply
 and flags a start with no end as incomplete, and a source ahead of what was deployed. `wait` polls
 the local ledger, prints events and polls, and exits 0 (both instances deployed), 1 (refused) or 3
 (timeout).
@@ -18,13 +21,18 @@ the local ledger, prints events and polls, and exits 0 (both instances deployed)
 Everything runs against a scratch state directory (XDG_STATE_HOME) and scratch git repositories;
 APPLY_STATUS_NOW fixes the tool's clock where an age is asserted.
 """
+import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import socket
+import struct
 import subprocess
 import sys
 import time
+import zlib
 from pathlib import Path
 
 import pytest
@@ -101,9 +109,49 @@ class Env:
                 f.write("\t".join([t, HOST, inst, ev, head, str(self.tmp / "src"), detail]) + "\n")
 
 
+class Apply:
+    """One `chezmoi apply` as its hooks see it: a process of that name that runs each of them. The real
+    one is never started. It is bash under a link named chezmoi, which runs what it reads."""
+
+    def __init__(self, e):
+        link = e.tmp / "stand-in" / "chezmoi"
+        if not link.is_symlink():
+            link.parent.mkdir()
+            link.symlink_to("/bin/bash")
+        self.proc = subprocess.Popen(
+            [str(link), "--norc", "-c", 'while IFS= read -r line; do eval "$line" 2>&1; echo "rc=$?"; done; exit 0'],
+            env=e.env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def hook(self, src, event, args="chezmoi apply", instance="base", **extra):
+        given = {"CHEZMOI": "1", "CHEZMOI_ARGS": args, **extra}
+        words = ["env", *(f"{k}={v}" for k, v in given.items()), sys.executable, str(TOOL), "append", "--source",
+                 str(src), "--hook", instance, event]
+        self.proc.stdin.write(shlex.join(words) + "\n")
+        self.proc.stdin.flush()
+        said = []
+        while not (line := self.proc.stdout.readline()).startswith("rc="):
+            assert line, said
+            said.append(line)
+        assert (line, said) == ("rc=0\n", [])
+
+    def end(self):
+        self.proc.stdin.close()
+        self.proc.stdout.close()
+        self.proc.wait(timeout=30)
+
+
 @pytest.fixture
 def e(tmp_path):
-    return Env(tmp_path)
+    env = Env(tmp_path)
+    env.applies = []
+    yield env
+    for apply in env.applies:
+        apply.end()
+
+
+def new_apply(e) -> Apply:
+    e.applies.append(Apply(e))
+    return e.applies[-1]
 
 
 def iso(epoch: float) -> str:
@@ -114,13 +162,13 @@ def iso(epoch: float) -> str:
 
 def test_append_writes_one_tab_separated_line(e):
     src = e.repo()
-    out = e.run("append", "--source", str(src), "base", "start")
+    out = e.run("append", "--source", str(src), "base", "post-pass")
     assert (out.returncode, out.stdout, out.stderr) == (0, "", "")
     [line] = e.lines()
     cols = line.split("\t")
     assert len(cols) == 7, line
     assert TIME.match(cols[0])
-    assert cols[1:4] == [HOST, "base", "start"]
+    assert cols[1:4] == [HOST, "base", "post-pass"]
     assert cols[4] == e.head(src)
     assert cols[5] == str(src)
     assert cols[6] == ""
@@ -791,6 +839,389 @@ def test_append_head_overrides_the_head_it_would_read(e):
     src = e.repo()
     e.run("append", "--source", str(src), "--head", "feedbee", "base", "post-pass")
     assert e.lines()[0].split("\t")[4] == "feedbee"
+
+
+# --- applied: the commit an apply deployed, by its full id -------------------------------------------
+
+FULL = "0123456789abcdef0123456789abcdef01234567"
+OTHER_FULL = "0123456fedcba9876543210fedcba9876543210f"   # the same short id as FULL
+
+
+def full_head(e, d: Path) -> str:
+    return subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], env=e.env(), check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def hook(e, src: Path, event: str, args: str = "chezmoi apply") -> None:
+    """A hook of the apply that is going on: a `start` begins one, and so does an event after an end."""
+    if event == "start" or not e.applies or getattr(e.applies[-1], "over", False):
+        new_apply(e)
+    e.applies[-1].hook(src, event, args)
+    e.applies[-1].over = event in ("deployed", "refused")
+
+
+def record(e, event="deployed", instance="base", head=FULL[:7], source=None, commit=FULL):
+    """One ledger line as the tool writes it; commit None is a line from before the column."""
+    e.ledger.parent.mkdir(parents=True, exist_ok=True)
+    cols = ["2026-11-15T10:01:00Z", HOST, instance, event, head, str(source or e.tmp / "src"), "pre: 1 ran, 2 replayed"]
+    with open(e.ledger, "a") as f:
+        f.write("\t".join(cols + ([] if commit is None else [commit])) + "\n")
+
+
+def applied(e, source=None):
+    return e.run("applied", str(source or e.tmp / "src"))
+
+
+def refused(e, *said, source=None):
+    out = applied(e, source)
+    assert (out.returncode, out.stdout) == (1, ""), out.stdout + out.stderr
+    for words in said:
+        assert words in out.stderr, out.stderr
+
+
+def test_a_full_apply_records_the_commits_full_id_and_applied_prints_it(e):
+    src = e.repo()
+    hook(e, src, "start")
+    hook(e, src, "deployed")
+    start, end = [ln.split("\t")[7:] for ln in e.lines()]
+    assert start == [full_head(e, src), start[1]] and end == [full_head(e, src)]
+    out = applied(e, src)
+    assert (out.returncode, out.stdout, out.stderr) == (0, full_head(e, src) + "\n", "")
+
+
+def test_a_repository_with_sha256_ids_is_recorded_too(e):
+    src = e.tmp / "src"
+    subprocess.run(["git", "init", "-q", "--object-format=sha256", str(src)], env=e.env(), check=True)
+    e.repo()
+    hook(e, src, "start")
+    hook(e, src, "deployed")
+    assert len(full_head(e, src)) == 64
+    assert applied(e, src).stdout.strip() == full_head(e, src)
+
+
+# --- the full id stands only for the files on disk -----------------------------------------------------
+#
+# A session can write the whole checkout, .git too. Each case begins with a checkout that holds its commit,
+# changes the files behind git's back, and first shows that git still calls the tree clean.
+
+def g(e, d: Path, *args: str, data: bytes = None) -> str:
+    return subprocess.run(["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                           "commit.gpgsign=false", *args], env=e.env(), check=True, capture_output=True,
+                          input=data).stdout.decode().strip()
+
+
+def full_tree(e) -> Path:
+    """A checkout with every kind of entry that git tracks, but no submodule."""
+    src = e.repo()
+    (src / "sub" / "deep").mkdir(parents=True)
+    (src / "sub" / "deep" / "g").write_text("deep\n")
+    (src / "sub" / "a name\nwith ü").write_text("")
+    (src / "run").write_text("#!/bin/sh\n")
+    (src / "run").chmod(0o755)
+    (src / "link").symlink_to("sub/deep/g")
+    (src / "nowhere").symlink_to("no/such/file")
+    g(e, src, "add", "-A")
+    g(e, src, "commit", "-q", "-m", "two")
+    return src
+
+
+def hidden(e, src: Path, name: str, flag: str = "--assume-unchanged") -> None:
+    g(e, src, "update-index", flag, name)
+
+
+def edited_unseen(flag):
+    def change(e, src):
+        hidden(e, src, "f", flag)
+        (src / "f").write_text("not the commit's\n")
+    return change
+
+
+def forged_index(e, src):
+    """An index that holds the commit's id for f, with the size and times of the file that is there."""
+    (src / "f").write_text("two\n")
+    os.utime(src / "f", (1_600_000_000, 1_600_000_000))
+    st = (src / "f").stat()
+    index = src / ".git" / "index"
+    raw = bytearray(index.read_bytes()[:-20])
+    at = raw.index(b"\0\x01f\0") - 60   # the entry whose flags say a name of one byte: f
+    struct.pack_into(">10I", raw, at, int(st.st_ctime), st.st_ctime_ns % 10**9, int(st.st_mtime), 0,
+                     st.st_dev & 0xFFFFFFFF, st.st_ino & 0xFFFFFFFF, 0o100644, st.st_uid, st.st_gid, st.st_size)
+    index.write_bytes(bytes(raw) + hashlib.sha1(raw).digest())
+
+
+def write_object(src: Path, name: str, kind: str, content: bytes) -> None:
+    """A loose object under a name of the caller's choice."""
+    path = src / ".git" / "objects" / name[:2] / name[2:]
+    path.parent.mkdir(exist_ok=True)
+    path.unlink(missing_ok=True)
+    path.write_bytes(zlib.compress(b"%s %d\0" % (kind.encode(), len(content)) + content))
+
+
+def raw_object(e, src: Path, kind: str, name: str) -> bytes:
+    return subprocess.run(["git", "-C", str(src), "cat-file", kind, name], env=e.env(), check=True,
+                          capture_output=True).stdout
+
+
+def forged_tree(e, src):
+    """The tree of a subfolder: git checks a commit's top tree against its name, and none below it."""
+    name = g(e, src, "rev-parse", "HEAD:sub/deep")
+    (src / "sub" / "deep" / "g").write_text("not the commit's\n")
+    g(e, src, "add", "sub")
+    write_object(src, name, "tree", raw_object(e, src, "tree", g(e, src, "write-tree") + ":sub/deep"))
+
+
+def forged_commit(e, src):
+    name, tree = full_head(e, src), g(e, src, "rev-parse", "HEAD^{tree}")
+    (src / "f").write_text("not the commit's\n")
+    g(e, src, "add", "f")
+    content = raw_object(e, src, "commit", name).replace(tree.encode(), g(e, src, "write-tree").encode())
+    write_object(src, name, "commit", content)
+
+
+# The other changes, each kind of entry and each way to hide one, are test-repo-read.py's (Holds).
+UNSEEN = {"assume-unchanged": edited_unseen("--assume-unchanged"), "skip-worktree": edited_unseen("--skip-worktree"),
+          "forged-index": forged_index, "forged-tree": forged_tree, "forged-commit": forged_commit}
+
+
+@pytest.mark.parametrize("mark", ["start", "deployed"])
+@pytest.mark.parametrize("change", UNSEEN.values(), ids=UNSEEN)
+def test_no_mark_records_a_commit_whose_files_are_not_on_disk(e, change, mark):
+    src = full_tree(e)
+    was = full_head(e, src)
+    if mark == "deployed":
+        hook(e, src, "start")
+        assert e.lines()[0].split("\t")[7] == was, "the control: the files are the commit's"
+    change(e, src)
+    assert (full_head(e, src), e.run("head", str(src)).stdout.strip()) == (was, e.head(src)), \
+        "git calls this tree clean, or the case shows nothing"
+    hook(e, src, mark)
+    assert len(e.lines()[-1].split("\t")) == 7, e.lines()[-1]
+    assert e.lines()[-1].split("\t")[4] == e.head(src), "column 5 stays git's own answer"
+    if mark == "deployed":
+        refused(e, "recorded no full id", "files", source=src)
+
+
+def test_every_kind_of_entry_that_git_tracks_is_compared(e):
+    src = full_tree(e)
+    g(e, src, "gc", "-q")   # the objects in a pack, with deltas, as in a real checkout
+    hook(e, src, "start")
+    hook(e, src, "deployed")
+    assert applied(e, src).stdout.strip() == full_head(e, src)
+
+
+def converted(e, src):
+    (src / ".gitattributes").write_text("f text eol=crlf\n")
+    (src / "f").write_bytes(b"one\r\n")
+    g(e, src, "add", "-A")
+
+
+def submodule(e, src):
+    (src / "module").mkdir()
+    g(e, src, "update-index", "--add", "--cacheinfo", "160000,%s,module" % full_head(e, src))
+
+
+@pytest.mark.parametrize("add", [converted, submodule])
+def test_a_source_with_a_converted_file_or_a_submodule_never_gets_an_id(e, add):
+    src = e.repo()
+    add(e, src)
+    g(e, src, "commit", "-q", "-m", "one that does not compare")
+    hook(e, src, "start")
+    hook(e, src, "deployed")
+    for cols in (line.split("\t") for line in e.lines()):
+        assert len(cols) == 7 and cols[4] == e.head(src), "git calls the tree clean, or the case shows nothing"
+    refused(e, "recorded no full id", source=src)
+
+
+def test_applied_keeps_to_the_apply_when_the_checkout_moves_after_it(e):
+    src = e.repo()
+    hook(e, src, "start")
+    hook(e, src, "deployed")
+    was = full_head(e, src)
+    e.commit(src, "landed later")
+    assert full_head(e, src) != was
+    assert applied(e, src).stdout.strip() == was
+
+
+def test_a_checkout_that_moved_during_the_apply_records_no_full_id(e):
+    src = e.repo()
+    hook(e, src, "start")
+    e.commit(src, "moved")
+    hook(e, src, "deployed")
+    assert len(e.lines()[1].split("\t")) == 7, e.lines()[1]
+    refused(e, "recorded no full id", "an apply from a checkout", source=src)
+
+
+@pytest.mark.parametrize("before", [[], ["start", "deployed"], ["start", "refused"]])
+def test_a_deploy_with_no_start_of_its_own_records_no_full_id(e, before):
+    # Its start was not written, so nothing says which commit the apply began from.
+    src = e.repo()
+    for event in [*before, "deployed"]:
+        hook(e, src, event)
+    assert len(e.lines()[-1].split("\t")) == 7, e.lines()[-1]
+    refused(e, "recorded no full id", source=src)
+
+
+def test_a_start_from_another_source_does_not_vouch_for_a_deploy(e):
+    # The same apply wrote both lines and the commit is the same: only the source differs.
+    src = e.repo()
+    shutil.copytree(src, e.tmp / "elsewhere")
+    apply = new_apply(e)
+    apply.hook(e.tmp / "elsewhere", "start")
+    apply.hook(src, "deployed")
+    assert [len(ln.split("\t")) for ln in e.lines()] == [9, 7]
+    refused(e, "recorded no full id", source=src)
+
+
+def test_a_start_of_the_other_instance_does_not_vouch_for_a_deploy(e):
+    src = e.repo()
+    apply = new_apply(e)
+    apply.hook(src, "start", instance="overlay")
+    apply.hook(src, "deployed")
+    assert [len(ln.split("\t")) for ln in e.lines()] == [9, 7]
+    refused(e, "recorded no full id", source=src)
+
+
+# --- an end uses the start of its own apply -----------------------------------------------------------
+
+def test_two_applies_at_once_each_use_their_own_start(e):
+    """chezmoi holds no lock while a pre hook runs, so the second apply's start can stand between the
+    first one's start and end."""
+    src = e.repo()
+    first, second = new_apply(e), new_apply(e)
+    first.hook(src, "start")
+    e.commit(src, "moved")
+    second.hook(src, "start")
+    first.hook(src, "deployed")
+    refused(e, "recorded no full id", source=src)   # it began from the commit before
+    second.hook(src, "deployed")
+    assert applied(e, src).stdout.strip() == full_head(e, src)
+
+
+def test_an_apply_that_was_broken_off_does_not_cost_the_next_one_its_id(e):
+    src = e.repo()
+    new_apply(e).hook(src, "start")
+    e.applies.pop().end()
+    e.commit(src, "moved")
+    hook(e, src, "start")
+    hook(e, src, "deployed")
+    assert applied(e, src).stdout.strip() == full_head(e, src)
+
+
+def test_a_process_with_the_number_of_an_earlier_apply_is_not_that_apply(e):
+    src = e.repo()
+    apply = new_apply(e)
+    apply.hook(src, "start")
+    cols = e.lines()[0].split("\t")
+    number, born = cols[8].split("/", 1)
+    assert number == str(apply.proc.pid) and born
+    e.ledger.write_text("\t".join([*cols[:8], number + "/1" + born]) + "\n")
+    apply.hook(src, "deployed")
+    refused(e, "recorded no full id", source=src)
+
+
+def test_a_hook_outside_any_apply_brings_no_full_id(e):
+    # The name is one that no process has: this suite may itself run in an apply's hook.
+    src = e.repo()
+    apply = new_apply(e)
+    for event in ("start", "deployed"):
+        apply.hook(src, event, CHEZMOI_EXECUTABLE="/opt/no-such-name")
+    assert [len(ln.split("\t")) for ln in e.lines()] == [8, 7]
+    refused(e, "recorded no full id", source=src)
+
+
+def test_an_apply_of_a_changed_tree_records_no_full_id(e):
+    src = e.repo()
+    (src / "f").write_text("changed\n")
+    hook(e, src, "start")
+    hook(e, src, "deployed")
+    assert [len(ln.split("\t")) for ln in e.lines()] == [7, 7]
+    refused(e, "uncommitted changes", e.head(src) + "-dirty", source=src)
+
+
+def test_a_head_given_by_the_caller_brings_no_full_id(e):
+    src = e.repo()
+    hook(e, src, "start")
+    e.run("append", "--source", str(src), "--head", e.head(src), "base", "deployed")
+    assert len(e.lines()[1].split("\t")) == 7
+
+
+@pytest.mark.parametrize("event", ["targeted", "dry-run", "by-hand", "start", "refused", "post-pass"])
+def test_a_line_that_is_no_whole_apply_after_the_last_deployed_does_not_count(e, event):
+    record(e)
+    record(e, event, commit=OTHER_FULL)
+    assert applied(e).stdout.strip() == FULL
+
+
+def test_a_targeted_apply_after_a_whole_one_leaves_its_commit(e):
+    src = e.repo()
+    hook(e, src, "start")
+    hook(e, src, "deployed")
+    was = full_head(e, src)
+    e.commit(src, "moved")
+    for event in ("start", "deployed"):
+        hook(e, src, event, "chezmoi apply /home/u/.zshrc")
+    assert [ln.split("\t")[3] for ln in e.lines()[2:]] == ["targeted", "targeted"]
+    assert applied(e, src).stdout.strip() == was
+
+
+def test_applied_with_no_record_says_so(e):
+    refused(e, "no apply", str(e.tmp / "src"))
+
+
+@pytest.mark.parametrize("other", [{"instance": "overlay"}, {"source": "/another/checkout"}, {"event": "targeted"}])
+def test_a_record_of_something_else_is_no_record(e, other):
+    record(e, **other)
+    refused(e, "no apply")
+
+
+def test_a_later_record_of_another_source_is_passed_over(e):
+    record(e)
+    record(e, source="/another/checkout", commit=OTHER_FULL)
+    assert applied(e).stdout.strip() == FULL
+
+
+def test_applied_knows_its_checkout_through_a_link(e):
+    src = e.repo()
+    record(e, source=src)
+    (e.tmp / "link").symlink_to(src)
+    assert applied(e, e.tmp / "link").stdout.strip() == FULL
+
+
+@pytest.mark.parametrize("head, said", [("abc1234-dirty", "uncommitted changes"), ("unknown", "unknown")])
+def test_a_last_apply_that_names_no_commit_never_falls_back_to_an_earlier_one(e, head, said):
+    record(e)
+    record(e, head=head)   # whatever its last column claims
+    refused(e, said)
+
+
+@pytest.mark.parametrize("commit", [None, "", FULL[:7], FULL[:39], FULL + "0", FULL.upper(), "main", "-" + FULL[1:]])
+def test_a_line_without_a_full_id_is_refused_naming_the_cure(e, commit):
+    record(e)
+    record(e, commit=commit)
+    refused(e, "recorded no full id", "an apply from a checkout")
+
+
+def test_the_full_id_decides_between_two_commits_with_one_short_id(e):
+    record(e, commit=FULL)
+    record(e, commit=OTHER_FULL)   # the head column is the same
+    assert applied(e).stdout.strip() == OTHER_FULL
+
+
+def test_status_and_wait_read_lines_with_and_without_the_full_id(e):
+    e.repo()
+    for commit in (None, FULL):
+        record(e, "start", commit=commit)
+        record(e, commit=commit)
+        b = status(e)["instances"]["base"]
+        assert (b["state"], b["deployed_head"]) == ("deployed", FULL[:7])
+        assert b["budgets"]["pre"]["ran"] == 1 and b["events"][-1]["detail"] == "pre: 1 ran, 2 replayed"
+    out = e.run("wait", "--since", "2026-11-15T10:00:00Z", "--instances", "base", "--timeout", "1s")
+    assert out.returncode == 0 and FULL not in out.stdout, out.stdout
+
+
+@pytest.mark.parametrize("args", [[], ["a", "b"]])
+def test_applied_takes_one_directory(e, args):
+    assert e.run("applied", *args).returncode == 2
 
 
 # --- agents (macOS only) -----------------------------------------------------------------------------

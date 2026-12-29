@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """fleet-canonicals -- status, bring-up and deduplication for the long-lived named session fleet.
 
 This file is the whole tool, apart from the request queue. It was a bash script, ported to this file

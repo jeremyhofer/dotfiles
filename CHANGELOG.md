@@ -43,6 +43,228 @@ Entries are newest first.
 - The skill's parts on automated checks moved to `dot_claude/skills/handing-over-work/references/checks.md`,
   to keep its page within the size limit.
 
+## 2026-12-28 (`git-lockfile-lint` refuses unread configurations; ACTION for an untracked, unreadable or rule-less one, or a committed link lockfile)
+
+lockfile-lint swallows an error in its own configuration. It then checks nothing and reports success,
+so a changed lockfile went through the hook. A commit that stages a lockfile is now refused (exit 2)
+when the package's configuration:
+
+- is not tracked, or differs between the working tree and the index;
+- is a link that does not lead straight to a file in the repository;
+- stands beside a place cosmiconfig can read its own settings from: a `cosmiconfig` key in
+  `package.json`, `package.yaml` or a `.config/config.*` file;
+- is not loaded, or starts no rule.
+
+A broken `package.json` counts as a configuration. The commit is also refused where lockfile-lint
+loads a configuration that the hook does not see. A commit with no lockfile is judged as before. So
+is a regular lockfile in a package with no configuration, where lockfile-lint loads none. The one
+exception: a `package.json` added with `git add -N` only is refused until it is staged.
+
+- **ACTION** for a repository whose configuration is untracked, cannot be read or starts no rule.
+  A configuration is a `lockfile-lint` key in `package.json`, a `.lockfile-lintrc*` file or a
+  `lockfile-lint.config.*` file. Commit it, mend it, or give it a rule, such as
+  `"validateHttps": true`. A configuration that starts no rule was checking nothing.
+- The hook reads lockfile-lint's debug output, as version 5.1.1 writes it. A version that writes
+  none has its configuration refused.
+- A file that a configuration imports is still read from the working tree.
+- A configuration file whose line endings Git converts is refused. Staging it does not clear that.
+- A package folder whose path holds `%` with a letter, or `%%`, has its configuration refused.
+- **ACTION** for a repository whose lockfile is a committed link: commit a regular file in its
+  place. A staged lockfile that is a link or a submodule is now refused (exit 2). A lockfile that
+  changes from a link to a regular file is now judged. Both reach every repository, with or
+  without a lockfile-lint configuration.
+
+## 2026-12-28 (`hook-launcher` and `git-lockfile-lint` start no mise shim; ACTION for a layer that uses `hook-launcher`, or a machine with no `node` below)
+
+Git starts the hooks in the repository, often outside any sandbox. `hook-launcher` asked the `python3`
+on `PATH` whether it would start. Where that was mise's shim, it read the repository's `mise.toml`,
+which a session can write, and a command in that file ran. The launcher now starts only the tool
+it is given. `git-lockfile-lint` asked that shim for `node`, so it now picks a `node` itself.
+
+- A tool whose first line is `#!/usr/bin/env python3` runs on `/usr/bin/python3 -I`.
+- A tool that asks `env` for any other program is refused with exit 2. So is a tool not given by a
+  full path, and one whose first line names no full path (`#!python3`).
+- The line that named a fix for mise (`mise trust`, `mise install`, the SOPS key) is gone, from the
+  launcher and from `git-lockfile-lint`. Neither asks mise anything.
+- `git-lockfile-lint` no longer takes `node` from `PATH`. It takes the highest release that mise or
+  fnm installed below your home folder. Else it takes `node` from `/opt/homebrew/bin`,
+  `/usr/local/bin` or `/usr/bin`, in that order. That is not always the release your repository
+  declares. lockfile-lint's `PATH` is that folder, `/usr/bin` and `/bin`.
+- Every session's file tools are now denied `~/Library/Application Support/fnm` and `~/.fnm` too,
+  because `git-lockfile-lint` may start a `node` from there. The other release folders were denied before.
+- They are denied `~/.config/git` as well. Git reads `config` there beside `~/.gitconfig`, which was denied
+  before, and a program named in either starts outside the sandbox.
+- **ACTION** where a machine has `node` in none of those places. A commit of a lockfile is refused
+  there. Install `node` for the machine, into `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`.
+  That is the way with nvm, a `mise link`, a moved `MISE_DATA_DIR`, `FNM_DIR` or `XDG_DATA_HOME`,
+  and with neither mise nor fnm. Where mise or fnm keeps its releases in its usual folder,
+  `mise install node@lts` from your home folder, or `fnm install --lts`, works too.
+- A lockfile-lint that breaks, or that reads no file, refuses the commit and says that the lockfile
+  was not judged. A configuration that it cannot load is refused too: see the entry above.
+- **Not covered by `git-lockfile-lint`:**
+  - On a Mac, no rule covers `/opt/homebrew/bin` and `/usr/local/bin`.
+  - A link that a person made to a `node`, or to a folder that holds one, is followed anywhere. Only
+    a link in place of a release's own folder is skipped.
+  - An old or broken mise or fnm release is taken before the machine's own `node`, and can refuse a
+    good commit. Install a newer release, or remove the broken one.
+  - lockfile-lint itself is the repository's code, from its `node_modules`.
+- **Still started by a bare name,** and so looked up on your `PATH`:
+  - `sh` in `dot_gitconfig`;
+  - `git`, `codespell`, `gitleaks`, `grep`, `yq` and other programs inside the guards;
+  - `python3` in the native `pre-commit` hook that `install-test-gate` writes.
+
+  Where `python3` is a mise shim, that native hook still reads the repository's mise file.
+  `run-repo-gates` also puts the repository's `node_modules/.bin` first on `PATH`.
+- `setup/external-pins`, which every apply runs, also starts with `/usr/bin/python3 -I`.
+
+**ACTION** where a hook of your private layer runs a tool through `hook-launcher`: name the tool by
+its full path. Start its first line with a full path, or with `#!/usr/bin/env python3`. A Python tool
+there gets the standard library and what is installed for `/usr/bin/python3`, and cannot import a
+file beside it.
+
+## 2026-12-28 (installed Python tools start with the system's Python; ACTION on Python below 3.11, or with a copied trust script)
+
+The Python tools in `~/.local/bin` and `~/.local/share/git-secret-scan` now start with
+`#!/usr/bin/python3 -I`. Before, each took the first `python3` on `PATH`. Where mise's shims come
+first, that shim reads the mise file of the current folder, and a session can write that file. Five
+keep their old first line for now: `alert-digest`, `claude-message-stamp-hook`,
+`claude-mise-path-hook`, `claude-usage-override` and `claude-writing-hook`.
+
+- A tool run this way no longer gets mise's `[env]` for the folder it starts in, and neither does a
+  program that it starts. A private layer that relied on that sets the variable another way.
+- `-I` also ignores `PYTHONPATH` and the user's own package folder. An `image-bump` descriptor can
+  import the standard library and what is installed for `/usr/bin/python3`.
+- `lint-tasknames` reads TOML, so it hands over to the Python 3.15 that the entry of 2026-12-25 names, where
+  `/usr/bin/python3` is older than 3.11. Without it, a run that reads TOML is refused.
+- On such a Python, `mise-fleet-trust` cannot check `~/.dotlocal/mise/miserc.extra.toml` for valid
+  TOML, and says so.
+- `comment-lint` finds docstrings with its Python's own parser. Where that is older than 3.15 and
+  the 3.15 above is there, it hands over to it. It names each file that it could not parse.
+- `git-lockfile-lint` takes `node` from known folders only: see the entry above.
+- `overlay-doctor --machine` reports the tools' `/usr/bin/python3` apart from the `python3` on
+  `PATH`.
+- `hook-launcher` itself looks up nothing on `PATH`: see the entry above.
+- The macOS LaunchAgents name `/usr/bin/python3 -I`. `launch-count --cost` times that Python.
+
+**ACTION** where `/usr/bin/python3 --version` is older than 3.11 and you run `lint-tasknames`: check
+that `~/.local/share/mise/installs/python/3.15/bin/python3` exists, else run
+`mise install python@3.15` from a terminal.
+
+**ACTION** where your private layer copied
+`overlay-skeleton/opt-in/run_onchange_after_trust-mise-configs.sh.tmpl.example`: change your copy.
+It takes `python3` from `PATH` where `/usr/bin/python3` is missing. Replace its two `py=` lines and
+`exec "$py" "$tool"` with `exec "$tool"`.
+
+## 2026-12-28 (the nightly run tests the commit last applied, never what landed since; it needs git 2.45)
+
+This is for a machine that runs `apply-suites.py nightly`, by the Linux timer or the LaunchAgent.
+
+- The run has no sandbox. It took whatever `main` held, so landed code ran on the machine before any
+  apply. It now takes only the commit of the last whole apply there. An apply that broke off since then
+  leaves that older commit as the one tested.
+- **Still open:** the run uses your uv cache, which a sandboxed session can write. A package planted
+  there would run.
+- `land.branch` in the checkout counts only as a plain branch name. White space around it is refused. So is
+  an ending like `-g1a2b3c4`, which git can read as a commit's short id. Any other value counts as `main`, and
+  the result says that it was refused. A `land.branch` set only in your global git configuration is not
+  read by this run.
+- **Check `git --version` on such a machine.** Below 2.45 the run fails, says so in its alert and tests
+  nothing. An older git ignores a setting that it doesn't know, without a word. Git 2.32 added the one that
+  leaves the user's git configuration out. Git 2.45.0 added the one that refuses a lazy fetch, without which
+  a config in the checkout could start a program in the run.
+- The apply ledger holds that commit. A `start` and a `deployed` line can now have an eighth column, the
+  commit's full id. A `start` can have a ninth, the chezmoi process of its apply, so that two applies at
+  once don't mix. Older lines stay readable. The new `apply-status applied <checkout>` prints the id.
+- The id is recorded only where the files on disk are the commit's. The new `repo-read holds <checkout> <id>`
+  hashes them and trusts neither git's index nor a file time. A submodule, or a file that git converts at
+  checkout, counts as different. A source with one of these never gets an id.
+- A run with no such commit fails, alerts with the reason and tests nothing.
+- **When to apply again:** when that alert says that the last apply recorded no full id, had uncommitted
+  changes, or could not name its commit. `apply-status applied <checkout>` says it too. Commit or undo what differs,
+  then run the whole `chezmoi apply` and leave the checkout alone while it runs. An apply of named files
+  doesn't count. If nothing went wrong, the apply that installs this is enough: its hooks run from the
+  checkout and already record the id.
+- Every session's file tools (Edit, Write) are denied `~/.local/state/dotfiles`, the ledger's folder. A
+  sandboxed command could not write there before either. Read the ledger with `apply-status`.
+- `nightly-audit.last`, `nightly-audit.suites` and the alert name the commit tested by its first 12 digits,
+  and the number of commits that `main` is ahead of it. `nightly-audit.last` ends with the full id.
+- `nightly-audit.suites` reads `none` from the start of a run until its suites end. A night that tested
+  nothing no longer leaves the `pass` of an earlier one. A script that reads the file has to know the word.
+- The clone holds that commit and its ancestors only, and shares no object file with the checkout. A
+  plain local clone hard-links those files, so a test that wrote in the clone could corrupt the
+  checkout's history. The clone takes its own disk space.
+- The commands that make the clone read no global or system git configuration. A filter or a hook that
+  one of them declares does not run.
+
+## 2026-12-28 (an apply installs no third-party archive that differs from its pin; ACTION if your layer has a `.chezmoiexternal` file)
+
+- **ACTION, only for a private layer with a `.chezmoiexternal` file of its own.** Give each entry a fixed
+  version and a `checksum.sha256`. Until then, that layer's apply installs whatever stands in
+  `~/.cache/chezmoi/overlay/external`, which every session could write before this apply. With the sum,
+  the layer's next apply refuses a changed archive there.
+- An apply installs oh-my-zsh, nx-completion, tmux's plugin manager and a skill from `~/.cache/chezmoi`.
+  Sessions could write that folder, and none of the four had a checksum. Three of them followed a branch.
+  Now each is pinned to one version and its SHA-256 in `.chezmoidata.yaml`. The first apply downloads the three
+  again, so it must reach `github.com` and `codeload.github.com`.
+- **Compare before that apply, from a terminal.** This downloads the pinned archives into a new folder, changes
+  nothing in your home, and lists each file that differs from its pin:
+
+  ```sh
+  chezmoi status --cache "$(mktemp -d)" ~/.oh-my-zsh ~/.oh-my-zsh/custom/plugins/nx-completion \
+    ~/.tmux/plugins/tpm ~/.claude/skills/avoid-ai-writing
+  ```
+
+  - ` M`: chezmoi itself installed the file, from another version or from a changed archive. The apply
+    replaces it with no message, so look at it before. Where the version moved, each file that differs
+    between the two versions has such a line.
+  - `MM`: something changed the file after chezmoi wrote it. The apply asks "has changed since chezmoi last
+    wrote it". With "skip", the changed file stays and the apply exits 0. With no terminal, the apply exits 1
+    and the file stays.
+- **If an apply stops with "SHA256 mismatch"**, or with `file exists` or `permission denied` and a path in
+  `~/.cache/chezmoi`, no target was changed. Something may have changed chezmoi's cache, so report it first.
+  Then run `mv ~/.cache/chezmoi ~/.cache/chezmoi-refused-$(date +%s)` from a terminal, and the same apply
+  again. If the mismatch comes back, never change the pin's sum: `docs/reference/private-layer.md`,
+  "Third-party archives", says what to do.
+- **`--exclude=externals` never got past a failed download.** Skill `dotfiles-update` and an entry below said
+  that it did. Both are corrected.
+- The three that followed a branch are no longer fetched again each week. Each apply prints a line for each
+  pin that is behind, or "not checked" where GitHub doesn't answer (`run_after_check-external-pins.sh`). A
+  commit counts as behind when one is out that is 30 days or more newer.
+  `python3 setup/external-pins bump <name>` moves a pin.
+- Every session is denied writes into `~/.cache/chezmoi`, by a command or a file tool. `chezmoi diff` and
+  `status` still work there. After a pin moved they need `--cache "$TMPDIR/chezmoi-cache"` until the next apply.
+
+## 2026-12-28 (a commit's checks run again when what is staged changes, `git-staged-run`)
+
+- **The checks may run twice.** When what is staged changes while a commit's gate runs, the gate runs
+  once more on the new staged state. The change may be the gate's own fix or another session's
+  `git add`. Before, such a change went into the commit unjudged.
+- The terminal names each file that changed, and says that it is now part of the commit. The commit is
+  refused if the second run fails, or if what is staged changes again during it. The message says which.
+- **Run again on its own result, a gate must change nothing.** Check each gate of yours that stages a
+  fix. A formatter that leaves a formatted file alone is not affected. A gate that stages something new
+  on every run, such as a timestamp, is now refused each time.
+- **A less plain case: a gate that reads the staged diff, or that a file was moved.** Both are still
+  there in the second run, so it can repeat its fix on text that is already fixed, and get it wrong. It
+  has to look at the file's present text first.
+- Only that gate runs again. A hook that ran before it, such as a secret scan, does not judge what was
+  staged meanwhile. `git-staged-run --help` lists what else the tool cannot see.
+- A path added to the index, or dropped from it, is still refused at once.
+- **A change that was undone is kept in the copy**, even when it is the same text as your own edit.
+  The message names its file. The exception is a file that another session writes while the
+  change is read. It can be missing from the names and the printed commands. Read
+  `rewrite.patch` whole.
+- A gate that writes the same text on every run, into a file with that text unstaged, leaves a copy
+  and a message each time. Delete old copies when you have looked:
+  `git for-each-ref refs/git-staged-run`.
+- The copy is removed only when every edit is known to be back. Where an edit is not known to be
+  back, the copy stays, the message names it with its commands, and the exit is not 0. A git call
+  that fails or is cut off is not by itself such a case. Another call may still put every edit back.
+- A signal (HUP, INT, TERM) from the first copy to the last check now refuses the commit, after the
+  edits are put back. A Ctrl-C or a timeout's SIGTERM no longer cuts off the git calls that set the
+  edits aside and put them back. SIGKILL cannot be caught, and SIGQUIT is not:
+  `git-staged-run --help`, under A KILLED RUN, says how to find the copy and put it back.
+
 ## 2026-12-27 (the file tools are denied what starts outside the sandbox; nothing to do)
 
 - A sandboxed command could never write the files that a shell, a hook or Claude Code itself reads at its
@@ -721,7 +943,7 @@ The user runs each command, steps 1 to 6 in one terminal, with every Claude sess
 When to go back, and when not:
 
 - If the apply was refused before it wrote anything, there is nothing to take back. Mend what it names.
-- If it stopped at a download, run `chezmoi apply --exclude=externals`. The rest then lands.
+- If it stopped at a download, nothing was changed. Run it again once GitHub can be reached. `--exclude=externals` doesn't get past it.
 - If one piece is broken, propose to switch it off, and report it.
 - If commits, sessions or the shell don't work, go back.
 

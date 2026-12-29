@@ -101,13 +101,17 @@
 # transcripts, and a resume loads one: a line forged there would reach the resumed session as a
 # prompt the person typed. The base's rule names .jsonl files only, and leaves a project's memory
 # folder there as it was. A domain's fragment may deny more, up to the whole folder.
-# Every session is denied writes into ~/.cache/yay, ~/.cache/mise/python/pyenv and
-# ~/.cache/pre-commit, by a command or a file tool: yay, mise and pre-commit later run what those
-# folders hold, outside every sandbox, and the base grants every session ~/.cache. They are three of
-# the folders there with such content. Claude Code adds an Edit deny to the sandbox's denyWrite too.
+# Every session is denied writes into ~/.cache/yay, ~/.cache/mise/python/pyenv, ~/.cache/pre-commit and
+# ~/.cache/chezmoi, by a command or a file tool: yay, mise and pre-commit later run what those
+# folders hold, and an apply installs shell code from chezmoi's, all outside every sandbox, and the base
+# grants every session ~/.cache. They are four of the folders there with such content. Claude Code adds an Edit deny to the sandbox's denyWrite too.
 # Each folder has two rules: `/**` for what it holds, and the bare path for the name itself, which
 # `/**` leaves out of a file tool's match. run_after_create-sandbox-deny-dirs.sh.tmpl makes the
 # folders.
+# chezmoi's rule names the whole folder and not only `external`, where the downloads are: a command
+# could rename the folder above `external` and make a new one. On Linux the folder above chezmoi's is a mount
+# of the sandbox, which can't be renamed. On macOS that rename isn't measured. `chezmoi diff` and `status`
+# need no write there, except to fetch an archive that is not in it yet (docs/reference/sandbox-grants.md).
 # A rule on pyenv does not cover the folders above it. tests/test-cache-deny-rename.py measures
 # whether a command can rename one and make a new pyenv at the old path.
 # pre-commit writes to its folder itself, so ~/.zshenv gives a sandboxed command a hook folder of its
@@ -124,6 +128,10 @@
 # there, and an Edit rule can refuse a command that only reads. tests/test-start-rows.py checks that a
 # rule covers each program that the base's units, LaunchAgents and hook commands start from the home folder,
 # and each home folder on the PATH that those units and LaunchAgents set.
+# Every session's file tools are denied ~/.local/state/dotfiles too, by the bare path and `/**`. Its apply
+# ledger names the commit whose suites the nightly run starts outside every sandbox, so a changed line there
+# would pick another commit of the checkout. No grant lets a sandboxed command write the folder. A command
+# outside a sandbox is bound by neither.
 # THE LIST IS NOT COMPLETE. Left open: ~/.claude/skills and ~/.claude/agents, on purpose; the files of a
 # SUBFOLDER of a repository from which Claude Code starts programs; and, for a repository's files, every
 # session that is no seat. docs/reference/sandbox-grants.md, "What stays open", has the rest. The files
@@ -300,6 +308,8 @@ base=$(cat <<EOF
       "Edit(~/.cache/mise/python/pyenv/**)",
       "Edit(~/.cache/pre-commit)",
       "Edit(~/.cache/pre-commit/**)",
+      "Edit(~/.cache/chezmoi)",
+      "Edit(~/.cache/chezmoi/**)",
       "Edit(~/.claude/settings.json)",
       "Edit(~/.local/state/sandbox-lock)",
       "Edit(~/.local/state/sandbox-lock/**)",
@@ -321,6 +331,8 @@ base=$(cat <<EOF
       "Edit(~/.config/mise/**)",
       "Edit(~/.oh-my-zsh/**)",
       "Edit(~/.local/state/oh-my-zsh/**)",
+      "Edit(~/.local/state/dotfiles)",
+      "Edit(~/.local/state/dotfiles/**)",
       "Edit(~/.config/systemd/user/**)",
       "Edit(~/Library/LaunchAgents/**)",
       "Edit(~/.local/libexec/**)",
@@ -340,7 +352,10 @@ base=$(cat <<EOF
       "Edit(~/.config/environment.d/**)",
       "Edit(~/.config/sway/**)",
       "Edit(~/.config/i3/**)",
-      "Edit(~/.local/share/fnm/**)"
+      "Edit(~/.local/share/fnm/**)",
+      "Edit(~/Library/Application Support/fnm/**)",
+      "Edit(~/.fnm/**)",
+      "Edit(~/.config/git/**)"
     ]
   },
   "skipWorkflowUsageWarning": true,

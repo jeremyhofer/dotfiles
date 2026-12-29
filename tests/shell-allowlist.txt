@@ -13,8 +13,8 @@ private_dot_local/bin/executable_claude-worktree-hook
 private_dot_local/bin/executable_git-clone-worktree
 private_dot_local/bin/executable_git-merge-diff
 private_dot_local/bin/executable_git-secret-scan  # kept: 4 launches (sh, git twice, gitleaks); a port starts env and python3 first
-# hook-launcher stays shell: its job is to run a Python tool when python3 itself will not start,
-# which a Python launcher cannot do.
+# hook-launcher stays shell: it reads one line and hands over, and a Python launcher would cost a
+# second interpreter start at every hook.
 private_dot_local/bin/executable_hook-launcher  # bootstrap
 private_dot_local/bin/executable_install-claude-plugins  # kept: run once per declaration change, and only by a private layer
 private_dot_local/bin/executable_install-test-gate  # kept: 8 launches to install, and its hook is 13 of a commit's 115

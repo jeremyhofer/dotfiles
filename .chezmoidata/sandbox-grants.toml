@@ -165,15 +165,15 @@ inSession = true
 tool = "xdg-cache"
 kind = "write"
 value = "~/.cache"
-reason = "The session scratch tree (claude-scratch-hook, loop-time), uv's cache for `uv run --script` suites, Playwright's browsers for ui-shot, and mise's cache. One grant for the directory they share. The base denies writes under it to three of the folders whose content a program later runs outside the sandbox (dot_claude/modify_settings.json.tmpl, DENY RULES)."
+reason = "The session scratch tree (claude-scratch-hook, loop-time), uv's cache for `uv run --script` suites, Playwright's browsers for ui-shot, and mise's cache. One grant for the directory they share. The base denies writes under it to four of the folders whose content a program later runs or installs outside the sandbox (dot_claude/modify_settings.json.tmpl, DENY RULES)."
 inSession = true
 
 [[sandboxGrants]]
 tool = "chezmoi-overlay"
 kind = "write"
-value = "~/.cache"
-reason = "The private instance's cache (~/.cache/chezmoi/overlay), written by `chezmoi-overlay diff` and `status` in a session; covered by the cache grant above."
-inSession = true
+value = "~/.cache/chezmoi"
+reason = "The private instance's cache (~/.cache/chezmoi/overlay), beside the base's. An apply installs from both, so the base denies every session writes there (dot_claude/modify_settings.json.tmpl, DENY RULES). `chezmoi-overlay diff` and `status` run in a session without a write there."
+inSession = false
 
 [[sandboxGrants]]
 tool = "pre-commit-sandbox-sync"
@@ -209,7 +209,7 @@ inSession = false
 tool = "apply-suites"
 kind = "write"
 value = "~/.local/state/dotfiles/nightly-audit"
-reason = "The clone the nightly run of the base's suites makes (tests/apply-suites.py nightly). Its code then runs outside every sandbox, so a session that could write it could run code there. No session is granted it."
+reason = "The clone of the last applied commit that the nightly run of the base's suites makes (tests/apply-suites.py nightly). Its code then runs outside every sandbox, so a session that could write it could run code there. No session is granted it."
 inSession = false
 keptOut = true
 

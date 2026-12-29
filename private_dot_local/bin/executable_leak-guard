@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """leak-guard — keeps a domain's private vocabulary out of the repositories that must not carry it.
 
 Invoked by git as configured hooks, hook.publish-guard-<event> in the base ~/.gitconfig, one per
@@ -39,8 +39,8 @@ It names no temporary file (the shell version made several per scanned file), so
 trailing slash, which once broke a textual path comparison, no longer reaches it. text_after_all opens
 two that have no name.
 
-Python 3.9, standard library only: a hook meets whatever `python3` is first on git's PATH, and on
-macOS that is /usr/bin/python3. Git runs a hook with the CLIENT'S PATH, so `python3` must be on it.
+Python 3.9, standard library only: it runs on /usr/bin/python3, which on macOS is 3.9, whatever
+`python3` the CLIENT'S PATH (the one git runs a hook with) names.
 
 BEHAVIOR THAT IS DELIBERATELY STRICTER THAN THE SHELL VERSION (each closes a silent pass):
   * a grep that fails (a pattern it cannot compile) refuses with an internal error; it used to find

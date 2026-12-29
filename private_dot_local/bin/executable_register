@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """register -- read a work register: list it, show one entry, render an index, count it, report
     what has gone quiet, search it for what already exists, and name the next free id.
 

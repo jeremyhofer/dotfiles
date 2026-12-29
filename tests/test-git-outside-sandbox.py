@@ -128,7 +128,7 @@ HELD = {
         "merge-tree push remote remote remote rev-parse rev-parse rev-parse rev-parse rev-parse update-ref",
     "git-conflict-markers": "? ? cat-file diff hash-object log rev-list",
     "git-large-files": "? cat-file diff ls-tree rev-parse rev-parse",
-    "git-lockfile-lint": "? cat-file diff rev-parse rev-parse",
+    "git-lockfile-lint": "? cat-file cat-file cat-file diff ls-files rev-parse rev-parse",
     "git-staged-run":
         "? ? ? ? ? ? ? ? ? ? ? apply config fast-import git git git ls-files rev-parse rev-parse rev-parse "
         "rev-parse rev-parse rev-parse symbolic-ref update-ref",
@@ -152,7 +152,7 @@ HELD = {
         "status",
     # One "worktree" is no call: the command that a refusal tells a person to run.
     "repo-read":
-        "./ ? ? ? ? cat-file cat-file cat-file check-ignore config diff diff for-each-ref for-each-ref git "
+        "./ ? ? ? ? cat-file cat-file cat-file cat-file check-ignore config diff diff for-each-ref for-each-ref git "
         "git init log log log log log log log ls-files ls-files ls-files ls-files ls-tree rev-list rev-list rev-parse rev-parse "
         "rev-parse status symbolic-ref symbolic-ref worktree "
         "worktree",
@@ -174,7 +174,10 @@ HELD = {
 # What stays outside and is no Python file of bin, so no call of it is read here.
 ELSEWHERE = {
     "wt": "the worktree tool changes a checkout, which is its work",
-    "tests/apply-suites.py": "the nightly audit's clone is made fresh in a folder that no session is granted",
+    "tests/apply-suites.py": "the nightly audit's clone is made fresh in a folder that no session is granted, from a "
+                             "repository of the run's own that borrows the checkout's objects; the checkout itself "
+                             "is asked only `rev-parse` and `config`, both through one guarded function, and that "
+                             + ASKS,
 }
 
 

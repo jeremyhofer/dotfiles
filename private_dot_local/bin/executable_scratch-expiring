@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """scratch-expiring -- the files in the agent scratch areas that are about to age out.
 
 WHY IT EXISTS. The fleet exchange and the agent scratch folder are emptied file by file by the

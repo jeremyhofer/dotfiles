@@ -136,8 +136,10 @@ fi
 # PRE-COMMIT JUDGES WHAT IS BEING COMMITTED, NOT THE WORKING TREE. A gate reads files from disk, but a
 # commit is made from the index, so a staged file with further edits on disk would be judged in the
 # wrong version. git-staged-run sets the unstaged edits aside for the gate's run and puts them back
-# (its header has the measured case and the recovery rules). It is a sibling of this script, or on
-# PATH; without it the gate is refused rather than run on the wrong version.
+# (its header has the measured case and the recovery rules). When what is staged changes during the
+# run, it runs the gate a second time: run again on its own result, a gate must change nothing.
+# It is a sibling of this script, or on PATH; without it the gate is refused rather than run on the
+# wrong version.
 if [ "$event" = pre-commit ]; then
   here=$(dirname "$0")
   for staged_run in "$here/git-staged-run" "$here/executable_git-staged-run" "$(command -v git-staged-run 2>/dev/null || true)"; do

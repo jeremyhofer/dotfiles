@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """claude-usage-report -- where Claude Code's tokens went: by project, day, model and subagent.
 
 WHY IT EXISTS. Several long-lived Claude Code sessions, plus the subagents they spawn, can share

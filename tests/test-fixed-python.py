@@ -34,7 +34,7 @@ ROOT = HERE.parent
 BIN = ROOT / "private_dot_local" / "bin"
 TOOLS = ("bing-webmaster", "fleet-slot", "fleet-wait", "git-branch-gone", "land", "loop-time",
          "prose-lint", "seam-probe", "verify-task-io")
-TOML_TOOLS = ("loop-time", "prose-lint", "seam-probe", "verify-task-io")
+TOML_TOOLS = ("lint-tasknames", "loop-time", "prose-lint", "seam-probe", "verify-task-io")
 SYSTEM_PYTHON = "/usr/bin/python3"
 # The interpreter that runs the stand-ins: a real one, not the suite's virtual environment.
 REAL_PYTHON = os.path.realpath(sys.executable)
@@ -273,34 +273,68 @@ def test_every_start_of_this_python_is_isolated(tool):
     assert bare == [], f"sys.executable not followed by -I at line(s) {bare}"
 
 
-# A string that starts a Python interpreter: at the start of an argument or of a shell command, by
-# name or by path.
-PYTHON_COMMAND = re.compile(r"(?:^|[;&|(]\s*|\b(?:env|exec)\s+)(?:[^\s;&|()]*/)?python[0-9.]*(?=$|\s)")
+# What may stand before the program of a shell command: a keyword, a wrapper, an assignment.
+PREFIX = (r"(?:(?:if|then|elif|else|do|while|until|!|env|exec|command|nohup|setsid|time|"
+          r"nice(?:\s+-n\s*\S+)?|timeout(?:\s+(?:-\S+|[0-9.]+[smhd]?))+|[A-Za-z_]\w*=[^\s;&|()]*)\s+)*")
+# A string that starts a Python interpreter: at the start of an argument, of a line or of a shell
+# command, by name or by path.
+PYTHON_COMMAND = re.compile(r"(?:^[ \t]*|[;&|(]\s*|\b(?:env|exec)\s+)" + PREFIX
+                            + r"(?:[^\s;&|()]*/)?python[0-9.]*(?=$|\s)", re.MULTILINE)
 
 
-def plain_python_starts(text: str) -> list:
+def is_this_python(node, aliases) -> bool:
+    """Whether the expression NODE is `sys.executable` or a name that holds it or SYSTEM_PYTHON."""
+    if isinstance(node, ast.Attribute):
+        return node.attr == "executable" and getattr(node.value, "id", "") == "sys"
+    if isinstance(node, ast.Name):
+        return node.id in aliases
+    if isinstance(node, ast.IfExp):
+        return is_this_python(node.body, aliases) or is_this_python(node.orelse, aliases)
+    if isinstance(node, ast.BoolOp):
+        return any(is_this_python(v, aliases) for v in node.values)
+    return False
+
+
+def plain_python_starts(text: str, harmless: tuple = (), places: tuple = ()) -> list:
     """The lines where TEXT, a tool's source, names a Python interpreter other than by a full path
-    that `-I` follows. Docstrings are not code. NEWER_PYTHON's own value is exempt (the hand-over tests
-    hold how it is started), and so is a name looked for with `in`, as in a shebang that is read."""
+    that `-I` follows, or puts `sys.executable` or SYSTEM_PYTHON, by itself or through a variable, in a
+    list or a tuple with no `-I` after it. Docstrings are not code. NEWER_PYTHON's own value is exempt
+    (the hand-over tests hold how it is started), and so is a name looked for with `in` or `not in`,
+    as in a shebang that is read. HARMLESS holds strings that are words of the tool's own data and
+    start nothing, and PLACES the names whose assigned value holds such words."""
     tree, exempt = ast.parse(text), set()
     for node in ast.walk(tree):
+        names = [getattr(t, "id", "") for t in node.targets] if isinstance(node, ast.Assign) else []
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and ast.get_docstring(node) is not None:
             exempt.add(node.body[0].value)
-        elif isinstance(node, ast.Assign) and [getattr(t, "id", "") for t in node.targets] == ["NEWER_PYTHON"]:
+        elif names == ["NEWER_PYTHON"]:
             exempt.add(node.value)
-        elif isinstance(node, ast.Compare) and all(isinstance(op, ast.In) for op in node.ops):
+        elif names == ["SYSTEM_PYTHON"] and getattr(node.value, "value", None) == "/usr/bin/python3":
+            exempt.add(node.value)   # the starts that use it are held below
+        elif len(names) == 1 and names[0] in places:
+            exempt.update(ast.walk(node.value))
+        elif isinstance(node, ast.Compare) and all(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):   # codespell:ignore notin
             exempt.add(node.left)
         elif isinstance(node, (ast.List, ast.Tuple)):
             for here, after in zip(node.elts, node.elts[1:]):
                 if isinstance(here, ast.Constant) and str(here.value).startswith("/") \
                         and isinstance(after, ast.Constant) and after.value == "-I":
                     exempt.add(here)
+    aliases, size = {"SYSTEM_PYTHON"}, 0
+    while size != len(aliases):
+        size = len(aliases)
+        aliases.update(t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and is_this_python(n.value, aliases)
+                       for t in n.targets if isinstance(t, ast.Name))
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)) and node not in exempt:
             value = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
-            if PYTHON_COMMAND.search(value):
+            if value not in harmless and PYTHON_COMMAND.search(value):
                 found.append(node.lineno)
+        elif isinstance(node, (ast.List, ast.Tuple)):
+            for here, after in zip(node.elts, [*node.elts[1:], None]):
+                if is_this_python(here, aliases) and getattr(after, "value", None) != "-I":
+                    found.append(here.lineno)
     return sorted(found)
 
 
@@ -321,9 +355,135 @@ def test_no_python_is_started_by_a_plain_name(tool):
     ('subprocess.run(["/usr/bin/python3", "-I", "x"])', False),
     ('if b"python3" in first: pass', False),
     ('print("reading TOML needs Python 3.11")', False),
+    ('subprocess.run("set -e\\npython3 x", shell=True)', True),
+    ('subprocess.run("VAR=1 python3 x", shell=True)', True),
+    ('subprocess.run("timeout 5 python3 x", shell=True)', True),
+    ('subprocess.run("if ! python3 x; then :; fi", shell=True)', True),
+    ('SYSTEM_PYTHON = "/usr/bin/python3"\nsubprocess.run([SYSTEM_PYTHON, "x"])', True),
+    ('SYSTEM_PYTHON = "/usr/bin/python3"\nsubprocess.run([SYSTEM_PYTHON, "-I", "x"])', False),
+    ('subprocess.run([sys.executable, "x"])', True),
+    ('py = sys.executable\nsubprocess.run([py, "x"])', True),
+    ('py = sys.executable if x else None\nother = py\nsubprocess.run([other])', True),
+    ('py = sys.executable\nsubprocess.run([py, "-I", "x"])', False),
 ])
 def test_the_search_for_a_plain_python_finds_each_way_of_writing_one(code, found):
     assert bool(plain_python_starts(code)) is found
+
+
+def test_the_words_of_a_named_place_are_harmless_there_and_nowhere_else():
+    assert plain_python_starts('WORDS = ["python3"]\nrun(["python3"])', places=("WORDS",)) == [2]
+
+
+# --- every installed tool --------------------------------------------------------------------
+
+SHARE = ROOT / "private_dot_local" / "share" / "git-secret-scan"
+FIXED = "#!/usr/bin/python3 -I"
+# The programs that keep another first line, each with the reason.
+EXCEPTIONS = {
+    "claude-message-stamp-hook": "a Claude Code hook: its change is staged apart and waits for approval",
+    "claude-mise-path-hook": "a Claude Code hook: its change is staged apart and waits for approval",
+    "claude-writing-hook": "a Claude Code hook: its change is staged apart and waits for approval",
+    "claude-usage-override": "its change is staged apart with the hooks' and waits for approval",
+    "alert-digest": "its change is staged apart with the hooks' and waits for approval",
+}
+# Strings that name Python and start none: {tool: (string, ...)}.
+HARMLESS = {
+    "git-toolchain-floor": ("python", "python_floor", "requires-python", "poetry python",
+                            "python_requires", "PEP 723 requires-python"),   # the tool it judges
+    "launch-count": ("python3 -I -S -c pass",),          # the label of a row
+    "pre-commit-rebuild": ("bin/python",),               # joined to the folder of its own venv
+}
+# The names whose value holds such words, and only there: {tool: (name, ...)}.
+HARMLESS_PLACES = {"claude-project-settings": ("SHELLISH",)}   # commands a declaration may not allow
+# The shell programs that name a Python: {tool: (reason, the lines that do)}.
+SHELL_EXCEPTIONS = {
+    "install-test-gate": (
+        "the gate it writes runs a repository's own test runner; its change is a separate part of the work",
+        ["[0-9]*) claim_first='python3 tests/apply-suites.py claim' ;;",
+         'if ! (cd "$root" && $claim_first "$staged_run" python3 tests/apply-suites.py check); then']),
+}
+ISOLATED = re.compile(r"(?<![^\s;&|(])/[^\s;&|()]*python[0-9.]*\s+-I(?=\s)")
+
+
+def shell_python_starts(text: str) -> list:
+    """The lines of TEXT, a shell program, that start a Python other than by a full path with `-I`.
+    Each quoted part is read by itself, as the command of an `sh -c` is one."""
+    return [line.strip() for line in text.split("\n") if not line.lstrip().startswith("#")
+            and any(PYTHON_COMMAND.search(ISOLATED.sub("", part)) for part in re.split("[\"'`]", line))]
+
+
+@pytest.mark.parametrize("code,found", [
+    ("set -e\npython3 x", True),
+    ("VAR=1 python3 x", True),
+    ("timeout 5 python3 x", True),
+    ("if ! python3 x; then", True),
+    ("sh -c 'python3 x'", True),
+    ("/usr/bin/python3 x", True),
+    ("/usr/bin/python3 -I x", False),
+    ("command -v python3 >/dev/null", False),
+    ("# python3 x", False),
+    ('echo "no python3 on PATH"', False),
+])
+def test_the_search_of_a_shell_program_finds_each_way_of_writing_one(code, found):
+    assert bool(shell_python_starts(code)) is found
+
+
+def test_no_installed_shell_program_starts_a_python_by_a_plain_name():
+    found = {}
+    for folder in (BIN, SHARE):
+        for path in sorted(folder.glob("executable_*")):
+            text = path.read_bytes().decode("utf-8", errors="replace")
+            first = text.split("\n", 1)[0]
+            if first.startswith("#!") and "python" not in first and shell_python_starts(text):
+                found[path.name[len("executable_"):]] = shell_python_starts(text)
+    assert all(reason.strip() for reason, _ in SHELL_EXCEPTIONS.values())
+    assert found == {name: lines for name, (_, lines) in SHELL_EXCEPTIONS.items()}
+
+
+def installed_python_tools() -> dict:
+    """{installed name: source} of each Python program the base installs in the two program folders."""
+    found = {}
+    for folder in (BIN, SHARE):
+        for path in sorted(folder.glob("executable_*")):
+            first = path.read_bytes().split(b"\n", 1)[0]
+            if first.startswith(b"#!") and b"python" in first:
+                found[path.name[len("executable_"):]] = path
+    return found
+
+
+def test_every_installed_python_tool_starts_with_the_fixed_python():
+    assert [name for name, reason in EXCEPTIONS.items() if not reason.strip()] == [], "no reason given"
+    tools = installed_python_tools()
+    assert len(tools) > 50, "the folders were not read"
+    other = {name for name, path in tools.items() if path.read_text().split("\n", 1)[0] != FIXED}
+    assert sorted(other - set(EXCEPTIONS)) == [], f"these do not start with {FIXED}"
+    assert sorted(set(EXCEPTIONS) - other) == [], "exceptions that no longer need to be"
+
+
+def test_the_pin_check_of_every_apply_starts_with_the_fixed_python():
+    """setup/external-pins is installed nowhere, so the two tests above don't read it, and an apply
+    runs it from the source."""
+    assert (ROOT / "setup" / "external-pins").read_text().split("\n", 1)[0] == FIXED
+    script = (ROOT / "run_after_check-external-pins.sh.tmpl").read_text()
+    assert "/usr/bin/python3 -I " in script and shell_python_starts(script) == []
+
+
+def test_no_installed_tool_starts_a_python_by_a_plain_name_or_without_isolation():
+    faults = {}
+    for name, path in installed_python_tools().items():
+        if name in EXCEPTIONS:
+            continue
+        lines = plain_python_starts(path.read_text(), HARMLESS.get(name, ()), HARMLESS_PLACES.get(name, ()))
+        if lines:
+            faults[name] = lines
+    assert faults == {}
+
+
+def test_a_line_2_that_hands_a_shell_over_names_the_fixed_python():
+    for name, path in installed_python_tools().items():
+        second = path.read_text().split("\n")[1]
+        if second.startswith('"exec"'):
+            assert second == '"exec" "/usr/bin/python3" "-I" "$0" "$@"', name
 
 
 # --- the caller's PATH ----------------------------------------------------------------------
@@ -424,6 +584,15 @@ class Handover:
     def prepare(self) -> list:
         """Arguments that make the tool read a TOML file that is not valid TOML."""
         bad = "= not toml\n"
+        if self.tool == "comment-lint":
+            subprocess.run(["git", "init", "-q", str(self.work)], check=True, env=self.env)
+            (self.work / "bad.py").write_text("x = = 1\n")
+            subprocess.run(["git", "-C", str(self.work), "add", "bad.py"], check=True, env=self.env)
+            return ["bad.py"]
+        if self.tool == "lint-tasknames":
+            (self.work / "allow.toml").write_text(bad)
+            self.env["LINT_TASKNAMES_ALLOWANCES"] = str(self.work / "allow.toml")
+            return ["."]
         if self.tool == "loop-time":
             (self.work / "loops.toml").write_text(bad)
             return ["plan", "loops.toml"]
@@ -500,7 +669,7 @@ def test_verify_task_io_hands_over_before_any_work(tmp_path, newer, starts):
 
 
 # The status each tool refuses with: its own for a run that it cannot start.
-REFUSAL_STATUS = {"loop-time": 2, "prose-lint": 2, "seam-probe": 2, "verify-task-io": 3}
+REFUSAL_STATUS = {"lint-tasknames": 2, "loop-time": 2, "prose-lint": 2, "seam-probe": 2, "verify-task-io": 3}
 
 
 def handover(tool: str) -> dict:
@@ -527,13 +696,344 @@ def handover(tool: str) -> dict:
 
 
 def test_the_copies_of_the_hand_over_do_the_same_and_name_the_floor():
-    assert TOML_TOOLS == tuple(t for t in TOOLS if "def toml_module(" in source(t).read_text())
+    assert TOML_TOOLS == tuple(sorted(p.name[len("executable_"):] for p in BIN.glob("executable_*")
+                                      if b"\ndef toml_module(" in p.read_bytes()))
     first, *others = TOML_TOOLS
     expected = handover(first)
     for tool in others:
         assert handover(tool) == expected, f"{tool}'s hand-over differs from {first}'s"
+    linter = load("comment-lint")   # hands over too, for the parser and not for TOML
+    assert (linter.NEWER_PYTHON, linter.HANDOVER) == (expected["NEWER_PYTHON"], expected["HANDOVER"])
     floor = tomllib.loads((ROOT / "dot_config" / "fleet" / "toolchain.toml").read_text())["python_floor"]
     assert expected["NEWER_PYTHON"] == f".local/share/mise/installs/python/{floor}/bin/python3"
+
+
+def cannot_start(newer: Path) -> None:
+    """A file at NEWER that no system call starts: it has no execute bit."""
+    newer.parent.mkdir(parents=True)
+    newer.write_text("not a program\n")
+
+
+def lint_tasknames(root: Path, newer: str | None, argv: list) -> Handover:
+    """A lint-tasknames run that names no allowance file, so it starts without reading any TOML."""
+    h = Handover(root, "lint-tasknames", newer)
+    del h.env["LINT_TASKNAMES_ALLOWANCES"]
+    vocabulary_skill(root / "decoy-home")
+    h.argv = argv
+    return h
+
+
+def test_a_fleet_run_prints_each_repository_once_across_the_hand_over(tmp_path):
+    h = lint_tasknames(tmp_path, "works", ["--fleet", "mani.yaml"])
+    # The second repository's mise config is untrusted, so its tasks are read from the TOML itself,
+    # after the first repository is printed.
+    script(tmp_path / "bin" / "mise",
+           "#!/bin/sh\necho 'mise ERROR Config files in ./mise.toml are not trusted.' >&2\nexit 1\n")
+    h.env["PATH"] = os.pathsep.join([str(tmp_path / "bin"), CALLER_PATH])
+    (h.work / "one").mkdir()
+    (h.work / "two").mkdir()
+    (h.work / "two" / "mise.toml").write_text('[tasks]\nbuild = "true"\n')
+    (h.work / "mani.yaml").write_text("projects:\n  one:\n    path: one\n  two:\n    path: two\n")
+    r = h.run()
+    assert len(h.calls()) == 1, r.stderr
+    for name in ("one", "two"):
+        assert r.stdout.count(f"lint-tasknames: {name}  sources:") == 1, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("newer", ["missing", "cannot-start"])
+def test_a_run_that_reads_no_toml_goes_on_without_a_newer_python(tmp_path, newer):
+    h = lint_tasknames(tmp_path, None, ["."])
+    if newer == "cannot-start":
+        cannot_start(h.newer)
+    r = h.run()
+    assert r.returncode == 0, r.stderr
+    assert "clean." in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("newer,starts", [("works", 1), ("missing", 0), ("cannot-start", 0)])
+def test_comment_lint_takes_the_newer_python_where_it_can_and_names_what_it_could_not_parse(
+        tmp_path, newer, starts):
+    h = Handover(tmp_path, "comment-lint", "works" if newer == "works" else None)
+    if newer == "cannot-start":
+        cannot_start(h.newer)
+    r = h.run()
+    assert r.returncode == 0, r.stderr
+    assert h.calls() == [["-I", "-X", "tool-handover", str(source("comment-lint")), "bad.py"]][:starts]
+    assert "note: bad.py: docstrings not read" in r.stderr, r.stderr
+
+
+# --- a planted mise file, against a real run of the tools -------------------------------------
+
+# A mise file in the working folder names the `python3` that mise's shim starts there, and a module
+# beside a tool or in that folder shadows a standard one. Each test below does a tool's real work
+# with both planted and the shims first on PATH.
+
+GITCONFIG = ROOT / "dot_gitconfig"
+PLANTED_MODULES = ("json.py", "argparse.py", "re.py", "subprocess.py", "pathlib.py", "fnmatch.py")
+
+
+class Planted:
+    def __init__(self, root: Path):
+        mise = shutil.which("mise", path="/usr/bin") or shutil.which("mise")
+        if not mise:
+            pytest.skip("mise is not installed, so no mise file can choose a python3")
+        self.root, self.marker = root, root / "planted-ran"
+        self.home, self.work = root / "home", root / "work"
+        self.bin, self.shims = self.home / ".local" / "bin", root / "shims"
+        for folder in (self.home, self.work, self.bin, self.shims, root / "tmp"):
+            folder.mkdir(parents=True)
+        for src, dest in ((BIN, self.bin), (ROOT / "private_dot_local" / "share" / "git-secret-scan",
+                                            self.home / ".local" / "share" / "git-secret-scan")):
+            dest.mkdir(parents=True, exist_ok=True)
+            for f in src.glob("executable_*"):
+                shutil.copy(f, dest / f.name[len("executable_"):])
+                (dest / f.name[len("executable_"):]).chmod(0o755)
+        # A fleet that holds every repository, tagged `active`: the hooks then judge it.
+        (self.home / "Devel").mkdir()
+        (self.home / "Devel" / "mani.yaml").write_text("projects: {}\n")
+        script(self.bin / "fleet-decl",
+               '#!/bin/sh\ncase "$*" in *tags*) echo active ;; esac\nexit 0\n')
+        (self.shims / "python3").symlink_to(os.path.realpath(mise))
+        planted = root / "planted"
+        script(planted / "bin" / "python3",
+               f"#!/bin/sh\necho ran >> '{self.marker}'\nexec {SYSTEM_PYTHON} \"$@\"\n")
+        self.env = {
+            # Homebrew's folders last: on a Mac, codespell, mise and wt stand there.
+            "PATH": os.pathsep.join([str(self.shims), str(self.bin), "/usr/bin", "/bin",
+                                     "/opt/homebrew/bin", "/usr/local/bin"]),
+            "HOME": str(self.home), "TMPDIR": str(root / "tmp"), "LANG": "C.UTF-8",
+            "DOTFILES_MISE_SHIMS": str(self.shims), "XDG_CACHE_HOME": str(root / "xdg-cache"),
+            "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(root / "xdg-data"),
+            "XDG_STATE_HOME": str(root / "xdg-state"), "MISE_CACHE_DIR": str(root / "mise-cache"),
+            "MISE_CONFIG_DIR": str(root / "mise-config"), "MISE_DATA_DIR": str(root / "mise-data"),
+            "MISE_STATE_DIR": str(root / "mise-state"), "MISE_SYSTEM_DIR": str(root / "mise-system"),
+            "MISE_SYSTEM_CONFIG_DIR": str(root / "mise-system-config"), "MISE_OFFLINE": "1",
+            "MISE_TRUSTED_CONFIG_PATHS": str(root), "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        self.git("init", "-q", "-b", "main")
+        for key, value in (("user.name", "t"), ("user.email", "t@example.com"),
+                           ("commit.gpgSign", "false")):
+            self.git("config", key, value)
+        self.write("README", "one\n")
+        self.git("add", "README")
+        self.git("commit", "-q", "-m", "chore: one")
+        (self.work / "mise.toml").write_text(f'[tools]\npython = "path:{planted}"\n')
+        for folder in (self.work, self.bin):
+            for name in PLANTED_MODULES:
+                (folder / name).write_text(
+                    f"open({str(self.marker)!r}, 'a').write('ran\\n')\nraise SystemExit(99)\n")
+        with open(self.work / ".git" / "info" / "exclude", "a") as f:
+            f.write("mise.toml\n" + "".join(f"{n}\n" for n in PLANTED_MODULES))
+        # The control: here the shim's `python3` is the planted one.
+        subprocess.run(["python3", "-c", ""], cwd=self.work, env=self.env, check=True,
+                       capture_output=True, timeout=60)
+        assert self.marker.exists(), "the planted mise file does not choose python3, so nothing is tested"
+        self.marker.unlink()
+
+    def git(self, *args, cwd=None):
+        # No hooks of the fixture's own while it is set up: its config holds none.
+        return subprocess.run(["git", "-C", str(cwd or self.work), *args], env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def write(self, name, text):
+        path = self.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def stage(self, name, text):
+        self.write(name, text)
+        self.git("add", name)
+
+    def run(self, argv, **env):
+        return subprocess.run([str(a) for a in argv], cwd=self.work, env={**self.env, **env},
+                              capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+
+    def hook(self, name, *args, **env):
+        """The command of dot_gitconfig's hook NAME, run by a shell as git runs it."""
+        command = subprocess.run(["git", "config", "-f", str(GITCONFIG), f"hook.{name}.command"],
+                                 env=self.env, capture_output=True, text=True, check=True).stdout.strip()
+        return self.run(["sh", "-c", f'{command} "$@"', "hook", *args], **env)
+
+    def check(self, run, status, *said):
+        out = run.stdout + run.stderr
+        assert not self.marker.exists(), f"planted code ran; rc {run.returncode}: {out}"
+        assert run.returncode == status, f"rc {run.returncode}: {out}"
+        for words in said:
+            assert words in out, out
+
+
+@pytest.fixture
+def pl(tmp_path):
+    return Planted(tmp_path)
+
+
+def test_planted_the_coauthor_hook_adds_its_trailer(pl):
+    pl.write("msg", "feat: x\n")
+    pl.check(pl.hook("ai-coauthor", "msg", "message", CLAUDECODE="1"), 0)
+    assert "Co-Authored-By: Claude" in (pl.work / "msg").read_text()
+
+
+@pytest.mark.parametrize("hook,name,text,said", [
+    ("us-spelling-pre-commit", "a.md", "The colour.\n", "colour"),
+    ("typo-lint-pre-commit", "a.txt", "teh end\n", "teh"),   # codespell:ignore teh
+    ("large-files-pre-commit", "big", "x" * 700_000, "big"),
+    ("conflict-markers-pre-commit", "a.txt", "<" * 7 + " HEAD\n", "a.txt"),
+    ("toolchain-floor-pre-commit", ".python-version", "3.9\n", "3.9"),
+    ("lockfile-lint-pre-commit", "package-lock.json", "{}\n", "planted lockfile refusal"),
+], ids=lambda v: v if isinstance(v, str) and v.endswith("-pre-commit") else "")
+def test_planted_a_commit_hook_still_refuses(pl, hook, name, text, said):
+    (pl.home / ".config" / "fleet").mkdir(parents=True)
+    (pl.home / ".config" / "fleet" / "toolchain.toml").write_text('python_floor = "3.15"\n')
+    # The second line is lockfile-lint's own for a finding, which the hook reads as one.
+    script(pl.work / "node_modules" / ".bin" / "lockfile-lint",
+           "#!/bin/sh\necho 'planted lockfile refusal' >&2\n"
+           "echo 'Error: security issues detected!' >&2\nexit 1\n")
+    pl.stage(name, text)
+    pl.check(pl.hook(hook), 1, said)
+
+
+def guard_vocabulary(pl):
+    (pl.home / ".dotlocal").mkdir(exist_ok=True)
+    (pl.home / ".dotlocal" / "git-leak-markers").write_text("MARKER-[0-9]+\n")
+
+
+@pytest.mark.parametrize("event", ["pre-commit", "commit-msg", "pre-push"])
+def test_planted_the_leak_guard_hooks_still_refuse(pl, event):
+    guard_vocabulary(pl)
+    if event == "pre-commit":
+        pl.stage("a.txt", "see MARKER-7\n")
+        run = pl.hook("publish-guard-pre-commit")
+    elif event == "commit-msg":
+        pl.write("msg", "feat: see MARKER-7\n")
+        run = pl.hook("publish-guard-commit-msg", "msg")
+    else:
+        pl.stage("a.txt", "see MARKER-7\n")
+        pl.git("commit", "-q", "-m", "chore: two")
+        head, base = pl.git("rev-parse", "HEAD"), pl.git("rev-parse", "HEAD~1")
+        command = subprocess.run(["git", "config", "-f", str(GITCONFIG),
+                                  "hook.publish-guard-pre-push.command"], env=pl.env,
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        run = subprocess.run(["sh", "-c", f'{command} "$@"', "hook", "origin", "https://example.com/r"],
+                             cwd=pl.work, env=pl.env, capture_output=True, text=True, timeout=120,
+                             input=f"refs/heads/main {head} refs/heads/main {base}\n")
+    pl.check(run, 1, "MARKER-7")
+
+
+def test_planted_the_conflict_marker_push_hook_still_refuses(pl):
+    pl.stage("a.txt", "<" * 7 + " HEAD\n")
+    pl.git("commit", "-q", "-m", "chore: two")
+    head, base = pl.git("rev-parse", "HEAD"), pl.git("rev-parse", "HEAD~1")
+    command = subprocess.run(["git", "config", "-f", str(GITCONFIG),
+                              "hook.conflict-markers-pre-push.command"], env=pl.env,
+                             capture_output=True, text=True, check=True).stdout.strip()
+    run = subprocess.run(["sh", "-c", f'{command} "$@"', "hook", "origin", "https://example.com/r"],
+                         cwd=pl.work, env=pl.env, capture_output=True, text=True, timeout=120,
+                         input=f"refs/heads/main {head} refs/heads/main {base}\n")
+    pl.check(run, 1, "a.txt")
+
+
+def test_planted_the_commit_message_hook_still_refuses(pl):
+    pl.write("msg", "bad message\n")
+    pl.check(pl.hook("commit-msg-lint", "msg"), 1, "type")
+
+
+def test_planted_the_secret_scan_helpers_still_run(pl):
+    helpers = pl.home / ".local" / "share" / "git-secret-scan"
+    for name in PLANTED_MODULES:
+        shutil.copy(pl.bin / name, helpers / name)
+    pl.write("rules.json", "not json")
+    run = pl.run([pl.bin / "hook-launcher", helpers / "rule-allowances", "rules.json", "floor", "p", "out"])
+    pl.check(run, 1, "rules.json")
+    pl.stage("a.txt", "one\n")
+    pl.write("report.json", "[]")
+    pl.write("merge-head", pl.git("rev-parse", "HEAD") + "\n")
+    run = pl.run([pl.bin / "hook-launcher", helpers / "merge-filter", "report.json", "merge-head"])
+    pl.check(run, 2, "lists none")   # it ran, and refuses a report with no findings
+
+
+def test_planted_the_staged_run_still_runs_against_the_index(pl):
+    pl.stage("a.txt", "staged\n")
+    pl.write("a.txt", "unstaged\n")
+    for argv in ([pl.bin / "git-staged-run"], ["sh", pl.bin / "git-staged-run"]):
+        run = pl.run([*argv, "/bin/cat", "a.txt"])
+        pl.check(run, 0)
+        assert run.stdout == "staged\n"
+        assert (pl.work / "a.txt").read_text() == "unstaged\n"
+
+
+def test_planted_the_writing_check_of_a_repository_hook_still_runs(pl):
+    shutil.copytree(ROOT / "dot_config" / "writing-standard", pl.home / ".config" / "writing-standard")
+    pl.stage("a.md", "Text.\n")
+    pl.check(pl.run([pl.bin / "writing-lint", "--staged"]), 0)
+
+
+def vocabulary_skill(home: Path) -> None:
+    """The deployed skill that lint-tasknames reads its categories from."""
+    shutil.copytree(ROOT / "dot_claude" / "skills" / "naming-build-tasks",
+                    home / ".claude" / "skills" / "naming-build-tasks")
+
+
+@pytest.mark.parametrize("argv,status,said", [
+    (["adr-lint", "docs"], 0, "nothing checked"),
+    (["comment-lint", "a.py"], 1, "ZED-1"),
+    (["context-lint"], 1, "agents-missing"),
+    (["doc-lint", "a.md"], 0, "no config found"),
+    (["portability-lint", "a.sh"], 1, "a.sh"),
+    (["python39-lint", "bad.py"], 1, "bad.py"),
+    (["lint-tasknames", "."], 0, "lint-tasknames:"),
+], ids=lambda v: v[0] if isinstance(v, list) else "")
+def test_planted_a_linter_of_a_repository_hook_still_runs(pl, argv, status, said):
+    pl.write("docs/.keep", "")
+    pl.write(".comment-lint-markers", "ZED-[0-9]+\n")
+    pl.stage("a.py", "# fixes ZED-1\n")     # comment-lint and doc-lint read tracked files only
+    pl.stage("a.md", "# Title\n")
+    pl.write("a.sh", "#!/bin/sh\ndate -d yesterday\n")
+    pl.write("bad.py", "x: int | None = None\n")
+    vocabulary_skill(pl.home)
+    run = pl.run([pl.bin / argv[0], *argv[1:]])
+    pl.check(run, status, said)
+    assert "SKIPPED" not in run.stderr, run.stderr
+
+
+def test_planted_land_and_its_leak_guard(pl):
+    guard_vocabulary(pl)
+    pl.git("checkout", "-q", "-b", "work")
+    pl.git("config", "land.gate", "true")
+    pl.stage("a.txt", "see MARKER-7\n")
+    pl.git("commit", "-q", "-m", "chore: two")
+    pl.check(pl.run([pl.bin / "land", "check"]), 1, "MARKER-7")
+
+
+@pytest.mark.parametrize("fragment", [None, "[settings]\n"], ids=["no-fragment", "fragment"])
+def test_without_tomllib_the_trust_tool_says_what_it_did_not_check(monkeypatch, capsys, tmp_path, fragment):
+    tool = load("mise-fleet-trust")
+    monkeypatch.setitem(sys.modules, "tomllib", None)   # as macOS's 3.9, which has none
+    monkeypatch.setenv("HOME", str(tmp_path))
+    tool.miserc_text([], fragment or "")
+    assert ("not checked for valid TOML" in capsys.readouterr().err) is bool(fragment)
+
+
+def test_planted_a_tool_of_the_apply(pl):
+    # As run_onchange_after_generate-worktrunk-config.sh starts it: by name, in whatever folder.
+    base = pl.home / ".config" / "worktrunk" / "base.toml"
+    base.parent.mkdir(parents=True)
+    base.write_text("[list]\njson-schema = 2\n")
+    pl.check(pl.run(["wt-config-gen"]), 0)
+    assert "json-schema = 2" in (base.parent / "config.toml").read_text()
+
+
+def test_planted_a_tool_of_a_timer(pl):
+    pl.check(pl.run([pl.bin / "disk-audit", "record"]), 0)
+    assert list((pl.root / "xdg-state" / "disk-audit").glob("*")), "no record was written"
+
+
+def test_planted_a_worktrunk_hook(pl):
+    origin = pl.root / "origin.git"
+    pl.git("clone", "-q", "--bare", str(pl.work), str(origin))
+    pl.git("remote", "add", "origin", str(origin))
+    pl.git("config", "fetch-base.enabled", "true")
+    pl.check(pl.run(["wt-fetch-base", "pre-switch", "new-branch"]), 0)
+    assert pl.git("rev-parse", "origin/main") == pl.git("rev-parse", "main"), "nothing was fetched"
 
 
 # --- prose-lint's YAML ----------------------------------------------------------------------

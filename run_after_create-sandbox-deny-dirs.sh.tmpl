@@ -8,8 +8,10 @@
 #   ~/.cache/yay                 yay's package build folders, on Arch and the systems built on it
 #   ~/.cache/mise/python/pyenv   mise's clone of pyenv
 #   ~/.cache/pre-commit          the pre-commit tool's installed hooks
+#   ~/.cache/chezmoi             the archives that an apply installs from
 #   ~/.local/state/sandbox-lock  the state and log of `sandbox-lock`, which takes the folder only when
 #                                nobody else can write in it, so it is made with mode 0700
+#   ~/.local/state/dotfiles      the apply ledger, the logs of the suites and the nightly run's clone; 0700
 {{ if eq .chezmoi.os "linux" -}}
 {{ $release := dict -}}
 {{ if hasKey .chezmoi "osRelease" }}{{ $release = .chezmoi.osRelease }}{{ end -}}
@@ -28,6 +30,8 @@ folder "$HOME/.cache/yay"
 {{ end -}}
 folder "$HOME/.cache/mise/python/pyenv"
 folder "$HOME/.cache/pre-commit"
+folder "$HOME/.cache/chezmoi"
 umask 077
 folder "$HOME/.local/state/sandbox-lock"
+folder "$HOME/.local/state/dotfiles"
 {{ end -}}

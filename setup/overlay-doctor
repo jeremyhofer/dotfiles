@@ -635,17 +635,19 @@ def assess():
         note("login shell           zsh %s" % awk_field(spawn(["zsh", "--version"])[1], 2))
     else:
         note("login shell           %s" % (shell or "unknown"))
-    # The base's Python tools, two of them on every commit's hook path, run on whichever python3 is
-    # first on PATH; they are written for 3.9, the version macOS's command-line tools ship.
-    py = which("python3")
-    if py:
+    # The base's Python tools name the system's Python (`/usr/bin/python3 -I`) and are written for
+    # 3.9, the version macOS's command-line tools ship. A script that names a bare `python3`, a
+    # private layer's say, takes the first on PATH.
+    for label, py in (("python3 for the tools ", which("/usr/bin/python3")),
+                      ("python3 on PATH       ", which("python3"))):
+        if not py:
+            note(label + "missing")
+            continue
         if sys.executable and os.path.realpath(py) == os.path.realpath(sys.executable):
             pyver = sys.version.split()[0]     # this very interpreter: no second launch to ask it
         else:
-            pyver = cmd_out(spawn(["python3", "-c", "import platform; print(platform.python_version())"])[1])
-        note("python3               %s (%s)" % (pyver, home_safe(py)))
-    else:
-        note("python3               missing")
+            pyver = cmd_out(spawn([py, "-c", "import platform; print(platform.python_version())"])[1])
+        note("%s%s (%s)" % (label, pyver, home_safe(py)))
     over = shims_over_system()
     if over is not None:
         if over:

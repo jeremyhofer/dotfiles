@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 r"""doc-lint — block references a cold reader cannot resolve from committed markdown.
 
 WHY THIS EXISTS

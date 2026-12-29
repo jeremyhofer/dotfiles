@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """git-toolchain-floor: refuse a commit that declares a Python or Node release below the floor.
 
 usage: git-toolchain-floor [--hook pre-commit]

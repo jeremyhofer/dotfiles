@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"exec" "python3" "$0" "$@"
+#!/usr/bin/python3 -I
+"exec" "/usr/bin/python3" "-I" "$0" "$@"
 # skill-externals-sync -- install the pinned skills a PRIVATE layer declares, fetched with git.
 #
 #   usage: skill-externals-sync          install, update and prune to match the list
