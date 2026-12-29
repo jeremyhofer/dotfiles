@@ -2883,9 +2883,12 @@ if step:
             assert first == ["-c", "core.hooksPath=/dev/null"], name
         assert step_env.get("GIT_CONFIG_GLOBAL") == os.devnull, name
         assert step_env.get("GIT_CONFIG_NOSYSTEM") == "1", name
-    [audit] = audit_calls(rig)
-    assert "GIT_CONFIG_GLOBAL" not in audit["env"]
-    assert "GIT_CONFIG_NOSYSTEM" not in audit["env"]
+    suites, audits = run_many_calls(rig), audit_calls(rig)
+    assert suites, "the suites ran after the clone"
+    assert len(audits) == (1 if sys.platform.startswith("linux") else 0), "a Mac runs no audit"
+    for call in suites + audits:
+        assert "GIT_CONFIG_GLOBAL" not in call["env"]
+        assert "GIT_CONFIG_NOSYSTEM" not in call["env"]
 
 
 
@@ -3395,7 +3398,9 @@ def test_nightly_tests_the_applied_commit_where_the_branch_does_not_exist(rig):
     out = rig.nightly()
     assert out.returncode == 0, out.stdout + out.stderr
     assert clone_head(rig) == rig.git("rev-parse", "main").strip()
-    assert f" pass {main_head(rig)} (how far no-such-branch is ahead is not known); commit " in nightly_last(rig)
+    last = nightly_last(rig)   # a Mac's says in between that no audit ran
+    assert f" pass {main_head(rig)} (how far no-such-branch is ahead is not known)" in last
+    assert last.rstrip("\n").endswith(full(rig)), last
 
 
 # --- nightly beside other work: the machine's nightly-busy hook ------------------------------------
