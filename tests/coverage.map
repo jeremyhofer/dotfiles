@@ -233,7 +233,7 @@ test-claude-hooks-switch.py         dot_claude/modify_settings.json.tmpl .chezmo
 test-claude-context-probe.sh        private_dot_local/bin/executable_claude-context-probe
 test-claude-context-probe-fleet.sh  private_dot_local/bin/executable_claude-context-probe
 test-claude-context-probe-subagent.py  private_dot_local/bin/executable_claude-context-probe private_dot_local/bin/executable_claude-dispatch-hook dot_config/handing-over-work/forms.json
-test-claude-dispatch-hook.sh        private_dot_local/bin/executable_claude-dispatch-hook
+test-claude-dispatch-hook.sh        private_dot_local/bin/executable_claude-dispatch-hook dot_config/handing-over-work/forms.json
 test-claude-mask-sweep.sh           private_dot_local/bin/executable_claude-mask-sweep
 test-claude-project-settings.sh     private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_repo-read
 test-claude-project-settings-inert.py private_dot_local/bin/executable_claude-project-settings private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_sandbox-grants private_dot_local/bin/executable_repo-read
@@ -402,7 +402,7 @@ test-writing-standard-vale.py       dot_config/writing-standard/** tools/vale/ge
 # The write-time hook and the commit-gate wrapper that run the writing standard's Vale rules.
 test-writing-lint.py               private_dot_local/bin/executable_writing-lint private_dot_local/bin/executable_claude-writing-hook dot_config/writing-standard/** .githooks/pre-commit
 # The list of the forms work is passed in, against the skill page that explains them.
-test-work-forms.py                  dot_config/handing-over-work/forms.json dot_claude/skills/handing-over-work/SKILL.md dot_claude/agents/*
+test-work-forms.py                  dot_config/handing-over-work/forms.json dot_claude/skills/handing-over-work/SKILL.md dot_claude/agents/* dot_claude/skills/handing-over-work/references/*
 # Which agent definitions hold the frontmatter key that drops every CLAUDE.md file.
 test-agent-context-keys.py          dot_claude/agents/*
 

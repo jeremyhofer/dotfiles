@@ -8,7 +8,8 @@
 # fail is of unknown value; keeping the broken-copy run in the suite means an edit that silently
 # weakens the guard fails here.
 #
-# Run: sh tests/test-claude-dispatch-hook.sh
+# Run: python3 tests/apply-suites.py run test-claude-dispatch-hook.sh
+# run-all: serial (one case bounds the wall clock)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 HOOK="$here/../private_dot_local/bin/executable_claude-dispatch-hook"
@@ -144,7 +145,13 @@ case "$reason" in *haiku*) no "the exempt type is not told to name a model" ;; *
 out=$(run "$HOOK" "$(agent_payload claude-code-guide sonnet Agent '' "$bad")" --order --exempt claude-code-guide); expect "an exempt type with a model and no done-when is refused" deny "$out" $?
 out=$(run "$HOOK" "$(agent_payload claude-code-guide - Agent '' "$bad")" --exempt claude-code-guide); expect "without --order an exempt type passes as before" allow "$out" $?
 out=$(run "$HOOK" "$(agent_payload general-purpose fable Agent '' "$bad")" --order); expect "fable with no done-when is refused" deny "$out" $?
-case "$(reason_of "$out")" in *"Done when"*) no "the fable refusal stays as it is, without the order text" ;; *CLAUDE_FABLE_OPTIN=1*) ok "the fable refusal stays as it is, without the order text" ;; *) no "the fable refusal names the opt-in" ;; esac
+reason=$(reason_of "$out")
+for w in CLAUDE_FABLE_OPTIN=1 '"Done when"' handing-over-work; do
+  case "$reason" in *"$w"*) ok "the one refusal for fable and no done-when names $w" ;; *) no "the one refusal for fable and no done-when names $w" ;; esac
+done
+case "$reason" in *"names no model"*) no "a fable dispatch is not told that it names no model" ;; *) ok "a fable dispatch is not told that it names no model" ;; esac
+out=$(run "$HOOK" "$(agent_payload claude-code-guide fable Agent '' "$bad")" --order --exempt claude-code-guide); expect "an exempt type naming fable with no done-when is refused" deny "$out" $?
+case "$(reason_of "$out")" in *CLAUDE_FABLE_OPTIN=1*'"Done when"'*) ok "and told both" ;; *) no "and told both" ;; esac
 out=$(printf '%s' "$(agent_payload general-purpose fable Agent '' "$bad")" | CLAUDE_FABLE_OPTIN=1 "$HOOK" require-model --order 2>"$T/err")
 expect "the opt-in lifts fable, not the order check" deny "$out" $?
 case "$(reason_of "$out")" in *"Done when"*) ok "the opt-in refusal is the order one" ;; *) no "the opt-in refusal is the order one" ;; esac
@@ -204,6 +211,271 @@ out=$(runl "$T/noparts.json" "$(agent_payload general-purpose sonnet Agent '' "$
 : > "$T/empty.json"
 out=$(runl "$T/empty.json" "$(agent_payload general-purpose sonnet Agent '' "$bad")" --order); expect "an empty list skips the order check" allow "$out" $?
 
+echo "order to a critic:"
+# The names of the critic's lines, in the shape of the real list.
+cat > "$T/critic.json" <<'EOF2'
+{"forms": {"order": {"parts": ["Why", "Done when", "Limits", "Entry"]}}, "required": {"dispatch": "Done when"},
+ "critic_order": {"line": "Options", "open": "open", "settled": "settled by", "lists": ["Read first", "Then open"], "reach": "Reaches"}}
+EOF2
+# critic_run <prompt> [type] [list]: an order with a "Done when", then the lines under test.
+critic_run() {
+  runl "${3:-$T/critic.json}" "$(agent_payload "${2:-critic}" opus Agent '' "Done when. read.
+Reaches: the one project.
+$1")" --order
+}
+lists="Read first: the goal and the code.
+Then open: the proposal."
+while IFS='|' read -r label want line; do
+  out=$(critic_run "$(printf '%b' "$line")"); expect "critic: $label" "$want" "$out" $?
+done <<'EOF2'
+no Options line|deny|Read first: a.\nThen open: b.
+Options inside a line does not count|deny|The Options: settled by ADR-0007.
+open, without either list|deny|Options: open
+open, without "Then open"|deny|Options: open\nRead first: the code.
+open, without "Read first"|deny|Options: open\nThen open: the proposal.
+open, the list names inside a sentence|deny|Options: open\nI read first, and then open it.
+settled by nothing|deny|Options: settled by
+settled by words alone|deny|Options: settled by the team, last week.
+settled by a placeholder|deny|Options: settled by <record>
+settled by, the record on the next line|deny|Options: settled by\nADR-0007
+another value|deny|Options: two of them
+an empty value|deny|Options:\nRead first: a.\nThen open: b.
+a value that only begins with open|deny|Options: opened\nRead first: a.\nThen open: b.
+open with more words|allow|Options: open to a second look\nRead first: a.\nThen open: b.
+open with more words, no lists|deny|Options: open to a second look
+open with a clause, and both lists|allow|Options: open (the host too), see below\nRead first: a.\nThen open: b.
+a word that only starts with open|deny|Options: opening it later\nRead first: a.\nThen open: b.
+open and both lists|allow|Options: open\nRead first: the goal.\nThen open: the proposal.
+bold marks, list marks and any case|allow|- **options:** OPEN.\n- **READ FIRST**\n  - the code\n2. __Then open__ (last):\n  - the proposal
+bold around the name only|allow|**Options**: open\n## Read first\n- a\n## Then open\n- b
+open in quotes|allow|* Options: "open"\nRead first: a.\nThen open: b.
+a carriage return ends a line|allow|Options: open\r\nRead first: a.\r\nThen open: b.\r
+settled by a record id|allow|Options: settled by ADR-0007, point 5.
+settled by an id with a prefix|allow|**Options:** settled by ABC-ADR-0008.
+settled by a numbered record|allow|Options: Settled by record 12.
+settled by a path|allow|Options: settled by docs/adr/storage.md
+settled by a path from home|allow|1. Options: settled by `~/notes/storage.md`, point 2.
+settled by n/a|deny|Options: settled by n/a
+settled by and/or|deny|Options: settled by the owner and/or the team
+settled by an encoding name|deny|Options: settled by UTF-8
+settled by a path placeholder|deny|Options: settled by <record/path>
+settled by a folder, no file|deny|Options: settled by docs/adr/
+settled by an abbreviation|deny|Options: settled by habit, e.g. ours
+settled by a version number|deny|Options: settled by release/1.2
+settled by an id in lower case|allow|Options: settled by abc-0042
+settled by an id of another prefix|allow|Options: settled by ABC-0042, point 2.
+settled by a file of any extension|allow|Options: settled by notes.html.
+settled by a file with a line number|allow|Options: settled by (docs/storage.md:14)
+settled by a markdown link|allow|Options: settled by [the record](docs/storage.md#why)
+settled by a record word and a number|allow|Options: settled by ADR 7
+settled by an unpadded record id|allow|Options: settled by adr-7
+a sentence that holds the words later|deny|Options: not settled by ADR-0007
+the words run on|deny|Options: settled byADR-0007
+a comma after open|allow|Options: open,\nRead first: a.\nThen open: b.
+a semicolon after open|allow|Options: open;\nRead first: a.\nThen open: b.
+the line as a heading|allow|## Options: open\nRead first: a.\nThen open: b.
+the line in backticks|allow|`Options: open`\nRead first: a.\nThen open: b.
+a space before the colon|allow|Options : open\nRead first: a.\nThen open: b.
+the lists under numbered headings|allow|Options: open\n### 1. Read first\n- a\n### 2) Then open\n- b
+a list name that only begins the word|deny|Options: open\nRead firstly the code.\nThen open: b.
+a fence line itself is not read|deny|```Options: settled by ADR-0007\n```
+only a code block holds the line|deny|```\nOptions: settled by ADR-0007\n```
+only a tilde block holds the line|deny|~~~text\nOptions: settled by ADR-0007\n~~~
+a block that a shorter fence does not close|deny|````\n```\nOptions: settled by ADR-0007\n````
+a block that the other fence does not close|deny|```\n~~~\nOptions: settled by ADR-0007\n```
+a block that is never closed|deny|```\nOptions: settled by ADR-0007
+only an indented block holds the line|deny|text\n\n    Options: settled by ADR-0007
+a code block before the line does not count|allow|```\nOptions: two of them\n```\nOptions: settled by ADR-0007
+backticks on one line open no block|allow|```x```\nOptions: settled by ADR-0007
+the lists only in a code block|deny|Options: open\n```\nRead first: a.\nThen open: b.\n```
+the first of two lines counts|deny|Options: two of them\nOptions: settled by ADR-0007
+a fence with words after it closes nothing|deny|```\n``` text\nOptions: settled by ADR-0007\n```
+an indented line with no blank line above|allow|text\n    Options: settled by ADR-0007
+the second line of an indented block|deny|text\n\n    code\n    Options: settled by ADR-0007
+an indented list item is no code|allow|text\n\n    - Options: settled by ADR-0007
+an indented block between carriage returns|deny|text\r\n\r\n    Options: settled by ADR-0007\r
+settled by a source file under a folder|allow|Options: settled by src/store.c
+settled by a file name|allow|Options: settled by 0007-storage.md
+settled by a web address of a file|allow|Options: settled by https://example.org/notes/0007.md
+settled by a web address with a port|allow|Options: settled by <https://example.org:8443/adr/0007.md#why>
+settled by a record folder and a number|allow|Options: settled by docs/adr/0007
+settled by a decisions folder and a number|allow|Options: settled by notes/decisions/0007, point 2.
+settled by an id of three digits|allow|Options: settled by ABC-123
+settled by an id of two digits|deny|Options: settled by ABC-12
+settled, with a comma|allow|Options: settled, by docs/storage.md
+settled, with a comma and nothing named|deny|Options: settled, by the team
+the line in a quote block|allow|> Options: settled by ADR-0007
+the line in a nested quote block|allow|> > - **Options:** settled by ADR-0007
+open and both lists, all quoted|allow|> Options: open\n> Read first: a.\n> ## Then open\n> - b
+the line after a bullet sign|allow|\0342\0200\0242 Options: settled by ADR-0007
+open and both lists after bullet signs|allow|\0342\0200\0242 Options: open\n\0342\0200\0242 Read first: a.\n\0342\0200\0242 Then open: b.
+a fenced block in a quote block|deny|> ```\n> Options: settled by ADR-0007\n> ```
+an indented block in a quote block|deny|> text\n>\n>     Options: settled by ADR-0007
+a quoted fence ends with its quote|allow|> ```\n> code\nOptions: settled by ADR-0007
+a quote mark inside a block closes nothing|deny|```\n> ```\nOptions: settled by ADR-0007\n```
+EOF2
+out=$(critic_run "x"); reason=$(reason_of "$out")
+for w in "Options: open" "Options: settled by" "Read first" "Then open" handing-over-work; do
+  case "$reason" in *"$w"*) ok "the critic refusal says: $w" ;; *) no "the critic refusal says: $w" ;; esac
+done
+for p in "Options: open" "Options: settled by someone" "Options: maybe"; do
+  reason=$(reason_of "$(critic_run "$p")")
+  case "$reason" in *"Write"*) [ "${#reason}" -le 600 ] && ok "the refusal for '$p' says what to write (${#reason} characters)" || no "the refusal for '$p' is ${#reason} characters" ;; *) no "the refusal for '$p' says what to write: $reason" ;; esac
+done
+reason=$(reason_of "$(critic_run "x
+  Options: two of them")")
+case "$reason" in *'reads "Options: two of them"'*) ok "the refusal quotes the line it read" ;; *) no "the refusal quotes the line it read: $reason" ;; esac
+reason=$(reason_of "$(critic_run "Options: settled by C:\\x	y")")
+case "$reason" in *'settled by C: x y'*) ok "the quoted line holds no tab or backslash escape" ;; *) no "the quoted line holds no tab or backslash escape: $reason" ;; esac
+long=$(printf 'Options: maybe %0500d' 0); reason=$(reason_of "$(critic_run "$long")")
+[ "${#reason}" -le 600 ] && ok "a long line is quoted short (${#reason} characters)" || no "a long line makes a refusal of ${#reason} characters"
+reason=$(reason_of "$(critic_run "x")")
+case "$reason" in *'has no line that starts "Options:"'*) ok "the refusal says that there is no line" ;; *) no "the refusal says that there is no line: $reason" ;; esac
+out=$(runl "$T/critic.json" "$(agent_payload critic - Agent '' "nothing")" --order); expect "critic: every fault is one refusal" deny "$out" $?
+reason=$(reason_of "$out")
+for w in haiku "Done when" "Options: open" "Reaches: <"; do
+  case "$reason" in *"$w"*) ok "the one refusal names $w" ;; *) no "the one refusal names $w" ;; esac
+done
+out=$(runl "$T/critic.json" "$(agent_payload critic opus Task '' "Done when. read.")" --order); expect "critic: the older tool name Task is checked" deny "$out" $?
+out=$(runl "$T/critic.json" "$(agent_payload critic - Agent '' "Done when. read.")" --order --exempt critic); expect "critic: --exempt does not lift it" deny "$out" $?
+out=$(runl "$T/critic.json" "$(agent_payload critic opus Agent '' "Done when. read.")"); expect "critic: without --order it passes as before" allow "$out" $?
+out=$(critic_run "x" checker); expect "another agent type needs no Options line" allow "$out" $?
+out=$(critic_run "x" general-purpose); expect "a general agent needs no Options line" allow "$out" $?
+out=$(critic_run "x" fork); expect "a fork needs no Options line" allow "$out" $?
+out=$(critic_run "x" critic "$T/forms.json"); expect "an older list without the names skips the check" allow "$out" $?
+for bad_names in '{"line": "Options"}' '{"line": 1, "open": "open", "settled": "settled by", "lists": ["a", "b"]}' '{"line": "Options", "open": "open", "settled": "settled by", "lists": "a"}' '{"line": "Options", "open": "open", "settled": "settled by", "lists": []}' '"text"' '{"line": " ", "open": "open", "settled": "settled by", "lists": ["a", "b"]}'; do
+  jq -c --argjson c "$bad_names" '.critic_order = $c' "$T/critic.json" > "$T/half.json"
+  out=$(critic_run "x" critic "$T/half.json"); expect "unusable names skip the check: $bad_names" allow "$out" $?
+  out=$(runl "$T/half.json" "$(agent_payload critic opus Agent '' "$bad")" --order); expect "and leave the done-when check: $bad_names" deny "$out" $?
+done
+real="$here/../dot_config/handing-over-work/forms.json"
+out=$(critic_run "x" critic "$real"); expect "the repository's own list refuses an order with no Options line" deny "$out" $?
+out=$(critic_run "Options: open
+$lists" critic "$real"); expect "the repository's own list passes a right order" allow "$out" $?
+# The same processes for every type: the list's jq and the input's.
+for t in general-purpose critic; do
+  : > "$T/jqcalls"
+  out=$(printf '%s' "$(agent_payload "$t" opus Agent '' "Done when
+Options: settled by ADR-1
+Reaches: the one project.")" | HANDING_OVER_WORK_FORMS="$T/critic.json" PATH="$T/shim:$PATH" "$HOOK" require-model --order 2>"$T/err")
+  n=$(wc -l < "$T/jqcalls" | tr -d ' ')
+  [ "$n" -eq 3 ] && ok "a passing $t order starts 3 jq processes" || no "a passing $t order started $n jq processes"
+done
+
+echo "order to a critic, the line Reaches:"
+# reach_run <lines> [type] [list]: an order whose "Options:" line is right, then the lines under test.
+reach_run() {
+  runl "${3:-$T/critic.json}" "$(agent_payload "${2:-critic}" opus Agent '' "Done when. read.
+Options: settled by ADR-0007
+$1")" --order
+}
+while IFS='|' read -r label want line; do
+  out=$(reach_run "$(printf '%b' "$line")"); expect "critic: $label" "$want" "$out" $?
+done <<'EOF2'
+no Reaches line|deny|x
+Reaches inside a line does not count|deny|It Reaches: all of them.
+an empty Reaches value|deny|Reaches:
+a Reaches value of marks alone|deny|**Reaches:**  ` `
+a Reaches value of punctuation alone|deny|Reaches: ...
+a Reaches value on the next line|deny|Reaches:\n- the one project
+an empty value between carriage returns|deny|Reaches: \r
+Reaches only in a code block|deny|```\nReaches: the one project\n```
+Reaches only in an indented block|deny|text\n\n    Reaches: the one project
+the first Reaches line counts|deny|Reaches:\nReaches: the one project
+a Reaches line|allow|Reaches: the one project
+the head of a page as it stands|allow|- **Reaches:** the one project; left out: none
+Reaches in any case, as a heading|allow|## REACHES : the one project
+Reaches in backticks|allow|`Reaches: the one project`
+a code block before Reaches does not count|allow|```\nReaches:\n```\nReaches: the one project
+Reaches in a quote block|allow|> Reaches: the one project
+Reaches after a bullet sign|allow|\0342\0200\0242 Reaches: the one project
+Reaches as TBD|deny|Reaches: TBD
+Reaches as TODO, with a stop|deny|Reaches: todo.
+Reaches as n/a|deny|Reaches: N/A
+Reaches as none, in bold|deny|**Reaches:** **none**.
+Reaches as unknown|deny|Reaches: Unknown
+Reaches as see below|deny|Reaches: See below.
+Reaches as the template unchanged|deny|Reaches: <each project, machine and service that the choice reaches, and each one left out with the reason>
+Reaches as the template in backticks|deny|`Reaches: <Each project, machine and service that the choice reaches, and each one left out with the reason>.`
+a value that only begins with none|allow|Reaches: none of the other projects; dotfiles only
+a name that holds a placeholder|allow|Reaches: the todo service
+EOF2
+for p in "Reaches:" "Reaches: TBD"; do
+  reason=$(reason_of "$(reach_run "$p")")
+  case "$reason" in *'names nothing after the colon'*'on that same line'*) ok "the refusal for '$p' says where the names go" ;; *) no "the refusal for '$p' says where the names go: $reason" ;; esac
+done
+addline='Reaches: <each project, machine and service that the choice reaches, and each one left out with the reason>'
+for p in "x" "Reaches:"; do
+  reason=$(reason_of "$(reach_run "$p")")
+  case "$reason" in *"\"$addline\""*) ok "the refusal for '$p' gives the line to add" ;; *) no "the refusal for '$p' gives the line to add: $reason" ;; esac
+  case "$reason" in *'Options'*) no "the refusal for '$p' leaves Options out: $reason" ;; *) ok "the refusal for '$p' leaves Options out" ;; esac
+  [ "${#reason}" -le 600 ] && ok "and is ${#reason} characters" || no "and is ${#reason} characters"
+done
+reason=$(reason_of "$(reach_run "**Reaches:**")")
+case "$reason" in *'reads "**Reaches:**", which names nothing'*) ok "an empty value is quoted" ;; *) no "an empty value is quoted: $reason" ;; esac
+reason=$(reason_of "$(runl "$T/critic.json" "$(agent_payload critic opus Agent '' "Done when. read.")" --order)")
+case "$reason" in *'no line that starts "Options:"'*'no line that starts "Reaches:"'*"\"$addline\""*) ok "one refusal names both lines" ;; *) no "one refusal names both lines: $reason" ;; esac
+[ "$(printf '%s' "$reason" | grep -o 'This order to a critic' | wc -l)" -eq 1 ] && ok "in one text" || no "in one text: $reason"
+out=$(runl "$T/critic.json" "$(agent_payload checker opus Agent '' "Done when. read.")" --order); expect "another agent type needs no Reaches line" allow "$out" $?
+for bad_reach in 'del(.critic_order.reach)' '.critic_order.reach = 1' '.critic_order.reach = " "'; do
+  jq -c "$bad_reach" "$T/critic.json" > "$T/noreach.json"
+  out=$(reach_run "x" critic "$T/noreach.json"); expect "no usable name skips the Reaches check: $bad_reach" allow "$out" $?
+  out=$(runl "$T/noreach.json" "$(agent_payload critic opus Agent '' "Done when. read.")" --order); expect "and leaves the Options check: $bad_reach" deny "$out" $?
+done
+out=$(reach_run "x" critic "$real"); expect "the repository's own list refuses an order with no Reaches line" deny "$out" $?
+
+echo "a large order:"
+# 1 MB of short lines. A count that grows by the square of the lines takes over 40 s here.
+{ printf 'Done when. x.\n'; awk 'BEGIN { for (i = 0; i < 28000; i++) print "a line of ordinary text in an order" }'; printf 'Options: maybe\n'; } > "$T/big.txt"
+jq -cn --rawfile p "$T/big.txt" '{tool_name: "Agent", tool_input: {subagent_type: "critic", model: "opus", prompt: $p}}' > "$T/big.json"
+start=$(date +%s)
+out=$(HANDING_OVER_WORK_FORMS="$T/critic.json" "$HOOK" require-model --order < "$T/big.json" 2>"$T/err"); status=$?
+took=$(($(date +%s) - start))
+expect "a 1 MB order is judged" deny "$out" $status
+[ "$took" -le 15 ] && ok "a 1 MB order takes ${took} s" || no "a 1 MB order took ${took} s, want 15 or less"
+
+echo "large lines:"
+# big_run <label> <allow|deny> <awk program that prints the lines under the "Done when">
+big_run() {
+  { printf 'Done when. x.\n'; awk "BEGIN { $3 }"; } > "$T/big.txt"
+  jq -cn --rawfile p "$T/big.txt" '{tool_name: "Agent", tool_input: {subagent_type: "critic", model: "opus", prompt: $p}}' > "$T/big.json"
+  start=$(date +%s)
+  out=$(HANDING_OVER_WORK_FORMS="$T/critic.json" "$HOOK" require-model --order < "$T/big.json" 2>"$T/err"); status=$?
+  took=$(($(date +%s) - start))
+  expect "$1 is judged" "$2" "$out" $status
+  [ "$took" -le 15 ] && ok "$1 takes ${took} s" || no "$1 took ${took} s, want 15 or less"
+}
+big_run 'a 200 KB "settled by" line' allow 'printf "Reaches: x\nOptions: settled by ADR-0007 "; for (i = 0; i < 40000; i++) printf "a.b. "; print ""'
+big_run 'a record far down a long line, which is cut off,' deny 'printf "Reaches: x\nOptions: settled by "; for (i = 0; i < 40000; i++) printf "word "; print "ADR-0007"'
+big_run 'a long line with its record near the end' allow 'printf "Reaches: x\nOptions: settled by "; for (i = 0; i < 1500; i++) printf "word "; print "ADR-0007"'
+big_run 'a 200 KB line of tabs' deny 'print ""; for (i = 0; i < 200000; i++) printf "\t"; printf "\nOptions: maybe"; for (i = 0; i < 200000; i++) printf "\t"; print "x"'
+big_run '7 MB of lines of 100 characters' deny 'for (i = 0; i < 70000; i++) printf "%099d\n", i; print "Options: maybe"'
+big_run '1 MB of lines with colons before "Options:"' deny 'for (i = 0; i < 37000; i++) print "a line: of text in an order"; print "Options: maybe"'
+
+echo "trouble in the list file never skips the model check:"
+: > "$T/l-empty.json"
+printf '%s\n%s\n' "$(cat "$T/critic.json")" "$(cat "$T/critic.json")" > "$T/l-two.json"
+jq -c '.critic_order.line = ("x" * 200000)' "$T/critic.json" > "$T/l-huge.json"
+printf '[1]' > "$T/l-array.json"
+for l in l-empty l-two l-huge l-array; do
+  out=$(runl "$T/$l.json" "$(agent_payload critic - Agent '' "nothing")" --order); expect "$l: no model is still refused" deny "$out" $?
+  case "$(reason_of "$out")" in *haiku*) ok "$l: the refusal is the model one" ;; *) no "$l: the refusal is the model one" ;; esac
+  out=$(runl "$T/$l.json" "$(agent_payload critic fable Agent '' "nothing")" --order); expect "$l: fable is still refused" deny "$out" $?
+done
+
+echo "trouble inside the critic's check:"
+# A copy whose check raises an error: the critic's lines go unjudged, and every other check still runs.
+boom="$T/boom"; sed 's/def fault($prompt):/def fault($prompt): error("boom") |/' "$HOOK" > "$boom"; chmod +x "$boom"
+cmp -s "$HOOK" "$boom" && no "the copy with an error is identical to the hook (sed matched nothing)"
+out=$(HANDING_OVER_WORK_FORMS="$T/critic.json" run "$boom" "$(agent_payload critic opus Agent '' "Done when. read.")" --order); expect "it lets the critic's lines through" allow "$out" $?
+out=$(HANDING_OVER_WORK_FORMS="$T/critic.json" run "$boom" "$(agent_payload critic opus Agent '' "$bad")" --order); expect "and still refuses an order with no done-when" deny "$out" $?
+
+echo "jq of any version:"
+# An older jq refuses a keyword as the name of a variable, and then every check here lapses.
+kw='and|as|break|catch|def|elif|else|end|foreach|if|import|include|label|module|or|reduce|then|try|__loc__'
+found=$(grep -v '^[[:space:]]*#' "$HOOK" | grep -nE '\$('"$kw"')([^A-Za-z0-9_]|$)')
+[ -z "$found" ] && ok "no jq variable is named by a keyword" || no "a variable is named by a keyword: $found"
+
 echo "the texts: read back whole, within 600 characters:"
 text_is() { # <label> <want> <got>
   if [ "$2" = "$3" ] && [ "${#3}" -le 600 ]; then ok "$1 (${#3} characters)"; else no "$1: $3"; fi
@@ -238,8 +510,8 @@ grep -q '&& deny "\$reason"' "$HOOK" || no 'broken-copy target not found in hook
 b="$T/broken"; sed -e 's/^\([[:space:]]*\)deny "/\1: "/' -e 's/&& deny "\$reason"/\&\& : "$reason"/' "$HOOK" > "$b"; chmod +x "$b"
 cmp -s "$HOOK" "$b" && no "broken copy is identical to the hook (sed matched nothing)"
 out=$(run "$b" "$(agent_payload general-purpose -)"); expect "with the refusal removed, no model passes" allow "$out" $?
-grep -q '\*fable\*) deny "' "$HOOK" || no "broken-copy target not found in hook: *fable*) deny \""
-b2="$T/broken-fable"; sed 's/\*fable\*) deny "/*fable*) : "/' "$HOOK" > "$b2"; chmod +x "$b2"
+grep -q '\*fable\*) reason="' "$HOOK" || no "broken-copy target not found in hook: *fable*) reason=\""
+b2="$T/broken-fable"; sed 's/\*fable\*) reason="/*fable*) : "/' "$HOOK" > "$b2"; chmod +x "$b2"
 cmp -s "$HOOK" "$b2" && no "fable broken copy is identical to the hook (sed matched nothing)"
 out=$(run "$b2" "$(agent_payload general-purpose fable)"); expect "with the fable refusal removed, fable passes" allow "$out" $?
 out=$(run "$b2" "$(agent_payload general-purpose -)"); expect "removing the fable refusal leaves the no-model one" deny "$out" $?
@@ -252,6 +524,11 @@ b4="$T/broken-order"; sed 's/"\$has" = 0/"$has" = never/' "$HOOK" > "$b4"; chmod
 cmp -s "$HOOK" "$b4" && no "order broken copy is identical to the hook (sed matched nothing)"
 out=$(run "$b4" "$(agent_payload general-purpose sonnet Agent '' "$bad")" --order); expect "with the order refusal removed, no done-when passes" allow "$out" $?
 out=$(run "$b4" "$(agent_payload general-purpose - Agent '' "$bad")" --order); expect "removing the order refusal leaves the model one" deny "$out" $?
+
+grep -q '\[ -n "\$fault" \]' "$HOOK" || no 'broken-copy target not found in hook: [ -n "$fault" ]'
+b5="$T/broken-critic"; sed 's/\[ -n "\$fault" \]/false/' "$HOOK" > "$b5"; chmod +x "$b5"
+cmp -s "$HOOK" "$b5" && no "critic broken copy is identical to the hook (sed matched nothing)"
+out=$(printf '%s' "$(agent_payload critic opus Agent '' "Done when.")" | HANDING_OVER_WORK_FORMS="$T/critic.json" "$b5" require-model --order 2>"$T/err"); expect "with the critic refusal removed, no Options line passes" allow "$out" $?
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
