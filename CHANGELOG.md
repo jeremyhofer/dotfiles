@@ -30,18 +30,29 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-28 (critic: it questions the options; claude-dispatch-hook asks its order for them; nothing to do)
+## 2026-12-29 (critic: it questions the options; claude-dispatch-hook asks its order for them; nothing to do)
 
 - The `critic` agent now lists a design's options itself before it reads the proposal. It reports them
   under a third heading, **Options**, before its verdict.
 - Where a private layer runs `claude-dispatch-hook require-model --order`, the hook now checks a
   `critic`'s order. The order needs "Options: open" with a "Read first" and a "Then open" list, or
-  "Options: settled by" and a record or a path. The refusal says what to write. An older list of work
-  forms, without these names, skips the check.
+  "Options: settled by" and a record's id or the path of a file. Words may follow "open". A line in a
+  code block doesn't count, and a line in a quote block does.
+  The refusal quotes the line it read and says what to write. An older list of work forms, without
+  these names, skips the check. One refusal now names every fault, a refused Fable model among them.
+- The hook also refuses a `critic`'s order with no line that starts "Reaches:". The line names each
+  project, machine and service that the choice reaches, and each one left out with the reason, after
+  the colon. A placeholder such as "TBD" doesn't count. The
+  `critic` first asks if the question is the right one, and lists the reach itself.
+- A page with a choice names its reach, in its head too. A reader's "too small a question" widens the
+  page, or goes into the message to the human. Skill `handing-over-work` says so.
+- Where the record that an order names doesn't settle the choice, the `critic` treats the options as
+  open. A recommendation that changed to another option goes to a fresh `critic`.
 - An architecture choice now reaches the human only after a `critic` with open options. A technical
   design or decision names its specifics. Skill `handing-over-work` and the start file say so.
 - The skill's parts on automated checks moved to `dot_claude/skills/handing-over-work/references/checks.md`,
-  to keep its page within the size limit.
+  to keep its page within the size limit. Its parts on goals pages and register reviews moved to
+  `references/goals-and-reviews.md`, beside it.
 
 ## 2026-12-28 (`git-lockfile-lint` refuses unread configurations; ACTION for an untracked, unreadable or rule-less one, or a committed link lockfile)
 

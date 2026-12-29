@@ -10,5 +10,5 @@
   },
   "required": {"dispatch": "Done when", "active_entry": "Done when", "closed_entry": "Proof"},
   "roles": {"handoff_next": "Next step"},
-  "critic_order": {"line": "Options", "open": "open", "settled": "settled by", "lists": ["Read first", "Then open"]}
+  "critic_order": {"line": "Options", "open": "open", "settled": "settled by", "lists": ["Read first", "Then open"], "reach": "Reaches"}
 }

@@ -48,7 +48,7 @@ entry, and doesn't copy them.
 
 ## Putting a decision to the human
 
-Use the decision form for a choice that is the human's, a plan that needs a yes, a goals page and a register review. A goals page lists what a big piece of work is for, and the human agrees to it before the work starts. A register review goes through tracked work with the human.
+Use the decision form for a choice that is the human's, a plan that needs a yes, a goals page and a register review. For a goals page or a register review, read `references/goals-and-reviews.md`, beside this page, first.
 The message has this form's parts only. A plan keeps its own form where it is filed. Write the message for someone who has nothing else.
 Every session uses it when it talks to the human itself, and not only through a coordinating session.
 
@@ -73,21 +73,18 @@ Rules:
 - In steps for the human, leave out what is always so on their machines, such as a key that is always plugged in. `~/.dotlocal/skills/handing-over-work.md` names those, where it exists. Check what you can, such as the power, and speak only when something is off.
 - Keep every PIN, touch, password and unlock that a step asks for, and what to do when a login fails.
 - In a technical design or decision, give the specifics, read from the code first: the files, tables, libraries, algorithms, key handling and failure modes. Say what is built, and what is only proposed. A general word in place of a fact is a fault. The sentences stay plain.
-
-In a register review, put one entry at a time. "What it is" says what the entry is for and where it stands. "What changes" says what its work would change. "Choices" are its goals, its open questions, or dropping it. Agreeing to the goals, each open question, and dropping the entry each count as one decision. Leave out each one that isn't open. If the human decides which entry goes first too, say what the entry would go ahead of, and what then waits.
-
-On a goals page, "What it is" has the human's own dated words. Each goal answers yes to three questions:
-1. Does it name a person, and what is better for them?
-2. Would it still be true if you built something else to reach it?
-3. Does it rule out a task? Name one.
+- Before you draw options, name each project that the question reaches, and start from the record that covers it already. Put the choice for all of them. When a page covers fewer, its first lines say so: which are left out, and why.
+- The head of a page with a choice has `- **Reaches:** <each project, machine or service, by name; those left out, and why>`.
 
 **The check.** A `cold-reader` reads a message with two or more decisions, or one that costs the human a sitting, before it goes to them. Give it the whole draft, before you split it. Its order gives no background. The "Done when" is only this: "For each choice, say what changes for the human and what each option costs them. Say what you had to guess." A guess is a fault: fix it before you send. If the fix changed a choice, a fresh `cold-reader` reads the draft once more. If that read still finds a guess, the message isn't ready: rewrite that part.
 
 An architecture choice goes to the human only after a `critic` with "Options: open" has read it. The `cold-reader` reads the message after that.
 
-This holds for a chat message too. When you change a recommendation after the `critic` has read it, a `critic` reads the new one. If the human asks for your view before that, say it in these words: "This is my first thought. No critic has read it, and I haven't compared other options."
+This holds for a chat message too. A recommendation that changed to another option after the `critic` read it is a new design, so a fresh `critic` reads it. The "Once more, then stop" of "One check for each thing" counts the reads of one recommendation. If the recommendation changes a second time, the page isn't ready. It goes to whoever ordered it, with both reports. If the human asks for your view before that, say it in these words: "This is my first thought. No critic has read it, and I haven't compared other options."
 
 The message names the strongest other option, what speaks for it, and the fact that decided against it.
+
+When a reader says that the page's question is too small, or that it leaves something out, widen the page, or say it in the message to the human. A line in a part for another session isn't enough. The same holds for each "not covered" on the page.
 
 "Architecture choice" means: how data is stored or separated; keys and secrets; who may reach what; which program or host a service depends on; how it is deployed, backed up and restored.
 
@@ -138,7 +135,8 @@ names the fault, and goes to whoever ordered the work.
 
 - Use the agent made for the job: `finder`, `researcher`, `builder`, `checker`, `critic` or `cold-reader`. It already has its
   instructions, its model and its form, so give it only an order.
-- An order to a `critic` has a line that starts "Options:". It says "open", or "settled by" and the record with its point. With open options it has two lists. "Read first" names the goal in the human's words, the code and the records. "Then open" names the proposal. Don't say in the order which option you prefer, or why.
+- An order to a `critic` has a line that starts "Options:". It says "open" (words may follow), or "settled by" and the record with its point. With open options it has two lists. "Read first" names the goal in the human's words, the code and the records. "Then open" names the proposal. Don't say in the order which option you prefer, or why.
+- An order to a `critic` has a line that starts "Reaches:". That one line names each project, machine and service that the choice reaches, and each one left out with the reason. Each of the two lines stands alone.
 - An order names no co-author line, and no model for one: a builder uses the line that its own reminder gives.
 - If none of them fits, or the work needs no judgment, use a general agent and name its model. Use Haiku for work that needs no
   judgment, such as renaming. Use Sonnet for most work. Use Opus to make a design, or for a fault that nobody can explain.

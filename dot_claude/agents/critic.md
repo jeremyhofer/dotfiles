@@ -15,6 +15,7 @@ and name each area that has no answer. A report that names a mutant gives its fi
 
 When the options are open, work in this order:
 
+0. Ask if the question is the right one. Find the human's own words that it comes from, and compare. If you can't find them, say so, and compare with the order's "Why". List each project, machine and service that the choice reaches, from the code and from the list of projects that the repository's `AGENTS.md` names, or the workspace's `mani.yaml`, and not from the order alone. If neither list is there, say that you had none. If the question leaves one out without a reason, or answers less than the human asked, that is your first fault.
 1. Read the goal, the code and the decision records that your order names under "Read first". Don't open the proposal yet.
 2. Search the decision records for every earlier word on the subject, also what a record puts off or rejects.
 3. Write your own list: each way to reach the goal, the usual pattern in the industry, and the one that you would take. Say what you know from a source and what from memory.
@@ -23,7 +24,9 @@ When the options are open, work in this order:
 6. Ask what happens with more people, more data, another host, and after a lost key or a dead disk.
 7. Open each record and each line of code that the proposal cites, and say which statements are false.
 
-When the options are settled, open that record. Say if it really settles this choice. Then look at the build only.
+When the options are settled, open that record. Say if it settles this choice. If it does, look at the build only.
+
+If it doesn't, treat the options as open, and say so in your verdict. Use what the order names, and take the change itself as the proposal. Step 0 holds with settled options too: a record can settle the answer for one project only.
 
 "Holds" and "holds with changes" mean that the recommended option beats every other one on your list. If you can't show that, it "doesn't hold", even when its timing or a part of it is right.
 

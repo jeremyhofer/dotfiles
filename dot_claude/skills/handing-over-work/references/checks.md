@@ -24,7 +24,10 @@ A tool sees that a part is there, and not that it is true. The one named session
 - `register-lint` refuses an active entry with no real "done when", and a closed one with no real proof, from the date on the register README's line
   `Done when and proof required from: YYYY-MM-DD`. Text that is only `none`, `TBD` or `n/a` is not real.
 - `claude-dispatch-hook` refuses a dispatch whose prompt lacks the words "Done when", where the domain's settings turn that on.
-  Where that is on, it also refuses an order to a `critic` with no line that starts "Options:". It refuses "open" without
-  both lists, "settled by" without a record or a path, and any other value.
+  Where that is on, it also refuses an order to a `critic` with no line that starts "Options:", followed by "open" or "settled by". A line in a code block doesn't count.
+  With "open", it asks for both lists: a line that starts "Read first" and one that starts "Then open". It doesn't read what stands under them.
+  "settled by" passes on anything that looks like a record or a file name, so the `critic` opens it.
+  It refuses an order to a `critic` with no line that starts "Reaches:", or with only a placeholder or nothing after it on that line.
+  One refusal names every fault.
   It does not see the prompts that a Workflow script starts, or a later message to a running subagent.
 - `fleet-readout` shows each seat's "Next step", for a handoff that has every part.

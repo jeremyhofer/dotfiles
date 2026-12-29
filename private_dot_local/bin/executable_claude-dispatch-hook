@@ -3,7 +3,7 @@
 # model, so every subagent's tier is a decision rather than an inheritance, and a dispatch that names
 # Fable unless the session was started with the opt-in. With --order it also refuses a dispatch whose
 # prompt says nothing of what will be true when the work is done, and an order to a `critic` that does
-# not say whether the options are open.
+# not say whether the options are open, or what the choice reaches. One refusal names every fault of a dispatch.
 #
 # SUBCOMMANDS (the hook's JSON input on stdin):
 #
@@ -23,7 +23,8 @@
 #                    --exempt types do NOT: that list lifts the model check alone, because an agent
 #                    whose own definition sets its model still needs an order, so an exempt type
 #                    with no model and no "Done when" is refused for the "Done when" alone. A
-#                    dispatch with both faults gets one refusal that names both. The reason gives
+#                    dispatch with several faults gets one refusal that names them all, a refused
+#                    Fable model among them. The reason gives
 #                    the parts of an order, taken from `forms.order.parts` in the same list.
 #                    Without --order the check does not exist, so a machine whose settings do not
 #                    pass it sees no difference. The list is ~/.config/handing-over-work/forms.json, or the file
@@ -32,16 +33,34 @@
 #
 #                    With --order, a call to the type `critic` is also refused unless its prompt says
 #                    whether the options are open. The names come from `critic_order` in the same
-#                    list, here as it gives them. The first line that starts "Options:" counts, after
-#                    an optional list mark and bold marks, in any case. It is refused when there is no
-#                    such line; when what follows is neither "open" alone nor "settled by" and more;
-#                    when "settled by" names no record and no path on that line; and when "open" comes
-#                    without a line that starts "Read first" and one that starts "Then open" (a list,
-#                    heading or bold mark may precede either). A record is an id such as ADR-0007, or
-#                    "ADR", "record" or "decision" and a number; a path holds a slash or ends in a
-#                    document's extension. The hook does not open either. The --exempt list does not
-#                    lift this check, and a fork passes. A list without these names, or with one of
-#                    another type, skips it.
+#                    list, here as it gives them. The first line that starts "Options:" counts, in any
+#                    case, after optional quote marks (">"), a heading or list mark ("•" is one),
+#                    backticks and bold marks. A line in a code block, fenced or indented by four
+#                    spaces, in a quote block or not, does not count, here or for the two lists. It is
+#                    refused when there is no such line; when what follows starts with neither the word
+#                    "open" nor "settled by"; when "settled by" (a comma may follow "settled") names no
+#                    record and no file on that line; and when "open", with any words after it, comes
+#                    without a line that starts "Read first" and one that starts "Then open" (the same
+#                    marks, and a number after a heading, may precede either). What stands under the two
+#                    is not read. The refusal quotes the line it read. A record is an id in any case:
+#                    letters, a hyphen and three or more digits, such as ADR-0007; or "ADR", "record"
+#                    or "decision" and any number, also as a folder such as docs/adr/0007. A file is a
+#                    path, or a web address with one, that ends in a name with an extension (a single
+#                    letter counts only after a slash). The hook opens neither, and passes anything of
+#                    either shape. The --exempt list does not lift this check, and a fork passes. A list
+#                    without these names, or with one of another type, skips it.
+#
+#                    Such a call is refused too unless a line starts "Reaches:" (the name is `reach`
+#                    in `critic_order`), read as the "Options:" line is, with names after the colon on
+#                    that line. It names what the choice reaches, and each one left out with the reason;
+#                    the hook does not judge whether the list is whole. It refuses a value that has no
+#                    letter or digit, and one that is only a placeholder: TBD, TODO, n/a, none, unknown,
+#                    "see below", or the refusal's own "<each project, ...>" unchanged, whatever the
+#                    case and the marks. A list with no usable `reach` skips this line alone. One refusal
+#                    names both lines.
+#
+#                    No line of a prompt is read past its first 10000 characters, so that the time
+#                    grows no faster than the text.
 #
 #                    Also matcher "Workflow". Refuses an Agent call whose `model` names Fable
 #                    (any case, any id containing it, such as claude-fable-5-2), and a Workflow
@@ -63,7 +82,7 @@
 #
 # NOT SEEN. The prompts of the agents a Workflow script starts, which only the script holds, and a
 # later message to a running subagent: neither is a dispatch this hook receives, so neither is
-# checked for a "Done when" or a critic's "Options:". A Workflow started by `name` (a saved workflow; its script is not in the input), a
+# checked for a "Done when" or a critic's "Options:" and "Reaches:". A Workflow started by `name` (a saved workflow; its script is not in the input), a
 # Workflow script that builds the model name at run time, an agent type whose own definition sets
 # Fable (dispatched with no `model`, under --exempt), and a session itself running on Fable, whose
 # forks inherit it. The script check over-matches instead: a script that only mentions Fable in a
@@ -75,8 +94,9 @@
 #
 # FAIL OPEN. A hook that breaks a session is worse than one that misses a case: without jq, with
 # unreadable input, or on any internal error, it exits 0 and prints nothing. A missing or unreadable
-# list of work forms skips the --order checks alone; the model check still runs.
-# Portable: bash 3.2 and BSD userland.
+# list of work forms, or one that breaks the check, skips the --order checks alone; the model check
+# still runs.
+# Portable: bash 3.2, BSD userland, and jq 1.6 or newer (no variable is named by a jq keyword).
 set -u
 
 [ "${1:-}" = require-model ] || exit 0
@@ -118,7 +138,7 @@ Run the workflow again on the cheapest of haiku, sonnet or opus that does the ta
 fi
 
 # The name and parts come from the list of work forms, never from here: tools that read the same
-# list cannot disagree with this one. Any trouble reading it leaves $need empty, and no check.
+# list cannot disagree with this one. Any trouble reading it leaves $need empty, and no order check.
 need=; count=; parts=; critic=null
 nl=$'\n'
 if [ -n "$order" ]; then
@@ -126,7 +146,7 @@ if [ -n "$order" ]; then
   [ -r "$list" ] && lf=$(jq -r '
     ([(.required.dispatch | if type == "string" then . else "" end),
       (.forms.order.parts // [] | length), (.forms.order.parts // [] | join(", "))] | @tsv),
-    (.critic_order | tojson)' "$list" 2>/dev/null) && [ -n "$lf" ] &&
+    (.critic_order | tojson)' "$list" 2>/dev/null) &&
   critic=${lf#*"$nl"} && lf=${lf%%"$nl"*} &&
   need=${lf%%	*} && lf=${lf#*	} && count=${lf%%	*} && parts=${lf#*	}
   [ -n "$parts" ] || need=
@@ -137,49 +157,120 @@ fi
 # Unicode class, so the edges are consumed instead), except underscores that are markdown emphasis. So
 # "done\nwhen" and "_Done when_" pass, and "done whenever" and "done when_x" do not. The pattern is built here, in the one jq process the hook already starts.
 # The critic's check is in the same process: its refusal is a field of the output, empty when it passes
-# and on any trouble inside it.
-fields=$(printf '%s' "$input" | jq -r --arg n "$need" --argjson c "$critic" '
+# and on any trouble inside it. The prompt is cut into lines by a literal split, since a split by a
+# pattern takes time that grows with the square of the lines.
+read_dispatch() { # <name> <the critic's names, as JSON>
+  printf '%s' "$input" | jq -r --arg n "$1" --argjson c "$2" '
   def sp: "[\\s\\p{Z}]+";
   def edge: "[^\\p{L}\\p{N}_]";
-  def words($s): [$s | splits(sp) | select(. != "") | gsub("(?<c>[^A-Za-z0-9_])"; "\\\(.c)")] | join(sp);
+  def words($s; $gap): [$s | splits(sp) | select(. != "") | gsub("(?<c>[^A-Za-z0-9_])"; "\\\(.c)")] | join($gap);
+  def words($s): words($s; sp);
   def usable:
     type == "object"
     and ([.line, .open, .settled] + (.lists | if type == "array" then . else [] end)
          | length == 5 and all(.[]; type == "string" and test("[^\\s]")));
+  # One join of all the lines takes the square of their number in time, so join them by the thousand.
+  def lines_joined:
+    if length <= 1000 then join("\n")
+    else . as $all | [range(0; length; 1000) as $i | $all[$i:$i + 1000] | join("\n")] | lines_joined end;
+  # The lines of a text that stand in no code block, fenced or indented. A quote block holds its own
+  # blocks: its marks are taken off first, and a fence inside it ends where the quote ends.
+  def prose($text):
+    [foreach ($text | split("\n")[] | rtrimstr("\r")) as $l
+       ({fence: "", depth: 0, blank: true, code: false};
+        (if $l | contains(">") then $l | capture("^(?<q>(?: {0,3}>[ \t]?)*)(?<r>.*)$") else {q: "", r: $l} end) as $quote
+        | $quote.r as $r
+        | (if $quote.q == "" then 0 else [$quote.q | explode[] | select(. == 62)] | length end) as $depth
+        | (if .fence != "" and $depth < .depth then .fence = "" else . end)
+        # A pattern costs far more than a test for the text that it needs.
+        | (if ($r | contains("```") or contains("~~~"))
+           then (($r | capture("^[ \t]*(?<f>```+)[^`]*$|^[ \t]*(?<g>~~~+)")) // {}) | .f // .g // ""
+           else "" end) as $f
+        | .fence as $within
+        | if $within != "" then
+            .out = null
+            | if $depth == .depth and ($f | startswith($within)) and ($r | test("^[ \t]*[`~]+[ \t]*$"))
+              then .fence = "" else . end
+          elif $f != "" then .fence = $f | .depth = $depth | .out = null | .code = false
+          elif (.blank or .code) and ($r | test("^( {4}| {0,3}\t)(?![ \t]*([-*+\u2022]|[0-9]+[.)])[ \t])[ \t]*[^ \t]"))
+          then .code = true | .out = null
+          else .code = false | .out = $l end
+        | .blank = ($r == "" or ($r | test("^[ \t]*$")));
+        .out | select(. != null))];
+  # A file is a word that ends in a name with an extension. A single letter counts after a slash.
+  def names_a_file:
+    any(splits("[\\s()\\[\\]<>\"\u0027`,;]+")
+        | sub("^[A-Za-z][A-Za-z0-9+.-]*://[^/]*"; "") | sub("[#:].*$"; "") | sub("[.!?*_]+$"; "");
+        test("[A-Za-z0-9_-]\\.[A-Za-z][A-Za-z0-9]{1,7}$") or test("/[^/]*[A-Za-z0-9_-]\\.[A-Za-z]$"));
+  def names_a_record:
+    test("(^|[^A-Za-z0-9])[A-Za-z][A-Za-z0-9]*-[0-9]{3,}(?![A-Za-z0-9])")
+    or test("\\b(adr|record|decision)([ -]?#?|s?/)[0-9]+"; "i");
+  def quoted($l):
+    $l | .[0:200] | gsub("\\p{Cc}|\\\\"; " ") | sub("^ +"; "") | if length > 80 then .[0:80] + "..." else . end;
+  # The letters and digits of a value alone, so that case, marks and a final stop do not matter.
+  def bare: ascii_downcase | [scan("[\\p{L}\\p{N}]+")] | join("");
   def fault($prompt):
     "[\\s*_`\"\u0027]*" as $marks
-    | "(?![\\p{L}\\p{N}])" as $end
-    | "^[ \\t]*(?:(?:[-*+]|[0-9]+[.)]" as $list_mark
-    | [$prompt | splits("\r?\n")] as $lines
-    | ([$lines[] | capture($list_mark + ")[ \\t]+)?[*_]*" + words($c.line) + "[*_]*:(?<v>.*)$"; "i") | .v][0]) as $v
-    | ($marks + words($c.settled) + $end) as $settled
-    | (if $v == null then "has no line that starts \"\($c.line):\"."
-       elif ($v | test("^" + $marks + words($c.open) + "[\\s*_`\"\u0027.]*$"; "i")) then
+    | "(?![\\p{L}\\p{N}])" as $word_end
+    | "^[ \\t]*(?:>[ \\t]*)*(?:#{1,6}[ \\t]+)?(?:(?:[-*+\u2022]|[0-9]+[.)])[ \\t]+)?[*_`]*" as $start
+    | "<each project, machine and service that the choice reaches, and each one left out with the reason>" as $template
+    | ["", "tbd", "todo", "na", "none", "unknown", "seebelow", ($template | bare)] as $placeholders
+    | prose($prompt) as $lines
+    # The first line that starts with a name and a colon, with what follows the colon.
+    | def line_of($name):
+        ($start + words($name) + "[*_`]*[ \\t]*:(?<v>.*)$") as $pattern
+        # Only a line with a colon and the first word of the name can match. A test for the two is far
+        # cheaper than the pattern. A name beyond ASCII has no such test for its word.
+        | ([$name | splits(sp) | select(. != "")][0] | if all(explode[]; . < 128) then ascii_downcase else "" end) as $key
+        | first($lines[] | select(contains(":") and (ascii_downcase | contains($key))) | . as $l
+                | capture($pattern; "i") | {$l, v}) // null;
+    line_of($c.line) as $read
+    | ($read.v) as $v
+    | ($marks + words($c.settled; ",?" + sp) + $word_end) as $settled
+    | [((if $read == null then "has no line that starts \"\($c.line):\"."
+       elif ($v | test("^" + $marks + words($c.open) + $word_end; "i")) then
          if all($c.lists[]; words(.) as $name
-                | any($lines[]; test($list_mark + "|#{1,6})[ \\t]+)?[*_]*" + $name + $end; "i")))
+                | ($start + $name + $word_end) as $heading
+                | any($lines[]; test($heading; "i")))
          then empty
-         else "says \"\($c.open)\" and lacks a line that starts \"\($c.lists[0])\" or \"\($c.lists[1])\"."
+         else "says \"\($c.open)\" in \"\(quoted($read.l))\" and lacks a line that starts \"\($c.lists[0])\" or \"\($c.lists[1])\"."
          end
        elif ($v | test("^" + $settled; "i")) then
          ($v | sub("^" + $settled; ""; "i")) as $named
-         | if ($named | test("(^|[^A-Za-z0-9])[A-Z][A-Z0-9]*-[0-9]+"))
-              or ($named | test("\\b(adr|record|decision)[ -]?#?[0-9]+"; "i"))
-              or ($named | test("[\\w.~-]/[\\w.-]|[\\w-]\\.(md|txt|toml|json|ya?ml)\\b"; "i"))
+         | if ($named | names_a_record or names_a_file)
            then empty
-           else "says \"\($c.settled)\" and names no record and no path on that line."
+           else "reads \"\(quoted($read.l))\", which names no record and no file."
            end
-       else "has a \"\($c.line):\" line that says neither \"\($c.open)\" nor \"\($c.settled)\" and a record."
+       else "reads \"\(quoted($read.l))\", which says neither \"\($c.open)\" nor \"\($c.settled)\" and a record."
        end)
-    | "This order to a critic \(.) Write one line, \"\($c.line): \($c.open)\" or \"\($c.line): \($c.settled) <record id or path, and its point>\". With open options, add two lists, each under a line of its own: \"\($c.lists[0])\" (the goal, the code, the records) and \"\($c.lists[1])\" (the proposal). The skill handing-over-work has the rest.";
+      | "\(.) Write one line, \"\($c.line): \($c.open)\" or \"\($c.line): \($c.settled) <record id or file path, and its point>\". With open options, add two lists, each under a line of its own: \"\($c.lists[0])\" (the goal, the code, the records) and \"\($c.lists[1])\" (the proposal)."),
+      # A list without this name, or with one of another type, skips this line alone.
+      (($c.reach | select(type == "string" and test("[^\\s]"))) as $name
+      | line_of($name) as $reach
+      | (if $reach == null then "has no line that starts \"\($name):\"."
+         elif ($reach.v | bare) as $said | any($placeholders[]; . == $said)
+         then "reads \"\(quoted($reach.l))\", which names nothing after the colon."
+         else empty
+         end)
+      | "\(.) Add the line \"\($name): \($template)\", with the names on that same line.")]
+    | if length == 0 then ""
+      else "This order to a critic " + join(" It also ") + " The skill handing-over-work has the rest."
+      end;
   select(.tool_name == "Agent" or .tool_name == "Task")
   | (.tool_input.subagent_type // "general-purpose") as $type
-  | (.tool_input.prompt // "" | if type == "string" then . else "" end) as $prompt
+  # Every line is cut before a pattern reads it: a pattern can take the square of a line in time.
+  | (.tool_input.prompt // "" | if type == "string" then . else "" end
+     | split("\n") | map(.[0:10000]) | lines_joined) as $prompt
   | [$type,
      (if $n == "" then "1"
       elif ($prompt | test("(^|" + edge + ")_*" + words($n) + "_*($|" + edge + ")"; "i"))
       then "1" else "0" end),
      (if $type == "critic" then (try ($c | if usable then fault($prompt) else "" end) catch "") else "" end) // "",
-     (.tool_input.model // "")] | @tsv' 2>/dev/null) || exit 0
+     (.tool_input.model // "")] | @tsv' 2>/dev/null
+}
+# Trouble that the list brings into the read leaves the order checks out, never the model check.
+fields=$(read_dispatch "$need" "$critic") ||
+  fields=$(read_dispatch '' null) || exit 0
 [ -n "$fields" ] || exit 0
 type=${fields%%	*}
 rest=${fields#*	}
@@ -190,16 +281,16 @@ model=${rest#*	}
 
 # A fork has the whole conversation, and ignores `model`: nothing here applies to it.
 [ "$type" = fork ] && exit 0
+reason=
 if [ -n "$model" ] && [ "${CLAUDE_FABLE_OPTIN:-}" != 1 ]; then
   case "$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')" in
-    *fable*) deny "Refused: this dispatch names the model \"$model\". $fable_reason
+    *fable*) reason="Refused: this dispatch names the model \"$model\". $fable_reason
 
-Start the task again on the cheapest of haiku, sonnet or opus that does it well. $fable_tail"; exit 0 ;;
+Start the task again on the cheapest of haiku, sonnet or opus that does it well. $fable_tail" ;;
   esac
 fi
 
 # --exempt lifts the model check alone: such an agent sets its own model, but still needs an order.
-reason=
 case "$exempt" in *",$type,"*) ;; *) [ -n "$model" ] || reason="Refused: this subagent names no model, so it would inherit yours. Start it again with model set to the cheapest tier that does the task well:
   - haiku: mechanical sweeps, rote edits, listing and format changes.
   - sonnet: standard search, build or code work with a clear spec.
