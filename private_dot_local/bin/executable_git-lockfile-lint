@@ -34,8 +34,8 @@ WHAT IT CHECKS, per staged lockfile
     `.yml`, `.js`, `.cjs`, `.mjs`), and `lockfile-lint.config.js` (also `.cjs`, `.mjs`). A
     package.json that cannot be parsed counts as one too, since it can stop lockfile-lint from
     loading any. package.json counts by its contents alone, as a read on disk gives them and as the
-    index holds them (behind a link, where the index has the target): without the key, no link
-    and no submodule in its place makes it a configuration.
+    index holds them (behind a link, where the index has the target, looked up one step only):
+    without the key, no link and no submodule in its place makes it a configuration.
 
 WHICH CONFIGURATION IT TAKES
     A staged lockfile that is a link or a submodule is refused (exit 2), in every repository the
@@ -123,6 +123,8 @@ NOT COVERED
       `debug` reads those as format marks in the line that names the file.
     * A configuration that is code (`.js`, `.cjs`, `.mjs`) can write the trusted debug lines
       itself.
+    * A committed package.json key behind a link that leads through another link or a linked
+      folder is judged by the hook's own rules where the key is missing on disk.
     * A committed link in place of a lockfile is not judged when only its target changes: no
       lockfile name is staged then.
     * lockfile-lint and its configuration are the repository's own code, and run as such.

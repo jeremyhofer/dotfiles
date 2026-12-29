@@ -1128,5 +1128,24 @@ def test_a_load_error_is_named_with_its_cause(env):
     assert "parsed the following" not in ours, ours
 
 
+# The index's link alone says where the key is, once the working tree no longer leads there.
+STRICT_KEY = json.dumps({"name": "x", "lockfile-lint": {"validateHttps": True,
+                                                        "allowedHosts": ["mirror.example"]}})
+
+
+@pytest.mark.parametrize("case", ["plain-file-on-disk", "target-deleted"])
+def test_a_committed_key_behind_a_link_counts_where_the_disk_has_none(env, case):
+    tmp, e, w = real(env)
+    stage(e, w, "strict.json", STRICT_KEY)
+    link(e, w, "web/package.json", "../strict.json")
+    if case == "plain-file-on-disk":
+        (w / "web/package.json").unlink()
+        (w / "web/package.json").write_text(PLAIN_PACKAGE)
+    else:
+        (w / "strict.json").unlink()
+    # NPM passes the hook's own rules, and the committed key refuses its host.
+    refused_as(verdict(tmp, e, w, NPM), "web/package.json", "was not judged")
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, *sys.argv[1:]]))

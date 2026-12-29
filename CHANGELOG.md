@@ -44,7 +44,8 @@ when the package's configuration:
 
 A broken `package.json` counts as a configuration. The commit is also refused where lockfile-lint
 loads a configuration that the hook does not see. A commit with no lockfile is judged as before. So
-is a regular lockfile in a package with no configuration, where lockfile-lint loads none.
+is a regular lockfile in a package with no configuration, where lockfile-lint loads none. The one
+exception: a `package.json` added with `git add -N` only is refused until it is staged.
 
 - **ACTION** for a repository whose configuration is untracked, cannot be read or starts no rule.
   A configuration is a `lockfile-lint` key in `package.json`, a `.lockfile-lintrc*` file or a
