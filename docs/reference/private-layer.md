@@ -658,10 +658,12 @@ The tool reads every `SKILL.md` in the checkout's index. It exits 0 when each on
 limit, 1 with a line for each finding, and 2 when it cannot check the folder. It measures the files
 in the working tree, and a template as written. Name the checkout by its root.
 
-A page that is already longer goes in `.skill-page-limits` at the checkout's root, one line
-`<path> <bytes>` each. That figure is then its limit. The list only shrinks. A line is refused when
-its page is gone or within 14,000 bytes. A figure above its page's size is refused until it is
-lowered. chezmoi deploys no file whose name starts with a dot, so the list needs no ignore line.
+A page that is already longer goes in `.skill-page-limits`, one line `<path> <bytes>` each, the path
+from the checkout's root. That figure is then its limit. The file lies in the checkout's `setup/`
+folder, or at its root. With a file in both, the one in `setup/` counts, and the other is refused.
+The list only shrinks. A line is refused when its page is gone or within 14,000 bytes. A figure above
+its page's size is refused until it is lowered. chezmoi deploys no file whose name starts with a dot, so
+the list needs no ignore line.
 
 ### Skills from other repositories
 
@@ -1436,6 +1438,23 @@ applied and nothing downstream moves. `overlay-doctor` (Tier T) checks each row 
 | `Devel/mani.yaml.tmpl` declaring `miseTrust:`, or `dot_dotlocal/mise/miserc.extra.toml` | `run_onchange_after_trust-mise-configs.sh.tmpl`, hashing both and calling the base's `mise-fleet-trust`, rendered empty until the layer's own `miseActive` is true (chezmoi data is per instance, so set it with the base's) | `overlay-skeleton/opt-in/` | opt-in |
 | `tests/commit-gate`, or `tests/run-all.sh`, or an `nx.json` with `tests/apply-suites.py` to run the suites through Nx | `run_onchange_install-test-gate.sh.tmpl`, calling the base's `install-test-gate` | `overlay-skeleton/opt-in/` | opt-in |
 
+**A layer whose source files lie in a folder.** A `.chezmoiroot` file at the checkout's top can name a
+folder, such as `home`, for all that chezmoi reads. The doctor judges such a layer by the same rules:
+
+- It reads the layer's files from that folder, and finds a script beside them or in `.chezmoiscripts/`.
+- `PRIVATE-REASONS`, `CHECKS-LEFT-OUT`, `LEAK-EXAMPLES` and `tests/` stay at the checkout's top.
+- The doctor and the commit gate read `.chezmoiroot` as chezmoi does. The whole file, without the space
+  at its ends, is one path. An empty one, an absolute one and one with `..` are refused.
+- `.chezmoiignore` names a script in `.chezmoiscripts/` with that folder, such as `.chezmoiscripts/x.sh`.
+
+The commit gate needs two things from the layer's `install-test-gate` script, and the skeleton's example
+has both:
+
+- It gives the checkout's top, `{{ .chezmoi.workingTree }}`. For a folder inside the checkout,
+  `install-test-gate` ends with 1 and installs nothing.
+- Its `--paths` pattern names the folder. While the pattern matches no tracked file there, the hook
+  refuses each commit.
+
 **What the commit gate runs.** An executable `tests/commit-gate`, run alone when the layer has one,
 may run less than every suite; keep the full run in the layer's land gate. A `commit-gate` that cannot
 run is said in one line and the full run takes its place; with no full run, the commit is refused.
@@ -1492,7 +1511,7 @@ be absent, put the include inside an `if stat` block, as the skeleton's worktrun
 ## Reasons to stay private: `PRIVATE-REASONS`
 
 A file that the layer deploys either needs to be private, or could move to the base. The optional file
-`PRIVATE-REASONS`, at the root of the private source, records why each one is private. One line for
+`PRIVATE-REASONS`, at the root of the layer's checkout, records why each one is private. One line for
 each file or group of files: the path, the reason and a note, with a tab between them.
 
 ```text
@@ -1505,7 +1524,7 @@ Devel/mani.yaml	domain-program	the list of projects
 - The path is where the file deploys, relative to the home folder, without `.tmpl`. `*` matches any
   characters, `/` included. The first line that matches a file counts.
 - A `run_` script deploys nowhere. Write its source name without `.tmpl`, such as
-  `run_onchange_after_*`, under the deployed form of its folder.
+  `run_onchange_after_*`, under the deployed form of its folder. Leave out `.chezmoiscripts/`.
 - The reason is one of `secrets`, `identity`, `infra`, `domain-program` and `domain-context`.
 - A line that starts with `#` is a comment. End the last line with a newline, or it is not read.
 - List `PRIVATE-REASONS` in the layer's `.chezmoiignore`, so that it doesn't deploy. The skeleton's
