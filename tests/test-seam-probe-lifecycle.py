@@ -30,7 +30,7 @@ pytest.register_assert_rewrite("seam_probe_lib")
 import seam_probe_lib  # noqa: E402
 from seam_probe_lib import (  # noqa: E402
     EMPTY_ROSTER, LIVE, PLAIN, SHIPPED, UUID_A, calls, create_hook, env, fake, install_plugin,
-    make_suite, process_env, python_shebang, rows, shipped, sp, summary, tool, trust,
+    make_suite, process_env, python_shebang, rows, shipped, sp, summary, tool, trust, own_row,
 )
 
 
@@ -164,6 +164,7 @@ def term_env(fake, tmp_path, code, session=True):
         assert pr.stdout.readline().strip() == "ready"
     e = process_env(fake, tmp_path, {"1.json": {"pid": pr.pid, "sessionId": UUID_A, "status": "idle"}} if session else {}, EMPTY_ROSTER)
     fake["env"].update(e)
+    own_row(fake, e["SEAM_PROBE_RUN"])
     # TERM_WAIT bounds each of `session term`'s two waits, for the process to end after SIGTERM and
     # again after SIGKILL. Each wait ends as soon as the process is gone, so 30 s costs nothing when
     # it ends at once: a bound on failure, not a race. 0.6 s was one, lost to a slow handler (SLOW).
@@ -198,7 +199,7 @@ def identity_term(fake, tmp_path, monkeypatch, code, start):
         return real(pid, sig)
     monkeypatch.setattr(os, "kill", kill)
     monkeypatch.setattr(sp, "process_start", lambda pid, *a: start(sent), raising=False)
-    monkeypatch.setattr(sp, "known_session", lambda name: {"id": "abc123", "uuid": UUID_A})
+    monkeypatch.setattr(sp, "own_session", lambda name: {"id": "abc123", "sessionId": UUID_A, "cwd": str(tmp_path)})
     monkeypatch.setattr(sp, "ledger_append", lambda entry: None)
     monkeypatch.setattr(sp, "remove_row", lambda name, sid: (0, ""))
     return pr, sent, sp.prim_session_term("own")
@@ -258,6 +259,7 @@ def stale_record(fake, tmp_path, started_ms):
     PROCS.append(pr)
     record = {"pid": pr.pid, "sessionId": UUID_A, "status": "idle", "startedAt": started_ms}
     fake["env"].update(process_env(fake, tmp_path, {"1.json": record}, EMPTY_ROSTER))
+    own_row(fake, fake["env"]["SEAM_PROBE_RUN"])
     return pr
 
 
@@ -350,6 +352,8 @@ def test_session_term_a_process_that_survives_kill_is_inconclusive(fake, tmp_pat
     # No signal reaches the process, so both waits always run out: the shortest costs least.
     for k, v in {**fake["env"], **e, "SEAM_PROBE_TERM_WAIT": "0.2"}.items():
         monkeypatch.setenv(k, v)
+    own_row(fake, e["SEAM_PROBE_RUN"])
+    monkeypatch.setenv("SEAM_PROBE_FIXTURES", fake["env"]["SEAM_PROBE_FIXTURES"])
     sent = []
     # signals reach nothing; signal 0 is the existence probe (macOS), which finds the pid alive
     monkeypatch.setattr(sp.os, "kill", lambda pid, sig: sig and sent.append(sig))
@@ -1201,6 +1205,16 @@ def test_attached_stop_pass_path(fake, tmp_path):
     assert [x["arm"] for x in stops] == ["control", "terminal", "agentview"] and all(x["term_rc"] == 0 and x["base"] for x in stops)
     watches = [x for x in rec if x["kind"] == "watch" and x["arm"] == "control"]
     assert len(watches) >= 1 and all(x["process"] == "absent" and x["listed"] == "no" and isinstance(x["transcript"], int) for x in watches)
+
+
+@pytest.mark.parametrize("had", [False, True], ids=["unset", "callers-own"])
+def test_attached_stop_starts_claude_with_pythonsafepath_only_when_the_caller_had_it(fake, tmp_path, had):
+    fake["env"].pop("PYTHONSAFEPATH", None)
+    ats(fake, tmp_path, **({"PYTHONSAFEPATH": "mine"} if had else {}))
+    r = ats_run(fake)
+    made = calls(fake, "agents")
+    assert made, r.stdout + r.stderr
+    assert sum(c["safepath"] is not had for c in made) == 0, r.stdout
 
 
 def test_attached_stop_without_a_clock_hook_watches_in_real_time(fake, tmp_path):

@@ -98,7 +98,7 @@ et_setup() {
     || { et_all INCONCLUSIVE "the fixture's origin/HEAD could not be set: $(oneline "$oerr")"; return 1; }
   base=$("$git" -C "$repo" rev-parse HEAD 2>/dev/null) || { et_all INCONCLUSIVE "the fixture has no commit"; return 1; }
   wtd=$repo/.claude/worktrees
-  rm -rf "$fx/et-launch"; mkdir -p "$fx/et-launch"
+  "$sp" fixture folder et-launch || { et_all INCONCLUSIVE "the launch folder could not be rebuilt"; return 1; }
   return 0
 }
 

@@ -49,8 +49,8 @@ bw_setup() {
     || { bw_all INCONCLUSIVE "the fixture's origin/HEAD could not be set: $(oneline "$oerr")"; return 1; }
   base=$(git -C "$repo" rev-parse HEAD 2>/dev/null) || { bw_all INCONCLUSIVE "the fixture has no commit"; return 1; }
   # Rebuilt each run: a control mark left by an earlier run (a plant run) would VOID this one.
-  rm -rf "$fx/bw-hook" "$fx/bw-outside" "$fx/bw-launch"
-  mkdir -p "$fx/bw-hook" "$fx/bw-outside" "$fx/bw-launch"
+  "$sp" fixture folder bw-hook bw-outside bw-launch \
+    || { bw_all INCONCLUSIVE "the run's folders could not be rebuilt"; return 1; }
   return 0
 }
 

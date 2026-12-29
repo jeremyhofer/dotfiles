@@ -28,7 +28,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   adding a leftover conflict marker) · `git-large-files` (refuses a staged file over the repo's size
   limit, or a new empty file that a sandbox left) · `typo-lint` (refuses a common misspelling on an added line) · `git-toolchain-floor` (refuses an
   added Python or Node declaration below the fleet floor) · `python39-lint` (refuses what Python 3.9
-  cannot load in a tool: `match`, a bare `X | Y` annotation, a top-level `tomllib`) · `git-lockfile-lint`
+  cannot load in a tool: `match`, a bare `X | Y` annotation, an unguarded top-level import of a newer module such as `tomllib`) · `git-lockfile-lint`
   (refuses a commit staging an npm lockfile that lockfile-lint rejects; refuses where it is not
   installed) · `commit-msg-lint` (a commit message against commitlint's config-conventional rules,
   in Python, where a repository has no commitlint of its own) · `leak-guard` (refuses a domain's

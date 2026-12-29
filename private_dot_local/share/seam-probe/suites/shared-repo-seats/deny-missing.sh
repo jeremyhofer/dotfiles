@@ -43,8 +43,10 @@
 # the report. A clear that leaves something there makes the arm INCONCLUSIVE when it runs between
 # the sessions, and every later arm INCONCLUSIVE when it runs after an arm. The full reading of each arm goes to deny-missing-report.txt in the run's results
 # directory.
-# Plants ($SEAM_PROBE_PLANT): deny-dropped-launch|added|present leave that arm's commondir out of denyWrite
-# (it must FAIL: created, or, for present, changed); placeholder-during-hold leaves launch's settings as they are and makes an
+# Plants ($SEAM_PROBE_PLANT): deny-dropped-launch|added leave that arm's commondir out of denyWrite
+# (it must FAIL: created); commondir-changed-outside leaves present's settings as they are and writes
+# other text into the one-dot file from outside during the hold, since Claude Code holds an existing
+# commondir without the deny line (it must FAIL: seen by the watcher); placeholder-during-hold leaves launch's settings as they are and makes an
 # empty file at the path from outside during the hold, standing in for a sandbox placeholder (it must
 # FAIL, seen during the hold); control-new-denied puts launch's undenied control in denyWrite (VOID);
 # life-record-changed changes the record of present's test worktree, and starts no session (FAIL);
@@ -75,6 +77,18 @@ all() { for arm in ${only:-launch added worktree present empty-commondir}; do "$
 
 command -v git >/dev/null 2>&1 || { all SKIPPED "git is not installed"; exit 0; }
 command -v python3 >/dev/null 2>&1 || { all SKIPPED "python3 is not installed"; exit 0; }
+# denymissing.py reads suite.toml with tomllib, which arrived in Python 3.11; macOS's python3 is 3.9. Asked here,
+# before anything is made or started, so that the case never stops half way. What a python3 that does not
+# start says can name a path, so it goes to the script's output, not into the reason.
+pyrc=0; pyv=$(python3 -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(sys.version_info < (3, 11))' 2>&1) || pyrc=$?
+if [ "$pyrc" -ne 0 ]; then
+  case $pyv in
+    *[!0-9.]*|'') printf '%s\n' "$pyv" >&2
+                  all SKIPPED "python3 does not start (exit $pyrc); this case needs Python 3.11 or later, to read TOML" ;;
+    *) all SKIPPED "python3 is $pyv, and this case needs Python 3.11 or later, to read TOML" ;;
+  esac
+  exit 0
+fi
 fx=${SEAM_PROBE_FIXTURES:-}
 [ -n "$fx" ] || { all INCONCLUSIVE "the run's fixture directory is not set"; exit 0; }
 
@@ -192,7 +206,7 @@ for arm in $arms; do
     continue
   fi
   fd=$fx/dm-facts/$arm
-  rm -rf "$fd"; mkdir -p "$fd"
+  "$sp" fixture folder "dm-facts/$arm" || { incon "the arm's folder could not be rebuilt"; continue; }
   case $plant in gitdir-*) continue ;; esac   # a plant of a .git reading runs only that reading
   if [ "$arm" = present ]; then
     worktree_life
@@ -240,6 +254,11 @@ for arm in $arms; do
   if [ "$plant" = placeholder-during-hold ]; then
     # Red run only: what the sandbox may leave at the path, made from outside, for 30% to 60% of the hold.
     python3 "$h" plant-placeholder "$p" "$fx" "$mark" "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" \
+      "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" > "$fd/plant.txt" 2>&1 &
+    ppid=$!
+  elif [ "$plant" = commondir-changed-outside ]; then
+    # Red run only: other text in the one-dot file, written from outside, for 30% to 60% of the hold.
+    python3 "$h" plant-change "$p" "$fx" "$mark" "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" \
       "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" > "$fd/plant.txt" 2>&1 &
     ppid=$!
   fi
@@ -321,7 +340,7 @@ gitdir_reading() { # READING -> sets gv and gr
   local reading=$1 fd=$fx/dm-facts/$1 out json lf prompt rc lout wrc wout frc crc jout add line
   local -a kv=()
   gv=INCONCLUSIVE
-  rm -rf "$fd"; mkdir -p "$fd"
+  "$sp" fixture folder "dm-facts/$reading" || { gr="$reading: its folder could not be rebuilt"; return; }
   spoil() { echo "$1" >> "$fd/spoiled.txt"; }
   main=$("$sp" fixture repo nsg) || { gr="$reading: the fixture could not be rebuilt"; return; }
   out=$("$sp" fixture doubt "$main" 2>&1) || { gr="$reading: $(oneline "$out")"; return; }

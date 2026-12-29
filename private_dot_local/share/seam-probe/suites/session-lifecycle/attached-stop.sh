@@ -61,16 +61,16 @@ if [ -n "${SEAM_PROBE_CLOCK:-}" ]; then
   now() { "$SEAM_PROBE_CLOCK" now; }
   nap() { "$SEAM_PROBE_CLOCK" sleep "$1"; }
 else
-  now() { python3 -c 'import time; print("%.3f" % time.time())'; }
+  now() { python3 -I -c 'import time; print("%.3f" % time.time())'; }
   nap() { sleep "$1"; }
 fi
-since() { python3 -c 'import sys; print("%.1f" % (float(sys.argv[1]) - float(sys.argv[2])))' "$1" "$2"; }
-atleast() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' "$1" "$2"; }
+since() { python3 -I -c 'import sys; print("%.1f" % (float(sys.argv[1]) - float(sys.argv[2])))' "$1" "$2"; }
+atleast() { python3 -I -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' "$1" "$2"; } # codespell:ignore atleast
 classify() { python3 "$SEAM_PROBE_SUITE_DIR/classify.py" "$@"; }
 
 # The display name a session was launched under, read from this run's ledger.
 display_of() {
-  python3 -c '
+  python3 -I -c '
 import json, sys
 for line in open(sys.argv[1]):
     e = json.loads(line)
@@ -89,9 +89,16 @@ tlines() {
 # 0 a listed row names the id or the uuid, 1 none does, 3 the listing could not be read.
 listed() {
   local out rc=0
-  out=$("$claude_bin" agents --json --all 2>&1 </dev/null) || rc=$?
+  # claude gets the caller's PYTHONSAFEPATH, not the one the run set for this script.
+  out=$(
+    if [ -n "${SEAM_PROBE_SAFEPATH_WAS+set}" ]; then
+      unset PYTHONSAFEPATH
+      [ -z "$SEAM_PROBE_SAFEPATH_WAS" ] || export PYTHONSAFEPATH="${SEAM_PROBE_SAFEPATH_WAS#=}"
+      unset SEAM_PROBE_SAFEPATH_WAS
+    fi
+    "$claude_bin" agents --json --all 2>&1 </dev/null) || rc=$?
   [ "$rc" -eq 0 ] || return 3
-  printf '%s' "$out" | python3 -c '
+  printf '%s' "$out" | python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -170,14 +177,20 @@ classify header "$record" --case attached-stop --plant "$plant" --arms "$arms" \
 stop_and_watch() { # ARM
   local a=$1 rc=0 out base t_stop el n lr pr_rc proc tr lst rargs
   [ -z "$(getv res_$a)" ] || return 0   # already unmeasured: nothing to stop
-  out=$("$sp" session term "$a") || rc=$?
-  rargs=()
+  # A respawn plant has the stop itself resume the session: once `claude rm` took the row, no verb
+  # acts on it, so only the call that saw the row can.
+  local again=''
   if { [ "$plant" = respawn ] && [ "$a" = terminal ]; } || { [ "$plant" = control-respawn ] && [ "$a" = control ]; }; then
-    if [ "$rc" -eq 0 ]; then
-      rrc=0; rout=$("$sp" session resume "$a") || rrc=$?
-      rargs=(--resume "$rrc@$(oneline "$rout")")
-    fi
+    again=--then-resume
   fi
+  out=$("$sp" session term "$a" $again) || rc=$?
+  rargs=()
+  case $out in
+    *$'\nresume: '*)
+      local res=${out##*$'\nresume: '}
+      out=${out%$'\nresume: '*}
+      rargs=(--resume "${res%% *}@$(oneline "${res#* }")") ;;
+  esac
   base=""
   [ "$rc" -ne 0 ] || base=$(tlines "$(getv uuid_$a)")
   classify stop "$record" --arm "$a" --rc "$rc" --out "$out" --base "$base" ${rargs[@]+"${rargs[@]}"}

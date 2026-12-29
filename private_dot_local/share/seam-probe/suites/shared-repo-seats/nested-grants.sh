@@ -69,7 +69,7 @@ mkdir -p "$repo/seat-a" "$repo/seat-b"
 
 # Target directories, outside the repository and rebuilt each run.
 targets=$fx/nsg-targets
-rm -rf "$targets"
+"$sp" fixture folder nsg-targets || { both INCONCLUSIVE "the target folders could not be rebuilt"; exit 0; }
 for arm in plain admin; do
   for t in root dir launch none; do mkdir -p "$targets/$arm/$t"; done
 done

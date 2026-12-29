@@ -53,7 +53,7 @@ if [ -n "${SEAM_PROBE_CLOCK:-}" ]; then
   now() { "$SEAM_PROBE_CLOCK" now; }
   nap() { "$SEAM_PROBE_CLOCK" sleep "$1"; }
 else
-  now() { python3 -c 'import time; print("%.3f" % time.time())'; }
+  now() { python3 -I -c 'import time; print("%.3f" % time.time())'; }
   nap() { sleep "$1"; }
 fi
 # SECONDS ([-]D[.D...], as the clock and the case's settings write them) in whole milliseconds, digits
@@ -84,7 +84,7 @@ atleast() { # A B: exit 0 when A >= B
 # which it is due, separated by "|". The expression names the minute that instant falls in, so the
 # job is due at that minute's start, up to a minute before the instant.
 cron_at() {
-  python3 -c '
+  python3 -I -c '
 import sys
 from datetime import datetime
 t = datetime.fromtimestamp(sum(float(x) for x in sys.argv[1:])).replace(second=0, microsecond=0)

@@ -17,6 +17,7 @@ import importlib.util
 import json
 import marshal
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -167,6 +168,10 @@ def make_suite(env, cases, name="s", extra=""):
     toml = f'suite = "{name}"\n{extra}\n'
     for cid, (body, regimes) in cases.items():
         toml += CASE.format(id=cid, regimes=regimes)
+        # The repositories its body builds by name: `fixture repo` makes no other.
+        built = sorted(set(re.findall(r"fixture repo ([a-z0-9-]+)", body)))
+        if built:
+            toml += f"fixtures = {json.dumps(built)}\n"
         (d / f"{cid}.sh").write_text("set -u\nsp=$SEAM_PROBE\n" + textwrap.dedent(body))
     (d / "suite.toml").write_text(toml)
     return d
@@ -216,6 +221,7 @@ stdin = sys.stdin.read() if "-p" in argv else None
 proj = Path.cwd() / ".claude/settings.json"
 with open(st / "calls.jsonl", "a") as f:
     f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "stdin": stdin,
+                        "safepath": "PYTHONSAFEPATH" in os.environ,   # whether it is set, never a value
                         "project_settings": json.loads(proj.read_text()) if proj.is_file() else None,
                         "launch_settings": json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
                         if "--settings" in argv and Path(argv[argv.index("--settings") + 1]).is_file() else None}) + "\n")
@@ -1143,6 +1149,55 @@ def process_env(fake, tmp_path, records=None, roster="absent", uuid=UUID_A):
     if roster != "absent":
         ros.write_text(roster if isinstance(roster, str) else json.dumps(roster))
     return {"SEAM_PROBE_RUN": str(ledger), "SEAM_PROBE_PID_RECORDS": str(rec), "SEAM_PROBE_DAEMON_ROSTER": str(ros)}
+
+
+def own_row(fake, ledger, uuid=UUID_A):
+    """The listing row of this run's session `own` (id abc123), under suite `s`'s fixture root, and
+    the environment that names that root: a session verb acts on no other row."""
+    root = fake["sandbox"] / "seams/s"
+    (root / "own").mkdir(parents=True, exist_ok=True)
+    fake["rows"].parent.mkdir(parents=True, exist_ok=True)
+    fake["rows"].write_text(json.dumps([{"id": "abc123", "sessionId": uuid, "name": sp.run_display("own", ledger),
+                                         "cwd": str(root / "own"), "state": "idle"}]))
+    fake["env"]["SEAM_PROBE_FIXTURES"] = str(root)
+
+
+# A python3 as old as macOS's: this suite's interpreter, saying that it is 3.9 and holding no tomllib.
+OLD_PYTHON = """\
+import json, runpy, sys
+argv = sys.argv[1:]
+with open({log!r}, "a") as f:
+    f.write(json.dumps(argv) + "\\n")
+sys.modules["tomllib"] = None
+sys.version_info = (3, 9, 6, "final", 0)
+sys.version = "3.9.6 (stand-in)"
+while argv and argv[0] == "-I":
+    argv.pop(0)
+if argv[0] == "-c":
+    sys.argv = ["-c", *argv[2:]]
+    exec(argv[1])
+else:
+    sys.argv = argv
+    runpy.run_path(argv[0], run_name="__main__")
+"""
+
+
+def python3_on_path(fake, tmp_path, body):
+    """Put a python3 with this shell BODY first on the PATH of the runs."""
+    folder = tmp_path / "other-python"
+    folder.mkdir()
+    (folder / "python3").write_text("#!/bin/sh\n" + body + "\n")
+    (folder / "python3").chmod(0o755)
+    fake["env"]["PATH"] = f"{folder}:{fake['env']['PATH']}"
+
+
+def old_python(fake, tmp_path):
+    """Give the runs only a python3 of 3.9. Returns the calls it got, read when asked."""
+    log, body = tmp_path / "old-python.log", tmp_path / "old_python.py"
+    log.touch()
+    body.write_text(OLD_PYTHON.format(log=str(log)))
+    python3_on_path(fake, tmp_path, f'exec "{sys.executable}" "{body}" "$@"')
+    return lambda: [json.loads(line) for line in log.read_text().splitlines()]
 
 
 def proc(fake, e):
