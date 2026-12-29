@@ -117,7 +117,7 @@ class Layer:
         done = subprocess.run([sys.executable, str((base or self.base) / "setup" / "overlay-doctor")],
                               env=dict(self.env, **dict({"BASE_SRC": str(base or self.base)}, **env)), timeout=300,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        red = [x.strip() for x in done.stdout.splitlines() if re.match(r"  (MISSING|PLACEHOLDER) ", x)]
+        red = [x.strip() for x in done.stdout.splitlines() if re.match(r"  (MISSING|PLACEHOLDER|CONFLICT) ", x)]
         assert done.returncode == (1 if red else 0), done.stdout
         assert list(self.tmp.iterdir()) == [], "the doctor left its scratch folder behind"
         return done.returncode, done.stdout, red
@@ -927,6 +927,227 @@ def test_a_layer_from_before_these_files_is_told_what_it_lacks(layer):
 
 
 # --- the two lists --------------------------------------------------------------------------------
+
+# --- both forms of a repository -------------------------------------------------------------------
+# The files that chezmoi reads lie at the checkout's top (the old form), or in the folder that
+# .chezmoiroot names, with the scripts in its .chezmoiscripts/ (the moved form).
+
+STAYS = {".git", "README.md", "CLAUDE.md", "AGENTS.md", "PRIVATE-REASONS", "LEAK-EXAMPLES", "CHECKS-LEFT-OUT",
+         "docs", "tests", "setup", "tools", "overlay-skeleton", ".skill-page-limits", ".chezmoiroot"}
+LONG_PAGE = "dot_claude/skills/long/SKILL.md"
+GATE = "run_onchange_install-test-gate.sh.tmpl"
+
+
+def move(tree):
+    """Give TREE the moved form, in place."""
+    home = tree / "home"
+    (home / ".chezmoiscripts").mkdir(parents=True)
+    for entry in list(tree.iterdir()):
+        if entry.name not in STAYS and entry != home:
+            entry.rename((home / ".chezmoiscripts" if entry.name.startswith("run_") else home) / entry.name)
+    (tree / ".chezmoiroot").write_text("home\n")
+    # The base's apply-suites.py, which the doctor loads, reads the settings merge at the top. It learns the
+    # source folder in the move itself.
+    suites = tree / "tests" / "apply-suites.py"
+    if suites.exists():
+        suites.write_text(suites.read_text().replace('.parent.parent / "dot_claude"', '.parent.parent / "home/dot_claude"'))
+    ignore = home / ".chezmoiignore"
+    if ignore.exists():
+        # A script in .chezmoiscripts/ is ignored by its name with that folder, and by no other.
+        ignore.write_text(ignore.read_text().replace("\noff.sh\n", "\n.chezmoiscripts/off.sh\n"))
+    listed = tree / ".skill-page-limits"
+    if listed.exists():
+        (tree / "setup" / listed.name).write_text(listed.read_text().replace("dot_claude/", "home/dot_claude/"))
+        listed.unlink()
+
+
+def add(tree, files):
+    for rel, text in files.items():
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        with open(tree / rel, "a") as f:
+            f.write(text)
+
+
+@pytest.fixture
+def own_base(tmp_path, base):
+    """A copy of the base that a test may change, with a skill page that its list allows to be long."""
+    made = tmp_path / "base"
+    shutil.copytree(base, made, symlinks=True)
+    add(made, {LONG_PAGE: "x" * 15000, ".skill-page-limits": LONG_PAGE + " 15000\n",
+               "dot_claude/skills/asks/SKILL.md": "Read ~/.dotlocal/skills/asks.md and ~/.dotlocal/skills/gone.md.\n",
+               "dot_config/demo/shared.conf": "base\n", "private_dot_demo/a": "base\n",
+               "private_dot_ext/a": "base\n",
+               "dot_kept/below/b": "base\n", ".chezmoiremove": ".old-base\n"})
+    return made
+
+
+def with_faults(layer):
+    """A layer with something for each part of the doctor to say."""
+    add(layer.src, {
+        "dot_config/demo/shared.conf": "layer\n",                             # both layers have it
+        "dot_demo/b": "layer\n",                                              # the base's is private_
+        "exact_dot_kept/c": "layer\n", "exact_dot_mine/d": "layer\n",         # the first deletes the base's
+        ".chezmoiremove": ".old-layer\n",
+        ".chezmoiexternal.toml": '[".ext/thing"]\n    type = "git-repo"\n',
+        "dot_dotlocal/skills/asks.md": "private\n",
+        "dot_dotlocal/worktrunk.toml": "", "dot_dotlocal/mise/miserc.extra.toml": "",
+        "run_onchange_after_own.sh.tmpl": '# {{ include "dot_dotlocal/gone.yaml" | sha256sum }}\n',
+        "run_onchange_after_off.sh.tmpl": '# {{ include "dot_dotlocal/gone.yaml" | sha256sum }}\n',
+        "tests/run-all.sh": "", "tests/test_exact_words": "",
+        # A script has no exact_ or remove_ attribute, whatever its name holds.
+        "run_once_after_remove_old.sh": "#!/bin/sh\n",
+        "PRIVATE-REASONS": "run_onchange_after_own*\tinfra\tan invented reason\n.demo/*\tno-such-reason\t-\n",
+        "LEAK-EXAMPLES": "pass\tsee XMPL[+]-0099\n",
+        "CHECKS-LEFT-OUT": "login-files ~/.npmrc\tan invented reason\nno-such-check\tan invented reason\n",
+        "Devel/mani.yaml.tmpl": "projects:\n  a:\n    canonicalDuties: claude/seats/duties/a.md\n",
+        "dot_dotlocal/claude/seats/duties/a.md": "FIXME(seat-duties)\n",
+    })
+    (layer.src / "run_onchange_after_generate-worktrunk-config.sh.tmpl").write_text("#!/bin/sh\n")
+    add(layer.src, {".chezmoiignore": "off.sh\n"})
+    layer.edit("dot_gitignore_global", "\n.worktrees/\n", "\n")
+    (layer.src / FRAGMENT).rename(layer.src / (FRAGMENT + ".tmpl"))
+    (layer.src / MARKERS).rename(layer.src / (MARKERS + ".tmpl"))
+    layer.edit(MARKERS + ".tmpl", "\\bXMPL-", '\\b{{ include "dot_dotlocal/name" | trim }}-')
+    add(layer.src, {"dot_dotlocal/name": "XMPL\n"})
+
+
+def said(layer, base):
+    """The doctor's lines, sorted, since it meets the files in the folder's own order. Left out are the
+    line that names the source folder, and that folder's part in the path of the audited one. A script's
+    path loses .chezmoiscripts/."""
+    _, out, _ = layer.doctor(base)
+    lines = [x for x in out.splitlines() if ".chezmoiroot moves the source root to home" not in x]
+    return sorted(x.replace("auditing %s/home" % layer.src, "auditing %s" % layer.src).replace(".chezmoiscripts/", "")
+                  .replace("%s/home/" % base, "BASE/").replace("%s/" % base, "BASE/") for x in lines)
+
+
+@pytest.mark.parametrize("moves", ["the layer", "the base", "both"])
+@pytest.mark.parametrize("faults", [False, True], ids=["filled", "with-faults"])
+def test_a_layer_gets_the_same_lines_in_both_forms(layer, own_base, faults, moves):
+    if faults:
+        with_faults(layer)
+    before = said(layer, own_base)
+    if faults:      # each part has something to say, so that equal does not mean empty
+        text = "\n".join(before)
+        for part in ("co-owned file '.config/demo/shared.conf'", "'~/.demo' is managed by both layers",
+                     "exact_ on ~/.kept, where the base manages", "exact_ on ~/.mine, which only this layer",
+                     "removes (overlay)  .old-layer", "'~/.ext' is managed by both layers",
+                     "'asks' -> fragment asks.md supplied", "'asks' defers to gone.md",
+                     "'long' page is 15000 bytes, 1000 over the 14000-byte limit; a known long page",
+                     "own.sh.tmpl includes dot_dotlocal/gone.yaml", "generate-worktrunk-config.sh.tmpl does not hash Devel/mani.yaml",
+                     "trust-mise-configs.sh.tmpl (", "tests/run-all.sh has no commit gate",
+                     "UNREASONED  run_onchange_after_off.sh", "BADREASON   .demo/b", "LEAK-EXAMPLES line",
+                     "LEFT OUT    login-files ~/.npmrc", "names no check", "PLACEHOLDER dot_dotlocal/claude/seats/duties/a.md",
+                     "lacks the base default", "OK          settings: each deny"):
+            assert part in text, (part, text)
+        assert "run_onchange_after_own.sh\n" not in text and "off.sh.tmpl includes" not in text
+        assert "remove_ on" not in text, text
+    if moves != "the layer":
+        move(own_base)
+    if moves != "the base":
+        move(layer.src)
+    assert said(layer, own_base) == before
+
+
+def test_a_file_that_two_moved_layers_share_is_reported(layer, own_base):
+    add(layer.src, {"dot_config/demo/shared.conf": "layer\n"})
+    move(own_base)
+    move(layer.src)
+    rc, out, _ = layer.doctor(own_base)
+    assert rc == 1 and "CONFLICT    co-owned file '.config/demo/shared.conf' is managed by BOTH layers" in out, out
+
+
+def test_in_a_moved_layer_a_folder_named_like_one_of_the_checkouts_own_deploys(layer, own_base):
+    """At the top, tests/ and setup/ are the repository's own. Below the source folder chezmoi deploys them."""
+    move(own_base)
+    move(layer.src)
+    for tree in (own_base, layer.src):
+        add(tree, {"home/setup/shared": "x\n", "setup/not-shared": "x\n"})
+    _, out, _ = layer.doctor(own_base)
+    assert "co-owned file 'setup/shared'" in out and "not-shared" not in out, out
+
+
+@pytest.mark.parametrize("name", [GATE, GATE.replace("onchange_", "onchange_after_")])
+@pytest.mark.parametrize("moved", [False, True], ids=["old", "moved"])
+def test_a_layer_with_a_gate_script_is_not_told_to_add_one(layer, own_base, name, moved):
+    add(layer.src, {"tests/run-all.sh": ""})
+    if moved:
+        move(layer.src)
+    assert "has no commit gate" in layer.doctor(own_base)[1]
+    add(layer.src, {("home/.chezmoiscripts/" if moved else "") + name: ""})
+    assert "has no commit gate" not in layer.doctor(own_base)[1]
+
+
+@pytest.mark.parametrize("which", ["base", "layer"])
+def test_a_chezmoiroot_that_names_no_folder_stops_the_doctor(layer, own_base, which):
+    tree = own_base if which == "base" else layer.src
+    (tree / ".chezmoiroot").write_text("nowhere\n")
+    run = lambda *args: subprocess.run([sys.executable, str(own_base / "setup" / "overlay-doctor"), *args],
+                                       env=dict(layer.env, BASE_SRC=str(own_base)), capture_output=True, text=True)
+    done = run()
+    assert done.returncode == 2 and "%s/.chezmoiroot names 'nowhere'" % tree in done.stderr, done.stderr
+    # --triggers reads the layer alone, so what is wrong with the base does not stop a layer's commit.
+    assert run("--triggers").returncode == (0 if which == "base" else 2)
+
+
+# What a .chezmoiroot holds. chezmoi trims the whole file, cleans the path, and refuses an empty one, an
+# absolute one and one with "..".
+ROOT_FILES = ["home\n", "  home  \n", "\nhome\n", "home/\n", "home\nother\n", "", "  \n\n", "\thome\r\n",
+              "./home\n", "a//b/\n", ".\n", "/home\n", "a/../home\n"]
+
+
+def chezmoi_reads(layer, top):
+    """The folder of TOP that chezmoi reads, relative to it, or None where it refuses the .chezmoiroot."""
+    away = top.parent
+    done = subprocess.run(["chezmoi", "--source", str(top), "--config", os.devnull, "--config-format", "toml",
+                           "--persistent-state", str(away / "state.boltdb"), "--cache", str(away / "cache"),
+                           "source-path"], env=layer.env, capture_output=True, text=True)
+    if done.returncode:
+        assert "invalid path" in done.stderr, done.stderr
+        return None
+    return os.path.relpath(done.stdout[:-1], top)
+
+
+def doctor_reads(layer, top):
+    """The same answer from the doctor's source_folder."""
+    loader = importlib.machinery.SourceFileLoader("doctor", str(layer.base / "setup" / "overlay-doctor"))
+    doctor = importlib.util.module_from_spec(importlib.util.spec_from_loader("doctor", loader))
+    loader.exec_module(doctor)
+    try:
+        return os.path.relpath(doctor.source_folder(str(top)), top)
+    except doctor.Exit:
+        return None
+
+
+def hook_reads(layer, top):
+    """The same answer from the hook that install-test-gate writes. Its pattern matches nothing, so it names
+    the folder in the line that refuses the commit, and lets the commit pass where the folder is the top."""
+    git = ["git", "-C", str(top), "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false"]
+    run = lambda argv: subprocess.run(argv, env=layer.env, capture_output=True, text=True)
+    assert run(git + ["add", "-A"]).returncode == 0
+    made = run(["sh", str(layer.base / "private_dot_local" / "bin" / "executable_install-test-gate"), str(top),
+                "--label", "t", "--skip-var", "SKIP_T", "--paths", "^never$"])
+    assert made.returncode == 0, made.stderr
+    done = run(git + ["commit", "-qm", "change"])
+    if not done.returncode:
+        return "."
+    if "a path that chezmoi refuses" in done.stderr:
+        return None
+    named = re.search(r"no tracked file below (.*)/, where", done.stderr, re.S)
+    assert named, done.stderr
+    return named.group(1)
+
+
+@pytest.mark.parametrize("held", ROOT_FILES, ids=[repr(x) for x in ROOT_FILES])
+def test_the_doctor_and_the_gate_name_the_folder_that_chezmoi_reads(layer, tmp_path, held):
+    top = tmp_path / "checkout"
+    for folder in ("home", "home\nother", "a/b"):
+        add(top, {folder + "/dot_file": "x\n"})
+    (top / ".chezmoiroot").write_bytes(held.encode())
+    subprocess.run(["git", "init", "-q", str(top)], env=layer.env, check=True)
+    read = chezmoi_reads(layer, top)
+    assert (doctor_reads(layer, top), hook_reads(layer, top)) == (read, read)
+
 
 def test_the_lists_are_well_formed_and_the_skeleton_denies_just_what_they_name(layer):
     places = rows(layer.base / "setup" / "login-places")

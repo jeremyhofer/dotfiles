@@ -45,11 +45,20 @@ STUB_MARK = "FIXME(overlay-doctor)"  # scaffold stubs carry this until filled in
 DUTIES_MARK = "FIXME(seat-duties)"    # the skeleton's duties stubs carry this one
 EXTERNAL_PREFIXES = ("encrypted_", "private_", "readonly_", "exact_", "executable_", "symlink_",
                      "create_", "modify_", "remove_")
-# Entries of a source tree's top level that a source tree holds but never deploys (the repository's
-# own tests, setup tools, skeleton and Nx workspace).
+# Entries of a checkout's top level that a source tree holds but never deploys (the repository's
+# own tests, setup tools, skeleton and Nx workspace). They count only where the source folder is that top.
 NOT_DEPLOYED = frozenset(("tests", "setup", "overlay-skeleton", "node_modules", "tools",
                           "package.json", "package-lock.json", "nx.json"))
 
+# THE TWO FORMS OF A REPOSITORY. What chezmoi reads lies at the checkout's top, or in the folder that its
+# .chezmoiroot names. OTOP and BTOP are the two checkouts: a layer's PRIVATE-REASONS, CHECKS-LEFT-OUT,
+# LEAK-EXAMPLES and tests/ lie there in both forms, and so do the base's setup/ and overlay-skeleton/.
+# OSRC and BSRC are the two source folders, for all the rest. In the old form each pair is one folder.
+# A layer's scripts lie beside its files, or in SCRIPTS below the source folder.
+SCRIPTS = ".chezmoiscripts"
+
+OTOP = ""
+BTOP = ""
 OSRC = ""
 BSRC = ""
 REC = ""
@@ -790,6 +799,28 @@ def fleet_decl(args):
 
 # --- chezmoi source names --------------------------------------------------------------------------
 
+def source_folder(top):
+    """The folder of the checkout TOP that chezmoi reads: the one its .chezmoiroot names, else TOP. Missing
+    it maps each entry to the wrong target (`home/.local` rather than `.local`), so that no file or folder
+    that two layers share could ever be found."""
+    if not isf(top + "/.chezmoiroot"):
+        return top
+    # chezmoi's rule, which the hook that install-test-gate writes follows too: the whole file without the
+    # space at its ends is one path, cleaned; an empty one, an absolute one and one with ".." are refused.
+    held = (read_text(top + "/.chezmoiroot") or "").strip(SPACE)
+    parts = held.split("/")
+    if not held or held.startswith("/") or ".." in parts:
+        err("overlay-doctor: %s/.chezmoiroot holds '%s', a path that chezmoi refuses\n" % (top, held))
+        raise Exit(2)
+    named = "/".join(part for part in parts if part not in ("", "."))
+    if not named:
+        return top
+    if not os.path.isdir(top + "/" + named):
+        err("overlay-doctor: %s/.chezmoiroot names '%s', which is not a directory there\n" % (top, named))
+        raise Exit(2)
+    return top + "/" + named
+
+
 def totarget(p):
     """A chezmoi SOURCE relpath's TARGET relpath and the (sorted) attribute set of its LAST component."""
     tgt = ""
@@ -825,17 +856,21 @@ def totarget(p):
 def emit_targets(tree, want_dirs):
     """The (target, attributes) of each directory (or file) a source tree deploys, in the order
     `find` meets them. Skipped: version control, every dot-named entry (chezmoi never deploys one;
-    dotfiles are spelled dot_ in a source tree) and what a source tree holds but never deploys."""
+    dotfiles are spelled dot_ in a source tree) and, at a checkout's top, what it holds but never deploys.
+    A script in SCRIPTS counts as a file beside the others, without that folder's name."""
     res = []
+    at_top = tree in (OTOP, BTOP)
     if not os.path.isdir(tree):
         return res
 
     def rec(path, rel, top):
         for e in scan(path):
             name = e.name
+            if top and name == SCRIPTS and not want_dirs and is_dir_nl(e):
+                rec(e.path, "", False)
             if name.startswith("."):
                 continue
-            if top and name in NOT_DEPLOYED:
+            if top and at_top and name in NOT_DEPLOYED:
                 continue
             r = rel + "/" + name if rel else name
             if is_dir_nl(e):
@@ -924,17 +959,19 @@ def find_destructive(root):
     """Everything under root named exact_*, remove_* or with _exact_ or _remove_ inside, in the
     order `find` lists it. An entry below root whose name starts with a dot is skipped with all it
     holds: chezmoi ignores every such source entry, so a stale worktree copy under .claude/ or a
-    `.git` deploys nothing. root itself is never skipped by its name, and a root that is itself a
-    symlink is not entered."""
+    `.git` deploys nothing. A file named run_* is a script, which has no such attribute. At a
+    checkout's top, NOT_DEPLOYED is skipped too. root itself is never
+    skipped by its name, and a root that is itself a symlink is not entered."""
     hits = []
 
     def rec(path, name, entered):
-        if (name.startswith("exact_") or "_exact_" in name or name.startswith("remove_")
+        if (entered or not name.startswith("run_")) and (
+                name.startswith("exact_") or "_exact_" in name or name.startswith("remove_")
                 or "_remove_" in name):
             hits.append(path)
         if entered:
             for e in scan(path):
-                if e.name.startswith("."):
+                if e.name.startswith(".") or (path == root and root in (OTOP, BTOP) and e.name in NOT_DEPLOYED):
                     continue
                 rec(e.path, e.name, is_dir_nl(e))
 
@@ -992,10 +1029,9 @@ def file_has(path, regex):
 
 
 def trigger(trig, why, *inputs):
-    t = OSRC + "/" + trig
-    if not isf(t) and t.endswith(".tmpl"):
-        t = t[:-5]
-    if not isf(t):
+    names = [trig, trig[:-5]] if trig.endswith(".tmpl") else [trig]
+    t = next((p for p in (folder + "/" + n for n in names for folder in (OSRC, OSRC + "/" + SCRIPTS)) if isf(p)), None)
+    if t is None:
         miss("%s (%s; example: overlay-skeleton/%s.example or overlay-skeleton/opt-in/%s.example)"
              % (trig, why, trig, trig))
         return
@@ -1136,7 +1172,7 @@ def missing_includes():
     from data, and a template that .chezmoiignore keeps from deploying. Nothing is rendered: a layer's
     template may ask a password manager."""
     for top, dirs, files in os.walk(OSRC):
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") or d == ".chezmoiscripts")
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") or d == SCRIPTS)
         for n in sorted(files):
             if not (n.startswith("run_") and n.endswith(".tmpl")):
                 continue
@@ -1199,8 +1235,9 @@ def tier_t():
     missing_includes()
     # Opt-in and advisory: the gate installs a .git/hooks/pre-commit in this source repo, which some
     # machines may not run custom hooks for.
-    if isf(OSRC + "/tests/run-all.sh") and not any(
-            n.startswith("run_onchange_install-test-gate.sh") for n in os.listdir(OSRC)):
+    if isf(OTOP + "/tests/run-all.sh") and not any(
+            re.match(r"run_onchange_(after_)?install-test-gate\.sh", e.name)
+            for folder in (OSRC, OSRC + "/" + SCRIPTS) for e in scan(folder)):
         note("NOTE        Tier T: tests/run-all.sh has no commit gate; opt in with "
              "run_onchange_install-test-gate.sh.tmpl (example: "
              "overlay-skeleton/opt-in/run_onchange_install-test-gate.sh.tmpl.example)")
@@ -1267,7 +1304,7 @@ def check_gitignore():
     overlay owns it and the defaults have to be copied in; this keeps the copy from drifting. The list
     is the skeleton's example, every non-comment line above its domain-additions marker."""
     global fail
-    gdef = BSRC + "/overlay-skeleton/dot_gitignore_global.example"
+    gdef = BTOP + "/overlay-skeleton/dot_gitignore_global.example"
     gi = OSRC + "/dot_gitignore_global"
     if not isf(gi):
         gi = gi + ".tmpl"
@@ -1302,7 +1339,7 @@ def check_gitignore():
 
 def skill_page_rule():
     """skill-page-check, the one place the limit and the list of long pages are read. It is loaded
-    from beside this file, not from BSRC: the rule is this checkout's, whatever base is audited."""
+    from beside this file, not from BTOP: the rule is this checkout's, whatever base is audited."""
     import importlib.machinery
     import importlib.util
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skill-page-check")
@@ -1325,7 +1362,7 @@ def check_skills():
         names = []
     rule = skill_page_rule()
     try:
-        listed = rule.read_list(BSRC)[0]
+        listed = rule.read_list(BTOP)[0]
     except rule.CannotCheck as e:
         note("WARN        Tier S: %s" % e)
         listed = {}
@@ -1340,7 +1377,7 @@ def check_skills():
         # setup/skill-page-check's, which the base's commit hook and `land` run through its suite.
         size = rule.page_size(sk)
         if size > rule.LIMIT:
-            figure = listed.get("dot_claude/skills/%s/SKILL.md" % name, (rule.LIMIT,))[0]
+            figure = listed.get(os.path.relpath(sk, BTOP), (rule.LIMIT,))[0]
             figure = max(figure, rule.LIMIT)
             if size > figure:
                 status = "over its limit of %d, so the commit check refuses it" % figure
@@ -1465,9 +1502,9 @@ def check_leak_guard():
     # stay narrow. Declaring it makes that a decision instead of luck. Reported when the guard is
     # configured, and not gating here. Declared strict is a fault of the check leak-patterns, below.
     if isf(FD_PATH):
-        drc, dv, _ = fleet_decl([OSRC, "leakPolicy"])
+        drc, dv, _ = fleet_decl([OTOP, "leakPolicy"])
         dv = cmd_out(dv)
-        prc, dp, _ = fleet_decl(["--project", OSRC])
+        prc, dp, _ = fleet_decl(["--project", OTOP])
         dp = cmd_out(dp)
         if drc >= 2 or prc >= 2:
             note("WARN        Tier H: the fleet record is unreadable (fleet-decl exit 2), so whether the "
@@ -1526,7 +1563,7 @@ def left_out():
     """What this layer leaves out on purpose, each with its reason: {(check, entry of its list, or ""): reason}."""
     listed = {name: {entry.rstrip("/") for _, entry, _ in tab_rows(HERE + "/" + file)} for name, file in LISTS}
     out_of = {}
-    for n, first, reason in tab_rows(OSRC + "/CHECKS-LEFT-OUT"):
+    for n, first, reason in tab_rows(OTOP + "/CHECKS-LEFT-OUT"):
         name, _, entry = first.partition(" ")
         entry = entry.strip().rstrip("/")
         if name not in CHECKS:
@@ -1602,7 +1639,7 @@ def layer_file(folder, name):
 
 
 def render(source, path, scratch, config=None):
-    """(what chezmoi makes of the template PATH of the tree SOURCE, or None; chezmoi's error). It renders and
+    """(what chezmoi makes of the template PATH of the checkout SOURCE, or None; chezmoi's error). It renders and
     applies nothing. The error goes without the piece of the template that it quotes, which may be a pattern."""
     argv = ["chezmoi", "--source", source, "--persistent-state", scratch + "/state.boltdb",
             "--cache", scratch + "/cache"]
@@ -1622,7 +1659,7 @@ def layer_text(path, scratch):
     """(the text that an apply gives the layer's file PATH, or None where chezmoi can't render it; its error)"""
     if not path.endswith(".tmpl"):
         return read_text(path), ""
-    return render(OSRC, path, scratch, HOME + "/.config/chezmoi/overlay/chezmoi.toml")
+    return render(OTOP, path, scratch, HOME + "/.config/chezmoi/overlay/chezmoi.toml")
 
 
 def write_text(path, text):
@@ -1637,7 +1674,7 @@ def pattern_lines(text):
 
 def leak_examples():
     """The layer's made-up lines: {line number: (is it to be caught, text)}. None where they can't be used."""
-    path = OSRC + "/LEAK-EXAMPLES"
+    path = OTOP + "/LEAK-EXAMPLES"
     text = read_text(path)
     if text is None:
         miss("LEAK-EXAMPLES (made-up lines that the leak patterns must catch, and some that they must let "
@@ -1668,7 +1705,7 @@ def check_leak_patterns(scratch):
     printed, since it names the term."""
     files = {}
     # Every stub is named in one run, so that a person fills them in one go.
-    stubs = [f for f in ("LEAK-EXAMPLES",) if STUB_MARK in (read_text(OSRC + "/" + f) or "")]
+    stubs = [f for f in ("LEAK-EXAMPLES",) if STUB_MARK in (read_text(OTOP + "/" + f) or "")]
     for name in ("git-leak-markers", "git-leak-sensitive", "git-leak-allow"):
         path = layer_file("dot_dotlocal", name)
         if path is None:
@@ -1688,7 +1725,7 @@ def check_leak_patterns(scratch):
     if not hidden and not any(pattern_lines(files.get(n, "")) for n in pair):
         return miss("leak patterns: neither dot_dotlocal/git-leak-markers nor dot_dotlocal/git-leak-sensitive "
                     "holds one, so nothing private is kept out of a public place (examples: overlay-skeleton/dot_dotlocal/)")
-    if isf(FD_PATH) and cmd_out(fleet_decl([OSRC, "leakPolicy"])[1]) == "strict":
+    if isf(FD_PATH) and cmd_out(fleet_decl([OTOP, "leakPolicy"])[1]) == "strict":
         miss("leak patterns: the fleet record declares this layer's own repository strict (leakPolicy), but the "
              "layer holds the private patterns themselves; declare it internal or private")
     empty = [n for n in pair if n not in hidden and not pattern_lines(files.get(n, ""))]
@@ -1806,7 +1843,7 @@ def merged_settings(scratch, gate):
     lacking = [t for t in ("chezmoi", "jq", "bash") if not which(t)]
     if lacking or not isf(template) or not isf(FD_PATH):
         return unchecked(names, "needs %s" % (" and ".join(lacking) or "the base's settings merge and fleet-decl"))
-    text, why = render(BSRC, template, scratch)
+    text, why = render(BTOP, template, scratch)
     if text is None:
         return unchecked(names, "chezmoi could not render the base's settings merge: %s" % why)
     script = scratch + "/merge"
@@ -2309,7 +2346,7 @@ def cross_layer():
 # Public by default: every file the overlay deploys either carries one of five reasons to stay private,
 # or is a candidate to move to the base, with the private part supplied through a ~/.dotlocal fragment,
 # chezmoi data, the repository manifest or an environment variable. The reasons are listed in
-# PRIVATE-REASONS at the overlay source root, one "target-glob<TAB>reason<TAB>why" line each; the glob
+# PRIVATE-REASONS at the top of the overlay's checkout, one "target-glob<TAB>reason<TAB>why" line each; the glob
 # is matched against the deployed path relative to $HOME, and `*` crosses `/`. Advisory, so an overlay
 # written before the list existed still passes, and its report is the list of what to move.
 
@@ -2317,7 +2354,7 @@ def tier_p():
     import fnmatch
     out("\n")
     out("Tier P: reasons to stay private (advisory):\n")
-    reasons = OSRC + "/PRIVATE-REASONS"
+    reasons = OTOP + "/PRIVATE-REASONS"
     if not isf(reasons):
         note("ADVISORY    Tier P: no PRIVATE-REASONS at the overlay root, so no file states why it is private")
         return
@@ -2456,12 +2493,13 @@ another domain's overlay.
 
 
 def run(argv):
-    global OSRC, BSRC, REC, FD_PATH
-    OSRC = os.environ.get("OVERLAY_SRC") or (HOME + "/.local/share/chezmoi-overlay")
-    BSRC = os.environ.get("BASE_SRC") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    global OTOP, BTOP, OSRC, BSRC, REC, FD_PATH
+    OTOP = os.environ.get("OVERLAY_SRC") or (HOME + "/.local/share/chezmoi-overlay")
+    BTOP = os.environ.get("BASE_SRC") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     first = argv[0] if argv else ""
     mode = "full"
     if first == "--machine":
+        BSRC = source_folder(BTOP)
         assess()
         raise Exit(0)
     elif first == "--triggers":
@@ -2472,22 +2510,15 @@ def run(argv):
         err(USAGE_ERR % first)
         raise Exit(2)
 
-    if not os.path.isdir(OSRC):
-        err("overlay-doctor: no overlay source at %s\n" % OSRC)
-        err("  scaffold one first:  setup/scaffold-overlay %s\n" % OSRC)
+    if not os.path.isdir(OTOP):
+        err("overlay-doctor: no overlay source at %s\n" % OTOP)
+        err("  scaffold one first:  setup/scaffold-overlay %s\n" % OTOP)
         raise Exit(2)
 
-    # A .chezmoiroot file moves a source tree's root into a subdirectory, which chezmoi honors; every
-    # check below reads from that root. Missing it made each overlay entry map to the wrong target
-    # (`home/.local` rather than `.local`), so no co-owned directory or file could ever be found.
-    if isf(OSRC + "/.chezmoiroot"):
-        text = read_text(OSRC + "/.chezmoiroot") or ""
-        oroot = text.split("\n")[0].rstrip(SPACE)
-        if not oroot or not os.path.isdir(OSRC + "/" + oroot):
-            err("overlay-doctor: %s/.chezmoiroot names '%s', which is not a directory there\n" % (OSRC, oroot))
-            raise Exit(2)
-        out("overlay-doctor: %s/.chezmoiroot moves the source root to %s\n" % (OSRC, oroot))
-        OSRC = OSRC + "/" + oroot
+    OSRC = source_folder(OTOP)
+    if OSRC != OTOP:
+        out("overlay-doctor: %s/.chezmoiroot moves the source root to %s; run a fix below (git mv, mkdir) "
+            "from that folder\n" % (OTOP, OSRC[len(OTOP) + 1:]))
     out("overlay-doctor: auditing %s\n" % OSRC)
 
     # --triggers runs Tier T and nothing else. Every check in it reads the overlay SOURCE alone -- no
@@ -2503,6 +2534,7 @@ def run(argv):
         out("overlay-doctor --triggers: every input the layer ships has its trigger.\n")
         raise Exit(0)
 
+    BSRC = source_folder(BTOP)
     REC = os.environ.get("FLEET_RECORD") or (HOME + "/Devel/mani.yaml")
     FD_PATH = BSRC + "/private_dot_local/bin/executable_fleet-decl"
 

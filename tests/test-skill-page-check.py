@@ -190,6 +190,42 @@ def test_another_checkout_is_judged_by_its_own_list_under_a_hook(tmp_path):
     assert check(other, env=hook)[:2] == (1, [over("skills/new/SKILL.md", LIMIT + 1, LIMIT)])
 
 
+@pytest.fixture
+def setup_list(repo):
+    """The list in setup/, where a checkout keeps it whose top is no source folder."""
+    (repo / "setup").mkdir()
+    return lambda *lines: (repo / "setup" / ".skill-page-limits").write_text("".join(x + "\n" for x in lines))
+
+
+def test_the_list_is_read_from_setup_too(repo, setup_list):
+    page(repo, "home/" + PAGE, 15000)
+    setup_list("home/%s 15000" % PAGE)
+    assert check(repo) == (0, [], "")
+
+
+def test_a_finding_names_the_list_where_it_lies(repo, setup_list):
+    page(repo, PAGE, LIMIT)
+    setup_list("%s 15000" % PAGE, "one two three")
+    assert check(repo)[:2] == (1, [
+        "setup/.skill-page-limits:2: not a line of the form `<path> <bytes>`: one two three",
+        "setup/.skill-page-limits:1: %s is 14000 bytes, within the 14000-byte limit: delete the line" % PAGE])
+
+
+def test_the_list_in_setup_comes_first_and_a_second_one_is_refused(repo, setup_list):
+    page(repo, PAGE, 15000)
+    setup_list("%s 15000" % PAGE)
+    listing(repo, "%s 14500" % PAGE)
+    assert check(repo)[:2] == (1, [
+        ".skill-page-limits: not read, since setup/.skill-page-limits is there: move its lines there and delete it"])
+
+
+def test_a_setup_folder_without_a_list_leaves_the_one_at_the_top(repo):
+    (repo / "setup").mkdir()
+    page(repo, PAGE, 15000)
+    listing(repo, "%s 15000" % PAGE)
+    assert check(repo) == (0, [], "")
+
+
 def test_a_folder_that_is_no_checkout_root_cannot_be_checked(repo):
     (repo / "below").mkdir()
     status, found, err = check(repo / "below")

@@ -321,7 +321,7 @@ test-hook-launcher.py               private_dot_local/bin/executable_hook-launch
 tree test-hook-launcher.py      private_dot_local/bin/** private_dot_local/share/git-secret-scan/**
 test-image-bump.py                  private_dot_local/bin/executable_image-bump
 test-install-claude-plugins.sh      private_dot_local/bin/executable_install-claude-plugins
-test-install-test-gate.sh           private_dot_local/bin/executable_install-test-gate
+test-install-test-gate.sh           private_dot_local/bin/executable_install-test-gate overlay-skeleton/opt-in/run_onchange_install-test-gate.sh.tmpl.example
 test-pre-commit-trigger.sh          private_dot_local/bin/executable_install-test-gate run_onchange_install-git-hooks.sh.tmpl
 test-land.py                        private_dot_local/bin/executable_land private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_fleet-decl
 test-worktree-removable.py          private_dot_local/bin/executable_worktree-removable private_dot_local/bin/executable_land private_dot_local/bin/executable_repo-read
@@ -424,7 +424,7 @@ test-overlay-doctor.sh              setup/overlay-doctor setup/skill-page-check 
 test-preserve-claude-md.sh          setup/preserve-claude-md
 test-publish-check.sh               setup/publish-check .chezmoiignore
 test-publish-pre-push.sh           .githooks/pre-push setup/publish-check
-test-overlay-checks.py              setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies setup/scaffold-overlay overlay-skeleton/** private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_sandbox-lock dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/apply-suites.py tests/source_copy.py
+test-overlay-checks.py              setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies setup/scaffold-overlay overlay-skeleton/** private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_install-test-gate private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_sandbox-lock dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/apply-suites.py tests/source_copy.py
 test-scaffold-overlay.sh            setup/scaffold-overlay overlay-skeleton/**
 
 # --- deployed configuration with a suite ---------------------------------------------------------

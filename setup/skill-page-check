@@ -15,9 +15,10 @@ chezmoi's spellings of it (`private_`, `readonly_`, `.tmpl`). The bytes counted 
 file in the working tree, front matter included. A template is counted as written, not as rendered.
 
 THE LIMIT is LIMIT below. A page that is already longer has its own figure in the list, the file
-`.skill-page-limits` at the checkout's root: one line `<path> <bytes>` for each, the path relative to
-the root; blank lines and lines starting with `#` are ignored. A checkout without the file has no
-listed pages.
+`.skill-page-limits` in the checkout's setup/ folder, else at its root: one line `<path> <bytes>` for
+each, the path relative to the root; blank lines and lines starting with `#` are ignored. A checkout
+without the file has no listed pages. With a list in both places, the one in setup/ counts, and the
+other is refused.
 
 THE LIST ONLY SHRINKS. A line is refused when its page is gone or within LIMIT, and when its page has
 become shorter than the line's figure: a figure left above its page is room the page can grow back
@@ -29,6 +30,7 @@ import sys
 
 LIMIT = 14000               # bytes of a SKILL.md
 LIST = ".skill-page-limits"
+PLACES = ("setup/" + LIST, LIST)     # relative to the root; the first that is there is the list
 PAGE = re.compile(r"^(?:(?:private|readonly)_)*SKILL\.md(?:\.tmpl)?$")
 WAY_OUT = "move text to the skill's references/ folder"
 
@@ -64,21 +66,30 @@ def pages(root):
     return found
 
 
+def lists(root):
+    """The PLACES that hold a list."""
+    return [place for place in PLACES if os.path.exists(os.path.join(root, place))]
+
+
 def read_list(root):
-    """({path: (figure, line number)}, [what is wrong with the list's lines])."""
-    try:
-        with open(os.path.join(root, LIST), encoding="utf-8") as fh:
-            lines = fh.read().split("\n")
-    except FileNotFoundError:
+    """({path: (figure, line number)}, [what is wrong with the list, or with its lines])."""
+    places = lists(root)
+    if not places:
         return {}, []
+    place = places[0]
+    try:
+        with open(os.path.join(root, place), encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
     except (OSError, UnicodeDecodeError) as e:
-        raise CannotCheck("cannot read %s: %s" % (LIST, e))
-    listed, problems = {}, []
+        raise CannotCheck("cannot read %s: %s" % (place, e))
+    listed = {}
+    problems = ["%s: not read, since %s is there: move its lines there and delete it" % (other, place)
+                for other in places[1:]]
     for number, line in enumerate(lines, 1):
         fields = line.split()
         if not fields or fields[0].startswith("#"):
             continue
-        where = "%s:%d" % (LIST, number)
+        where = "%s:%d" % (place, number)
         if len(fields) != 2 or not re.match(r"[0-9]+$", fields[1]):
             problems.append("%s: not a line of the form `<path> <bytes>`: %s" % (where, line.strip()))
         elif fields[0] in listed:
@@ -94,7 +105,7 @@ def findings(root):
     found = pages(root)
     listed, problems = read_list(root)
     for path, (figure, number) in sorted(listed.items()):
-        where = "%s:%d" % (LIST, number)
+        where = "%s:%d" % (lists(root)[0], number)
         if path not in found:
             problems.append("%s: %s is gone, or is no skill page of this checkout: delete the line" % (where, path))
         elif found[path] <= LIMIT:
