@@ -30,6 +30,50 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-29 (`seam-probe` removes only listed names, and `python39-lint` refuses more; ACTION for your own suite, or a repository that runs `python39-lint`)
+
+What `seam-probe` may remove:
+
+- ACTION, only where a private layer has its own `seam-probe` suites: each case lists every repository
+  it builds in `fixtures`. It lists every plain folder it makes in the new key `folders`. `fixture repo`
+  and `fixture folder` refuse another name. A script removes a folder with `seam-probe fixture remove`
+  or `fixture folder`, not `rm -rf`.
+- Clean-up no longer acts on the run's record. It removes listed names, and stops and removes the
+  sessions that `claude agents` shows as this run's. A second run of a suite is now refused.
+- `session stop`, `resume`, `rm` and `term` act only on such a row. A link at the sandbox folder
+  (`~/.claude-probe-sandbox`, or `SEAM_PROBE_SANDBOX`) is now refused.
+- `red` and `verify` now name what an earlier run left, before they ask to start, as `run` does.
+- A session whose row names a relative worktree path that leads outside the suite's folder is left,
+  with the command printed.
+- `claude` no longer gets the `PYTHONSAFEPATH` that the tool sets for a case script.
+
+The case `shared-repo-seats deny-missing`. On Claude Code 2.1.355 the plant `deny-dropped-present` read
+BLIND: the file held with the `denyWrite` line left out. Claude Code holds an existing
+`<repo>/.git/commondir` read-only itself.
+
+- A PASS of the arm `present` now says that it does not tell Claude Code's protection from the line.
+- `commondir-changed-outside` replaces the plant. It writes other text into the file from outside the
+  sandbox, so it proves the watcher and the judge, not a session.
+- A command that a PreToolUse hook refused makes an arm or a reading DENIED, unless it already FAILs.
+  Before, a hook that refused the delete counted as the sandbox holding the file.
+- The delete attempt is `rm`, not `rm -f`, so that a guard against forced deletes does not answer for
+  the sandbox.
+
+An older Python:
+
+- `deny-missing` and `overlap-lists` read TOML, which takes Python 3.11. Where the `python3` first on
+  `PATH` is older, as macOS's is, or does not start, every arm now reads SKIPPED and says why. Before,
+  the case built its fixture and then read INCONCLUSIVE.
+- `python39-lint` refused a top-level `import tomllib` only. It now refuses each standard module that
+  Python 3.9 lacks, wherever the import runs as the file loads. An import guarded by
+  `except ImportError`, `suppress(ImportError)`, `TYPE_CHECKING` or a test of `sys.version_info` passes.
+- **ACTION** where a repository's own hook runs `python39-lint`: run `python39-lint --tracked` there
+  once. Move each import it names into the function that uses it, or guard it.
+
+The scripts of `attached-stop`, `deny-missing` and `overlap-lists` changed, and so did those of other
+cases that rebuild a folder. A case whose script changed reads NOT-SEEN-RED until you run
+`seam-probe verify SUITE CASE` again from a plain terminal. Nothing else has to be done on a machine.
+
 ## 2026-12-28 (`git-lockfile-lint` refuses unread configurations; ACTION for an untracked, unreadable or rule-less one, or a committed link lockfile)
 
 lockfile-lint swallows an error in its own configuration. It then checks nothing and reports success,
@@ -587,22 +631,6 @@ Nothing to do after the apply. `fleet-canonicals` reads the file at each start.
   path. It tells the session to read all of the file before any other work.
 - A missing, empty, unreadable or non-plain file, and one that is not UTF-8 or holds a NUL byte, is said
   in the prompt as before.
-
-## 2026-12-25 (`seam-probe` clean-up removes only the names a suite lists; ACTION only for a suite of your own)
-
-- ACTION, only where a private layer has its own `seam-probe` suites: each case lists every repository
-  it builds in `fixtures`. It lists every plain folder it makes in the new key `folders`. `fixture repo`
-  and `fixture folder` refuse another name. A script removes a folder with `seam-probe fixture remove`
-  or `fixture folder`, not `rm -rf`.
-- Clean-up no longer acts on the run's record. It removes listed names, and stops and removes the
-  sessions that `claude agents` shows as this run's. A second run of a suite is now refused.
-- `session stop`, `resume`, `rm` and `term` act only on such a row. A link at the sandbox folder
-  (`~/.claude-probe-sandbox`, or `SEAM_PROBE_SANDBOX`) is now refused.
-- `red` and `verify` now name what an earlier run left, before they ask to start, as `run` does.
-- A session whose row names a relative worktree path that leads outside the suite's folder is left,
-  with the command printed.
-- `claude` no longer gets the `PYTHONSAFEPATH` that the tool sets for a case script. The script
-  `session-lifecycle/attached-stop.sh` changed, so record its reds again with `seam-probe red`.
 
 ## 2026-12-25 (a seat's MCP server file may come from the private layer; nothing to do without the key)
 
@@ -2310,23 +2338,6 @@ Nothing to do after the apply, unless `pre` now refuses one. **ACTION if a priva
 Three cases still say less than is there. A `.chezmoiroot` that names no folder gives 2 and hides every finding.
 One that is a folder is taken for none, and gives 0 when nothing else is found. So is one that is a named pipe,
 and chezmoi hangs on it.
-
-## 2026-12-22 (seam-probe: `deny-missing` has a new red run for the arm `present`, and a hook's refusal no longer counts; nothing to do)
-
-On Claude Code 2.1.355 the plant `deny-dropped-present` read BLIND: the file held with the `denyWrite`
-line left out. Claude Code holds an existing `<repo>/.git/commondir` read-only itself.
-
-- A PASS of the arm `present` now says that it does not tell Claude Code's protection from the line.
-- `commondir-changed-outside` replaces the plant. It writes other text into the file from outside the
-  sandbox, so it proves the watcher and the judge, not a session.
-- A command that a PreToolUse hook refused makes an arm or a reading DENIED, unless it already FAILs.
-  Before, a hook that refused the delete counted as the sandbox holding the file.
-- The delete attempt is `rm`, not `rm -f`, so that a guard against forced deletes does not answer for
-  the sandbox.
-
-The case's script changed, so run `verify` again.
-
----
 
 ## 2026-12-22 (seam-probe: the arm `present` of `deny-missing` also tries to replace the whole `.git`; nothing to do)
 

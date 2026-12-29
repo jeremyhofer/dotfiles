@@ -1162,6 +1162,44 @@ def own_row(fake, ledger, uuid=UUID_A):
     fake["env"]["SEAM_PROBE_FIXTURES"] = str(root)
 
 
+# A python3 as old as macOS's: this suite's interpreter, saying that it is 3.9 and holding no tomllib.
+OLD_PYTHON = """\
+import json, runpy, sys
+argv = sys.argv[1:]
+with open({log!r}, "a") as f:
+    f.write(json.dumps(argv) + "\\n")
+sys.modules["tomllib"] = None
+sys.version_info = (3, 9, 6, "final", 0)
+sys.version = "3.9.6 (stand-in)"
+while argv and argv[0] == "-I":
+    argv.pop(0)
+if argv[0] == "-c":
+    sys.argv = ["-c", *argv[2:]]
+    exec(argv[1])
+else:
+    sys.argv = argv
+    runpy.run_path(argv[0], run_name="__main__")
+"""
+
+
+def python3_on_path(fake, tmp_path, body):
+    """Put a python3 with this shell BODY first on the PATH of the runs."""
+    folder = tmp_path / "other-python"
+    folder.mkdir()
+    (folder / "python3").write_text("#!/bin/sh\n" + body + "\n")
+    (folder / "python3").chmod(0o755)
+    fake["env"]["PATH"] = f"{folder}:{fake['env']['PATH']}"
+
+
+def old_python(fake, tmp_path):
+    """Give the runs only a python3 of 3.9. Returns the calls it got, read when asked."""
+    log, body = tmp_path / "old-python.log", tmp_path / "old_python.py"
+    log.touch()
+    body.write_text(OLD_PYTHON.format(log=str(log)))
+    python3_on_path(fake, tmp_path, f'exec "{sys.executable}" "{body}" "$@"')
+    return lambda: [json.loads(line) for line in log.read_text().splitlines()]
+
+
 def proc(fake, e):
     return tool(fake, "session", "process", "own", extra_env=e)
 

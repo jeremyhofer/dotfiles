@@ -21,7 +21,8 @@ from pathlib import Path
 import pytest
 
 pytest.register_assert_rewrite("seam_probe_lib")
-from seam_probe_lib import SHIPPED, env, fake, shipped, sp, summary, tool, trust  # noqa: E402,F401
+from seam_probe_lib import (SHIPPED, calls as claude_calls, env, fake, old_python, python3_on_path,  # noqa: E402,F401
+                            shipped, sp, summary, tool, trust)
 
 SUITE = SHIPPED / "shared-repo-seats"
 _spec = importlib.util.spec_from_file_location("overlap", SUITE / "overlap.py")
@@ -348,6 +349,35 @@ def test_each_plant_turns_its_arm_the_way_it_expects(fake, plant):
                                                "msg": "Permission denied"})}
     r = tool(fake, "red", "shared-repo-seats", "overlap-lists", "--plant", plant, "--yes", extra_env=refuse)
     assert r.returncode in (0, 1) and r.stdout.count(" RED ") == 1, r.stdout + r.stderr
+
+
+
+def skipped_whole(fake, r):
+    """The run gave every arm SKIPPED, started no session and made no fixture. Returns its summary."""
+    text, _ = summary_of(fake)
+    assert r.returncode == 6, r.stdout + r.stderr + text
+    for a in "abcd":
+        assert "SKIPPED" in next(l for l in text.splitlines() if f"overlap-lists/{a}" in l), text
+    assert not claude_calls(fake, "--bg"), "a session was started"
+    assert not (fake["sandbox"] / OVL).exists()
+    return text
+
+
+def test_a_python3_without_tomllib_skips_the_case_before_it_starts(fake, tmp_path):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / OVL)
+    asked = old_python(fake, tmp_path)
+    text = skipped_whole(fake, tool(fake, "run", "shared-repo-seats", "overlap-lists", "--yes"))
+    assert "3.9.6" in text and "3.11" in text and "TOML" in text, text
+    assert len(asked()) == 1 and "-c" in asked()[0], asked()
+
+
+def test_a_python3_that_does_not_start_skips_the_case_and_its_words_stay_out_of_the_summary(fake, tmp_path):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / OVL)
+    python3_on_path(fake, tmp_path, "echo 'shim: no version set in /some/folder' >&2; exit 127")
+    text = skipped_whole(fake, tool(fake, "run", "shared-repo-seats", "overlap-lists", "--yes"))
+    assert "does not start" in text and "/some/folder" not in text, text
 
 
 if __name__ == "__main__":

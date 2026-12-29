@@ -12,9 +12,18 @@ Python 3.9, and refuses what 3.9 would refuse at load:
   * a `match` statement (3.10);
   * an `X | Y` union in an annotation, unless the file has `from __future__ import annotations`
     (3.9 evaluates annotations when the module loads, and `|` between types is 3.10);
-  * an `import tomllib` (or `from tomllib import ...`) at the top level of the module (3.11): it
-    fails the tool at load, so a tool that reads TOML imports it inside the function that needs it
-    and fails only that run;
+  * an import, run as the module loads, of a standard module that 3.9 lacks (NEWER below names them:
+    `tomllib`, `annotationlib`, `compression`, `wsgiref.types` and others): it fails the tool at
+    load, so a tool that reads TOML imports `tomllib` inside the function that needs it and fails
+    only that run. Two kinds of import pass:
+      - a guarded one: in a `try` whose handler takes the ImportError (`ImportError`,
+        `ModuleNotFoundError`, `Exception`, `BaseException` or a bare `except`), or in a `with
+        suppress(ImportError)`;
+      - one that 3.9 never reaches: inside a function, under `if TYPE_CHECKING:`, or in the branch
+        that a comparison of `sys.version_info` with a tuple of numbers closes to 3.9. Any other
+        condition is not read, so both its branches count. An exit before the import counts for
+        nothing: the tool still does not load.
+    A module of that name in the file's own folder is taken for the one meant;
   * on a Python 3.12 or later runner only: an f-string whose replacement field holds a backslash or
     reuses the f-string's own quote (`f"{'\\n'.join(x)}"`, `f"{d["k"]}"`). 3.12 reads both, 3.11
     and earlier cannot, and `ast.parse` accepts them there. The check reads the tokenizer's
@@ -37,7 +46,8 @@ EXIT CODES. 0 clean; 1 at least one finding; 2 a usage or reader error: no FILE 
 an unreadable file, --tracked outside a git repository, or a file that does not parse at all on
 the running Python (the message names that Python's version).
 
-WHAT IT CANNOT SEE. It parses; it does not run. A call that exists only from 3.10 on, inside a
+WHAT IT CANNOT SEE. It parses; it does not run. A newer name in a module that 3.9 has (`from datetime
+import UTC`) is not checked. A call that exists only from 3.10 on, inside a
 function body (a 3.10-only keyword argument, a newer standard-library function), loads fine and
 fails when called; that needs a 3.9 interpreter. On a Python before 3.12 the f-string form above is
 not checked.
@@ -49,6 +59,7 @@ from __future__ import annotations
 import ast
 import fnmatch
 import io
+import os
 import re
 import subprocess
 import sys
@@ -56,6 +67,127 @@ import tokenize
 
 SHEBANG = re.compile(rb"#!\s*/usr/bin/(env\s+)?python3(\s|$)")
 FSTRING_TOKENS = hasattr(tokenize, "FSTRING_START")
+
+# The public modules of the standard library that arrived after 3.9, with the Python that brought
+# each, from typeshed's stdlib/VERSIONS. A module below one of them needs no line of its own.
+NEWER = {
+    "annotationlib": "3.14",
+    "asyncio.graph": "3.14",
+    "asyncio.mixins": "3.10",
+    "asyncio.taskgroups": "3.11",
+    "asyncio.timeouts": "3.11",
+    "asyncio.tools": "3.14",
+    "compression": "3.14",
+    "concurrent.futures.interpreter": "3.14",
+    "concurrent.interpreters": "3.14",
+    "dbm.sqlite3": "3.13",
+    "importlib.metadata.diagnose": "3.13",
+    "importlib.readers": "3.10",
+    "importlib.resources.abc": "3.11",
+    "importlib.resources.readers": "3.11",
+    "importlib.resources.simple": "3.11",
+    "importlib.simple": "3.11",
+    "math.integer": "3.15",
+    "pathlib.types": "3.14",
+    "profiling": "3.15",
+    "pydoc_data.module_docs": "3.13",
+    "string.templatelib": "3.14",
+    "tomllib": "3.11",
+    "wsgiref.types": "3.11",
+    "xml.utils": "3.15",
+}
+IMPORT_ERRORS = {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}
+
+
+def last_name(node):
+    """`c` of the expression `c` or `a.b.c`, else None."""
+    return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
+
+
+def takes_import_error(kinds):
+    """Does one of these exception expressions (None: a bare `except`) take an ImportError?"""
+    for kind in kinds:
+        each = kind.elts if isinstance(kind, ast.Tuple) else [kind]
+        if any(k is None or last_name(k) in IMPORT_ERRORS for k in each):
+            return True
+    return False
+
+
+def on_39(test):
+    """What an `if` condition reads on Python 3.9: True, False, or None where it is not one of the
+    two forms read here."""
+    if last_name(test) == "TYPE_CHECKING":
+        return False
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1 and last_name(test.left) == "version_info"):
+        return None
+    right = test.comparators[0]
+    if not (isinstance(right, ast.Tuple) and right.elts
+            and all(isinstance(e, ast.Constant) and type(e.value) is int for e in right.elts)):
+        return None
+    # The last 3.9 release there was: a floor inside 3.9 (`>= (3, 9, 2)`) counts as met.
+    ours, theirs = (3, 9, 25, "final", 0), tuple(e.value for e in right.elts)
+    op = test.ops[0]
+    return (ours >= theirs if isinstance(op, ast.GtE) else ours > theirs if isinstance(op, ast.Gt) else
+            ours <= theirs if isinstance(op, ast.LtE) else ours < theirs if isinstance(op, ast.Lt) else None)
+
+
+def newer_module(name):
+    """(module, version) of the entry of NEWER that the dotted NAME is or lies below, else None."""
+    parts = name.split(".")
+    for n in range(1, len(parts) + 1):
+        module = ".".join(parts[:n])
+        if module in NEWER:
+            return module, NEWER[module]
+    return None
+
+
+def newer_imports(node, folder):
+    """The (module, version) pairs that this import statement names and 3.9 lacks."""
+    if isinstance(node, ast.Import):
+        names = [a.name for a in node.names]
+    elif node.level:
+        return []        # relative: the package's own
+    else:
+        names = [f"{node.module}.{a.name}" for a in node.names]
+    found = []
+    for name in names:
+        got = newer_module(name)
+        own = os.path.join(folder, name.split(".")[0])
+        if got and got not in found and not (os.path.isfile(own + ".py") or os.path.isdir(own)):
+            found.append(got)
+    return found
+
+
+def load_imports(body, folder):
+    """(line, module, version) for each import that runs as the module loads on 3.9, is not guarded,
+    and names a module 3.9 lacks."""
+    found = []
+    for node in body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            found += [(node.lineno, *got) for got in newer_imports(node, folder)]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        elif isinstance(node, ast.If):
+            taken = on_39(node.test)
+            if taken is not False:
+                found += load_imports(node.body, folder)
+            if taken is not True:
+                found += load_imports(node.orelse, folder)
+        elif isinstance(node, ast.With) and any(
+                isinstance(i.context_expr, ast.Call) and last_name(i.context_expr.func) == "suppress"
+                and takes_import_error(i.context_expr.args) for i in node.items):
+            continue
+        else:
+            inner = load_imports(getattr(node, "body", None) or [], folder)
+            handlers = getattr(node, "handlers", [])
+            # In a guarded `try` that fails on 3.9, the `else` does not run there either.
+            guarded = bool(inner) and takes_import_error([h.type for h in handlers])
+            if not guarded:
+                found += inner + load_imports(getattr(node, "orelse", None) or [], folder)
+            for part in (*handlers, *getattr(node, "cases", [])):
+                found += load_imports(part.body, folder)
+            found += load_imports(getattr(node, "finalbody", None) or [], folder)
+    return found
 
 
 def delimiter(text):
@@ -109,16 +241,9 @@ def check_source(path, source):
     found = []
     future = any(isinstance(n, ast.ImportFrom) and n.module == "__future__"
                  and any(a.name == "annotations" for a in n.names) for n in tree.body)
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            names = [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            names = [node.module]
-        else:
-            names = []
-        if "tomllib" in names:
-            found.append((node.lineno, "a top-level `import tomllib` fails the tool at load on "
-                                       "Python 3.9; import it in the function that reads TOML"))
+    for line, module, version in load_imports(tree.body, os.path.dirname(os.path.abspath(path))):
+        found.append((line, f"a top-level import of `{module}`, which arrived in Python {version}, fails "
+                            "the tool at load on Python 3.9; import it in the function that uses it, or guard it"))
     # ast.Match exists from 3.10; under 3.9 itself a match statement cannot even parse.
     match_type = getattr(ast, "Match", None)
     for node in ast.walk(tree):

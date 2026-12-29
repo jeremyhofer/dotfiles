@@ -10,7 +10,9 @@ Run: python3 tests/apply-suites.py run suite-python39-lint
 
 Each check is held by a planted defect that must exit 1 naming the file and line, and a clean twin
 that must exit 0: a `match` statement; an `X | Y` annotation with and without
-`from __future__ import annotations`; a top-level `import tomllib` and one inside a function;
+`from __future__ import annotations`; a top-level `import tomllib` and one inside a function; each way
+to name a module that 3.9 lacks, each place that runs at load, and each guard; which files
+tests/test-python39-syntax.sh hands over, and how far its named exceptions reach;
 `--tracked` in a scratch git repository (a `python3` shebang is checked, `uv run --script` and a
 non-Python file are skipped, `--exclude` is honored); the exit-2 cases; and the f-string form that
 only 3.12 reads (a backslash or the enclosing quote inside a replacement field).
@@ -76,6 +78,82 @@ def test_top_level_tomllib_refused(tmp_path):
 
 def test_tomllib_inside_function_clean(tmp_path):
     p = py(tmp_path, "def read():\n    import tomllib\n    return tomllib\n")
+    r = lint(p)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+# Modules that 3.9 lacks, one for each way a module can be named.
+NEWER_MODULES = {
+    "a whole module": ("import annotationlib\n", "annotationlib", "3.14"),
+    "a module of a newer package": ("import compression.zstd as z\n", "compression", "3.14"),
+    "a name from a newer package": ("from compression import zstd\n", "compression", "3.14"),
+    "a newer submodule": ("import wsgiref.types\n", "wsgiref.types", "3.11"),
+    "a newer submodule, from its package": ("from importlib.resources import abc\n", "importlib.resources.abc", "3.11"),
+    "a name from a newer submodule": ("from string.templatelib import Template\n", "string.templatelib", "3.14"),
+}
+# Places outside a function that run as the module loads.
+AT_LOAD = {
+    "if": "if len(sys.argv) > 5:\n    pass\nelse:\n    import tomllib\n",
+    "try with another handler": "try:\n    import tomllib\nexcept OSError:\n    tomllib = None\n",
+    "a handler of a guard": "try:\n    import nothing_such\nexcept ImportError:\n    import tomllib\n",
+    "finally": "try:\n    pass\nfinally:\n    import tomllib\n",
+    "class body": "class A:\n    import tomllib\n",
+    "with": "with open('x') as f:\n    import tomllib\n",
+    "for": "for a in ():\n    import tomllib\n",
+    "the branch 3.9 takes": "if sys.version_info >= (3, 11):\n    pass\nelse:\n    import tomllib\n",
+    "a version 3.9 also has": "if sys.version_info >= (3, 9):\n    import tomllib\n",
+}
+GUARDED = {
+    "ImportError": "try:\n    import tomllib\nexcept ImportError:\n    tomllib = None\n",
+    "ModuleNotFoundError in a tuple": "try:\n    import tomllib\nexcept (OSError, ModuleNotFoundError):\n    tomllib = None\n",
+    "Exception": "try:\n    import tomllib\nexcept Exception:\n    tomllib = None\n",
+    "a bare except": "try:\n    import tomllib\nexcept:\n    tomllib = None\n",
+    "the else of a guard": "try:\n    import tomllib\nexcept ImportError:\n    pass\nelse:\n    from tomllib import loads\n",
+    "suppress": "import contextlib\nwith contextlib.suppress(ImportError):\n    import tomllib\n",
+    "a version test": "if sys.version_info >= (3, 11):\n    import tomllib\nelse:\n    tomllib = None\n",
+    "the else of a version test": "if sys.version_info < (3, 11):\n    tomllib = None\nelse:\n    import tomllib\n",
+    "type checking": "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import tomllib\n",
+    "a method": "class A:\n    def f(self):\n        import tomllib\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(NEWER_MODULES))
+def test_a_module_newer_than_39_is_refused_with_its_version(tmp_path, name):
+    src, module, version = NEWER_MODULES[name]
+    p = py(tmp_path, "import os\n" + src)
+    r = lint(p)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert f"{p}:2: " in r.stdout and f"`{module}`" in r.stdout and version in r.stdout, r.stdout
+    assert "1 problem" in r.stdout.splitlines()[-1]
+
+
+def test_modules_that_39_has_are_clean(tmp_path):
+    p = py(tmp_path, "import importlib.resources, wsgiref.util, concurrent.futures\nfrom string import Template\n"
+                     "from importlib import resources\nfrom . import tomllib\n")
+    r = lint(p)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("name", sorted(AT_LOAD))
+def test_an_import_that_runs_as_the_module_loads_is_refused(tmp_path, name):
+    p = py(tmp_path, "import sys\n" + AT_LOAD[name])
+    line = 2 + AT_LOAD[name].splitlines().index(next(l for l in AT_LOAD[name].splitlines() if "import tomllib" in l))
+    r = lint(p)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert f"{p}:{line}: " in r.stdout and "1 problem" in r.stdout.splitlines()[-1], r.stdout
+
+
+@pytest.mark.parametrize("name", sorted(GUARDED))
+def test_a_guarded_import_is_clean(tmp_path, name):
+    p = py(tmp_path, "import sys\n" + GUARDED[name])
+    r = lint(p)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_module_of_the_same_name_beside_the_file_is_not_the_newer_one(tmp_path):
+    p = py(tmp_path, "import compression\n")
+    assert lint(p).returncode == 1
+    (tmp_path / "compression.py").write_text("")
     r = lint(p)
     assert r.returncode == 0, r.stdout + r.stderr
 
@@ -227,6 +305,73 @@ def test_every_tool_the_repository_deploys_is_clean():
               str(ROOT / "setup/external-pins")]
     r = lint(*files)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+# --- test-python39-syntax.sh: which files it hands over ------------------------------------------
+
+HELPERS = "private_dot_local/share/seam-probe/suites/shared-repo-seats/"
+
+
+@pytest.fixture
+def tree(tmp_path):
+    """A small checkout with that suite, the tool, the files it names and one deployed helper."""
+    t = tmp_path / "tree"
+    named = ("tests/apply-suites.py", "tests/seed-uv-cache.py", "tests/small_env.py", "setup/overlay-doctor",
+             "setup/skill-page-check", "setup/external-pins")
+    for rel, text in [(n, "x = 1\n") for n in named] + [
+            ("private_dot_local/bin/executable_python39-lint", TOOL.read_text()),
+            ("tests/test-python39-syntax.sh", (ROOT / "tests/test-python39-syntax.sh").read_text()),
+            (HELPERS + "overlap.py", "import tomllib\n"), (HELPERS + "denymissing.py", "import tomllib\n"),
+            ("private_dot_local/share/other/helper.py", "x = 1\n")]:
+        (t / rel).parent.mkdir(parents=True, exist_ok=True)
+        (t / rel).write_text(text)
+    return t
+
+
+def syntax(tree):
+    return subprocess.run(["sh", str(tree / "tests/test-python39-syntax.sh")], capture_output=True, text=True)
+
+
+def test_the_suite_passes_a_tree_whose_one_fault_is_the_named_exceptions(tree):
+    r = syntax(tree)
+    assert r.returncode == 0 and "PASS" in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("private_dot_local/share/other/helper.py", "import tomllib\n"),
+    ("private_dot_local/libexec/executable_tool", "#!/usr/bin/python3 -I\nimport tomllib\n"),
+    ("dot_claude/hooks/executable_hook", "#!/usr/bin/env python3\nimport tomllib\n"),
+    ("private_Library/x/run.py", "import tomllib\n"),
+])
+def test_the_suite_hands_over_every_deployed_python_file(tree, rel, text):
+    (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+    (tree / rel).write_text(text)
+    r = syntax(tree)
+    assert r.returncode != 0 and rel + ":" in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("private_dot_local/share/other/run", "#!/usr/bin/env -S uv run --script\nimport tomllib\n"),
+    ("private_dot_local/share/other/run.py", "#!/usr/bin/env -S uv run --script\nimport tomllib\n"),
+    ("private_dot_local/share/other/run.sh", "#!/bin/sh\n# import tomllib\n"),
+    ("overlay-skeleton/x.py", "import tomllib\n"),
+])
+def test_the_suite_leaves_out_what_brings_its_own_python_or_is_not_deployed(tree, rel, text):
+    (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+    (tree / rel).write_text(text)
+    r = syntax(tree)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("name", ["overlap.py", "denymissing.py"])
+@pytest.mark.parametrize("text", ["x = 1\n", "import tomllib\nx: int | None = None\n", "import wsgiref.types\n", None])
+def test_an_exception_covers_the_toml_import_and_nothing_else(tree, name, text):
+    if text is None:
+        (tree / HELPERS / name).unlink()
+    else:
+        (tree / HELPERS / name).write_text(text)
+    r = syntax(tree)
+    assert r.returncode != 0 and name in r.stdout + r.stderr, r.stdout + r.stderr
 
 
 def test_the_tool_passes_its_own_check():

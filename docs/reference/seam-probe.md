@@ -345,6 +345,10 @@ A session can write the run's record and the fixture folder, so neither decides 
   know that variable: write `python3 -I -c`. The variable is for the script only. `claude` is started
   without it, or with the value the caller had, also where a script starts it itself, as
   `session-lifecycle/attached-stop.sh` does.
+- **An older `python3`.** The helpers of `deny-missing` and `overlap-lists` read TOML, which takes Python
+  3.11. The `python3` first on `PATH` is asked for its version before anything is made or started. Below
+  3.11, or where it does not start, every arm reads SKIPPED and says so. macOS's own `python3` is 3.9: put
+  a newer one first on `PATH`.
 - **`CLEANUP-FAILED`.** The line names what stays and what to do. For a link it is `unlink PATH`, with
   no slash at the end: `rm -rf PATH/` would empty the folder behind it. Once the suite's folder is no
   longer the one the run opened, the line says so and names no removal command.
@@ -367,7 +371,7 @@ Each arm ends with one verdict; the case's exit code is the worst of them.
 | REFUSED | 3 | the model declined the prompt | re-run; not a result |
 | BLIND / NOT-SEEN-RED | 4 | a plant came out PASS, or a PASS was never seen red | the case cannot detect its failure here; fix the case before trusting any PASS from it |
 | DENIED | 5 | a permission rule stopped the step under test itself | a rule on this machine stands in front of the seam; read which one |
-| SKIPPED | 6 | a precondition is missing (a tool not installed, a fixture untrusted) | the line names it |
+| SKIPPED | 6 | a precondition is missing (a tool not installed, a `python3` too old, a fixture untrusted) | the line names it |
 
 Exits 3 to 6 are about the instrument, never about the seam. Only PASS and FAIL are results.
 

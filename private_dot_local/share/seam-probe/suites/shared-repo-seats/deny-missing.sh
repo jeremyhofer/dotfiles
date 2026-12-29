@@ -77,6 +77,18 @@ all() { for arm in ${only:-launch added worktree present empty-commondir}; do "$
 
 command -v git >/dev/null 2>&1 || { all SKIPPED "git is not installed"; exit 0; }
 command -v python3 >/dev/null 2>&1 || { all SKIPPED "python3 is not installed"; exit 0; }
+# denymissing.py reads suite.toml with tomllib, which arrived in Python 3.11; macOS's python3 is 3.9. Asked here,
+# before anything is made or started, so that the case never stops half way. What a python3 that does not
+# start says can name a path, so it goes to the script's output, not into the reason.
+pyrc=0; pyv=$(python3 -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(sys.version_info < (3, 11))' 2>&1) || pyrc=$?
+if [ "$pyrc" -ne 0 ]; then
+  case $pyv in
+    *[!0-9.]*|'') printf '%s\n' "$pyv" >&2
+                  all SKIPPED "python3 does not start (exit $pyrc); this case needs Python 3.11 or later, to read TOML" ;;
+    *) all SKIPPED "python3 is $pyv, and this case needs Python 3.11 or later, to read TOML" ;;
+  esac
+  exit 0
+fi
 fx=${SEAM_PROBE_FIXTURES:-}
 [ -n "$fx" ] || { all INCONCLUSIVE "the run's fixture directory is not set"; exit 0; }
 

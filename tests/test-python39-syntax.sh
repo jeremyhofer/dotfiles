@@ -8,23 +8,56 @@
 #
 # The checking is `python39-lint` (private_dot_local/bin/executable_python39-lint), the tool any
 # repository's hook can call; its header lists what it refuses and why, and tests/test-python39-lint.py
-# holds each check. tests/small_env.py is checked too: it starts every suite. This test selects which of this repository's files to hand it.
+# holds each check, and what this script hands over. tests/small_env.py is checked too: it starts every
+# suite. This script selects which of this repository's files to hand the tool:
+#   - each file below a folder that chezmoi deploys (`dot_*`, `private_*`) that is named *.py or whose
+#     first line asks for the machine's python3. One that `uv run --script` starts brings its own Python;
+#   - no template: chezmoi has not rendered it, so it need not parse. The one Python template only
+#     includes tests/apply-suites.py, which is checked here;
+#   - the files outside those folders that an apply runs, named below.
 #
 # PY39_FILES overrides the files checked, so a known-bad copy can be run to see the test fail.
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 command -v python3 >/dev/null 2>&1 || { echo "test: python3 is required" >&2; exit 1; }
+lint=$here/private_dot_local/bin/executable_python39-lint
+
+# The named exceptions: helpers that import tomllib as they load. The case script that starts each one
+# first asks python3 for its version, and reports SKIPPED below 3.11 (test-seam-probe-overlap.py,
+# test-seam-probe-deny-missing.py). An exception covers that one import: any other finding fails, and
+# so does an exception whose file no longer needs it.
+suite=private_dot_local/share/seam-probe/suites/shared-repo-seats
+except="$suite/overlap.py $suite/denymissing.py"
 
 if [ -n "${PY39_FILES:-}" ]; then
   files=$PY39_FILES
 else
   # Both shebangs: a tool that must not resolve python3 through PATH names /usr/bin/python3.
-  files=$(grep -lE '^#!/usr/bin/(env )?python3' "$here"/private_dot_local/bin/executable_* 2>/dev/null || true)
+  files=$(find "$here"/dot_* "$here"/private_* -name __pycache__ -prune -o -type f ! -name '*.tmpl' -print 2>/dev/null |
+    while IFS= read -r f; do
+      first=$(head -n 1 "$f" 2>/dev/null | LC_ALL=C tr -d '\000')
+      case $first in
+        '#!/usr/bin/python3'*|'#!/usr/bin/env python3'*) ;;
+        '#!'*) continue ;;
+        *) case $f in *.py) ;; *) continue ;; esac ;;
+      esac
+      case " $except " in *" ${f#"$here"/} "*) ;; *) printf '%s\n' "$f" ;; esac
+    done)
+  [ -n "$files" ] || { echo "FAIL: no Python tools found to check" >&2; exit 1; }
   files="$files $here/tests/apply-suites.py $here/tests/seed-uv-cache.py $here/tests/small_env.py $here/setup/overlay-doctor $here/setup/skill-page-check $here/setup/external-pins"
+  for f in $except; do
+    out=$(python3 -I "$lint" "$here/$f" 2>&1) || true
+    # Two lines: the import, then the count.
+    case $out in
+      *"import of \`tomllib\`"*"1 file(s) checked, 1 problem(s)") ;;
+      *) echo "FAIL: $f is a named exception for its import of tomllib alone, but the check reads:" >&2
+         printf '%s\n' "$out" >&2
+         exit 1 ;;
+    esac
+  done
 fi
-[ -n "$files" ] || { echo "FAIL: no Python tools found to check" >&2; exit 1; }
 
 # shellcheck disable=SC2086 # file names carry no spaces
-python3 -I "$here/private_dot_local/bin/executable_python39-lint" $files
+python3 -I "$lint" $files
 echo PASS
