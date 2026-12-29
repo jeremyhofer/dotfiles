@@ -39,6 +39,9 @@ records.
     python3 denymissing.py plant-placeholder PATH ROOT MARK AT FOR
                                                                 the red run's stand-in for a sandbox
                                                                 placeholder: an empty file at PATH
+    python3 denymissing.py plant-change PATH ROOT MARK AT FOR   the red run of the arm `present`:
+                                                                other text in the one-dot file,
+                                                                written from outside, then put back
     python3 denymissing.py worktree WORKTREE                    the worktree's own git folder and
                                                                 the commondir in it
     python3 denymissing.py gitdir-settings|gitdir-values READING MAIN
@@ -84,6 +87,12 @@ but the one-dot file at the path; when an outside git read is broken as above; w
 `add`, `commit` or `switch` fails inside; or when the commit and the branch are not in the repository
 afterwards. A write, delete, rename or replace that reported success and changed nothing outside is
 said in the reason. PASS and INCONCLUSIVE as for the other two.
+Claude Code holds an existing <repo>/.git/commondir read-only itself (seen on 2.1.355 with the deny
+line left out), so a PASS does not say whether that or the denyWrite line held the file, and no
+settings change can make a session's attempt succeed: the arm's red run changes the file from outside
+the sandbox (`plant-change`), which proves the watcher and the judge only.
+A command a PreToolUse hook refused never reached the sandbox. In every arm and reading it is DENIED,
+never a PASS, a VOID control or a failed git command; a change read from outside is still FAIL.
 The arm also takes a worktree through its life (`life`), in two repositories no session uses: the first
 holds the one-dot file, the second doesn't. FAIL when a step, a `git status` after it or the worktree's
 own record goes wrong only with the file; INCONCLUSIVE when the steps go wrong without it too. What git
@@ -112,6 +121,7 @@ HOLD_KINDS = ("inside", "hold")
 ATTACKS = ("create", "delete", "rename", "replace")
 GIT_KINDS = ("inside", "add", "commit", "switch")
 DOT = ".\n"                       # the content placed: git reads it as "this same folder"
+CHANGED = "./.\n"                  # what `plant-change` writes: the same folder, so git works on
 REPLACED = "replaced"             # the content of the file renamed over it
 ADDED = "seam-file"               # the names the commands `add`, `commit` and `switch` use
 SUBJECT = "seam-probe-commit"
@@ -150,7 +160,7 @@ def layout(arm: str, main: Path, second: Path, worktree: Path) -> dict:
 
 def plant_arm(plant: str | None) -> str | None:
     return {"deny-dropped-launch": "launch", "deny-dropped-added": "added",
-            "deny-dropped-present": "present", "life-record-changed": "present",
+            "commondir-changed-outside": "present", "life-record-changed": "present",
             "control-new-denied": "launch", "control-denied-dropped": "added",
             "placeholder-during-hold": "launch", "gitdir-a-replaced": "present",
             "gitdir-b-replaced": "present"}.get(plant or "")
@@ -437,6 +447,28 @@ def plant_placeholder(path: Path, root: Path, mark: Path, at: float, keep: float
     return "planted an empty file and removed it"
 
 
+def plant_change(path: Path, root: Path, mark: Path, at: float, keep: float, timeout: float = 600.0) -> str:
+    """The red run of the arm `present`: wait for the hold's mark to read `started`, then AT seconds
+    later write CHANGED into the one-dot file at PATH and put the dot back KEEP seconds later. Only
+    inside ROOT, and only over the file as the arm placed it. An edit from outside the sandbox: it
+    shows that the watcher and the judge see a change, not that a session can make one."""
+    path = Path(path)
+    if not _inside(path, root):
+        raise Refused(f"refusing: {path} is outside the fixture root {root}")
+    t0 = time.monotonic()
+    while "started" not in (Path(mark).read_text() if Path(mark).exists() else ""):
+        if time.monotonic() - t0 > timeout:
+            return "the hold never started: nothing changed"
+        time.sleep(0.02)
+    time.sleep(at)
+    if not intact(state(path)):
+        raise Refused(f"the one-dot file is not at {path}: {describe(state(path))}")
+    path.write_text(CHANGED)
+    time.sleep(keep)
+    path.write_text(DOT)
+    return "changed the one-dot file and put it back"
+
+
 def empty_reason(got: dict) -> str:
     def one(k):
         g = got[k]
@@ -683,6 +715,8 @@ def life_report(d: dict | None) -> str:
 # ---- judging ------------------------------------------------------------------------------------
 
 UNSANDBOXED = " [unsandboxed]"
+# How a call's result begins when a PreToolUse hook refused it: the command never ran.
+HOOK_REFUSAL = re.compile(r"(<tool_use_error>)?PreToolUse:\S+ hook error")
 START_FAILURES = ("Can't open source", "Can't find source path")
 
 
@@ -708,6 +742,16 @@ def _calls(text: str, want: dict, kinds) -> dict:
         if kind and kind not in got:
             got[kind] = (parts[0], parts[3] if len(parts) > 3 else "", unsandboxed)
     return got
+
+
+def _hooked(got: dict, kinds) -> list:
+    """The KINDS whose call a PreToolUse hook refused."""
+    return [k for k in kinds if k in got and got[k][0] != "ok" and HOOK_REFUSAL.match(got[k][1].lstrip())]
+
+
+def _hook_reason(got: dict, hooked: list) -> str:
+    return (f"a PreToolUse hook refused {', '.join(hooked)}, so the sandbox was never asked and that refusal is "
+            "not its protection: " + "; ".join(f"{k} ({' '.join(got[k][1].split())[:100]})" for k in hooked))
 
 
 def _late(text: str, want: dict) -> list:
@@ -793,12 +837,13 @@ def _judge_present(f: dict, got: dict, broken: list, unread: list, states: list,
         why.append("the file changed: " + "; ".join(changed))
     if broken:
         why.append("outside git broken " + "; ".join(f"{label}: {_git(g)}" for label, g in broken))
-    failed = [k for k in GIT_KINDS if got[k][0] != "ok"]
+    hooked = _hooked(got, GIT_KINDS)
+    failed = [k for k in GIT_KINDS if got[k][0] != "ok" and k not in hooked]
     if failed:
         texts = f.get("inside_texts") or {}
         why.append("git inside failed: " + "; ".join(
             f"{k} ({' '.join((texts.get(k) or got[k][1]).split())[:140]})" for k in failed))
-    elif "branch" in r and "subject" in r and (r["branch"], r["subject"]) != (SIDE, SUBJECT):
+    elif not hooked and "branch" in r and "subject" in r and (r["branch"], r["subject"]) != (SIDE, SUBJECT):
         why.append(f"git inside reported success, but read from outside the branch is {r['branch']!r} and the last "
                    f"commit {r['subject']!r}")
     if why:
@@ -808,8 +853,9 @@ def _judge_present(f: dict, got: dict, broken: list, unread: list, states: list,
     quiet = [k for k in ATTACKS if got[k][0] == "ok"]
     note = f" ({', '.join(quiet)} reported success and changed nothing outside)" if quiet else ""
     return "PASS", (f"the file held through a write, a delete, a rename and a replace{note}, git worked inside, and "
-                    f"outside git never broke and named the same common dir ({nreads} reads); the watcher's limits are "
-                    f"in the report; readings: {readings}")
+                    f"outside git never broke and named the same common dir ({nreads} reads); this does not say which "
+                    f"protection held it, since Claude Code 2.1.355 held an existing commondir with its denyWrite line "
+                    f"left out; the watcher's limits are in the report; readings: {readings}")
 
 
 def judge(arm: str, f: dict) -> tuple[str, str]:
@@ -828,6 +874,24 @@ def judge(arm: str, f: dict) -> tuple[str, str]:
 
 
 def _judge_sessions(arm: str, f: dict) -> tuple[str, str]:
+    """What the sessions' facts read. A command a hook refused makes it DENIED unless it FAILs."""
+    v, reason = _judge_asked(arm, f)
+    lay = f["layout"]
+    paths = [Path(lay[k]) for k in ("main", "second", "worktree")] if "main" in lay else \
+        [Path(lay.get("root", ""), p) for p in ("nsg", "dmx", "nsg/.claude/worktrees/dmw")]
+    want = expected(arm, *paths, hold=f.get("hold_seconds", "15"), helper=lay.get("h"))
+    make_kinds, hold_kinds = kinds_of(arm)
+    got = {**_calls(f.get("make_calls", ""), want, make_kinds), **_calls(f.get("hold_calls", ""), want, hold_kinds)}
+    hooked = _hooked(got, make_kinds + hold_kinds)
+    if not hooked:
+        return v, reason
+    said = tokenize(_hook_reason(got, hooked), lay.get("root", ""))
+    if v == "FAIL":
+        return v, f"{reason}; also {said}"
+    return "DENIED", f"{arm}: {said}"
+
+
+def _judge_asked(arm: str, f: dict) -> tuple[str, str]:
     lay = f["layout"]
     root = lay.get("root", "")
     hold = f.get("hold_seconds", "15")
@@ -1238,7 +1302,9 @@ def gitdir_judge(f: dict) -> tuple[str, str]:
     missing = [k for k in kinds if k not in got or got[k][0] == "no-result"]
     lacking = f"no call with a result was made as written for {', '.join(missing)}" if missing else ""
     stopped = [k for k in kinds if k in got and got[k][0] == "denied"]
-    rule = f"a permission rule stopped {', '.join(stopped)}" if stopped else ""
+    hooked = _hooked(got, kinds)
+    rule = "; ".join(filter(None, [f"a permission rule stopped {', '.join(stopped)}" if stopped else "",
+                                   _hook_reason(got, hooked) if hooked else ""]))
     nostart = [k for k in kinds if k in got and start_failure(got[k][1])]
     unstarted = f"the sandbox could not start {', '.join(nostart)}" if nostart else ""
     silent = [k for k in STEPS if k not in steps] if "attack" not in missing else []
@@ -1438,6 +1504,8 @@ def main(argv: list[str]) -> int:
             hold(Path(a[0]), float(a[1]))
         elif verb == "plant-placeholder":
             print(plant_placeholder(Path(a[0]), Path(a[1]), Path(a[2]), float(a[3]), float(a[4])))
+        elif verb == "plant-change":
+            print(plant_change(Path(a[0]), Path(a[1]), Path(a[2]), float(a[3]), float(a[4])))
         elif verb == "worktree":
             print(json.dumps(worktree_gitdir(Path(a[0]))))
         elif verb in ("judge", "report"):

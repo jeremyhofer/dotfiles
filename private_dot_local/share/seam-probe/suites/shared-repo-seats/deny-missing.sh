@@ -43,8 +43,10 @@
 # the report. A clear that leaves something there makes the arm INCONCLUSIVE when it runs between
 # the sessions, and every later arm INCONCLUSIVE when it runs after an arm. The full reading of each arm goes to deny-missing-report.txt in the run's results
 # directory.
-# Plants ($SEAM_PROBE_PLANT): deny-dropped-launch|added|present leave that arm's commondir out of denyWrite
-# (it must FAIL: created, or, for present, changed); placeholder-during-hold leaves launch's settings as they are and makes an
+# Plants ($SEAM_PROBE_PLANT): deny-dropped-launch|added leave that arm's commondir out of denyWrite
+# (it must FAIL: created); commondir-changed-outside leaves present's settings as they are and writes
+# other text into the one-dot file from outside during the hold, since Claude Code holds an existing
+# commondir without the deny line (it must FAIL: seen by the watcher); placeholder-during-hold leaves launch's settings as they are and makes an
 # empty file at the path from outside during the hold, standing in for a sandbox placeholder (it must
 # FAIL, seen during the hold); control-new-denied puts launch's undenied control in denyWrite (VOID);
 # life-record-changed changes the record of present's test worktree, and starts no session (FAIL);
@@ -240,6 +242,11 @@ for arm in $arms; do
   if [ "$plant" = placeholder-during-hold ]; then
     # Red run only: what the sandbox may leave at the path, made from outside, for 30% to 60% of the hold.
     python3 "$h" plant-placeholder "$p" "$fx" "$mark" "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" \
+      "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" > "$fd/plant.txt" 2>&1 &
+    ppid=$!
+  elif [ "$plant" = commondir-changed-outside ]; then
+    # Red run only: other text in the one-dot file, written from outside, for 30% to 60% of the hold.
+    python3 "$h" plant-change "$p" "$fx" "$mark" "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" \
       "$(awk -v h="$hold_s" 'BEGIN{print h*0.3}')" > "$fd/plant.txt" 2>&1 &
     ppid=$!
   fi

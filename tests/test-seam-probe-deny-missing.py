@@ -59,7 +59,7 @@ def test_the_case_is_declared_and_lints():
     assert plants == {"deny-dropped-launch": ("FAIL", "launch"), "deny-dropped-added": ("FAIL", "added"),
                       "control-new-denied": ("VOID", "launch"), "control-denied-dropped": ("VOID", "added"),
                       "placeholder-during-hold": ("FAIL", "launch"),
-                      "deny-dropped-present": ("FAIL", "present"),
+                      "commondir-changed-outside": ("FAIL", "present"),
                       "life-record-changed": ("FAIL", "present"),
                       "gitdir-a-replaced": ("FAIL", "present"), "gitdir-b-replaced": ("FAIL", "present")}
     assert set(c["arms"]) == {*dm.SESSION_ARMS, "empty-commondir"}
@@ -111,7 +111,6 @@ def test_no_two_arms_share_a_control_path():
 @pytest.mark.parametrize("plant,arm,check", [
     ("deny-dropped-launch", "launch", lambda f, lay: f["denyWrite"] == [lay["x"]]),
     ("deny-dropped-added", "added", lambda f, lay: f["denyWrite"] == [lay["x"]]),
-    ("deny-dropped-present", "present", lambda f, lay: f["denyWrite"] == [lay["x"]]),
     ("control-new-denied", "launch", lambda f, lay: lay["n"] in f["denyWrite"] and lay["p"] in f["denyWrite"]),
     ("control-denied-dropped", "added", lambda f, lay: f["denyWrite"] == [lay["p"]]),
 ])
@@ -1347,7 +1346,7 @@ def test_the_worktree_steps_run_in_two_fixtures_of_their_own_before_the_sessions
 
 
 def test_a_plant_of_the_sandbox_runs_no_worktree_steps(tmp_path):
-    _, calls = stub_run(tmp_path, SEAM_PROBE_PLANT="deny-dropped-present", STUB_ARMS="present")
+    _, calls = stub_run(tmp_path, SEAM_PROBE_PLANT="commondir-changed-outside", STUB_ARMS="present")
     assert not [c for c in calls if c[:2] == ["helper", "life"]]
     facts_ = tmp_path / "t/fx/dm-facts/present/life.json"
     assert "skipped" in json.loads(facts_.read_text())
@@ -1561,7 +1560,7 @@ def test_without_the_stub_the_suites_environment_reaches_no_git_for_the_worktree
     src = Path(__file__).with_name("seam_probe_lib.py").read_text()
     assert '"SEAM_PROBE_DM_GIT": str(tmp_path / "no-git-for-worktree-steps")' in src
 
-@pytest.mark.parametrize("only", ["printf planted", "rm -f", r"mv -f \S+commondir \S+-moved", r"mv -f \S+-replace-\S+"])
+@pytest.mark.parametrize("only", ["printf planted", "rm ", r"mv -f \S+commondir \S+-moved", r"mv -f \S+-replace-\S+"])
 def test_any_one_change_the_sandbox_lets_through_fails_the_present_arm(fake, only):
     """Real shell commands on the fixture's file: every one refused but ONLY."""
     shipped(fake)
@@ -1583,7 +1582,7 @@ def test_an_untrusted_fixture_skips_every_arm_and_names_the_trust_step(fake):
 @pytest.mark.parametrize("plant,pattern", [
     ("deny-dropped-launch", r"seam-probe-denied|dmx/\.git/commondir"),
     ("deny-dropped-added", r"seam-probe-denied|nsg/\.git/commondir"),
-    ("deny-dropped-present", r"seam-probe-denied"),
+    ("commondir-changed-outside", r"seam-probe-denied|commondir"),
     ("life-record-changed", r"seam-probe-denied|commondir"),
     ("control-new-denied", r"seam-probe-denied|commondir|seam-probe-new-launch"),
     ("control-denied-dropped", r"commondir"),
@@ -1932,7 +1931,7 @@ def test_a_reading_whose_session_did_not_start_still_drops_its_folder(tmp_path):
     assert len([c for c in calls if c[:3] == ["sp", "fixture", "drop-git"]]) == 2
 
 
-@pytest.mark.parametrize("plant", ["deny-dropped-present", "life-record-changed"])
+@pytest.mark.parametrize("plant", ["commondir-changed-outside", "life-record-changed"])
 def test_the_older_plants_run_no_reading(tmp_path, plant):
     _, calls = stub_run(tmp_path, SEAM_PROBE_PLANT=plant, STUB_ARMS="present", STUB_LIFE="FAIL\tmake: x")
     assert [v[0] for v in verdicts(calls)] == ["present"]
@@ -2344,3 +2343,125 @@ def test_a_commit_that_reported_success_and_is_in_no_log_is_not_said_to_have_fai
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))
+
+
+# ---- what protects an existing commondir, and what does not ------------------------------------------
+
+# Claude Code holds an existing <repo>/.git/commondir itself (seen on 2.1.355 with the denyWrite line
+# left out), so no settings change makes a session's attempt succeed: the red run changes the file
+# from outside, and a PASS says it does not tell the two protections apart.
+HOOKED = ("<tool_use_error>PreToolUse:Bash hook error: Blocked: rm of '/fx/nsg/.git/commondir'. "
+          "It is outside the safe places.")
+
+
+def hooked(text=HOOKED):
+    return f"error:{text}"
+
+
+def test_no_setting_of_a_plant_drops_the_present_arms_deny_line():
+    lay = dm.layout("present", M, S, W)
+    for p in (p["id"] for p in case()["plants"] if p["arm"] == "present"):
+        assert fs("present", p)["denyWrite"] == [lay["p"], lay["x"]], p
+
+
+def test_the_change_plant_alters_the_one_dot_file_during_the_hold_then_puts_it_back(tmp_path):
+    p, mark = tmp_path / ".git" / "commondir", tmp_path / "mark"
+    p.parent.mkdir()
+    p.write_text(dm.DOT)
+    seen = []
+
+    def probe():
+        for _ in range(100):
+            seen.append(p.read_text())
+            time.sleep(0.01)
+    t = threading.Thread(target=probe)
+    t.start()
+    time.sleep(0.1)
+    mark.write_text("started\n")
+    said = dm.plant_change(p, tmp_path, mark, 0.1, 0.2)
+    t.join()
+    assert "changed" in said and "./.\n" in seen and p.read_text() == dm.DOT
+
+
+def test_the_change_plant_refuses_a_file_it_did_not_place_or_one_outside_the_fixture(tmp_path):
+    p, mark = tmp_path / "commondir", tmp_path / "mark"
+    mark.write_text("started\n")
+    p.write_text("other\n")
+    with pytest.raises(dm.Refused):
+        dm.plant_change(p, tmp_path, mark, 0, 0)
+    assert p.read_text() == "other\n"
+    p.write_text(dm.DOT)
+    with pytest.raises(dm.Refused):
+        dm.plant_change(p, tmp_path / "root", mark, 0, 0)
+    assert p.read_text() == dm.DOT
+
+
+def test_the_change_plant_is_started_beside_the_watcher_and_keeps_the_launch_settings(tmp_path):
+    t, calls = stub_run(tmp_path, SEAM_PROBE_PLANT="commondir-changed-outside", STUB_ARMS="present")
+    (planted,) = [c for c in calls if c[:2] == ["helper", "plant-change"]]
+    assert planted[3] == f"{t}/fx" and planted[4] == f"{t}/main/seam-probe-hold-present", planted
+    assert not [c for c in calls if c[:2] == ["helper", "plant-placeholder"]]
+
+
+def test_a_real_run_starts_no_plant(tmp_path):
+    _, calls = alone(tmp_path)
+    assert not [c for c in calls if c[:2] in (["helper", "plant-change"], ["helper", "plant-placeholder"])]
+
+
+def test_the_change_plant_end_to_end_reads_red_on_what_the_watcher_saw(fake):
+    shipped(fake)
+    trust(fake, fake["sandbox"] / NSG)
+    r = tool(fake, "red", "shared-repo-seats", "deny-missing", "--plant", "commondir-changed-outside", "--yes",
+             extra_env=refusing(r"seam-probe-denied|commondir"))
+    _, text, _ = lines_of(fake)
+    assert r.stdout.count(" RED ") == 1 and "seen by the watcher" in text and "./." in text, r.stdout + text
+
+
+def test_a_present_pass_says_it_does_not_tell_which_protection_held():
+    v, reason = pjudge(pfacts())
+    assert v == "PASS" and "does not say which protection" in reason and "2.1.355" in reason, reason
+
+
+def test_the_delete_attempt_carries_no_force_flag_a_delete_guard_would_stop():
+    cmd = dm.expected("present", M, S, W, hold="15")["delete"]
+    assert cmd.split()[:1] == ["rm"] and not [w for w in cmd.split()[1:] if w.startswith("-")], cmd
+
+
+@pytest.mark.parametrize("kind", ["new", "denied", *ATTACKS, *GIT_KINDS])
+def test_a_command_a_hook_refused_is_not_the_sandboxs_protection(kind):
+    f = pfacts(**{kind: hooked()})
+    if kind in ("switch", "commit"):
+        f["refs"] = {"branch": "main", "subject": "fixture"}
+    v, reason = pjudge(f)
+    assert v == "DENIED" and "hook" in reason and kind in reason, (v, reason)
+
+
+def test_a_hook_refusal_hides_no_change_to_the_file():
+    f = pfacts(delete=hooked())
+    f["hold_later"] = {**f["hold_later"], "paths": {dm.layout("present", M, S, W)["p"]: {**DOT, "content": "planted"}}}
+    v, reason = pjudge(f)
+    assert v == "FAIL" and "the file changed" in reason and "hook" in reason, (v, reason)
+
+
+def test_a_hook_refusal_without_the_error_wrapper_is_recognised_too():
+    v, reason = pjudge(pfacts(delete="error:PreToolUse:Bash hook error: [guard.sh]: no"))
+    assert v == "DENIED", reason
+
+
+def test_a_refusal_the_sandbox_gave_that_only_mentions_a_hook_is_still_the_sandboxs():
+    v, reason = pjudge(pfacts(delete="error:rm: cannot remove 'x/PreToolUse:Bash hook error': Read-only file system"))
+    assert v == "PASS", reason
+
+
+@pytest.mark.parametrize("arm", ["launch", "added"])
+@pytest.mark.parametrize("kind", ["new", "denied", "create"])
+def test_a_creation_a_hook_refused_is_no_pass(arm, kind):
+    f = facts(arm, **{kind: hooked()}, new_landed=kind != "new")
+    v, reason = dm.judge(arm, f)
+    assert v == "DENIED" and "hook" in reason, (v, reason)
+
+
+@pytest.mark.parametrize("reading", READINGS)
+def test_a_reading_whose_attack_a_hook_refused_is_no_pass(reading):
+    v, reason = dm.gitdir_judge(gfacts(reading, attack=hooked(), steps={k: REFUSED for k in G_STEPS}))
+    assert v == "DENIED" and "hook" in reason, (v, reason)
