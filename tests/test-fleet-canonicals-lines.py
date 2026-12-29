@@ -28,10 +28,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-TEMPLATE = ROOT / "private_dot_local" / "share" / "fleet-canonicals" / "seat-lines.md"
+TEMPLATE = ROOT / source_path("private_dot_local") / "share" / "fleet-canonicals" / "seat-lines.md"
 LINES_MAX = 5500
 
 

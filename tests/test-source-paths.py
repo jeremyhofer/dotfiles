@@ -31,13 +31,7 @@ LANDS = re.compile(r"(?!\.chezmoiroot\b)(?:(?:dot|private|run|symlink|modify|cre
 
 # Suites not yet changed to the one name: each lot of that change takes its lines out.
 NOT_YET = (
-    "seam_probe_lib.py", "test-first-seats.py", "test-fixed-python.py", "test-fleet-canonicals-help.py",
-    "test-fleet-canonicals-launch-settings.py", "test-fleet-canonicals-lines.py", "test-fleet-canonicals-links.py",
-    "test-fleet-canonicals-mcp.py", "test-fleet-canonicals-requests.py", "test-fleet-canonicals-update-order.py",
-    "test-fleet-canonicals-watch.py", "test-fleet-canonicals.py", "test-fleet-decl-seats.py",
-    "test-fleet-readout-unlanded.py", "test-fleet-readout.py", "test-fleet-repo-status.py",
-    "test-fleet-repo-update.py", "test-fleet-slot.py", "test-fleet-stop.py", "test-fleet-wait-idle.py",
-    "test-fleet-wait.py", "test-git-branch-gone.py", "test-git-conflict-markers.py", "test-git-large-files.py",
+    "seam_probe_lib.py", "test-git-branch-gone.py", "test-git-conflict-markers.py", "test-git-large-files.py",
     "test-git-lockfile-lint.py", "test-git-outside-sandbox.py", "test-git-secret-scan-scope.py",
     "test-git-snapshot-safe.py", "test-git-staged-run.py", "test-git-toolchain-floor.py",
     "test-guards-at-commit-msg.py", "test-handoff-repositories.py", "test-hook-doctor-wiring.py",

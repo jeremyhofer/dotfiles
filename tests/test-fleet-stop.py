@@ -27,10 +27,11 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-stop"
-QUEUE = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-canonicals-queue"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_fleet-stop"
+QUEUE = HERE.parent / source_path("private_dot_local") / "bin" / "executable_fleet-canonicals-queue"
 DIRECTOR = "director-canonical"
 T0 = 1_800_000_000  # the fixed "now" of the cases that need a clock
 

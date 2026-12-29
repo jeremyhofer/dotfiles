@@ -29,14 +29,15 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "private_dot_local" / "bin"
+BIN = ROOT / source_path("private_dot_local") / "bin"
 SKELETON = ROOT / "overlay-skeleton"
 PAGE = ROOT / "docs" / "reference" / "starting-an-organization.md"
 DOCTOR = ROOT / "setup" / "overlay-doctor"
 CHEZMOI = shutil.which("chezmoi")       # the real one: a World puts a stand-in that fails first on its PATH
-SEAT_LINES = ROOT / "private_dot_local" / "share" / "fleet-canonicals" / "seat-lines.md"
+SEAT_LINES = ROOT / source_path("private_dot_local") / "share" / "fleet-canonicals" / "seat-lines.md"
 SEATS = {  # seat: (its launch directory under ~/Devel, a line only its own role lines hold)
     "director-canonical": ("internal/coordination", "`director-canonical`, the director."),
     "widget-canonical": ("internal/widget", "the project seat for `widget`"),
@@ -208,7 +209,7 @@ class World:
         """`setup/overlay-doctor` on the layer's source, beside a scratch base that holds only what the
         doctor reads of it by name, so that no other file of the checkout can change the result."""
         base = self.top / "base"
-        for rel in ("private_dot_local/bin/executable_fleet-decl", "overlay-skeleton/dot_gitignore_global.example"):
+        for rel in (source_path("private_dot_local/bin/executable_fleet-decl"), "overlay-skeleton/dot_gitignore_global.example"):
             (base / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, base / rel)
         return self.run(sys.executable, str(DOCTOR), env={

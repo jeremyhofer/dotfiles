@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("fcq_requests", HERE / "test-fleet-canonicals-requests.py")
@@ -35,7 +36,7 @@ _spec.loader.exec_module(fcq)
 world = fcq.world
 fleet = fcq.fleet
 
-UNIT = HERE.parent / "dot_config" / "systemd" / "user" / "fleet-canonicals-snapshot.service.tmpl"
+UNIT = HERE.parent / source_path("dot_config") / "systemd" / "user" / "fleet-canonicals-snapshot.service.tmpl"
 T0 = 1_800_000_000          # the case's clock, in seconds
 
 

@@ -18,9 +18,10 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from source_dir import source_path  # noqa: E402
 
 sys.dont_write_bytecode = True
-TOOL = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "private_dot_local", "bin",
+TOOL = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", source_path("private_dot_local"), "bin",
                     "executable_fleet-repo")
 
 

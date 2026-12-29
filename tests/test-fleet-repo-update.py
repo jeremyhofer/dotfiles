@@ -31,10 +31,11 @@ import threading
 import time
 import unittest
 import unittest.mock
+from source_dir import source_path  # noqa: E402
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
-BIN = os.environ.get("OLD_BIN") or os.path.join(HERE, "..", "private_dot_local", "bin")
+BIN = os.environ.get("OLD_BIN") or os.path.join(HERE, "..", source_path("private_dot_local"), "bin")
 TOOL = os.path.join(BIN, "executable_fleet-repo")
 # Runs the tool with a part of it replaced: `nohold` takes out the hold for a hook or a filter,
 # `noruntime` points the runtime folder's constant elsewhere, as on a system with none.

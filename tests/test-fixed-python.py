@@ -28,10 +28,11 @@ from pathlib import Path
 
 import pytest
 import yaml
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-BIN = ROOT / "private_dot_local" / "bin"
+BIN = ROOT / source_path("private_dot_local") / "bin"
 TOOLS = ("bing-webmaster", "fleet-slot", "fleet-wait", "git-branch-gone", "land", "loop-time",
          "prose-lint", "seam-probe", "verify-task-io")
 TOML_TOOLS = ("lint-tasknames", "loop-time", "prose-lint", "seam-probe", "verify-task-io")
@@ -216,7 +217,7 @@ def test_the_first_line_is_the_fixed_python_and_no_script_block_remains(tool):
 
 
 def test_no_file_under_private_dot_local_starts_through_uv():
-    through_uv = [str(p.relative_to(ROOT)) for p in (ROOT / "private_dot_local").rglob("*")
+    through_uv = [str(p.relative_to(ROOT)) for p in (ROOT / source_path("private_dot_local")).rglob("*")
                   if p.is_file() and re.match(rb"#!.*\buv\b", p.read_bytes()[:200].split(b"\n")[0])]
     assert through_uv == []
 
@@ -376,7 +377,7 @@ def test_the_words_of_a_named_place_are_harmless_there_and_nowhere_else():
 
 # --- every installed tool --------------------------------------------------------------------
 
-SHARE = ROOT / "private_dot_local" / "share" / "git-secret-scan"
+SHARE = ROOT / source_path("private_dot_local") / "share" / "git-secret-scan"
 FIXED = "#!/usr/bin/python3 -I"
 # The programs that keep another first line, each with the reason.
 EXCEPTIONS = {
@@ -464,7 +465,7 @@ def test_the_pin_check_of_every_apply_starts_with_the_fixed_python():
     """setup/external-pins is installed nowhere, so the two tests above don't read it, and an apply
     runs it from the source."""
     assert (ROOT / "setup" / "external-pins").read_text().split("\n", 1)[0] == FIXED
-    script = (ROOT / "run_after_check-external-pins.sh.tmpl").read_text()
+    script = (ROOT / source_path("run_after_check-external-pins.sh.tmpl")).read_text()
     assert "/usr/bin/python3 -I " in script and shell_python_starts(script) == []
 
 
@@ -704,7 +705,7 @@ def test_the_copies_of_the_hand_over_do_the_same_and_name_the_floor():
         assert handover(tool) == expected, f"{tool}'s hand-over differs from {first}'s"
     linter = load("comment-lint")   # hands over too, for the parser and not for TOML
     assert (linter.NEWER_PYTHON, linter.HANDOVER) == (expected["NEWER_PYTHON"], expected["HANDOVER"])
-    floor = tomllib.loads((ROOT / "dot_config" / "fleet" / "toolchain.toml").read_text())["python_floor"]
+    floor = tomllib.loads((ROOT / source_path("dot_config") / "fleet" / "toolchain.toml").read_text())["python_floor"]
     assert expected["NEWER_PYTHON"] == f".local/share/mise/installs/python/{floor}/bin/python3"
 
 
@@ -768,7 +769,7 @@ def test_comment_lint_takes_the_newer_python_where_it_can_and_names_what_it_coul
 # beside a tool or in that folder shadows a standard one. Each test below does a tool's real work
 # with both planted and the shims first on PATH.
 
-GITCONFIG = ROOT / "dot_gitconfig"
+GITCONFIG = ROOT / source_path("dot_gitconfig")
 PLANTED_MODULES = ("json.py", "argparse.py", "re.py", "subprocess.py", "pathlib.py", "fnmatch.py")
 
 
@@ -782,7 +783,7 @@ class Planted:
         self.bin, self.shims = self.home / ".local" / "bin", root / "shims"
         for folder in (self.home, self.work, self.bin, self.shims, root / "tmp"):
             folder.mkdir(parents=True)
-        for src, dest in ((BIN, self.bin), (ROOT / "private_dot_local" / "share" / "git-secret-scan",
+        for src, dest in ((BIN, self.bin), (ROOT / source_path("private_dot_local") / "share" / "git-secret-scan",
                                             self.home / ".local" / "share" / "git-secret-scan")):
             dest.mkdir(parents=True, exist_ok=True)
             for f in src.glob("executable_*"):
@@ -962,14 +963,14 @@ def test_planted_the_staged_run_still_runs_against_the_index(pl):
 
 
 def test_planted_the_writing_check_of_a_repository_hook_still_runs(pl):
-    shutil.copytree(ROOT / "dot_config" / "writing-standard", pl.home / ".config" / "writing-standard")
+    shutil.copytree(ROOT / source_path("dot_config") / "writing-standard", pl.home / ".config" / "writing-standard")
     pl.stage("a.md", "Text.\n")
     pl.check(pl.run([pl.bin / "writing-lint", "--staged"]), 0)
 
 
 def vocabulary_skill(home: Path) -> None:
     """The deployed skill that lint-tasknames reads its categories from."""
-    shutil.copytree(ROOT / "dot_claude" / "skills" / "naming-build-tasks",
+    shutil.copytree(ROOT / source_path("dot_claude") / "skills" / "naming-build-tasks",
                     home / ".claude" / "skills" / "naming-build-tasks")
 
 

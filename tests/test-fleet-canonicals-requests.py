@@ -74,13 +74,14 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 # No machine-global git config reaches the scratch repositories below.
 GIT_ENV = {"GIT_CONFIG_GLOBAL": str(Path(__file__).resolve().parent / "git-isolated.gitconfig"),
            "GIT_CONFIG_NOSYSTEM": "1"}
 
 HERE = Path(__file__).resolve().parent
-BIN = HERE.parent / "private_dot_local" / "bin"
+BIN = HERE.parent / source_path("private_dot_local") / "bin"
 TOOL = BIN / "executable_fleet-canonicals"
 DECL = BIN / "executable_fleet-decl"
 # The meta-test points FLEET_CANONICALS_QUEUE at a mutated copy of the queue (see MUTANTS).
@@ -879,7 +880,7 @@ def test_follow_stop_lines_queue_a_down(fleet, monkeypatch, line, n):
 # handoff the newer one replaces. `stage` holds the seat's stage lock while it writes; `follow` takes
 # it at the moment of placing, re-reads what it read, and keeps it until the request is queued.
 
-FORMS = HERE.parent / "dot_config" / "handing-over-work" / "forms.json"
+FORMS = HERE.parent / source_path("dot_config") / "handing-over-work" / "forms.json"
 
 
 def _restaged_draft(fleet, f):

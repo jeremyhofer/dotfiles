@@ -23,9 +23,10 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-BIN = HERE.parent / "private_dot_local" / "bin"
+BIN = HERE.parent / source_path("private_dot_local") / "bin"
 TOOL = Path(os.environ.get("FLEET_READOUT_TOOL") or BIN / "executable_fleet-readout")
 QUEUE_TOOL = Path(os.environ.get("FLEET_QUEUE_TOOL") or BIN / "executable_fleet-canonicals-queue")
 GONE_TOOL = Path(os.environ.get("FLEET_BRANCH_GONE_TOOL") or BIN / "executable_git-branch-gone")

@@ -23,9 +23,10 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-wait"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_fleet-wait"
 
 CI_STUB = """#!/bin/sh
 [ -f "$CI_FAIL" ] && { echo 'ci-trigger: ssh never reached the node' >&2; exit 1; }
@@ -82,7 +83,7 @@ def fl(tmp_path, monkeypatch):
            "FLEET_DECL_CMD": "false",
            # The alerts copy and its reader are the test's own: no real ntfy-inbox state is touched.
            "XDG_STATE_HOME": str(tmp_path / "xdg"),
-           "FLEET_WAIT_NTFY_CMD": str(HERE.parent / "private_dot_local" / "bin" / "executable_ntfy-inbox")}
+           "FLEET_WAIT_NTFY_CMD": str(HERE.parent / source_path("private_dot_local") / "bin" / "executable_ntfy-inbox")}
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     # Who the heartbeat is for: named by FLEET_SLOT_AS, with no session id so the usage file and the

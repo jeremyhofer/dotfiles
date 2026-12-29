@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
@@ -223,7 +224,7 @@ def test_resume_fork_carries_the_records_isolation(fx, rs):
 
 
 def test_a_record_the_isolation_cannot_be_read_from_refuses_the_launch():
-    loader = importlib.machinery.SourceFileLoader("fc_isolation", str(HERE.parent / "private_dot_local/bin/executable_fleet-canonicals"))
+    loader = importlib.machinery.SourceFileLoader("fc_isolation", str(HERE.parent / source_path("private_dot_local/bin/executable_fleet-canonicals")))
     fc = importlib.util.module_from_spec(importlib.util.spec_from_loader("fc_isolation", loader))
     loader.exec_module(fc)
     for answer, value, refused in (((2, ""), None, True), ((127, ""), None, True), ((1, ""), None, False),

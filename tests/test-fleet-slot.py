@@ -20,9 +20,10 @@ from pathlib import Path
 import pytest
 
 from own_process import bystander, command_of, survives
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-slot"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_fleet-slot"
 # How long a case waits for something it expects to HAPPEN (a process exiting, a line arriving, a
 # file or ledger entry appearing): a bound on a hang, never a timing claim. Generous because a loaded
 # machine runs these suites beside others (10 s bounds expired under load on the work machine's

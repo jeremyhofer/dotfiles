@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
@@ -42,7 +43,7 @@ world, fx = T.world, T.fx
 
 SEAT = "delta-canonical"
 SID = "delta-session"
-FORMS = HERE.parent / "dot_config" / "handing-over-work" / "forms.json"
+FORMS = HERE.parent / source_path("dot_config") / "handing-over-work" / "forms.json"
 DRAFT = ("## What follows\n\n**What follows this park: (1) refresh now.**\n\n## Read first\n\n%s\n\n"
          "## Next step\n\nGo on.\n\n## Not written elsewhere\n\nNothing.\n")
 # Every call of either stand-in adds one line, in order: "update <directory>", "claude <arguments>".
@@ -659,7 +660,7 @@ def test_the_update_gets_the_record_that_was_read_as_an_absolute_path(w, monkeyp
 # ---- a record that cannot be read is not called a missing declaration ----
 
 def load_tool():
-    path = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-canonicals"
+    path = HERE.parent / source_path("private_dot_local") / "bin" / "executable_fleet-canonicals"
     loader = importlib.machinery.SourceFileLoader("fleet_canonicals_under_test", str(path))
     mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(mod)

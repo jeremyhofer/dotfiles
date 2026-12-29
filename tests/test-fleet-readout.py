@@ -45,13 +45,14 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-readout"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_fleet-readout"
 FIX = HERE / "fixtures" / "fleet-readout"
 # The handoff form's parts and the part the readout reads come from the list the tools share, never from
 # whatever this machine has deployed.
-FORMS = HERE.parent / "dot_config" / "handing-over-work" / "forms.json"
+FORMS = HERE.parent / source_path("dot_config") / "handing-over-work" / "forms.json"
 os.environ["HANDING_OVER_WORK_FORMS"] = str(FORMS)
 VERBS = ["week", "usage", "fleet", "closure"]
 OPEN = "<!-- fleet-readout-data sha256="
@@ -331,7 +332,7 @@ def test_text_changed_by_the_reader_is_a_finding(tmp_path, week):
 # A scratch fleet: a manifest (FLEET_RECORD) of five projects under FLEET_DEVEL_ROOT, and a bin
 # directory first on PATH whose `register` and `fleet-decl` are THIS tree's executables.
 
-BIN = HERE.parent / "private_dot_local" / "bin"
+BIN = HERE.parent / source_path("private_dot_local") / "bin"
 GITENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
