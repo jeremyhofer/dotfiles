@@ -186,6 +186,13 @@ def test_the_asks_entry_states_the_fork_rule_and_the_whole_id_rule():
         assert part in text, part
 
 
+def test_the_asks_replace_entry_says_who_may_and_that_an_answer_stands():
+    text = flat(entry("`asks replace`"))
+    assert text.startswith("2026-12-29 ") and "nothing to do" in text
+    for part in ("`asks replace <old> <new>`", "asked both", "the director", "the answer stands"):
+        assert part in text, part
+
+
 # --- machine-log -------------------------------------------------------------------------------------
 
 def test_the_machine_log_entry_names_both_rows():

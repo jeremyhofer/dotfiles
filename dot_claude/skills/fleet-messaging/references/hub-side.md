@@ -9,6 +9,8 @@ Seats file their questions for the human with `asks add`, which refuses one with
 
 It records each answer with `asks answer`, in the human's words with the time. Each seat the question names is shown the answer when it next starts. A session that stays up is told nothing: it runs `asks show <id>` at each wake and before it takes up the work that waits. When the decision is the seat's own, the hub tells the seat to decide.
 
+When one question takes the place of another, the hub runs `asks replace <old> <new>`. The director may do this for any two questions, a disputed id among them. The old one leaves the list, and its seats are shown the answer to the new one. `asks answer` refuses a replaced question and names the one that is open now.
+
 ### Staying awake: the hub's heartbeat
 
 An idle session does nothing until something wakes it. Where a session has neither a scheduling tool (CronCreate) nor `/loop`, the hub keeps **one** `fleet-wait` armed through its Bash tool's background mode, since a background command that exits wakes its session, idle or not:

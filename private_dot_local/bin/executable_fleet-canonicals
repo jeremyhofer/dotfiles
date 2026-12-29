@@ -8193,6 +8193,8 @@ def _asks_block(name: str):
                 item += "\n  " + mod.not_a_yes()
         if a.get("replaces"):
             item += "\n  Note: %s." % mod.OVERRIDE_NOTE
+        if q.get("replaces_note"):      # NAME asked, or is named in, a question that this one replaces
+            item += "\n  Note: %s." % q["replaces_note"]
         size = len(item.encode("utf-8")) + (1 if shown else 0)
         if used + size > ASKS_BLOCK_BYTES - ASKS_MORE_RESERVE:
             break
