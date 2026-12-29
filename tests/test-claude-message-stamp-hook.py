@@ -32,11 +32,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-HOOK = ROOT / "private_dot_local/bin/executable_claude-message-stamp-hook"
-SETTINGS = ROOT / "dot_claude/modify_settings.json.tmpl"
+HOOK = ROOT / source_path("private_dot_local/bin/executable_claude-message-stamp-hook")
+SETTINGS = ROOT / source_path("dot_claude/modify_settings.json.tmpl")
 
 
 def run(stdin, now="12:30", cwd=None, tz=None):

@@ -24,12 +24,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-PROBE = ROOT / "private_dot_local/bin/executable_claude-context-probe"
-HOOK = ROOT / "private_dot_local/bin/executable_claude-dispatch-hook"
-FORMS = ROOT / "dot_config/handing-over-work/forms.json"
+PROBE = ROOT / source_path("private_dot_local/bin/executable_claude-context-probe")
+HOOK = ROOT / source_path("private_dot_local/bin/executable_claude-dispatch-hook")
+FORMS = ROOT / source_path("dot_config/handing-over-work/forms.json")
 
 FAKE = '''#!/usr/bin/env python3
 import os, re, sys

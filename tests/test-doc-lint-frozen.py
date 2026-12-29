@@ -14,9 +14,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-DOC_LINT = HERE.parent / "private_dot_local" / "bin" / "executable_doc-lint"
+DOC_LINT = HERE.parent / source_path("private_dot_local") / "bin" / "executable_doc-lint"
 ENV = {**os.environ, "GIT_CONFIG_GLOBAL": str(HERE / "git-isolated.gitconfig"),
        "GIT_CONFIG_NOSYSTEM": "1"}
 for _k in [k for k in ENV if k.startswith("GIT_") and k not in ("GIT_CONFIG_GLOBAL",

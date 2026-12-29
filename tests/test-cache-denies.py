@@ -29,11 +29,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
-MERGE = REPO / "dot_claude" / "modify_settings.json.tmpl"
-ZSHENV = REPO / "dot_zshenv.tmpl"
-DIRS = REPO / "run_after_create-sandbox-deny-dirs.sh.tmpl"
+MERGE = REPO / source_path("dot_claude") / "modify_settings.json.tmpl"
+ZSHENV = REPO / source_path("dot_zshenv.tmpl")
+DIRS = REPO / source_path("run_after_create-sandbox-deny-dirs.sh.tmpl")
 YAY, PYENV, HOOKS, CHEZMOI = ".cache/yay", ".cache/mise/python/pyenv", ".cache/pre-commit", ".cache/chezmoi"
 LEDGER = ".local/state/dotfiles"
 # What a shell, a hook, git, ssh, Claude Code, mise, chezmoi, a unit or a login reads or runs at its start,

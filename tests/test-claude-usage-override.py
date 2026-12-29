@@ -30,9 +30,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_claude-usage-override"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_claude-usage-override"
 NOW = 1_800_000_000  # 2027-01-15T08:00:00Z, a fixed clock
 DAY = 86400
 

@@ -30,9 +30,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_claude-usage-report"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_claude-usage-report"
 NOW = 1792238400
 SECRET = "SECRETPLANT-do-not-print"
 FROM, TO = "2026-10-16 10:00:00", "2026-10-16 12:00:00"

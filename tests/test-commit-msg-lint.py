@@ -37,13 +37,14 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = Path(os.environ.get("COMMIT_MSG_LINT_UNDER_TEST")
-            or ROOT / "private_dot_local/bin/executable_commit-msg-lint")
-LAUNCHER = ROOT / "private_dot_local/bin/executable_hook-launcher"
-FLEET_DECL = ROOT / "private_dot_local/bin/executable_fleet-decl"
-GITCONFIG = ROOT / "dot_gitconfig"
+            or ROOT / source_path("private_dot_local/bin/executable_commit-msg-lint"))
+LAUNCHER = ROOT / source_path("private_dot_local/bin/executable_hook-launcher")
+FLEET_DECL = ROOT / source_path("private_dot_local/bin/executable_fleet-decl")
+GITCONFIG = ROOT / source_path("dot_gitconfig")
 SAMPLE = ROOT / "tests/fixtures/commit-msg-lint/sample.json"
 HOOK = "commit-msg-lint"
 

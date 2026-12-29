@@ -36,9 +36,10 @@ import zlib
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_apply-status"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_apply-status"
 HOST = socket.gethostname().split(".")[0]
 TIME = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
@@ -327,7 +328,7 @@ def test_an_untracked_device_file_does_not_mark_a_tree_dirty(e, monkeypatch):
 
 def test_the_placeholder_names_are_lands():
     """apply-status applies land's rule, so the two lists must not drift apart."""
-    land = load(HERE.parent / "private_dot_local" / "bin" / "executable_land", "land_names")
+    land = load(HERE.parent / source_path("private_dot_local") / "bin" / "executable_land", "land_names")
     assert load(TOOL, "apply_status_names").PLACEHOLDER_NAMES == land.PLACEHOLDER_NAMES
 
 

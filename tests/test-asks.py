@@ -60,9 +60,10 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-BIN = HERE.parent / "private_dot_local" / "bin"
+BIN = HERE.parent / source_path("private_dot_local") / "bin"
 TOOL = BIN / "executable_asks"
 QUEUE = BIN / "executable_fleet-canonicals-queue"
 DECL = BIN / "executable_fleet-decl"
@@ -2047,7 +2048,7 @@ def test_the_clip_docstring_names_the_cut_marker_the_code_writes():
 def test_help_and_docs_state_the_fork_rule_the_guarded_block_and_the_whole_id_rule(asks):
     h = asks.run("--help").stdout
     root = HERE.parent
-    docs = {"help": h, "tooling-reference": (root / "dot_claude" / "tooling-reference.md").read_text()}
+    docs = {"help": h, "tooling-reference": (root / source_path("dot_claude") / "tooling-reference.md").read_text()}
     for label, text in docs.items():
         flat = " ".join(text.split())
         assert "never marks" in flat and "fork" in flat, (label, "fork rule")
@@ -2336,9 +2337,9 @@ def test_the_help_the_header_and_each_page_say_how_a_question_is_replaced(asks):
         for part in ("replace", "the answer stands", "loop", "disputed", "asked both", "open now"):
             assert part in text, (label, part)
     assert "replace <old> <new>" in h and "replacement {kind, id, time, at, by, question, new}" in head
-    skill = root / "dot_claude" / "skills" / "fleet-messaging"
-    for page, part in ((root / "dot_claude" / "tooling.md", "`replace`"),
-                       (root / "dot_claude" / "tooling-reference.md", "`replace <old> <new>`"),
+    skill = root / source_path("dot_claude") / "skills" / "fleet-messaging"
+    for page, part in ((root / source_path("dot_claude") / "tooling.md", "`replace`"),
+                       (root / source_path("dot_claude") / "tooling-reference.md", "`replace <old> <new>`"),
                        (skill / "SKILL.md", "`asks replace <old> <new>`"),
                        (skill / "references" / "hub-side.md", "`asks replace <old> <new>`")):
         lines = [ln for ln in page.read_text().splitlines() if part in ln]

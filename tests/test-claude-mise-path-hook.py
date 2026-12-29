@@ -33,10 +33,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-HOOK = ROOT / "private_dot_local/bin/executable_claude-mise-path-hook"
+HOOK = ROOT / source_path("private_dot_local/bin/executable_claude-mise-path-hook")
 ZSH = shutil.which("zsh")
 MARK = "claude-mise-path-hook"
 

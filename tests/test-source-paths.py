@@ -31,14 +31,7 @@ LANDS = re.compile(r"(?!\.chezmoiroot\b)(?:(?:dot|private|run|symlink|modify|cre
 
 # Suites not yet changed to the one name: each lot of that change takes its lines out.
 NOT_YET = (
-    "seam_probe_lib.py", "test-agent-context-keys.py", "test-apply-status.py", "test-asks.py",
-    "test-bing-webmaster.py", "test-cache-denies.py", "test-changelog-rehearsal.py", "test-chezmoiremove.py",
-    "test-claude-context-probe-subagent.py", "test-claude-hooks-switch.py", "test-claude-message-stamp-hook.py",
-    "test-claude-mise-path-hook.py", "test-claude-project-settings-inert.py", "test-claude-usage-override.py",
-    "test-claude-usage-report-join.py", "test-claude-usage-report-phases.py", "test-claude-usage-report-read.py",
-    "test-claude-usage-report-sessions.py", "test-claude-worktrees-flag-readers.py", "test-commit-msg-lint.py",
-    "test-coverage-map.py", "test-disk-audit.py", "test-doc-lint-frozen.py", "test-doc-lint-labels.py",
-    "test-external-pins.py", "test-first-seats.py", "test-fixed-python.py", "test-fleet-canonicals-help.py",
+    "seam_probe_lib.py", "test-first-seats.py", "test-fixed-python.py", "test-fleet-canonicals-help.py",
     "test-fleet-canonicals-launch-settings.py", "test-fleet-canonicals-lines.py", "test-fleet-canonicals-links.py",
     "test-fleet-canonicals-mcp.py", "test-fleet-canonicals-requests.py", "test-fleet-canonicals-update-order.py",
     "test-fleet-canonicals-watch.py", "test-fleet-canonicals.py", "test-fleet-decl-seats.py",

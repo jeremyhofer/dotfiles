@@ -15,16 +15,17 @@ import re
 import subprocess
 import unittest
 from pathlib import Path
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 READ = re.compile(rb'\.claudeWorktrees|"claudeWorktrees"')
-READERS = [".chezmoi.toml.tmpl", ".chezmoitemplates/worktrunk.worktree-dir"]
+READERS = [source_path(".chezmoi.toml.tmpl"), source_path(".chezmoitemplates/worktrunk.worktree-dir")]
 
 
 class FlagReaders(unittest.TestCase):
     def test_only_the_partial_reads_the_flag_and_the_config_template_declares_it(self):
         listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others",
-                                 "--exclude-standard", "--", "*.tmpl", ".chezmoitemplates/*"],
+                                 "--exclude-standard", "--", "*.tmpl", source_path(".chezmoitemplates/*")],
                                 capture_output=True, check=True).stdout.decode().split("\0")
         found = sorted({rel for rel in listed
                         if rel and (ROOT / rel).is_file() and READ.search((ROOT / rel).read_bytes())})

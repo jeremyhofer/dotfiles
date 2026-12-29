@@ -42,9 +42,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
-BIN = REPO / "private_dot_local" / "bin"
+BIN = REPO / source_path("private_dot_local") / "bin"
 TOOL = Path(os.environ.get("CPS_TOOL") or BIN / "executable_claude-project-settings")  # CPS_TOOL: a planted copy
 SANDBOX_GRANTS = BIN / "executable_sandbox-grants"
 

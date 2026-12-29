@@ -38,13 +38,14 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import source_copy  # noqa: E402  (git's list of the source, without ignored files or placeholders)
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 CHEZMOI = shutil.which("chezmoi")
 # The switches that deploy something when on. Those left out deploy when absent (docs/reference/private-layer.md).
 DATA = {key: True for key in ("miseActive", "miseStrict", "devTls", "toolchainFloor", "machineSnapshot",
                               "nightlyAudit")} | {"dpi": "120"}
-EXTERNALS = ".chezmoiexternal.toml.tmpl"
+EXTERNALS = source_path(".chezmoiexternal.toml.tmpl")
 HEAVY = {".git", ".nx", ".claude", ".worktrees", "node_modules", "tests", "docs"}  # never deployed, and large
 
 pytestmark = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
@@ -121,7 +122,7 @@ def test_nothing_deployed_is_removed(tmp_path, system):
 ])
 def test_a_line_that_removes_a_deployed_target_is_refused(tmp_path, system, line, named):
     tree = copy_source(tmp_path)
-    with open(tree / ".chezmoiremove", "a") as file:
+    with open(tree / source_path(".chezmoiremove"), "a") as file:
         file.write(f"\n{line}\n")
     message = refusal(tmp_path, tree, system)
     assert named in message and "inconsistent state" in message, message
@@ -133,7 +134,7 @@ def test_a_line_that_removes_a_deployed_target_is_refused(tmp_path, system, line
 ])
 def test_a_line_that_removes_only_what_is_gone_passes(tmp_path, line):
     tree = copy_source(tmp_path)
-    with open(tree / ".chezmoiremove", "a") as file:
+    with open(tree / source_path(".chezmoiremove"), "a") as file:
         file.write(f"\n{line}\n")
     assert refusal(tmp_path, tree, "linux") == ""
 
@@ -145,7 +146,7 @@ def test_the_copy_leaves_out_both_worktree_folders():
 
 def test_every_switch_of_the_ignore_list_is_set_or_deploys_when_absent():
     """A new off-by-default switch in .chezmoiignore must join DATA, or its targets go unjudged."""
-    text = (ROOT / ".chezmoiignore").read_text()
+    text = (ROOT / source_path(".chezmoiignore")).read_text()
     off_by_default = set(re.findall(r'not \(get \. "(\w+)"\)', text))
     assert off_by_default, "the pattern no longer finds the switches"
     assert off_by_default <= set(DATA), sorted(off_by_default - set(DATA))

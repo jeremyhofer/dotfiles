@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 CHEZMOI = shutil.which("chezmoi")
@@ -54,7 +55,7 @@ def merge(tmp, data, live, fragment=None):
     """The merge script rendered with `data`, run on `live`: its standard output."""
     script = tmp / "modify_settings.sh"
     script.write_text(chezmoi(tmp, data, "execute-template",
-                              stdin=(ROOT / "dot_claude" / "modify_settings.json.tmpl").read_text()))
+                              stdin=(ROOT / source_path("dot_claude") / "modify_settings.json.tmpl").read_text()))
     home = tmp / "home"
     home.mkdir(exist_ok=True)
     env = dict(os.environ, HOME=str(home), CLAUDE_CONTEXT_CAP_FILE=str(tmp / "no-cap"),
@@ -148,7 +149,7 @@ def test_unset_and_true_print_the_same_bytes_and_wire_the_hooks(tmp_path, mise, 
 def test_the_config_carries_the_switch(tmp_path, data, line):
     base = {"domain": '"personal"', "overlayRepo": '""', "dpi": '"120"'}
     out = chezmoi(tmp_path, base | data, "execute-template", "--init", "--no-tty",
-                  stdin=(ROOT / ".chezmoi.toml.tmpl").read_text())
+                  stdin=(ROOT / source_path(".chezmoi.toml.tmpl")).read_text())
     assert f"    {line}" in out.splitlines()
 
 
@@ -157,7 +158,7 @@ def test_the_config_carries_the_switch(tmp_path, data, line):
 def test_an_odd_switch_value_leaves_the_config_valid_and_keeps_its_meaning(tmp_path, value):
     base = {"domain": '"personal"', "overlayRepo": '""', "dpi": '"120"'}
     out = chezmoi(tmp_path, base | {"claudeHooks": value}, "execute-template", "--init", "--no-tty",
-                  stdin=(ROOT / ".chezmoi.toml.tmpl").read_text())
+                  stdin=(ROOT / source_path(".chezmoi.toml.tmpl")).read_text())
     assert tomllib.loads(out)["data"]["claudeHooks"] == tomllib.loads(f"v = {value}")["v"]
 
 

@@ -31,11 +31,12 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TEMPLATE = ROOT / ".chezmoiexternal.toml.tmpl"
-PINS = ROOT / ".chezmoidata.yaml"
-SCRIPT = ROOT / "run_after_check-external-pins.sh.tmpl"
+TEMPLATE = ROOT / source_path(".chezmoiexternal.toml.tmpl")
+PINS = ROOT / source_path(".chezmoidata.yaml")
+SCRIPT = ROOT / source_path("run_after_check-external-pins.sh.tmpl")
 TOOL = ROOT / "setup" / "external-pins"
 CHEZMOI = shutil.which("chezmoi")
 SITE = "https://github.com/"
@@ -45,7 +46,7 @@ WAY_OUT = "mv ~/.cache/chezmoi ~/.cache/chezmoi-refused-$(date +%s)"
 OPTIONS = ("--refresh-externals=always", "--http-cache=false")
 SIGNS = ("SHA256 mismatch", "file exists", "permission denied")
 COMPARE = 'chezmoi status --cache "$(mktemp -d)"'
-TEXTS = ("CHANGELOG.md", "docs/reference/private-layer.md", "dot_claude/skills/dotfiles-update/SKILL.md")
+TEXTS = ("CHANGELOG.md", "docs/reference/private-layer.md", source_path("dot_claude/skills/dotfiles-update/SKILL.md"))
 needs_chezmoi = pytest.mark.skipif(CHEZMOI is None, reason="chezmoi not installed")
 
 COMMITS = {"zsh": "a" * 40, "nx": "b" * 40, "tpm": "c" * 40}

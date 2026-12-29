@@ -19,9 +19,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL = ROOT / "private_dot_local" / "bin" / "executable_fleet-canonicals"
+TOOL = ROOT / source_path("private_dot_local") / "bin" / "executable_fleet-canonicals"
 SEAT = "alpha-canonical"
 STAGED = f"2026-12-22-1000-{SEAT}-park.md"
 FIRST = "  ```sh\n  copy=$(mktemp -d)"

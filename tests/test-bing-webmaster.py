@@ -19,9 +19,10 @@ import urllib.parse
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_bing-webmaster"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_bing-webmaster"
 KEY = "SECRETKEY0123456789abcdef0123456"  # gitleaks:allow (a fixture word, not a key: the tests check it never prints)
 
 QUERY_STATS = {

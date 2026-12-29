@@ -20,9 +20,10 @@ import pathlib
 import shutil
 import tempfile
 import unittest
+from source_dir import source_path  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-AGENTS = ROOT / "dot_claude/agents"
+AGENTS = ROOT / source_path("dot_claude/agents")
 KEY = "omitClaudeMd"
 # The agents that must hold the key. Every other agent must not.
 HOLDERS = {"cold-reader"}

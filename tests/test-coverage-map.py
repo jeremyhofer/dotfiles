@@ -41,6 +41,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -74,11 +75,11 @@ def test_the_real_map_covers_every_tracked_file():
 @pytest.mark.parametrize("path, suite", [
     ("package.json", "suite-suite-map"),
     ("package.json", "suite-lint-tasknames-walk"),
-    ("dot_claude/tooling-reference.md", "suite-asks"),
-    ("dot_config/handing-over-work/forms.json", "suite-fleet-canonicals-requests"),
+    (source_path("dot_claude/tooling-reference.md"), "suite-asks"),
+    (source_path("dot_config/handing-over-work/forms.json"), "suite-fleet-canonicals-requests"),
     ("tests/mutants.map", "suite-portability-lint"),
-    ("private_dot_local/bin/executable_fleet-canonicals-queue", "suite-fleet-canonicals-lines"),
-    ("private_dot_local/bin/executable_fleet-canonicals-queue", "suite-fleet-canonicals-help"),
+    (source_path("private_dot_local/bin/executable_fleet-canonicals-queue"), "suite-fleet-canonicals-lines"),
+    (source_path("private_dot_local/bin/executable_fleet-canonicals-queue"), "suite-fleet-canonicals-help"),
     ("setup/login-places", "suite-overlay-doctor"),
     ("setup/login-places", "suite-first-seats"),
     ("setup/outside-denies", "suite-overlay-doctor"),
@@ -120,7 +121,7 @@ def test_a_suite_that_runs_the_overlay_doctor_claims_what_it_reads_beside_itself
 
 # Two root files that few suites read. Neither is `core`, so a suite that reads one has to claim it,
 # or an edit to the file replays that suite's old pass.
-NARROW = ["dot_gitconfig", "run_onchange_install-git-hooks.sh.tmpl"]
+NARROW = [source_path("dot_gitconfig"), source_path("run_onchange_install-git-hooks.sh.tmpl")]
 
 
 def names(text: str, path: str) -> bool:
@@ -502,7 +503,7 @@ def test_the_real_tree_core_path_maps_to_every_suite_and_a_tool_to_its_own():
     suites = sorted("suite-" + re.sub(r"\.(sh|py)$", "", p.name[len("test-"):])
                     for p in (HERE).glob("test-*") if p.suffix in (".sh", ".py"))
     assert sorted(suites_for(ROOT, "tests/git-isolated.gitconfig").stdout.split()) == suites
-    tool = suites_for(ROOT, "private_dot_local/bin/executable_alert-digest").stdout.split()
+    tool = suites_for(ROOT, source_path("private_dot_local/bin/executable_alert-digest")).stdout.split()
     assert "suite-alert-digest" in tool and "suite-adr-lint" not in tool
     assert "suite-coverage-map" in tool, "a `tree **` suite is assigned by any path"
 
