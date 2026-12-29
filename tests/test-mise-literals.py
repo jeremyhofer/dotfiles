@@ -16,6 +16,7 @@ Run: python3 tests/apply-suites.py run mise-literals
 import subprocess
 import unittest
 from pathlib import Path
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -33,7 +34,7 @@ class WholeSource(unittest.TestCase):
         renders from it rather than holding a copy."""
         offenders = []
         for rel in listed():
-            if rel == ".chezmoidata.yaml" or rel.startswith(("tests/", "docs/")) or rel.endswith(".md"):
+            if rel == source_path(".chezmoidata.yaml") or rel.startswith(("tests/", "docs/")) or rel.endswith(".md"):
                 continue
             p = ROOT / rel
             if not p.is_file() or p.is_symlink():
@@ -48,7 +49,7 @@ class WholeSource(unittest.TestCase):
 
     def test_the_root_ignore_file_is_the_only_one(self):
         found = [rel for rel in listed() if Path(rel).name in (".chezmoiignore", ".chezmoiignore.tmpl")]
-        self.assertEqual(found, [".chezmoiignore"])
+        self.assertEqual(found, [source_path(".chezmoiignore")])
 
 
 if __name__ == "__main__":

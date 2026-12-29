@@ -41,11 +41,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-DROPIN = ROOT / "dot_config" / "mise" / "conf.d" / "10-base.toml"
-STATE_STEP = ROOT / "run_before_create-mise-state-dir.sh"
+DROPIN = ROOT / source_path("dot_config") / "mise" / "conf.d" / "10-base.toml"
+STATE_STEP = ROOT / source_path("run_before_create-mise-state-dir.sh")
 MISE = shutil.which("mise")
 CHEZMOI = shutil.which("chezmoi")
 
@@ -230,7 +231,7 @@ def render_ignore(tmp: Path, data_lines: str, path_dirs: list[Path]) -> set[str]
     out = subprocess.run(
         [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT, __file__)),
          "--persistent-state", str(tmp / "s.db"), "execute-template"],
-        stdin=open(ROOT / ".chezmoiignore"), env=env, capture_output=True, text=True, timeout=60)
+        stdin=open(ROOT / source_path(".chezmoiignore")), env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     return {line.strip() for line in out.stdout.splitlines()}
 
@@ -338,7 +339,7 @@ def init_render(tmp: Path, data_lines: str) -> str:
     out = subprocess.run(
         [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT, __file__)),
          "--persistent-state", str(tmp / "s.db"), "execute-template", "--init", "--no-tty"],
-        stdin=open(ROOT / ".chezmoi.toml.tmpl"), capture_output=True, text=True, timeout=60)
+        stdin=open(ROOT / source_path(".chezmoi.toml.tmpl")), capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     return out.stdout
 

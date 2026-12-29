@@ -22,9 +22,10 @@ from pathlib import Path
 import pytest
 
 from own_process import bystander, signal_if_ours, survives
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_loop-time"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_loop-time"
 
 
 def _load():
@@ -1115,7 +1116,7 @@ def test_measured_commands_see_the_callers_path_unchanged(tmp_path, project, wit
 
 # ---- the timing slot ---------------------------------------------------------------------
 
-SLOT_TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-slot"
+SLOT_TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_fleet-slot"
 
 
 @pytest.fixture

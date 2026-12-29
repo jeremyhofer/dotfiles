@@ -52,6 +52,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -69,14 +70,14 @@ pytestmark = needs_chezmoi
 OSES = ["linux", "darwin"]
 FLAGS = {"on": "    miseActive = true\n", "off": "    miseActive = false\n", "absent": ""}
 
-UNIT_DIR = ROOT / "dot_config" / "systemd" / "user"
-AGENT_DIR = ROOT / "private_Library" / "LaunchAgents"
+UNIT_DIR = ROOT / source_path("dot_config") / "systemd" / "user"
+AGENT_DIR = ROOT / source_path("private_Library") / "LaunchAgents"
 
-SOURCE_GLOBS = [".chezmoidata.yaml", ".chezmoidata/*", ".chezmoiignore",
-                ".chezmoitemplates/zprofile.linux", ".chezmoitemplates/zshrc.*",
-                "dot_zshenv.tmpl", "dot_zprofile.tmpl", "dot_zshrc.tmpl",
-                "dot_config/environment.d/session-env.conf.tmpl",
-                "dot_config/systemd/user/*.service*", "private_Library/LaunchAgents/*"]
+SOURCE_GLOBS = [source_path(".chezmoidata.yaml"), source_path(".chezmoidata/*"), source_path(".chezmoiignore"),
+                source_path(".chezmoitemplates/zprofile.linux"), source_path(".chezmoitemplates/zshrc.*"),
+                source_path("dot_zshenv.tmpl"), source_path("dot_zprofile.tmpl"), source_path("dot_zshrc.tmpl"),
+                source_path("dot_config/environment.d/session-env.conf.tmpl"),
+                source_path("dot_config/systemd/user/*.service*"), source_path("private_Library/LaunchAgents/*")]
 
 
 @cache
@@ -162,7 +163,7 @@ def sourced(tmp: Path, files: list[Path], script: str, preamble: str = "") -> su
 
 def zshenv(tmp: Path, os_name: str, flag: str) -> Path:
     f = tmp / f"zshenv-{os_name}-{flag}"
-    f.write_text(render(tmp, ROOT / "dot_zshenv.tmpl", os_name, flag))
+    f.write_text(render(tmp, ROOT / source_path("dot_zshenv.tmpl"), os_name, flag))
     return f
 
 
@@ -243,7 +244,7 @@ def test_the_process_probe_sees_a_planted_process(tmp_path):
 @needs_zsh
 def test_zprofile_on_macos_puts_the_shims_first_again_after_path_helper(tmp_path):
     zp = tmp_path / "zprofile"
-    text = render(tmp_path, ROOT / "dot_zprofile.tmpl", "darwin", "on")
+    text = render(tmp_path, ROOT / source_path("dot_zprofile.tmpl"), "darwin", "on")
     zp.write_text(text)
     lines = text.splitlines()
     brew = next(i for i, l in enumerate(lines) if "/opt/homebrew/bin" in l and l.startswith("["))
@@ -264,7 +265,7 @@ def test_zprofile_on_macos_keeps_the_shims_first_after_the_private_zprofile(tmp_
     # first again, and with them Homebrew's node and python3 ahead of mise's (read on a work Mac).
     # The base re-asserts the shims after sourcing it.
     zp = tmp_path / "zprofile"
-    zp.write_text(render(tmp_path, ROOT / "dot_zprofile.tmpl", "darwin", "on"))
+    zp.write_text(render(tmp_path, ROOT / source_path("dot_zprofile.tmpl"), "darwin", "on"))
     private = tmp_path / "home" / ".dotlocal" / "zprofile"
     private.parent.mkdir(parents=True)
     private.write_text("path=(/opt/homebrew/bin /opt/homebrew/sbin $path)\n")
@@ -280,12 +281,12 @@ def test_zprofile_on_macos_keeps_the_shims_first_after_the_private_zprofile(tmp_
                                           ("linux", "on"), ("linux", "off")])
 def test_zprofile_adds_no_shims_elsewhere(tmp_path, os_name, flag):
     """Linux login shells keep the order ~/.zshenv set; macOS adds the shims only when on."""
-    assert "mise" not in render(tmp_path, ROOT / "dot_zprofile.tmpl", os_name, flag)
+    assert "mise" not in render(tmp_path, ROOT / source_path("dot_zprofile.tmpl"), os_name, flag)
 
 
 # --- ~/.config/environment.d (Linux) -------------------------------------------------------------
 
-ENVD = ROOT / "dot_config" / "environment.d" / "session-env.conf.tmpl"
+ENVD = ROOT / source_path("dot_config") / "environment.d" / "session-env.conf.tmpl"
 
 
 def test_environment_d_on_names_the_shims_and_the_key_file(tmp_path):
@@ -467,7 +468,7 @@ HOOKS = ('eval "$(direnv hook zsh)"', 'eval "$(fnm env ')
 
 @pytest.mark.parametrize("os_name", OSES)
 def test_zshrc_on_renders_no_direnv_or_fnm_hook(tmp_path, os_name):
-    text = render(tmp_path, ROOT / "dot_zshrc.tmpl", os_name, "on")
+    text = render(tmp_path, ROOT / source_path("dot_zshrc.tmpl"), os_name, "on")
     for hook in HOOKS:
         assert hook not in text, f"{hook!r} still renders with miseActive on"
 
@@ -475,7 +476,7 @@ def test_zshrc_on_renders_no_direnv_or_fnm_hook(tmp_path, os_name):
 @pytest.mark.parametrize("os_name", OSES)
 @pytest.mark.parametrize("flag", ["off", "absent"])
 def test_zshrc_off_keeps_both_hooks(tmp_path, os_name, flag):
-    text = render(tmp_path, ROOT / "dot_zshrc.tmpl", os_name, flag)
+    text = render(tmp_path, ROOT / source_path("dot_zshrc.tmpl"), os_name, flag)
     for hook in HOOKS:
         assert hook in text, f"{hook!r} is gone with miseActive {flag}"
 
@@ -483,7 +484,7 @@ def test_zshrc_off_keeps_both_hooks(tmp_path, os_name, flag):
 # --- false and absent are the same machine -------------------------------------------------------
 
 def touched() -> list[Path]:
-    return [ROOT / "dot_zshenv.tmpl", ROOT / "dot_zprofile.tmpl", ROOT / "dot_zshrc.tmpl", ENVD,
+    return [ROOT / source_path("dot_zshenv.tmpl"), ROOT / source_path("dot_zprofile.tmpl"), ROOT / source_path("dot_zshrc.tmpl"), ENVD,
             *units(), *agents()]
 
 

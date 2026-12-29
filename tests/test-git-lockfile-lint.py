@@ -48,11 +48,12 @@ import urllib.parse
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL = ROOT / "private_dot_local/bin/executable_git-lockfile-lint"
-LAUNCHER = ROOT / "private_dot_local/bin/executable_hook-launcher"
-GITCONFIG = ROOT / "dot_gitconfig"
+TOOL = ROOT / source_path("private_dot_local/bin/executable_git-lockfile-lint")
+LAUNCHER = ROOT / source_path("private_dot_local/bin/executable_hook-launcher")
+GITCONFIG = ROOT / source_path("dot_gitconfig")
 HOOK = "lockfile-lint-pre-commit"
 
 FAKE = """#!{python}

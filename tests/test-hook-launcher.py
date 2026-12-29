@@ -45,12 +45,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-BIN = ROOT / "private_dot_local" / "bin"
-SHARE = ROOT / "private_dot_local" / "share" / "git-secret-scan"
-GITCONFIG = ROOT / "dot_gitconfig"
+BIN = ROOT / source_path("private_dot_local") / "bin"
+SHARE = ROOT / source_path("private_dot_local") / "share" / "git-secret-scan"
+GITCONFIG = ROOT / source_path("dot_gitconfig")
 FIXED = "#!/usr/bin/python3 -I"
 EVENTS = ("pre-commit", "commit-msg", "pre-push")
 MISE_PY = "3.97.0"      # the linked release: a number no real Python has

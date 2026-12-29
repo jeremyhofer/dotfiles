@@ -23,10 +23,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "private_dot_local/bin"
-SHARE = ROOT / "private_dot_local/share/git-secret-scan"
+BIN = ROOT / source_path("private_dot_local/bin")
+SHARE = ROOT / source_path("private_dot_local/share/git-secret-scan")
 
 TOKEN = "gh" + "p_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"
 MARKER = "ZZP" + "-4242"
@@ -51,7 +52,7 @@ class Box:
         for d in (".local/bin", ".local/share/git-secret-scan"):
             for f in (home / d).iterdir():
                 f.chmod(0o755)
-        shutil.copy(ROOT / "dot_config/gitleaks/floor.toml", home / ".config/gitleaks/floor.toml")
+        shutil.copy(ROOT / source_path("dot_config/gitleaks/floor.toml"), home / ".config/gitleaks/floor.toml")
         (home / ".dotlocal/git-leak-markers").write_text("\\bZZP-[0-9]+\n")
         (home / ".dotlocal/git-leak-sensitive").write_text("hush-term\n")
         record = tmp / "mani.yaml"
@@ -59,7 +60,7 @@ class Box:
         self.cfg = tmp / "gitconfig"
         self.cfg.write_text("[user]\n\tname = T\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n"
                             "[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n")
-        shipped = subprocess.run(["git", "config", "--file", str(ROOT / "dot_gitconfig"), "--get-regexp",
+        shipped = subprocess.run(["git", "config", "--file", str(ROOT / source_path("dot_gitconfig")), "--get-regexp",
                                   r"^hook\.(secret-scan|publish-guard-.*)\."],
                                  capture_output=True, text=True, check=True).stdout.splitlines()
         assert len(shipped) >= 8, shipped

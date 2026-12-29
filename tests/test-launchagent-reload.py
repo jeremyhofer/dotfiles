@@ -31,13 +31,14 @@ from pathlib import Path
 import pytest
 
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-AGENT_DIR = ROOT / "private_Library" / "LaunchAgents"
-LOADERS = [ROOT / "run_onchange_after_load-disk-audit-agent.sh.tmpl",
-           ROOT / "run_onchange_after_load-machine-snapshot-agent.sh.tmpl",
-           ROOT / "run_onchange_after_load-nightly-audit-agent.sh.tmpl",
-           ROOT / "run_onchange_after_reload-launchagents.sh.tmpl"]
+AGENT_DIR = ROOT / source_path("private_Library") / "LaunchAgents"
+LOADERS = [ROOT / source_path("run_onchange_after_load-disk-audit-agent.sh.tmpl"),
+           ROOT / source_path("run_onchange_after_load-machine-snapshot-agent.sh.tmpl"),
+           ROOT / source_path("run_onchange_after_load-nightly-audit-agent.sh.tmpl"),
+           ROOT / source_path("run_onchange_after_reload-launchagents.sh.tmpl")]
 CHEZMOI = shutil.which("chezmoi")
 
 

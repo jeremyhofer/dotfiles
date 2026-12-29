@@ -23,9 +23,10 @@ import glob
 import os
 import re
 import sys
+from source_dir import source_path  # noqa: E402
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-BIN = os.path.join(HERE, "..", "private_dot_local", "bin", "executable_")
+BIN = os.path.join(HERE, "..", source_path("private_dot_local"), "bin", "executable_")
 SHELLS = ("sh", "bash", "dash", "zsh")
 ASKS = "ran no program that a config names, in trials with every such key set"
 PLACE = "a placement commits with the owner's hooks and signing, in the handoffs' own checkout only"

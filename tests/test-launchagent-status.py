@@ -28,9 +28,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_launchagent-status"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_launchagent-status"
 
 FAKE_UNAME = '#!/bin/sh\nprintf "%s\\n" "${FAKE_UNAME:-Darwin}"\n'
 

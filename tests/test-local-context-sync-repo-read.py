@@ -22,10 +22,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from source_dir import source_path  # noqa: E402
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
-BIN = os.path.join(HERE, "..", "private_dot_local", "bin")
+BIN = os.path.join(HERE, "..", source_path("private_dot_local"), "bin")
 TOOL = os.path.join(BIN, "executable_local-context-sync")
 READER = os.path.join(BIN, "executable_repo-read")
 NAME = "CLAUDE.local.md"

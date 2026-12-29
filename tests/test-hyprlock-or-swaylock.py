@@ -25,10 +25,11 @@ import time
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 SRC = Path(__file__).resolve().parent.parent
-TOOL = SRC / "private_dot_local" / "bin" / "executable_hyprlock-or-swaylock"
-CONF = SRC / "dot_config" / "hypr" / "hypridle.conf"
+TOOL = SRC / source_path("private_dot_local") / "bin" / "executable_hyprlock-or-swaylock"
+CONF = SRC / source_path("dot_config") / "hypr" / "hypridle.conf"
 MARKER = "Unlocked, exiting!"
 
 FAKE = '''#!{python}
@@ -454,7 +455,7 @@ def test_a_helper_that_writes_without_end_still_gets_the_second_locker(box):
 
 
 def test_the_script_is_deployed_only_where_the_hypr_configs_are():
-    text = (SRC / ".chezmoiignore").read_text()
+    text = (SRC / source_path(".chezmoiignore")).read_text()
     darwin = text.split('{{ if eq .chezmoi.os "darwin" }}')[1].split("{{ end }}")[0].splitlines()
     assert ".config/hypr" in darwin and ".local/bin/hyprlock-or-swaylock" in darwin
 

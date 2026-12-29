@@ -61,6 +61,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("mise_installed", HERE / "test-mise-installed.py")
@@ -68,7 +69,7 @@ M = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(M)
 
 STRICT_DROPIN = Path("conf.d") / "30-strict.toml"
-SOURCE_STRICT_DROPIN = HERE.parent / "dot_config" / "mise" / STRICT_DROPIN
+SOURCE_STRICT_DROPIN = HERE.parent / source_path("dot_config") / "mise" / STRICT_DROPIN
 CATEGORIES = ("plugins", "provenance", "env_files")
 COMMUNITY_PLUGIN = "zigmod"
 ENV_VAR = "DOTFILES_MISE_STRICT_PROBE"

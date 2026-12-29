@@ -26,9 +26,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "private_dot_local/bin"
+BIN = ROOT / source_path("private_dot_local/bin")
 DOCTOR = BIN / "executable_hook-doctor"
 EVENTS = ("commit-msg", "pre-commit", "pre-push")
 
@@ -56,7 +57,7 @@ def fx(tmp_path):
     (home / ".dotlocal/git-leak-policy").write_text("probe-marker=ZZP-9999\n")
     gcfg = tmp_path / "gcfg"
     gcfg.write_text("")
-    shipped = subprocess.run(["git", "config", "--file", str(ROOT / "dot_gitconfig"), "--get-regexp",
+    shipped = subprocess.run(["git", "config", "--file", str(ROOT / source_path("dot_gitconfig")), "--get-regexp",
                               r"^hook\.(publish-guard|repo-gates)-"], capture_output=True, text=True,
                              check=True).stdout.splitlines()
     assert len(shipped) == 13, shipped

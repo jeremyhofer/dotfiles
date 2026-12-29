@@ -21,11 +21,12 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-TOOL = REPO / "private_dot_local" / "bin" / "executable_machine-log"
-GRANTS = REPO / ".chezmoidata" / "sandbox-grants.toml"
+TOOL = REPO / source_path("private_dot_local") / "bin" / "executable_machine-log"
+GRANTS = REPO / source_path(".chezmoidata") / "sandbox-grants.toml"
 
 CRASH_ID = "fc2e22bc6ee647b6b90729ab34a250b1"
 SECRET = "SECRET_TOKEN=made-up-7f3a9c1e5b2d"
@@ -1004,7 +1005,7 @@ def test_help_names_no_other_verb(box):
 
 
 def test_the_published_texts_state_the_residual_and_the_refusals():
-    ref = (REPO / "dot_claude/tooling-reference.md").read_text()
+    ref = (REPO / source_path("dot_claude/tooling-reference.md")).read_text()
     part = ref[ref.index("machine-log"):][:4000]
     assert "any unit kind" not in part
     assert "residual" in part.lower() and ".slice" in part and "dropped" in part

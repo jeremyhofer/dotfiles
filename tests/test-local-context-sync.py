@@ -28,9 +28,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_local-context-sync"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_local-context-sync"
 NAME = "CLAUDE.local.md"
 
 
@@ -1619,7 +1620,7 @@ def test_an_unreadable_text_is_refused_and_the_other_clones_are_written(e):
 
 # --- the base's own ignore lines ----------------------------------------------------------------
 
-@pytest.mark.parametrize("rel", [".chezmoiignore", "overlay-skeleton/dot-chezmoiignore.example"])
+@pytest.mark.parametrize("rel", [source_path(".chezmoiignore"), "overlay-skeleton/dot-chezmoiignore.example"])
 def test_the_base_and_the_skeleton_never_deploy_a_root_claude_local_md(rel):
     # A CLAUDE.local.md at a source checkout's root would deploy to ~/CLAUDE.local.md and load in
     # every session under home; the line keeps chezmoi from managing it.

@@ -22,9 +22,10 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL = os.environ.get("GIT_SNAPSHOT_TOOL") or str(ROOT / "private_dot_local/bin/executable_git-snapshot")
+TOOL = os.environ.get("GIT_SNAPSHOT_TOOL") or str(ROOT / source_path("private_dot_local/bin/executable_git-snapshot"))
 GIT = shutil.which("git")
 
 

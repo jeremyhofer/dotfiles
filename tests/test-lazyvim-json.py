@@ -24,9 +24,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-NVIM = ROOT / "dot_config" / "nvim"
+NVIM = ROOT / source_path("dot_config") / "nvim"
 WRITTEN = b'{"extras": ["lazyvim.plugins.extras.lang.rust"], "version": 8}'
 
 pytestmark = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")

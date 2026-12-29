@@ -13,9 +13,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_land"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_land"
 
 
 @pytest.fixture(autouse=True)
@@ -1061,8 +1062,8 @@ def test_never_pushes(repo, tmp_path):
 
 # ---- leak-guard: `land check` refuses a commit that adds a marker, however it was made ----
 
-GUARD = HERE.parent / "private_dot_local" / "bin" / "executable_leak-guard"
-FLEET_DECL = HERE.parent / "private_dot_local" / "bin" / "executable_fleet-decl"
+GUARD = HERE.parent / source_path("private_dot_local") / "bin" / "executable_leak-guard"
+FLEET_DECL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_fleet-decl"
 MARKER_LINE = "see ABC-0001 for details\n"
 
 

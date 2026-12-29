@@ -17,11 +17,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from source_dir import source_path  # noqa: E402
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
-BIN = os.path.join(ROOT, "private_dot_local", "bin")
+BIN = os.path.join(ROOT, source_path("private_dot_local"), "bin")
 GUARD = os.path.join(BIN, "executable_leak-guard")
-INSTALLER = os.path.join(ROOT, "run_onchange_install-git-hooks.sh.tmpl")
+INSTALLER = os.path.join(ROOT, source_path("run_onchange_install-git-hooks.sh.tmpl"))
 OVERLAY_URL = "ssh://git@private.example/overlay.git"
 KEY_LINE = "-----BEGIN OPENSSH " + "PRIVATE KEY-----"
 

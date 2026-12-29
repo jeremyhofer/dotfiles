@@ -15,10 +15,11 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-TOOL = REPO / "private_dot_local" / "bin" / "executable_loop-time"
+TOOL = REPO / source_path("private_dot_local") / "bin" / "executable_loop-time"
 CPU = REPO / "loops" / "suites-cpu.toml"
 
 

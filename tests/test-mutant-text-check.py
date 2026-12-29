@@ -26,9 +26,10 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL = Path(os.environ.get("MUTANT_TEXT_CHECK_TOOL") or ROOT / "private_dot_local/bin/executable_mutant-text-check")
+TOOL = Path(os.environ.get("MUTANT_TEXT_CHECK_TOOL") or ROOT / source_path("private_dot_local/bin/executable_mutant-text-check"))
 
 
 def check(root, *args):
@@ -513,7 +514,7 @@ def test_an_inner_tuple_too_short_for_the_item_asked_is_not_read(repo):
 # copy (MUTANT_TEXT_CHECK_TOOL points the suite at it). They run in the landing lane only
 # (RUN_MUTANTS=1): each starts a child pytest. `tests/mutants.map` keeps their find texts honest.
 
-REAL_TOOL = ROOT / "private_dot_local/bin/executable_mutant-text-check"
+REAL_TOOL = ROOT / source_path("private_dot_local/bin/executable_mutant-text-check")
 
 # (id, what it breaks, find, replace, the test that must fail): the find occurs once in the tool.
 MUTANTS = [

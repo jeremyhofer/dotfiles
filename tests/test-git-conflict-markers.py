@@ -45,11 +45,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL = ROOT / "private_dot_local/bin/executable_git-conflict-markers"
-LAUNCHER = ROOT / "private_dot_local/bin/executable_hook-launcher"
-GITCONFIG = ROOT / "dot_gitconfig"
+TOOL = ROOT / source_path("private_dot_local/bin/executable_git-conflict-markers")
+LAUNCHER = ROOT / source_path("private_dot_local/bin/executable_hook-launcher")
+GITCONFIG = ROOT / source_path("dot_gitconfig")
 HOOKS = ("conflict-markers-pre-commit", "conflict-markers-pre-push")
 
 LT, BASE, MID, GT = "<" * 7, "|" * 7, "=" * 7, ">" * 7

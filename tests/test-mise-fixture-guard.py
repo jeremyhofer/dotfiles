@@ -28,11 +28,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-GUARD = ROOT / "private_dot_local/libexec/executable_mise-fixture-guard"
-HOOK = ROOT / "private_dot_local/bin/executable_claude-mise-path-hook"
+GUARD = ROOT / source_path("private_dot_local/libexec/executable_mise-fixture-guard")
+HOOK = ROOT / source_path("private_dot_local/bin/executable_claude-mise-path-hook")
 REAL_DIR = "/usr"
 # A home that is not temporary, for the cases where the caller's HOME is the real one.
 REAL_HOME = "/usr/share"

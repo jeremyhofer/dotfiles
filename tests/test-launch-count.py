@@ -19,9 +19,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = HERE.parent / "private_dot_local" / "bin" / "executable_launch-count"
+TOOL = HERE.parent / source_path("private_dot_local") / "bin" / "executable_launch-count"
 
 ARGV = "0x7ffd /* 3 vars */"
 

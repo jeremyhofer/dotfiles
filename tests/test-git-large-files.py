@@ -36,9 +36,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "private_dot_local/bin"
+BIN = ROOT / source_path("private_dot_local/bin")
 TOOL = BIN / "executable_git-large-files"
 HOOK = "large-files-pre-commit"
 KB = 1024
@@ -57,7 +58,7 @@ def env(tmp_path):
     cfg.write_text("[user]\n\tname = T\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n"
                    "[init]\n\tdefaultBranch = main\n")
     for key in ("command", "event"):
-        val = subprocess.run(["git", "config", "--file", str(ROOT / "dot_gitconfig"), "--get",
+        val = subprocess.run(["git", "config", "--file", str(ROOT / source_path("dot_gitconfig")), "--get",
                               f"hook.{HOOK}.{key}"], capture_output=True, text=True)
         assert val.returncode == 0, f"dot_gitconfig declares no hook.{HOOK}.{key}"
         subprocess.run(["git", "config", "--file", str(cfg), f"hook.{HOOK}.{key}",

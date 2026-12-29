@@ -44,14 +44,15 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL = ROOT / "private_dot_local/bin/executable_git-secret-scan"
-FILTER = ROOT / "private_dot_local/share/git-secret-scan/executable_merge-filter"
-RULES = ROOT / "private_dot_local/share/git-secret-scan/executable_rule-allowances"
-LAUNCHER = ROOT / "private_dot_local/bin/executable_hook-launcher"
-FLOOR = ROOT / "dot_config/gitleaks/floor.toml"
-GITCONFIG = ROOT / "dot_gitconfig"
+TOOL = ROOT / source_path("private_dot_local/bin/executable_git-secret-scan")
+FILTER = ROOT / source_path("private_dot_local/share/git-secret-scan/executable_merge-filter")
+RULES = ROOT / source_path("private_dot_local/share/git-secret-scan/executable_rule-allowances")
+LAUNCHER = ROOT / source_path("private_dot_local/bin/executable_hook-launcher")
+FLOOR = ROOT / source_path("dot_config/gitleaks/floor.toml")
+GITCONFIG = ROOT / source_path("dot_gitconfig")
 
 ALPHABET = "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"
 

@@ -26,9 +26,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-TOOL = Path(os.environ.get("LINT_TASKNAMES_TOOL") or HERE.parent / "private_dot_local" / "bin" / "executable_lint-tasknames")
+TOOL = Path(os.environ.get("LINT_TASKNAMES_TOOL") or HERE.parent / source_path("private_dot_local") / "bin" / "executable_lint-tasknames")
 SKILL = "| `build` | produce artifacts |\n| `test` | run tests |\n| `check` · `verify` · `validate` | the triad |\n"
 
 pytestmark = pytest.mark.skipif(shutil.which("mise") is None, reason="mise not installed")

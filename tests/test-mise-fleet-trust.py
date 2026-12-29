@@ -47,12 +47,13 @@ from pathlib import Path
 import pytest
 
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-BIN = ROOT / "private_dot_local" / "bin"
+BIN = ROOT / source_path("private_dot_local") / "bin"
 TOOL = BIN / "executable_mise-fleet-trust"
-SCRIPT = ROOT / "run_onchange_after_trust-mise-configs.sh.tmpl"
+SCRIPT = ROOT / source_path("run_onchange_after_trust-mise-configs.sh.tmpl")
 MISE = shutil.which("mise")
 YQ = shutil.which("yq")
 CHEZMOI = shutil.which("chezmoi")
@@ -492,7 +493,7 @@ TARGETS = {".local/bin/mise-fleet-trust", "trust-mise-configs.sh"}
 @needs_chezmoi
 @pytest.mark.parametrize("data_lines", ["", "    miseActive = false\n"], ids=["absent", "false"])
 def test_inactive_ignores_the_tool_and_the_script(tmp_path, data_lines):
-    ignored = set(render(tmp_path, ROOT / ".chezmoiignore", data_lines,
+    ignored = set(render(tmp_path, ROOT / source_path(".chezmoiignore"), data_lines,
                          [stub_bin(tmp_path)]).split())
     missing = TARGETS - ignored
     assert not missing, f"not ignored while miseActive is off: {sorted(missing)}"
@@ -500,7 +501,7 @@ def test_inactive_ignores_the_tool_and_the_script(tmp_path, data_lines):
 
 @needs_chezmoi
 def test_active_deploys_the_tool_and_the_script(tmp_path):
-    ignored = set(render(tmp_path, ROOT / ".chezmoiignore", "    miseActive = true\n",
+    ignored = set(render(tmp_path, ROOT / source_path(".chezmoiignore"), "    miseActive = true\n",
                          [stub_bin(tmp_path)]).split())
     wrongly = TARGETS & ignored
     assert not wrongly, f"ignored although miseActive is on and mise is installed: {sorted(wrongly)}"
@@ -508,7 +509,7 @@ def test_active_deploys_the_tool_and_the_script(tmp_path):
 
 @needs_chezmoi
 def test_active_without_mise_skips_only_the_script(tmp_path):
-    ignored = set(render(tmp_path, ROOT / ".chezmoiignore", "    miseActive = true\n",
+    ignored = set(render(tmp_path, ROOT / source_path(".chezmoiignore"), "    miseActive = true\n",
                          [stub_bin(tmp_path, with_mise=False)]).split())
     assert "trust-mise-configs.sh" in ignored, "the script runs where no mise is installed"
     assert ".local/bin/mise-fleet-trust" not in ignored

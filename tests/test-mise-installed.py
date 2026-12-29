@@ -98,11 +98,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 BASE_DROPIN = Path("conf.d") / "10-base.toml"
 SOPS_DROPIN = Path("conf.d") / "20-sops.toml"
 # This repository's copy of it, which the scratch world's config carries.
-SOURCE_SOPS_DROPIN = Path(__file__).resolve().parent.parent / "dot_config" / "mise" / SOPS_DROPIN
+SOURCE_SOPS_DROPIN = Path(__file__).resolve().parent.parent / source_path("dot_config") / "mise" / SOPS_DROPIN
 REQUIRED_LIST = Path(".dotlocal") / "mise" / "required-files"
 # Node versions that will never exist, so a probe can never resolve or download a real one.
 PIN = "1999.1.2"

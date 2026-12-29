@@ -86,11 +86,12 @@ import urllib.parse
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 # The meta-test points IMAGE_BUMP_TEST_TOOL at a mutated copy of the tool (see MUTANTS).
 TOOL = Path(os.environ.get("IMAGE_BUMP_TEST_TOOL")
-            or HERE.parent / "private_dot_local" / "bin" / "executable_image-bump")
+            or HERE.parent / source_path("private_dot_local") / "bin" / "executable_image-bump")
 
 
 def _load(path):
