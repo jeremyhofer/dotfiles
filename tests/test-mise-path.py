@@ -89,7 +89,7 @@ def chezmoi_source() -> Path:
         found = [p for p in ROOT.glob(glob) if p.is_file()]
         assert found, f"{glob} matches no file"
         for p in found:
-            dest = tmp / "source" / p.relative_to(ROOT)
+            dest = tmp / "source" / p.relative_to(ROOT / source_path())    # flat, as chezmoi is given it
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, dest, follow_symlinks=False)
     return tmp / "source"
@@ -413,7 +413,7 @@ def test_every_agent_that_sets_path_keeps_the_system_directories(tmp_path, flag)
 
 
 def rel(source: Path) -> str:
-    return str(source.relative_to(ROOT))
+    return str(source.relative_to(ROOT / source_path()))
 
 
 def outside_the_checkout(text: str) -> str:

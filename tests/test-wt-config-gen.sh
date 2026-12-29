@@ -30,7 +30,7 @@ tmp=$(mktemp -d "$_TMP/test-wt-config-gen.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 # trigger includes. It is not the live checkout, where a sandbox placeholder can vanish under chezmoi.
 (cd "$src" && for f in ${SOURCE_DIR}.chezmoidata.yaml ${SOURCE_DIR}.chezmoidata/* ${SOURCE_DIR}.chezmoitemplates/worktrunk.worktree-dir \
   ${SOURCE_DIR}dot_config/worktrunk/base.toml.tmpl ${SOURCE_DIR}private_dot_local/bin/executable_wt-config-gen; do
-  mkdir -p "$tmp/source/$(dirname "$f")" && cp "$src/$f" "$tmp/source/$f" || { echo "FAIL: cannot copy $f"; exit 1; }
+  t=$tmp/source/${f#"$SOURCE_DIR"}; mkdir -p "$(dirname "$t")" && cp "$src/$f" "$t" || { echo "FAIL: cannot copy $f"; exit 1; }
 done) || exit 1
 mkdir -p "$tmp/bin"; cp "$decl" "$tmp/bin/fleet-decl"; chmod +x "$tmp/bin/fleet-decl"
 # `wt config show` (text output) runs `claude plugin list --json`, which starts Claude Code and contacts
