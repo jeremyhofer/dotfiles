@@ -50,6 +50,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -118,11 +119,14 @@ def decode(b):
 
 # --- running git ---------------------------------------------------------------------------------
 
-def run(args, cwd=None, env=None, stdin_devnull=True):
-    """-> (rc, stdout, stderr) as text. rc follows the shell's 128+signal convention."""
+def run(args, cwd=None, env=None, stdin_devnull=True, timeout=None):
+    """-> (rc, stdout, stderr) as text. rc follows the shell's 128+signal convention, and is None when the
+    command took longer than TIMEOUT seconds."""
     try:
         p = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL if stdin_devnull else None,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "", ""
     except OSError:
         return 127 if not (cwd and not os.path.isdir(cwd)) else 1, "", ""
     rc = p.returncode
@@ -876,12 +880,24 @@ def scan_configured():
     return git_global().has("hook.secret-scan.command", "global")
 
 
+def all_off_but(info, event, keep):
+    """The options that switch off every configured hook on EVENT except KEEP."""
+    off = []
+    for name, evt in info.events:
+        if evt == event and name != keep:
+            off += ["-c", "hook.%s.enabled=false" % name]
+    return off
+
+
 def scan_run(info, ev, env):
-    off = ["publish-guard-pre-commit", "repo-gates-pre-commit"]
-    if ev == "commit-msg":   # every other entry there judges a message, and this probe has none
-        off = [name for name, evt in info.events if evt == ev and name != "secret-scan"]
-    cmd = [GIT, "-c", "core.hooksPath=" + empty_hooks(), "hook", "run", ev]
-    cmd[3:3] = [x for name in off for x in ("-c", "hook.%s.enabled=false" % name)]
+    # On entry only the scan runs, at both events. Another hook there can start a program of the folder, as
+    # git-lockfile-lint starts the lockfile-lint in the folder's node_modules. At commit-msg only the scan
+    # runs in every check: each other entry there judges a message, and this probe has none.
+    if _on_entry or ev == "commit-msg":
+        off = all_off_but(info, ev, "secret-scan")
+    else:
+        off = ["-c", "hook.publish-guard-pre-commit.enabled=false", "-c", "hook.repo-gates-pre-commit.enabled=false"]
+    cmd = [GIT, "-c", "core.hooksPath=" + empty_hooks()] + off + ["hook", "run", ev]
     rc, _, stderr = run(cmd, cwd=info.wt, env=env)
     return rc, ("SCAN" if "git-secret-scan:" in stderr else "OTHER")
 
@@ -956,10 +972,7 @@ def gate_applies(wt):
 
 def gate_run(info, g, env):
     """-> (rc, whether the refusal names the planted path)."""
-    off = []
-    for name, evt in info.events:
-        if evt == "pre-commit" and name != g[1]:
-            off += ["-c", "hook.%s.enabled=false" % name]
+    off = all_off_but(info, "pre-commit", g[1])
     cmd = [GIT, "-c", "core.hooksPath=" + empty_hooks()] + off + ["hook", "run", "pre-commit"]
     rc, out, stderr = run(cmd, cwd=info.wt, env=env)
     return rc, g[3] in out + stderr
@@ -1052,8 +1065,11 @@ _RE_HUSKY = re.compile(r'"husky"[ \t\r\n]*:')
 
 def declares_husky(wt):
     try:
-        with open(wt + "/package.json", encoding="utf-8", errors="replace") as f:
-            return _RE_HUSKY.search(f.read()) is not None
+        # A package.json can be a pipe, and a plain open waits for its writer. O_NONBLOCK does not wait,
+        # and the type is asked of the file that was opened.
+        fd = os.open(wt + "/package.json", os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+            return stat.S_ISREG(os.fstat(f.fileno()).st_mode) and _RE_HUSKY.search(f.read()) is not None
     except OSError:
         return False
 
@@ -1082,6 +1098,14 @@ def husky_status(wt, info, gv):
 # folder is read first, which starts nothing, and the probes run only when each of its keys is one of
 # the list below, none of which names a program. What the user's own global config names may run: that
 # is what the probes check. The hooks folder is kept out of every command (core.hooksPath, above).
+#
+# ONE RACE IS OPEN. The config is read here once, and each git command of a probe reads it again. A
+# session that changes the folder's config during the check can still get a program run.
+
+# Seconds for each git command that reads the config before the probes: a config can include a pipe, and
+# git then waits for a writer that never comes. The probes' own commands have no limit, so a pipe
+# elsewhere in the folder can still make the check wait.
+ENTRY_LIMIT = 10
 
 # A key as git lists it: section and variable in lower case, the part between them as written.
 _HARMLESS = re.compile("|".join((
@@ -1133,8 +1157,13 @@ def shown(text, limit=200):
 
 def entry_refusal(top):
     "Why the checkout at TOP can't be checked safely; empty when it can."
-    rc, gitdir, _ = run([GIT, "-C", top, "rev-parse", "--absolute-git-dir"])
-    rc2, out, _ = run([GIT, "-C", top, "config", "--list", "--show-scope", "-z"])
+    slow = "git did not read its config within %d seconds" % ENTRY_LIMIT
+    rc, gitdir, _ = run([GIT, "-C", top, "rev-parse", "--absolute-git-dir"], timeout=ENTRY_LIMIT)
+    if rc is None:
+        return slow
+    rc2, out, _ = run([GIT, "-C", top, "config", "--list", "--show-scope", "-z"], timeout=ENTRY_LIMIT)
+    if rc2 is None:
+        return slow
     if rc != 0 or rc2 != 0:
         return "git cannot read this repository"
     toks = out.split("\0")
@@ -1160,7 +1189,10 @@ def bare_refusal(folder):
     if not os.path.isdir(folder + "/objects") or not os.path.isfile(folder + "/config"):
         return ""
     # --file reads that one file and what it includes, and discovers no repository.
-    rc, out, _ = run([GIT, "config", "--file", folder + "/config", "--includes", "--list", "-z"])
+    rc, out, _ = run([GIT, "config", "--file", folder + "/config", "--includes", "--list", "-z"],
+                     timeout=ENTRY_LIMIT)
+    if rc is None:
+        return "it is shaped like a git folder whose config git did not read within %d seconds" % ENTRY_LIMIT
     if rc != 0:
         return "it is shaped like a git folder whose config git cannot read"
     for key, has_value, value in config_entries(out):
@@ -1649,6 +1681,7 @@ EXPLAIN["LOCK-OFF"] = "LOCK-OFF — this machine's global git config has no hook
 EXPLAIN["D2-VIOLATION"] = EXPLAIN["HOOKSPATH-LOCAL"]
 EXPLAIN["NOT-CHECKED"] = """NOT-CHECKED — on entry to this folder nothing was probed, so it is not known whether the guard is live here.
   The line says what was found: a key of the folder's own git config that can name a program or another folder, a folder shaped like a git folder, or a repository that git cannot read. A sandboxed session can write such a config, and a probe would run what it names.
+  git has 10 seconds for each read of the config before the probes, so that a config that includes a pipe gives this line. The probes have no limit: a pipe elsewhere in the folder can still make the check wait.
   The line also stands beside a finding that mise's shims, off PATH on entry, could explain. The folder was probed then.
   Look first: `git --no-pager config --list --show-scope --show-origin` in the folder starts nothing; the folder's keys are the `local` and `worktree` lines. Without --no-pager, git can start a pager that the folder names. When every key is yours, `hook-doctor check --path <dir>` probes it, and runs the programs that the config names."""
 
@@ -1673,7 +1706,8 @@ USAGE = """usage: hook-doctor <command>
                           folder's git config, attributes or hooks folder names. Where the config
                           holds a key outside a short list, it probes nothing and says NOT-CHECKED.
                           It runs from /, with mise's shim folders, relative entries and the checkout
-                          off PATH
+                          off PATH. One way in stays open: a session which changes the folder's config
+                          while the check runs can still get a program run
 
   Without --on-entry, `check` runs git and the hooks in each folder it checks, so it can run whatever
   that folder's config, attributes and hooks folder name. Use it only on a folder whose config you trust.

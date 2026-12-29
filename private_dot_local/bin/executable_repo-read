@@ -20,6 +20,8 @@ Usage:
       new path. An untracked folder is one entry, unless --each-file. Submodules are left out, unless
       --moved-submodules: then one whose checked-out commit is not the recorded one is a changed path.
       git runs nothing inside a submodule either way. With --each-file, stderr says when the index holds one.
+      A mode bit counts as the repository's own core.filemode says. No answer where the git folder has no
+      index and HEAD names a commit.
   repo-read changed [--count] --flags DIR
       The files that git status is told to pass over and that may hold an edit: each one marked
       assume-unchanged, and each marked skip-worktree that is there.
@@ -65,9 +67,11 @@ DIR is the top of a checkout: a folder with a .git of its own, or a linked workt
 upward. These are the only questions, and a git option can never be passed on. --timeout SECONDS
 (default 120) is the limit for each git command.
 
-What the answers leave out, because the repository's config is not read: a filter such as Git LFS, and
-settings such as core.autocrlf. Where the index can't settle by itself that such a file is unchanged,
-the file reads as changed. The user's own ignore file is used (not by `name`), and so is info/exclude.
+What the answers leave out, because git does not run on the repository's config: a filter such as Git LFS,
+and settings such as core.autocrlf. `changed` alone takes one value from that file, core.filemode, as true
+or false, and follows no include to find it. Where the index can't settle by itself that such a file is
+unchanged, the file reads as changed. The user's own ignore file is used (not by `name`), and so is
+info/exclude.
 
 Git runs from a private folder, mode 700, made for the call and removed after it: in /run/user/<uid> on
 Linux, else in ~/.local/state/repo-read, which no session is granted. A link, another user's folder or one
@@ -376,7 +380,7 @@ class Reader:
         """git in the program's own folder, with no work tree."""
         return self.run(list(args), self.own_env, self.hold, codes, data)
 
-    def tree(self, *args, codes=(0,)):
+    def tree(self, *args, codes=(0,), settings=()):
         """git in the program's own folder, on a copy of the index and the checkout's files."""
         if not self.indexed:
             data = self.copy(os.path.join(self.dir, "index"), "index")
@@ -397,7 +401,23 @@ class Reader:
         ignore = self.ignore_file()
         if ignore:
             own += ["-c", "core.excludesFile=" + ignore]
-        return self.run(own + list(args), dict(self.own_env, GIT_WORK_TREE=self.top), self.top, codes)
+        return self.run(own + list(settings) + list(args), dict(self.own_env, GIT_WORK_TREE=self.top), self.top,
+                        codes)
+
+    def file_mode(self):
+        """The options that give git the repository's core.filemode, as git's own true or false; none where
+        its config file does not say. git reads the file's bytes from standard input, where it follows includes
+        unless it is told not to."""
+        try:
+            got = read_plain(os.path.join(self.common, "config"))
+        except Problem:                                     # a link or a pipe: git's default stands
+            return []
+        if got is None:
+            return []
+        rc, out = self.run(["config", "--file", "-", "--no-includes", "--type=bool", "--get", "core.filemode"],
+                           self.base, self.hold, (0, 1, 128), got[0])
+        value = os.fsdecode(out).strip()
+        return ["-c", "core.filemode=" + value] if rc == 0 and value in ("true", "false") else []
 
     def ignore_file(self):
         """The path of the user's own ignore file, read from the user's global config; None for git's default."""
@@ -442,12 +462,12 @@ def ask_head(r, _args):
     return got
 
 
-def status_entries(r, mode, *more, submodules="all"):
+def status_entries(r, mode, *more, submodules="all", settings=()):
     """[(two-letter code, path)] of git status, both as bytes. A rename is one entry, with the new path."""
     # "dirty" compares the submodule's HEAD, which git reads itself; only a look for local edits inside one
     # would start a git there, on its config.
     toks = r.tree("status", "--porcelain=v1", "-z", "--ignore-submodules=" + submodules, "--untracked-files=" + mode,
-                  *more)[1].split(b"\0")
+                  *more, settings=settings)[1].split(b"\0")
     found, i = [], 0
     while i < len(toks):
         entry = toks[i]
@@ -489,7 +509,11 @@ def ask_changed(r, args):
         paths = ignored_entries(r)
     else:
         mode = "no" if args.only == "tracked" else "all" if args.each_file else "normal"
-        found = status_entries(r, mode, submodules="dirty" if args.moved_submodules else "all")
+        # With no index git reads every file of the last commit as deleted, as at the root of a bare container.
+        if not os.path.lexists(os.path.join(r.dir, "index")) and r.commit():
+            raise Problem("%s has no index, though HEAD names a commit, so its changes cannot be told" % r.dir)
+        found = status_entries(r, mode, submodules="dirty" if args.moved_submodules else "all",
+                               settings=r.file_mode())
         paths = [path for code, path in found if args.only != "untracked" or code == b"??"]
         held = submodules(r) if args.each_file else []
         if held:                                            # on stderr: the answer stays what it was
@@ -918,6 +942,8 @@ def main(argv):
     args.paths = paths
     if args.question == "changed" and (args.flags or args.ignored) and (args.only or args.each_file):
         top.error("--flags and --ignored take no --only and no --each-file")
+    if args.question == "changed" and (args.flags or args.ignored) and args.moved_submodules:
+        top.error("--flags and --ignored take no --moved-submodules")
     if args.question == "file" and not paths:
         top.error("file needs -- and a PATH")
     if args.question == "name" and len(paths) != 1:

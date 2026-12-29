@@ -194,6 +194,8 @@ class Answers(Fixture):
         self.assertEqual(sorted(self.ask("changed", "--ignored", repo).split(b"\0")), [b"", b"build/", b"new\n.log"])
         self.ask("changed", "--ignored", "--flags", repo, code=2)
         self.ask("changed", "--ignored", "--only", "tracked", repo, code=2)
+        for flag in ("--flags", "--ignored"):
+            self.ask("changed", flag, "--moved-submodules", repo, code=2)
 
     def test_reflog(self):
         repo = self.repo()
@@ -227,6 +229,41 @@ class Answers(Fixture):
         self.git(repo, "config", "core.trustctime", "false")
         self.same_status(repo)
         self.assertIn(b"a.md", self.ask("changed", repo))
+
+    def test_a_git_folder_with_no_index_is_not_answered(self):
+        repo = self.repo()
+        container = os.path.join(self.top, "container")
+        os.mkdir(container)
+        self.git(self.top, "clone", "-q", "--bare", repo, os.path.join(container, ".git"))
+        os.unlink(os.path.join(repo, ".git", "index"))
+        # The control: git reads every file of the last commit as deleted.
+        self.assertIn("D  a.md", self.git(repo, *STATUS, env={"GIT_OPTIONAL_LOCKS": "0"}))
+        for folder in (repo, container):
+            for only in ((), ("--only", "tracked"), ("--only", "untracked")):
+                self.assertEqual(self.ask("changed", *only, folder, code=1), b"")
+                self.assertIn("has no index", self.said)
+        # The other two questions answer as before: each reads the index, and finds nothing in none.
+        for flag in ("--flags", "--ignored"):
+            self.assertEqual(self.ask("changed", flag, repo), b"")
+        unborn = os.path.join(self.top, "unborn")
+        subprocess.run(["git", "init", "-q", unborn], env=self.env, check=True)
+        self.assertEqual(self.ask("changed", "--count", unborn), b"0\n")
+
+    def test_a_mode_bit_counts_as_core_filemode_says(self):
+        repo = self.repo()
+        linked = os.path.join(self.top, "linked")
+        self.git(repo, "worktree", "add", "-q", "-b", "side", linked)
+        for folder in (repo, linked):
+            os.chmod(os.path.join(folder, "a.md"), 0o755)
+        for value, want in (("true", b"1\n"), ("false", b"0\n"), ("off", b"0\n")):
+            self.git(repo, "config", "core.filemode", value)
+            for folder in (repo, linked):
+                self.assertEqual(int(want), len(self.git(folder, *STATUS).split("\0")) - 1, "the control")
+                self.assertEqual(self.ask("changed", "--count", folder), want, value)
+        self.git(repo, "config", "--unset", "core.filemode")
+        self.write(repo, ".git", "extra", text="[core]\n\tfilemode = false\n")
+        self.git(repo, "config", "include.path", os.path.join(repo, ".git", "extra"))
+        self.assertEqual(self.ask("changed", "--count", repo), b"1\n")     # no include is followed
 
     def test_the_index_is_not_written(self):
         repo = self.repo()

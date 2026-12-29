@@ -10,9 +10,10 @@ function __git_prompt_git() {
   GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 command git "$@"
 }
 
-# The mark for changed files, asked of repo-read, which reads no config of the folder. "?" stands
+# The mark for changed files, asked of repo-read, which runs git on no config of the folder. "?" stands
 # where it gives no answer: a folder is never shown as clean when it could not be read. That is so
-# inside a submodule. A filter or core.autocrlf that only the config knows can show a file as changed.
+# inside a submodule, and in a git folder with no index, as at the root of a bare container. A filter or
+# core.autocrlf that only the config knows can show a file as changed.
 function parse_git_dirty() {
   if [[ "$(__git_prompt_git config --get oh-my-zsh.hide-dirty)" == 1 ]]; then
     echo "$ZSH_THEME_GIT_PROMPT_CLEAN"

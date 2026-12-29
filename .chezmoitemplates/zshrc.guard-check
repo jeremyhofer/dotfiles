@@ -10,7 +10,8 @@
 # CACHED PER WORKTREE PER DAY. Without it this runs on every directory change, and the check spawns
 # two `git hook run` probes. Once a day per worktree is enough for drift and cheap enough to ignore.
 #
-# NOT A GATE. It cannot block anything; it prints and returns.
+# NOT A GATE. It refuses nothing, and only prints. It can still make the shell wait: its probes have no
+# time limit, and a pipe in the folder can hold one.
 _hook_doctor_chpwd() {
     command -v hook-doctor >/dev/null 2>&1 || return 0
     # The top folder is found here and git is not asked, since a folder's own config can name another
@@ -34,7 +35,8 @@ _hook_doctor_chpwd() {
     [ "$(cat "$stamp" 2>/dev/null)" = "$today" ] && return 0
     printf '%s' "$today" > "$stamp" 2>/dev/null
 
-    # --on-entry: the folder may be one that a sandboxed session made, so nothing that it names runs.
+    # --on-entry: the folder may be one that a sandboxed session made, so nothing that its config names
+    # at the look runs. A session that changes the config during the check can still get a program run.
     # From /: nothing that the check starts then takes a config from the folder by where it stands, as a
     # mise shim would.
     (builtin cd -q / && hook-doctor check --path "$top" --quiet --on-entry)

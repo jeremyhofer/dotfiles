@@ -61,11 +61,7 @@ class Fixture(unittest.TestCase):
         self.gcfg = self.write(self.home, ".gitconfig", text=(
             "[user]\n\tname = t\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n"
             "[protocol \"file\"]\n\tallow = always\n"))
-        shipped = subprocess.run(["git", "config", "--file", os.path.join(ROOT, source_path("dot_gitconfig")), "--get-regexp",
-                                  r"^hook\.(publish-guard|repo-gates)-"], stdout=subprocess.PIPE, check=True,
-                                 universal_newlines=True).stdout.splitlines()
-        for line in shipped:
-            key, _, value = line.partition(" ")
+        for key, value in self.shipped(r"^hook\.(publish-guard|repo-gates)-"):
             subprocess.run(["git", "config", "--file", self.gcfg, "--add", key, value], check=True)
         subprocess.run(["git", "config", "--file", self.gcfg, "hook.secret-scan.command", SCAN], check=True)
         for event in ("pre-commit", "commit-msg"):              # as the base ships it
@@ -76,6 +72,12 @@ class Fixture(unittest.TestCase):
                     "XDG_STATE_HOME": os.path.join(self.home, ".local", "state"), "LC_ALL": "C.UTF-8",
                     "GIT_CONFIG_NOSYSTEM": "1", "FLEET_RECORD": os.path.join(self.top, "mani.yaml"),
                     "FLEET_DEVEL_ROOT": self.top, "HOOK_DOCTOR_MANIFEST": os.path.join(self.top, "mani.yaml")}
+
+    def shipped(self, pattern):
+        """(key, value) of each entry of the base's own gitconfig whose key matches PATTERN."""
+        out = subprocess.run(["git", "config", "--file", os.path.join(ROOT, source_path("dot_gitconfig")), "--get-regexp", pattern],
+                             stdout=subprocess.PIPE, check=True, universal_newlines=True).stdout
+        return [line.partition(" ")[::2] for line in out.splitlines()]
 
     def write(self, *parts, text="x\n"):
         path = os.path.join(*parts)
@@ -285,6 +287,16 @@ class Prompt(Fixture):
         self.assertEqual(self.prompt(shaped), UNREAD)
         self.assertEqual(self.ran(), set())
 
+    def test_a_changed_mode_and_a_git_folder_with_no_index(self):
+        repo = self.repo()
+        os.chmod(os.path.join(repo, "a.txt"), 0o755)
+        self.assertEqual(self.prompt(repo), DIRTY)
+        self.config(repo, "core.filemode", "false")
+        self.assertEqual(self.prompt(repo, new=False), CLEAN)       # the control
+        self.assertEqual(self.prompt(repo), CLEAN)
+        os.unlink(os.path.join(repo, ".git", "index"))
+        self.assertEqual(self.prompt(repo), UNREAD)
+
     def test_the_zsh_configuration_defines_them_after_oh_my_zsh(self):
         with open(os.path.join(ROOT, source_path("dot_zshrc.tmpl")), encoding="utf-8") as fh:
             text = fh.read()
@@ -292,15 +304,15 @@ class Prompt(Fixture):
 
 
 class Check(Fixture):
-    def check(self, folder, on_entry=True, quiet=True):
+    def check(self, folder, on_entry=True, quiet=True, limit=180):
         args = ["check", "--path", folder] + (["--quiet"] if quiet else []) + (["--on-entry"] if on_entry else [])
         p = subprocess.run([sys.executable, os.path.join(self.bin, "hook-doctor")] + args, cwd=folder, env=self.env,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=limit)
         self.assertNotIn(b"Traceback", p.stderr)
         return p.returncode, p.stdout.decode("utf-8")
 
-    def not_checked(self, folder, found):
-        code, out = self.check(folder)
+    def not_checked(self, folder, found, limit=180):
+        code, out = self.check(folder, limit=limit)
         self.assertEqual((code, len(out.splitlines())), (2, 1), out)
         self.assertIn("NOT-CHECKED", out)
         self.assertIn(found, out)
@@ -349,6 +361,144 @@ class Check(Fixture):
     def test_a_hook_in_the_hooks_folder(self):
         # Its config is harmless, so the check goes on and probes, with that folder left out.
         self.one(self.plant_folder_hook, {"folder-hook"})
+
+    # The list of harmless keys: what is not on it is refused.
+
+    def test_an_include_path_is_refused_whatever_its_file_holds(self):
+        repo = self.repo()
+        self.write(repo, ".git", "extra", text="[core]\n\tabbrev = 12\n")
+        self.config(repo, "include.path", "extra")
+        self.not_checked(repo, "include.path")
+
+    def test_a_submodule_update_that_is_a_command_is_refused(self):
+        repo = self.repo()
+        self.config(repo, "submodule.x.update", "!" + self.program("submodule-update"))
+        self.not_checked(repo, "submodule.x.update")
+        self.assertEqual(self.ran(), set())
+
+    def test_an_unknown_key_is_refused(self):
+        repo = self.repo()
+        self.config(repo, "core.zzunknown", "1")
+        self.not_checked(repo, "core.zzunknown")
+
+    # A config that includes a pipe: git waits for a writer, and the check must not.
+
+    def include_a_pipe(self, config):
+        """Make the file CONFIG include a pipe that nothing writes."""
+        pipe = os.path.join(self.top, "pipe")
+        os.mkfifo(pipe)
+
+        def release():                                  # ends a git that is still waiting on the pipe
+            try:
+                os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+        self.addCleanup(release)
+        with open(config, "a", encoding="utf-8") as fh:     # by hand: a git that read it would wait too
+            fh.write("[include]\n\tpath = %s\n" % pipe)
+
+    def test_a_config_that_includes_a_pipe_does_not_hang(self):
+        repo = self.repo()
+        self.include_a_pipe(os.path.join(repo, ".git", "config"))
+        self.not_checked(repo, "did not read its config", limit=60)
+
+    def test_a_bare_shaped_config_that_includes_a_pipe_does_not_hang(self):
+        repo = self.repo()
+        shaped = os.path.join(self.top, "shaped")
+        shutil.copytree(os.path.join(repo, ".git"), shaped)
+        self.include_a_pipe(os.path.join(shaped, "config"))
+        self.not_checked(shaped, "did not read within", limit=60)
+
+    def test_a_package_json_that_is_a_pipe_does_not_hang(self):
+        repo = self.repo()
+        os.mkfifo(os.path.join(repo, "package.json"))       # nothing writes it
+        self.assertEqual(self.check(repo, limit=60), (0, ""))
+
+    # The two events of the secret scan and of the leak-guard, on entry.
+
+    def unwire(self, name, event):
+        subprocess.run(["git", "config", "--file", self.gcfg, "--fixed-value", "--unset", "hook.%s.event" % name, event],
+                       check=True)
+
+    def test_a_scan_that_is_missing_at_commit_msg_alone_is_reported(self):
+        repo = self.repo()
+        self.unwire("secret-scan", "commit-msg")
+        code, out = self.check(repo)
+        self.assertIn("SCAN-DARK", out)
+        self.assertIn("git-secret-scan on: commit-msg (", out)
+        self.assertNotIn("NOT-CHECKED", out)
+        self.assertEqual(code, 1, out)
+
+    def test_a_guard_that_does_not_read_again_at_commit_msg_is_reported(self):
+        repo = self.repo()
+        self.unwire("publish-guard-pre-commit", "commit-msg")
+        code, out = self.check(repo)
+        self.assertIn("leak-guard on: commit-msg/staged (", out)
+        self.assertNotIn("NOT-CHECKED", out)
+        self.assertEqual(code, 1, out)
+
+    # The hooks that the base ships.
+
+    def ship_every_hook(self):
+        """Add every other hook of dot_gitconfig, with its tools, and list the folder `repo` in the fleet
+        record. Call it after the fixture's commits, which would run them."""
+        for key, value in self.shipped(r"^hook\."):
+            name = key[len("hook."):key.rindex(".")]
+            if name == "secret-scan" or name.startswith(("publish-guard-", "repo-gates-")):
+                continue                                    # the stand-in, and those that setUp added
+            subprocess.run(["git", "config", "--file", self.gcfg, "--add", key, value], check=True)
+            for tool in re.findall(r"\.local/bin/([\w-]+)", value):
+                shutil.copy(os.path.join(BIN, "executable_" + tool), os.path.join(self.bin, tool))
+                os.chmod(os.path.join(self.bin, tool), 0o755)
+        self.write(self.top, "mani.yaml", text="projects:\n  repo:\n    path: repo\n    scope: repo\n")
+
+    def test_no_hook_that_the_base_ships_starts_a_program_of_the_checkout_at_commit_msg(self):
+        repo = self.repo()
+        self.ship_every_hook()
+        gate = self.write(repo, ".githooks", "commit-msg",
+                          text="#!/bin/sh\necho commit-msg-gate >> '%s'\n" % self.marker)
+        os.chmod(gate, 0o755)
+        message = self.write(self.top, "message", text="chore: a message\n")
+        self.ran()
+        self.git(repo, "hook", "run", "commit-msg", "--", message)
+        self.assertEqual(self.ran(), {"commit-msg-gate"}, "the control")
+        code, out = self.check(repo)
+        self.assertEqual(self.ran(), set())
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("NOT-CHECKED", out)                    # it did probe
+        self.assertNotIn("SCAN-", out)
+
+    def test_no_hook_that_the_base_ships_starts_a_program_of_the_checkout_at_pre_commit(self):
+        """In a folder that the fleet record lists. The commit's tree holds package-lock.json twice, so the
+        lockfile looks staged to the index that a probe reads from it."""
+        if not shutil.which("node", path=self.env["PATH"]):
+            self.skipTest("node is not installed")
+        repo = self.repo()
+
+        def stored(data, *args):
+            return subprocess.run(["git", "-C", repo, "hash-object", "-w", "--stdin"] + list(args), env=self.env,
+                                  input=data, stdout=subprocess.PIPE, check=True, timeout=60).stdout.decode().strip()
+        entries = b"".join(b"100644 package-lock.json\0" + bytes.fromhex(stored(text))
+                           for text in (b'{"lockfileVersion": 3}\n', b'{"lockfileVersion": 2}\n'))
+        tree = stored(entries, "-t", "tree", "--literally")
+        self.git(repo, "update-ref", "HEAD", self.git(repo, "commit-tree", "-m", "twice", tree).strip())
+        self.ship_every_hook()
+        engine = self.write(repo, "node_modules", ".bin", "lockfile-lint",
+                            text="#!/bin/sh\necho lockfile-lint >> '%s'\n" % self.marker)
+        os.chmod(engine, 0o755)
+        self.ran()
+        self.check(repo, on_entry=False)
+        self.assertEqual(self.ran(), {"lockfile-lint"}, "the control")
+        code, out = self.check(repo)
+        self.assertEqual(self.ran(), set())
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("NOT-CHECKED", out)                    # it did probe
+        self.assertNotIn("SCAN-", out)                          # and the scan judged the folder
+
+    def test_the_help_says_that_the_race_is_open(self):
+        out = subprocess.run([sys.executable, os.path.join(self.bin, "hook-doctor"), "help"], env=self.env,
+                             stdout=subprocess.PIPE, check=True, universal_newlines=True, timeout=60).stdout
+        self.assertIn("while the check runs can still get a program run", " ".join(out.split()))
 
     def test_core_worktree_that_names_another_folder(self):
         repo = self.repo()

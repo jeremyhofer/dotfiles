@@ -86,7 +86,8 @@ OTHERS = {
         "land loop-time",
     "a person starts it, and wt's hooks, to run a checkout's own hooks, which runs its code anyway; the shell "
     "starts `check --path --on-entry` in any folder, which first reads the config and goes on only where it "
-    "names no program, with no hook of the folder's hooks folder": "hook-doctor",
+    "names no program, with no hook of the folder's hooks folder; a config changed during the check is still "
+    "a way in": "hook-doctor",
     "the nightly timer starts it in a clone that no session is granted; elsewhere it runs the checkout's tasks":
         "verify-task-io",
     "the request runner and sessions start it; only its --check asks git, `ls-files` with core.fsmonitor=false":
@@ -138,7 +139,7 @@ HELD = {
         "rev-parse rev-parse rev-parse symbolic-ref update-ref",
     "git-toolchain-floor": "? diff grep ls-files rev-parse show",
     "hook-doctor":
-        "? ? ? ? ? config config config config git git git git hook ls-files rev-parse rev-parse update-index "
+        "? ? ? ? ? ? config config config config git git git git ls-files rev-parse rev-parse update-index "
         "worktree write-tree",
     "land":
         "? ? config config merge merge merge-base merge-base rev-parse rev-parse rev-parse "
@@ -159,7 +160,7 @@ HELD = {
         "status",
     # One "worktree" is no call: the command that a refusal tells a person to run.
     "repo-read":
-        "./ ? ? ? ? cat-file cat-file cat-file cat-file check-ignore config diff diff for-each-ref for-each-ref git "
+        "./ ? ? ? ? cat-file cat-file cat-file cat-file check-ignore config config diff diff for-each-ref for-each-ref git "
         "git init log log log log log log log ls-files ls-files ls-files ls-files ls-tree rev-list rev-list rev-parse rev-parse "
         "rev-parse status symbolic-ref symbolic-ref worktree "
         "worktree",
