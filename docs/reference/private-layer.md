@@ -84,12 +84,33 @@ and nothing sorts that write into a layer.
 
 `chezmoi-overlay` runs chezmoi with the private source and a config of its own,
 `~/.config/chezmoi/overlay/chezmoi.toml`. You don't write that file. The base's apply does, in
-`run_once_after_setup-overlay.sh`, when `overlayRepo` is set. That script does three steps:
+`run_once_after_setup-overlay.sh`, when `overlayRepo` is set. On a new machine that script does three steps:
 
 1. clones `overlayRepo` to `~/.local/share/chezmoi-overlay`, unless a Git repository is there already.
    So commit and push the layer before the base's apply, or create it at that path;
-2. writes the config: `chezmoi init` renders the layer's own `.chezmoi.toml.tmpl`;
+2. writes the config where there is none. `chezmoi init` renders the layer's own `.chezmoi.toml.tmpl`;
 3. applies the private layer.
+
+Step 2 reads that template from the layer's source folder: the one that `.chezmoiroot` names, else the
+top. Both this script and `run_once_before_deploy-layer-fragment.sh` read that file as chezmoi does. The
+whole file, without the space at its ends, is one path. Where chezmoi refuses that path (empty, absolute, or
+with `..`), or the path names no folder, neither script writes a config or applies anything. Each says why.
+This script then ends with 1.
+
+chezmoi runs the script again whenever its text changes. It then looks at what the machine has:
+
+- **The layer was installed before.** chezmoi's record of the layer names a script, or a file outside
+  `~/.dotlocal` other than `~/Devel/mani.yaml`. The script applies nothing, says so, and ends with 0.
+  To apply the layer, run `chezmoi-overlay apply`.
+- **An install began and didn't finish.** The file `~/.config/chezmoi/overlay/setup-unfinished` marks
+  that. The script goes on with the install at the next `chezmoi apply`, and removes the mark when the
+  layer's apply has ended well. If you finish such an install by hand, delete that file. Else the next
+  `chezmoi apply` applies the layer once more.
+- **The record can't be read.** The script changes nothing and ends with 1, so the base's apply fails.
+  `chezmoi-overlay state dump` shows the fault.
+
+If both the first `chezmoi apply` and a `chezmoi-overlay apply` of your own broke before the script ran,
+it takes the layer for installed. `chezmoi-overlay apply` finishes that install.
 
 Before the base writes a file, `run_once_before_deploy-layer-fragment.sh` deploys the layer's
 `~/.dotlocal`, so that the base's Claude settings merge the layer's fragment at once. It acts where
