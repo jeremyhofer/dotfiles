@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """hc-status -- the states of the checks in one or more Healthchecks.io projects.
 
 WHY IT EXISTS. Healthchecks.io watches scheduled jobs: each job pings a check, and the check goes

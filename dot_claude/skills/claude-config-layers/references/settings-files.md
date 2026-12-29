@@ -7,6 +7,27 @@ accreted permission allow-list, even in a session that has just read guidance te
 The allow-lists are the part that hurts: they are built up one grant at a time, they are not
 reproducible from anywhere, and nothing warns you they are gone.
 
+## Who changes which file
+
+The base denies every session's file tools (Edit, Write) the files that run or are read outside the
+sandbox. The launcher denies a seat three more in each repository it writes or starts in.
+
+| File | Its source | What writes it |
+| --- | --- | --- |
+| `~/.claude/settings.json` | the `modify_` script, and the private layer's fragment | `chezmoi apply` |
+| `~/.dotlocal/claude/`, `~/.dotlocal/hooks/`, `~/.dotlocal/zshenv`, `zprofile`, `zshrc`, `gitconfig`, `ssh/config` | the private layer | `chezmoi-overlay apply` |
+| `~/.zshenv`, `~/.zprofile`, `~/.zshrc`, `~/.gitconfig`, `~/.ssh/config`, `~/.local/bin/`, `~/.local/libexec/`, `~/.claude/statusline-command.sh` | the base, or the private layer for a file of its own | the apply of that layer |
+| `~/.claude/hooks/` | the private layer | `chezmoi-overlay apply` |
+| `~/.claude.json`, `~/.claude/.config.json` | none | Claude Code |
+| `<repo>/.claude/settings.local.json` | the file that `claudeLocalSettings` names, in the private layer | `claude-project-settings apply`, run by that layer's apply. Claude Code adds approvals itself |
+| `<repo>/.claude/settings.json`, `<repo>/.mcp.json` | the repository | a person, from a terminal. In a subdirectory named by `claudeDirSettings`, `claude-project-settings apply` |
+
+`docs/reference/sandbox-grants.md` has every denied path, and what stays open.
+
+A session changes the source and hands over the apply where the person runs it. For a file whose source
+is the repository itself, it gives the person the change to make. It reads the deployed files with the
+Read tool, since an `Edit` rule can refuse a command that only reads, such as `sed -n`.
+
 ## Why `~/.claude/settings.json` is managed by a `modify_` script
 
 The right way to manage it is as a chezmoi **`modify_` script** (`dot_claude/modify_settings.json.tmpl`
@@ -19,10 +40,10 @@ reverting what the app just wrote, each app write showing up as drift. chezmoi's
 built for this case: the script receives the **current** file on stdin and prints the desired state,
 so declared keys are enforced and everything else survives untouched.
 
-**To make a preference apply on every machine:** set it however you like locally (`/config` is
-fine), then add the same key to the declared block of the `modify_` script and commit. If it is
-not in that block, it is local to this machine and will not travel — that is the whole gap the
-script exists to close.
+**To make a preference apply on every machine:** add the key to the declared block of the `modify_`
+script and commit, then apply. A person may first try it with `/config`; a session does not edit the
+deployed file. A key that is not in that block is local to this machine and will not travel. That is
+the whole gap the script exists to close.
 
 The base's script declares only preferences true on any machine. Keys that belong to one domain
 (plugins, hooks, sandbox paths, permission rules) go in that domain's fragment,

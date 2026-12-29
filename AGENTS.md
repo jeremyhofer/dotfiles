@@ -39,12 +39,15 @@ No task runner beyond Nx; the commands are plain.
     mutant tests, so a tree whose commit hook passed replays in seconds; Linux only. The uncached run
     of every suite with the mutant tests (`RUN_MUTANTS=1`; test-image-bump.py and
     test-fleet-canonicals-requests.py), then the `verify-task-io` input audit of every suite, run
-    nightly instead (`apply-suites.py nightly`, the user timer `dotfiles-nightly-audit`, alerting on
-    a failure of either, or a run stopped or killed), so a fault only they show surfaces in the next nightly alert. Set the gate once per clone, from a terminal:
+    nightly instead (`apply-suites.py nightly`, the user timer `dotfiles-nightly-audit`, alerting on a failure of either, or a
+    run stopped or killed), so a fault only they show surfaces in the nightly alert after its apply.
+    That run tests the commit last applied on its machine, never what landed since. Set the gate once per clone, from a terminal:
     `git config land.gate 'python3 tests/apply-suites.py land'`; then `land check` runs it and
     `land` merges only a tree that passed. It first runs publish-check's changelog check, so an
     unnamed file is refused before `main` moves; set `dotfiles.publishRemote` and fetch it once. With
     `DOTFILES_SUITE_SESSION` set, a job testing for a landing elsewhere, `land` skips it.
+    Set `git config land.recheck 'python3 tests/apply-suites.py recheck'` beside the gate: `land`
+    runs it before a merge whose pass was made on another commit of the same tree.
   - Where `fleet-slot` is on `PATH`, `check`, `run` and `land` claim their cores with it (job
     `dotfiles suites: <kind>`, listed by `fleet-slot status`); an apply claims nothing. Where the
     tool enforces shares they queue, and after its limit run nothing: run the command again.

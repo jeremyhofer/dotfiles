@@ -1,11 +1,11 @@
-#!/usr/bin/env python3
-"exec" "python3" "$0" "$@"
+#!/usr/bin/python3 -I
+"exec" "/usr/bin/python3" "-I" "$0" "$@"
 # wt-config-gen -- write worktrunk's user config from its layered sources.
 #
 # The usage text (`wt-config-gen --help`) is HELP below: why the file is generated, the manifest
 # format, the refusal rules and the environment. This header says only how the file is built.
 #
-# LINE 2 IS A SHELL LAUNCHER. `sh wt-config-gen` execs python3 on this file from that line; Python
+# LINE 2 IS A SHELL LAUNCHER. `sh wt-config-gen` execs /usr/bin/python3 -I on this file from that line; Python
 # reads the same line as a string and goes on. Run by path, the shebang starts Python directly, one
 # launch fewer. The test suites start the tool as `sh <file>`, which is why the line is kept.
 #

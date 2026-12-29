@@ -16,6 +16,9 @@ chezmoi diff              # what an apply would change
 chezmoi apply             # base only -- see §2
 ```
 
+A session's file tools are denied the deployed files that start programs, such as `~/.zshrc` and
+`~/.local/bin/`. Read those with the Read tool: a `sed -n` there can be refused.
+
 If a config change "didn't take" or reverted, this is nearly always the cause: it was made to the
 deployed copy.
 
@@ -49,9 +52,9 @@ The base is **public**. Nothing private may reach it — in content, in comments
 messages. When in doubt, overlay: moving a file base→overlay later is easy, un-publishing is not.
 
 **A skill from another repository** is pinned, never copied in by hand. A public third-party one goes
-in the base's `skill_externals` (`.chezmoidata.yaml`); one from the domain's own repositories,
-private ones included, goes in the overlay's `~/.dotlocal/skill-externals.yaml`, which
-`skill-externals-sync` installs with git after every apply. Format and refusals: the base's
+in the base's `skill_externals` (`.chezmoidata.yaml`), with its archive's checksum. One from the domain's own repositories,
+private ones included, goes in the overlay's `~/.dotlocal/skill-externals.yaml`.
+`skill-externals-sync` installs those with git after every apply. Format and refusals: the base's
 `docs/reference/private-layer.md`.
 
 **A mechanism that reads a layer's input is two pieces: logic in the base, a trigger in the layer.**

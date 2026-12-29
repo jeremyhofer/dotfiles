@@ -1,0 +1,138 @@
+# Where programs that anyone may have keep a login: a token, a password, a session's cookies or a key. A list
+# to copy: put each place in the denies of the private layer's dot_dotlocal/claude/settings-declared, in
+# `sandbox.filesystem.denyRead` for commands and as `Read(...)` in `permissions.deny` for the file tools. The
+# base denies none of them itself, since the layer decides. `setup/overlay-doctor` names each one that exists
+# on the machine and that the layer's settings leave open (the check login-files). It opens none. To leave one
+# place open on purpose, write a line for it in the layer's CHECKS-LEFT-OUT.
+#
+# One line each: the path, a tab, the program. A path that ends in `/` is a folder. Linux and macOS paths stand
+# together, and a place that a machine lacks costs nothing. They are the default places: a variable can move
+# some, and the check doesn't look where it leads. `CLAUDE_CONFIG_DIR` moves Claude Code's own login file, and
+# `XDG_CONFIG_HOME` moves a login of other programs. A layer that sets one denies the new place itself.
+# Four paths below are inferred: the profile folders of Edge and Vivaldi, since no vendor page names them.
+# They follow Chromium's rule, which gives the folder above each one. Every other path comes from the program's
+# own documentation or source code, read on 2026-12-27.
+#
+# A deny stops the program in a sandboxed command: it acts as logged out, or fails. What each one loses, and
+# how a layer leaves one out with a reason: overlay-skeleton/README.md, "What a login deny stops".
+#
+# Left out on purpose:
+#   ~/.ssh, ~/.gnupg                  Git needs files in them, so a layer decides those one by one. So the
+#                                     check says nothing about the private keys there
+#   pip's settings file               pip's own page names only three places for a login: an index address,
+#                                     .netrc and a keyring. The file can hold an index address, so (inferred)
+#                                     it holds a login only where a person wrote one into that address: a layer
+#                                     that has such an address denies it.
+#                                     (~/.npmrc, ~/.yarnrc.yml, ~/.m2/settings.xml and ~/.terraformrc are
+#                                     listed, since each is a place where its program keeps a login)
+#   pnpm's rc                         its login is in auth.ini, which is listed
+#   Gradle, NuGet, Bundler            not weighed yet: their settings file can hold a login too, so a layer
+#                                     whose people keep one there denies it itself
+#   Opera, Safari, the macOS keychain no source of the maker for the path, or a deny there was never tried
+#   Podman's own login file on Linux  $XDG_RUNTIME_DIR/containers/auth.json (its containers-auth.json(5) page).
+#                                     It isn't under the home, as each path here is. The base hides that folder
+#                                     from commands (sandbox-lock), but not from the file tools
+# Not confirmed, so not listed, and the check says nothing about them. Look on the machine, and deny in the
+# layer what is there:
+#   the cache of Edge and Vivaldi     no vendor page was found for its default folder. Inferred from Chromium's
+#                                     rule: ~/.cache/microsoft-edge and ~/.cache/vivaldi, and on macOS a folder
+#                                     of each under ~/Library/Caches
+#   a browser from Flatpak            Flatpak's page confirms a folder for each app, ~/.var/app/<app-id>. That
+#                                     the browser's profile is inside it, and not at the path listed here, is
+#                                     inferred
+#   a browser from Snap               no page was found. Inferred: its profile is under ~/snap
+# tests/test-overlay-checks.py keeps the skeleton's fragment the same as this list.
+
+# --- cloud tools
+~/.aws/	AWS CLI
+~/.config/gcloud/	Google Cloud CLI
+~/.azure/	Azure CLI
+~/.config/.wrangler/	Cloudflare Wrangler
+~/.wrangler/	Cloudflare Wrangler, older
+~/Library/Preferences/.wrangler/	Cloudflare Wrangler
+~/.config/doctl/config.yaml	DigitalOcean doctl
+~/Library/Application Support/doctl/config.yaml	DigitalOcean doctl
+~/.fly/config.yml	Fly.io flyctl
+~/.local/share/com.vercel.cli/	Vercel CLI
+~/Library/Application Support/com.vercel.cli/	Vercel CLI
+~/.config/netlify/config.json	Netlify CLI
+~/Library/Preferences/netlify/config.json	Netlify CLI
+~/.netlify/config.json	Netlify CLI, older
+~/.terraform.d/credentials.tfrc.json	Terraform
+~/.terraformrc	Terraform
+~/.pulumi/credentials.json	Pulumi
+~/.kube/config	kubectl
+~/.docker/config.json	Docker
+~/.config/containers/auth.json	Podman
+~/.vault-token	HashiCorp Vault
+~/.okta/okta.yaml	Okta CLI
+~/.config/op/	1Password CLI
+~/.op/	1Password CLI, older
+~/.config/rclone/rclone.conf	rclone
+~/.rclone.conf	rclone, older
+~/.oci/	Oracle Cloud CLI
+~/.bluemix/config.json	IBM Cloud CLI
+~/.ibmcloud/config.json	IBM Cloud CLI
+~/.config/linode-cli	Linode CLI
+~/.linode-cli	Linode CLI, older
+~/.config/hcloud/cli.toml	Hetzner Cloud CLI
+
+# --- Claude Code and the Anthropic API
+~/.claude/.credentials.json	Claude Code
+~/.config/anthropic/	Anthropic profiles
+
+# --- Git hosts and the network
+~/.config/gh/hosts.yml	GitHub CLI
+~/.config/glab-cli/config.yml	GitLab CLI
+~/Library/Application Support/glab-cli/config.yml	GitLab CLI
+~/.git-credentials	Git's credential store
+~/.config/git/credentials	Git's credential store
+~/.netrc	curl, Heroku CLI and others
+
+# --- package registries
+~/.npmrc	npm
+~/.config/pnpm/auth.ini	pnpm
+~/Library/Preferences/pnpm/auth.ini	pnpm
+~/.yarnrc.yml	Yarn
+~/.pypirc	PyPI uploads
+~/.local/share/uv/credentials/	uv
+~/.config/pypoetry/auth.toml	Poetry
+~/Library/Application Support/pypoetry/auth.toml	Poetry
+~/.cargo/credentials.toml	Cargo
+~/.cargo/credentials	Cargo, older
+~/.gem/credentials	RubyGems
+~/.local/share/gem/credentials	RubyGems
+~/.composer/auth.json	Composer
+~/.config/composer/auth.json	Composer
+~/.m2/settings.xml	Maven
+~/.m2/settings-security.xml	Maven
+~/.hex/hex.config	Hex
+~/.cache/huggingface/token	Hugging Face
+~/.cache/huggingface/stored_tokens	Hugging Face
+
+# --- browsers: the profile, and the cache of what a signed-in page showed
+~/.mozilla/	Firefox
+~/.config/mozilla/	Firefox
+~/.cache/mozilla/	Firefox
+~/Library/Application Support/Firefox/	Firefox
+~/Library/Caches/Firefox/	Firefox
+~/.config/google-chrome/	Chrome
+~/.cache/google-chrome/	Chrome
+~/Library/Application Support/Google/Chrome/	Chrome
+~/Library/Caches/Google/Chrome/	Chrome
+~/.config/chromium/	Chromium
+~/.cache/chromium/	Chromium
+~/Library/Application Support/Chromium/	Chromium
+~/Library/Caches/Chromium/	Chromium
+~/.config/BraveSoftware/	Brave
+~/.cache/BraveSoftware/	Brave
+~/Library/Application Support/BraveSoftware/	Brave
+~/Library/Caches/BraveSoftware/	Brave
+~/.config/microsoft-edge/	Edge
+~/Library/Application Support/Microsoft Edge/	Edge
+~/.config/vivaldi/	Vivaldi
+~/Library/Application Support/Vivaldi/	Vivaldi
+
+# --- keyrings
+~/.local/share/keyrings/	GNOME Keyring
+~/.local/share/kwalletd/	KWallet

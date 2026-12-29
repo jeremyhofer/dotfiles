@@ -120,12 +120,14 @@ replaces it, so it is still there while the session lives. A `claude` without th
 file's path in its first prompt.
 
 The text is a data file, `~/.local/share/fleet-canonicals/seat-lines.md`; `FLEET_SEAT_LINES` names
-another. It has one section for each of four roles, and the lines 5 to 7 that every role but the
-director shares. The launcher fills each `<...>` from the record. It refuses the launch, naming the seat
+another. It has one section for each of five roles, and the lines 5 to 7 that every role but the
+director and the assistant shares. Those two have their own lines 1 to 7. The launcher fills each `<...>` from the record. It refuses the launch, naming the seat
 and the key, when a value is missing or unreadable or a placeholder is left.
 
-The `independent` role loads none of these lines and is not managed. A record where no seat has a role
-launches every seat as it always did. In a record with roles, `fleet-canonicals list` also shows each
+The `independent` role loads none of these lines and is not managed. The `assistant` role is a seat whose owner
+drives its project. The owner alone orders its work. The director may set its standards, and may refresh, start or
+stop it, but never orders what it builds. It has no program manager: a launch of one with a `canonicalManager` is
+refused. A record where no seat has a role launches every seat as it always did. In a record with roles, `fleet-canonicals list` also shows each
 seat's role, its program manager and the repositories it may write. A builder seat's line ends with
 "Ask `<program manager>` for changes here". Setting up a seat: [`setting-up-a-seat.md`](setting-up-a-seat.md).
 
@@ -343,7 +345,14 @@ and `Write` tools ignore it and need a `permissions.deny` rule. So a launch does
 - It never refuses the repository that holds S's own launch directory, because a coordinating seat may start in
   another seat's repository.
 - In each repository S writes it refuses `.git/hooks` and `.git/config` the same two ways. It does this also for
-  a launch directory that is itself listed, since that changes nothing else.
+  a launch directory that is itself listed, since that changes nothing else. It does it too for a repository
+  that another seat may write and that holds S's launch directory. A repository that no seat lists gets no
+  such refusal, even when S starts in it.
+- It refuses the file tools `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`, from which
+  Claude Code starts programs outside the sandbox. The rules cover each repository S writes, S's launch
+  directory and the repository that holds it, so a coordinating seat gets them too. They hold where the file
+  does not exist yet, since making it is the risk. A person changes such a file from a terminal, or the
+  private layer's apply writes it ([`sandbox-grants.md`](sandbox-grants.md#files-that-start-outside-the-sandbox)).
 - It refuses the launch, naming both paths, when a refusal would close a folder S writes, or S's own launch
   directory.
 - It refuses the launch, naming S, the write folder and the live-data path, when a folder S writes (a
@@ -364,8 +373,8 @@ and `Write` tools ignore it and need a `permissions.deny` rule. So a launch does
   which no seat declares either key gives the settings it gave before.
 
 A record's top-level `canonicalDefaults:` map supplies values that a seat's entry leaves out, the launch
-model and the machines among them. A default manager goes to no director, program-manager or independent
-seat, nor to the manager itself. Default register and decision records go to builder seats only. A project
+model and the machines among them. A default manager goes to no director, program-manager, assistant or
+independent seat, nor to the manager itself. Default register and decision records go to builder seats only. A project
 seat that takes a default manager is told that the manager gives it orders. A YAML null in the seat's entry
 opts it out. A default `canonicalBgIsolation: none` applies to every seat that takes it. The keys the map
 takes are in [`fleet-manifest.md`](fleet-manifest.md#values-every-seat-shares-canonicaldefaults). `access`

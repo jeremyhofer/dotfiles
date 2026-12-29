@@ -62,7 +62,8 @@ GOOD = [("a", ["canonicalRole: project", "canonicalWrites: [a, shared]",
         ("b", ["canonicalRole: builder", "canonicalManager: m-seat", "canonicalWrites: [b]",
                "canonicalRegister: ~/m/register/", "canonicalDecisions: ~/m/decisions/"]),
         ("d", ["canonicalRole: director", "canonicalOwnFiles: its own lists and the checks it orders"]),
-        ("i", ["canonicalRole: independent"])]
+        ("i", ["canonicalRole: independent"]),
+        ("x", ["canonicalRole: assistant", "canonicalWrites: [x]", "canonicalData: [~/data/x]"])]
 
 
 def test_a_record_without_the_keys_is_clean(tmp_path):
@@ -122,6 +123,7 @@ REFUSALS = [
     ("canonicalOwnFiles-value", swap("d", "canonicalOwnFiles: its own lists and the checks it orders", 'canonicalOwnFiles: ""')),
     ("canonicalOwnFiles-value", swap("d", "canonicalOwnFiles: its own lists and the checks it orders", "canonicalOwnFiles: |\n      two\n      lines")),
     ("canonicalManager-role", add("i", "canonicalManager: m-seat")),
+    ("canonicalManager-role", add("x", "canonicalManager: m-seat")),
 ]
 
 
@@ -136,6 +138,13 @@ def test_a_director_and_an_independent_seat_read_and_are_clean(tmp_path):
     assert fleet_decl(p, tmp_path, "--canonical", "d-seat", "canonicalOwnFiles") == (0, "its own lists and the checks it orders\n")
     assert fleet_decl(p, tmp_path, "--canonical", "i-seat", "canonicalRole") == (0, "independent\n")
     assert fleet_decl(p, tmp_path, "--canonical", "a-seat", "canonicalOwnFiles")[0] == 1
+
+
+def test_an_assistant_seat_reads_clean_and_a_managed_one_says_it_is_not_managed(tmp_path):
+    p = record(tmp_path, GOOD)
+    assert fleet_decl(p, tmp_path, "--canonical", "x-seat", "canonicalRole") == (0, "assistant\n")
+    rc, out = check(tmp_path, add("x", "canonicalManager: m-seat"))
+    assert rc == 1 and "[canonicalManager-role] x: an assistant seat is not managed" in out, out
 
 
 def test_two_seats_claiming_one_repository_are_refused_and_naming_both(tmp_path):
@@ -324,6 +333,17 @@ def test_a_value_in_the_block_is_checked(tmp_path, key, value, code):
     mine = [l for l in nobody[0][1] if l.startswith(key + ":")]      # the manager seat holds it too
     rc, out = ask(defaulted(tmp_path, [("m", mgr[1] + mine)] + nobody, block=block), tmp_path, "--check")
     assert rc == 1 and out.count("[%s] canonicalDefaults: " % code) == 1, out
+
+
+@pytest.mark.parametrize("role", ["assistant", "independent"])
+def test_an_unmanaged_seat_takes_no_default_manager(tmp_path, role):
+    mgr = ("m", ["canonicalRole: program-manager", "canonicalLaunchModel: opus", "canonicalMachines: [one]"])
+    seat = ("a", ["canonicalRole: %s" % role, "canonicalWrites: [a]", "canonicalLaunchModel: opus",
+                  "canonicalMachines: [one]"])
+    p = defaulted(tmp_path, [mgr, seat], block="canonicalDefaults:\n  canonicalManager: m-seat\n")
+    assert ask(p, tmp_path, "--canonical", "a-seat", "canonicalManager") == (1, "")
+    rc, out = ask(p, tmp_path, "--check")
+    assert "[canonicalManager-role]" not in out, out
 
 
 # ---- a YAML null in a seat's entry: not set, and no default either --------------------------------

@@ -48,6 +48,10 @@ mk() { # build a COMPLETE, compliant fake overlay source at $1
   # A layer that ships a manifest must carry the trigger that regenerates worktrunk's config from it.
   printf '#!/bin/sh\n# {{ include "Devel/mani.yaml.tmpl" | sha256sum }}\nwt-config-gen\n' \
     > "$ov/run_onchange_after_generate-worktrunk-config.sh.tmpl"
+  # The four checks every layer gets have a suite of their own, tests/test-overlay-checks.py.
+  for c in leak-patterns settings-merge login-files sending-and-running; do
+    printf '%s\tanother suite tests it\n' "$c"
+  done > "$ov/CHECKS-LEFT-OUT"
 }
 
 # Case A — complete overlay -> exit 0
@@ -313,6 +317,8 @@ out=$(HOME="$hh" PATH="$hh/bin:$PATH" OVERLAY_SRC="$tmp/nope" python3 "$script" 
 echo "$out" | grep -q "$hh" && { echo "FAIL(M7): a tool under the home directory is named by its full path"; echo "$out"; exit 1; }
 echo "$out" | grep -q 'python3 .*(~/bin/python3)' || { echo "FAIL(M7): python3 under the home directory not named ~-relative"; echo "$out"; exit 1; }
 echo "ok:   a tool under the home directory is named ~-relative"
+echo "$out" | grep -q 'python3 for the tools .*(/usr/bin/python3)' || { echo "FAIL(M7b): the Python the base's tools name is not the one reported for them"; echo "$out"; exit 1; }
+echo "ok:   the tools' python3 is reported apart from the one on PATH"
 # mise's shims that shadow a system binary: a privilege tool approving one exact path refuses the shim.
 # Names only. A shim-only name, a non-executable system file and a non-executable shim are not
 # listed; a name in two system directories (merged /usr: /bin -> /usr/bin) is listed once, and one

@@ -34,7 +34,11 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
      `[liveDataPaths-overlap]`, on macOS without regard to case too.
    - Every repository and data folder the record gives to another seat is refused, to commands and to the file tools.
    - The repository that holds the seat's own launch directory is never refused. A coordinating seat may start there.
-   - `.git/hooks` and `.git/config` of each repository it writes are refused, so it can't plant a hook.
+   - `.git/hooks` and `.git/config` of each repository it writes are refused, so it can't plant a hook. So are
+     those of another seat's repository that it starts in.
+   - The file tools are refused `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json` of each
+     repository it writes or starts in, also where the file doesn't exist yet. Such a file starts programs
+     outside the sandbox. A person changes it from a terminal, or the private layer's apply writes it.
    - A folder on a network mount is refused to the file tools only. Commands have no grant to write it, and
      a sandbox list that names it would make every command wait for the server.
    - A folder that doesn't exist on this machine is skipped. A seat whose own folder lies inside a refused one is
@@ -78,7 +82,7 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
 
 | The lines say | Key |
 | --- | --- |
-| its role | `canonicalRole`: `director`, `program-manager`, `project`, `builder` or `independent` |
+| its role | `canonicalRole`: `director`, `program-manager`, `project`, `builder`, `assistant` or `independent` |
 | its program manager | `canonicalManager`: another declared seat |
 | the repositories it may write | `canonicalWrites`: project names of the record, one seat each |
 | the data folders it looks after | `canonicalData`: directories, one seat each, none of them a live-data path or inside one |
@@ -90,6 +94,12 @@ one project. No seat loads it at its start. The keys the fleet record uses are i
 duties file, if it declares one. Once any seat of the record has a role,
 every seat needs one, and a launch of a seat without one is refused. The director's line 5 names the repository
 that holds its launch directory, with the text of `canonicalOwnFiles`. Its approvals come from its duties file.
+An `assistant` seat is one whose owner drives its project. Its lines say that Jeremy makes the creative work. The
+seat builds the tooling and does the other work. It builds creative work only where he tells it to. Jeremy
+alone orders its work. The director may set its standards, and may refresh, start or stop it, but never orders what
+it builds. It needs `canonicalWrites`, may have `canonicalData`, and has no `canonicalManager`: a launch with one is
+refused, and `fleet-decl --check` reports `[canonicalManager-role]`. Its lines are its own text, as the director's are,
+so the shared lines 5 to 7 are not added. The record still needs one director, which line 5 names.
 `fleet-canonicals list` shows the roles, and the launcher's `--help` names the file it writes.
 
 ## A builder seat's lines, filled in

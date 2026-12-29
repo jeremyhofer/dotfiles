@@ -20,7 +20,8 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   `portability-lint` (GNU-only shell spellings) · `lint-tasknames` (task names against skill
   `naming-build-tasks`) · `register` (read a work register; skill `register-standard`) ·
   `register-lint` (a register against its README's contract).
-- Git: `land` (the landing gate: `land check`, then `land` moves the integration branch) ·
+- Git: `land` (the landing gate: `land check`, then `land` moves the integration branch; `land.recheck`
+  names what it runs first where the pass was made on another commit) ·
   `worktree-removable` (list the linked worktrees that may be removed, read-only; it prints no removal command, since every form of removal can start a filter that the repository names) ·
   `git-branch-gone` (delete a merged, or superseded via `--into`, branch from every remote) ·
   `git-secret-scan` (gitleaks on staged changes) · `git-conflict-markers` (refuses a commit or push
@@ -34,7 +35,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   private vocabulary outside its allowed repos) · `run-repo-gates` (a repo's tracked
   `.githooks/<event>`) ·
   `git-staged-run` (run a command against what is staged) · `hook-doctor` (is leak-guard live per
-  worktree) · `hook-launcher` (runs a basic Python tool from a git hook on a Python that starts) ·
+  worktree) · `hook-launcher` (runs a Python tool from a git hook, and looks up no program on PATH to start it) ·
   `git-ai-coauthor` (adds the Claude co-author trailer) · `git-snapshot` (capture uncommitted work
   before a destructive command) · `git-merge-diff` (the diff a merge would introduce) ·
   `git-clone-worktree` (old name for `fleet-repo clone`).
@@ -74,7 +75,7 @@ what it is for. **Before using one, read its `--help`**, or its entry in
   between two runs, only the last is kept. So the release line of an entry flagged as written to by it
   says HEAD may hold a lost text, to compare with the history of the private layer's text, and what stays; of any
   other entry, that HEAD may hold some or all of the tool's text. It gives no step on the file.
-- `apply-status`: the dotfiles apply ledger (`wait --since T`). `launchagent-status`: on macOS, agents
+- `apply-status`: the dotfiles apply ledger (`wait --since T`; `applied DIR`, the full id last applied). `launchagent-status`: on macOS, agents
   not loaded or stale (`reload`). `chezmoi-overlay`: runs the private chezmoi instance.
 - Claude Code: `claude-usage-report` (where tokens went; `--sessions` per session, `--phases` per sitting's phases) ·
   `claude-usage-override` (one temporary override of usage throttles) · `context-footprint` (bytes

@@ -24,6 +24,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+import zlib
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -818,6 +819,182 @@ class PrivateFolder(Fixture):
         with open(os.path.join(root, "dot_claude", "modify_settings.json.tmpl")) as fh:
             base = fh.read().split("base=$(cat <<EOF", 1)[1].split("\nEOF\n", 1)[0]
         self.assertNotIn("allowWrite", base)
+
+
+class Holds(Fixture):
+    """Whether the files on disk are a commit's. A session can write the whole checkout, .git too, so each
+    change is made behind git's back: git still calls the tree clean, which `unseen` shows first."""
+
+    def full(self, *init):
+        """A new checkout with every kind of entry that git tracks, but no submodule. It takes the place of the
+        last one, so a case that fails costs the next one nothing."""
+        shutil.rmtree(os.path.join(self.top, "repo"), True)
+        repo = self.repo("repo", *init)
+        self.write(repo, "sub", "deep", "g", text="deep\n")
+        self.write(repo, "sub", "a name\nwith \u00fc", text="")
+        os.chmod(self.write(repo, "run", text="#!/bin/sh\n"), 0o755)
+        os.symlink("sub/deep/g", os.path.join(repo, "link"))
+        os.symlink("no/such/file", os.path.join(repo, "nowhere"))
+        self.commit(repo, "every kind", 1700200000)
+        return repo
+
+    def head(self, repo):
+        return self.git(repo, "rev-parse", "HEAD").strip()
+
+    def holds(self, repo, **kw):
+        return self.json("holds", repo, self.head(repo), **kw)
+
+    def unseen(self, repo, differs):
+        self.assertEqual(self.ask("changed", "--count", repo), b"0\n", "git sees it, so the case shows nothing")
+        self.assertEqual(self.holds(repo), {"holds": False, "differs": differs})
+
+    def refused(self, repo, name, said):
+        self.assertEqual(self.ask("holds", repo, name, code=1), b"")
+        self.assertIn(said, self.said)
+
+    def write_object(self, repo, kind, content, name=None):
+        """A loose object, under its own name or the one given; the name."""
+        raw = b"%s %d\0" % (kind, len(content)) + content
+        name = name or hashlib.sha1(raw).hexdigest()
+        path = os.path.join(repo, ".git", "objects", name[:2], name[2:])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path):
+            os.unlink(path)
+        with open(path, "wb") as fh:
+            fh.write(zlib.compress(raw))
+        return name
+
+    def commit_of(self, repo, tree):
+        return self.write_object(repo, b"commit", b"tree %s\nauthor A <a> 1 +0000\ncommitter A <a> 1 +0000\n\nm\n"
+                                 % tree.encode())
+
+    def test_every_kind_of_entry_holds_loose_and_packed_in_both_formats(self):
+        for form in ("sha1", "sha256"):
+            with self.subTest(form):
+                repo = self.full("--object-format=" + form)
+                self.assertEqual(self.holds(repo), {"holds": True, "differs": None})
+                self.git(repo, "gc", "-q")
+                self.write(repo, "new")                       # a file that the commit does not have
+                self.assertEqual(self.holds(repo), {"holds": True, "differs": None})
+                self.assertEqual(self.json("holds", repo, self.git(repo, "rev-parse", "HEAD~1").strip()),
+                                 {"holds": True, "differs": None})   # its files are all there still
+
+    def test_a_change_that_the_index_hides(self):
+        def to_file(path, text):
+            os.unlink(path)
+            self.write(path, text=text)
+
+        def to_link(path, target):
+            shutil.move(path, os.path.join(self.top, "moved"))
+            os.symlink(target, path)
+
+        def to_pipe(path):                                    # opening one waits for a writer, which never comes
+            os.unlink(path)
+            os.mkfifo(path)
+
+        cases = {
+            "edited": ("a.md", "a.md", lambda p: self.write(p, text="not it\n")),
+            "same size": ("a.md", "a.md", lambda p: self.write(p, text="owt\n")),
+            "now executable": ("a.md", "a.md", lambda p: os.chmod(p, 0o755)),
+            "no longer executable": ("run", "run", lambda p: os.chmod(p, 0o644)),
+            "not readable": ("a.md", "a.md", lambda p: os.chmod(p, 0)),
+            "gone": ("a.md", "a.md", os.unlink),
+            "link moved": ("link", "link", lambda p: (os.unlink(p), os.symlink("a.md", p))),
+            "link made a file": ("link", "link", lambda p: to_file(p, "sub/deep/g")),   # the blob is the same
+            "file made a link": ("a.md", "a.md", lambda p: to_link(p, os.path.join(self.top, "moved"))),
+            "file made a pipe": ("a.md", "a.md", to_pipe),
+        }
+        for name, (marked, differs, change) in cases.items():
+            for flag in ("--assume-unchanged", "--skip-worktree"):
+                with self.subTest(name, flag=flag):
+                    repo = self.full()
+                    self.git(repo, "update-index", flag, marked)
+                    change(os.path.join(repo, marked))
+                    self.unseen(repo, differs)
+
+    def test_a_folder_made_a_link_to_the_same_files(self):
+        repo = self.full()
+        self.git(repo, "update-index", "--assume-unchanged", "sub/deep/g")
+        self.write(repo, ".git", "info", "exclude", text="/sub/deep\n")    # else git names the link as untracked
+        shutil.move(os.path.join(repo, "sub", "deep"), os.path.join(self.top, "deep"))
+        os.symlink(os.path.join(self.top, "deep"), os.path.join(repo, "sub", "deep"))
+        self.unseen(repo, "sub/deep")
+
+    def test_a_file_that_git_converts_and_a_submodule_read_as_different(self):
+        repo = self.full()
+        self.write(repo, ".gitattributes", text="a.md text eol=crlf\n")
+        with open(os.path.join(repo, "a.md"), "wb") as fh:
+            fh.write(b"two\r\n")
+        self.commit(repo, "converted", 1700300000)
+        self.unseen(repo, "a.md")
+        repo = self.full()
+        os.mkdir(os.path.join(repo, "module"))
+        self.git(repo, "update-index", "--add", "--cacheinfo", "160000,%s,module" % self.head(repo))
+        self.git(repo, "commit", "-q", "-m", "a submodule")
+        self.unseen(repo, "module")
+
+    def test_an_object_that_does_not_match_its_name(self):
+        """The object of the commit's own name is made to describe the files that are there."""
+        for what in ("HEAD:sub/deep", "HEAD^{tree}", "HEAD"):
+            with self.subTest(what):
+                repo = self.full()
+                name = self.git(repo, "rev-parse", what).strip()
+                old = self.git(repo, "rev-parse", "HEAD^{tree}").strip()
+                self.write(repo, "sub", "deep", "g", text="not it\n")
+                self.git(repo, "add", "sub")
+                new = self.git(repo, "write-tree").strip()
+                if what == "HEAD":
+                    kind, raw = b"commit", self.git(repo, "cat-file", "commit", name, text=False)
+                    raw = raw.replace(old.encode(), new.encode())
+                else:
+                    kind = b"tree"
+                    raw = self.git(repo, "cat-file", "tree", new + (":sub/deep" if ":" in what else ""), text=False)
+                self.write_object(repo, kind, raw, name)
+                self.refused(repo, self.head(repo), "the object %s does not hold what its id says" % name)
+
+    def test_a_replacement_for_the_commit_is_not_asked(self):
+        repo = self.full()
+        was = self.head(repo)
+        self.write(repo, "a.md", text="not it\n")
+        self.commit(repo, "other", 1700300000)
+        self.git(repo, "update-ref", "refs/replace/" + was, self.head(repo))
+        self.assertEqual(self.git(repo, "show", was + ":a.md"), "not it\n", "the control: git takes the replacement")
+        self.assertEqual(self.json("holds", repo, was), {"holds": False, "differs": "a.md"})
+
+    def test_a_tree_entry_that_leads_out_of_the_folder(self):
+        """git makes no such entry. Each names a place that is there, and holds what the entry says."""
+        repo = self.full()
+        self.write(self.top, "outside", text="x\n")
+        blob = self.write_object(repo, b"blob", b"x\n")
+        inner = self.write_object(repo, b"tree", b"100644 outside\0" + bytes.fromhex(blob))
+        empty = self.write_object(repo, b"tree", b"")
+        for mode, name, wanted in ((b"40000", b"..", inner), (b"100644", b"../outside", blob),
+                                   (b"40000", b".", empty), (b"40000", b".git", empty)):
+            with self.subTest(name):
+                tree = self.write_object(repo, b"tree", mode + b" " + name + b"\0" + bytes.fromhex(wanted))
+                self.assertEqual(self.json("holds", repo, self.commit_of(repo, tree)),
+                                 {"holds": False, "differs": name.decode()})
+        tree = self.write_object(repo, b"tree", b"40000 sub\0" + bytes.fromhex(empty))
+        self.assertEqual(self.json("holds", repo, self.commit_of(repo, tree))["holds"], True, "the control")
+
+    def test_an_id_that_names_no_commit(self):
+        repo = self.full()
+        self.refused(repo, "1" * 40, "git gives no object")
+        self.refused(repo, self.git(repo, "rev-parse", "HEAD^{tree}").strip(), "does not hold what its id says")
+        for name in ("HEAD", self.head(repo)[:12], self.head(repo).upper()):
+            self.refused(repo, name, "not a full commit id")
+
+    def test_the_whole_comparison_has_the_limit(self):
+        repo = self.full()
+        loader = importlib.machinery.SourceFileLoader("repo_read", TOOL)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("repo_read", loader))
+        loader.exec_module(mod)
+        asked = mock.Mock(id=self.head(repo))
+        with mock.patch.dict(os.environ, self.env, clear=True), mod.Reader(repo, 60) as reader:
+            self.assertEqual(mod.ask_holds(reader, asked)["holds"], True)
+            clock = mock.Mock(monotonic=mock.Mock(side_effect=[0.0] + [61.0] * 50))
+            with mock.patch.object(mod, "time", clock), self.assertRaises(mod.Slow):
+                mod.ask_holds(reader, asked)
 
 
 class Signals(Fixture):

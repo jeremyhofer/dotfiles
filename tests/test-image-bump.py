@@ -2434,7 +2434,7 @@ def deployed_env(**extra):
 
 def deployed_python3():
     py = shutil.which("python3", path=deployed_env()["PATH"])
-    assert py, "no python3 on the deployed PATH: the tool's shebang (#!/usr/bin/env python3) cannot run"
+    assert py, "no python3 on the deployed PATH: these tests start the tool with it"
     return py
 
 
@@ -2444,19 +2444,19 @@ def run_process(argv, env=None, cwd=None):
     return Result(p.returncode, p.stdout, p.stderr)
 
 
-def test_contract_the_shebang_is_env_python3():
-    assert TOOL.read_text().splitlines()[0] == "#!/usr/bin/env python3", "the shebang finds python3 on PATH"
+def test_contract_the_shebang_is_the_fixed_python():
+    assert TOOL.read_text().splitlines()[0] == "#!/usr/bin/python3 -I", "no PATH chooses the interpreter"
     assert os.access(TOOL, os.X_OK), "the tool file is executable"
 
 
-def test_contract_loads_and_runs_on_the_deployed_python3(work):
-    py = deployed_python3()
+def test_contract_loads_and_runs_on_the_systems_python3(work):
+    py = "/usr/bin/python3"   # what the tool's first line names
     version = subprocess.run([py, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
                              capture_output=True, text=True).stdout.strip()
     write_service(work / "root", "good", descriptor_text())
-    # Executed directly, so the kernel reads the shebang and env finds python3 on the deployed PATH.
+    # Executed directly, so the kernel reads the shebang.
     r = run_process([TOOL, "validate", "good", "--root", work / "root"])
-    expect(r, 0, label="loads on the deployed python3 (%s, Python %s)" % (py, version))
+    expect(r, 0, label="loads on the system's python3 (%s, Python %s)" % (py, version))
     assert r.out == "ok good\n", r
 
 
@@ -2780,7 +2780,7 @@ MUTANTS = [
     ("contract-exit-status", "main's status never reaches the exit status",
      "    sys.exit(main())", "    main()", "test_contract_exit_statuses[refused-4]"),
     ("contract-shebang", "the shebang names an interpreter other than python3",
-     "#!/usr/bin/env python3\n", "#!/usr/bin/env python\n", "test_contract_the_shebang_is_env_python3"),
+     "#!/usr/bin/python3 -I\n", "#!/usr/bin/python -I\n", "test_contract_the_shebang_is_the_fixed_python"),
     ("contract-path-lookup", "external programs are not looked up on PATH",
      "        proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n"
      "    except OSError as exc:\n        raise EnvError(\"cannot run %s: %s\" % (argv[0], exc.strerror))\n"

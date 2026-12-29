@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """fleet-readout -- the fixed format of the readouts Jeremy asks for: week, usage, fleet, closure.
 
 WHY IT EXISTS. The same four readouts are asked for again and again, and each time the shape

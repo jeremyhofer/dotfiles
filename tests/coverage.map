@@ -135,6 +135,14 @@ slow test-seam-probe-deny-missing.py
 slow test-fleet-canonicals-update-order.py test-fleet-canonicals-place.sh
 slow test-layer-repair.py test-settings-shapes.py test-nested-data-cli.py
 slow test-first-seats.py test-fleet-wait.py
+# overlay-checks: 106 s at 4 workers on the workstation, beside other seats' suites (2026-12-27); not measured
+# alone, so `nightly` may print that it measured fast. Nearly every case runs the doctor, with a real merge.
+# Not critical: a failure stops no commit, launch or apply, and it runs in post-apply.
+slow test-overlay-checks.py
+# apply-status: 105 s on the workstation beside other seats' work (2026-12-28, a load of 13 to 19); not measured
+# alone, so `nightly` may print that it measured fast. Nearly every case runs the tool, which asks repo-read,
+# and an apply's two marks each hash the files of a checkout. Critical, see below.
+slow test-apply-status.py
 
 # --- the apply's critical suites: these slow suites stay in pre-apply ------------------------------
 # Decided 2026-12-01: fast and mission-critical suites stay in pre; the other slow suites are
@@ -149,6 +157,9 @@ critical test-hook-doctor.sh
 # stops a seat's launch or its handoff. A fault in the others stops an apply, or lets a broken one through.
 critical test-fleet-canonicals-update-order.py test-fleet-canonicals-place.sh
 critical test-layer-repair.py test-settings-shapes.py test-nested-data-cli.py
+# Declared slow on 2026-12-28, and kept before the apply: both of an apply's hooks run the tool, so a hang in it
+# holds every apply, and a wrong id lets the nightly run take code that was not applied.
+critical test-apply-status.py
 
 # Each asks for the reason its own header gives. Only the first three get the caller's HOME.
 # The two mise suites judge this machine's own mise setup, found from HOME, XDG_CONFIG_HOME and
@@ -169,7 +180,7 @@ env test-zshrc-omz-cache.py     ZSHRC_SUITE_OMZ_FILE
 
 # --- whole-tree checks -------------------------------------------------------------------------
 tree test-shell-parse.sh        setup/** tests/*.sh private_dot_local/bin/**
-tree test-python39-syntax.sh    private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check
+tree test-python39-syntax.sh    private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins
 tree test-portability-lint.sh   private_dot_local/bin/** setup/** tests/*.sh tests/coverage.map tests/fixtures/leak-guard/grep-skips-invalid-utf8 tests/fixtures/fleet-readout/*.svg
 tree test-tooling-inventory.sh  private_dot_local/bin/**
 tree test-repo-hygiene.sh       **
@@ -211,6 +222,7 @@ test-alert-digest.sh                private_dot_local/bin/executable_alert-diges
 test-bing-webmaster.py              private_dot_local/bin/executable_bing-webmaster
 test-cache-denies.py                dot_claude/modify_settings.json.tmpl run_after_create-sandbox-deny-dirs.sh.tmpl dot_zshenv.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-cache-deny-rename.py           dot_claude/modify_settings.json.tmpl
+test-start-rows.py                  dot_claude/modify_settings.json.tmpl dot_config/systemd/user/** private_Library/LaunchAgents/* .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 refs test-cache-deny-rename.py      tools/nx/suites.js
 test-chezmoi-overlay.sh             private_dot_local/bin/executable_chezmoi-overlay dot_zshrc.tmpl
 test-pre-commit-sandbox-sync.py     private_dot_local/bin/executable_pre-commit-sandbox-sync
@@ -281,7 +293,7 @@ test-git-ai-coauthor.sh             private_dot_local/bin/executable_git-ai-coau
 test-commit-msg-lint.py             private_dot_local/bin/executable_commit-msg-lint private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig tests/fixtures/commit-msg-lint/*
 test-git-conflict-markers.py        private_dot_local/bin/executable_git-conflict-markers private_dot_local/bin/executable_hook-launcher dot_gitconfig
 test-git-large-files.py            private_dot_local/bin/executable_git-large-files private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_land dot_gitconfig
-test-git-lockfile-lint.py           private_dot_local/bin/executable_git-lockfile-lint private_dot_local/bin/executable_hook-launcher dot_gitconfig
+test-git-lockfile-lint.py           private_dot_local/bin/executable_git-lockfile-lint private_dot_local/bin/executable_hook-launcher dot_gitconfig package.json package-lock.json
 test-git-secret-scan.sh             private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
 test-git-secret-scan-scope.py       private_dot_local/bin/executable_git-secret-scan private_dot_local/share/git-secret-scan/executable_merge-filter private_dot_local/share/git-secret-scan/executable_rule-allowances private_dot_local/bin/executable_hook-launcher dot_config/gitleaks/floor.toml dot_gitconfig
 test-git-snapshot.sh                private_dot_local/bin/executable_git-snapshot private_dot_local/bin/executable_repo-read
@@ -295,7 +307,8 @@ test-hook-doctor.sh                 private_dot_local/bin/executable_leak-guard 
 test-hook-doctor.sh                 private_dot_local/bin/executable_git-secret-scan dot_config/gitleaks/floor.toml
 test-hook-doctor.sh                 private_dot_local/bin/executable_git-large-files private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_git-lockfile-lint dot_gitconfig
 test-hook-doctor-chpwd.sh           .chezmoitemplates/zshrc.guard-check
-test-hook-launcher.py               private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_us-spelling-lint dot_gitconfig mise.toml dot_config/mise/conf.d/20-sops.toml
+test-hook-launcher.py               private_dot_local/bin/executable_hook-launcher dot_gitconfig
+tree test-hook-launcher.py      private_dot_local/bin/** private_dot_local/share/git-secret-scan/**
 test-image-bump.py                  private_dot_local/bin/executable_image-bump
 test-install-claude-plugins.sh      private_dot_local/bin/executable_install-claude-plugins
 test-install-test-gate.sh           private_dot_local/bin/executable_install-test-gate
@@ -367,7 +380,7 @@ test-spell-capture.sh               private_dot_local/bin/executable_spell-captu
 test-ui-shot.sh                     private_dot_local/bin/executable_ui-shot private_dot_local/share/ui-shot/capture.cjs package.json
 test-typo-lint.py                   private_dot_local/bin/executable_typo-lint private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
 test-git-toolchain-floor.py         private_dot_local/bin/executable_git-toolchain-floor private_dot_local/bin/executable_hook-launcher private_dot_local/bin/executable_fleet-decl dot_gitconfig
-test-python39-lint.py               private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check
+test-python39-lint.py               private_dot_local/bin/** tests/apply-suites.py tests/seed-uv-cache.py tests/small_env.py setup/overlay-doctor setup/skill-page-check setup/external-pins
 test-us-spelling-lint.sh            private_dot_local/bin/executable_us-spelling-lint private_dot_local/bin/executable_fleet-decl
 test-bootstrap-mac.py               bootstrap-mac.sh
 test-wt-bootstrap.sh                private_dot_local/bin/executable_wt-bootstrap
@@ -395,10 +408,12 @@ test-adopt-audit.sh                 setup/adopt-audit
 test-layer-repair.py                run_once_before_deploy-layer-fragment.sh.tmpl run_once_after_setup-overlay.sh.tmpl dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** private_dot_local/bin/executable_chezmoi-overlay private_dot_local/bin/executable_apply-status private_dot_local/bin/executable_repo-read private_dot_local/bin/executable_fleet-decl setup/chezmoi-safe-apply setup/adopt-audit tests/apply-suites.py tests/pre-apply.sh tests/post-apply.sh tests/small_env.py tests/seed-uv-cache.py overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example overlay-skeleton/README.md README.md docs/reference/private-layer.md docs/reference/starting-an-organization.md docs/reference/architecture.md dot_claude/skills/dotfiles-update/SKILL.md setup/README.md
 test-brew-inventory.sh              setup/brew-inventory
 test-check-required-brew-tools.sh   setup/check-required-brew-tools
+test-external-pins.py               setup/external-pins .chezmoiexternal.toml.tmpl .chezmoidata.yaml run_after_check-external-pins.sh.tmpl CHANGELOG.md docs/reference/private-layer.md dot_claude/skills/dotfiles-update/SKILL.md
 test-overlay-doctor.sh              setup/overlay-doctor setup/skill-page-check overlay-skeleton/dot_gitignore_global.example private_dot_local/bin/executable_fleet-decl
 test-preserve-claude-md.sh          setup/preserve-claude-md
 test-publish-check.sh               setup/publish-check .chezmoiignore
 test-publish-pre-push.sh           .githooks/pre-push setup/publish-check
+test-overlay-checks.py              setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies setup/scaffold-overlay overlay-skeleton/** private_dot_local/bin/executable_fleet-decl private_dot_local/bin/executable_leak-guard private_dot_local/bin/executable_sandbox-lock dot_claude/modify_settings.json.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/apply-suites.py tests/source_copy.py
 test-scaffold-overlay.sh            setup/scaffold-overlay overlay-skeleton/**
 
 # --- deployed configuration with a suite ---------------------------------------------------------
@@ -432,8 +447,8 @@ tree test-chezmoiremove.py          **
 
 # It applies a clone of the whole checkout, so every path can change its verdict; the lines name what it
 # reads by its own path.
-test-scratch-apply.py               .chezmoiexternal.toml.tmpl .chezmoidata.yaml run_onchange_after_verify-skill-externals.sh.tmpl
-test-scratch-apply.py               overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check private_dot_local/bin/executable_fleet-decl
+test-scratch-apply.py               .chezmoiexternal.toml.tmpl .chezmoidata.yaml setup/external-pins run_onchange_after_verify-skill-externals.sh.tmpl
+test-scratch-apply.py               overlay-skeleton/** setup/scaffold-overlay setup/overlay-doctor setup/skill-page-check setup/login-places setup/outside-denies private_dot_local/bin/executable_fleet-decl
 tree test-scratch-apply.py          **
 test-start-file.py                  .chezmoitemplates/claude-start-file.md dot_claude/CLAUDE.md.tmpl .chezmoi.toml.tmpl .chezmoidata.yaml .chezmoidata/* .chezmoitemplates/** tests/source_copy.py
 test-source-copy.py                 tests/source_copy.py tests/git-isolated.gitconfig private_dot_local/bin/executable_land tools/nx/suites.js

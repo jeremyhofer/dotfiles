@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """fleet-canonicals -- status, bring-up and deduplication for the long-lived named session fleet.
 
 This file is the whole tool, apart from the request queue. It was a bash script, ported to this file
@@ -34,8 +34,10 @@ refused both ways, because the sandbox binds Bash only and the Edit and Write to
 rule: sandbox.filesystem.denyWrite and permissions.deny `Edit(//abs/path/**)`. Claude Code merges lists
 across settings scopes, so only a deny subtracts, and a deny beats every allow. The repository that
 holds the seat's own launch directory is never refused, since a coordinating seat may start in another
-seat's repository. In each repository a seat writes, .git/hooks and .git/config are refused both ways
-(the launch directory's repository too, when the record lists it).
+seat's repository. In each repository a seat writes, and in a repository another seat may write that holds
+this seat's launch directory, .git/hooks and .git/config are refused both ways. The file tools are also refused the
+files from which Claude Code starts programs (START_FILES), in each repository a seat writes, in its launch
+directory and in the repository that holds it.
 A path missing on this machine is in no sandbox list, which would make a placeholder for it, and stays in
 the Edit denies. So does one on a network mount: the sandbox looks up every path in its lists before each
 command, and a server that is away would hold up every seat. Commands can't write it either way, since no
@@ -5887,13 +5889,13 @@ def prepare_context(name: str):
 
 # ---- the lines a seat loads: its role's text, filled in from the fleet record ----
 # THE TEXT is a data file, seat-lines.md, deployed beside this tool's other shared data (FLEET_SEAT_LINES
-# names another): `@@ <role>` starts each role's lines 1 to 4 (the director's whole text), `@@ shared` is
-# lines 5 to 7 that every role but the director adds. Each `<...>` in it is filled from the fleet record,
+# names another): `@@ <role>` starts each role's lines 1 to 4 (the whole text of the director and of the
+# assistant, whose lines 5 to 7 are its own), `@@ shared` is lines 5 to 7 that every other role adds. Each `<...>` in it is filled from the fleet record,
 # and a launch is refused rather than start a seat whose text still holds one. THE RULE FOR WHEN IT
 # APPLIES: a record in which no seat has a canonicalRole behaves as it always did; in a record where any
 # seat has one, every seat needs one (`independent` is the role of a seat that loads none of these lines).
 
-SEAT_ROLES = ("director", "program-manager", "project", "builder", "independent")
+SEAT_ROLES = ("director", "program-manager", "project", "builder", "assistant", "independent")
 
 
 def seat_lines_file() -> str:
@@ -5996,9 +5998,10 @@ def fill_seat_lines(name: str, role: str, tab):
     tpl, why = seat_lines_template()
     if why:
         return None, why
-    if role not in tpl or (role != "director" and "shared" not in tpl):
+    standalone = role in ("director", "assistant")
+    if role not in tpl or (not standalone and "shared" not in tpl):
         return None, "the seat lines text %s has no section for the %s role" % (seat_lines_file(), role)
-    text = tpl[role] if role == "director" else tpl[role] + "\n" + tpl["shared"]
+    text = tpl[role] if standalone else tpl[role] + "\n" + tpl["shared"]
     subs = [("`<seat>`", "`%s`" % name)]
     directors = sorted(s for s, r in tab.role.items() if r == "director")
     if len(directors) != 1:
@@ -6023,6 +6026,8 @@ def fill_seat_lines(name: str, role: str, tab):
             return None, seat_lines_refusal(name, "canonicalWrites", "is not declared in the fleet record, and its %s lines need it" % role)
         subs.append(("`<its repositories>`", and_list(["`%s`" % w for w in writes])))
         manager = tab.manager.get(name)
+        if role == "assistant" and manager is not None:
+            return None, seat_lines_refusal(name, "canonicalManager", "is declared, and an assistant seat is not managed")
         if manager is not None and manager not in tab.project:
             return None, seat_lines_refusal(name, "canonicalManager", "names %s, which is not a seat of the fleet record" % manager)
         if role == "builder" and manager is None:
@@ -6030,7 +6035,7 @@ def fill_seat_lines(name: str, role: str, tab):
         subs += [("`<Jeremy and the director, or those two and the program manager>`",
                   "Jeremy, the director and `%s`" % manager if manager else "Jeremy and the director"),
                  ("`<the director, or the program manager>`", "`%s`" % manager if manager else "the director")]
-        if role in ("project", "builder"):
+        if role in ("project", "builder", "assistant"):
             data, why = seat_items(name, "canonicalData")
             if why:
                 return None, why
@@ -6046,7 +6051,7 @@ def fill_seat_lines(name: str, role: str, tab):
                 return None, seat_lines_refusal(name, "canonicalManager", "is named by no builder seat, and the program "
                                                 "manager lines need one to name")
             subs.append(("`<its builder seats>`", and_list(["`%s`" % b for b in builders])))
-        if role == "project":
+        if role in ("project", "assistant"):
             subs.append(("`<project>`", "`%s`" % tab.project[name]))
         if role == "builder":
             subs.append(("`<program manager>`", "`%s`" % manager))
@@ -6873,6 +6878,11 @@ def edit_rule(path: str, tree: bool = True) -> str:
     return "Edit(/%s%s)" % (path, "/**" if tree else "")
 
 
+# The files of a folder from which Claude Code starts programs outside the sandbox when a session starts
+# there: hooks and `env` in the two settings files, tool servers in the third.
+START_FILES = (".claude/settings.json", ".claude/settings.local.json", ".mcp.json")
+
+
 def project_dir(rel: str) -> str:
     """A project's `path` as a directory on this machine: absolute as written, ~/ under HOME, else under
     the devel root."""
@@ -6930,11 +6940,14 @@ def reach_plan(name: str):
     """(plan, None) or (None, why): what the record adds to seat NAME's launch settings. The plan's lists:
     allowWrite and directories (each written repository and data folder that exists here, except the
     launch directory, which needs no entry), denyWrite (what the sandbox refuses: every folder the record
-    gives to another seat, and .git/hooks and .git/config of each written repository, where they exist,
+    gives to another seat, and .git/hooks and .git/config of each written repository and of another seat's
+    repository that holds the launch directory, where they exist,
     because a sandbox makes a placeholder for a path that does not, and off a network mount), editDeny (the same refusals for the
-    file tools, kept for a path that does not exist here). WHY maps each value to the record's reason and
+    file tools, kept for a path that does not exist here, and START_FILES of each written repository, of
+    the launch directory and of the repository that holds it, where making the file is the risk). WHY maps each value to the record's reason and
     NOTES says what was left out on purpose. The one repository never refused is the one that holds the
-    seat's own launch directory, because a coordinating seat may start in another seat's repository.
+    seat's own launch directory, because a coordinating seat may start in another seat's repository; only
+    its .git/hooks and .git/config are refused.
     The launch is refused when a refusal would close a folder the seat itself may write, or its own
     launch directory. An unreadable record refuses the launch."""
     claims, why = record_claims()
@@ -6955,11 +6968,26 @@ def reach_plan(name: str):
             return None, ("%s %s is claimed by more than one seat (%s) in the fleet record"
                           % (c["kind"], c["path"], ", ".join(sorted(set(c["owners"])))))
     refused, mounts = [], network_mounts()
+
+    def refuse_git_settings(repo, why):
+        """.git/hooks and .git/config of REPO: the Edit deny always, denyWrite only where the path exists."""
+        for rel, tree in ((".git/hooks", True), (".git/config", False)):
+            g = "%s/%s" % (repo, rel)
+            rule = edit_rule(g, tree)
+            plan["editDeny"].append(rule)
+            plan["why"][rule] = why
+            if os.path.lexists(g):
+                plan["denyWrite"].append(g)
+                plan["why"][g] = why
+
+    starts = [launch, launch_repo_root(launch) or launch]
     for c in others:
         who = ", ".join(sorted(set(c["owners"])))
         if c["kind"] == "repository" and path_inside(launch, c["path"]):
             plan["notes"].append("not refused: %s, a repository that %s may write, holds this seat's launch directory"
                                  % (c["path"], who))
+            starts.append(c["path"])
+            refuse_git_settings(c["path"], "record: git settings of the repository it starts in, of %s" % who)
         else:
             refused.append(c)
     for r in refused:
@@ -6981,14 +7009,12 @@ def reach_plan(name: str):
             plan["directories"].append(p)
             plan["why"][p] = "record: %s" % m["label"]
         if m["kind"] == "repository":
-            for rel, tree in ((".git/hooks", True), (".git/config", False)):
-                g = "%s/%s" % (p, rel)
-                rule = edit_rule(g, tree)
-                plan["editDeny"].append(rule)
-                plan["why"][rule] = "record: git settings of a repository it writes"
-                if os.path.lexists(g):
-                    plan["denyWrite"].append(g)
-                    plan["why"][g] = "record: git settings of a repository it writes"
+            starts.append(p)
+            refuse_git_settings(p, "record: git settings of a repository it writes")
+    # No denyWrite entry: Claude Code adds an Edit deny to the sandbox's list itself.
+    for rule in [edit_rule("%s/%s" % (d, f), tree=False) for d in starts for f in START_FILES]:
+        plan["editDeny"].append(rule)
+        plan["why"][rule] = "record: a file Claude Code starts programs from"
     for r in refused:
         rule = edit_rule(r["path"])
         plan["editDeny"].append(rule)

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """fleet-stop -- the record of the holds, and of the stops a tool can obey, for every seat to read.
 
 A stop keeps every seat away from what it names: a repository, a tool, or everything. A hold is a

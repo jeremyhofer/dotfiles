@@ -15,10 +15,14 @@
                                                DOTFILES_LAND_MACOS_JOB names, if any, then both tiers,
                                                cached, without the mutant tests: the landing gate
                                                (`land.gate`)
+    python3 tests/apply-suites.py recheck      the changelog check, then the suites whose verdict depends
+                                               on Git's history, uncached: what `land` runs at a merge
+                                               whose pass was made on another commit (`land.recheck`)
     python3 tests/apply-suites.py nightly      every suite uncached with the mutant tests, then the
                                                input audit of every suite (Linux only), in a fresh
-                                               clone of main (the user timer dotfiles-nightly-audit,
-                                               or the LaunchAgent local.dotfiles.nightly-audit)
+                                               clone of the commit last applied on this machine (the
+                                               user timer dotfiles-nightly-audit, or the LaunchAgent
+                                               local.dotfiles.nightly-audit)
     python3 tests/apply-suites.py nightly-ended
                                                the alert for a nightly run that did not report
                                                itself (the unit's ExecStopPost= runs it)
@@ -50,7 +54,11 @@ hook install-test-gate writes runs `check` under git-staged-run, so it judges wh
 setup/publish-check runs `check --all`. Set the landing gate once per clone, from a terminal:
 `git config land.gate 'python3 tests/apply-suites.py land'`; `land check` then runs `land`. Name the
 publish remote too (`git config dotfiles.publishRemote <name>`) and fetch it once, or the gate's
-changelog check refuses. A machine whose private layer supplies a macOS job names it in the same
+changelog check refuses. Set the recheck beside the gate:
+`git config land.recheck 'python3 tests/apply-suites.py recheck'`. A pass is kept by tree, so it
+outlives a reworded commit; `land` then runs `recheck` before it merges. It runs the changelog
+check as `land` does (it judges each commit), then the suites Nx tags
+`judges:history` (those tools/nx/suites.js marks `byHistory`), and fails when Nx names none. A machine whose private layer supplies a macOS job names it in the same
 line, `git config land.gate 'DOTFILES_LAND_MACOS_JOB=<command> python3 tests/apply-suites.py land'`
 (LAND'S JOB ON ANOTHER SYSTEM, below).
 
@@ -69,7 +77,7 @@ declared critical `apply:post`. `pre` runs everything else, cached, before chezm
 run-many -t test --exclude=tag:apply:post`, the fast tier and the critical slow suites. `post` runs
 the `apply:post` suites, uncached, after the deploy (`--projects=tag:apply:post --skip-nx-cache`),
 blocking nothing: a failure there is found after the deploy (post-FAIL, which alerts) instead of
-refusing it. Every suite still runs uncached every night (`nightly`).
+refusing it. Every suite of the commit last applied still runs uncached every night (`nightly`).
 
 THE COMMIT RUNS ITS FILES' SUITES. With staged changes, `check` runs only the fast-tier suites that
 tests/coverage.map assigns to the paths the commit changes: `nx run-many -t test --projects=<those>
@@ -230,7 +238,7 @@ failure and passes through Nx's output as it goes. It does not run the uncached 
 tests (test-image-bump.py and test-fleet-canonicals-requests.py deselect them unless
 RUN_MUTANTS=1) or the input audit (verify-task-io): those moved to `nightly`, so a fault only they
 would show (a suite that reads a file it does not declare and replays a stale pass, a weakened
-mutant test) surfaces in the next nightly alert instead of at the landing. `land` runs on any
+mutant test) surfaces in the nightly alert after its apply instead of at the landing. `land` runs on any
 system and needs no inotifywait: only the nightly audit traces file access.
 
 LAND'S CHANGELOG CHECK. Before the macOS job and any suite, `land` runs `sh setup/publish-check
@@ -253,10 +261,36 @@ non-zero, or exits 0 having printed no run id. Unset or empty, `land` says so in
 this machine's suites only. This base names no CI system: the command is the private layer's, and
 whether a machine sets it is that machine's configuration, never a test of which machine it is.
 
-NIGHTLY: THE FULL PROOF, OFF THE LANDING PATH. `nightly` deletes and re-clones
-${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nightly-audit from this checkout's integration branch
-(no hooks run). It runs that clone's code outside every sandbox, so the clone is not under ~/.cache,
-which sessions write; the base grants no session the state folder, and `sandbox-grants check` reports
+NIGHTLY: THE FULL PROOF, OFF THE LANDING PATH. `nightly` deletes and re-makes
+${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nightly-audit, a clone of this checkout at the commit
+that was last applied on this machine. The run has no sandbox, so it takes no code that has not run
+here already: what landed since waits for its apply, and after a later apply that broke off the run still
+takes the commit of the last whole one. `apply-status applied` gives the commit, from the
+ledger's last `deployed` line of the base from this checkout, by its full id, which the ledger keeps
+only for an apply whose files on disk were that commit's (the tool's header, THE FULL ID). A `targeted`,
+`dry-run` or `by-hand` line never counts, and no branch, which a push can move, picks the commit. With
+no such line, one that is `-dirty` or `unknown`, one with no full id, or a commit that the checkout does
+not hold, the run fails and alerts with that reason, tests nothing, and never takes the integration
+branch instead. The result lines and every alert about a tested commit name it by its first 12 digits,
+with how many commits the integration branch is ahead of it, and nightly-audit.last ends with its full id.
+The clone holds that commit and its ancestors, nothing else. It is an empty repository and a fetch of
+the id. The fetch asks a second one, <clone>.lender, which only borrows the checkout's objects
+(nightly_lender) and is removed as soon as the clone is made. So nothing else that a session can write in
+the checkout's .git has a say: not its config, a graft, a replace ref or a commit-graph. A checkout with a shallow
+history ends the run, since the commit's ancestors are not there. git hashes each object that arrives,
+so one that does not match its name ends the run too. None of these commands reads the global or system
+git configuration, so no hook or filter one of them names runs, and core.hooksPath keeps hook
+files from running. The run ends with that reason where git is older than 2.45, since an older git can
+ignore one of two guards without a word: GIT_CONFIG_GLOBAL, which 2.32 added, and GIT_NO_LAZY_FETCH, which
+2.45.0 added. Some later maintenance releases of older versions know the second one too (2.44.1 does), and
+are refused with the rest. The other options are older, by the manual of each release: `init
+--object-format` is in 2.27's, `init --initial-branch` came with 2.28 and `rev-parse --path-format` with
+2.31.
+The fetch copies objects as from a remote (what `clone --no-local` does): the clone
+shares no object file with the checkout, so nothing written in it can corrupt the checkout's history,
+and it holds no unlanded commit. It runs that clone's code outside
+every sandbox, so the clone is not under ~/.cache, which sessions write; the base grants no session
+the state folder, and `sandbox-grants check` reports
 a grant over the clone. A clone still at its old place, ~/.cache/dotfiles/nightly-audit, is removed
 first. It then runs that clone's own copy of this script as `audit`: install what package-lock.json
 names (`npm ci`), seed uv's cache, then two steps, both run even when the first fails:
@@ -292,28 +326,41 @@ appended to the status line and the alert, `waited <n> for an idle machine`, `ra
 not as the suites' own time; the slow declaration is still held against it. A hook that cannot tell
 never holds the run. Without the hook `nightly` starts at once and notes nothing. This base names no
 CI system: what counts as busy is the private layer's.
-What it tests is the branch as landed, which no session, worktree or apply touches. It blocks nothing.
+What it tests is the commit as applied, which no session, worktree or landing touches. It blocks nothing.
 WHAT STARTS IT. The timer and the LaunchAgent start an INSTALLED copy of this script,
 ~/.local/libexec/dotfiles/apply-suites.py, which `chezmoi apply` writes from this file
 (private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl) and which sits outside the
 checkout, where a session writes freely. The unit names the checkout to clone in
-DOTFILES_NIGHTLY_SOURCE (the chezmoi source directory); `nightly` clones its integration branch and
-runs the CLONE's `audit`, so the suites and the audit run as landed. Started from a checkout with the
-variable unset, the checkout is the source, as before. What still runs from content a session can
-write: the suites and the audit, which are the branch as landed (a session can land a commit
-through `land`, and the nightly exists to catch that); the checkout's git configuration (the
-integration branch name); and the machine's own alert and nightly-busy hooks under ~/.config/dotfiles.
+DOTFILES_NIGHTLY_SOURCE (the chezmoi source directory); `nightly` clones the commit last applied from it
+and runs the CLONE's `audit`, so the suites and the audit run as applied. The installed copy reads the
+ledger through the installed apply-status. Started from a checkout with the
+variable unset, the checkout is the source, as before.
+WHAT A SESSION CAN STILL CHOOSE. The run asks the checkout through one function (ask_source), so that a
+git there starts no program that a config names, and gives each question 60 s. That limit ends git alone:
+a program that git had started, if a guard failed, would outlive it. A session can still
+choose: the integration branch's tip and its name (land.branch, taken only as a plain branch name),
+which set the count in the result and the clone's branch name; the folder that the checkout's git files
+and objects are read from (.git/commondir), where a missing or a changed object ends the run; a file
+among the objects that never answers, which holds the clone's fetch until the Linux unit's limit (a Mac
+has none); a file of git's that never ends (a link to /dev/zero), which git reads into memory, so that it
+can fill the machine's memory before the 60 s are over; and the machine's own alert and nightly-busy
+hooks under ~/.config/dotfiles. The code of the
+suites and the audit is the applied commit's. What that code loads from outside the clone is not: the
+run uses the user's uv cache, which a sandboxed session can write, so a package planted there would
+run. The ledger names the commit, so whoever can write the ledger can pick another one that the checkout
+holds: no grant of the base lets a sandboxed command write it, and the base's settings deny it to the
+file tools (Edit, Write). A command outside a sandbox can write it.
 Every outcome but a pass (a failed suite, a gap, an untrusted measurement, a missing tool, a failed
 clone or install) calls the alert
 hook, waiting for it, since systemd stops a service's every process when its main one exits; the
 alert names where the run's output is (the unit's journal, or the agent's log on a Mac). The result
 is one line in ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/nightly-audit.last (time, `pass` or
-`FAIL`, the commit or the cause).
-NO SILENT END. The line reads `started` with the commit from before the first work until the run has
-a result. Beside it, nightly-audit.suites holds the suites' own result (time, `pass` or `FAIL`, the
-commit), written as soon as the uncached run ends: it is the exit of that run alone, without the
-`slow` declaration or the input audit, and keeps its last value until the next such end, so read its
-commit and time.
+`FAIL`, the commit with how far the integration branch is ahead of it, or the cause).
+NO SILENT END. The line reads `started` from before the run looks for its commit, and names the commit
+from when it is known, until the run has a result. Beside it, nightly-audit.suites holds the suites' own
+result: `none` from the run's start, then, as soon as the uncached run ends, `pass` or `FAIL` with the
+time and the commit. It is the exit of that run alone, without the `slow` declaration or the input
+audit. A night that tested nothing, or ended before its suites did, leaves `none`.
   The unit's ExecStopPost= runs `nightly-ended` after every end: a pass, a failure, the limit at
   TimeoutStartSec (4 h 30 min), a kill, a crash, a failed start. systemd ends the processes itself.
   nightly-audit.mark holds the unit's INVOCATION_ID and how far that run got in reporting. After a
@@ -366,7 +413,8 @@ POST: THE SLOW SUITES PRE LEFT, UNCACHED, IN THE BACKGROUND. `post` returns at o
 hook's output pipes as well as its exit. That run is `nx run-many -t test --skip-nx-cache
 --projects=tag:apply:post`: it trusts no recorded pass. The fast tier and the critical suites are not
 run again uncached here; on a machine that never lands a change itself, they are judged by its own
-cache in `pre`, and every suite runs uncached in the workstation's `nightly`. A machine leaves suites
+cache in `pre`, and every suite of the commit last applied on the workstation runs uncached in its
+`nightly`. A machine leaves suites
 out of its post by listing their names under `postApplySkip` in its own chezmoi config's [data]
 (read from CHEZMOI_CONFIG_FILE, which chezmoi passes its hooks, else the default path): a value the
 machine sets, never a test of which machine it is. One run at a
@@ -426,6 +474,7 @@ KEEP_PROFILES = 30   # dated copies of each mode's profile, under the state dire
 SLOW_SECONDS = 60   # a suite over this on the workstation is declared `slow` in tests/coverage.map
 SLOW_TAG = "tier:slow"   # the Nx tag tools/nx/suites.js gives each declared suite
 SLOW_EXCLUDE = "--exclude=tag:" + SLOW_TAG   # run-many without the slow tier: the commit hook's run
+HISTORY_TAG = "judges:history"   # the Nx tag of the suites whose verdict depends on Git's history
 POST_TAG = "apply:post"   # the slow suites not declared critical in tests/coverage.map
 PRE_EXCLUDE = "--exclude=tag:" + POST_TAG   # pre-apply: the fast tier and the critical slow suites
 POST_ONLY = "--projects=tag:" + POST_TAG    # post-apply: the slow suites pre left to it
@@ -1275,6 +1324,34 @@ def run_named(names: list) -> int:
         say("suites", f"{e}.")
         return 1
     return rc
+
+
+def recheck() -> int:
+    """`recheck`, what `land` runs for `land.recheck`: what `land` judges that reads history. That is
+    the changelog check, then the suites tagged HISTORY_TAG, uncached. 1 when one fails, or when Nx
+    cannot name them, since a pass with nothing run would let the merge through.
+
+    The rest of `land` stays out. A few of its cached suites read fixed old commits or `origin/main`,
+    and a reword of the branch changes neither, so their answer stays. The macOS job runs those suites on another system, where history reads the same."""
+    env = hook_env()
+    try:
+        prefix, node, env = select_node(env)
+        require_install(prefix)
+        if not changelog_step(env, "recheck"):
+            return 1
+        projects = tagged_projects(prefix, env, HISTORY_TAG)
+        if not projects:
+            say("recheck", f"Nx names no suite tagged {HISTORY_TAG}, so nothing ran.")
+            return 1
+        names = ",".join(projects)
+        say("recheck", f"running {names} through Nx ({node}), uncached...")
+        sys.stdout.flush()
+        rc = run_nx(prefix, env, ["--projects=" + names, "--skip-nx-cache"], sys.stdout, "recheck",
+                    job="recheck")
+    except Refused as e:
+        say("recheck", f"{e}.")
+        return 1
+    return 1 if rc else 0
 
 
 def open_log(tag: str):
@@ -2301,7 +2378,17 @@ def macos_job(env: dict) -> int:
     return 0
 
 
-def changelog_check(env: dict) -> int:
+def changelog_step(env: dict, tag: str) -> bool:
+    """`land`'s and `recheck`'s changelog check, which judges each commit of the range: False when it
+    refuses. A job testing for a landing elsewhere (SUITE_SESSION_VAR) skips it."""
+    if env.get(SUITE_SESSION_VAR):
+        say(tag, f"changelog check skipped ({SUITE_SESSION_VAR} set): the machine that lands"
+            " runs it.")
+        return True
+    return changelog_check(env, tag) == 0
+
+
+def changelog_check(env: dict, tag: str) -> int:
     """`publish-check --changelog-only` on this tree; 0 when it passes or the tree has no
     publish-check."""
     tool = SRC / "setup" / "publish-check"
@@ -2310,7 +2397,7 @@ def changelog_check(env: dict) -> int:
     sys.stdout.flush()
     if subprocess.run(["sh", str(tool), "--changelog-only"], cwd=SRC, env=env).returncode == 0:
         return 0
-    say("land", "publish-check's changelog check did not pass (its lines above); no suite ran.")
+    say(tag, "publish-check's changelog check did not pass (its lines above); no suite ran.")
     return 1
 
 
@@ -2326,10 +2413,7 @@ def land() -> int:
     except Refused as e:
         say("land", f"{e}.")
         return 1
-    if env.get(SUITE_SESSION_VAR):
-        say("land", f"changelog check skipped ({SUITE_SESSION_VAR} set): the machine that lands"
-            " runs it.")
-    elif changelog_check(env) != 0:
+    if not changelog_step(env, "land"):
         return 1
     if macos_job(env) != 0:
         return 1
@@ -2407,7 +2491,7 @@ def read_state(name: str) -> str:
 
 def result_line(result: str, detail: str) -> str:
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    return f"{now} {result} {detail}{contention_note()}"
+    return f"{now} {result} {detail}".rstrip() + contention_note()
 
 
 def mark_run(state: str) -> None:
@@ -2419,9 +2503,12 @@ def mark_run(state: str) -> None:
         write_state("nightly-audit.mark", f"{run} {state}")
 
 
-def nightly_status(result: str, detail: str) -> None:
-    """One line in <state dir>/nightly-audit.last: time, result (`started`, `pass` or `FAIL`), detail.
-    Never raises."""
+def nightly_status(result: str, detail: str = "") -> None:
+    """One line in <state dir>/nightly-audit.last: time, result (`started`, `pass` or `FAIL`), detail,
+    and the full id of the commit once the run knows it. Never raises."""
+    full = os.environ.get(COMMIT_VAR, "")
+    if full:
+        detail += f"; commit {full}"
     write_state("nightly-audit.last", result_line(result, detail))
     mark_run({"started": "started", "pass": "done"}.get(result, "unsent"))
 
@@ -2491,11 +2578,17 @@ def nightly_ended() -> int:
             return 0
         what = f"{cause}, and its alert is not confirmed sent; its line: {line}"
     else:
-        head = words[2].rstrip(";") if state and said == "started" and len(words) > 2 else ""
+        # The commit with what nightly_at says after it, and not the full id or a contention note that
+        # follows. A run that ended while it looked for its commit has none.
+        tested = re.match(r"\S+ started ([0-9a-f]{4,64}(?: \([^)]*\))?)", line)
+        at = tested.group(1) if state and tested else ""
+        full = re.search(r"; commit ([0-9a-f]{40,64})\b", line)
+        if at and full:
+            os.environ[COMMIT_VAR] = full.group(1)
         note_file = state_dir() / "nightly-audit.contention"
         if state and os.access(config_dir() / "nightly-busy", os.X_OK):
             os.environ[CONTENTION_VAR] = str(note_file)   # this run's: `nightly` empties it first
-        what = f"{cause}; no result at {head or 'an unknown commit'}"
+        what = f"{cause}; no result at {at or 'an unknown commit'}"
         nightly_status("FAIL", what)
     say("nightly", what)
     if not nightly_alert(what):
@@ -2642,18 +2735,205 @@ class Contention:
 
 
 NIGHTLY_SOURCE_VAR = "DOTFILES_NIGHTLY_SOURCE"   # the checkout `nightly` clones, named by the unit that starts it
+COMMIT_VAR = "DOTFILES_NIGHTLY_COMMIT"           # the full id of the commit tested, for nightly_status
+AHEAD_VAR = "DOTFILES_NIGHTLY_AHEAD"             # how far the branch is ahead of the commit, for the clone's `audit`
+
+
+def nightly_at(commit: str) -> str:
+    """The commit tested, as each result line and alert names it: its first 12 digits, which do not depend
+    on the repository as git's own short id does, with how many commits the integration branch is ahead of
+    it, where `nightly` started this run."""
+    ahead = os.environ.get(AHEAD_VAR, "")
+    return f"{commit[:12]} ({ahead})" if ahead else commit[:12]
+
+
+# GIT_CONFIG_GLOBAL came with git 2.32 and GIT_NO_LAZY_FETCH with 2.45.0 (its environment.h); a git that does
+# not know one of them ignores it without a word.
+GIT_NEEDED = (2, 45)
+
+
+def git_too_old(env: dict) -> str:
+    """"" where git keeps what `nightly` relies on, else why it does not."""
+    said = ask_source(env, Path(os.sep), "version") or "no git that answers"
+    found = re.match(r"git version (\d+)\.(\d+)", said)
+    if found and (int(found.group(1)), int(found.group(2))) >= GIT_NEEDED:
+        return ""
+    return (f"git {GIT_NEEDED[0]}.{GIT_NEEDED[1]} or later is needed, which can leave the user's git"
+            f" configuration out and refuse a lazy fetch; this is {said}")
+
+
+def no_user_config(env: dict) -> dict:
+    """ENV for a git command that reads no configuration but its own repository's."""
+    return dict(env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+
+# A session can write most of the checkout's .git, so a git that reads there must start no program that a
+# config there names: no lazy fetch (GIT_NO_LAZY_FETCH), no transport (an empty GIT_ALLOW_PROTOCOL), no
+# prompt, and no global or system configuration. The first is the one that a lazy fetch cannot get round. The
+# second does not stop a bundle: a lazy fetch reads the local file that fetch.bundleURI names before any
+# transport, and writing the bundle's refs runs a hook from core.hooksPath.
+SOURCE_GUARDS = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0",
+                 "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+SOURCE_SECONDS = 60   # a named pipe where git expects a file would hold it for good
+
+
+class SourceSilent(Exception):
+    """A git question of `nightly` did not end in time."""
+
+
+def ask_source(env: dict, root: Path, *args: str, strip: bool = True) -> str | None:
+    """The stdout of `git ARGS` in ROOT, stripped unless STRIP is false, or None when it cannot run or exits
+    non-zero; raises SourceSilent when it does not end. Every git question of `nightly` that reads what a
+    session can write goes through here."""
+    limit = env_seconds("DOTFILES_NIGHTLY_SOURCE_SECONDS", SOURCE_SECONDS)
+    try:
+        done = subprocess.run(["git", "-C", str(root)] + list(args), env=dict(env, **SOURCE_GUARDS), cwd=os.sep,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              universal_newlines=True, errors="replace", timeout=limit)
+    except OSError:
+        return None
+    except subprocess.TimeoutExpired:
+        raise SourceSilent(f"`git {args[0]}` did not answer within {limit:g} s in {root}")
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip() if strip else done.stdout
+
+
+# A branch name as `nightly` takes it from the checkout's config: stricter than git's own rules, so it holds
+# no revision operator, pattern, space, control character or leading dash, and cannot split a result line.
+# Nor does it end as `git describe` output does, in `-g` and a short id: where no such branch exists, git
+# looks for that commit (get_describe_name in its object-name.c). The g is a small one, and the id has 4 hex
+# digits or more, in either case. Newer versions of git also want `-<number>` before the `-g`; 2.45 does not.
+BRANCH_PART = r"[A-Za-z0-9_][A-Za-z0-9._+-]*"
+DESCRIBE_END = r"-g[0-9A-Fa-f]{4,}"
+
+
+def plain_branch(name: str) -> bool:
+    return (len(name) <= 200 and name != "HEAD" and ".." not in name
+            and re.fullmatch(rf"{BRANCH_PART}(/{BRANCH_PART})*", name) is not None
+            and re.search(rf"{DESCRIBE_END}\Z", name) is None
+            and not any(part.endswith((".", ".lock")) for part in name.split("/")))
+
+
+def object_format(commit: str) -> str:
+    return "--object-format=" + ("sha256" if len(commit) == 64 else "sha1")
+
+
+def nightly_lender(env: dict, source: Path, lender: Path, commit: str) -> str:
+    """Make LENDER a bare repository of this run's own that borrows SOURCE's objects and nothing else; ""
+    or why COMMIT cannot be had from it. A session can write SOURCE's .git. Its config, grafts, replace
+    refs and shallow file are not read from here. The commit-graph and the pack bitmaps lie among the
+    objects and say what a commit's ancestors are, so they are not used."""
+    shutil.rmtree(str(lender), ignore_errors=True)
+    common = ask_source(env, source, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        return f"{source} is no git checkout"
+    try:
+        lender.mkdir(parents=True, mode=0o700)
+        rc = subprocess.run(["git", "init", "--quiet", "--bare", "--template=", object_format(commit), str(lender)],
+                            env=no_user_config(env), stdin=subprocess.DEVNULL).returncode
+        if rc != 0:
+            return f"git init failed (exit {rc})"
+        with open(lender / "config", "a") as f:
+            f.write("[core]\n\tcommitGraph = false\n[pack]\n\tuseBitmaps = false\n")
+        (lender / "objects" / "info" / "alternates").write_text(f"{common}/objects\n")
+    except OSError as e:
+        return f"no repository to clone from ({e})"
+    if ask_source(env, lender, "cat-file", "-t", commit) != "commit":
+        return f"the commit last applied, {commit}, is not in {source}"
+    return ""
+
+
+def applied_commit(env: dict, source: Path) -> tuple:
+    """(the full id of the commit last applied from SOURCE, "") or ("", why there is none), from the
+    ledger, whose tool owns the format: the copy beside this script in a checkout, else the installed
+    one, ~/.local/bin/apply-status from ~/.local/libexec/dotfiles."""
+    tool = LEDGER_TOOL if LEDGER_TOOL.is_file() else HERE.parent.parent / "bin" / "apply-status"
+    try:
+        done = subprocess.run([sys.executable, str(tool), "applied", str(source)], env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True, errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "", f"the last applied commit could not be read ({e})"
+    commit = done.stdout.strip()
+    if done.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        return commit, ""
+    return "", " ".join(done.stderr.split()) or f"{tool} named no commit (exit {done.returncode})"
+
+
+def nightly_clone(env: dict, source: Path, lender: Path, scratch: Path, branch: str, commit: str) -> str:
+    """Make SCRATCH a repository that holds COMMIT, its ancestors and nothing else, checked out as BRANCH
+    with SOURCE as its origin; "" or what failed. `git clone` takes a branch, which would bring the commits
+    after this one, so the commit is fetched by its id. LENDER has no ref, so no tag or branch comes along.
+    No program that the user's or the system's git configuration names runs (a hook it declares, a filter
+    the commit's attributes pick): both are turned off for these commands alone. core.hooksPath stops hook
+    files only; it keeps any such file out as well.
+    A fetch copies the objects as from a remote, as `clone --no-local` does. A plain local clone
+    hard-links the object files, so a test writing in the clone could corrupt the source's history, and it
+    copies every object, unlanded commits included."""
+    env = no_user_config(env)
+    for step in (["init", "--quiet", object_format(commit), f"--initial-branch={branch}"],
+                 ["remote", "add", "origin", str(source)],
+                 ["fetch", "--quiet", str(lender), f"{commit}:refs/remotes/origin/{branch}"],
+                 ["checkout", "--quiet", "-B", branch, commit]):
+        rc = subprocess.run(["git", "-c", "core.hooksPath=/dev/null"] + step,
+                            env=env, cwd=str(scratch), stdin=subprocess.DEVNULL).returncode
+        if rc != 0:
+            return f"git {step[0]} failed (exit {rc})"
+    got = ask_source(env, scratch, "rev-parse", "HEAD")
+    return "" if got == commit else f"it holds {got or 'no commit'}"
 
 
 def nightly() -> int:
-    """Clone the integration branch into a fresh scratch directory and run `audit` there, from that
-    clone's own copy of this script: what is audited is the branch as landed, untouched by any
-    session, worktree or apply. The timer starts an INSTALLED copy of this script, which sits outside
-    any checkout, so the checkout is named by NIGHTLY_SOURCE_VAR; started from a checkout, that is SRC.
-    It writes `started` before any work."""
+    """Clone the commit that was last applied on this machine from the checkout into a fresh scratch
+    directory and run `audit` there, from that clone's own copy of this script. The run has no sandbox, so
+    it takes no code that has not run here already: the commit is the ledger's, by its full id, and never
+    what a branch names, which a push can move. Without such a commit it fails and tests nothing.
+    The timer starts an INSTALLED copy of this script, which sits outside any checkout, so the checkout is
+    named by NIGHTLY_SOURCE_VAR; started from a checkout, that is SRC. It writes `started` before anything
+    else, and takes the last run's result out of nightly-audit.suites."""
+    for name in (AHEAD_VAR, COMMIT_VAR, CONTENTION_VAR):
+        os.environ.pop(name, None)
+    nightly_status("started")
+    write_state("nightly-audit.suites", result_line("none", "no suites have ended in the run that began then"))
     source = Path(os.environ.get(NIGHTLY_SOURCE_VAR) or SRC)
     env = hook_env()
-    branch = git_out(env, "config", "land.branch", root=source) or "main"
-    head = git_out(env, "rev-parse", "--short", branch, root=source) or "unknown"
+    lender = nightly_dir().with_name("nightly-audit.lender")
+    try:
+        why = git_too_old(env)
+        if why:
+            return nightly_fail(f"nothing was tested: {why}")
+        commit, why = applied_commit(env, source)
+        if not commit:
+            return nightly_fail(f"nothing was tested: {why}")
+        why = nightly_lender(env, source, lender, commit)
+        if why:
+            return nightly_fail(f"nothing was tested: {why}")
+        return nightly_run(env, source, lender, commit)
+    except SourceSilent as e:
+        return nightly_fail(f"nothing was tested: {e}")
+    finally:
+        shutil.rmtree(str(lender), ignore_errors=True)
+
+
+def nightly_run(env: dict, source: Path, lender: Path, commit: str) -> int:
+    """The rest of `nightly`, for the COMMIT that LENDER has."""
+    # As it stands, white space and all: -z ends it with a NUL, which no value can hold.
+    named = ask_source(env, source, "config", "-z", "land.branch", strip=False)
+    named = None if named is None else named.rstrip("\0")
+    refused = named is not None and not plain_branch(named)
+    branch = "main" if named is None or refused else named
+    try:
+        tip = ask_source(env, source, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+        count = ask_source(env, lender, "rev-list", "--count", f"{commit}..{tip}") if tip else None
+    except SourceSilent as e:   # only the count hangs on these two
+        say("nightly", str(e))
+        count = None
+    ahead = (f"{branch} is {count} commit{'' if count == '1' else 's'} ahead" if count
+             else f"how far {branch} is ahead is not known")
+    os.environ[AHEAD_VAR] = f"the name in land.branch was refused, {ahead}" if refused else ahead
+    os.environ[COMMIT_VAR] = commit
+    at = nightly_at(commit)
     hook = config_dir() / "nightly-busy"
     contention = None
     if hook.is_file() and os.access(hook, os.X_OK):
@@ -2667,7 +2947,7 @@ def nightly() -> int:
             say("nightly", f"the contention note cannot be kept ({e})")
         os.environ[CONTENTION_VAR] = str(note_file)
         contention = Contention(hook, hook_env(), note_file)
-    nightly_status("started", head)
+    nightly_status("started", at)
     if contention is not None:
         contention.wait(env_seconds("DOTFILES_NIGHTLY_BUSY_WAIT", NIGHTLY_BUSY_WAIT))
     env = hook_env()
@@ -2675,18 +2955,13 @@ def nightly() -> int:
     scratch = nightly_dir()
     shutil.rmtree(str(scratch), ignore_errors=True)
     try:
-        scratch.parent.mkdir(parents=True, exist_ok=True)
+        scratch.mkdir(parents=True)
     except OSError as e:
-        return nightly_fail(f"no scratch directory ({e})")
-    # No hooks: a global core.hooksPath would otherwise run its post-checkout hook in the clone.
-    rc = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--branch",
-                         branch, "--single-branch", str(source), str(scratch)],
-                        env=env, stdin=subprocess.DEVNULL).returncode
-    if rc != 0:
-        return nightly_fail(f"git clone of {branch} from {source} failed (exit {rc})")
-    cloned = git_out(env, "rev-parse", "--short", "HEAD", root=scratch)
-    if cloned and cloned != head:   # the branch moved during the wait
-        nightly_status("started", cloned)
+        return nightly_fail(f"no scratch directory ({e}); nothing was tested at {at}")
+    why = nightly_clone(env, source, lender, scratch, branch, commit)
+    shutil.rmtree(str(lender), ignore_errors=True)   # the clone has its own objects
+    if why:
+        return nightly_fail(f"the clone of {at} from {source} was not made: {why}")
     if contention is not None:
         contention.watch()
     env.pop(NIGHTLY_SOURCE_VAR, None)   # the clone's `audit` works on the clone, never on the source
@@ -2727,23 +3002,25 @@ def audit() -> int:
     outcome but a pass alerts. Run by `nightly` in its clone. Off Linux the second step is skipped,
     saying so, and the pass records the skip."""
     env = hook_env()
-    head = git_out(env, "rev-parse", "--short", "HEAD") or "unknown"
+    commit = git_out(env, "rev-parse", "HEAD") or ""
+    os.environ[COMMIT_VAR] = commit
+    at = nightly_at(commit or "unknown")
     missing = missing_tools(env)
     if traces() and shutil.which("inotifywait", path=env.get("PATH", "")) is None:
         missing.append("inotifywait (inotify-tools)")
     if missing:
-        return nightly_fail("not installed: " + " ".join(missing) + "; the audit did not run")
+        return nightly_fail("not installed: " + " ".join(missing) + f"; the audit did not run at {at}")
     try:
         prefix, node, env = select_node(env)
         installed = ensure_install(prefix, env, sys.stderr)
     except Refused as e:
-        return nightly_fail(f"{e}; the audit did not run")
+        return nightly_fail(f"{e}; the audit did not run at {at}")
     seed_uv_cache(sys.stderr)
     failed = []
-    say("nightly", f"every suite uncached, with the mutant tests, at {head} ({node}; {installed})")
+    say("nightly", f"every suite uncached, with the mutant tests, at {at} ({node}; {installed})")
     rc = run_suites(prefix, env, "nightly", cached=False, mutants=True, profile="nightly")
-    write_state("nightly-audit.suites", result_line("pass", head) if rc == 0
-                else result_line("FAIL", f"{head} (nx exit {rc})"))
+    write_state("nightly-audit.suites", result_line("pass", at) if rc == 0
+                else result_line("FAIL", f"{at} (nx exit {rc})"))
     if rc != 0:
         failed.append(f"the suites failed uncached with the mutant tests (nx exit {rc})")
     bad, notes = declaration_findings(prefix, env, "nightly")
@@ -2756,7 +3033,7 @@ def audit() -> int:
         say("nightly", note)
     failed.extend(bad)
     if traces():
-        say("nightly", f"verify-task-io over every suite at {head}")
+        say("nightly", f"verify-task-io over every suite at {at}")
         rc = run_audit(prefix, env, None)
         if rc != 0:
             failed.append(f"verify-task-io {AUDIT_EXITS.get(rc, 'failed')} (exit {rc}; its header"
@@ -2764,15 +3041,15 @@ def audit() -> int:
     else:
         say("nightly", "verify-task-io skipped: it traces with inotify, Linux only")
     if failed:
-        return nightly_fail(f"{'; '.join(failed)} at {head}")
+        return nightly_fail(f"{'; '.join(failed)} at {at}")
     if traces():
         say("nightly", f"passed: every suite, uncached with the mutant tests, and every suite's inputs"
-            f" declared, at {head}.")
-        nightly_status("pass", head)
+            f" declared, at {at}.")
+        nightly_status("pass", at)
     else:
-        say("nightly", f"passed: every suite, uncached with the mutant tests, at {head}; the input"
+        say("nightly", f"passed: every suite, uncached with the mutant tests, at {at}; the input"
             " audit is Linux only.")
-        nightly_status("pass", f"{head} verify-task-io skipped (Linux only)")
+        nightly_status("pass", f"{at} verify-task-io skipped (Linux only)")
     return 0
 
 
@@ -3168,6 +3445,8 @@ def main(argv: list) -> int:
         return check(both_tiers=True)
     if argv == ["land"]:
         return land()
+    if argv == ["recheck"]:
+        return recheck()
     if argv == ["nightly"]:
         return nightly()
     if argv == ["audit"]:
@@ -3182,7 +3461,7 @@ def main(argv: list) -> int:
         return run_named(argv[1:])
     if argv[:1] == ["nested-data"] and len(argv) <= 2:
         return nested_data(Path(argv[1]) if len(argv) == 2 else SRC)
-    print("usage: apply-suites.py pre | post [--run] | settings | check [--all] | claim COMMAND... | land | nightly | nightly-ended | audit"
+    print("usage: apply-suites.py pre | post [--run] | settings | check [--all] | claim COMMAND... | land | recheck | nightly | nightly-ended | audit"
           " | run SUITE... | nested-data [ROOT]", file=sys.stderr)
     return 2
 

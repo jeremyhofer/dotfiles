@@ -59,10 +59,8 @@
 # Refuses a commit that adds a British spelling (staged markdown lines, and the commit message),
 # only in a repository the fleet manifest lists and does not tag `upstream`; any other repository,
 # and a machine with no manifest, passes untouched. Refuses when codespell is missing. Needs
-# git 2.54+; older git skips it silently. Both run through hook-launcher, so a repository where
-# mise's python3 will not start (an untrusted or broken config, a release not installed, a key
-# not loaded) runs the check on the machine's Python with one stderr line naming the fix,
-# instead of refusing every commit there.
+# git 2.54+; older git skips it silently. Both run through hook-launcher, which looks up no program on
+# PATH to start the tool; each tool of the base names its own Python, `/usr/bin/python3 -I`.
 [hook "us-spelling-pre-commit"]
 	command = \"$HOME/.local/bin/hook-launcher\" \"$HOME/.local/bin/us-spelling-lint\" --hook pre-commit
 	event = pre-commit
@@ -79,10 +77,8 @@
 # domain supplies none; run-repo-gates runs only for repositories the fleet manifest lists.
 # A repository's own core.hooksPath does not bypass configured hooks; `hook-doctor` reports whether
 # each one is live. Needs git 2.54+, like every configured hook.
-# The guard is a basic Python tool, run through hook-launcher like us-spelling-lint: where mise's
-# `python3` will not start in a repository, the launcher runs it on the machine's own Python rather
-# than refusing every commit there. `python3` must still be on the PATH git runs hooks with (the
-# client's own; on macOS /usr/bin/python3 is).
+# The guard is a basic Python tool, run through hook-launcher like us-spelling-lint. It runs on
+# /usr/bin/python3, so no `python3` on the PATH git runs hooks with, and no mise file, chooses it.
 # EDIT THESE WITH `git config --file <this source file>`, never by hand: in a git config file `;` and
 # `#` start a comment and an unescaped `"` is dropped, so a hand-typed value is not what git reads.
 [hook "publish-guard-pre-commit"]

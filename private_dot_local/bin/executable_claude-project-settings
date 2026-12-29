@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"exec" "python3" "$0" "$@"
+#!/usr/bin/python3 -I
+"exec" "/usr/bin/python3" "-I" "$0" "$@"
 # claude-project-settings -- write each fleet project's declared Claude Code settings into that
 # project's .claude/settings.local.json, and each declared directory's into that directory's
 # .claude/settings.json, after checking them against what may be declared at all.
@@ -7,7 +7,7 @@
 # The usage text and the rules (`claude-project-settings --help`) are HELP below. This header says
 # only how the tool is built.
 #
-# LINE 2 IS A SHELL LAUNCHER. `sh claude-project-settings` execs python3 on this file from that line;
+# LINE 2 IS A SHELL LAUNCHER. `sh claude-project-settings` execs /usr/bin/python3 -I on this file from that line;
 # Python reads the same line as a string and goes on. Run by path, the shebang starts Python
 # directly, one launch fewer. The test suites and the private layer's checks start the tool as
 # `sh <file>`, which is why the line is kept.

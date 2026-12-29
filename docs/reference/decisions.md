@@ -73,8 +73,9 @@ The chezmoi features this setup depends on:
 2. `run_` scripts before and after an apply. The tests and the service reloads hook in there.
 3. `modify_` scripts, which merge into a file an app also writes, like Claude Code's
    `settings.json`.
-4. Externals fetched as pinned archives (oh-my-zsh, the tmux plugin manager). Archives and not git
-   clones, so a failed fetch or a git URL rewrite can't break an apply halfway through.
+4. Externals fetched as archives (oh-my-zsh, the tmux plugin manager, a skill), each pinned to one version
+   and its SHA-256. chezmoi installs from a cache folder, and without a checksum it installs whatever
+   stands there. Archives and not git clones, so a git URL rewrite can't make a fetch need a key.
 5. A second instance with its own source, config and state. That's the private layer (next section).
 
 What it costs: chezmoi copies files into place, so I edit the source and apply. An edit to a
@@ -231,7 +232,7 @@ file no line claims is refused at commit.
 | landing on `main` | every suite, cached |
 | before each apply | the fast suites, plus the slow ones a working machine can't do without (the apply itself and launching agent sessions). A failure refuses the apply |
 | after each apply | the other slow suites, uncached, in the background. A failure raises an alert |
-| nightly | every suite uncached, plus mutation tests and an audit of each suite's declared inputs |
+| nightly | on the commit last applied there: every suite uncached, plus mutation tests and an audit of each suite's declared inputs |
 
 Until December 1 every suite ran before every apply and again after it. Over two weeks in late
 November the median wait before an apply was 1.4 minutes on my Linux workstation and 1.8 on my home
@@ -259,7 +260,7 @@ services anyway.
 
 What I gave up: a failure in a suite that runs after the apply is found after deploying. A break
 across tools shows up at landing instead of at commit. And a suite that reads a file it didn't
-declare can replay a stale pass until the nightly audit catches it, within a day. I judged that risk
+declare can replay a stale pass. The nightly audit catches that the night after the commit is applied. I judged that risk
 low.
 
 ## 7. mise for runtimes and project environments
@@ -334,9 +335,16 @@ a locally built binary paid 55 ms per launch, more than Python's 44, and it need
 build on every machine.
 
 What it costs: an interpreter start per call. Tools have to load on Python 3.9 since a fresh Mac's
-`/usr/bin/python3` is Apple's 3.9, and a test refuses newer syntax. A Python git hook needs
-`python3` on git's PATH, so `hook-launcher` falls back to the machine's Python when mise's won't
-start. The no-new-shell test stopped new scripts, but the old ones weren't ported until the work
+`/usr/bin/python3` is Apple's 3.9, and a test refuses newer syntax. Each installed Python tool
+names that Python, `/usr/bin/python3 -I`, so no `PATH` and no mise file chooses what it runs
+on. A shim on `PATH` reads the repository's mise file, which a session can write. So
+`hook-launcher` looks up no program on `PATH`, and `git-lockfile-lint` takes `node` from known
+folders only.
+The launcher runs a tool that asks `env` for `python3` on the system's Python. It refuses one that
+asks `env` for anything else, one whose interpreter is no full path, and one not named by a full
+path. It stays so that a private layer's hooks go on working, a provisional choice. Hooks still
+start programs by bare names: `sh` in `dot_gitconfig`, `git`, `codespell` and others inside the
+guards, and `python3` in the native `pre-commit`. The no-new-shell test stopped new scripts, but the old ones weren't ported until the work
 Mac's apply ran for 50 minutes.
 
 ## 9. Tools instead of runbooks

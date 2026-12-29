@@ -14,7 +14,8 @@ ELSEWHERE:
   1. An id that this clone knows as a commit is in the history. This holds everywhere, a test's strings included.
   2. Outside `tests/`, and under `tests/` in a line that starts with `#`, an id with both a letter and a digit is
      a commit in the history, or is in MADE_UP or NOT_COMMITS. A test's other lines are full of made-up ids, so
-     there only rule 1 applies, and a clone that lacks the old commit does not see it there.
+     there only rule 1 applies, and a clone that lacks the old commit does not see it there. The same holds
+     for a pin's own line in .chezmoidata.yaml, whose commit is another project's.
 
 To name an example commit, use one of MADE_UP. A shallow clone cannot judge, and is skipped."""
 import os
@@ -38,6 +39,8 @@ NOT_COMMITS = {
 }
 # Files whose ids are other projects' commits: a lock file, and a generated list with its source's version.
 ELSEWHERE = {"dot_config/nvim/lazy-lock.json", "dot_config/writing-standard/styles/Writing/UsSpelling.yml"}
+# The one kind of line in PINS that names another project's commit: rule 2 leaves out its id, and rule 1 holds.
+PINS, PIN = ".chezmoidata.yaml", re.compile(r' {4}commit: "[0-9a-f]{40}"')
 ID = re.compile(r"(?<![0-9A-Za-z_#-])[0-9a-f]{7,40}(?![0-9A-Za-z_-])")
 
 
@@ -51,7 +54,7 @@ def named(path, text):
     """Each id in a file, as (line number, id, whether rule 2 reads it)."""
     prose = not path.startswith("tests/")
     for n, line in enumerate(text.split("\n"), 1):
-        strict = prose or line.lstrip().startswith("#")
+        strict = (prose or line.lstrip().startswith("#")) and not (path == PINS and PIN.fullmatch(line))
         for m in ID.finditer(line):
             i = m.group()
             yield n, i, strict and re.search("[a-f]", i) is not None and re.search("[0-9]", i) is not None
@@ -114,6 +117,7 @@ def check_the_check(tmp):
             "whole.md": (dropped, True), "second.md": (second, True), "unknown.md": ("since %s" % unknown, True),
             "made-up.md": ("at `abc1234`", False), "key.md": ("ed25519", False), "color.md": ("#0d1117ff", False),
             "digits.md": ("at 12345678", False), "word.md": ("defaced", False), "binary": ("\0 " + dropped, False),
+            PINS: ('    commit: "%s"' % ("a1" * 20), False), "pins.md": ('    commit: "%s"' % ("a1" * 20), True),
             SELF: (dropped, False), sorted(ELSEWHERE)[0]: (dropped, False),
             "tests/tag.py": ('x = "%s"' % tag, False), "tests/string.py": ('x = "%s"' % unknown, False),
             "tests/comment.py": ("# since %s" % unknown, True), "tests/indented.py": ("    # since %s" % unknown, True),
@@ -134,6 +138,7 @@ def check_the_check(tmp):
     for tree in (main_tree, linked):
         got = named_in(tree)
         assert got == want, "planted ids: named %s, expected %s" % (sorted(got), sorted(want))
+    assert [strict for _n, _i, strict in named(PINS, "# since " + unknown)] == [True], "a pins' comment is not judged"
     print("ok:   each planted id is judged as it is")
     # While a merge of both commits is in progress, their ids are ones that the merge will hold.
     want -= {"dropped.md", "whole.md", "second.md", "tests/dropped.py"}

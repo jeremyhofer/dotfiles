@@ -108,12 +108,14 @@ Brewfile and the manifest check come first.
 **If `~/.claude/CLAUDE.md.before-base` appears after the apply,** the base has replaced a hand-kept
 global `CLAUDE.md`. Move what belongs to this machine's domain into `~/.dotlocal/claude/CLAUDE.md`
 (through the overlay, if there is one), which the base file imports, then delete the copy. Until then
-those instructions are not loaded.
+those instructions are not loaded. Without an overlay the human writes that file: a session's file
+tools are denied `~/.dotlocal/claude`.
 
 **Who runs what, when an agent is helping.** Claude Code's sandbox normally write-protects its own
 configuration (`~/.claude/settings.json`, `~/.claude/CLAUDE.md` and similar), which the apply writes. So
-an agent session reads the changelog, runs the read-only checks, reads the diffs and drafts the domain
-fragments; the human runs `brew bundle`, both applies and the two probes in an ordinary terminal.
+an agent session reads the changelog, runs the read-only checks and reads the diffs. It drafts the domain
+fragments in the overlay's source. The human runs `brew bundle`, both applies and the two probes in an
+ordinary terminal.
 
 **Why the assessment runs twice:** before the apply it shows what the machine brings (which git runs,
 whether its configured hooks fire, which tools are missing); after, it confirms the apply changed what
@@ -174,12 +176,14 @@ what makes them safe to move off it.
   machine with no overlay, pass `--instances base`. A machine whose config predates the hooks needs
   `chezmoi init` once; until then its apply runs no suite. For the cache, the report log,
   `apply-status`'s time formats, or another machine's ledger, read `references/apply-suites.md`.
-- **A failing external aborts the whole apply, part-way.** `.chezmoiexternal` fetches third-party
-  content; if one fails (network down, a bad URL), the apply stops and later files are simply not
-  written — with the earlier ones already changed. `chezmoi apply --exclude=externals` converges
-  everything else; treat the external failure separately. If an
-  external failure mentions SSH or access rights, the machine is running a pre-archive config —
-  pull the base first (history: `references/apply-suites.md`).
+- **A failing external stops the whole apply, before it changes anything.** `--exclude=externals` doesn't
+  get past it.
+- **On "SHA256 mismatch", or `file exists` or `permission denied` in `~/.cache/chezmoi`, report first:**
+  something may have changed that cache. Then, from a terminal, run
+  `mv ~/.cache/chezmoi ~/.cache/chezmoi-refused-$(date +%s)` and the same apply. If it fails again, stop:
+  never change the pin's sum to pass.
+- **In a session, `chezmoi diff` can fail to write `~/.cache/chezmoi`:** add `--cache "$TMPDIR/chezmoi-cache"`.
+  For the rest, and an error that names SSH, read `references/apply-suites.md`.
 - **Never edit the deployed file to "fix" an update.** Edit the source and re-apply, or the next
   apply silently reverts you.
 - **A machine that has been dormant a long time** should not trust the changelog to be complete for

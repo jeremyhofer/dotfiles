@@ -24,11 +24,18 @@ a suite whose inputs did not change since it
   none, read in the machine's zone (`'2026-12-18 21:05'`), or is epoch seconds; anything else is exit 2. A `chezmoi apply -n` preview,
   an apply naming targets (the private layer's settings merge runs one inside the overlay's apply)
   and a hook script run by hand are recorded as `dry-run`, `targeted` and `by-hand` and ignored. It reads only
-  the local file; for another machine run `ssh <host> apply-status wait --since <time>` as the whole
+  the local file. `apply-status applied <source>` prints the full id of the commit of the last whole apply
+  from that checkout. The nightly run tests that commit. Where the ledger has none, the command says why. For another machine run `ssh <host> apply-status wait --since <time>` as the whole
   command. A machine whose config
   predates these hooks needs `chezmoi init` once; until then its apply runs no suite.
 
-## An external that fails: the history
+## An external that fails
+
+Each third-party archive is pinned to a version and its SHA-256. chezmoi reads every archive before it
+writes a file or runs a script. So a failed download or a wrong sum changes nothing. The base's
+`docs/reference/private-layer.md`, "Third-party archives", has the messages and how to move a pin.
+
+### The history
 
 The historical worst case — the global
   HTTPS→SSH git rewrite turning external refreshes into key-requiring fetches that failed on any

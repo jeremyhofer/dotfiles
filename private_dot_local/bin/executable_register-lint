@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """register-lint — enforce the contract a work register states about itself.
 
 WHY THIS EXISTS

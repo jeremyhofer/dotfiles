@@ -301,23 +301,38 @@ if __name__ == "__main__":
 # --- --cost: what one launch costs, on any machine (no strace) ------------------------------------
 
 def fake_python(tmp_path, body):
-    """A directory holding only a `python3` that runs body (sh), for PATH."""
+    """A `python3` that runs body (sh), for the tool's SYSTEM_PYTHON."""
     d = tmp_path / "fakebin"
     d.mkdir()
     f = d / "python3"
     f.write_text("#!/bin/sh\n" + body + "\n")
     f.chmod(0o755)
-    return str(d)
+    return str(f)
 
 
-def cost_json(*args, path=None):
-    p = run("--cost", "--json", *args, path=path)
+def naming(tmp_path, python):
+    """A copy of the tool that takes PYTHON for /usr/bin/python3, which no PATH chooses."""
+    text = TOOL.read_text()
+    line = 'SYSTEM_PYTHON = "/usr/bin/python3"\n'
+    assert text.count(line) == 1
+    copy = tmp_path / "launch-count"
+    copy.write_text(text.replace(line, f"SYSTEM_PYTHON = {python!r}\n"))
+    return copy
+
+
+def cost_run(tmp_path, python, *args):
+    return subprocess.run([sys.executable, str(naming(tmp_path, python)), "--cost", *args],
+                          capture_output=True, text=True)
+
+
+def cost_json(tmp_path, python, *args):
+    p = cost_run(tmp_path, python, "--json", *args)
     assert p.returncode == 0, p.stderr
     return {r["kind"]: r for r in json.loads(p.stdout)["launches"]}
 
 
 def test_cost_reports_both_launches_per_launch_with_waiting_the_rest(tmp_path):
-    rows = cost_json("--n", "20", path=fake_python(tmp_path, "exit 0"))
+    rows = cost_json(tmp_path, fake_python(tmp_path, "exit 0"), "--n", "20")
     assert set(rows) == {"true", "python3 -I -S -c pass"}, rows
     assert rows["true"]["n"] == 20 and rows["python3 -I -S -c pass"]["n"] == 5, "python3: n/25, at least 5"
     for r in rows.values():
@@ -328,14 +343,14 @@ def test_cost_reports_both_launches_per_launch_with_waiting_the_rest(tmp_path):
 
 def test_cost_counts_a_held_launch_as_waiting(tmp_path):
     # A launch that sleeps uses no CPU: the time is waiting, as an exec held by an approving agent is.
-    r = cost_json("--n", "5", path=fake_python(tmp_path, shutil.which("sleep") + " 0.1"))["python3 -I -S -c pass"]
+    r = cost_json(tmp_path, fake_python(tmp_path, shutil.which("sleep") + " 0.1"), "--n", "5")["python3 -I -S -c pass"]
     assert r["wall_ms"] >= 100 and r["waiting_ms"] >= 80, r
 
 
 def test_cost_counts_a_busy_launch_as_its_cpu_not_waiting(tmp_path):
     # The CPU is spent in the fake's own child, which it waits for, so it is the launch's.
     burn = shutil.which("perl") + """ -e '$i = 0; $i++ while $i < 3e6'"""
-    r = cost_json("--n", "5", path=fake_python(tmp_path, burn))["python3 -I -S -c pass"]
+    r = cost_json(tmp_path, fake_python(tmp_path, burn), "--n", "5")["python3 -I -S -c pass"]
     # Its CPU must be booked as CPU; how much of the wall is waiting depends on the machine's load
     # (a Mac's pre-apply under 120 suites read 35 ms of CPU against 145 ms waiting), so it is not
     # compared. A launch whose CPU were booked as waiting would read about 0 here, as the held one does.
@@ -343,7 +358,7 @@ def test_cost_counts_a_busy_launch_as_its_cpu_not_waiting(tmp_path):
 
 
 def test_cost_text_names_every_column_and_the_programs(tmp_path):
-    p = run("--cost", "--n", "10", path=fake_python(tmp_path, "exit 0"))
+    p = cost_run(tmp_path, fake_python(tmp_path, "exit 0"), "--n", "10")
     assert p.returncode == 0, p.stderr
     lines = p.stdout.splitlines()
     assert lines[0].startswith("launch-count --cost: per launch, in milliseconds (") and "load" in lines[0]
@@ -353,12 +368,10 @@ def test_cost_text_names_every_column_and_the_programs(tmp_path):
     assert any(ln.startswith("  programs: true = ") for ln in lines), p.stdout
 
 
-def test_cost_without_python3_on_path_reports_true_alone(tmp_path):
-    d = tmp_path / "emptybin"
-    d.mkdir()
-    p = run("--cost", "--n", "5", path=str(d))
+def test_cost_without_the_system_python_reports_true_alone(tmp_path):
+    p = cost_run(tmp_path, str(tmp_path / "no-python3"), "--n", "5")
     assert p.returncode == 0, p.stderr
-    assert "no python3 on PATH" in p.stdout and "python3 -I -S -c pass " not in p.stdout, p.stdout
+    assert "no /usr/bin/python3" in p.stdout and "python3 -I -S -c pass " not in p.stdout, p.stdout
 
 
 @pytest.mark.parametrize("args,needle", [
@@ -373,5 +386,5 @@ def test_cost_bad_usage_exits_125_with_one_line(args, needle):
 
 
 def test_cost_a_launch_that_fails_stops_the_timing(tmp_path):
-    p = run("--cost", "--n", "5", path=fake_python(tmp_path, "exit 3"))
+    p = cost_run(tmp_path, fake_python(tmp_path, "exit 3"), "--n", "5")
     assert p.returncode == 125 and "exited with status 3 during the timing" in p.stderr, p.stderr

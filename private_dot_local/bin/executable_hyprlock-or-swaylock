@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 """hyprlock-or-swaylock: lock the screen with hyprlock, and start swaylock when hyprlock ends
 without an unlock.
 

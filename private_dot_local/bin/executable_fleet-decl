@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """fleet-decl -- read one fleet DECLARATION about a repo from the per-repo record.
 
   usage: fleet-decl <repo-path> <key>
@@ -33,8 +33,8 @@ not hold that key itself, and every form reads the entry with it. Keys: canonica
 canonicalMachines, canonicalRemoteControl, canonicalAutostart, canonicalBgIsolation, canonicalManager,
 canonicalRegister, canonicalDecisions, canonicalActiveLimit; any other is not applied, and --check says
 so, as it does for a key that no seat's role may take. A YAML null in a seat's entry opts it out: not set, and no
-default either. canonicalManager goes to no director, program-manager or independent seat, nor to the manager
-itself; canonicalRegister and canonicalDecisions go only to a builder seat.
+default either. canonicalManager goes to no director, program-manager, assistant or independent seat, nor to the
+manager itself; canonicalRegister and canonicalDecisions go only to a builder seat.
 
 A seat's canonicalMcpConfig names the server file its launch passes to `claude --mcp-config`, in one of two
 forms: an absolute path under /usr/local/lib/, or claude/seats/<name>.json, relative to
@@ -355,7 +355,7 @@ DEFAULTS = "canonicalDefaults"
 DEFAULT_KEYS = ("canonicalLaunchModel", "canonicalMachines", "canonicalRemoteControl", "canonicalAutostart",
                 "canonicalBgIsolation", "canonicalManager", "canonicalRegister", "canonicalDecisions",
                 "canonicalActiveLimit")
-NO_MANAGER_ROLES = ("director", "program-manager", "independent")
+NO_MANAGER_ROLES = ("director", "program-manager", "assistant", "independent")
 BUILDER_KEYS = ("canonicalRegister", "canonicalDecisions")
 
 
@@ -1235,7 +1235,7 @@ def seat_file_findings(rec):
     return out
 
 
-SEAT_ROLES = ("director", "program-manager", "project", "builder", "independent")
+SEAT_ROLES = ("director", "program-manager", "project", "builder", "assistant", "independent")
 
 
 def checked_entries(rec):
@@ -1280,7 +1280,8 @@ def seat_findings(rec):
     canonicalActiveLimit: how many active entries the seat may hold in a register, a positive
     integer (register-lint reads it; a seat with none has 2).
     The role `independent` is a seat that loads none of the role lines and is not managed, so it
-    has no canonicalManager. A record that declares none of these is clean: the keys are
+    has no canonicalManager. The role `assistant` is a seat whose owner drives its project; it is
+    not managed either, and has none. A record that declares none of these is clean: the keys are
     optional, and the launcher says what a machine requires."""
     out = []
     seats = {}
@@ -1337,8 +1338,8 @@ def seat_findings(rec):
             m = one_string(p, "canonicalManager", v)
             if m is None or m not in names:
                 out.append("[canonicalManager-seat] %s: canonicalManager must name a declared seat\n" % p)
-            elif role == "independent":
-                out.append("[canonicalManager-role] %s: an independent seat is not managed\n" % p)
+            elif role in ("independent", "assistant"):
+                out.append("[canonicalManager-role] %s: an %s seat is not managed\n" % (p, role))
         if has(v, "canonicalActiveLimit"):
             n = v["canonicalActiveLimit"]
             t = rec.node_text(n, '.projects."%s".canonicalActiveLimit | tostring' % p)

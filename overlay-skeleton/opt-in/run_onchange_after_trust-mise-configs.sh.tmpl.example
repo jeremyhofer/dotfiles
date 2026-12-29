@@ -12,13 +12,11 @@
 # Re-runs whenever either input changes:
 #   manifest hash: {{ include "Devel/mani.yaml.tmpl" | sha256sum }}
 #   fragment hash: {{ if stat (joinPath .chezmoi.sourceDir "dot_dotlocal/mise/miserc.extra.toml") }}{{ include "dot_dotlocal/mise/miserc.extra.toml" | sha256sum }}{{ else }}none{{ end }}
-# The logic is the base's `mise-fleet-trust`; this only runs it, on the machine's own Python where
-# there is one. The base's own trigger trusts the dotfiles source's mise.toml, so this passes no
+# The logic is the base's `mise-fleet-trust`; this only runs it, by its path: the tool names the
+# machine's own Python in its first line. The base's own trigger trusts the dotfiles source's mise.toml, so this passes no
 # --base-source. A manifest the tool cannot read fails the apply (exit 2), naming why.
 set -eu
 command -v mise >/dev/null 2>&1 || { echo "trust-mise-configs: mise not installed, skipped" >&2; exit 0; }
 tool=$(command -v mise-fleet-trust) || { echo "trust-mise-configs: mise-fleet-trust not on PATH -- apply the base first" >&2; exit 1; }
-py=python3
-[ -x /usr/bin/python3 ] && py=/usr/bin/python3
-exec "$py" "$tool"
+exec "$tool"
 {{ end -}}

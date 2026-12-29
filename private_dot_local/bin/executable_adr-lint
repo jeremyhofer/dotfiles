@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """adr-lint -- check a directory of decision records against the shape it declares.
 
 WHY THIS EXISTS
