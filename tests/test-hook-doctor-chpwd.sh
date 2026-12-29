@@ -27,7 +27,7 @@ export XDG_STATE_HOME="$tmp/state"
 source "$frag" 2>/dev/null
 calls() { [ -f "$tmp/calls" ] && wc -l < "$tmp/calls" | tr -d ' ' || echo 0 }
 
-# A real repo to stand in; the function needs `git rev-parse --show-toplevel` to succeed.
+# A real repo to stand in; the function looks upward for its .git.
 repo="$tmp/repo"; mkdir -p "$repo"
 git -c init.defaultBranch=main init -q "$repo"
 cd "$repo"
@@ -36,11 +36,11 @@ cd "$repo"
 _hook_doctor_chpwd
 [ "$(calls)" = 1 ] && ok "runs on first entry to a worktree" || bad "did not run" "calls=$(calls)"
 
-# --- 1b. it asks for the one-directory, silent form of the check ----------------------------------
+# --- 1b. it asks for the one-directory, silent, run-nothing form of the check ----------------------
 # `--quiet` is what keeps it silent when clean, which is the requirement for something that fires on
 # a directory change; `--path` keeps it fast and independent of the manifest.
 top=$(git rev-parse --show-toplevel)
-[ "$(head -1 "$tmp/args")" = "check --path $top --quiet" ] && ok "invokes: check --path <worktree> --quiet" || bad "wrong invocation" "args=$(head -1 "$tmp/args")"
+[ "$(head -1 "$tmp/args")" = "check --path $top --quiet --on-entry" ] && ok "invokes: check --path <worktree> --quiet --on-entry" || bad "wrong invocation" "args=$(head -1 "$tmp/args")"
 
 # --- 2. it is CACHED: further entries the same day must not re-run ---------------------------------
 _hook_doctor_chpwd; _hook_doctor_chpwd; _hook_doctor_chpwd

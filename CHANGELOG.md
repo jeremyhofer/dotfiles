@@ -30,6 +30,22 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
+## 2026-12-29 (the shell prompt and the check on entering a folder run nothing that a repository names; open new shells)
+
+A repository's own config can name programs, and a sandboxed session can write such a repository. The
+prompt's `git status` and the `hook-doctor` check on entering a folder ran them outside the sandbox.
+
+- After the apply, open a new shell (`exec zsh`). A shell that stays open keeps the old behavior.
+- The prompt asks `repo-read` for its mark of changed files. `?` stands in place of the mark where it gets
+  no answer, as inside a submodule. A filter or `core.autocrlf` can now show an unchanged file as changed.
+  On a loaded machine the mark takes about half a second to appear.
+- The check on entering a folder is `hook-doctor check --path <top> --quiet --on-entry`. Where the folder's
+  git config holds a key outside a short list, it probes nothing and prints one `NOT-CHECKED` line.
+  `hook-doctor explain NOT-CHECKED` has what to do.
+- That check starts from `/`, with mise's shim folders off `PATH`. A hook program that only a shim gives
+  reads as missing there, and a `NOT-CHECKED` line says so.
+- `repo-read changed` takes `--moved-submodules`, which reports a submodule whose commit moved.
+
 ## 2026-12-29 (the base's tools know a source folder; ACTION only for a layer that has a `.chezmoiroot`, or before it gets one)
 
 - `overlay-doctor` reads a layer in either form and gives the same lines. `skill-page-check` finds

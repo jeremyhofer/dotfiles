@@ -15,10 +15,11 @@ Usage:
   repo-read head DIR
       JSON: branch (null when detached or not a branch), detached, commit, short, date, time, subject,
       and upstream, ahead and behind by the local refs. Nothing is fetched.
-  repo-read changed [--count] [--only tracked|untracked] [--each-file] DIR
+  repo-read changed [--count] [--only tracked|untracked] [--each-file] [--moved-submodules] DIR
       The changed and untracked paths, each ended by NUL, or their number. A rename is one entry, the
-      new path. An untracked folder is one entry, unless --each-file. Submodules are not looked at;
-      with --each-file, stderr says when the index holds one.
+      new path. An untracked folder is one entry, unless --each-file. Submodules are left out, unless
+      --moved-submodules: then one whose checked-out commit is not the recorded one is a changed path.
+      git runs nothing inside a submodule either way. With --each-file, stderr says when the index holds one.
   repo-read changed [--count] --flags DIR
       The files that git status is told to pass over and that may hold an edit: each one marked
       assume-unchanged, and each marked skip-worktree that is there.
@@ -441,9 +442,11 @@ def ask_head(r, _args):
     return got
 
 
-def status_entries(r, mode, *more):
+def status_entries(r, mode, *more, submodules="all"):
     """[(two-letter code, path)] of git status, both as bytes. A rename is one entry, with the new path."""
-    toks = r.tree("status", "--porcelain=v1", "-z", "--ignore-submodules=all", "--untracked-files=" + mode,
+    # "dirty" compares the submodule's HEAD, which git reads itself; only a look for local edits inside one
+    # would start a git there, on its config.
+    toks = r.tree("status", "--porcelain=v1", "-z", "--ignore-submodules=" + submodules, "--untracked-files=" + mode,
                   *more)[1].split(b"\0")
     found, i = [], 0
     while i < len(toks):
@@ -486,7 +489,8 @@ def ask_changed(r, args):
         paths = ignored_entries(r)
     else:
         mode = "no" if args.only == "tracked" else "all" if args.each_file else "normal"
-        paths = [path for code, path in status_entries(r, mode) if args.only != "untracked" or code == b"??"]
+        found = status_entries(r, mode, submodules="dirty" if args.moved_submodules else "all")
+        paths = [path for code, path in found if args.only != "untracked" or code == b"??"]
         held = submodules(r) if args.each_file else []
         if held:                                            # on stderr: the answer stays what it was
             sys.stderr.buffer.write(b"repo-read: the index holds a submodule: %s\n" % b", ".join(held))
@@ -893,6 +897,7 @@ def main(argv):
             other = p.add_mutually_exclusive_group()
             other.add_argument("--flags", action="store_true")
             other.add_argument("--ignored", action="store_true")
+            p.add_argument("--moved-submodules", action="store_true")
         elif name == "commits":
             p.add_argument("--since", type=int, required=True, metavar="EPOCH")
             p.add_argument("--until", type=int, required=True, metavar="EPOCH")

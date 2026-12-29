@@ -83,7 +83,10 @@ OTHERS = {
     "the apply starts it; it clones into new folders beside the skills folder, which no session may write":
         "skill-externals-sync",
     "a person or a session starts it to run the checkout's own gate, hooks or tasks, which runs its code anyway":
-        "hook-doctor land loop-time",
+        "land loop-time",
+    "a person starts it, and wt's hooks, to run a checkout's own hooks, which runs its code anyway; the shell "
+    "starts `check --path --on-entry` in any folder, which first reads the config and goes on only where it "
+    "names no program, with no hook of the folder's hooks folder": "hook-doctor",
     "the nightly timer starts it in a clone that no session is granted; elsewhere it runs the checkout's tasks":
         "verify-task-io",
     "the request runner and sessions start it; only its --check asks git, `ls-files` with core.fsmonitor=false":
@@ -134,7 +137,9 @@ HELD = {
         "? ? ? ? ? ? ? ? ? ? ? apply config fast-import git git git ls-files rev-parse rev-parse rev-parse "
         "rev-parse rev-parse rev-parse symbolic-ref update-ref",
     "git-toolchain-floor": "? diff grep ls-files rev-parse show",
-    "hook-doctor": "? ? ? ? config config git git hook ls-files rev-parse update-index worktree write-tree",
+    "hook-doctor":
+        "? ? ? ? ? config config config config git git git git hook ls-files rev-parse rev-parse update-index "
+        "worktree write-tree",
     "land":
         "? ? config config merge merge merge-base merge-base rev-parse rev-parse rev-parse "
         "status symbolic-ref update-ref",
