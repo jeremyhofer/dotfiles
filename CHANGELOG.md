@@ -30,7 +30,7 @@ applying, then let `overlay-doctor` assess the machine and report what it found.
 
 Entries are newest first.
 
-## 2026-12-28 (`git-lockfile-lint` refuses a configuration that lockfile-lint does not read; ACTION where a lockfile-lint configuration is untracked, cannot be read or starts no rule)
+## 2026-12-28 (`git-lockfile-lint` refuses unread configurations; ACTION for an untracked, unreadable or rule-less one, or a committed link lockfile)
 
 lockfile-lint swallows an error in its own configuration. It then checks nothing and reports success,
 so a changed lockfile went through the hook. A commit that stages a lockfile is now refused (exit 2)
@@ -38,13 +38,13 @@ when the package's configuration:
 
 - is not tracked, or differs between the working tree and the index;
 - is a link that does not lead straight to a file in the repository;
-- stands beside settings of cosmiconfig itself: a `cosmiconfig` key in `package.json`,
-  `package.yaml` or a `.config/config.*` file;
+- stands beside a place cosmiconfig can read its own settings from: a `cosmiconfig` key in
+  `package.json`, `package.yaml` or a `.config/config.*` file;
 - is not loaded, or starts no rule.
 
 A broken `package.json` counts as a configuration. The commit is also refused where lockfile-lint
 loads a configuration that the hook does not see. A commit with no lockfile is judged as before. So
-is a repository with a readable `package.json` and no configuration.
+is a regular lockfile in a package with no configuration, where lockfile-lint loads none.
 
 - **ACTION** for a repository whose configuration is untracked, cannot be read or starts no rule.
   A configuration is a `lockfile-lint` key in `package.json`, a `.lockfile-lintrc*` file or a
@@ -55,7 +55,8 @@ is a repository with a readable `package.json` and no configuration.
 - A file that a configuration imports is still read from the working tree.
 - A configuration file whose line endings Git converts is refused. Staging it does not clear that.
 - A package folder whose path holds `%` with a letter, or `%%`, has its configuration refused.
-- A staged lockfile that is a link is now refused (exit 2). Stage a regular file. A lockfile that
+- **ACTION** for a repository whose lockfile is a committed link: commit a regular file in its
+  place. A staged lockfile that is a link or a submodule is now refused (exit 2). A lockfile that
   changes from a link to a regular file is now judged. Both reach every repository, with or
   without a lockfile-lint configuration.
 

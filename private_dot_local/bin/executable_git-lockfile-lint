@@ -33,11 +33,14 @@ WHAT IT CHECKS, per staged lockfile
     them: a `lockfile-lint` key in package.json, `.lockfile-lintrc` (also `.json`, `.yaml`,
     `.yml`, `.js`, `.cjs`, `.mjs`), and `lockfile-lint.config.js` (also `.cjs`, `.mjs`). A
     package.json that cannot be parsed counts as one too, since it can stop lockfile-lint from
-    loading any.
+    loading any. package.json counts by its contents alone, as a read on disk gives them and as the
+    index holds them (behind a link, where the index has the target): without the key, no link
+    and no submodule in its place makes it a configuration.
 
 WHICH CONFIGURATION IT TAKES
-    A staged lockfile that is a link is refused (exit 2), in every repository the hook applies to:
-    the commit holds the link's text, not a lockfile. Stage a regular file.
+    A staged lockfile that is a link or a submodule is refused (exit 2), in every repository the
+    hook applies to: the commit holds no lockfile there. Stage a regular file. The other lockfiles
+    of the commit are judged.
 
     lockfile-lint reads its configuration from the working tree, and it swallows an error there:
     it then checks nothing and says `No issues detected`. So the hook refuses (exit 2), and names
@@ -49,17 +52,19 @@ WHICH CONFIGURATION IT TAKES
     * one is a link that does not lead straight to a regular file in the repository, with no
       other link on the way. The link is compared with the link in the index, and the file with
       that file in the index;
-    * a configuration stands and so do settings of cosmiconfig itself, on disk or in the index:
-      a `cosmiconfig` key in package.json, `package.yaml`, or `.config/config` with `.json`,
-      `.yaml`, `.yml`, `.js`, `.ts`, `.cjs` or `.mjs`. They can change what lockfile-lint reads.
-      Without a configuration the hook's own rules judge, and a loaded one refuses.
+    * a configuration stands beside, on disk or in the index, a place cosmiconfig can read its
+      own settings from, which can change what lockfile-lint reads: a `cosmiconfig` key in
+      package.json, `package.yaml`, or `.config/config` with `.json`, `.yaml`, `.yml`, `.js`,
+      `.ts`, `.cjs` or `.mjs`. Without a configuration the hook's own rules judge, and a loaded
+      one refuses.
     After a pass or a finding, from lockfile-lint's debug output (`DEBUG=lockfile-lint`):
     * a configuration stands and the first debug message does not say that it loaded one of
-      them (a later message can hold a configuration's text). The first line of a load error is
-      printed;
+      them (a later message can hold a configuration's text). The first two lines of a load error
+      are printed;
     * none stands and the first message says that it loaded one;
     * it passed and started no rule (a misspelled rule, an empty set, or every rule off).
-    The debug lines are not printed, and the caller's `DEBUG` does not reach lockfile-lint. A
+    The debug lines are not printed, and the caller's `DEBUG` and `DEBUG_*`, in any letter case,
+    do not reach lockfile-lint. The hook's own git calls take no `GIT_*_PATHSPECS`. A
     lockfile-lint release that does not write those lines has each configuration refused.
     A commit that stages no lockfile looks at no configuration.
 
@@ -116,6 +121,10 @@ NOT COVERED
       is refused, and staging it does not clear that. package.json is compared by its key alone.
     * A package folder whose path holds `%` with a letter, or `%%`, has its configuration refused:
       `debug` reads those as format marks in the line that names the file.
+    * A configuration that is code (`.js`, `.cjs`, `.mjs`) can write the trusted debug lines
+      itself.
+    * A committed link in place of a lockfile is not judged when only its target changes: no
+      lockfile name is staged then.
     * lockfile-lint and its configuration are the repository's own code, and run as such.
     * `git` and `fleet-decl` are started by bare names, on the caller's PATH.
     * A temporary folder whose path holds pattern characters, such as `(` or `{`, can leave
@@ -140,6 +149,10 @@ from urllib.parse import urlparse
 
 SCRIPT = "git-lockfile-lint"
 LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json")
+# Git reads the hook's pathspecs as these say, and refuses --literal-pathspecs beside some.
+PATHSPECS = tuple(f"GIT_{kind}_PATHSPECS" for kind in ("LITERAL", "GLOB", "NOGLOB", "ICASE"))
+# What `debug` reads from the environment, in any letter case; the last of two names wins.
+DEBUG_NAMES = re.compile(r"debug(_|$)", re.I)
 PASSED = b"No issues detected"           # lockfile-lint 5's line for a pass, on stdout
 FINDING = b"security issues detected!"   # and for a finding, on stderr
 # lockfile-lint's debug lines. With DEBUG_COLORS=1 the `debug` package starts EVERY line of a
@@ -196,7 +209,8 @@ def git_env(cwd: pathlib.Path) -> dict[str, str] | None:
 
 
 def git(*args: str, cwd: pathlib.Path) -> bytes:
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, env=_ENV)
+    env = {k: v for k, v in (os.environ if _ENV is None else _ENV).items() if k not in PATHSPECS}
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, env=env)
     if r.returncode != 0:
         raise Fail(f"git {' '.join(args[:2])} failed: {r.stderr.decode(errors='replace').strip()}")
     return r.stdout
@@ -333,21 +347,33 @@ def follow(root: pathlib.Path, rel: str) -> tuple[str, str | None]:
 
 def held(root: pathlib.Path, rel: str,
          entry: tuple[str, str] | None) -> tuple[bytes | None, str | None]:
-    """-> (what the index holds for the file that a read of REL, in the working tree, ends at, or
-    None where it holds none; why a link that stands at REL is refused, or None)."""
-    if entry is None:
+    """-> (the contents the index holds for REL, or None where it holds none; why the working
+    tree's REL is refused against it where either is a link, or None). The contents of a link are
+    those of the file it leads to, where the index has that file, and never the link's own text. A
+    submodule has none."""
+    def indexed(target: str) -> bytes | None:
+        if os.path.isabs(target) or target.split(os.sep)[0] == "..":
+            return None   # out of the repository, which git refuses to be asked about
+        found = index_entries(root, [target]).get(target)
+        if found is None or not found[0].startswith("100"):
+            return None
+        return git("cat-file", "blob", found[1], cwd=root)
+
+    if entry is None or entry[0] == "160000":
         return None, None
-    content = git("cat-file", "blob", entry[1], cwd=root)
     path = root / rel
-    if not path.is_symlink():
-        return content, None
-    if entry[0] != "120000" or os.fsencode(os.readlink(path)) != content:
-        return content, "differs between the working tree and the index: stage it or restore it"
+    differs = "differs between the working tree and the index: stage it or restore it"
+    text = git("cat-file", "blob", entry[1], cwd=root)   # of a link, the link's text
+    if entry[0] != "120000":
+        return text, differs if path.is_symlink() else None
+    # Where the index's link leads by its text alone, for a working tree that says otherwise.
+    named = os.path.normpath(os.path.join(os.path.dirname(rel), os.fsdecode(text)))
+    if not path.is_symlink() or os.fsencode(os.readlink(path)) != text:
+        return indexed(named), differs
     target, why = follow(root, rel)
     if why:
-        return content, f"{why}. Make it a regular file, or a link straight to one"
-    entry = index_entries(root, [target]).get(target)
-    return (None if entry is None else git("cat-file", "blob", entry[1], cwd=root)), None
+        return indexed(named), f"{why}. Make it a regular file, or a link straight to one"
+    return indexed(target), None
 
 
 def package_json(content: bytes) -> dict:
@@ -394,25 +420,27 @@ def configurations(root: pathlib.Path, pkgrel: str) -> tuple[list[str], list[str
         if is_package and (cosmiconfig_key(disk) or cosmiconfig_key(index)):
             own.append(f"the `cosmiconfig` key in {rel}")
         now, then = (package_key(disk), package_key(index)) if is_package else (disk, index)
-        if now is None and then is None:
+        # A package.json is a configuration by its contents alone; another name, by standing there
+        # or by being a link the index has and this hook refuses.
+        if now is None and then is None and (is_package or not refused):
             continue
         standing.append(rel)
         what = f"the `lockfile-lint` configuration in {rel}" if is_package else rel
-        if refused:
+        if rel in entries and not os.path.lexists(path):
+            wrong.append(f"{what} is missing from the working tree: restore it, or stage its "
+                         "removal")
+        elif refused:
             wrong.append(f"{what} {refused}")
         elif disk is not None and index is None:
             wrong.append(f"{what}: Git does not track it (or the file it links to). Add it with "
                          "`git add`, or remove it")
-        elif not os.path.lexists(path):
-            wrong.append(f"{what} is missing from the working tree: restore it, or stage its "
-                         "removal")
         elif now != then:
             wrong.append(f"{what} differs between the working tree and the index: stage it or "
                          "restore it")
     if standing:
         own += [rel for rel in settings if (root / rel).is_file() or rel in entries]
-        wrong += [f"{what} holds settings of cosmiconfig itself, which can change what "
-                  "lockfile-lint reads as its configuration. Remove it" for what in own]
+        wrong += [f"{what}: cosmiconfig can read its own settings from that file, so this hook "
+                  "takes no lockfile-lint configuration beside it" for what in own]
     return standing, wrong
 
 
@@ -434,6 +462,16 @@ def printable(message: str) -> str:
     return "".join(c for c in DEBUG_TIME.sub("", message) if c.isprintable())
 
 
+def load_error(messages: list[str]) -> str:
+    """The first two lines of the load error that MESSAGES start with: a JSON or a YAML error names
+    its cause on the second. `debug` ends a message's last line with a time, so an error of one
+    line has that on its first."""
+    lines = [messages[0][len(LOAD_ERROR):]]
+    if not DEBUG_TIME.search(messages[0]):
+        lines += messages[1:2]
+    return " ".join(printable(line) for line in lines)
+
+
 def unread(pkg: pathlib.Path, standing: list[str], messages: list[str], passed: bool) -> str | None:
     """Why a pass or a finding is no verdict, going by the debug MESSAGES, or None. Only the FIRST
     message can say that a configuration was loaded: it is the first thing lockfile-lint logs, and a
@@ -449,7 +487,7 @@ def unread(pkg: pathlib.Path, standing: list[str], messages: list[str], passed: 
     if not used:
         why = f"lockfile-lint did not load {' or '.join(standing)}"
         if first.startswith(LOAD_ERROR):
-            why += f" ({printable(first[len(LOAD_ERROR):])})"
+            why += f" ({load_error(messages)})"
         return why
     if passed and not any(m.startswith(STARTED) for m in messages[1:]):
         return (f"{used[0]} started no rule of lockfile-lint. A valid rule is, for one, "
@@ -515,15 +553,17 @@ def engine_env() -> tuple[dict[str, str], str]:
 def judge(root: pathlib.Path, pending: dict[str, None]) -> int:
     """Run lockfile-lint on each staged lockfile of PENDING, and take out each one it judges."""
     env, node = engine_env()
+    env = {k: v for k, v in env.items() if not DEBUG_NAMES.match(k)}
     env.update(DEBUG="lockfile-lint", DEBUG_COLORS="1")
     refused = broken = False
     with tempfile.TemporaryDirectory(prefix=SCRIPT + ".") as tmp:
         for n, rel in enumerate(list(pending)):
             pkg = (root / rel).parent
             entry = index_entries(root, [rel]).get(rel)
-            if entry and entry[0] == "120000":
-                print(f"{SCRIPT}: {rel}: the staged lockfile is a link, so the lockfile was not "
-                      "judged. Stage a regular file in its place", file=sys.stderr)
+            if entry and entry[0] in ("120000", "160000"):
+                print(f"{SCRIPT}: {rel}: the staged lockfile is a link or a submodule, so the "
+                      "lockfile was not judged. Stage a regular file in its place",
+                      file=sys.stderr)
                 broken = True
                 continue
             engine = find_engine(root, pkg)

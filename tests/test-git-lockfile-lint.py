@@ -669,9 +669,12 @@ def real(env):
     tmp, e = env
     assert REAL_ENGINE.is_file(), f"{REAL_ENGINE} is missing: run npm ci"
     assert REAL_NODE, "no node to run the real lockfile-lint"
-    script(tmp / "machine/node", f'#!/bin/sh\nexec \'{REAL_NODE}\' "$@"\n')
+    # Links, as npm and a machine's node are: a shell in between would reorder the environment.
+    (tmp / "machine/node").unlink()
+    (tmp / "machine/node").symlink_to(REAL_NODE)
     w = repo(tmp, e)
-    engine_in(w, f'#!/bin/sh\nexec node \'{REAL_ENGINE}\' "$@"\n')
+    (w / "node_modules/.bin").mkdir(parents=True)
+    (w / "node_modules/.bin/lockfile-lint").symlink_to(REAL_ENGINE)
     return tmp, e, w
 
 
@@ -886,7 +889,9 @@ def test_cosmiconfigs_own_settings_beside_a_configuration_refuse(env, meta, wher
     else:
         stage(e, w, f"web/{meta}", "{}\n")
         (w / "web" / meta).unlink()
-    refused_as(verdict(tmp, e, w), f"web/{meta}", "cosmiconfig", "was not judged")
+    p = verdict(tmp, e, w)
+    refused_as(p, f"web/{meta}", "cosmiconfig can read its own settings", "was not judged")
+    assert "Remove" not in p.stderr and "holds settings" not in p.stderr, p.stderr
 
 
 @pytest.mark.parametrize("meta", [".config/config.json", "package.json"])
@@ -1029,6 +1034,98 @@ def test_control_an_edit_of_a_good_lockfile_passes(env):
     stage(e, w, "web/package-lock.json", lockfile("https://registry.npmjs.org/a/-/a-1.0.1.tgz"))
     p = commit(e, w)
     assert p.returncode == 0, p.stderr
+
+
+# A package.json that configures nothing, behind each kind of link: judged by the hook's own rules.
+PLAIN_PACKAGE = json.dumps({"name": "x"})
+
+
+def unconfigured_link(tmp, e, w, kind):
+    stage(e, w, "plain.json", PLAIN_PACKAGE)
+    if kind == "submodule":
+        run(e, w, "update-index", "--add", "--cacheinfo", f"160000,{head(e, w)},web/package.json")
+        (w / "web/package.json").mkdir(parents=True)
+        return
+    if kind == "through-another-link":
+        link(e, w, "mid.json", "plain.json")
+        target = "../mid.json"
+    elif kind == "out-of-the-repository":
+        (tmp / "outside.json").write_text(PLAIN_PACKAGE)
+        target = "../../outside.json"
+    elif kind == "dangling":
+        target = "../nothing.json"
+    else:
+        target = "../plain.json"
+    link(e, w, "web/package.json", target)
+    path = w / "web/package.json"
+    if kind == "re-pointed":
+        stage(e, w, "other.json", PLAIN_PACKAGE)
+        path.unlink()
+        path.symlink_to("../other.json")
+    elif kind == "link-in-the-index-file-on-disk":
+        path.unlink()
+        path.write_text(PLAIN_PACKAGE)
+
+
+@pytest.mark.parametrize("kind", ["through-another-link", "out-of-the-repository", "re-pointed",
+                                  "link-in-the-index-file-on-disk", "dangling", "submodule"])
+@pytest.mark.parametrize("lock,rc", [(NPM, 0), (PLAIN_HTTP, 1)], ids=["pass", "finding"])
+def test_a_linked_package_json_that_configures_nothing_is_no_configuration(env, kind, lock, rc):
+    tmp, e, w = real(env)
+    unconfigured_link(tmp, e, w, kind)
+    p = verdict(tmp, e, w, lock)
+    assert p.returncode == rc, (p.returncode, p.stdout, p.stderr)
+
+
+@pytest.mark.parametrize("name", ["package.json", ".lockfile-lintrc.json"])
+def test_control_a_link_in_the_index_over_a_file_with_the_same_text_refuses(env, name):
+    tmp, e, w = real(env)
+    stage(e, w, "shared.json", config_text(name, HTTPS))
+    link(e, w, f"web/{name}", "../shared.json")
+    (w / "web" / name).unlink()
+    (w / "web" / name).write_text(config_text(name, HTTPS))
+    refused_as(verdict(tmp, e, w, MIRROR), f"web/{name}", "stage it or restore it")
+
+
+@pytest.mark.parametrize("names", [("DEBUG_COLORS", "DEBUG_colors"), ("DEBUG_COLORS", "debug_colors")],
+                         ids=["DEBUG_colors", "debug_colors"])
+def test_no_spelling_of_the_callers_debug_variables_hides_the_loaded_line(env, names):
+    tmp, e, w = real(env)
+    e.update({name: "0" for name in names})
+    # A weak hash, which the hook's own rules refuse, and a configuration that excuses it.
+    stage(e, w, "web/.config/config.json",
+          json.dumps({"lockfile-lint": {"integrity-exclude": ["a"]}}))
+    weak = NPM.replace("sha512-" + "A" * 86 + "==", "sha1-" + "A" * 27 + "=")
+    refused_as(verdict(tmp, e, w, weak), "web/.config/config.json", "was not judged")
+
+
+@pytest.mark.parametrize("name", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+                                  "GIT_NOGLOB_PATHSPECS", "GIT_LITERAL_PATHSPECS"])
+def test_the_callers_pathspec_variables_do_not_reach_the_hooks_git(env, name):
+    tmp, e, w = real(env)
+    stage(e, w, "web/.lockfile-lintrc", json.dumps(HTTPS))
+    stage(e, w, "web/package-lock.json", MIRROR)
+    e[name] = "1"
+    p = direct(tmp, e, w, e["PATH"])
+    assert p.returncode == 0, (p.stdout, p.stderr)
+
+
+def test_a_submodule_in_place_of_a_lockfile_leaves_the_others_judged(env):
+    tmp, e, w = real(env)
+    run(e, w, "update-index", "--add", "--cacheinfo", f"160000,{head(e, w)},a/package-lock.json")
+    p = verdict(tmp, e, w)
+    assert p.returncode == 1, (p.returncode, p.stderr)
+    assert "a/package-lock.json: the staged lockfile is a link or a submodule" in p.stderr, p.stderr
+    assert "web/package-lock.json: lockfile-lint refused" in p.stderr, p.stderr
+
+
+def test_a_load_error_is_named_with_its_cause(env):
+    tmp, e, w = real(env)
+    stage(e, w, "web/.lockfile-lintrc.json", '{"validateHttps": nope}\n')
+    p = verdict(tmp, e, w)
+    (ours,) = [line for line in p.stderr.split("\n") if line.startswith("git-lockfile-lint:")]
+    assert "JSON Error in" in ours and "nope" in ours.split(".lockfile-lintrc.json:", 2)[-1], ours
+    assert "parsed the following" not in ours, ours
 
 
 if __name__ == "__main__":
