@@ -47,6 +47,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 CHEZMOI = shutil.which("chezmoi")
@@ -67,7 +68,7 @@ COMPLETE = {"sandbox": {"enabled": True,
 def render(tmp: Path, config: str) -> dict:
     cfg = tmp / "chezmoi.toml"
     cfg.write_text(config)
-    with open(ROOT / ".chezmoi.toml.tmpl") as template:
+    with open(ROOT / source_path(".chezmoi.toml.tmpl")) as template:
         done = subprocess.run(
             [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT, __file__)),
              "--persistent-state", str(tmp / "state.db"), "--cache", str(tmp / "cache"),
@@ -150,7 +151,7 @@ def before_script(tmp_path: Path, overlay="https://host.invalid/layer.git", depl
     if deployed:
         (home / ".dotlocal" / "claude").mkdir(parents=True)
         (home / ".dotlocal" / "claude" / "settings-declared").write_text("")
-    script = rendered(tmp_path, "run_once_before_deploy-layer-fragment.sh.tmpl", overlay, home)
+    script = rendered(tmp_path, source_path("run_once_before_deploy-layer-fragment.sh.tmpl"), overlay, home)
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     (bin_ / "chezmoi").write_text(LAYER_CHEZMOI)
@@ -312,7 +313,7 @@ class After:
         return {"configState": {}, "entryState": entries, "scriptState": record.get("scripts", {})}
 
     def run(self, **extra):
-        script = rendered(self.tmp, "run_once_after_setup-overlay.sh.tmpl", str(self.tmp / "no-such-origin"), self.home)
+        script = rendered(self.tmp, source_path("run_once_after_setup-overlay.sh.tmpl"), str(self.tmp / "no-such-origin"), self.home)
         done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=60,
                               env={"HOME": str(self.home), "PATH": self.path, "REAL_CHEZMOI": CHEZMOI} | extra)
         log = self.home / "calls.jsonl"
@@ -390,7 +391,7 @@ def test_a_record_that_cannot_be_read_stops_the_script_with_1(tmp_path, record, 
 @needs_chezmoi
 def test_with_no_layer_named_the_script_asks_nothing(tmp_path):
     after = After(tmp_path)
-    script = rendered(tmp_path, "run_once_after_setup-overlay.sh.tmpl", "", after.home)
+    script = rendered(tmp_path, source_path("run_once_after_setup-overlay.sh.tmpl"), "", after.home)
     done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=60,
                           env={"HOME": str(after.home), "PATH": after.path, "REAL_CHEZMOI": CHEZMOI})
     assert done.returncode == 0 and "skipping" in done.stdout, done.stderr
@@ -437,7 +438,7 @@ class Installed:
         self.repository = tmp_path / "layer"
         bin_ = self.home / ".local" / "bin"
         bin_.mkdir(parents=True)
-        shutil.copy(ROOT / "private_dot_local/bin/executable_chezmoi-overlay", bin_ / "chezmoi-overlay")
+        shutil.copy(ROOT / source_path("private_dot_local/bin/executable_chezmoi-overlay"), bin_ / "chezmoi-overlay")
         (bin_ / "chezmoi-overlay").chmod(0o755)
         self.env = {"HOME": str(self.home), "PATH": os.pathsep.join(
             [str(bin_), str(Path(CHEZMOI).parent), os.environ["PATH"]])}
@@ -465,7 +466,7 @@ class Installed:
             self.git("commit", "-qm", "fixture")
 
     def script(self):
-        script = rendered(self.tmp, "run_once_after_setup-overlay.sh.tmpl", str(self.repository), self.home)
+        script = rendered(self.tmp, source_path("run_once_after_setup-overlay.sh.tmpl"), str(self.repository), self.home)
         return self.shell(script)
 
     def shell(self, command: str):
@@ -588,9 +589,10 @@ def fixture_repository(root: Path) -> Path:
     """A repository of its own that holds the hook after an apply, so that a hook which starts the suites, or takes
     their lock, does so here and never in the checkout under test."""
     src = root / "src"
-    for name in ("dot_claude/modify_settings.json.tmpl", "tests/apply-suites.py", "tests/post-apply.sh", "tests/small_env.py",
-                 "tests/seed-uv-cache.py", "private_dot_local/bin/executable_apply-status",
-                 "private_dot_local/bin/executable_repo-read"):
+    for name in (source_path("dot_claude/modify_settings.json.tmpl"), "tests/apply-suites.py", "tests/post-apply.sh", "tests/small_env.py",
+                 "tests/seed-uv-cache.py", "tests/source_dir.py",
+                 source_path("private_dot_local/bin/executable_apply-status"),
+                 source_path("private_dot_local/bin/executable_repo-read")):
         (src / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / name, src / name)
     subprocess.run(["git", "init", "-q", str(src)], check=True, env={"HOME": str(root), "PATH": os.environ["PATH"]})
@@ -789,7 +791,7 @@ def test_the_line_before_a_first_installs_failure_quotes_the_line_that_fails():
     trigger = (ROOT / "overlay-skeleton" / "run_onchange_after_merge-claude-settings.sh.tmpl.example").read_text()
     [failed] = [w for w in trigger.split('"') if w.startswith("merge-claude-settings: re-applying")]
     quoted = failed.split(";")[0]
-    script = (ROOT / "run_once_before_deploy-layer-fragment.sh.tmpl").read_text()
+    script = (ROOT / source_path("run_once_before_deploy-layer-fragment.sh.tmpl")).read_text()
     assert "A later line, '" + quoted + "', is expected." in script
     for page in ("CHANGELOG.md", "docs/reference/private-layer.md"):
         assert quoted in " ".join((ROOT / page).read_text().split()), page

@@ -49,18 +49,19 @@ import threading
 from pathlib import Path
 
 import pytest
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 CHEZMOI = shutil.which("chezmoi")
 
 # The files of this checkout that the scratch base is made of.
-EARLY = "run_once_before_deploy-layer-fragment.sh.tmpl"
-SETUP = "run_once_after_setup-overlay.sh.tmpl"
-BASE_FILES = (EARLY, SETUP, "dot_claude/modify_settings.json.tmpl",
-              "private_dot_local/bin/executable_chezmoi-overlay", "private_dot_local/bin/executable_apply-status",
-              "private_dot_local/bin/executable_repo-read", "setup/chezmoi-safe-apply", "setup/adopt-audit",
+EARLY = source_path("run_once_before_deploy-layer-fragment.sh.tmpl")
+SETUP = source_path("run_once_after_setup-overlay.sh.tmpl")
+BASE_FILES = (EARLY, SETUP, source_path("dot_claude/modify_settings.json.tmpl"),
+              source_path("private_dot_local/bin/executable_chezmoi-overlay"), source_path("private_dot_local/bin/executable_apply-status"),
+              source_path("private_dot_local/bin/executable_repo-read"), "setup/chezmoi-safe-apply", "setup/adopt-audit",
               "tests/apply-suites.py", "tests/pre-apply.sh", "tests/post-apply.sh", "tests/small_env.py",
-              "tests/seed-uv-cache.py", "private_dot_local/bin/executable_fleet-decl")
+              "tests/seed-uv-cache.py", "tests/source_dir.py", source_path("private_dot_local/bin/executable_fleet-decl"))
 TRIGGER = "overlay-skeleton/run_onchange_after_merge-claude-settings.sh.tmpl.example"
 
 FRAGMENT = "dot_dotlocal/claude/executable_settings-declared"
@@ -122,9 +123,9 @@ class Machine:
             if early or name != EARLY:
                 self.write(self.base / name, (ROOT / name).read_text())
                 (self.base / name).chmod((ROOT / name).stat().st_mode & 0o777)
-        for part in (".chezmoidata", ".chezmoitemplates"):
+        for part in (source_path(".chezmoidata"), source_path(".chezmoitemplates")):
             shutil.copytree(ROOT / part, self.base / part)
-        for data in ROOT.glob(".chezmoidata.*"):
+        for data in ROOT.glob(source_path(".chezmoidata.*")):
             shutil.copy(data, self.base)
         self.write(self.base / ".chezmoiignore", "setup/\ntests/\n")
         subprocess.run(["git", "init", "-q", str(self.base)], check=True, env=self.env)
@@ -259,7 +260,7 @@ def test_a_first_install_merges_a_fragment_that_asks_the_fleet_record(tmp_path, 
     machine = with_yq(Machine(tmp_path, fragment=ASKS, extra=(SHIPPED,)))
     if there == "the tool":
         tool = machine.home / ".local/bin/fleet-decl"
-        machine.write(tool, (ROOT / "private_dot_local/bin/executable_fleet-decl").read_text())
+        machine.write(tool, (ROOT / source_path("private_dot_local/bin/executable_fleet-decl")).read_text())
         tool.chmod(0o755)
     if there == "the record":
         machine.write(machine.home / "Devel/mani.yaml", RECORD % "shipped")
@@ -480,8 +481,8 @@ def test_the_readmes_route_ends_in_a_check_that_can_fail(tmp_path):
     ("docs/reference/private-layer.md", r"After a `MISSING` or `PLACEHOLDER` line"),
     ("docs/reference/starting-an-organization.md", r"Fix each `MISSING` and `PLACEHOLDER` line"),
     ("overlay-skeleton/README.md", r"Name the remote in `overlayRepo` and apply"),
-    ("dot_claude/skills/dotfiles-update/SKILL.md", r"# 6\. Apply"),
-    ("dot_claude/skills/dotfiles-update/SKILL.md", r"chezmoi diff        # read it"),
+    (source_path("dot_claude/skills/dotfiles-update/SKILL.md"), r"# 6\. Apply"),
+    (source_path("dot_claude/skills/dotfiles-update/SKILL.md"), r"chezmoi diff        # read it"),
     ("docs/reference/architecture.md", r"pull --> apply\["),
 ])
 def test_each_page_that_goes_from_base_to_layer_ends_with_the_settings_apply(page, route):

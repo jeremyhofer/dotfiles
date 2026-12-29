@@ -32,12 +32,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-DIRS = ("tests", "private_dot_local/bin")
-
-
-def small_environment():
-    """tests/small_env.py beside this file, loaded without leaving bytecode in the checkout."""
-    spec = importlib.util.spec_from_file_location("small_env", Path(__file__).resolve().parent / "small_env.py")
+def beside(name):
+    """tests/NAME.py beside this file, loaded without leaving bytecode in the checkout."""
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parent / (name + ".py"))
     module = importlib.util.module_from_spec(spec)
     before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
     try:
@@ -45,6 +42,9 @@ def small_environment():
     finally:
         sys.dont_write_bytecode = before
     return module
+
+
+DIRS = ("tests", beside("source_dir").source_path("private_dot_local/bin"))
 
 
 def is_uv_script(path: Path) -> bool:
@@ -94,7 +94,7 @@ def main(argv: list) -> int:
         r = sync([], f, env)
         if r.returncode != 0:
             failed.append(str(f.relative_to(root)))
-            said = small_environment().scrubbed(r.stderr.rstrip(), env)
+            said = beside("small_env").scrubbed(r.stderr.rstrip(), env)
             print(f"seed-uv-cache: {f.relative_to(root)} failed (exit {r.returncode}):\n{said}", file=sys.stderr)
     if failed:
         print("seed-uv-cache: not seeded: " + " ".join(failed), file=sys.stderr)

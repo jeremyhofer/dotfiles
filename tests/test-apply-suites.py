@@ -66,6 +66,7 @@ from pathlib import Path
 import pytest
 
 from source_copy import chezmoi_source  # noqa: E402  (a placeholder-free copy for chezmoi's --source)
+from source_dir import source_path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parent
@@ -160,11 +161,12 @@ class Rig:
         shutil.copy(HERE / "post-apply.sh", self.src / "tests" / "post-apply.sh")
         shutil.copy(HERE / "seed-uv-cache.py", self.src / "tests" / "seed-uv-cache.py")
         shutil.copy(HERE / "small_env.py", self.src / "tests" / "small_env.py")
+        shutil.copy(HERE / "source_dir.py", self.src / "tests" / "source_dir.py")
         (self.src / "tests" / "test-uv.py").write_text("#!/usr/bin/env -S uv run --script\n")
         tool = self.src / "private_dot_local" / "bin"
         tool.mkdir(parents=True)
-        shutil.copy(SRC / "private_dot_local" / "bin" / "executable_apply-status", tool)
-        shutil.copy(SRC / "private_dot_local" / "bin" / "executable_repo-read", tool)   # it asks git for it
+        shutil.copy(SRC / source_path("private_dot_local") / "bin" / "executable_apply-status", tool)
+        shutil.copy(SRC / source_path("private_dot_local") / "bin" / "executable_repo-read", tool)   # it asks git for it
         for name in ("test-good.sh", "test-broken.sh"):
             (self.src / "tests" / name).write_text("#!/bin/sh\nexit 0\n")
         (self.src / ".nvmrc").write_text(PIN + "\n")
@@ -3171,9 +3173,9 @@ def render(rig: Rig, template: str, data: str = "") -> str:
 
 needs_chezmoi = pytest.mark.skipif(shutil.which("chezmoi") is None, reason="chezmoi not installed")
 INSTALLED = ".local/libexec/dotfiles/apply-suites.py"
-UNIT = "dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl"
-PLIST = "private_Library/LaunchAgents/local.dotfiles.nightly-audit.plist.tmpl"
-COPY = "private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl"
+UNIT = source_path("dot_config/systemd/user/dotfiles-nightly-audit.service.tmpl")
+PLIST = source_path("private_Library/LaunchAgents/local.dotfiles.nightly-audit.plist.tmpl")
+COPY = source_path("private_dot_local/libexec/dotfiles/executable_apply-suites.py.tmpl")
 
 
 @needs_chezmoi
@@ -3204,7 +3206,7 @@ def test_nightly_starts_from_an_installed_path_and_ignores_what_a_session_writes
     tools = rig.root / "home" / ".local" / "bin"   # the ledger's reader, installed beside the copy
     tools.mkdir(parents=True)
     for name in ("apply-status", "repo-read"):
-        shutil.copy(SRC / "private_dot_local" / "bin" / f"executable_{name}", tools / name)
+        shutil.copy(SRC / source_path("private_dot_local") / "bin" / f"executable_{name}", tools / name)
     # Nor does the checkout's own copy of that reader answer.
     (rig.src / "private_dot_local" / "bin" / "executable_apply-status").write_text("raise SystemExit(98)\n")
     old = rig.run("nightly", **cache)
@@ -3970,7 +3972,7 @@ def test_the_unit_bounds_a_run_and_reports_every_end(rig):
 
 @needs_chezmoi
 def test_a_change_to_the_rendered_unit_reruns_the_reload(rig):
-    script = "run_onchange_after_start-user-timers.sh.tmpl"
+    script = source_path("run_onchange_after_start-user-timers.sh.tmpl")
 
     def hash_line(data: str) -> str:
         [line] = [ln for ln in render(rig, script, data).splitlines() if ln.startswith("#   nightly audit:")]
@@ -4232,7 +4234,7 @@ def test_a_hook_without_python3_skips_loudly(rig, name):
 def test_the_chezmoi_config_names_both_hooks(tmp_path):
     old = tmp_path / "old.toml"
     old.write_text('[data]\n    domain = "personal"\n    overlayRepo = ""\n    dpi = "120"\n')
-    with open(SRC / ".chezmoi.toml.tmpl") as tmpl:
+    with open(SRC / source_path(".chezmoi.toml.tmpl")) as tmpl:
         cfg = subprocess.run(["chezmoi", "--config", str(old), "--source", str(chezmoi_source(SRC, __file__)),
                               "--persistent-state", str(tmp_path / "s.db"), "execute-template",
                               "--init", "--no-tty"], stdin=tmpl, capture_output=True, text=True,
@@ -4430,7 +4432,7 @@ def test_init_keeps_the_machines_postapplyskip(tmp_path, old, want):
     src = Path(__file__).resolve().parent.parent
     out = subprocess.run(["chezmoi", "--config", str(cfg), "--source", str(chezmoi_source(src, __file__)),
                           "--persistent-state", str(tmp_path / "s.db"), "execute-template", "--init", "--no-tty"],
-                         input=(src / ".chezmoi.toml.tmpl").read_text(), capture_output=True, text=True,
+                         input=(src / source_path(".chezmoi.toml.tmpl")).read_text(), capture_output=True, text=True,
                          timeout=60)
     assert out.returncode == 0, out.stderr
     assert want in out.stdout, out.stdout
@@ -4603,7 +4605,7 @@ def test_an_apply_claims_nothing(rig, args):
 
 # --- an enforcing queue: the real `fleet-slot`, its state and configuration in the fixture -----------
 
-REAL_SLOT = SRC / "private_dot_local" / "bin" / "executable_fleet-slot"
+REAL_SLOT = SRC / source_path("private_dot_local") / "bin" / "executable_fleet-slot"
 
 
 class Queue:
@@ -4759,7 +4761,7 @@ def hooked_repository(rig: Rig) -> dict:
     """The rig's source as a repository with the commit hook install-test-gate writes, `bin/tool`
     staged and edited again on top. Returns the environment a commit there runs in."""
     path = f"{rig.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"
-    bin_dir = SRC / "private_dot_local" / "bin"
+    bin_dir = SRC / source_path("private_dot_local") / "bin"
     shutil.copy(bin_dir / "executable_git-staged-run", rig.bin / "git-staged-run")
     (rig.bin / "git-staged-run").chmod(0o755)
     (rig.src / "nx.json").write_text("{}\n")

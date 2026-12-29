@@ -65,6 +65,7 @@ import pytest
 sys.dont_write_bytecode = True    # a run writes nothing in the checkout: main() turns pytest's cache off too
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import small_env  # noqa: E402  (remove_tree: deletes read-only folders, follows no link)
+from source_dir import source_path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -554,7 +555,7 @@ def make_layer(scratch, source):
 
 def pinned_skills():
     """The rows of .chezmoidata.yaml's skill_externals."""
-    block = re.search(r"^skill_externals:\n((?:[ #].*\n|\n)+)", (ROOT / ".chezmoidata.yaml").read_text(), re.M)
+    block = re.search(r"^skill_externals:\n((?:[ #].*\n|\n)+)", (ROOT / source_path(".chezmoidata.yaml")).read_text(), re.M)
     rows = []
     for item in re.split(r"^  - ", block.group(1), flags=re.M)[1:]:
         rows.append({k: v for k, v in re.findall(r'^\s*(name|repo|version|subtree): *"?([^"\n]+?)"? *$', item, re.M)})
@@ -579,7 +580,7 @@ def archive(files):
 
 def pinned_archives():
     """[(repo, commit)] of .chezmoidata.yaml's external_archives."""
-    block = re.search(r"^external_archives:\n((?: .*\n)+)", (ROOT / ".chezmoidata.yaml").read_text(), re.M)
+    block = re.search(r"^external_archives:\n((?: .*\n)+)", (ROOT / source_path(".chezmoidata.yaml")).read_text(), re.M)
     return re.findall(r'^    repo: (\S+)\n    commit: "([0-9a-f]{40})"$', block.group(1), re.M)
 
 
@@ -1483,7 +1484,8 @@ def copied_checkout(folder):
     """This file and what it imports, with no chezmoi to find, so that no run of the copy can start one.
     It has one test of its own, which asks for the real apply."""
     (folder / "tests").mkdir(parents=True)
-    shutil.copy(ROOT / "tests" / "small_env.py", folder / "tests")
+    for name in ("small_env.py", "source_dir.py"):
+        shutil.copy(ROOT / "tests" / name, folder / "tests")
     text = Path(__file__).read_text()
     assert text.count("def find_chezmoi():\n") == 1
     text = text.replace("def find_chezmoi():\n", "def find_chezmoi():\n    return None\n")
@@ -1635,9 +1637,9 @@ def test_the_stand_in_for_the_pins_check_writes_its_call_down(scratch):
 
 def test_an_archive_is_planted_for_every_external(tmp_path):
     archives = planted_archives()
-    template = (ROOT / ".chezmoiexternal.toml.tmpl").read_text()
+    template = (ROOT / source_path(".chezmoiexternal.toml.tmpl")).read_text()
     assert len(re.findall(r'^\[".*"\]$', template, re.M)) == 3 + 2  # three archives, one skill entry twice
-    assert len(archives) == 3 + len(pinned_skills()) == (ROOT / ".chezmoidata.yaml").read_text().count("\n    sha256: ")
+    assert len(archives) == 3 + len(pinned_skills()) == (ROOT / source_path(".chezmoidata.yaml")).read_text().count("\n    sha256: ")
     plant(archives, tmp_path)
     for url, data in archives.items():
         assert (tmp_path / "external" / hashlib.sha256(url.encode()).hexdigest()).read_bytes() == data
@@ -1659,7 +1661,7 @@ def test_planted_archives_pass_the_skill_check(tmp_path):
                     (target / rel).write_bytes(tar.extractfile(member).read())
                 elif member.name == root + "/LICENSE":
                     (target / "LICENSE").write_bytes(tar.extractfile(member).read())
-    script = (ROOT / "run_onchange_after_verify-skill-externals.sh.tmpl").read_text()
+    script = (ROOT / source_path("run_onchange_after_verify-skill-externals.sh.tmpl")).read_text()
     calls = "".join('check_skill "{name}" "{version}"\n'.format(**s) for s in pinned_skills())
     script, count = re.subn(r"\{\{ range \.skill_externals \}\}.*?\{\{ end \}\}\n", lambda _: calls, script,
                             flags=re.S)
