@@ -152,6 +152,7 @@ source_of() {
   git show "$1:.chezmoiroot" > "$work/root" 2>/dev/null || cannot "cannot read .chezmoiroot of $1"
   # chezmoi takes the whole file, without the space around it.
   src=$(tr -d '\r' < "$work/root" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d')
+  [ -n "$src" ] || cannot ".chezmoiroot of $1 is empty, which chezmoi refuses"
   while :; do
     case $src in ./*) src=${src#./} ;; *?/) src=${src%/} ;; *) break ;; esac
   done

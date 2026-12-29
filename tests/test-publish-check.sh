@@ -375,6 +375,16 @@ put "$w" .chezmoiignore "$(cat "$w/.chezmoiignore")"; sed -i.bak '1s|^|overlay-s
 push "a starter kit"
 expect "the starter kit's example is no tool" 0 "names every ~/.local/bin tool (1)" --skip-tests
 
+mk emptyroot
+: > "$w/.chezmoiroot"; push "an empty .chezmoiroot"
+expect "an empty .chezmoiroot stops" 2 "is empty" --changelog-only
+mk blankroot
+printf ' \n\t\n' > "$w/.chezmoiroot"; push "a .chezmoiroot of spaces"
+expect "a .chezmoiroot that holds only spaces stops" 2 "is empty" --changelog-only
+mk dotroot
+echo . > "$w/.chezmoiroot"; push "the top by name"
+expect "a .chezmoiroot of . is the top" 0 "no commit in the range adds" --changelog-only
+
 echo "changelog only (the landing gate's mode)"
 mk onlynone
 put "$w" dot_new 'x'; cm "$w" $D "add deployed file"

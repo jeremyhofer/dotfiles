@@ -314,7 +314,7 @@ def test_the_staged_source_folder_is_the_one_read(moved):
     assert "names home/bin/b" in check(moved).stdout
 
 
-@pytest.mark.parametrize("content", ["nowhere\n", "../home\n", "/home\n", "home\nbin\n"])
+@pytest.mark.parametrize("content", ["nowhere\n", "../home\n", "/home\n", "home\nbin\n", "", " \n\t\n"])
 def test_a_source_folder_that_holds_nothing_here_is_exit_2(moved, content):
     (moved / ".chezmoiroot").write_text(content)
     git(moved, "add", ".chezmoiroot")
@@ -323,7 +323,7 @@ def test_a_source_folder_that_holds_nothing_here_is_exit_2(moved, content):
     assert ".chezmoiroot" in out.stderr
 
 
-@pytest.mark.parametrize("content", ["\n home/ \n", "./home", ".", ""])
+@pytest.mark.parametrize("content", ["\n home/ \n", "./home", "."])
 def test_the_source_folder_is_read_as_chezmoi_reads_it(moved, content):
     (moved / ".chezmoiroot").write_text(content)
     git(moved, "add", ".chezmoiroot")

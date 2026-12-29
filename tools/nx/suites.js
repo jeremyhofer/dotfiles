@@ -537,8 +537,9 @@ function unplacedPaths(root, paths, suitesOf) {
 function sourceFolder(root, tracked) {
   if (!tracked.includes('.chezmoiroot')) return '';
   const text = execFileSync('git', ['cat-file', 'blob', ':.chezmoiroot'], { cwd: root, encoding: 'utf8' }).trim();
+  if (text === '') fail('.chezmoiroot is empty, which chezmoi refuses');
   const folder = path.posix.join(text, '/');
-  if (folder === './' || text === '') return '';
+  if (folder === './') return '';
   if (!tracked.some((p) => p.startsWith(folder))) fail('.chezmoiroot names a folder with no tracked file: ' + text);
   return folder;
 }
