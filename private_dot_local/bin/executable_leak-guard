@@ -12,16 +12,34 @@ guarded event. The pre-commit entry also names the commit-msg event.
     exit   0 allowed; 1 leak (blocks); 2 unknown mode
 
 WHAT IS STAGED IS READ TWICE. At pre-commit this runs before a repository's own gate, and git takes
-into the commit what is staged while that gate runs. So the same entry runs again at commit-msg, the
-first event where the commit's content is settled. One `enabled = false` on
-hook.publish-guard-pre-commit switches both runs off. `git merge` with no conflict runs commit-msg
-and no pre-commit. In a merge, the run at commit-msg reads only the lines that are new against every
-parent, as a push does. A refusal there says where git keeps the commit message.
+into the commit what is staged while that gate runs. So the same entry runs again at commit-msg: git
+has the commit's content settled by then. One `enabled = false` on hook.publish-guard-pre-commit
+switches both runs off. `git merge` with no conflict runs commit-msg and no pre-commit. In a merge,
+the run at commit-msg reads only the lines that are new against every parent. A refusal there says
+where git keeps the commit message.
+
+TWO REFUSALS THAT THE RUN AT commit-msg CAN LEAD TO, AND THE WAY OUT:
+  * It reads the index as it is then, so what another session stages while the editor is open is
+    refused too, though this commit would not hold it. Take each such file out of the index with
+    `git restore --staged <file>`, then commit with the kept message:
+    `git commit -e -F <the file that the refusal names>`. That is a new commit: after `--amend`, `-v`
+    or `--author`, give those options again, and look at the message in the editor.
+  * After it refuses a merge that had no conflict, the merge is left open. `git commit` there runs the
+    pre-commit read, which reads all that the merge brings in and can refuse it again for a line that
+    a parent holds. Run `git merge --abort`, and merge again. Before the abort, look at `git status`
+    for every file that another session staged, not only those that the refusal names, and unstage
+    each: the abort deletes a staged new file and reverts a staged edit.
+Before `git restore --staged`, compare with `git diff <file>`: where the staged version differs from
+the disk, the command can drop its only copy.
+A RENAMED FILE: where one side of a clean merge renamed a file, and only the other side holds an old
+finding in it, that merge is refused each time, so merging again does not help. First take the line
+out on a branch.
 
 STILL MISSED AT A COMMIT: git runs neither event for `git commit --no-verify`,
-`git rebase --continue`, `git am`, or a cherry-pick or revert with no conflict. A line staged during
-the gate is missed too when it is taken out of the index again before commit-msg. The run at the push
-still reads every commit that it sends.
+`git merge --no-verify`, a plain `git rebase`, a fixup or squash in one, `git rebase --continue`,
+`git am`, or a cherry-pick or revert with no conflict. A line staged during the gate is missed too
+when it is taken out of the index again before commit-msg, which runs after the editor closes: the
+gap lasts as long as the editor is open. The run at the push still reads every commit that it sends.
 
 THE MECHANISM IS PUBLIC; WHAT IT GUARDS IS EACH DOMAIN'S OWN. The patterns and the push policy are
 files the domain's overlay supplies under ~/.dotlocal: git-leak-markers (program identifiers and

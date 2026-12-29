@@ -153,6 +153,41 @@ def test_explain_off_and_dark_point_at_the_right_place(fx):
     assert "disabled by policy" in dark or "OFF" in dark, dark
 
 
+# --- the probes at commit-msg -----------------------------------------------------------------------
+
+def hook(fx, name, event, body, cwd=None):
+    """A configured hook that runs BODY, in the global config or in CWD's own."""
+    f = fx.tmp / name
+    f.write_text("#!/bin/sh\n" + body)
+    f.chmod(0o755)
+    where = ["config"] if cwd else ["config", "--file", str(fx.gcfg)]
+    for key, val in (("command", str(f)), ("event", event)):
+        git(fx.env, *where, "--add", f"hook.{name}.{key}", val, cwd=cwd)
+
+
+def test_the_probes_switch_off_the_other_entries_at_commit_msg(fx):
+    """A hook that refuses everything, and a marker staged in the worktree itself, which the guard's other
+    entry would read in the probe of the message: neither is the guard failing."""
+    d = make_repo(fx)
+    hook(fx, "refuse-all", "commit-msg", "exit 1\n")
+    (d / "staged").write_text("see ZZP" + "-77\n")
+    git(fx.env, "add", "staged", cwd=d)
+    out = doctor(fx, "check")
+    assert "GUARDED 1 " in out, out
+
+
+def test_a_scan_that_refuses_a_clean_input_at_commit_msg_alone_is_blocked_there(fx):
+    make_repo(fx)
+    # One command for both events, so it reads the event from the `git hook run` that started it.
+    hook(fx, "secret-scan", "commit-msg",
+         'echo "git-secret-scan: refused" >&2\n'
+         'case $(ps -o args= -p $PPID) in *"hook run commit-msg"*) exit 1 ;; esac\n'
+         '! git grep --cached -q -e token\n')
+    git(fx.env, "config", "--file", str(fx.gcfg), "--add", "hook.secret-scan.event", "pre-commit")
+    out = doctor(fx, "check")
+    assert "SCAN-BLOCKED" in out and "refused a clean input on: commit-msg (rc=1)" in out, out
+
+
 # --- 1.5: husky declared but not wired ------------------------------------------------------------
 
 HUSKY_PKG = '{"name":"x","devDependencies":{"husky":"^9.0.0"},"scripts":{"prepare":"husky"}}\n'

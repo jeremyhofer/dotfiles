@@ -56,7 +56,7 @@
     # 2.54+, and older git skips it silently, so an old git means no scan at all.
     # It runs at both events: a repository's own gate runs after it at pre-commit, and what is staged
     # while that gate runs is in the commit, so commit-msg scans again. One `enabled = false` switches
-    # both off. Still missed: `git commit --no-verify` and `git rebase --continue`, which run neither.
+    # both off. It still misses some ways to commit: `git-secret-scan --help` lists them all.
     command = sh "$HOME/.local/bin/git-secret-scan"
     event = pre-commit
 	event = commit-msg
@@ -83,7 +83,7 @@
 # each one is live. Needs git 2.54+, like every configured hook.
 # The guard's pre-commit entry also names commit-msg, where it reads what was staged while those gates
 # ran; one `enabled = false` on it switches both reads off, and publish-guard-commit-msg judges the
-# message alone. Still missed: `git commit --no-verify` and `git rebase --continue`, which run neither.
+# message alone. It still misses some ways to commit: `leak-guard --help` lists them all.
 # The guard is a basic Python tool, run through hook-launcher like us-spelling-lint. It runs on
 # /usr/bin/python3, so no `python3` on the PATH git runs hooks with, and no mise file, chooses it.
 # EDIT THESE WITH `git config --file <this source file>`, never by hand: in a git config file `;` and
