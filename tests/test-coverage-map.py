@@ -76,6 +76,12 @@ def test_the_real_map_covers_every_tracked_file():
     ("dot_claude/tooling-reference.md", "suite-asks"),
     ("dot_config/handing-over-work/forms.json", "suite-fleet-canonicals-requests"),
     ("tests/mutants.map", "suite-portability-lint"),
+    ("private_dot_local/bin/executable_fleet-canonicals-queue", "suite-fleet-canonicals-lines"),
+    ("private_dot_local/bin/executable_fleet-canonicals-queue", "suite-fleet-canonicals-help"),
+    ("setup/login-places", "suite-overlay-doctor"),
+    ("setup/login-places", "suite-first-seats"),
+    ("setup/outside-denies", "suite-overlay-doctor"),
+    ("setup/outside-denies", "suite-first-seats"),
 ])
 def test_an_edit_to_a_file_a_suite_reads_runs_it(path, suite):
     """Each was read and not declared, so an edit replayed the suite's old pass."""
@@ -83,6 +89,32 @@ def test_an_edit_to_a_file_a_suite_reads_runs_it(path, suite):
                          timeout=60)
     assert out.returncode == 0, out.stderr
     assert suite in out.stdout.split(), f"{path} does not run {suite}"
+
+
+# These claim setup/overlay-doctor and run nothing in it that reads a file beside it.
+DOCTOR_PARTIAL = {
+    "suite-claude-hooks-switch": "runs `--machine` alone",
+    "suite-coverage-map": "reads its text, below",
+    "suite-python39-lint": "lints its text",
+    "suite-python39-syntax": "compiles its text",
+    "suite-sandbox-grants": "loads it and calls its grants tier alone",
+}
+
+
+def test_a_suite_that_runs_the_overlay_doctor_claims_what_it_reads_beside_itself():
+    """A missing list reads as an empty one, so a suite passes on a list it never declared."""
+    text = (ROOT / "setup" / "overlay-doctor").read_text()
+    beside = {f"setup/{p.name}" for p in (ROOT / "setup").iterdir()
+              if p.name != "overlay-doctor" and re.search(f'[/"]{re.escape(p.name)}"', text)}
+    assert {"setup/login-places", "setup/outside-denies"} <= beside, "the search for what it reads finds too little"
+    out = inputs(ROOT)
+    assert out.returncode == 0, out.stderr
+    claims = {suite: {i for i in found if isinstance(i, str)} for suite, found in json.loads(out.stdout).items()}
+    runs = {suite for suite, found in claims.items() if "{workspaceRoot}/setup/overlay-doctor" in found}
+    assert set(DOCTOR_PARTIAL) <= runs, "DOCTOR_PARTIAL names a suite that claims the tool no more"
+    lacking = [f"{suite}: {path}" for suite in sorted(runs - set(DOCTOR_PARTIAL)) for path in sorted(beside)
+               if "{workspaceRoot}/" + path not in claims[suite]]
+    assert not lacking, "declare these in tests/coverage.map:\n" + "\n".join(lacking)
 
 
 MAP = """\
