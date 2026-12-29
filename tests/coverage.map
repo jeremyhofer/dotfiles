@@ -47,7 +47,7 @@
 
 # --- the shared core: what every suite runs through -------------------------------------------
 core tests/git-isolate.sh tests/git-isolated.gitconfig
-core tests/small_env.py
+core tests/small_env.py tests/source_dir.py
 core private_dot_local/bin/executable_install-test-gate private_dot_local/bin/executable_git-staged-run
 
 # --- the slow tier: left to `land` by the commit hook ---------------------------------------------
@@ -517,3 +517,7 @@ test-fleet-stop.py                  private_dot_local/bin/executable_fleet-stop 
 test-terminal-clipboard.py          dot_config/ghostty/config.tmpl .chezmoitemplates/ghostty.linux dot_tmux.conf tests/source_copy.py
 # LazyVim writes its own state file, so its source is `create_`; the lock file is still re-added.
 test-lazyvim-json.py                dot_config/nvim/create_lazyvim.json dot_config/nvim/lazy-lock.json
+
+# --- the one name for the source folder: every test types no path of a deployed file -------------
+test-source-paths.py  tests/source_dir.py
+tree test-source-paths.py **
