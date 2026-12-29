@@ -21,6 +21,11 @@ What is held:
   apply. It runs `init` only where the layer has no config yet.
 * Settings that lack a sandbox key, a deny or an ensured rule of the fragment, or a fragment that
   fails, are said on stderr after the apply, and the hook does not exit 0.
+* The script after the base's files installs a layer whole on a new machine, and goes on with an install that
+  broke. Where the layer was installed before, it applies nothing. A record it can't read stops it with 1.
+* Both scripts find the layer's config template at the top of its source and below its `.chezmoiroot`, which
+  they read as chezmoi does. A path there that chezmoi refuses, or a folder that is not there, is said, and neither
+  writes a config or applies anything.
 * No layer, no fragment, complete settings, another fragment named by CLAUDE_SETTINGS_FRAGMENT, a dry
   run and a run by hand: no new message.
 
@@ -107,16 +112,28 @@ if command[0] == "apply" and fake == "fail":
 """
 
 
+def rendered(tmp_path: Path, name: str, overlay: str, home: Path) -> str:
+    cfg = tmp_path / "chezmoi.toml"
+    cfg.write_text(f'[data]\n    overlayRepo = "{overlay}"\n')
+    with open(ROOT / name) as source:
+        return subprocess.run(
+            [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT, __file__)),
+             "--persistent-state", str(tmp_path / "state.db"), "--cache", str(tmp_path / "cache"),
+             "execute-template"], stdin=source, capture_output=True, text=True, timeout=60, check=True,
+            env={"HOME": str(home), "PATH": os.environ["PATH"]}).stdout
+
+
 def before_script(tmp_path: Path, overlay="https://host.invalid/layer.git", deployed=False,
                   template=True, fragment="dot_dotlocal/claude/executable_settings-declared",
-                  config=False, root="", record=None, **extra):
+                  config=False, root="", holds=None, record=None, **extra):
     home = tmp_path / "home"
     layer = home / ".local" / "share" / "chezmoi-overlay"
     (layer / ".git").mkdir(parents=True)
     if template:
-        (layer / ".chezmoi.toml.tmpl").write_text("")
-    if root:
-        (layer / ".chezmoiroot").write_text(root + "\n")
+        (layer / root).mkdir(exist_ok=True)
+        (layer / root / ".chezmoi.toml.tmpl").write_text("")
+    if root or holds is not None:
+        (layer / ".chezmoiroot").write_text(root + "\n" if holds is None else holds)
     if fragment:
         (layer / root / fragment).parent.mkdir(parents=True)
         (layer / root / fragment).write_text("")
@@ -129,14 +146,7 @@ def before_script(tmp_path: Path, overlay="https://host.invalid/layer.git", depl
     if deployed:
         (home / ".dotlocal" / "claude").mkdir(parents=True)
         (home / ".dotlocal" / "claude" / "settings-declared").write_text("")
-    cfg = tmp_path / "chezmoi.toml"
-    cfg.write_text(f'[data]\n    overlayRepo = "{overlay}"\n')
-    with open(ROOT / "run_once_before_deploy-layer-fragment.sh.tmpl") as source:
-        script = subprocess.run(
-            [CHEZMOI, "--config", str(cfg), "--source", str(chezmoi_source(ROOT, __file__)),
-             "--persistent-state", str(tmp_path / "state.db"), "--cache", str(tmp_path / "cache"),
-             "execute-template"], stdin=source, capture_output=True, text=True, timeout=60, check=True,
-            env={"HOME": str(home), "PATH": os.environ["PATH"]}).stdout
+    script = rendered(tmp_path, "run_once_before_deploy-layer-fragment.sh.tmpl", overlay, home)
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     (bin_ / "chezmoi").write_text(LAYER_CHEZMOI)
@@ -235,6 +245,242 @@ def test_a_layer_without_a_record_is_no_fault_and_one_that_cannot_be_read_is_sai
     assert (["apply", "--exclude=scripts", str(home / RECORD)] in calls) == (fake == "record-fail")
     assert said in done.stderr and ("or the layer's fleet record" in done.stderr) == bool(said)
     assert ("deployed ~/.dotlocal first" in done.stdout) == (not said)
+
+
+# --- the script after the base's files ---------------------------------------------------------------
+
+# Records each call, and whether the mark of an unfinished install was there. `init` writes the config.
+# The parse of the record goes to the real chezmoi.
+AFTER_CHEZMOI = """#!/usr/bin/env python3
+import json, os, sys
+home, args = os.environ["HOME"], sys.argv[1:]
+overlay = home + "/.config/chezmoi/overlay"
+if "execute-template" in args:
+    os.execv(os.environ["REAL_CHEZMOI"], ["chezmoi", *args])
+[command] = [a for a in args if a in ("init", "state", "apply")]
+four = ["--config", overlay + "/chezmoi.toml", "--source", home + "/.local/share/chezmoi-overlay",
+        "--persistent-state", overlay + "/chezmoistate.boltdb", "--cache", home + "/.cache/chezmoi/overlay"]
+assert args[:8] == four, args
+with open(home + "/calls.jsonl", "a") as log:
+    log.write(json.dumps([command, os.path.exists(overlay + "/setup-unfinished")]) + "\\n")
+if command == "state":
+    sys.stdout.write(open(home + "/record").read())
+if command == "init":
+    open(overlay + "/chezmoi.toml", "w").write("from init\\n")
+sys.exit(1 if command == os.environ.get("FAILS") else 0)
+"""
+
+BY_HAND = "# by hand\n"
+
+
+class After:
+    """A scratch home with a cloned layer, and the script after the base's files."""
+    def __init__(self, tmp_path: Path, record=None, mark=False, config=False, root="", holds=None, cloned=True, template=True):
+        self.tmp, self.home = tmp_path, tmp_path / "home"
+        self.overlay = self.home / ".config" / "chezmoi" / "overlay"
+        self.config, self.mark = self.overlay / "chezmoi.toml", self.overlay / "setup-unfinished"
+        layer = self.home / ".local" / "share" / "chezmoi-overlay"
+        self.home.mkdir()
+        if cloned:
+            (layer / ".git").mkdir(parents=True)
+            (layer / root).mkdir(exist_ok=True)
+            if root or holds is not None:
+                (layer / ".chezmoiroot").write_text(root + "\n" if holds is None else holds)
+            if template:
+                (layer / root / ".chezmoi.toml.tmpl").write_text("")
+        if mark or config:
+            self.overlay.mkdir(parents=True)
+        if mark:
+            self.mark.write_text("")
+        if config:
+            self.config.write_text(BY_HAND)
+        said = record if isinstance(record, str) else json.dumps(self.named(record or {}))
+        (self.home / "record").write_text(said)
+        bin_ = tmp_path / "bin"
+        bin_.mkdir()
+        (bin_ / "chezmoi").write_text(AFTER_CHEZMOI)
+        (bin_ / "chezmoi").chmod(0o755)
+        self.path = f"{bin_}:{os.environ['PATH']}"
+
+    def named(self, record: dict) -> dict:
+        """A record of chezmoi's shape: `~` is the home, and a path is given with its type."""
+        entries = {str(self.home) + path[1:]: {"type": kind} for path, kind in record.items() if path != "scripts"}
+        return {"configState": {}, "entryState": entries, "scriptState": record.get("scripts", {})}
+
+    def run(self, **extra):
+        script = rendered(self.tmp, "run_once_after_setup-overlay.sh.tmpl", str(self.tmp / "no-such-origin"), self.home)
+        done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=60,
+                              env={"HOME": str(self.home), "PATH": self.path, "REAL_CHEZMOI": CHEZMOI} | extra)
+        log = self.home / "calls.jsonl"
+        return done, [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+# What deploy-layer-fragment leaves on a new machine whose layer has a settings fragment.
+EARLY_RECORD = {"~/.dotlocal": "dir", "~/.dotlocal/claude": "dir", "~/.dotlocal/claude/settings-declared": "file",
+                "~/Devel": "dir", "~/Devel/mani.yaml": "file"}
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("record", [{}, "{}", EARLY_RECORD, {"~/.dotlocal": "symlink"}],
+                         ids=["empty", "braces", "early", "early, a link"])
+def test_a_new_machine_gets_the_whole_layer_under_a_mark(tmp_path, record):
+    after = After(tmp_path, record=record)
+    done, calls = after.run()
+    assert done.returncode == 0, done.stderr
+    assert calls == [["state", False], ["init", True], ["apply", True]]
+    assert not after.mark.exists()
+
+
+@needs_chezmoi
+def test_a_config_that_the_early_script_wrote_is_kept(tmp_path):
+    after = After(tmp_path, record=EARLY_RECORD, config=True)
+    done, calls = after.run()
+    assert done.returncode == 0, done.stderr
+    assert calls == [["state", False], ["apply", True]] and after.config.read_text() == BY_HAND
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("config", [True, False])
+def test_an_install_that_broke_goes_on_and_keeps_its_config(tmp_path, config):
+    """The record names a script already, and the mark counts before it."""
+    after = After(tmp_path, record={"scripts": {"a": {}}, "~/first.sh": "script"}, mark=True, config=config)
+    done, calls = after.run()
+    assert done.returncode == 0, done.stderr
+    assert calls == ([] if config else [["init", True]]) + [["apply", True]]
+    assert after.config.read_text() == (BY_HAND if config else "from init\n")
+    assert not after.mark.exists()
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("fails", ["clone", "init", "apply"])
+def test_an_install_that_breaks_leaves_its_mark(tmp_path, fails):
+    after = After(tmp_path, cloned=fails != "clone")
+    done, _ = after.run(FAILS=fails)
+    assert done.returncode != 0 and after.mark.exists(), done.stderr
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("record", [
+    {"scripts": {"a": {"name": "x.sh"}}}, {"~/x.sh": "script"}, {"~/.dotlocal/x.sh": "script"},
+    {"~/.layerfile": "file"}, {"~/.layerlink": "symlink"}, {"~/.dotlocal-other": "file"},
+    {"~/Devel/mani.yaml.other": "file"}], ids=lambda record: next(iter(record)))
+def test_where_the_layer_was_installed_nothing_is_applied(tmp_path, record):
+    after = After(tmp_path, record=EARLY_RECORD | record, config=True, cloned=False)
+    done, calls = after.run()
+    assert (done.returncode, done.stderr, calls) == (0, "", [["state", False]])
+    assert "installed before" in done.stdout and "`chezmoi-overlay apply`" in done.stdout
+    assert after.config.read_text() == BY_HAND and not after.mark.exists()
+    assert not (after.home / ".local/share/chezmoi-overlay").exists()
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("record,fails", [("{}", "state"), ("", ""), ("not a record", ""), ("[]", ""), ("null", "")])
+def test_a_record_that_cannot_be_read_stops_the_script_with_1(tmp_path, record, fails):
+    after = After(tmp_path, record=record, config=True)
+    done, calls = after.run(FAILS=fails)
+    assert done.returncode == 1 and "can't read" in done.stderr, done.stderr
+    assert calls == [["state", False]]
+    assert after.config.read_text() == BY_HAND and not after.mark.exists()
+
+
+@needs_chezmoi
+def test_with_no_layer_named_the_script_asks_nothing(tmp_path):
+    after = After(tmp_path)
+    script = rendered(tmp_path, "run_once_after_setup-overlay.sh.tmpl", "", after.home)
+    done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=60,
+                          env={"HOME": str(after.home), "PATH": after.path, "REAL_CHEZMOI": CHEZMOI})
+    assert done.returncode == 0 and "skipping" in done.stdout, done.stderr
+    assert not (after.home / "calls.jsonl").exists() and not after.overlay.exists()
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("root", ["", "home"])
+def test_the_script_after_finds_the_config_template_in_both_forms(tmp_path, root):
+    after = After(tmp_path, root=root)
+    done, _ = after.run()
+    assert done.returncode == 0, done.stderr
+    assert after.config.read_text() == "from init\n"
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("root", ["", "home"])
+def test_a_layer_with_no_config_template_gets_the_small_config(tmp_path, root):
+    after = After(tmp_path, root=root, template=False)
+    done, calls = after.run()
+    assert done.returncode == 0, done.stderr
+    assert "init" not in [name for name, _ in calls] and "[data]" in after.config.read_text()
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("root", ["", "home"])
+def test_the_script_before_finds_the_config_template_in_both_forms(tmp_path, root):
+    _, calls, home = before_script(tmp_path, root=root)
+    assert calls[0] == ["init"]
+    assert not (home / ".config/chezmoi/overlay/chezmoi.toml").exists(), "written by hand, with no data"
+
+
+# --- .chezmoiroot -------------------------------------------------------------------------------------
+
+# What the file holds, and the folder that chezmoi reads then: "" is the top, None a path that chezmoi refuses.
+ROOTS = [("home\n", "home"), ("  home \t\n", "home"), ("\nhome\n", "home"), ("home\r\n", "home"),
+         ("home/\n", "home"), ("./home\n", "home"), (".\n", ""), ("home\nother\n", "home\nother"),
+         ("", None), ("/home\n", None), ("a/../home\n", None)]
+
+
+def chezmoi_reads(tmp: Path, content: str):
+    """chezmoi's own answer for a checkout whose .chezmoiroot holds `content`."""
+    top = tmp / "asked"
+    top.mkdir()
+    (top / ".chezmoiroot").write_text(content)
+    done = subprocess.run(
+        [CHEZMOI, "--config", os.devnull, "--config-format", "toml", "--source", str(top),
+         "--persistent-state", str(tmp / "asked.db"), "--cache", str(tmp / "asked-cache"),
+         "execute-template", "{{ .chezmoi.sourceDir }}"], capture_output=True, text=True, timeout=60,
+        env={"HOME": str(tmp), "PATH": os.environ["PATH"]})
+    if done.returncode:
+        assert "invalid path" in done.stderr, done.stderr
+        return None
+    return "" if done.stdout == str(top) else done.stdout.removeprefix(f"{top}/")
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("content,folder", ROOTS, ids=[repr(content) for content, _ in ROOTS])
+def test_both_scripts_read_chezmoiroot_as_chezmoi_does(tmp_path, content, folder):
+    """The config template and the fragment are in that folder alone, so a script finds both only if it names it.
+    Where chezmoi refuses the path, both find them at any reading of it, and must use neither."""
+    assert chezmoi_reads(tmp_path, content) == folder
+    for name in ("before", "after"):
+        (tmp_path / name).mkdir()
+    at = folder if folder is not None else "home"
+    early, calls, home = before_script(tmp_path / "before", root=at, holds=content)
+    after = After(tmp_path / "after", root=at, holds=content)
+    done, asked = after.run()
+    if folder is None:
+        assert calls == [] and not (home / ".config/chezmoi/overlay/chezmoi.toml").exists()
+        assert early.returncode == 0 and "a path that chezmoi refuses" in early.stderr, early.stderr
+        assert done.returncode == 1 and "a path that chezmoi refuses" in done.stderr, done.stderr
+        assert asked == [["state", False]] and not after.config.exists() and after.mark.exists()
+    else:
+        assert [c[0] for c in calls] == ["init", "source-path", "apply", "source-path", "apply"]
+        assert done.returncode == 0, done.stderr
+        assert after.config.read_text() == "from init\n"
+
+
+@needs_chezmoi
+@pytest.mark.parametrize("content", ["nothing\n", ".chezmoiroot\n"], ids=["missing", "a file"])
+def test_a_folder_that_is_not_there_is_said_by_both_scripts(tmp_path, content):
+    """chezmoi takes such a path. A script that did would deploy no fragment, or write a config without its data."""
+    for name in ("before", "after"):
+        (tmp_path / name).mkdir()
+    done, calls, home = before_script(tmp_path / "before", root="home", holds=content)
+    said = "names '%s', which is not a folder there" % content.strip()
+    assert (done.returncode, calls) == (0, []), done.stderr
+    assert said in done.stderr and "could not deploy" in done.stderr, done.stderr
+    assert not (home / ".config/chezmoi/overlay/chezmoi.toml").exists()
+    after = After(tmp_path / "after", root="home", holds=content)
+    done, calls = after.run()
+    assert done.returncode == 1 and said in done.stderr, done.stderr
+    assert calls == [["state", False]] and not after.config.exists() and after.mark.exists()
 
 
 # --- the check after an apply -------------------------------------------------------------------------

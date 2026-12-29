@@ -28,6 +28,8 @@ What is held:
   fleet-decl wins over the source's own. Without a record the install is not exit 0.
 * An installed machine whose layer has no fragment keeps the overlay's config, byte for byte.
 * The early script runs no `run_` script of the layer.
+* The script that installs the layer: a new machine gets all of it, and an install that broke after its
+  first script goes on. A machine that has its layer gets no apply of it when the script's text changes.
 * A fragment with a wrong shape is repaired by the same two routes, and each run before the repair
   names its key.
 * The gate and the backup list refuse where `status` or `managed` fails. The gate's one exception is
@@ -53,7 +55,8 @@ CHEZMOI = shutil.which("chezmoi")
 
 # The files of this checkout that the scratch base is made of.
 EARLY = "run_once_before_deploy-layer-fragment.sh.tmpl"
-BASE_FILES = (EARLY, "run_once_after_setup-overlay.sh.tmpl", "dot_claude/modify_settings.json.tmpl",
+SETUP = "run_once_after_setup-overlay.sh.tmpl"
+BASE_FILES = (EARLY, SETUP, "dot_claude/modify_settings.json.tmpl",
               "private_dot_local/bin/executable_chezmoi-overlay", "private_dot_local/bin/executable_apply-status",
               "private_dot_local/bin/executable_repo-read", "setup/chezmoi-safe-apply", "setup/adopt-audit",
               "tests/apply-suites.py", "tests/pre-apply.sh", "tests/post-apply.sh", "tests/small_env.py",
@@ -95,7 +98,7 @@ def living(group: int) -> str:
 
 
 class Machine:
-    def __init__(self, tmp: Path, fragment=GOOD, trigger=True, early=True, extra=()):
+    def __init__(self, tmp: Path, fragment=GOOD, trigger=True, early=True, extra=(), root=""):
         self.tmp = tmp
         self.home = tmp / "home"
         self.base = self.home / ".local" / "share" / "chezmoi"
@@ -127,14 +130,17 @@ class Machine:
         subprocess.run(["git", "init", "-q", str(self.base)], check=True, env=self.env)
 
         origin = tmp / "layer-origin"
-        self.write(origin / ".chezmoi.toml.tmpl", '[data]\n    note = "from the template"\n')
-        self.write(origin / "dot_dotlocal" / "zshenv", "# a made-up layer\n")
+        top = origin / root    # what chezmoi reads as the layer's source
+        if root:
+            self.write(origin / ".chezmoiroot", root + "\n")
+        self.write(top / ".chezmoi.toml.tmpl", '[data]\n    note = "from the template"\n')
+        self.write(top / "dot_dotlocal" / "zshenv", "# a made-up layer\n")
         if fragment:
-            self.write(origin / FRAGMENT, fragment)
+            self.write(top / FRAGMENT, fragment)
         if trigger and fragment:
-            self.write(origin / "run_onchange_after_merge-claude-settings.sh.tmpl", (ROOT / TRIGGER).read_text())
+            self.write(top / "run_onchange_after_merge-claude-settings.sh.tmpl", (ROOT / TRIGGER).read_text())
         for name, text in extra:
-            self.write(origin / name, text)
+            self.write(top / name, text)
         for command in (["init", "-q"], ["add", "-A"], ["-c", "commit.gpgsign=false", "commit", "-qm", "layer"]):
             subprocess.run(["git", *command], cwd=origin, check=True, env=self.env)
 
@@ -527,6 +533,95 @@ def test_the_early_step_runs_no_script_of_the_layer(tmp_path):
     assert done.returncode == 0, done.stderr
     assert "deployed ~/.dotlocal first" in done.stdout, done.stdout
     assert (machine.home / "marks").read_text().splitlines() == ["ran"], "once, in the layer's full apply"
+
+
+# --- the script that installs the layer -----------------------------------------------------------
+
+# Says, at each run, whether the mark of an unfinished install is there.
+SCRIPT = """#!/bin/sh
+if [ -e "$HOME/.config/chezmoi/overlay/setup-unfinished" ]; then echo marked; else echo bare; fi >> "$HOME/marks"
+"""
+LAYER_FILE = ("dot_layerfile", "first\n")
+
+
+def marks(machine) -> list:
+    path = machine.home / "marks"
+    return path.read_text().split() if path.exists() else []
+
+
+def unfinished(machine) -> bool:
+    return (machine.config.parent / "setup-unfinished").exists()
+
+
+def new_text(machine):
+    """The installing script's text changes, as an update of the base can do. chezmoi then runs it again."""
+    with open(machine.base / SETUP, "a") as script:
+        script.write("\n# a later version\n")
+
+
+def recorded(machine) -> dict:
+    done = machine.run(str(machine.home / ".local/bin/chezmoi-overlay"), "state", "dump")
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("root", ["", "home"])
+@pytest.mark.parametrize("fragment", [GOOD, None], ids=["fragment", "none"])
+def test_a_new_machine_gets_the_whole_layer_in_both_forms(tmp_path, fragment, root):
+    machine = Machine(tmp_path, fragment=fragment, root=root, extra=[LAYER_FILE, SHIPPED, ("run_mark.sh", SCRIPT)])
+    done = machine.apply()
+    assert done.returncode == 0, done.stderr
+    assert (machine.home / ".layerfile").read_text() == "first\n" and (machine.home / "Devel/mani.yaml").exists()
+    assert "from the template" in machine.config.read_text()
+    assert marks(machine) == ["marked"] and not unfinished(machine)
+
+
+def test_an_install_that_breaks_after_its_first_script_goes_on_at_the_next_apply(tmp_path):
+    stops = '#!/bin/sh\n[ -e "$HOME/mended" ]\n'
+    machine = Machine(tmp_path, extra=[LAYER_FILE, ("run_before_1-mark.sh", SCRIPT), ("run_before_2-stops.sh", stops)])
+    done = machine.apply()
+    assert done.returncode != 0 and not (machine.home / ".layerfile").exists(), done.stderr
+    assert "script" in [entry["type"] for entry in recorded(machine)["entryState"].values()]
+    assert marks(machine) == ["marked"] and unfinished(machine)
+    machine.config.write_text(machine.config.read_text() + HAND)
+    before = machine.config.read_bytes()
+    machine.write(machine.home / "mended", "")
+    done = machine.apply()
+    assert done.returncode == 0, done.stderr
+    assert (machine.home / ".layerfile").read_text() == "first\n" and machine.granted()
+    assert machine.config.read_bytes() == before
+    assert marks(machine) == ["marked", "marked"] and not unfinished(machine)
+
+
+@pytest.mark.parametrize("scripts", [True, False], ids=["scripts", "files alone"])
+def test_a_machine_that_has_its_layer_gets_no_apply_of_it_when_the_text_changes(tmp_path, scripts):
+    machine = Machine(tmp_path, trigger=scripts, extra=[LAYER_FILE] + ([("run_mark.sh", SCRIPT)] if scripts else []))
+    assert machine.apply().returncode == 0
+    held = recorded(machine)
+    assert bool(held["scriptState"]) or "script" in [e["type"] for e in held["entryState"].values()] or not scripts
+    assert scripts or not held["scriptState"] and "script" not in [e["type"] for e in held["entryState"].values()]
+    machine.config.write_text(machine.config.read_text() + HAND)
+    before, ran = machine.config.read_bytes(), marks(machine)
+    machine.write(machine.layer / "dot_layerfile", "second\n")
+    new_text(machine)
+    done = machine.apply()
+    assert done.returncode == 0, done.stderr
+    assert "installed before" in done.stdout and "`chezmoi-overlay apply`" in done.stdout, done.stdout
+    assert (machine.home / ".layerfile").read_text() == "first\n"
+    assert (machine.config.read_bytes(), marks(machine)) == (before, ran) and not unfinished(machine)
+    assert "installed before" not in machine.apply().stdout, "once for each text"
+
+
+def test_a_record_that_cannot_be_read_stops_the_apply_and_changes_nothing(tmp_path):
+    machine = Machine(tmp_path, extra=[LAYER_FILE])
+    assert machine.apply().returncode == 0
+    machine.config.write_text(machine.config.read_text() + HAND)
+    before = machine.config.read_bytes()
+    machine.write(machine.config.parent / "chezmoistate.boltdb", "not a record\n")
+    new_text(machine)
+    done = machine.apply()
+    assert done.returncode != 0 and "can't read" in done.stderr, done.stderr
+    assert machine.config.read_bytes() == before and not unfinished(machine)
 
 
 # --- a fragment that runs, with a shape that the merge cannot use ----------------------------------

@@ -1,28 +1,99 @@
 #!/bin/sh
-# Bootstrap the private overlay as its own chezmoi instance, with config/state/cache
-# isolated from the base. Idempotent; defensive — skips if no overlay repo is set for
-# this machine. The overlay URL stays machine-local (never committed to the public base).
+# Installs the private overlay as its own chezmoi instance, with config/state/cache isolated from the
+# base. The overlay URL stays machine-local (never committed to the public base).
+#
+# chezmoi runs this once for each version of its text. So a changed text runs again on a machine that has
+# its overlay, where nobody asked for an apply of it. What it does therefore depends on two things:
+# * The mark, a file of its own beside the overlay's config: an install began here and did not finish.
+#   It goes on. The mark is asked first, since a script of the overlay can run before its files are
+#   written, and the record of an apply that then broke already names that script.
+# * The overlay's record of what it wrote. Where it names a script, or a file outside ~/.dotlocal, the
+#   overlay was installed before, and nothing is applied. ~/.dotlocal and the fleet record,
+#   ~/Devel/mani.yaml, say nothing: run_once_before_deploy-layer-fragment.sh writes both on a new machine.
+# A record that can't be read stops it with 1: installing over an overlay in use is the worse mistake.
 set -eu
 OVERLAY_REPO="{{ .overlayRepo | default "" }}"
 SRC="$HOME/.local/share/chezmoi-overlay"
 CFGDIR="$HOME/.config/chezmoi/overlay"
 CACHE="$HOME/.cache/chezmoi/overlay"
+MARK="$CFGDIR/setup-unfinished"
 
 [ -n "$OVERLAY_REPO" ] || { echo "overlay: no overlayRepo set — skipping"; exit 0; }
 
-[ -d "$SRC/.git" ] || git clone "$OVERLAY_REPO" "$SRC"
-mkdir -p "$CFGDIR" "$CACHE"
-
-# Generate the overlay config. If the overlay ships its own config template, let `chezmoi init`
-# render it — that prompts once for any unset config-data value and reuses whatever is already
-# set (idempotent; a configured host is never re-prompted). Overlays without a template fall back
-# to a minimal hand-written config (empty [data], filled in by hand).
-if [ -f "$SRC/.chezmoi.toml.tmpl" ]; then
+# Not `chezmoi-overlay`: that ends with 1 where there is no overlay yet.
+overlay() {
   chezmoi --config "$CFGDIR/chezmoi.toml" --source "$SRC" \
-    --persistent-state "$CFGDIR/chezmoistate.boltdb" --cache "$CACHE" init
-else
-  [ -f "$CFGDIR/chezmoi.toml" ] || printf 'sourceDir = "%s"\ndestDir = "%s"\n[data]\n' "$SRC" "$HOME" > "$CFGDIR/chezmoi.toml"
+    --persistent-state "$CFGDIR/chezmoistate.boltdb" --cache "$CACHE" "$@"
+}
+
+# Prints `installed` or `new` for the record on stdin, and fails where that is no record. chezmoi reads
+# the JSON, since a new machine may have no other tool for it. It gets no config and a source folder that
+# holds no template, so that a fault in the overlay's own files can't count as an unreadable record.
+judge() {
+  chezmoi --config /dev/null --config-format toml --source "$CFGDIR" \
+    --persistent-state "$CFGDIR/chezmoistate.boltdb" --cache "$CACHE" execute-template --with-stdin '{{ `
+    {{- $record := .chezmoi.stdin | fromJson -}}
+    {{- $early := joinPath .chezmoi.homeDir ".dotlocal" -}}
+    {{- $fleet := joinPath .chezmoi.homeDir "Devel/mani.yaml" -}}
+    {{- $said := "new" -}}
+    {{- if index $record "scriptState" }}{{ $said = "installed" }}{{ end -}}
+    {{- range $target, $entry := index $record "entryState" -}}
+      {{- if eq $entry.type "script" }}{{ $said = "installed" -}}
+      {{- else if or (eq $entry.type "dir") (eq $target $early $fleet) (hasPrefix (print $early "/") $target) -}}
+      {{- else }}{{ $said = "installed" }}{{ end -}}
+    {{- end -}}
+    {{- $said -}}` }}'
+}
+
+# The folder that chezmoi reads in the overlay's checkout, by chezmoi's own rule: all of .chezmoiroot without
+# the space at its ends is one path. An empty one, an absolute one and one with ".." are refused, as
+# is one that names no folder, which chezmoi would take.
+# run_once_before_deploy-layer-fragment.sh has the same function.
+source_folder() {
+  [ -f "$SRC/.chezmoiroot" ] || { printf '%s\n' "$SRC"; return 0; }
+  held=$(cat "$SRC/.chezmoiroot") || return 1
+  held=${held#"${held%%[![:space:]]*}"}
+  held=${held%"${held##*[![:space:]]}"}
+  case "/$held/" in
+    //*|*/../*)
+      printf "overlay: %s/.chezmoiroot holds '%s', a path that chezmoi refuses.\n" "$SRC" "$held" >&2
+      return 1 ;;
+  esac
+  # The system reads "./home" and "home/" as chezmoi's cleaned path does, so this one needs no cleaning.
+  if [ ! -d "$SRC/$held" ]; then
+    printf "overlay: %s/.chezmoiroot names '%s', which is not a folder there.\n" "$SRC" "$held" >&2
+    return 1
+  fi
+  printf '%s\n' "$SRC/$held"
+}
+
+mkdir -p "$CFGDIR" "$CACHE"
+if [ ! -e "$MARK" ]; then
+  if record=$(overlay state dump) && found=$(printf '%s\n' "$record" | judge); then :; else
+    echo "overlay: can't read the overlay's record, $CFGDIR/chezmoistate.boltdb, so it isn't known whether the overlay is installed here. Nothing was changed. \`chezmoi-overlay state dump\` shows the fault. Once that is mended, run \`chezmoi apply\` again." >&2
+    exit 1
+  fi
+  if [ "$found" = installed ]; then
+    echo "overlay: installed before, so it isn't applied now. To apply it, run \`chezmoi-overlay apply\`."
+    exit 0
+  fi
+  : > "$MARK"
 fi
 
-chezmoi --config "$CFGDIR/chezmoi.toml" --source "$SRC" \
-  --persistent-state "$CFGDIR/chezmoistate.boltdb" --cache "$CACHE" apply
+[ -d "$SRC/.git" ] || git clone "$OVERLAY_REPO" "$SRC"
+
+# Generate the overlay config where there is none. If the overlay ships its own config template, let
+# `chezmoi init` render it: that prompts for each config-data value. A config that exists is used as it
+# is, since `init` would rewrite it and drop what was added by hand. Overlays without a template fall
+# back to a minimal hand-written config (empty [data], filled in by hand).
+root=$(source_folder) || exit 1
+if [ ! -f "$CFGDIR/chezmoi.toml" ]; then
+  if [ -f "$root/.chezmoi.toml.tmpl" ]; then
+    overlay init
+  else
+    printf 'sourceDir = "%s"\ndestDir = "%s"\n[data]\n' "$SRC" "$HOME" > "$CFGDIR/chezmoi.toml"
+  fi
+fi
+
+overlay apply
+rm -f "$MARK"

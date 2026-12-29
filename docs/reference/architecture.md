@@ -106,8 +106,9 @@ knows where to look.
      (`.chezmoidata/sandbox-grants.toml`), and install the private layer's pinned skills with
      `skill-externals-sync`;
    - on every apply too: say which third-party archive has a newer version (`setup/external-pins`);
-   - once: clone and apply the private layer named by `overlayRepo` (skipped when there is none),
-     and, where `devTls` is set, provision the local-development TLS certificate with `mkcert`;
+   - once: clone and apply the private layer named by `overlayRepo`. This is skipped where there is
+     none, or where the layer was installed before;
+   - once, where `devTls` is set: provision the local-development TLS certificate with `mkcert`;
    - when their inputs change: regenerate worktrunk's configuration, verify the pinned skill, trust
      the opted-in mise configurations with `mise-fleet-trust` (where `miseActive` is set and mise
      is installed), and on macOS reload the `machine-snapshot` LaunchAgent (only where

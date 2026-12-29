@@ -38,16 +38,37 @@ managed() {
   return 2
 }
 
+# The folder that chezmoi reads in the overlay's checkout, by chezmoi's own rule: all of .chezmoiroot without
+# the space at its ends is one path. An empty one, an absolute one and one with ".." are refused, as
+# is one that names no folder, which chezmoi would take.
+# run_once_after_setup-overlay.sh has the same function.
+source_folder() {
+  [ -f "$SRC/.chezmoiroot" ] || { printf '%s\n' "$SRC"; return 0; }
+  held=$(cat "$SRC/.chezmoiroot") || return 1
+  held=${held#"${held%%[![:space:]]*}"}
+  held=${held%"${held##*[![:space:]]}"}
+  case "/$held/" in
+    //*|*/../*)
+      printf "overlay: %s/.chezmoiroot holds '%s', a path that chezmoi refuses.\n" "$SRC" "$held" >&2
+      return 1 ;;
+  esac
+  # The system reads "./home" and "home/" as chezmoi's cleaned path does, so this one needs no cleaning.
+  if [ ! -d "$SRC/$held" ]; then
+    printf "overlay: %s/.chezmoiroot names '%s', which is not a folder there.\n" "$SRC" "$held" >&2
+    return 1
+  fi
+  printf '%s\n' "$SRC/$held"
+}
+
 deploy() {
   [ -d "$SRC/.git" ] || git clone "$OVERLAY_REPO" "$SRC" || return 1
   # The fragment's source file, under whatever prefixes and suffix chezmoi reads in its name.
-  root=$SRC
-  [ ! -f "$SRC/.chezmoiroot" ] || root=$SRC/$(cat "$SRC/.chezmoiroot")
+  root=$(source_folder) || return 1
   set -- "$root"/*dot_dotlocal/*claude/*settings-declared*
   [ -e "$1" ] || [ -L "$1" ] || return 0
   mkdir -p "$CFGDIR" "$CACHE" || return 1
   if [ ! -f "$CFGDIR/chezmoi.toml" ]; then
-    if [ -f "$SRC/.chezmoi.toml.tmpl" ]; then
+    if [ -f "$root/.chezmoi.toml.tmpl" ]; then
       overlay init || return 1
     else
       printf 'sourceDir = "%s"\ndestDir = "%s"\n[data]\n' "$SRC" "$HOME" > "$CFGDIR/chezmoi.toml"
