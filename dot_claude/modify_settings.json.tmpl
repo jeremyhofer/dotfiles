@@ -128,6 +128,10 @@
 # there, and an Edit rule can refuse a command that only reads. tests/test-start-rows.py checks that a
 # rule covers each program that the base's units, LaunchAgents and hook commands start from the home folder,
 # and each home folder on the PATH that those units and LaunchAgents set.
+# The rule on ~/.config/chezmoi also gives the stop to an apply in a sandbox: chezmoi opens its state database
+# there for writing before it reads the source. That needs a running sandbox and a database that already exists.
+# An apply that names another database or configuration passes it, limited only by the folders it may write.
+# tests/test-apply-database-stop.py holds the stop.
 # Every session's file tools are denied ~/.local/state/dotfiles too, by the bare path and `/**`. Its apply
 # ledger names the commit whose suites the nightly run starts outside every sandbox, so a changed line there
 # would pick another commit of the checkout. No grant lets a sandboxed command write the folder. A command
