@@ -489,9 +489,19 @@ def test_the_arguments_stdin_and_path_reach_the_tool(world, tmp_path, first):
     assert (done.returncode, done.stdout) == (0, want), done.stderr
 
 
-def test_a_tool_that_is_not_there_gives_only_the_shells_exec_error(world, tmp_path):
-    done = launch(world, tmp_path / "absent")
-    assert done.returncode == 127 and len(done.stderr.splitlines()) == 1, (done.returncode, done.stderr)
+def test_a_tool_that_is_not_there_fails_by_name_and_starts_nothing_else(world, tmp_path):
+    # Decoys, in the working folder and first on PATH: what a look-up by name would start instead.
+    ran, near = tmp_path / "ran", tmp_path / "near"
+    near.mkdir()
+    for name in ("absent", "python3", "env"):
+        (near / name).write_text(f"#!/bin/sh\necho {name} >> '{ran}'\n")
+        (near / name).chmod(0o755)
+    done = launch(world, tmp_path / "absent", cwd=near, PATH=f"{near}:{world.base_path}")
+    assert not ran.exists(), ran.read_text()
+    # The shell's own status and words: 127 and one line, or 126 and two from macOS's sh (bash 3.2).
+    assert done.returncode in (126, 127), (done.returncode, done.stderr)
+    lines = done.stderr.splitlines()
+    assert lines and all(str(tmp_path / "absent") in line for line in lines), done.stderr
 
 
 @pytest.mark.parametrize("name", ["tool", "./tool"])

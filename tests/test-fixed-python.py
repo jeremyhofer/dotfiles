@@ -798,7 +798,9 @@ class Planted:
         script(planted / "bin" / "python3",
                f"#!/bin/sh\necho ran >> '{self.marker}'\nexec {SYSTEM_PYTHON} \"$@\"\n")
         self.env = {
-            "PATH": os.pathsep.join([str(self.shims), str(self.bin), "/usr/bin", "/bin"]),
+            # Homebrew's folders last: on a Mac, codespell, mise and wt stand there.
+            "PATH": os.pathsep.join([str(self.shims), str(self.bin), "/usr/bin", "/bin",
+                                     "/opt/homebrew/bin", "/usr/local/bin"]),
             "HOME": str(self.home), "TMPDIR": str(root / "tmp"), "LANG": "C.UTF-8",
             "DOTFILES_MISE_SHIMS": str(self.shims), "XDG_CACHE_HOME": str(root / "xdg-cache"),
             "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(root / "xdg-data"),
@@ -953,7 +955,7 @@ def test_planted_the_staged_run_still_runs_against_the_index(pl):
     pl.stage("a.txt", "staged\n")
     pl.write("a.txt", "unstaged\n")
     for argv in ([pl.bin / "git-staged-run"], ["sh", pl.bin / "git-staged-run"]):
-        run = pl.run([*argv, "/usr/bin/cat", "a.txt"])
+        run = pl.run([*argv, "/bin/cat", "a.txt"])
         pl.check(run, 0)
         assert run.stdout == "staged\n"
         assert (pl.work / "a.txt").read_text() == "unstaged\n"
