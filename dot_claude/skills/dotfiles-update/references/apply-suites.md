@@ -17,8 +17,9 @@ a suite whose inputs did not change since it
   post-apply hooks also append to the machine's apply ledger, `~/.local/state/dotfiles/apply.log`: `apply-status` shows
   the latest apply per instance (and whether this machine's source checkout is ahead of the deployed
   head, a local comparison, not against the pushed head). The pre-apply hook writes a `checked` line
-  when its suites pass. The time limit for the checks ends there. The write after it, and any wait for
-  an answer, is shown apart with no limit. `apply-status wait --since <time>`
+  when its suites pass. The time limit still covers the whole wait, to `deployed` or `refused`.
+  `apply-status` also shows the time to `checked` and the time after it, with no limit on either part.
+  Where it can't tell, it says that the split isn't known. `apply-status wait --since <time>`
   blocks until both instances deployed (exit 0; `--instances base` on a machine with no overlay), one
   was refused and not retried (1) or it timed out (3). The time takes a zone (`Z` or `+HH:MM`), or
   none, read in the machine's zone (`'2026-12-18 21:05'`), or is epoch seconds; anything else is exit 2. A `chezmoi apply -n` preview,

@@ -15,7 +15,8 @@ cannot watch the terminal reads the ledger instead: `apply-status` for this mach
 
 LEDGER. ${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/apply.log, newest last, trimmed to its
 newest 1000 lines on each append (under an flock on apply.log.lock, so concurrent appends and the
-trim cannot lose a line). One line per event, seven tab-separated columns, and up to two more:
+trim cannot lose a line). A last line that was cut off (no newline) is ended first, so it costs that
+line alone. One line per event, seven tab-separated columns, and up to two more:
 
     1 time      UTC, ISO 8601 (2026-11-15T10:09:00Z)
     2 host      the short hostname
@@ -59,9 +60,9 @@ first one's suites run, and deploy after it. Column 9 keeps their starts apart, 
 broken off costs the next one nothing. A hook that finds no chezmoi above it writes no column 9.
 
 EVENTS. `start`: the pre-apply hook began. `skipped`: the pre-apply suites did not run (detail says
-why) and the apply goes ahead. `checked`: the checks before the write passed and ended; chezmoi
-writes next. `refused`: the suites failed or could not run, so chezmoi aborted
-the apply (detail names the suites and the report). `deployed`: chezmoi wrote the targets (the
+why) and the apply goes ahead. `checked`: the checks before the write passed and ended (detail holds
+their `pre:` counts); chezmoi writes next. `refused`: the suites failed or could not run, so chezmoi
+aborted the apply (detail names the suites and the report). `deployed`: chezmoi wrote the targets (the
 post-apply hook ran). `post-start`: the after-apply suite run began (before its first suite, so a
 run that is still going is told from one that died). `post-pass`, `post-FAIL`: that run's result
 (detail names the failing suites and the log). `no-phone-alert`: the alert of a `refused` or a
@@ -107,21 +108,32 @@ code; on any other system nothing is added.
 TIME BUDGETS. For the base only, `status` holds the latest apply to three budgets and prints one
 `budget` line for each it can judge, ending `within` or `OVER BUDGET`. A breach is a finding for
 the base's owner, never a failure: the apply deployed and nothing exits non-zero for it.
-  pre      `start` to `checked`, the checks alone; with no `checked` line (a refusal, or a ledger
-           written before the event existed), `start` to `deployed` or `refused`: 2 minutes when that line's `pre: <n> ran, <m>
-           replayed` shows a suite replayed (warm), 5 minutes when none did (cold). A pre with no
-           counts (one recorded before they were written) or a skipped one is timed, not judged.
-  after checks  `checked` to `deployed`: the write, the scripts chezmoi runs and any wait for an
-           answer to a question it asks. Shown with no limit.
+  pre      `start` to `deployed` or `refused`, the whole wait: 2 minutes when that line's `pre: <n>
+           ran, <m> replayed` shows a suite replayed (warm), 5 minutes when none did (cold). A pre
+           with no counts (one recorded before they were written) or a skipped one is timed, not
+           judged. An apply with a `checked` line and no end (stopped or still running after its
+           checks) is held by the time to `checked`, with the counts of that line: over is over,
+           and anything less is not judged. With no counts there, over 5 minutes is over. Where the
+           split below is `not known`, such an apply gets no `pre` line, however slow it was.
+  split    that wait in two parts with no limit of their own: `start` to `checked` (the checks), and
+           `checked` to the end (the write, the scripts chezmoi runs and any wait for an answer to a
+           question it asks). A `checked` line names no apply. It is taken for this apply's where there
+           is exactly one since its `start`, the apply was not refused, the line is not after the end,
+           and an end stands between the `start` before this one and this one's. Else the split is
+           `not known`. That is a guess: where applies overlap, the line or the end can be another's.
   post     the latest finished post run, `post-start` to `post-pass` or `post-FAIL`: 5 minutes.
   suites   each suite the post line's `over <n>s: ...` names (tests/apply-suites.py writes it from
            the post run's Nx profile): over that many seconds. A post line without it makes no
            claim about the suites.
-`--json` carries these as each instance's `budgets`: null for the overlay, else `pre`,
-`after_checks`, `post` and `suites`, each null when the ledger cannot say. `after_checks` has
-`seconds`. `pre` has `seconds`, `kind` (warm, cold, skipped
-or null), `ran`, `replayed`, `budget_seconds` and `over`; `post` has `seconds`, `budget_seconds`
-and `over`; `suites` has `budget_seconds`, `over` and `suites`, a list of `{suite, seconds}`.
+`--json` carries these as each instance's `budgets`: null for the overlay, else `pre`, `split`,
+`post` and `suites`, each null when the ledger cannot say. `pre` has `seconds`, `kind` (warm, cold,
+skipped or null), `ran`, `replayed`, `budget_seconds` and `over`. `split` has `checks_seconds` and
+`after_checks_seconds`, each null when not known (the second also when there is no end), and is null
+itself for a skipped apply or with no `start`. `post` has `seconds`, `budget_seconds` and `over`;
+`suites` has `budget_seconds`, `over` and `suites`, a list of `{suite, seconds}`.
+A time that would be negative, because the clock was set back, is null and never judged: `pre` and
+`post` `seconds` and `over`, both parts of `split`, and `age_seconds` and `minutes` of an apply or
+a post run with no end.
 
 WAIT. Polls THIS machine's ledger every --interval (default 30s), prints each new event as it
 lands and one `waiting` line per poll, so silence never looks like waiting correctly. It exits 0
@@ -166,8 +178,8 @@ import sys
 import time
 
 INSTANCES = ("base", "overlay")
-EVENTS = ("start", "skipped", "refused", "checked", "deployed", "post-start", "post-pass", "post-FAIL",
-          "no-phone-alert", "dry-run", "by-hand", "targeted")
+EVENTS = ("start", "skipped", "refused", "checked", "deployed", "post-start", "post-pass",
+          "post-FAIL", "no-phone-alert", "dry-run", "by-hand", "targeted")
 IGNORED = ("dry-run", "by-hand", "targeted")
 
 # chezmoi's options that take their value as the next word (chezmoi 2.74, `chezmoi apply --help`,
@@ -537,8 +549,11 @@ def write_line(args):
     lock = os.open(path + ".lock", os.O_WRONLY | os.O_CREAT, 0o644)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one append-and-trim at a time: a trim must not eat a line
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
         try:
+            size = os.fstat(fd).st_size
+            if size and os.pread(fd, 1, size - 1) != b"\n":
+                line = "\n" + line
             os.write(fd, line.encode("utf-8"))
         finally:
             os.close(fd)
@@ -590,6 +605,12 @@ def cmd_applied(argv):
 
 # --- status ----------------------------------------------------------------------------------------
 
+def elapsed(began, ended):
+    """Whole seconds from BEGAN to ENDED, or None where ENDED is earlier: the clock was set back, so
+    the ledger cannot say how long it was."""
+    return None if ended < began else int(ended - began)
+
+
 def post_run_view(mine, at_now):
     """The latest post-apply run that has no result: None when there is none (no `post-start`, or a
     `post-pass`/`post-FAIL` after the latest one), else its state (`running`, or `unfinished` when a
@@ -601,9 +622,9 @@ def post_run_view(mine, at_now):
     if any(r["event"] in ("post-pass", "post-FAIL") for r in after):
         return None
     began = mine[starts[-1]]
-    age = max(0, int(at_now - began["at"]))
+    age = elapsed(began["at"], at_now)
     return {"state": "unfinished" if any(r["event"] == "start" for r in after) else "running",
-            "since": began["time"], "age_seconds": age, "minutes": age // 60}
+            "since": began["time"], "age_seconds": age, "minutes": None if age is None else age // 60}
 
 
 def instance_view(rows, inst, at_now):
@@ -622,7 +643,7 @@ def instance_view(rows, inst, at_now):
     else:
         state = "incomplete"
     view = {"state": state, "events": [event_dict(r) for r in since],
-            "age_seconds": int(at_now - since[0]["at"]) if state == "incomplete" else None,
+            "age_seconds": elapsed(since[0]["at"], at_now) if state == "incomplete" else None,
             "deployed_head": deployed[-1]["head"] if deployed else None,
             "deployed_at": deployed[-1]["time"] if deployed else None,
             "source": mine[-1]["source"] if mine else None,
@@ -637,44 +658,77 @@ def instance_view(rows, inst, at_now):
     return view
 
 
-def checks_end(since):
-    """(the latest apply's `checked` line or None, its first `deployed` or `refused` line or None)."""
-    end = next((r for r in since if r["event"] in ("deployed", "refused")), None)
-    checked = next((r for r in since if r["event"] == "checked" and (end is None or r["at"] <= end["at"])),
-                   None)
-    return checked, end
+def first_end(rows):
+    return next((r for r in rows if r["event"] in ("deployed", "refused")), None)
 
 
-def pre_budget(since):
-    """The latest apply's checks, `start` to `checked` (or, with none, to `deployed` or `refused`),
-    against their budget: warm when the counts say a suite replayed, cold when none did. None while
-    the apply has no end."""
-    checked, end = checks_end(since)
-    if not since or not end:
+def own_checked(mine, since):
+    """The `checked` line taken for the latest apply's (SINCE, the end of MINE), or None where the
+    ledger speaks against it. The line names no apply. So an apply before this one with no end may
+    still be running and have written it, and two lines cannot both be this one's. A refused apply
+    writes none. It stays a guess: only the start before this one is looked at, and the end after that
+    start can be a third apply's. A line after the end gives a negative time, which split_view() does not show."""
+    starts = [i for i, r in enumerate(mine) if r["event"] == "start"]
+    if len(starts) > 1 and not first_end(mine[starts[-2]:starts[-1]]):
         return None
-    ends = [end]
-    view = {"seconds": int((checked or end)["at"] - since[0]["at"]), "kind": None, "ran": None,
-            "replayed": None, "budget_seconds": None, "over": None}
+    lines = [r for r in since if r["event"] == "checked"]
+    if len(lines) != 1:
+        return None
+    end = first_end(since)
+    if end and end["event"] == "refused":
+        return None
+    return lines[0]
+
+
+def split_view(since, checked):
+    """The latest apply's wait in its two parts, or None for a skipped apply and with no `start`.
+    Both parts are None where either would be negative: the clock was set back, or the `checked` line
+    is after the end, so it is another apply's."""
+    if not since or any(r["event"] == "skipped" for r in since):
+        return None
+    view = {"checks_seconds": None, "after_checks_seconds": None}
+    if checked:
+        end = first_end(since)
+        checks = elapsed(since[0]["at"], checked["at"])
+        after = elapsed(checked["at"], end["at"]) if end else None
+        if checks is not None and (after is not None or not end):
+            view = {"checks_seconds": checks, "after_checks_seconds": after}
+    return view
+
+
+def pre_budget(since, checked):
+    """The latest apply's whole wait, `start` to its `deployed` or `refused`, against its budget: warm
+    when the counts say a suite replayed, cold when none did. With no end, the time to CHECKED, which
+    can show that it is over but not that it is within. None with neither."""
+    end = first_end(since)
+    last = end or checked
+    if not since or not last:
+        return None
+    seconds = elapsed(since[0]["at"], last["at"])
+    view = {"seconds": seconds, "kind": None, "ran": None, "replayed": None, "budget_seconds": None,
+            "over": None}
     if any(r["event"] == "skipped" for r in since):
         view["kind"] = "skipped"
         return view
-    m = COUNTS_RE.search(ends[0]["detail"])
+    m = COUNTS_RE.search(last["detail"])
     if m:
         ran, replayed = int(m.group(1)), int(m.group(2))
         limit = WARM_PRE_BUDGET if replayed else COLD_BUDGET
         view.update({"kind": "warm" if replayed else "cold", "ran": ran, "replayed": replayed,
-                     "budget_seconds": limit, "over": view["seconds"] > limit})
+                     "budget_seconds": limit})
+        if seconds is not None and (end or seconds > limit):
+            view["over"] = seconds > limit
+    elif not end and seconds is not None and seconds > COLD_BUDGET:
+        view.update({"budget_seconds": COLD_BUDGET, "over": True})
     return view
 
 
 def budgets_view(mine, since):
-    """The base's latest pre wall and latest finished post run against their time budgets (see
-    TIME BUDGETS in the help): `pre`, `after_checks`, `post` and `suites`, each None when the ledger
-    cannot say."""
-    view = {"pre": pre_budget(since), "after_checks": None, "post": None, "suites": None}
-    checked, end = checks_end(since)
-    if checked and end and end["event"] == "deployed":
-        view["after_checks"] = {"seconds": int(end["at"] - checked["at"])}
+    """The base's latest wait and latest finished post run against their time budgets (see TIME
+    BUDGETS in the help): `pre`, `split`, `post` and `suites`, each None when the ledger cannot say."""
+    checked = own_checked(mine, since) if since else None
+    view = {"pre": pre_budget(since, checked), "split": split_view(since, checked), "post": None,
+            "suites": None}
     starts = [i for i, r in enumerate(mine) if r["event"] == "post-start"]
     if not starts:
         return view
@@ -682,8 +736,9 @@ def budgets_view(mine, since):
     results = [r for r in mine[starts[-1] + 1:] if r["event"] in ("post-pass", "post-FAIL")]
     if not results:
         return view
-    secs = int(results[0]["at"] - began["at"])
-    view["post"] = {"seconds": secs, "budget_seconds": COLD_BUDGET, "over": secs > COLD_BUDGET}
+    secs = elapsed(began["at"], results[0]["at"])
+    view["post"] = {"seconds": secs, "budget_seconds": COLD_BUDGET,
+                    "over": None if secs is None else secs > COLD_BUDGET}
     m = OVER_RE.search(results[0]["detail"])
     if m:
         suites = []
@@ -695,24 +750,42 @@ def budgets_view(mine, since):
     return view
 
 
-def budget_lines(b):
-    """The human view's `budget` lines; a breach ends in OVER BUDGET."""
+def budget_lines(b, open_end):
+    """The human view's `budget` lines; a breach ends in OVER BUDGET. OPEN_END: the apply has no end."""
     def verdict(over):
         return "OVER BUDGET" if over else "within"
 
+    unknown = "time not known (the clock was set back)"
     out = []
     pre = b["pre"]
-    if pre and pre["kind"] == "skipped":
-        out.append("budget pre: %ds, suites skipped, so no limit applies" % pre["seconds"])
-    elif pre and pre["kind"] is None:
-        out.append("budget pre: %ds, no suite counts recorded, so no limit applies" % pre["seconds"])
+    if pre and pre["seconds"] is None:
+        out.append("budget pre: " + unknown)
     elif pre:
-        out.append("budget pre: %ds, %s (%d ran, %d replayed), limit %ds: %s" % (
-            pre["seconds"], pre["kind"], pre["ran"], pre["replayed"], pre["budget_seconds"],
-            verdict(pre["over"])))
-    if b["after_checks"]:
-        out.append("budget after checks: %ds until deployed, no limit" % b["after_checks"]["seconds"])
-    if b["post"]:
+        took = "%ds" % pre["seconds"]
+        if open_end:
+            took += " to checked with no end recorded"
+        if pre["kind"] == "skipped":
+            said = "suites skipped, so no limit applies"
+        elif pre["kind"] is None and pre["over"]:
+            said = "no suite counts recorded, over the longest limit %ds: OVER BUDGET" % pre["budget_seconds"]
+        elif pre["kind"] is None:
+            said = "no suite counts recorded, so no limit applies"
+        else:
+            said = "%s (%d ran, %d replayed), limit %ds: %s" % (
+                pre["kind"], pre["ran"], pre["replayed"], pre["budget_seconds"],
+                "not judged" if pre["over"] is None else verdict(pre["over"]))
+        out.append("budget pre: %s, %s" % (took, said))
+    split = b["split"]
+    if split and split["checks_seconds"] is None:
+        out.append("budget split: not known")
+    elif split and split["after_checks_seconds"] is None:
+        out.append("budget split: %ds to checked, no end recorded" % split["checks_seconds"])
+    elif split:
+        out.append("budget split: %ds to checked, %ds from checked to the end; neither has its own limit"
+                   % (split["checks_seconds"], split["after_checks_seconds"]))
+    if b["post"] and b["post"]["seconds"] is None:
+        out.append("budget post: " + unknown)
+    elif b["post"]:
         out.append("budget post: %ds, limit %ds: %s" % (
             b["post"]["seconds"], b["post"]["budget_seconds"], verdict(b["post"]["over"])))
     su = b["suites"]
@@ -814,8 +887,9 @@ def human(inst, v):
     else:
         out = ["%-8s deployed (its start was not recorded)" % inst]
     if v["state"] == "incomplete":
-        out.append("         incomplete: started %ds ago with no deployed or refused after it (still"
-                   " running, or aborted for another reason)" % v["age_seconds"])
+        ago = "at a time not known from now" if v["age_seconds"] is None else "%ds ago" % v["age_seconds"]
+        out.append("         incomplete: started %s with no deployed or refused after it (still"
+                   " running, or aborted for another reason)" % ago)
     for e in v["events"]:
         if e["event"] in ("refused", "skipped", "post-FAIL", "no-phone-alert") and e["detail"]:
             out.append("         %s: %s" % (e["event"], e["detail"]))
@@ -829,7 +903,8 @@ def human(inst, v):
         out.append("         deployed head %s at %s; %s" % (v["deployed_head"], v["deployed_at"], tail))
     run = v["post_run"]
     if run and run["state"] == "running":
-        out.append("         post-apply running since %s (%d min)" % (run["since"], run["minutes"]))
+        ran = "time not known" if run["minutes"] is None else "%d min" % run["minutes"]
+        out.append("         post-apply running since %s (%s)" % (run["since"], ran))
     elif run:
         out.append("         post-apply did not finish (started %s): a later apply began with no result"
                    % run["since"])
@@ -837,7 +912,7 @@ def human(inst, v):
         out.append("         latest post result: %s at %s%s" % (
             v["post"]["event"], v["post"]["time"], " (" + v["post"]["detail"] + ")" if v["post"]["detail"] else ""))
     if v.get("budgets"):
-        out.extend("         " + ln for ln in budget_lines(v["budgets"]))
+        out.extend("         " + ln for ln in budget_lines(v["budgets"], v["state"] == "incomplete"))
     return "\n".join(out)
 
 

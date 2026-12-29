@@ -1355,7 +1355,9 @@ def budgeted(e, pre_s, counts, post_s=None, post_detail="log: /x; over 120s: non
 
 
 def budget_lines(e):
-    return [ln.strip() for ln in e.run().stdout.splitlines() if ln.strip().startswith("budget ")]
+    """The `budget` lines that hold a time to a limit; `budget split` has tests of its own."""
+    return [ln.strip() for ln in e.run().stdout.splitlines()
+            if ln.strip().startswith("budget ") and not ln.strip().startswith("budget split")]
 
 
 def test_a_warm_pre_is_held_to_two_minutes(e):
@@ -1464,33 +1466,175 @@ def test_append_takes_the_checked_event(e):
     assert e.lines()[0].split("\t")[3] == "checked"
 
 
-def test_the_pre_limit_is_held_against_the_checks_alone(e):
-    b = checked_apply(e, 100, 485)["budgets"]
-    assert b["pre"] == {"seconds": 100, "kind": "cold", "ran": 5, "replayed": 0,
-                        "budget_seconds": 300, "over": False}
-    assert b["after_checks"] == {"seconds": 485}
-    assert budget_lines(e) == ["budget pre: 100s, cold (5 ran, 0 replayed), limit 300s: within",
-                               "budget after checks: 485s until deployed, no limit"]
+def split(to_checked, after):
+    return {"checks_seconds": to_checked, "after_checks_seconds": after}
 
 
-def test_a_wait_after_the_checks_changes_only_the_after_checks_line(e):
-    checked_apply(e, 100, 5)
-    quick = budget_lines(e)
-    checked_apply(e, 100, 228)
-    slow = budget_lines(e)
-    assert quick[0] == slow[0] and quick[1] != slow[1], (quick, slow)
-    assert slow[1] == "budget after checks: 228s until deployed, no limit"
+UNKNOWN = split(None, None)
 
 
-def test_a_ledger_with_no_checked_line_reads_as_before(e):
-    b = checked_apply(e, 100, 485, checked=False)["budgets"]
-    assert (b["pre"]["seconds"], b["pre"]["over"], b["after_checks"]) == (585, True, None)
-    assert budget_lines(e) == ["budget pre: 585s, cold (5 ran, 0 replayed), limit 300s: OVER BUDGET"]
+def planted(e, *lines, **extra):
+    """A base ledger of (seconds after T0, event[, detail]) lines: its view, and its budget lines."""
+    src = e.tmp / "src" if (e.tmp / "src" / ".git").exists() else e.repo()
+    h = e.head(src)
+    if e.ledger.exists():
+        e.ledger.unlink()
+    e.plant(*[(iso(T0 + at), "base", ev, h, "".join(detail)) for at, ev, *detail in lines])
+    view = status(e, **extra)["instances"]["base"]
+    said = [ln.strip() for ln in e.run(**extra).stdout.splitlines() if ln.strip().startswith("budget ")]
+    return view, said
 
 
-def test_an_apply_waiting_after_its_checks_is_incomplete_with_no_budget(e):
-    view = checked_apply(e, 100)
-    assert (view["state"], view["budgets"]["pre"], view["budgets"]["after_checks"]) == ("incomplete", None, None)
+COLD = "pre: 5 ran, 0 replayed"
+WARM = "pre: 2 ran, 3 replayed"
+
+
+@pytest.mark.parametrize("end, counts, limit, kind", [
+    ("deployed", COLD, 300, "cold"), ("deployed", WARM, 120, "warm"),
+    ("refused", COLD, 300, "cold"), ("refused", WARM, 120, "warm")])
+def test_the_pre_limit_is_held_against_the_whole_wait(e, end, counts, limit, kind):
+    checked = [(100, "checked", counts)] if end == "deployed" else []
+    view, _ = planted(e, (0, "start"), *checked, (585, end, counts))
+    pre = view["budgets"]["pre"]
+    assert (pre["seconds"], pre["kind"], pre["budget_seconds"], pre["over"]) == (585, kind, limit, True)
+
+
+def test_the_report_shows_the_split(e):
+    view, said = planted(e, (0, "start"), (100, "checked"), (585, "deployed", COLD))
+    assert view["budgets"]["split"] == split(100, 485)
+    assert said == ["budget pre: 585s, cold (5 ran, 0 replayed), limit 300s: OVER BUDGET",
+                    "budget split: 100s to checked, 485s from checked to the end; neither has its own limit"]
+
+
+@pytest.mark.parametrize("end", ["deployed", "refused"])
+def test_with_no_checked_line_the_split_is_not_known(e, end):
+    view, said = planted(e, (0, "start"), (100, end, COLD))
+    assert view["budgets"]["split"] == UNKNOWN
+    assert said == ["budget pre: 100s, cold (5 ran, 0 replayed), limit 300s: within", "budget split: not known"]
+
+
+def test_a_skipped_apply_has_no_split(e):
+    view, said = planted(e, (0, "start"), (1, "skipped", "why"), (200, "deployed"))
+    assert view["budgets"]["split"] is None
+    assert said == ["budget pre: 200s, suites skipped, so no limit applies"]
+
+
+# Two applies that overlap: A starts, B starts, A writes `checked`, then B's slow checks end.
+@pytest.mark.parametrize("b_end", [
+    [(590, "checked", COLD), (600, "deployed", COLD)],
+    [(600, "refused", COLD)]], ids=["deployed", "refused"])
+@pytest.mark.parametrize("a_checked_first", [False, True], ids=["a-unchecked", "a-checked"])
+def test_an_overlap_hides_no_breach(e, b_end, a_checked_first):
+    a = [(0, "start"), *([(5, "checked")] if a_checked_first else []), (10, "start")]
+    a += [] if a_checked_first else [(20, "checked")]
+    view, said = planted(e, *a, *b_end)
+    assert (view["budgets"]["pre"]["seconds"], view["budgets"]["pre"]["over"]) == (590, True)
+    assert view["budgets"]["split"] == UNKNOWN
+    assert said[-1] == "budget split: not known"
+
+
+def test_the_checked_line_of_an_apply_still_open_is_not_taken_for_a_running_one(e):
+    view, said = planted(e, (0, "start"), (10, "start"), (20, "checked", COLD))
+    assert (view["budgets"]["pre"], view["budgets"]["split"], said) == (None, UNKNOWN, ["budget split: not known"])
+
+
+def test_two_checked_lines_leave_the_split_unknown(e):
+    view, _ = planted(e, (0, "start"), (1, "refused"), (10, "start"), (20, "checked"), (400, "checked"),
+                      (600, "deployed", COLD))
+    assert view["budgets"]["split"] == UNKNOWN
+
+
+def test_an_end_after_the_start_before_lets_the_split_be_shown(e):
+    # A guess, not proof: the end may be the first apply's, and the second still running.
+    view, _ = planted(e, (0, "start"), (1, "start"), (2, "deployed"), (10, "start"), (20, "checked"),
+                      (30, "deployed", COLD))
+    assert view["budgets"]["split"] == split(10, 10)
+
+
+def test_the_first_end_is_the_applys(e):
+    view, _ = planted(e, (0, "start"), (50, "checked"), (100, "deployed", COLD), (900, "deployed", COLD))
+    assert (view["budgets"]["pre"]["seconds"], view["budgets"]["split"]) == (100, split(50, 50))
+
+
+def test_a_checked_line_after_the_end_is_not_the_applys(e):
+    view, _ = planted(e, (0, "start"), (100, "refused", COLD), (101, "checked"))
+    assert view["budgets"]["split"] == UNKNOWN
+    view, _ = planted(e, (0, "start"), (100, "deployed", COLD), (101, "checked"))
+    assert view["budgets"]["split"] == UNKNOWN
+
+
+def test_a_refusal_shows_no_time_after_the_checks(e):
+    view, said = planted(e, (0, "start"), (50, "checked"), (100, "refused", COLD))
+    assert view["budgets"]["split"] == UNKNOWN
+    assert said[-1] == "budget split: not known"
+
+
+def test_checks_that_end_in_the_second_of_the_deploy_are_the_applys(e):
+    view, _ = planted(e, (0, "start"), (100, "checked"), (100, "deployed", COLD))
+    assert view["budgets"]["split"] == split(100, 0)
+
+
+@pytest.mark.parametrize("counts, seconds, kind, limit, over, tail", [
+    (COLD, 301, "cold", 300, True, "cold (5 ran, 0 replayed), limit 300s: OVER BUDGET"),
+    (WARM, 121, "warm", 120, True, "warm (2 ran, 3 replayed), limit 120s: OVER BUDGET"),
+    (COLD, 300, "cold", 300, None, "cold (5 ran, 0 replayed), limit 300s: not judged"),
+    (COLD, 100, "cold", 300, None, "cold (5 ran, 0 replayed), limit 300s: not judged"),
+    ("", 301, None, 300, True, "no suite counts recorded, over the longest limit 300s: OVER BUDGET"),
+    ("", 300, None, None, None, "no suite counts recorded, so no limit applies"),
+    ("", 200, None, None, None, "no suite counts recorded, so no limit applies")])
+def test_an_apply_that_stopped_after_its_checks_is_reported(e, counts, seconds, kind, limit, over, tail):
+    view, said = planted(e, (0, "start"), (seconds, "checked", counts))
+    pre = view["budgets"]["pre"]
+    assert view["state"] == "incomplete"
+    assert (pre["seconds"], pre["kind"], pre["budget_seconds"], pre["over"]) == (seconds, kind, limit, over)
+    assert view["budgets"]["split"] == split(seconds, None)
+    assert said == ["budget pre: %ds to checked with no end recorded, %s" % (seconds, tail),
+                    "budget split: %ds to checked, no end recorded" % seconds]
+
+
+@pytest.mark.parametrize("lines", [
+    [(0, "start"), (-50, "checked", COLD), (-40, "deployed", COLD)],
+    [(0, "start"), (-50, "checked", COLD)],
+    [(0, "start"), (-1, "refused", COLD)],
+    [(0, "start"), (-5, "skipped", "why"), (-1, "deployed")]],
+    ids=["deployed", "incomplete", "refused", "skipped"])
+def test_a_clock_set_back_gives_no_negative_time(e, lines):
+    view, said = planted(e, *lines)
+    assert (view["budgets"]["pre"]["seconds"], view["budgets"]["pre"]["over"]) == (None, None)
+    assert view["budgets"]["split"] in (UNKNOWN, None)
+    assert said[0] == "budget pre: time not known (the clock was set back)"
+    assert not re.search(r"-\d", " ".join(said))
+
+
+def test_a_clock_set_back_before_checked_leaves_both_parts_unknown(e):
+    view, _ = planted(e, (0, "start"), (-5, "checked"), (100, "deployed", COLD))
+    assert (view["budgets"]["pre"]["seconds"], view["budgets"]["split"]) == (100, UNKNOWN)
+
+
+def test_a_clock_set_back_in_the_post_run_gives_no_negative_time(e):
+    view, said = planted(e, (0, "start"), (10, "deployed", COLD), (20, "post-start"), (5, "post-pass"))
+    assert view["budgets"]["post"] == {"seconds": None, "budget_seconds": 300, "over": None}
+    assert "budget post: time not known (the clock was set back)" in said
+
+
+def test_a_clock_set_back_gives_an_open_apply_no_age(e):
+    view, _ = planted(e, (0, "start"), (0, "post-start"), APPLY_STATUS_NOW=str(T0 - 100))
+    assert view["age_seconds"] is None
+    assert (view["post_run"]["age_seconds"], view["post_run"]["minutes"]) == (None, None)
+    out = e.run(APPLY_STATUS_NOW=str(T0 - 100)).stdout
+    assert "incomplete: started at a time not known from now" in out, out
+    assert "post-apply running since %s (time not known)" % iso(T0) in out, out
+
+
+def test_append_after_a_cut_off_line_starts_a_new_one(e):
+    src = e.repo()
+    e.ledger.parent.mkdir(parents=True)
+    e.ledger.write_text("2026-01-01T00:0")
+    assert e.run("append", "--source", str(src), "base", "start").returncode == 0
+    assert e.lines()[0] == "2026-01-01T00:0"
+    assert e.lines()[1].split("\t")[2:4] == ["base", "start"]
+    assert e.run("append", "--source", str(src), "base", "deployed").returncode == 0
+    assert len(e.lines()) == 3 and "" not in e.lines()
 
 
 @pytest.mark.parametrize("after_s", [5, None])
