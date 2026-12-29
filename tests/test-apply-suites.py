@@ -3452,7 +3452,8 @@ def running_nightly(rig: Rig, **extra: str):
         yield proc
     finally:
         (rig.root / "release").touch()
-        with contextlib.suppress(ProcessLookupError):
+        # macOS: PermissionError, not ProcessLookupError, when only dead, uncollected processes are left.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
         proc.wait(timeout=30)
 

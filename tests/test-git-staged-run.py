@@ -1146,7 +1146,8 @@ def test_nothing_is_lost_when_a_signal_comes_at_a_random_moment(rig, sig):
         while not rig.ran.exists() and p.poll() is None:
             time.sleep(0.001)
         time.sleep(moments.random() * 0.03)
-        with contextlib.suppress(ProcessLookupError):
+        # macOS: PermissionError, not ProcessLookupError, when only dead, uncollected processes are left.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(p.pid, sig)
         for ref in nothing_lost(rig, finish(rig, p)):
             rig.git("update-ref", "-d", ref)

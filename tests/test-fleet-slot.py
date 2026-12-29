@@ -1753,7 +1753,7 @@ def slow_snapshot(tmp_path):
                 try:
                     if os.getpgid(stub_pid) == group:
                         os.killpg(group, signal.SIGKILL)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):   # macOS: PermissionError, when only dead ones are left
                     pass
 
 
